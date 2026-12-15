@@ -22,7 +22,7 @@ pub struct CliAside {
 impl CliAside {
     /// Over `runtime`, stamping questions on `local`'s clock; `home` expands a `~` folder.
     pub fn new(runtime: tokio::runtime::Handle, local: Arc<dyn LocalTime>, home: Option<PathBuf>) -> Self {
-        Self { runtime, local, bin: jev_chat_io::title::claude_bin(), home }
+        Self { runtime, local, bin: jev_chat_io::aside::claude_bin(), home }
     }
 
     /// `folder` as a path on disk ("~/src/app" under the home folder).

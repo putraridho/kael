@@ -513,10 +513,20 @@ terminal's own scrollback. `JEV_CODE_GUTTER=1` puts the speaker (`opus`, `codex`
 column beside answers printed outside the interactive screen too. Providers are named, never
 coloured.
 
-A session with no name is named after its first reply: one small, isolated `claude` call reads
-the first message and the start of the answer and returns a few words for the terminal tab, the
-header and `/resume`. It runs in the background with no tools, settings, memory or saved session,
-spends a little of the Claude plan, and a `/rename` always wins; `JEV_TITLE=off` turns it off.
+Every session is named on its own, the same way in the terminal, `-c -p`, Flashboard and
+Turnout. Sending the first message gives it a name at once, read from the message without a
+model: a link becomes what it points at (`jitera-boost PR #1171`, `CORE-426`, `Slack thread`), a
+pasted chat line drops its `Name [time]` header, pasted JSON or a stack trace is passed over for
+the first line of prose, and a greeting (`hi`, `yo`) or a `/compact` summary gives no name. After
+the first answer, a cheap model rewrites it from the first message and the start of the answer
+(two to six words). That request is routed like a turn: the cheapest usable light model, then an
+everyday one, never a top model; your privacy rules decide what may leave and to whom (secrets
+blanked, the audit log told, and with `local-only` nothing is sent and the first name stays); the
+budget holds it; it runs in plan mode in an empty folder with no saved CLI session; and a failure
+fails over to the next model or is tried again after the next turn. It is in the turn log as
+`naming the session`. The name is saved with the session, together with where it came from, so a
+name you give with `/rename` is never replaced. Sessions saved before this release keep a name you
+gave them; one that was only cut from the first message is named properly the next time it is used.
 
 | command                                               | what it does                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1180,7 +1190,9 @@ about them (Gemini on Antigravity; Grok, whose workers run over ACP with `grok a
 gets a rule instead of a question: it may run what `CODE_ALLOWED_TOOLS` allows (editing
 workers only) and commands that only read or build and test the project (`git status`/`diff`/
 `log`, `grep`, `cat`, `cargo test`, `npm test`, …), as long as no path in them leaves the
-worktree (`/…`, `~`, `..`); an editing Grok worker may also edit files inside its worktree (not
+worktree (`/…`, `~`, `..`), including `sort` and `uniq` filtering a pipe (not `sort -o`) and
+a leading `cd <folder inside the worktree> &&` to reach a sub-workspace such as `turnout/`; an
+editing Grok worker may also edit files inside its worktree (not
 `.git`), since Grok has no accept-edits mode. Committing, the network, MCP tools and anything
 else is denied. Claude Code and Codex workers decide inside their own CLI (`--allowedTools`,
 the Codex sandbox). A Grok model the login cannot use ("unknown model id") counts as not on
@@ -1196,13 +1208,7 @@ by that conversation only. `/agents`, `/workflows` and the worker rows above the
 this conversation's workers, so jev-code in another terminal, even in the same folder, never
 shows or adopts them. Checkouts older than 24 hours and unlisted worker checkouts under `worktrees/` are removed at
 startup (only folders named like a worker's own, `w<tag>-<n>`: Flashboard's session worktrees
-there are never touched) and `git worktree prune` runs. **Jev makes every model decision:** the tool has no model parameter and anything a
-planner says about models is ignored. Code only filters to usable models and applies hard
-rules: workers are never Top tier and never Fable/Astra/Carbon, security briefs never go
-to DeepSeek or Grok, code-writing work never drops below Everyday (a brief the planner calls
-read-only may use Light only if Jev agrees it does not edit), workers are spread across
-providers by plan usage and by workers already running, and a worker that hits a limit,
-a login or an entitlement failure is retried once on the next pick. Planners can be claude, codex,
+there are never touched) and `git worktree prune` runs. **Automatic worker selection by default, with optional explicit targeting:** omitting `provider`, `model`, and `effort` on `delegate` lets Jev choose the worker model automatically using hard rules: workers are never Top tier and never Fable/Astra/Carbon, security briefs never go to DeepSeek or Grok, code-writing work never drops below Everyday (a brief the planner calls read-only may use Light only if Jev agrees it does not edit), workers are spread across providers by plan usage and by workers already running, a provider whose plan window is fully used (as it last reported) is not a worker option until the window resets, and a worker that hits a limit, a login or an entitlement failure is retried once on the next pick. When the planner wants a specific harness or model (for example, a multi-model review), it can call `list_models` to see ready providers and pass optional `provider`, `model`, and/or `effort` (`low`, `medium`, `high`) on `delegate`; explicit targets still enforce readiness, spent-plan exclusion, and security rules. `wait` also accepts `any: true` to return as soon as at least one worker finishes instead of waiting for every running task. Planners can be claude, codex,
 and deepseek: gemini and grok cannot take the tool yet, so they are never chosen as
 planner; with no planner available the turn runs normally and the
 `[route]` line says why. Every worker attempt is a row in `<state dir>/orchestration.jsonl`

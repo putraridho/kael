@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
+use super::session_name::{legacy_source, NameSource, SessionName};
 use super::turn_record::{TurnRecord, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
 use jev_shared::ProviderId;
 
@@ -16,8 +17,8 @@ pub struct Sessions {
     pub( crate) ids: HashMap<ProviderId, String>,
     pub( crate) seen: HashMap<ProviderId, usize>,
     pub( crate) log: Vec<TurnRecord>,
-    /// The name the person gave the session (`/rename`), shown in place of its first message.
-    pub( crate) name: Option<String> }
+    /// What the session is called and where that came from (see [`SessionName`]).
+    pub( crate) name: Option<SessionName> }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -161,19 +162,54 @@ impl Sessions {
         &self.log
     }
 
-    /// The name given with `/rename`, if any.
+    /// The session's name, whichever stage it came from.
     pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+        self.name.as_ref().map(SessionName::text)
     }
 
-    /// Name the session (`None` takes the name away). Whitespace is collapsed.
+    /// Where the name came from, when there is one.
+    pub fn name_source(&self) -> Option<NameSource> {
+        self.name.as_ref().map(SessionName::source)
+    }
+
+    /// The person names the session (`None` takes the name away, so it is named automatically
+    /// again). Whitespace is collapsed.
     pub fn set_name(&mut self, name: Option<&str>) {
-        self.name = name.map(|n| n.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty());
+        self.name = name.and_then(|n| SessionName::new(n, NameSource::Person));
+    }
+
+    /// An automatic name from `source`, kept only if the current name yields to it (see
+    /// [`SessionName::yields_to`]): a person's name is never replaced. True when it was taken.
+    pub fn offer_name(&mut self, text: &str, source: NameSource) -> bool {
+        let Some(offered) = SessionName::new(text, source) else { return false };
+        if self.name.as_ref().is_some_and(|current| !current.yields_to(source)) {
+            return false;
+        }
+        self.name = Some(offered);
+        true
+    }
+
+    /// A name as it was saved, with its source. A name saved before sources were kept gets the
+    /// source [`legacy_source`] reads from it. Call after the log is restored.
+    pub fn restore_name(&mut self, text: Option<&str>, source: Option<NameSource>) {
+        let first = self.log.first().map(|r| r.prompt.clone());
+        self.name = text.and_then(|t| SessionName::new(t, source.unwrap_or_else(|| legacy_source(t, first.as_deref()))));
+    }
+
+    /// Whether the session still wants a model-written name: it has an answered turn and its
+    /// name is missing or only the provisional one.
+    pub fn wants_generated_name(&self) -> bool {
+        self.last_answered().is_some() && self.name.as_ref().is_none_or(|n| n.yields_to(NameSource::Generated))
     }
 
     /// What the session is called in a list: its name, else what the person first asked.
     pub fn title(&self) -> Option<String> {
-        self.name.clone().or_else(|| self.first_prompt())
+        self.name().map(String::from).or_else(|| self.first_prompt())
+    }
+
+    /// The first answered exchange: what the session is named after.
+    pub fn first_exchange(&self) -> Option<(&str, &str)> {
+        self.log.iter().find(|r| r.ok && !r.reply.trim().is_empty()).map(|r| (r.prompt.as_str(), r.reply.as_str()))
     }
 
     /// What the person first asked, one line: the name of the session in a list.
@@ -416,6 +452,33 @@ mod tests {
         let fork = s.forked(1);
         assert_eq!((fork.turns(), fork.name(), fork.missed_turns(ProviderId::Claude)), (1, None, 1));
         assert_eq!(s.turns(), 2, "the source keeps its turns");
+    }
+
+    #[test]
+    fn every_session_is_named_automatically_until_the_person_names_it() {
+        use super::super::session_name::NameSource;
+        let mut s = Sessions::new();
+        assert!(!s.wants_generated_name(), "nothing answered yet");
+        assert!(s.offer_name("Fix it", NameSource::FirstMessage));
+        s.record(rec(ProviderId::Claude, "fix it", "done", &[], true));
+        assert_eq!(s.first_exchange(), Some(("fix it", "done")));
+        assert!(s.wants_generated_name());
+        assert!(s.offer_name("Parser fix", NameSource::Generated));
+        assert!(!s.wants_generated_name());
+        assert!(!s.offer_name("Other", NameSource::FirstMessage), "an earlier stage never replaces a later one");
+        s.set_name(Some("mine"));
+        assert!(!s.offer_name("Generated again", NameSource::Generated), "the person's name is kept");
+        assert_eq!((s.name(), s.name_source()), (Some("mine"), Some(NameSource::Person)));
+        s.set_name(None);
+        assert!(s.wants_generated_name(), "taking the name away lets it be named again");
+    }
+
+    #[test]
+    fn a_session_with_no_answer_yet_is_not_named_by_a_model() {
+        let mut s = Sessions::new();
+        s.record_failed(rec(ProviderId::Claude, "fix it", "", &[], false));
+        assert!(!s.wants_generated_name());
+        assert_eq!(s.first_exchange(), None);
     }
 
     #[test]

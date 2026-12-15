@@ -57,11 +57,13 @@ impl Repl {
         }
         let prompt = self.take_attachments(prompt);
         self.engine.read_prompt_route(&prompt);
+        self.engine.name_from_first_message(&prompt);
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
                 self.console.out(&JsonResult::of(&report, elapsed.as_millis() as u64).line());
                 self.finish(&report, elapsed);
+                self.name_saved_session().await;
                 views::turns::exit_code(report.status)
             }
         }

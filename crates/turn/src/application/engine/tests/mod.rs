@@ -8,6 +8,7 @@ mod changes;
 mod failover;
 mod handoff;
 mod orchestration;
+mod naming;
 mod persistence;
 mod quality;
 mod reporting;

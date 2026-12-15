@@ -62,9 +62,10 @@ impl Delegator {
     }
 
     /// Wait for background tasks (`ids`, or every one not yet collected) to end, at most
-    /// `timeout` when given, then land and report each that ended. Each task is collected
-    /// once; the ones still running are listed.
-    pub async fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>) -> Result<String, String> {
+    /// `timeout` when given, then land and report each that ended. When `any` is true, returns
+    /// as soon as at least one wanted task has ended. Each task is collected once; the ones
+    /// still running are listed.
+    pub async fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
         let wanted = self.wanted_tasks(ids)?;
         if wanted.is_empty() {
             return Ok("no delegated tasks to wait for: every task has been collected".into());
@@ -74,19 +75,39 @@ impl Delegator {
             wanted.iter().filter_map(|n| tasks.get(n)).map(|t| t.done.clone()).collect()
         };
         let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-        for mut rx in receivers {
-            let ended = async move {
-                let _ = rx.wait_for(|done| *done).await;
-            };
-            let in_time = match deadline {
-                Some(at) => tokio::time::timeout_at(at, ended).await.is_ok(),
-                None => {
-                    ended.await;
-                    true
+        if any {
+            let already_done = receivers.iter().any(|rx| *rx.borrow() || rx.has_changed().is_err());
+            if !already_done && !receivers.is_empty() {
+                let mut set = tokio::task::JoinSet::new();
+                for mut rx in receivers {
+                    set.spawn(async move {
+                        let _ = rx.wait_for(|done| *done).await;
+                    });
                 }
-            };
-            if !in_time {
-                break;
+                match deadline {
+                    Some(at) => {
+                        let _ = tokio::time::timeout_at(at, set.join_next()).await;
+                    }
+                    None => {
+                        let _ = set.join_next().await;
+                    }
+                }
+            }
+        } else {
+            for mut rx in receivers {
+                let ended = async move {
+                    let _ = rx.wait_for(|done| *done).await;
+                };
+                let in_time = match deadline {
+                    Some(at) => tokio::time::timeout_at(at, ended).await.is_ok(),
+                    None => {
+                        ended.await;
+                        true
+                    }
+                };
+                if !in_time {
+                    break;
+                }
             }
         }
         let mut blocks: Vec<String> = Vec::new();

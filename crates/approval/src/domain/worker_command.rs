@@ -9,7 +9,10 @@
 //!
 //! A worker's command is judged as typed, once, so it may also do what no "always" rule could
 //! cover: search with `rg`, `find` or `fd` when no flag in it runs or deletes anything (a rule
-//! for `find` would also allow `find -exec`), and ask any program for its `--version`.
+//! for `find` would also allow `find -exec`), ask any program for its `--version`, filter a
+//! pipe with `sort` or `uniq` when nothing in it writes a file (a rule for `sort` would also
+//! allow `sort -o`), and start with `cd <folder inside the worktree> &&` to reach a
+//! sub-workspace; the commands after the `cd` are judged as they would be without it.
 
 use crate::domain::bash_rule::bash_rules;
 use crate::domain::shell_words::{split_chain, Word};
@@ -37,10 +40,56 @@ pub fn worker_may_run(command: &str) -> bool {
     if !stays_inside {
         return false;
     }
+    let after_cd = segments.iter().position(|segment| !enters_subfolder(segment)).unwrap_or(segments.len());
+    if after_cd > 0 {
+        return after_cd < segments.len() && segments_allowed(&segments[after_cd..]);
+    }
     match bash_rules(command) {
         Ok(rules) => rules_allow(&rules),
-        Err(_) => segments.iter().all(|segment| searches_only(segment) || segment_text(segment).is_some_and(|text| bash_rules(&text).is_ok_and(|rules| rules_allow(&rules)))),
+        Err(_) => segments_allowed(&segments),
     }
+}
+
+/// Whether every simple command of a chain is one a worker may run on its own: a search or
+/// version report, a filter, or one with an "always" rule that is not for something workers
+/// never do.
+fn segments_allowed(segments: &[Vec<Word>]) -> bool {
+    segments.iter().all(|segment| searches_only(segment) || filters_only(segment) || segment_text(segment).is_some_and(|text| bash_rules(&text).is_ok_and(|rules| rules_allow(&rules))))
+}
+
+/// `cd <folder>` into a plain relative folder. The caller has already refused a folder that
+/// is absolute, the home folder or a step up, so what is left stays inside the worktree.
+fn enters_subfolder(segment: &[Word]) -> bool {
+    let [program, folder] = segment else { return false };
+    let plain = |text: &str| !text.is_empty() && !text.starts_with('-') && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+    !program.quoted && program.text == "cd" && !folder.quoted && plain(&folder.text)
+}
+
+/// One simple command that only filters what it is given: `sort` without a flag that names an
+/// output file, runs a program or picks a temporary folder, or `uniq` with at most one
+/// positional word (a second one is the file it writes).
+fn filters_only(segment: &[Word]) -> bool {
+    let Some((program, args)) = segment.split_first() else { return false };
+    if program.quoted {
+        return false;
+    }
+    let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+    match program.text.as_str() {
+        "sort" => !args.iter().any(|arg| sort_writes_or_runs(arg)),
+        "uniq" => args.iter().filter(|arg| !arg.starts_with('-')).count() <= 1,
+        _ => false,
+    }
+}
+
+/// A `sort` flag that writes a file (`-o`, `--output`), runs a program (`--compress-program`)
+/// or sets where it writes temporary files (`-T`, `--temporary-directory`), in a short cluster
+/// (`-uo`) or as an unambiguous abbreviation (`--out`).
+fn sort_writes_or_runs(arg: &str) -> bool {
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    if let Some(long) = name.strip_prefix("--") {
+        return !long.is_empty() && ["output", "compress-program", "temporary-directory"].iter().any(|flag| flag.starts_with(long));
+    }
+    arg.strip_prefix('-').is_some_and(|short| short.contains(['o', 'T']))
 }
 
 /// Whether none of `rules` is for something workers never do.

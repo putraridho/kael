@@ -61,12 +61,8 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, line: &str, style: Style, 
         let block = crate::render::sent_block(line, first, stamp.as_deref(), style, text_width(app));
         show(screen, app, &block, style);
     }
-    if repl.engine.sessions.name().is_none() {
-        let title = crate::render::session_title::auto_title(line);
-        if !title.is_empty() {
-            repl.engine.sessions.set_name(Some(&title));
-            app.session_name = repl.engine.sessions.name().map(String::from);
-        }
+    if matches!(commands::parse(line), commands::Command::Prompt(_)) {
+        app.session_name = repl.engine.name_from_first_message(line).map(String::from);
     }
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
         app.conversation = Some(repl.engine.start_conversation());

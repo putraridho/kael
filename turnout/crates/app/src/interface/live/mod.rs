@@ -360,8 +360,6 @@ pub struct LiveUiState {
     pub show_reasoning: bool,
     /// Post-turn verification policy (`Check each turn's changes` in Session actions).
     pub verify_mode: VerifyMode,
-    /// User-renamed session titles keyed by session key.
-    pub custom_titles: HashMap<String, String>,
     /// Pinned session keys (`Pin to the top`).
     pub pinned_sessions: HashSet<String>,
     /// User-assigned session tags (`Add a tag`) keyed by session key.
@@ -485,7 +483,6 @@ impl LiveUiState {
             work_for_hours: prefs.work_for_hours,
             show_reasoning: prefs.show_reasoning,
             verify_mode: prefs.verify_mode,
-            custom_titles: HashMap::new(),
             pinned_sessions: HashSet::new(),
             session_tags: HashMap::new(),
             archived_sessions: HashSet::new(),
@@ -1189,11 +1186,7 @@ impl TurnoutShell {
         live.clear_draft();
         live.popup = None;
         if let Some(new_title) = trimmed.strip_prefix("/rename") {
-            let name = new_title.trim();
-            if !name.is_empty() {
-                let key = live.current_session_key();
-                live.custom_titles.insert(key, name.to_owned());
-            }
+            live.handle.rename_session(new_title.trim().to_owned());
             return false;
         }
         if let Some(slug_raw) = trimmed.strip_prefix("/preview") {
@@ -2206,12 +2199,10 @@ impl TurnoutShell {
         let Some(live) = &self.live else {
             return;
         };
-        let key = live.current_session_key();
         let title = live
-            .custom_titles
-            .get(&key)
-            .cloned()
-            .or_else(|| live.chat.title.clone())
+            .chat
+            .title
+            .clone()
             .unwrap_or_else(|| live.sidebar.folder.name.clone());
         let entries: Vec<(bool, String, String)> = live
             .chat

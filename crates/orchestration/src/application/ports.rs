@@ -76,10 +76,13 @@ pub trait Records: Send + Sync {
 
 /// What the MCP server calls. Implemented by [`Delegator`]; tests use a fake.
 pub trait DelegateApi: Send + Sync {
+    /// List usable provider/model options currently available for delegation.
+    fn list_models(&self) -> BoxFut<'_, Result<String, String>>;
     /// Start a delegation in the background; its task id, or why delegation is unavailable.
     fn start(&self, req: DelegateRequest) -> BoxFut<'_, Result<String, String>>;
     /// Collect background tasks (`task_ids`, or all), waiting at most `timeout` when given.
-    fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>) -> BoxFut<'_, Result<String, String>>;
+    /// When `any` is true, returns as soon as at least one task finishes.
+    fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>>;
     /// One page of a worker's diff, a single file's when `file` is given, from character
     /// `offset`. What it shows in full counts as seen for `merge`.
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>>;

@@ -19,6 +19,7 @@ impl Repl {
         }
         let typed = self.take_attachments(text);
         self.engine.read_prompt_route(&typed);
+        self.engine.name_from_first_message(&typed);
         let sent = self.with_carry(&typed);
         let before = self.engine.pin().clone();
         let routed = self.apply_team_route(&typed);
@@ -26,7 +27,22 @@ impl Repl {
         if routed {
             self.engine.set_pin(before);
         }
+        self.name_session().await;
         flow
+    }
+
+    /// Name the session with a model once it has an answer (see
+    /// [`jev_turn::application::engine::Engine::name_session`]); the front is told the new name.
+    /// A failure is in the turn log and is tried again after the next turn.
+    pub async fn name_session(&mut self) {
+        if !self.engine.wants_session_name() {
+            return;
+        }
+        if let jev_turn::application::engine::Naming::Named(name) = self.engine.name_session().await {
+            if let Some(front) = self.console.front() {
+                front.send(crate::console::front::FrontMsg::SessionTitle(name));
+            }
+        }
     }
 
     /// Run `sent` as a turn and keep it in the session's log under `label`. The waiting
@@ -101,6 +117,7 @@ impl Repl {
     pub async fn one_shot(&mut self, prompt: &str, interrupt: &mut dyn Interrupt) -> i32 {
         let prompt = self.take_attachments(prompt);
         self.engine.read_prompt_route(&prompt);
+        self.engine.name_from_first_message(&prompt);
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
@@ -109,8 +126,17 @@ impl Repl {
                     self.console.out(&text);
                 }
                 self.finish(&report, elapsed);
+                self.name_saved_session().await;
                 views::turns::exit_code(report.status)
             }
+        }
+    }
+
+    /// After a one-shot turn: name the session only when it is kept (`-c`), so a plain `-p`
+    /// sends nothing more than its one turn.
+    pub async fn name_saved_session(&mut self) {
+        if self.engine.state_dir().is_some() {
+            self.name_session().await;
         }
     }
 }

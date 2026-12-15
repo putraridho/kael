@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
-use jev_backend::ProviderId;
+use jev_backend::{Effort, ProviderId};
 
 use super::file_patch::FileStat;
 
-/// What the planner asks for. There is deliberately no model field.
+/// What the planner asks for. When `provider`, `model` and `effort` are `None`, Jev chooses
+/// the worker model automatically.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DelegateRequest {
     pub brief: String,
@@ -19,6 +20,12 @@ pub struct DelegateRequest {
     /// A short name for the piece (`tests for the empty case`), shown to the person; made
     /// from the brief when the planner gives none.
     pub part: Option<String>,
+    /// Optional explicit provider to run the worker on.
+    pub provider: Option<ProviderId>,
+    /// Optional explicit model id to run the worker on.
+    pub model: Option<String>,
+    /// Optional reasoning effort (`low`, `medium`, `high`) for backends that support it.
+    pub effort: Option<Effort>,
 }
 
 /// Why a worker's changes were not merged on their own and wait for the planner's review.

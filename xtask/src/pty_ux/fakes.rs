@@ -263,7 +263,6 @@ impl World {
             ("CLAUDE_BIN", &self.claude),
             ("FAKE_PIDS", &self.pids),
             ("JEV_TIMEOUT_MS", "3000"),
-            ("JEV_TITLE", "off"),
             ("JEV_SKILLS_REGISTRY", "off"),
             ("JEV_INLINE", "1"),
         ]

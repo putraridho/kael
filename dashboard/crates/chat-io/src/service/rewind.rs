@@ -227,8 +227,6 @@ impl ChatServiceHandle {
         let (messages, logged) = transcript_logged(eng, || self.next_id());
         {
             let mut st = chat.state.lock().unwrap_or_else(PoisonError::into_inner);
-            Self::reset_title(chat, &mut st);
-            chat.title_asked.store(true, std::sync::atomic::Ordering::SeqCst);
             st.title = Some(name.to_owned());
             st.messages = messages;
             st.session_path = session_path(eng);

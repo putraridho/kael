@@ -434,6 +434,15 @@ impl LiveHandle {
         });
     }
 
+    /// Names the session (`/rename`), saved with it so every list shows the name and nothing
+    /// automatic replaces it; an empty `name` hands naming back to the model.
+    pub fn rename_session(&self, name: String) {
+        let chat = self.chat.clone();
+        self.rt.spawn(async move {
+            let _ = chat.rename_session(name).await;
+        });
+    }
+
     /// Starts a fresh conversation in the current workspace.
     pub fn new_session(&self) {
         let chat = self.chat.clone();

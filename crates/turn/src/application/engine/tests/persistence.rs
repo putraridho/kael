@@ -335,3 +335,16 @@ async fn a_session_whose_folder_is_gone_carries_on_in_another_and_saves_there() 
     assert!(saved.sessions.recent_context(3, 80).contains("started in the worktree"));
     assert!(saved.sessions.recent_context(3, 80).contains("carry on here"));
 }
+
+#[tokio::test]
+async fn an_automatic_name_is_saved_with_its_source_and_read_back() {
+    use jev_session::domain::session_name::NameSource;
+    let (repo, state) = (Repo::new("naming-saved", false), StateDir::new("naming-saved"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    r.engine.name_from_first_message("please fix the parser");
+    r.turn("please fix the parser", want(TaskType::Feature)).await;
+    let mut again = persisting(&repo, &state, &[Claude]);
+    again.engine.resume().unwrap();
+    assert_eq!((again.engine.sessions.name(), again.engine.sessions.name_source()), (Some("Fix the parser"), Some(NameSource::FirstMessage)));
+    assert!(again.engine.wants_session_name(), "a resumed session still gets its proper name");
+}

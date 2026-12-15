@@ -36,6 +36,15 @@ else
   prompt=$(cat)
   last=$(printf '%s' "$prompt" | tail -n 1)
 fi
+# The request that names the session after its first answer: answer with a title and touch
+# none of the files the scenarios read back, so naming never hides what a turn sent.
+case "$prompt" in
+  *'You name coding sessions'*)
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"name-1"}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Fake session title","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
+esac
 echo $$ > "$FAKE_PIDS/cli.pid"
 printf '%s\n' "$@" > "$FAKE_PIDS/args.txt"
 printf '%s' "$prompt" > "$FAKE_PIDS/prompt.txt"

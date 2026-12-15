@@ -293,7 +293,6 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.jev-router.env):
   PAGER                      what /diff pipes long output through (default: less -R)
   VISUAL | EDITOR            the editor of /edit and /memory (default: vi)
   JEV_BELL                   off: no bell when a long turn ends
-  JEV_TITLE                  off: no model-written session title; the first message names it
   NO_COLOR                   set to turn colours off
   JEV_THEME                  light|dark: the palette (default: the terminal's background); mono: no colour
   JEV_REDUCED_MOTION         1 keeps the screen still (no animated meter, blink or eased scroll)

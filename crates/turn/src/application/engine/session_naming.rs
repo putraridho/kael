@@ -1,0 +1,179 @@
+//! Naming the session automatically: a provisional name from the first message at once, then
+//! a name a cheap model writes from the first exchange, saved with the session. Every front end
+//! (the terminal, `-p`, Flashboard, Turnout) gets the same name the same way; a name the person
+//! gives is never replaced.
+//!
+//! The naming call is an ordinary routed request under the session's rules: only usable models
+//! the budget admits, cheapest tier first; the privacy policy decides what may leave and to whom
+//! (secrets blanked, the audit log told); a failure fails over to the next model. It runs in plan
+//! mode with no saved CLI session, so it reads nothing and changes nothing, and it is metered.
+
+use std::time::Duration;
+
+use jev_approval::domain::mode::Mode;
+use jev_backend::{self as backend, Event, TurnRequest};
+use jev_catalog::domain::model_table::ModelSpec;
+use jev_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource};
+use jev_shared::{Measurement, Usage};
+
+use crate::application::guards::TurnFacts;
+use crate::domain::naming_model::naming_candidates;
+use super::Engine;
+
+/// A naming attempt that has not answered by then is dropped and the next model is tried.
+const NAMING_IDLE: Duration = Duration::from_secs(45);
+/// At most this many models are asked for one name.
+const NAMING_ATTEMPTS: usize = 3;
+
+/// What naming came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Naming {
+    /// The session was named; the text is the new name.
+    Named(String),
+    /// Nothing to do: the person named it, it is already named by a model, or nothing has
+    /// been answered yet.
+    NotNeeded,
+    /// No model may be asked: none is usable, or the privacy policy keeps the exchange here.
+    /// The provisional name stays.
+    NoModel,
+    /// Every model asked failed; the provisional name stays and a later turn tries again.
+    Failed(String),
+}
+
+impl Engine {
+    /// The provisional name, from the message the person is sending: given at once (no model),
+    /// so the tab, the header and the session list never show a raw first line. Nothing happens
+    /// when the session already has a name.
+    pub fn name_from_first_message(&mut self, message: &str) -> Option<&str> {
+        if self.sessions.name().is_none() {
+            if let Some(name) = provisional_name(message) {
+                self.sessions.offer_name(&name, NameSource::FirstMessage);
+            }
+        }
+        self.sessions.name()
+    }
+
+    /// Whether a model should name the session now (see [`Engine::name_session`]).
+    pub fn wants_session_name(&self) -> bool {
+        self.sessions.wants_generated_name()
+    }
+
+    /// Ask a cheap model for the session's name and save it. Call between turns, with the
+    /// engine idle: it runs one short read-only request. Safe to call after every turn: it only
+    /// asks while the session still wants a name, and a failure leaves it to the next call.
+    pub async fn name_session(&mut self) -> Naming {
+        if !self.sessions.wants_generated_name() {
+            return Naming::NotNeeded;
+        }
+        let Some((first_message, first_answer)) = self.sessions.first_exchange().map(|(p, r)| (p.to_string(), r.to_string())) else {
+            return Naming::NotNeeded;
+        };
+        if self.sessions.name().is_none() {
+            if let Some(name) = provisional_name(&first_message) {
+                self.sessions.offer_name(&name, NameSource::FirstMessage);
+            }
+        }
+        let request = naming_request(&first_message, &first_answer);
+        let candidates = self.naming_candidates(&request);
+        if candidates.is_empty() {
+            self.save_quietly();
+            return Naming::NoModel;
+        }
+        let mut failures = Vec::new();
+        for spec in candidates.into_iter().take(NAMING_ATTEMPTS) {
+            match self.ask_for_name(spec, &request).await {
+                Ok(name) => {
+                    if self.sessions.offer_name(&name, NameSource::Generated) {
+                        self.save_quietly();
+                        return Naming::Named(name);
+                    }
+                    return Naming::NotNeeded;
+                }
+                Err(why) => failures.push(format!("{} {}: {why}", spec.provider, spec.id)),
+            }
+        }
+        self.save_quietly();
+        Naming::Failed(failures.join("; "))
+    }
+
+    /// The models that may be asked: usable now, admitted by the budget and the privacy policy
+    /// for this exact text.
+    fn naming_candidates(&self, request: &str) -> Vec<&'static ModelSpec> {
+        let now = (self.now)();
+        let usable = self.runtime.usable(now);
+        let allow = self.runtime.allow;
+        let turn = TurnFacts { root: &self.dir, prompt: request, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
+        let verdict = self.guards.verdict(&turn);
+        naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider) && (!self.guards.is_paid(spec.provider, spec.id) || self.guards.may_pay(0)))
+    }
+
+    /// One naming request to `spec`: plan mode, no saved CLI session, secrets blanked and
+    /// audited, metered and held against the budget like any attempt.
+    async fn ask_for_name(&mut self, spec: &'static ModelSpec, request: &str) -> Result<String, String> {
+        let hold = self.guards.hold(spec.provider, spec.id, (request.len() / 4) as u64)?;
+        let now = (self.now)();
+        let sent = self.guards.outgoing(request, spec.provider, spec.id, now).prompt;
+        let mut cli = (self.backend_factory)(spec.provider);
+        cli.set_effort(jev_backend::Effort::Low);
+        let req = TurnRequest {
+            dir: self.host.temp_dir(),
+            model: spec.id.to_string(),
+            prompt: sent,
+            images: Vec::new(),
+            session_id: None,
+            mode: Mode::Plan,
+            trust_project_settings: false,
+            extra_dirs: Vec::new(),
+        };
+        let runtime = &mut self.runtime;
+        let mut on_event = |e: &Event| {
+            if let Event::Plan(plan) = e {
+                runtime.note_plan(spec.provider, plan.clone());
+            }
+        };
+        let started = (self.now)();
+        let result = backend::run_turn(&*cli, &req, NAMING_IDLE, &mut on_event).await;
+        self.log_naming(spec, &result, (self.now)().saturating_sub(started));
+        let usage = match &result {
+            Ok(out) => out.usage,
+            Err(e) => e.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
+        };
+        self.guards.settle(&hold, spec.provider, spec.id, &usage);
+        let now = (self.now)();
+        match result {
+            Ok(out) => {
+                self.runtime.note_success(spec.provider, now);
+                clean_generated_name(&out.text).ok_or_else(|| "no usable name in the answer".to_string())
+            }
+            Err(e) => {
+                let mut excluded = std::collections::HashSet::new();
+                let _ = self.runtime.react(spec.provider, spec.id, &e, &mut excluded, now);
+                Err(e.message)
+            }
+        }
+    }
+
+    /// A naming request is an attempt like any other in the turn log, so its cost and its
+    /// failures are seen; its reason says what it was.
+    fn log_naming(&self, spec: &ModelSpec, result: &Result<jev_backend::TurnOutcome, jev_backend::TurnError>, wall_ms: u64) {
+        let Some(path) = &self.turn_log else { return };
+        let row = crate::application::ports::AttemptRow {
+            provider: spec.provider,
+            model: spec.id,
+            session: None,
+            conversation: self.conversation_ms,
+            reason: NAMING_REASON,
+            jev: &serde_json::Value::Null,
+            result,
+            wall_ms,
+            attempt: 1,
+            orchestrated: false,
+            cancelled: false,
+            notes: &[],
+        };
+        self.turn_log_writer.append(path, &row);
+    }
+}
+
+/// The reason a naming request is logged under.
+pub const NAMING_REASON: &str = "naming the session";

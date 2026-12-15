@@ -26,7 +26,6 @@ use crate::render::Style;
 
 mod actions;
 mod status;
-pub mod title;
 mod tty_io;
 mod turn;
 #[cfg(test)]
@@ -143,7 +142,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
 
     let mut title: Option<String> = None;
     let mut was_working = false;
-    let mut title_asked = false;
     let code = loop {
         if let Some((repl, _)) = idle.as_mut() {
             repl.engine.runtime.absorb_late();
@@ -241,7 +239,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             done = finished(&mut task) => {
                 let mut after = Vec::new();
                 match done {
-                    Some((mut repl, stops, flow)) => {
+                    Some((repl, stops, flow)) => {
                         let flow_code = match flow {
                             Flow::Continue => None,
                             Flow::Quit => Some(0),
@@ -251,11 +249,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                             mode_picked_during_turn = false;
                         } else {
                             app.mode = repl.engine.mode();
-                        }
-                        if let Some(generated) = app.pending_title.take() {
-                            if title::still_auto_named(&repl) {
-                                repl.engine.sessions.set_name(Some(&generated));
-                            }
                         }
                         refresh(&mut app, &repl);
                         workers_read = None;
@@ -269,7 +262,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                             app.suggestion = answer.and_then(crate::input::suggest::next_prompt);
                             answer_seen = answer.map(String::from);
                         }
-                        title::ask_once(&repl, &mut title_asked);
                         idle = Some((repl, stops));
                         if let Some(c) = flow_code {
                             break c;

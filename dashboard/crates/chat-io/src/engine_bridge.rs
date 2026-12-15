@@ -429,9 +429,28 @@ fn shown_tools(summaries: Vec<String>, steps: &[engine::ShownStep]) -> Vec<ChatT
         .collect()
 }
 
-/// Names the open session (every history list shows the name) and saves it.
-pub fn name_session(eng: &mut EngineHandle, name: &str) {
+/// The person names the open session, or with `None` takes the name away so it is named
+/// automatically again. Saved at once.
+pub fn rename_session(eng: &mut EngineHandle, name: Option<&str>) {
     engine::name_session(eng, name);
+}
+
+/// What the open session is called right now: the person's name, a model's, or the one its
+/// first message gave it. `None` before the first message.
+pub fn session_name(eng: &EngineHandle) -> Option<String> {
+    eng.sessions.name().map(String::from)
+}
+
+/// After a turn: let a cheap model name the session if it still wants a name (see
+/// `Engine::name_session`). The new name, when it got one; it is already saved.
+pub async fn name_session_automatically(eng: &mut EngineHandle) -> Option<String> {
+    if !eng.wants_session_name() {
+        return None;
+    }
+    match eng.name_session().await {
+        engine::Naming::Named(name) => Some(name),
+        _ => None,
+    }
 }
 
 /// Reads provider availability from the engine runtime.
@@ -524,6 +543,7 @@ pub async fn run_turn(
     cancel: &CancelToken,
 ) -> TurnSummary {
     eng.read_prompt_route(prompt);
+    eng.name_from_first_message(prompt);
     let report = eng.run_cancellable(prompt, ui, cancel).await;
     summarize_report(&report)
 }

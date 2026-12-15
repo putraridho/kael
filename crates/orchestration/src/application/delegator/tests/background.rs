@@ -19,11 +19,11 @@ async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
     assert!(begun.elapsed() < Duration::from_millis(200), "start does not wait for the worker");
     ended(&d, &id).await;
     assert!(wt.applied.lock().unwrap().is_empty(), "tested, but nothing lands while the planner may be editing");
-    let text = d.wait(None, None).await.unwrap();
+    let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t1: worker ") && text.contains("done, auto-merged"), "{text}");
     assert_eq!(wt.applied.lock().unwrap().len(), 1, "landed by wait");
-    assert!(d.wait(None, None).await.unwrap().contains("every task has been collected"), "each task is collected once");
-    assert!(d.wait(Some(vec!["t1".into()]), None).await.unwrap_err().contains("unknown task `t1`"));
+    assert!(d.wait(None, None, false).await.unwrap().contains("every task has been collected"), "each task is collected once");
+    assert!(d.wait(Some(vec!["t1".into()]), None, false).await.unwrap_err().contains("unknown task `t1`"));
 }
 
 #[tokio::test]
@@ -32,7 +32,7 @@ async fn parallel_tasks_fan_out_and_one_wait_collects_them_all() {
     let d = Arc::new(r.d);
     let (a, b) = (d.start(brief("one")), d.start(brief("two")));
     assert_ne!(a, b);
-    let text = d.wait(None, None).await.unwrap();
+    let text = d.wait(None, None, false).await.unwrap();
     assert!(text.contains("task t1: worker") && text.contains("task t2: worker"), "{text}");
     let providers: HashSet<_> = r.started.lock().unwrap().iter().map(|s| s.0).collect();
     assert_eq!(providers.len(), 2, "the second pick saw the first as running");
@@ -45,23 +45,38 @@ async fn a_timed_wait_reports_what_ended_and_lists_the_rest() {
     let d = Arc::new(r.d);
     let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
     ended(&d, &fast).await;
-    let text = d.wait(None, Some(Duration::ZERO)).await.unwrap();
+    let text = d.wait(None, Some(Duration::ZERO), false).await.unwrap();
     assert!(text.contains(&format!("task {fast}: worker")), "{text}");
     assert!(text.contains(&format!("Still running after 0ms: {slow} (running for ")) && text.contains("Call wait again"), "{text}");
-    let text = d.wait(Some(vec![slow.clone(), slow.clone()]), None).await.unwrap();
+    let text = d.wait(Some(vec![slow.clone(), slow.clone()]), None, false).await.unwrap();
     assert!(text.starts_with(&format!("task {slow}: worker")) && !text.contains("Still running"), "named once, collected once: {text}");
+}
+
+#[tokio::test]
+async fn wait_any_returns_as_soon_as_the_first_task_finishes() {
+    let r = rig(&[Claude, Codex], TaskType::Feature);
+    r.scripts.lock().unwrap().insert(Codex, SLOW);
+    let d = Arc::new(r.d);
+    let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
+    let begun = Instant::now();
+    let text = d.wait(None, None, true).await.unwrap();
+    assert!(begun.elapsed() < Duration::from_millis(350), "did not block on the slow worker: {:?}", begun.elapsed());
+    assert!(text.contains(&format!("task {fast}: worker")), "{text}");
+    assert!(text.contains(&format!("Still running: {slow}")), "{text}");
+    let rest = d.wait(None, None, true).await.unwrap();
+    assert!(rest.contains(&format!("task {slow}: worker")) && !rest.contains("Still running"), "{rest}");
 }
 
 #[tokio::test]
 async fn wait_names_unknown_tasks_and_refuses_an_empty_list() {
     let d = Arc::new(rig(&[Claude], TaskType::Feature).d);
-    assert!(d.wait(None, None).await.unwrap().contains("every task has been collected"));
+    assert!(d.wait(None, None, false).await.unwrap().contains("every task has been collected"));
     let open = d.start(brief("x"));
-    let err = d.wait(Some(vec!["t99".into()]), None).await.unwrap_err();
+    let err = d.wait(Some(vec!["t99".into()]), None, false).await.unwrap_err();
     assert!(err.contains("unknown task `t99`") && err.contains(&format!("uncollected tasks: {open}")), "{err}");
-    assert!(d.wait(Some(vec!["nonsense".into()]), None).await.is_err());
-    assert!(d.wait(Some(vec![]), None).await.unwrap_err().contains("`task_ids` is empty"));
-    assert!(d.wait(None, None).await.unwrap().contains("task t1"));
+    assert!(d.wait(Some(vec!["nonsense".into()]), None, false).await.is_err());
+    assert!(d.wait(Some(vec![]), None, false).await.unwrap_err().contains("`task_ids` is empty"));
+    assert!(d.wait(None, None, false).await.unwrap().contains("task t1"));
 }
 
 #[tokio::test]
@@ -70,6 +85,6 @@ async fn a_task_that_dies_is_reported_as_failed() {
     let (tx, done) = tokio::sync::watch::channel(false);
     lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default() });
     drop(tx);
-    let text = d.wait(None, None).await.unwrap();
+    let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t7: ") && text.contains("(no worker): FAILED") && text.contains("stopped unexpectedly"), "{text}");
 }

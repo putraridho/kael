@@ -1,22 +1,56 @@
-//! Tool-call arguments: parsing what the planner sent (reading only the real keys, so a
-//! `model` never passes through) and running one tool against the delegation API.
+//! Tool-call arguments: parsing what the planner sent and running one tool against the
+//! delegation API.
 
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use jev_backend::{Effort, ProviderId};
+
 use super::json_rpc::Server;
 use crate::domain::delegation::DelegateRequest;
 
-/// The request the planner's `delegate` arguments mean. Reads `brief`, `files`,
-/// `read_only`, `review` and `part` and NOTHING else: a `model` (or any other) key is dropped here,
-/// so no model choice can pass through the tool.
+fn optional_str(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(format!("`{key}` must be a string")),
+    }
+}
+
+fn parse_provider(args: &Value) -> Result<Option<ProviderId>, String> {
+    let Some(raw) = optional_str(args, "provider")? else { return Ok(None) };
+    raw.parse::<ProviderId>()
+        .map(Some)
+        .map_err(|_| format!("unknown `provider` `{raw}` (expected claude, codex, gemini, grok, or deepseek)"))
+}
+
+fn parse_effort(args: &Value) -> Result<Option<Effort>, String> {
+    let Some(raw) = optional_str(args, "effort")? else { return Ok(None) };
+    Effort::ALL
+        .into_iter()
+        .find(|e| e.name().eq_ignore_ascii_case(&raw))
+        .map(Some)
+        .ok_or_else(|| format!("unknown `effort` `{raw}` (expected low, medium, or high)"))
+}
+
+/// The request the planner's `delegate` arguments mean.
 pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let brief = args["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()).ok_or("`brief` is required: a non-empty string")?;
     let files = string_list(args, "files")?.unwrap_or_default();
     let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
     let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part })
+    let provider = parse_provider(args)?;
+    let model = optional_str(args, "model")?;
+    let effort = parse_effort(args)?;
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, provider, model, effort })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.
@@ -28,21 +62,25 @@ fn string_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
     }
 }
 
-/// `wait`'s optional `task_ids` and `timeout_seconds`.
-fn parse_wait(args: &Value) -> Result<(Option<Vec<String>>, Option<Duration>), String> {
+/// `wait`'s optional `task_ids`, `timeout_seconds`, and `any`.
+fn parse_wait(args: &Value) -> Result<(Option<Vec<String>>, Option<Duration>, bool), String> {
     let ids = string_list(args, "task_ids")?;
     let timeout = match args.get("timeout_seconds") {
         None | Some(Value::Null) => None,
         Some(v) => Some(Duration::from_secs(v.as_u64().ok_or("`timeout_seconds` must be a non-negative integer")?)),
     };
-    Ok((ids, timeout))
+    let any = match args.get("any") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("`any` must be a boolean")?,
+    };
+    Ok((ids, timeout, any))
 }
 
 /// What the planner reads after starting a task.
 fn started_text(task_id: &str) -> String {
     format!(
         "started task {task_id}. The worker runs in the background: carry on with other work, then call wait (no arguments \
-         collects every task) to get its result. Nothing lands in your working tree until you call wait."
+         collects every task, or any: true returns the next finished one) to get its result. Nothing lands in your working tree until you call wait."
     )
 }
 
@@ -74,10 +112,11 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
     let name = params["name"].as_str().ok_or("tools/call needs a tool `name`")?;
     let args = &params["arguments"];
     match name {
+        "list_models" => Ok(outcome(server.api.list_models().await)),
         "delegate" => Ok(outcome(server.api.start(parse_delegate(args)?).await.map(|id| started_text(&id)))),
         "wait" => {
-            let (ids, timeout) = parse_wait(args)?;
-            Ok(outcome(server.api.wait(ids, timeout).await))
+            let (ids, timeout, any) = parse_wait(args)?;
+            Ok(outcome(server.api.wait(ids, timeout, any).await))
         }
         "show_diff" => {
             let (file, offset) = parse_show_diff(args)?;
@@ -89,7 +128,7 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
         }
         "discard" => Ok(outcome(server.api.discard(worker_id_arg(args)?).await)),
         "undo" => Ok(outcome(server.api.undo(worker_id_arg(args)?).await)),
-        other => Err(format!("unknown tool `{other}` (delegate, wait, show_diff, merge, discard, undo)")),
+        other => Err(format!("unknown tool `{other}` (list_models, delegate, wait, show_diff, merge, discard, undo)")),
     }
 }
 

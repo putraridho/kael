@@ -55,12 +55,6 @@ impl TurnoutShell {
             Some(revealed),
         );
         enrich_file_chips(&mut center_model.items, &live.diff.review.files, &live.chat.workspace);
-        let session_key = live.current_session_key();
-        if let Some(custom) = live.custom_titles.get(&session_key) {
-            if let Some(ConversationItem::Heading { title, .. }) = center_model.items.first_mut() {
-                *title = custom.clone();
-            }
-        }
         let context_percent = center_model.composer.percent;
 
         let transcript = self.render_scrollable_transcript(&center_model.items, p, cx);

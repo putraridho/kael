@@ -77,7 +77,7 @@ use crate::domain::brief_signals::BriefSignals;
 use crate::domain::delegation::DelegateRequest;
 use crate::domain::worker::{Owner, Saved, Worker};
 use crate::domain::worker_part::Part;
-use crate::domain::worker_pick::{pick_worker, NoWorker, WorkerView};
+use crate::domain::worker_pick::{available_models, pick_worker_for, render_available_models, WorkerPickError, WorkerView};
 use jev_providers::application::provider_registry::Runtime;
 
 use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Records, Scanner, WorkerPolicy, Worktrees};
@@ -309,14 +309,27 @@ impl Delegator {
 
     /// Pick a worker for a brief AND claim its slot under one lock, so parallel delegations
     /// see each other and fan out. Lock order is runtime, then the registry.
-    fn reserve(&self, signals: &BriefSignals, excluded: &HashSet<(ProviderId, String)>, brief_len: usize, id: &str, attempts: u32, part: &Part) -> Result<&'static ModelSpec, NoWorker> {
+    #[allow(clippy::too_many_arguments)]
+    fn reserve(
+        &self,
+        provider: Option<ProviderId>,
+        model: Option<&str>,
+        signals: &BriefSignals,
+        excluded: &HashSet<(ProviderId, String)>,
+        brief_len: usize,
+        id: &str,
+        attempts: u32,
+        part: &Part,
+    ) -> Result<&'static ModelSpec, WorkerPickError> {
         let mut runtime = lock(&self.runtime);
         let mut live = lock(&self.live);
         let spec = {
-            let usable = runtime.usable((self.now)()).without(excluded).without(&self.avoided).filter(|provider, model| self.policy.admits(provider, model, attempts));
+            let usable = runtime.usable((self.now)()).without(excluded).without(&self.avoided).filter(|p, m| self.policy.admits(p, m, attempts));
             let running = |p: ProviderId| live.values().filter(|w| w.running && w.provider == p).count();
             let utilization = |p: ProviderId| runtime.plan_utilization(p);
-            pick_worker(
+            pick_worker_for(
+                provider,
+                model,
                 signals,
                 &WorkerView {
                     usable: &usable,
@@ -333,6 +346,25 @@ impl Delegator {
         Ok(spec)
     }
 
+    /// List the models currently usable for delegation (ready, not cooling down, plan not spent,
+    /// not avoided, billing allowed). Lock order is runtime, then the registry.
+    pub fn list_models(&self) -> String {
+        let runtime = lock(&self.runtime);
+        let live = lock(&self.live);
+        let usable = runtime.usable((self.now)()).without(&self.avoided).filter(|p, m| self.policy.admits(p, m, 0));
+        let running = |p: ProviderId| live.values().filter(|w| w.running && w.provider == p).count();
+        let utilization = |p: ProviderId| runtime.plan_utilization(p);
+        let list = available_models(&WorkerView {
+            usable: &usable,
+            allow: &runtime.allow,
+            overrides: &runtime.overrides,
+            plan_utilization: &utilization,
+            live: &running,
+            context_tokens: 0,
+        });
+        render_available_models(&list)
+    }
+
     /// Remove a worker's worktree and forget it. A failed removal is reported but the
     /// worker is forgotten anyway: a worktree that cannot be removed is a leftover to
     /// clean by hand (`git worktree prune`), not a reason to keep tracking it.
@@ -345,12 +377,16 @@ impl Delegator {
 }
 
 impl DelegateApi for Arc<Delegator> {
+    fn list_models(&self) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { Ok(Delegator::list_models(self)) })
+    }
+
     fn start(&self, req: DelegateRequest) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move { Ok(Delegator::start(self, req)) })
     }
 
-    fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>) -> BoxFut<'_, Result<String, String>> {
-        Box::pin(async move { Delegator::wait(self, task_ids, timeout).await })
+    fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { Delegator::wait(self, task_ids, timeout, any).await })
     }
 
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

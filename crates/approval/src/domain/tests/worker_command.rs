@@ -93,3 +93,53 @@ fn a_worker_stays_inside_its_worktree() {
         assert!(!worker_may_run(command), "{command}");
     }
 }
+
+#[test]
+fn a_worker_filters_a_pipe_and_enters_a_subfolder() {
+    for command in [
+        "find dashboard/crates xtask/src -maxdepth 3 -type f | sort",
+        "find turnout/crates -type f -name '*.rs' | sort",
+        "git ls-files | sort | uniq",
+        "git ls-files | sort -u",
+        "rg -n foo src | sort -t: -k2 -n | head -20",
+        "ls | sort -r | uniq -c",
+        "cd turnout && cargo test -p turnout-kit",
+        "cd turnout && cargo test -p turnout-sessions",
+        "cd dashboard/native && cargo test",
+        "cd turnout && find crates -name '*.rs' | sort",
+        "cd turnout && cd crates && ls",
+    ] {
+        assert!(worker_may_run(command), "{command}");
+    }
+}
+
+#[test]
+fn a_filter_that_writes_a_file_and_a_cd_that_leaves_the_worktree_stay_refused() {
+    for command in [
+        "ls | sort -o out",
+        "ls | sort -o=out",
+        "ls | sort -uo out",
+        "ls | sort --output=out",
+        "ls | sort --out out",
+        "ls | sort --compress-program=sh",
+        "ls | sort -T x",
+        "ls | uniq in out",
+        "uniq in out",
+        "cd /etc && ls",
+        "cd ~ && ls",
+        "cd .. && ls",
+        "cd turnout/../.. && ls",
+        "cd && ls",
+        "cd -P turnout && ls",
+        "cd 'turnout x' && ls",
+        "cd turnout",
+        "cd turnout && rm -rf target",
+        "cd turnout && git commit -m x",
+        "cd turnout && python3 x.py",
+        "cd turnout && cargo test | sort -o out",
+        "cd turnout && curl https://example.com",
+        "cd turnout; git add .",
+    ] {
+        assert!(!worker_may_run(command), "{command}");
+    }
+}

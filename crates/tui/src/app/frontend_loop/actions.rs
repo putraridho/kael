@@ -57,17 +57,7 @@ pub(super) fn carry_out(
                     *mode_picked_during_turn = true;
                 }
             }
-            Action::SetTitle(generated) => {
-                if let Some((repl, _)) = idle.as_mut() {
-                    if super::title::still_auto_named(repl) {
-                        repl.engine.sessions.set_name(Some(&generated));
-                        app.session_name = Some(generated);
-                    }
-                } else {
-                    app.session_name = Some(generated.clone());
-                    app.pending_title = Some(generated);
-                }
-            }
+            Action::SetTitle(name) => app.session_name = Some(name),
             Action::ClearScreen => {
                 if app.fullscreen {
                     app.transcript.clear();

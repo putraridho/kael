@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use jev_backend::{Effort, ProviderId};
+
 use super::{call, rig, send};
 use crate::domain::delegation::DelegateRequest;
 use crate::interface::mcp::tool_arguments::parse_delegate;
@@ -15,7 +17,10 @@ async fn delegate_starts_a_task_and_wait_returns_its_report() {
     assert_eq!(r["result"]["isError"], false);
     let started = r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(started.starts_with("started task t1") && started.contains("call wait") && started.contains("Nothing lands"), "{started}");
-    assert_eq!(*api.delegated.lock().unwrap(), vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None }]);
+    assert_eq!(
+        *api.delegated.lock().unwrap(),
+        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, provider: None, model: None, effort: None }]
+    );
     let r = send(&s, call(40, "wait", json!({}))).await;
     assert_eq!(r["result"]["isError"], false);
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
@@ -27,18 +32,36 @@ async fn delegate_starts_a_task_and_wait_returns_its_report() {
 }
 
 #[tokio::test]
-async fn wait_passes_task_ids_and_timeout_and_rejects_bad_ones() {
+async fn wait_passes_task_ids_timeout_and_any_and_rejects_bad_ones() {
     let (s, api) = rig();
-    send(&s, call(41, "wait", json!({ "task_ids": ["t1", "t2"], "timeout_seconds": 30 }))).await;
+    send(&s, call(41, "wait", json!({ "task_ids": ["t1", "t2"], "timeout_seconds": 30, "any": true }))).await;
     send(&s, call(42, "wait", json!({ "timeout_seconds": 0 }))).await;
     assert_eq!(
         *api.waited.lock().unwrap(),
-        [(Some(vec!["t1".to_string(), "t2".to_string()]), Some(Duration::from_secs(30))), (None, Some(Duration::ZERO))]
+        [
+            (Some(vec!["t1".to_string(), "t2".to_string()]), Some(Duration::from_secs(30)), true),
+            (None, Some(Duration::ZERO), false),
+        ]
     );
-    for args in [json!({ "task_ids": "t1" }), json!({ "task_ids": [1] }), json!({ "timeout_seconds": -1 }), json!({ "timeout_seconds": "5" })] {
+    for args in [
+        json!({ "task_ids": "t1" }),
+        json!({ "task_ids": [1] }),
+        json!({ "timeout_seconds": -1 }),
+        json!({ "timeout_seconds": "5" }),
+        json!({ "any": "yes" }),
+    ] {
         assert_eq!(send(&s, call(43, "wait", args.clone())).await["error"]["code"], -32602, "{args}");
     }
     assert_eq!(api.waited.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn list_models_returns_available_catalog() {
+    let (s, api) = rig();
+    let r = send(&s, call(45, "list_models", json!({}))).await;
+    assert_eq!(r["result"]["isError"], false);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("gpt-6.1-terra"));
+    assert_eq!(*api.listed_models.lock().unwrap(), 1);
 }
 
 #[tokio::test]
@@ -50,7 +73,7 @@ async fn a_delegation_that_cannot_start_is_an_error_the_model_sees() {
 }
 
 #[tokio::test]
-async fn a_model_argument_is_ignored() {
+async fn delegate_accepts_optional_provider_model_and_effort() {
     let (s, api) = rig();
     send(&s, call(50, "show_diff", json!({ "worker_id": "w1", "model": "claude-opus-5-5" }))).await;
     send(&s, call(51, "merge", json!({ "worker_id": "w1", "model": "claude-opus-5-5", "provider": "codex" }))).await;
@@ -58,16 +81,43 @@ async fn a_model_argument_is_ignored() {
     assert_eq!(*api.merged.lock().unwrap(), [("w1".to_string(), None)]);
     api.shown.lock().unwrap().clear();
     api.merged.lock().unwrap().clear();
-    let r = send(&s, call(5, "delegate", json!({ "brief": "do it", "model": "claude-opus-5-5", "provider": "codex", "read_only": true }))).await;
-    assert_eq!(r["result"]["isError"], false, "not rejected, just not heard");
-    assert_eq!(*api.delegated.lock().unwrap(), vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None }]);
-    assert_eq!(parse_delegate(&json!({ "brief": "x", "model": "opus" })).unwrap(), parse_delegate(&json!({ "brief": "x" })).unwrap());
+    let r = send(
+        &s,
+        call(5, "delegate", json!({ "brief": "do it", "model": "gpt-6.1-sol", "provider": "codex", "effort": "high", "read_only": true })),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(
+        *api.delegated.lock().unwrap(),
+        vec![DelegateRequest {
+            brief: "do it".into(),
+            files: vec![],
+            read_only: true,
+            review: false,
+            part: None,
+            provider: Some(ProviderId::Codex),
+            model: Some("gpt-6.1-sol".into()),
+            effort: Some(Effort::High),
+        }]
+    );
+    let parsed = parse_delegate(&json!({ "brief": "x", "provider": "claude", "effort": "low" })).unwrap();
+    assert_eq!((parsed.provider, parsed.model, parsed.effort), (Some(ProviderId::Claude), None, Some(Effort::Low)));
 }
 
 #[tokio::test]
 async fn bad_delegate_arguments_are_invalid_params() {
     let (s, api) = rig();
-    for args in [json!({}), json!({ "brief": "   " }), json!({ "brief": 5 }), json!({ "brief": "x", "files": "a.rs" }), json!({ "brief": "x", "files": [1] })] {
+    for args in [
+        json!({}),
+        json!({ "brief": "   " }),
+        json!({ "brief": 5 }),
+        json!({ "brief": "x", "files": "a.rs" }),
+        json!({ "brief": "x", "files": [1] }),
+        json!({ "brief": "x", "provider": "unknown" }),
+        json!({ "brief": "x", "provider": 123 }),
+        json!({ "brief": "x", "model": 123 }),
+        json!({ "brief": "x", "effort": "ultra" }),
+    ] {
         let r = send(&s, call(6, "delegate", args.clone())).await;
         assert_eq!(r["error"]["code"], -32602, "{args}");
     }

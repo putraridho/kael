@@ -4,6 +4,26 @@
 > sections 1–6; those are kept for history. The workspace is now on `crates/` and
 > Flashboard 0.2.1 has shipped, so the old “state” table is stale.
 
+## Orchestration items deferred (2026-12-15, requires a persistent local daemon)
+
+`jev-code` is currently a turn-at-a-time runner where `delegate_mcp` is a stdio child process
+spawned for a single planner turn and torn down when that turn ends. The items below are
+deferred until `jev-code` and `turnout` share a long-lived local session daemon (`jev-daemon`):
+
+- **Non-blocking cross-turn background workers with auto-wake:** keep chatting with the parent
+  thread across turns while workers continue running, and automatically wake the parent thread
+  when a worker finishes. (Within a single turn, `wait(any: true)` provides incremental
+  collection today.)
+- **Live cross-repo thread orchestration:** let an agent in repo A spawn, link, search, and
+  message live threads running in repo B (with copyable Thread IDs and peer-to-peer thread
+  messaging).
+- **External MCP control plane:** expose the thread orchestrator over an always-on MCP server
+  so external tools or bots (e.g. iMessage, Slack, CLI scripts) can create and steer threads
+  headlessly.
+- **Persistent Turnout Lineage streams:** wire Turnout's `WorkersPanelSpec` and `details`
+  sidebar to live multi-thread daemon streams across turns and repos rather than single-turn
+  worker records on disk.
+
 ## 0. Current plan (2026-12-08): prove routing value, then choose the surface
 
 > Three independent reviews — DeepSeek, two OpenAI models (GPT-6.1 Sol, GPT-6 Astra), and

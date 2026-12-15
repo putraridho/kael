@@ -173,9 +173,10 @@ pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
         .collect()
 }
 
-/// Names the session `engine` holds (shown in every history list) and saves it.
-pub fn name_session(engine: &mut Engine, name: &str) {
-    engine.sessions.set_name(Some(name));
+/// The person names the session `engine` holds (shown in every history list), or with `None`
+/// takes the name away so it is named automatically again; saved at once.
+pub fn name_session(engine: &mut Engine, name: Option<&str>) {
+    engine.sessions.set_name(name);
     let _ = engine.save_now();
 }
 

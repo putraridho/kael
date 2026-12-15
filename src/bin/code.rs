@@ -11,28 +11,9 @@
 //!   jev-code -p "prompt"      one turn, only the answer on stdout
 //!   jev-code doctor           check the setup
 
-use jev_router::chat::domain::message::Message;
-use jev_router::chat::infrastructure::claude_print_cli::{Anthropic, MODEL_CHEAP};
-use jev_router::tui::app::frontend_loop::title::{install_title_writer, TitleAnswer, TitleWriter};
-
-/// Session titles come from one isolated call through the user's `claude` CLI (jev-chat's
-/// client: no tools, no MCP servers, no settings, nothing saved).
-struct ClaudeTitles;
-
-impl TitleWriter for ClaudeTitles {
-    fn write(&self, system: &'static str, request: String) -> TitleAnswer {
-        Box::pin(async move {
-            let client = Anthropic::from_env().ok()?;
-            let (answer, _) = client.complete(MODEL_CHEAP, Some(system), &[Message::user(request)], 0).await.ok()?;
-            Some(answer)
-        })
-    }
-}
-
 #[tokio::main]
 async fn main() {
     jev_router::shared::infrastructure::platform::ensure_home();
-    install_title_writer(Box::new(ClaudeTitles));
     let code = jev_router::tui::app::code::entry::run().await;
     std::process::exit(code);
 }

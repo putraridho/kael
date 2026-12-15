@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use jev_backend::{self as backend, Event, Measurement, ProviderId, TurnError, TurnOutcome, Usage};
+use jev_backend::{self as backend, Effort, Event, Measurement, ProviderId, TurnError, TurnOutcome, Usage};
 use jev_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
@@ -25,8 +25,21 @@ use super::{lock, Delegator};
 
 impl Delegator {
     /// Run the worker CLI in its worktree. Plan usage it reports feeds the spreading.
-    pub(super) async fn run_worker(&self, id: &str, spec: &'static ModelSpec, dir: &Path, prompt: String, read_only: bool, hold: Held<'_>) -> (Result<TurnOutcome, TurnError>, Vec<String>) {
-        let backend = (self.backend_factory)(spec.provider);
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_worker(
+        &self,
+        id: &str,
+        spec: &'static ModelSpec,
+        dir: &Path,
+        prompt: String,
+        read_only: bool,
+        effort: Option<Effort>,
+        hold: Held<'_>,
+    ) -> (Result<TurnOutcome, TurnError>, Vec<String>) {
+        let mut backend = (self.backend_factory)(spec.provider);
+        if let Some(level) = effort {
+            backend.set_effort(level);
+        }
         let req = self.policy.request(dir, spec.id, prompt, read_only);
         let mut tools: Vec<String> = Vec::new();
         let step = |s: WorkerStep| {
@@ -76,7 +89,9 @@ impl Delegator {
         part: &Part,
     ) -> Result<Finished, AttemptOutcome> {
         let id = self.next_id();
-        let spec = self.reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part).map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
+        let spec = self
+            .reserve(req.provider, req.model.as_deref(), signals, excluded, req.brief.len(), &id, attempt - 1, part)
+            .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         let reservation = Reservation::new(self, &id);
         let hold = match self.policy.hold(spec.provider, spec.id, req.brief.len()) {
             Ok(hold) => Held::new(&*self.policy, hold, spec),
@@ -126,7 +141,7 @@ impl Delegator {
             Some(note) => self.policy.outgoing(&format!("{note}\n\n{base}"), spec.provider, spec.id, (self.now)()),
             None => self.policy.outgoing(&base, spec.provider, spec.id, (self.now)()),
         };
-        let (result, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, hold).await;
+        let (result, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, hold).await;
         self.update(&id, |w| w.running = false).await;
         let wall_ms = started.elapsed().as_millis() as u64;
         let task = worker_task(signals);

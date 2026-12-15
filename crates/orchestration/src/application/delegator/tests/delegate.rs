@@ -367,3 +367,31 @@ async fn a_worker_never_runs_on_a_model_the_person_ruled_out() {
     assert!(!res.ok, "nothing ruled out is used instead");
     assert!(r.started.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn list_models_and_explicit_provider_model_targeting_work() {
+    let r = rig(&[Claude, Codex], TaskType::Feature);
+    let catalog = r.d.list_models();
+    assert!(catalog.contains("claude ") && catalog.contains("codex ") && !catalog.contains("gemini "), "{catalog}");
+
+    let res = r
+        .d
+        .delegate(DelegateRequest {
+            provider: Some(Codex),
+            model: Some("gpt-6.1-sol".into()),
+            effort: Some(jev_backend::Effort::High),
+            read_only: true,
+            ..brief("review the client")
+        })
+        .await;
+    assert!(res.ok, "{:?}", res.error);
+    assert_eq!(res.provider, Some(Codex));
+    assert_eq!(res.model.as_deref(), Some("gpt-6.1-sol"));
+
+    let bad = r
+        .d
+        .delegate(DelegateRequest { provider: Some(Gemini), read_only: true, ..brief("review the client") })
+        .await;
+    assert!(!bad.ok);
+    assert!(bad.error.as_deref().unwrap_or("").contains("unavailable"), "{:?}", bad.error);
+}

@@ -15,12 +15,13 @@ use crate::application::ports::{BoxFut, DelegateApi};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::file_patch::FileStat;
 
-/// The arguments of one `wait` call: task ids and timeout.
-type WaitCall = (Option<Vec<String>>, Option<Duration>);
+/// The arguments of one `wait` call: task ids, timeout, and any.
+type WaitCall = (Option<Vec<String>>, Option<Duration>, bool);
 
 /// Records every call; its worker report is canned.
 #[derive(Default)]
 pub(super) struct FakeApi {
+    pub(super) listed_models: Mutex<usize>,
     pub(super) delegated: Mutex<Vec<DelegateRequest>>,
     pub(super) waited: Mutex<Vec<WaitCall>>,
     pub(super) merged: Mutex<Vec<(String, Option<Vec<String>>)>>,
@@ -51,13 +52,17 @@ fn canned_result() -> DelegateResult {
 }
 
 impl DelegateApi for FakeApi {
+    fn list_models(&self) -> BoxFut<'_, Result<String, String>> {
+        *self.listed_models.lock().unwrap() += 1;
+        Box::pin(async { Ok("Usable models:\n- codex gpt-6.1-terra (everyday, auto)".into()) })
+    }
     fn start(&self, req: DelegateRequest) -> BoxFut<'_, Result<String, String>> {
         let unavailable = req.brief == "unavailable";
         self.delegated.lock().unwrap().push(req);
         Box::pin(async move { if unavailable { Err("delegation is not available: no Jev key".into()) } else { Ok("t1".into()) } })
     }
-    fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>) -> BoxFut<'_, Result<String, String>> {
-        self.waited.lock().unwrap().push((ids, timeout));
+    fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
+        self.waited.lock().unwrap().push((ids, timeout, any));
         Box::pin(async { Ok(format!("task t1: {}", canned_result().render())) })
     }
     fn show_diff(&self, id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

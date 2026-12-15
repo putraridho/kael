@@ -6,7 +6,6 @@
 //! - [`ghost`]: inline completion from history and project files;
 //! - [`suggest`]: the next-prompt suggestion an answer's closing offer gives;
 //! - [`title`]: title-bar status and the bell, so a long turn can be left alone;
-//! - [`session_title`]: automatic session names and the "where we left off" line;
 //! - [`autopsy`][]: `/why-failed`;
 //! - [`race`]: `/race` side-by-side rendering and winner choice, `/ask-other` prompts.
 

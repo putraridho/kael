@@ -65,6 +65,10 @@ impl Lazy {
 
 /// Every call goes to the real delegator's own [`DelegateApi`] once it is built.
 impl DelegateApi for Lazy {
+    fn list_models(&self) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { DelegateApi::list_models(self.known().await?).await })
+    }
+
     fn start(&self, req: DelegateRequest) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move {
             match self.known().await {
@@ -74,8 +78,8 @@ impl DelegateApi for Lazy {
         })
     }
 
-    fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>) -> BoxFut<'_, Result<String, String>> {
-        Box::pin(async move { DelegateApi::wait(self.known().await?, task_ids, timeout).await })
+    fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { DelegateApi::wait(self.known().await?, task_ids, timeout, any).await })
     }
 
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

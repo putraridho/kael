@@ -49,6 +49,8 @@ mod run_turn;
 mod quality;
 mod quality_retry;
 mod session_commands;
+mod session_naming;
+pub use session_naming::Naming;
 #[cfg(test)]
 mod tests;
 

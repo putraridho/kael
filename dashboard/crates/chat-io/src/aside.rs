@@ -9,10 +9,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::oneshot::{self, Failure};
-use crate::title::TITLE_MODEL;
 
-/// The model side questions are asked of (the Light one, as for titles).
-pub const ASIDE_MODEL: &str = TITLE_MODEL;
+/// The model side questions are asked of (the Light one).
+pub const ASIDE_MODEL: &str = "claude-haiku-5-5";
 /// The model's name as the side chat shows it.
 pub const ASIDE_MODEL_NAME: &str = "Haiku 5.5";
 /// The tools it may use: reading and searching only.
@@ -95,6 +94,14 @@ struct WireUsage {
     cache_read: u64,
     #[serde(rename = "output_tokens")]
     output: u64,
+}
+
+/// The `claude` binary side questions run: `CLAUDE_BIN` when set (as the engine does), else `claude` on PATH.
+pub fn claude_bin() -> String {
+    std::env::var("CLAUDE_BIN")
+        .ok()
+        .filter(|b| !b.trim().is_empty())
+        .unwrap_or_else(|| String::from("claude"))
 }
 
 /// Asks `question` about `snapshot` in `folder`. `Err` says why there is no answer, in words.

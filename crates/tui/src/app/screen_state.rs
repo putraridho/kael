@@ -68,7 +68,7 @@ pub enum Action {
     Print(String),
     /// The person picked another mode (Shift-Tab).
     Mode(Mode),
-    /// The name the title model wrote for this session (see `FrontMsg::SessionTitle`).
+    /// The session's new name, already saved with it (see `FrontMsg::SessionTitle`).
     SetTitle(String),
     ClearScreen,
     Bell,
@@ -256,9 +256,6 @@ pub struct App {
     /// The folder's last saved session, for the welcome's `/resume` row: its title and how
     /// long ago it was used (`fix flaky watch test`, `2h ago`). `None` when there is none.
     pub last_session: Option<(String, String)>,
-    /// A model-written title that arrived while a turn was running: it is applied when the
-    /// session is idle again, unless the person has renamed it since.
-    pub pending_title: Option<String>,
     /// The subscriptions the router can use right now, for the router row.
     pub providers: Vec<ProviderChip>,
     /// A planner may hand pieces to workers (`/orchestrate`).
@@ -411,7 +408,6 @@ impl App {
             session_name: None,
             conversation: None,
             last_session: None,
-            pending_title: None,
             providers: Vec::new(),
             orchestrate: false,
             workers: Vec::new(),

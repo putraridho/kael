@@ -19,6 +19,7 @@ pub use jev_shared::domain::audit::Surface;
 pub use jev_shared::ProviderId;
 pub use jev_turn::application::cancel::Cancel;
 pub use jev_turn::application::engine::Engine;
+pub use jev_turn::application::engine::Naming;
 pub use jev_turn::application::ports::{Answer, ElicitationReply, SteerFilter, Ui};
 pub use jev_turn::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 pub use jev_turn::application::turn_report::TurnReport;

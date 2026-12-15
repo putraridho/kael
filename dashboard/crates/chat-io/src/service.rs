@@ -3,8 +3,8 @@
 use crate::attachments::{self, MAX_PER_MESSAGE};
 use crate::engine_bridge::{
     archived_history, build_engine, catalog_models, history_entry, history_page, mark_session,
-    name_session, provider_statuses, resolve_elicitation, resolve_permission, resume_session,
-    logged_turns, run_turn, session_path, transcript_logged, CancelToken, ChatSink, DesktopChatUi, ElicitationMap,
+    name_session_automatically, provider_statuses, rename_session, resolve_elicitation, resolve_permission, resume_session,
+    logged_turns, run_turn, session_name, session_path, transcript_logged, CancelToken, ChatSink, DesktopChatUi, ElicitationMap,
     EngineHandle, PermissionMap, TOOL_EDIT, TOOL_RESULT,
 };
 use crate::settings::{ChoicesStore, PendingSettings};
@@ -17,7 +17,7 @@ use jev_usage_core::ipc::CommandError;
 use jev_usage_core::port::SourceId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -133,11 +133,6 @@ struct OpenChat {
     pending: Mutex<PendingSettings>,
     cancel: Mutex<Option<CancelToken>>,
     sink: Arc<dyn ChatSink>,
-    /// Bumped by every new session or folder change, so a late title is not put on the
-    /// wrong conversation.
-    session_gen: AtomicU64,
-    /// Set once a title has been asked for in this session.
-    title_asked: AtomicBool,
     /// Where each message you sent starts in the engine's log, and what can be taken back.
     /// Locked after `state` when both are held.
     rewind: Mutex<rewind::Rewinding>,
@@ -251,8 +246,6 @@ fn open_chat(
         pending: Mutex::new(PendingSettings::default()),
         cancel: Mutex::new(None),
         sink,
-        session_gen: AtomicU64::new(0),
-        title_asked: AtomicBool::new(false),
         rewind: Mutex::default(),
     }
 }
@@ -295,8 +288,6 @@ pub struct ChatServiceHandle {
     usage_signal: Option<mpsc::Sender<SourceId>>,
     next_msg_id: Arc<Mutex<u64>>,
     rt: tokio::runtime::Handle,
-    /// The `claude` binary the title is asked through.
-    title_bin: Arc<str>,
     /// Where the mode, Orchestrate switch and pin are saved for the next session and start.
     choices: Arc<dyn ChoicesStore>,
     /// Held while the choices are saved, so saves happen one at a time.
@@ -335,7 +326,6 @@ impl ChatServiceHandle {
             usage_signal,
             next_msg_id: Arc::new(Mutex::new(0)),
             rt: rt.clone(),
-            title_bin: Arc::from(crate::title::claude_bin()),
             choices,
             save_lock: Arc::new(Mutex::new(())),
         };
@@ -349,13 +339,6 @@ impl ChatServiceHandle {
     #[must_use]
     pub fn with_elicitation_prompts(mut self) -> Self {
         self.elicitations = Some(Arc::new(Mutex::new(HashMap::new())));
-        self
-    }
-
-    /// Uses `bin` instead of `claude` for session titles (tests).
-    #[must_use]
-    pub fn with_title_bin(mut self, bin: &str) -> Self {
-        self.title_bin = Arc::from(bin);
         self
     }
 
@@ -468,62 +451,9 @@ impl ChatServiceHandle {
         }
     }
 
-    /// Forgets the session's title, and makes any title still being written arrive too late.
-    fn reset_title(chat: &OpenChat, st: &mut ChatSessionState) {
+    /// Forgets the session's title (a new session, another folder).
+    fn reset_title(st: &mut ChatSessionState) {
         st.title = None;
-        chat.session_gen.fetch_add(1, Ordering::SeqCst);
-        chat.title_asked.store(false, Ordering::SeqCst);
-    }
-
-    /// After the session's first answered reply, asks a small model for a title in the
-    /// background. Once per session; the first-prompt title stays until it arrives.
-    fn maybe_request_title(&self, chat: &Arc<OpenChat>, st: &ChatSessionState) {
-        if st.title.is_some() {
-            return;
-        }
-        let Some(reply) = st
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == ChatRole::Assistant && m.status == ChatTurnStatus::Answered)
-        else {
-            return;
-        };
-        let Some(prompt) = st.messages.iter().find(|m| m.role == ChatRole::User) else {
-            return;
-        };
-        if chat.title_asked.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (prompt, reply) = (prompt.content.clone(), reply.content.clone());
-        let generation = chat.session_gen.load(Ordering::SeqCst);
-        let service = self.clone();
-        let chat = Arc::clone(chat);
-        self.rt.spawn(async move {
-            let cwd = std::env::temp_dir();
-            let title =
-                crate::title::generate_title(&service.title_bin, &cwd, &prompt, &reply).await;
-            let Some(title) = title else { return };
-            {
-                let mut st = chat.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if chat.session_gen.load(Ordering::SeqCst) != generation || st.title.is_some() {
-                    return;
-                }
-                st.title = Some(title.clone());
-            }
-            service.emit_full_state();
-            // Saved as the session's name, so the history (here and in the terminal) shows it.
-            let mut eng_guard = service.lock_engine_of(&chat).await;
-            if chat.session_gen.load(Ordering::SeqCst) == generation {
-                if let Some(eng) = eng_guard.as_mut() {
-                    name_session(eng, &title);
-                    let path = session_path(eng);
-                    drop(eng_guard);
-                    let mut st = chat.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.session_path = path;
-                }
-            }
-        });
     }
 
     /// The folder Settings › Workspace applies to, and whether Orchestrate (whose built-in MCP
@@ -873,10 +803,10 @@ impl ChatServiceHandle {
             let summary = run_turn(eng, &engine_prompt, &mut ui, &cancel).await;
             let providers = provider_statuses(eng);
             let saved_to = session_path(eng);
+            let name = session_name(eng);
             // Saved under a new key: someone else (the terminal) saved this session meanwhile.
             let forked = saved_before.is_some() && saved_to != saved_before;
             chat.rewinding().read(eng);
-            drop(eng_guard);
 
             {
                 let mut c = chat
@@ -911,6 +841,7 @@ impl ChatServiceHandle {
                 st.busy = false;
                 st.providers = providers;
                 st.session_path = saved_to;
+                st.title = name;
                 if forked {
                     st.notes.push(String::from(
                         "This session was also continued elsewhere (in the terminal?), so this conversation now carries on as a new session. Both are in the history.",
@@ -933,12 +864,22 @@ impl ChatServiceHandle {
                     at_ms: None,
                     took_ms: None,
                 });
-                service.maybe_request_title(&chat, &st);
             }
             if let Some(tx) = &service.usage_signal {
                 let _ = tx.try_send(SourceId::ClaudeGatewayLog);
             }
             service.emit_full_state();
+            if let Some(eng) = eng_guard.as_mut() {
+                if let Some(named) = name_session_automatically(eng).await {
+                    let saved_to = session_path(eng);
+                    let mut st = chat.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    st.title = Some(named);
+                    st.session_path = saved_to;
+                    drop(st);
+                    service.emit_full_state();
+                }
+            }
+            drop(eng_guard);
             service.run_next_queued(&chat);
         });
     }
@@ -1057,7 +998,7 @@ impl ChatServiceHandle {
             st.gone_folder = None;
             st.messages.clear();
             chat.rewinding().reset(Vec::new());
-            Self::reset_title(chat, &mut st);
+            Self::reset_title(&mut st);
             st.session_path = None;
             st.notes.clear();
             st.active_route = None;
@@ -1189,6 +1130,7 @@ impl ChatServiceHandle {
         resume_session(eng, path, gone_folder.is_some())?;
         let (messages, logged) = transcript_logged(eng, || self.next_id());
         let saved_to = session_path(eng);
+        let name = session_name(eng).or(title);
         {
             let mut rewinding = chat.rewinding();
             rewinding.reset(logged);
@@ -1197,10 +1139,7 @@ impl ChatServiceHandle {
         drop(eng_guard);
         {
             let mut st = chat.state.lock().unwrap_or_else(PoisonError::into_inner);
-            Self::reset_title(chat, &mut st);
-            // A saved session already has its title; don't write another.
-            chat.title_asked.store(true, Ordering::SeqCst);
-            st.title = title;
+            st.title = name;
             st.gone_folder = gone_folder;
             st.messages = messages;
             st.notes.clear();
@@ -1287,6 +1226,28 @@ impl ChatServiceHandle {
         });
     }
 
+    /// Names the front chat's session (`/rename`), as the person's own name: it is saved with
+    /// the session and no automatic name replaces it. An empty `name` takes it away, and the
+    /// session is named automatically again. Waits for a running turn to end.
+    pub async fn rename_session(&self, name: String) -> Result<ChatSessionState, CommandError> {
+        let chat = self.front_chat();
+        let (title, saved_to) = {
+            let mut eng_guard = self.lock_engine_of(&chat).await;
+            let eng = eng_guard.as_mut().ok_or(CommandError::Internal)?;
+            rename_session(eng, Some(name.as_str()).filter(|n| !n.trim().is_empty()));
+            (session_name(eng), session_path(eng))
+        };
+        {
+            let mut st = chat.state.lock().unwrap_or_else(PoisonError::into_inner);
+            st.title = title;
+            if saved_to.is_some() {
+                st.session_path = saved_to;
+            }
+        }
+        self.emit_full_state();
+        Ok(self.state())
+    }
+
     /// Starts a new conversation (`/new`). A turn still running carries on behind it.
     pub async fn new_session(&self) -> Result<ChatSessionState, CommandError> {
         let chat = self.make_way()?;
@@ -1302,7 +1263,7 @@ impl ChatServiceHandle {
             st.messages.clear();
             chat.rewinding().reset(Vec::new());
             st.gone_folder = None;
-            Self::reset_title(&chat, &mut st);
+            Self::reset_title(&mut st);
             st.session_path = None;
             st.notes.clear();
             st.streaming_text.clear();

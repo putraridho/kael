@@ -918,12 +918,7 @@ impl TurnoutShell {
                     if let Some(l) = &mut this.live {
                         l.popup = None;
                         l.session_submenu = None;
-                        let current = l
-                            .custom_titles
-                            .get(&l.current_session_key())
-                            .cloned()
-                            .or_else(|| l.chat.title.clone())
-                            .unwrap_or_default();
+                        let current = l.chat.title.clone().unwrap_or_default();
                         let next_draft = if current.is_empty() {
                             "/rename ".to_owned()
                         } else {

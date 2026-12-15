@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
 use crate::domain::session::Sessions;
+use crate::domain::session_name::NameSource;
 use crate::domain::turn_record::{ShownEdit, ShownStep, TurnRecord, TurnShown};
 use jev_shared::ProviderId;
 
@@ -88,6 +89,8 @@ struct SessionsWire<'a> {
     log: Vec<TurnWire<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_source: Option<&'static str>,
     seen: BTreeMap<&'a str, usize>,
 }
 
@@ -128,7 +131,8 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
                 ok: r.ok,
             })
             .collect(),
-        name: sessions.name.as_deref(),
+        name: sessions.name(),
+        name_source: sessions.name_source().map(NameSource::as_str),
     }
 }
 
@@ -138,7 +142,6 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
 fn sessions_from_json(v: &Value) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
     let mut out = Sessions::default();
-    out.set_name(v.get("name").and_then(Value::as_str));
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
         for e in entries {
             let text = |k: &str| e.get(k).and_then(Value::as_str);
@@ -178,6 +181,7 @@ fn sessions_from_json(v: &Value) -> Sessions {
             }
         }
     }
+    out.restore_name(v.get("name").and_then(Value::as_str), v.get("name_source").and_then(Value::as_str).and_then(NameSource::parse));
     out
 }
 
@@ -245,8 +249,9 @@ mod tests {
             .map(|r| json!({ "prompt": r.prompt, "provider": r.provider.as_str(), "model": r.model, "reply": reply_cap.map_or_else(|| r.reply.clone(), |cap| truncate_chars(&r.reply, cap)), "tools": r.tools, "ok": r.ok }))
             .collect();
         let mut sessions = json!({ "ids": ids, "seen": seen, "log": log });
-        if let Some(name) = &s.name {
+        if let Some(name) = s.name() {
             sessions["name"] = json!(name);
+            sessions["name_source"] = json!(s.name_source().map(NameSource::as_str));
         }
         json!({
             "version": 1,
@@ -343,6 +348,26 @@ mod tests {
         s.set_name(Some("   "));
         assert_eq!(s.name(), None, "a blank name takes the name away");
         assert!(sessions_to_json(&s, Some(SAVED_REPLY_CHARS)).get("name").is_none());
+    }
+
+    #[test]
+    fn a_name_keeps_its_source_and_an_old_one_is_read_from_its_text() {
+        let mut s = Sessions::new();
+        s.record(TurnRecord { prompt: "review https://github.com/o/r/pull/9".into(), provider: ProviderId::Claude, model: "m".into(), reply: "ok".into(), tools: vec![], ok: true, shown: TurnShown::default() });
+        assert!(s.offer_name("Review r PR #9", NameSource::FirstMessage));
+        let json = sessions_to_json(&s, None);
+        assert_eq!(json["name_source"], "first_message");
+        let back = sessions_from_json(&json);
+        assert_eq!((back.name(), back.name_source()), (Some("Review r PR #9"), Some(NameSource::FirstMessage)));
+        assert!(back.wants_generated_name());
+        let mut old = json.clone();
+        old["name"] = json!("Review https://github");
+        old.as_object_mut().unwrap().remove("name_source");
+        assert_eq!(sessions_from_json(&old).name_source(), Some(NameSource::FirstMessage), "an old cut-off name is renamed");
+        old["name"] = json!("my review");
+        let kept = sessions_from_json(&old);
+        assert_eq!(kept.name_source(), Some(NameSource::Person), "an old name the person chose is kept");
+        assert!(!kept.wants_generated_name());
     }
 
     #[test]

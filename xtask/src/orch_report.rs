@@ -213,6 +213,61 @@ struct WorkerSummary {
     errors: Counter,
     models: Counter,
     median_wall_s: Option<f64>,
+    /// Failed attempts that reported no usage: a CLI was started and nothing came of it.
+    wasted: usize,
+    /// What the attempts used, in [`code_usage_cost`] units.
+    cost: f64,
+}
+
+/// What jev-code logs as `usage` (`input_tokens` already counts the cached part), in the same
+/// relative units as [`tokens_cost`]: uncached input 1, cached input 0.1, output 5. Unpriced by
+/// model, so it compares planner with workers by tokens, not by bill.
+fn code_usage_cost(usage: Option<&Value>) -> f64 {
+    let Some(usage) = usage.and_then(Value::as_object) else { return 0.0 };
+    let n = |k: &str| number(usage.get(k)).unwrap_or(0.0);
+    let cached = n("cached_input_tokens");
+    (n("input_tokens") - cached).max(0.0) * IN + cached * CACHE_READ + n("output_tokens") * OUT
+}
+
+/// What jev-code's turns cost (`code-turns.jsonl`): the planner's orchestrated turns, set against
+/// the workers' attempts, and the average of an ordinary turn for scale.
+struct PlannerSplit {
+    turns: usize,
+    planner: f64,
+    plain_turns: usize,
+    plain: f64,
+}
+
+fn planner_split(turns: &[Row]) -> PlannerSplit {
+    let orchestrated = |r: &&Row| r.get("orchestrated") == Some(&Value::Bool(true));
+    let planner: Vec<&Row> = turns.iter().filter(orchestrated).collect();
+    let plain: Vec<&Row> = turns.iter().filter(|r| !orchestrated(r)).collect();
+    let total = |rows: &[&Row]| rows.iter().map(|r| code_usage_cost(r.get("usage"))).sum();
+    PlannerSplit { turns: planner.len(), planner: total(&planner), plain_turns: plain.len(), plain: total(&plain) }
+}
+
+fn print_planner_split(out: &mut String, split: &PlannerSplit, workers: f64) {
+    if split.turns == 0 {
+        return;
+    }
+    let total = split.planner + workers;
+    let share = if total > 0.0 { split.planner / total } else { 0.0 };
+    let per_turn = |cost: f64, turns: usize| if turns > 0 { cost / turns as f64 } else { 0.0 };
+    let _ = writeln!(
+        out,
+        "jev-code orchestrated cost (units: uncached in 1, cached in 0.1, out 5): planner {} over {} turns, workers {}, planner share {}",
+        comma(split.planner, 0).trim(),
+        split.turns,
+        comma(workers, 0).trim(),
+        percent(share, 0).trim()
+    );
+    let _ = writeln!(
+        out,
+        "  per turn: orchestrated planner {}, ordinary turn {} ({} turns)",
+        comma(per_turn(split.planner, split.turns), 0).trim(),
+        comma(per_turn(split.plain, split.plain_turns), 0).trim(),
+        split.plain_turns
+    );
 }
 
 /// jev-code's worker attempts (`orchestration.jsonl`, one row per attempt) summed up: how many, how
@@ -231,6 +286,8 @@ fn worker_summary(rows: &[Row]) -> WorkerSummary {
         errors: Counter::default(),
         models: Counter::default(),
         median_wall_s: (!walls.is_empty()).then(|| median(&walls) / 1000.0),
+        wasted: rows.iter().filter(|r| !is_true(r, "ok") && !truthy(r.get("usage"))).count(),
+        cost: rows.iter().map(|r| code_usage_cost(r.get("usage"))).sum(),
     };
     for r in &rows {
         let landing = if truthy(r.get("landing")) { r["landing"].clone() } else { Value::from("unknown") };
@@ -253,6 +310,9 @@ fn print_workers(out: &mut String, s: &WorkerSummary) {
     let _ = writeln!(out, "  landed: {}", s.landings.repr_common());
     if !s.errors.0.is_empty() {
         let _ = writeln!(out, "  failed: {}", s.errors.repr_common());
+    }
+    if s.wasted > 0 {
+        let _ = writeln!(out, "  wasted: {} of {} attempts failed without using a token (a login, a permission or a folder, not the model)", s.wasted, s.attempts);
     }
     let _ = writeln!(out, "  models: {}", s.models.repr_common());
 }
@@ -474,7 +534,10 @@ fn run(o: &Options, out: &mut String) -> Result<i32, String> {
         let _ = writeln!(out, "planner models picked by Jev: {}", planners.repr_in_order());
     }
     let attempts: Vec<Row> = read_jsonl(&format!("{state}/orchestration.jsonl")).into_iter().filter(|r| at_least(r, "ts_ms", 1.0, since) && keep(r.get("session"))).collect();
-    print_workers(out, &worker_summary(&attempts));
+    let worker_totals = worker_summary(&attempts);
+    print_workers(out, &worker_totals);
+    let code_turns: Vec<Row> = read_jsonl(&format!("{state}/code-turns.jsonl")).into_iter().filter(|r| at_least(r, "ts_ms", 1.0, since) && keep(r.get("session"))).collect();
+    print_planner_split(out, &planner_split(&code_turns), worker_totals.cost);
 
     let _ = writeln!(out, "\norchestrated tasks with usage: {}", orch.len());
     if orch.is_empty() {
@@ -726,6 +789,51 @@ mod tests {
         assert_eq!(s.errors.repr_common(), "{'limit': 1}");
         assert_eq!(s.models.count(&json!("claude:claude-sonnet-5-5")), 3);
         assert_eq!(s.median_wall_s, Some(20.0));
+    }
+
+    #[test]
+    fn code_usage_cost_prices_cached_input_low_and_output_high() {
+        let usage = json!({"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 10});
+        assert_eq!(code_usage_cost(Some(&usage)), 200.0 + 80.0 + 50.0);
+        assert_eq!(code_usage_cost(Some(&Value::Null)), 0.0);
+        assert_eq!(code_usage_cost(None), 0.0);
+    }
+
+    #[test]
+    fn an_attempt_that_failed_without_usage_is_wasted() {
+        let usage = json!({"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 0});
+        let rows = [
+            attempt(json!({"ok": false, "error_kind": "auth", "usage": null})),
+            attempt(json!({"ok": false, "error_kind": "quota"})),
+            attempt(json!({"ok": false, "error_kind": "other", "usage": usage})),
+            attempt(json!({"usage": usage})),
+        ];
+        let s = worker_summary(&rows);
+        assert_eq!(s.wasted, 2, "a failure that used tokens, and a success, are not wasted");
+        assert_eq!(s.cost, 200.0);
+        let mut out = String::new();
+        print_workers(&mut out, &s);
+        assert!(out.contains("wasted: 2 of 4 attempts"), "{out}");
+    }
+
+    #[test]
+    fn the_planner_is_split_from_the_workers_and_from_ordinary_turns() {
+        let usage = json!({"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 0});
+        let turns = [
+            row(json!({"orchestrated": true, "usage": usage})),
+            row(json!({"orchestrated": true, "usage": usage})),
+            row(json!({"orchestrated": false, "usage": usage})),
+            row(json!({"usage": null})),
+        ];
+        let split = planner_split(&turns);
+        assert_eq!((split.turns, split.planner, split.plain_turns, split.plain), (2, 200.0, 2, 100.0));
+        let mut out = String::new();
+        print_planner_split(&mut out, &split, 200.0);
+        assert!(out.contains("planner 200 over 2 turns, workers 200, planner share 50%"), "{out}");
+        assert!(out.contains("orchestrated planner 100, ordinary turn 50 (2 turns)"), "{out}");
+        let mut none = String::new();
+        print_planner_split(&mut none, &planner_split(&[]), 0.0);
+        assert!(none.is_empty());
     }
 
     #[test]
