@@ -34,6 +34,7 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
     row.detail = a.detail.clone();
     row.verified = a.verified;
     row.cooldown = rt.cooldown_left(a.provider, now_ms).map(format_left);
+    row.off = rt.switched_off(a.provider);
     if a.provider == ProviderId::Gemini {
         row.via = Some(kael_providers::infrastructure::backend_factory::gemini_via().to_string());
     }
@@ -69,7 +70,9 @@ pub fn holds(rt: &Runtime, now_ms: u64) -> Vec<String> {
         .zip(rows)
         .filter_map(|(a, row)| {
             let p = a.provider;
-            if let Some(left) = rt.cooldown_left(p, now_ms) {
+            if row.off {
+                Some(format!("{p} is off (/providers {p} on)"))
+            } else if let Some(left) = rt.cooldown_left(p, now_ms) {
                 Some(format!("{p} cooling down for {}", format_left(left)))
             } else if rt.blocked.contains_key(&p) {
                 Some(format!("{p} blocked: {}", row.detail))

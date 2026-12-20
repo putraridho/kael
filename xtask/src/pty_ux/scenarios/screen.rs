@@ -293,7 +293,7 @@ fn the_status_line_follows_a_resize_in_the_middle_of_a_turn(w: &World) -> R {
 /// The row `/providers` prints for one provider (`● codex  codex  yes  plus  ready`).
 fn providers_line(p: &mut Pty, name: &str) -> R<String> {
     p.send("/providers\r")?;
-    let rx = re(&format!(r"(?m)^\s*[●◌○■?]\s+{name}\b.*$"));
+    let rx = re(&format!(r"(?m)^\s*[●◌○■?×]\s+{name}\b.*$"));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let text = p.visible();

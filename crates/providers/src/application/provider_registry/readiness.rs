@@ -95,6 +95,9 @@ impl Runtime {
     /// Why routing leaves `p` out, in words that name the rung; `None` when it may be used.
     /// A pinned provider gets this text as its error.
     pub fn exclusion(&self, p: ProviderId, now_ms: u64) -> Option<String> {
+        if self.switched_off(p) {
+            return Some(format!("you turned it off; /providers {p} on turns it back on"));
+        }
         if self.credit_unverified(p) {
             return Some("the account balance could not be verified; check the API key and connection, then /providers refresh".into());
         }

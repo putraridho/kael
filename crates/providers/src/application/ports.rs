@@ -19,6 +19,7 @@ use crate::domain::funding::Fundings;
 use crate::domain::handshake::Handshake;
 use crate::domain::readiness::{Readiness, ReadinessKey};
 use crate::domain::reset_time::cooldowns::Cooldowns;
+use crate::domain::switches::Switches;
 
 /// A boxed future the port hands back, so the trait stays object safe.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -54,7 +55,12 @@ pub trait ProviderHost: ReadinessHost {
     /// Context windows the machine's own backends report, filed under the backend that
     /// reported them; empty when none is known.
     fn reported_windows(&self) -> crate::domain::window_book::WindowBook;
-    fn cooldown_stamp(&self, path: &Path) -> Option<(std::time::SystemTime, u64)>;
+    /// When a saved file last changed (its time and size), so a watcher re-reads it only then.
+    fn file_stamp(&self, path: &Path) -> Option<(std::time::SystemTime, u64)>;
+    /// The providers the person turned off; every provider is on when nothing is saved.
+    fn load_switches(&self, path: &Path) -> Switches;
+    /// Replace the saved provider switches.
+    fn save_switches(&self, path: &Path, switches: &Switches) -> std::io::Result<()>;
     fn resolve_reset_time(&self, text: &str, zone: Option<&str>) -> Option<u64>;
     fn reset_zone_exists(&self, zone: &str) -> bool;
     /// Where plan readings are saved; `None` without a state directory.
