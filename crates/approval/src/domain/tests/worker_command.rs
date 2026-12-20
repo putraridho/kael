@@ -28,6 +28,9 @@ fn a_worker_runs_read_only_and_project_commands_inside_its_folder() {
         "git status && find . -name '*.rs'",
         "node --version",
         "cargo --version",
+        "RUSTFLAGS=\"-D warnings\" cargo test -p kael-turn infrastructure::audit_export::stream",
+        "RUSTFLAGS=\"-D warnings\" cargo test -p kael-turn domain::audit_export::schema && RUSTFLAGS=\"-D warnings\" cargo test -p kael-turn infrastructure::audit_export::encode",
+        "rg -n \"/audit|audit\\.jsonl|kael \" docs/guide.md | head -n 40",
     ] {
         assert!(worker_may_run(command), "{command}");
     }
@@ -64,6 +67,10 @@ fn a_worker_never_commits_uses_the_network_or_runs_what_a_person_must_allow() {
         "node --version x",
         "git status && git commit -m x",
         "rg foo && git add .",
+        "LD_PRELOAD=./x.so cargo test",
+        "PATH=/tmp cargo test",
+        "rg -e foo /etc",
+        "rg --files /etc",
     ] {
         assert!(!worker_may_run(command), "{command}");
     }
