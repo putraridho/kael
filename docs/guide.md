@@ -3,6 +3,18 @@
 The complete reference: every command, setting, log field and the data behind the routing
 defaults. For an overview, installation and quick start, see the [README](../README.md).
 
+## Getting started without coding
+
+Kael does not need a coding background. It works in any folder.
+
+1. Sign in to at least one provider (`claude auth login`, `codex login`). Run `kael doctor` to see which are ready and how to fix the rest.
+2. Open a terminal in the folder you want to work on and run `kael`.
+3. Describe what you want in plain words. Kael picks a model for each request and switches provider if one hits a usage limit.
+
+At the start of each session Kael prints a one-line hint (just type what you want, `/help`, `/undo`). Errors say what happened in plain words, then list the next steps under "Try:".
+
+Outside a git repository, Kael works, but `/undo` and the change summary are unavailable, and Codex and Gemini skip the folder. Run `git init` in the folder to turn them on.
+
 ## Overview
 
 Kael is an LLM router for coding agents, in Rust. It used to be called jev-code: the old
@@ -965,7 +977,7 @@ the failed model for the rest of the turn, so a turn always ends:
 | login failed or expired                                                                                          | the provider is skipped, with the command to log in     | blocked for the session                         |
 | the CLI refuses this folder, or is retired                                                                       | the provider is skipped                                 | blocked for the session                         |
 | refused access: HTTP 403, "permission denied", "forbidden", an organisation, region or account block             | the provider is skipped (`refused access`)              | nothing lasting; a new turn can retry it        |
-| network or server error: connection refused or reset, DNS, TLS, timeouts, "overloaded", HTTP 500/502/503/504/529 | that model is skipped (`hit a network or server error`) | nothing lasting                                 |
+| network or server error: connection refused or reset, DNS, TLS, timeouts, "overloaded", HTTP 500/502/503/504/529 | that model is skipped (`couldn't connect`) | nothing lasting                                 |
 | empty answer, stall, or an error nothing above recognises                                                        | that model is skipped                                   | empty answers and stalls feed the breaker below |
 | an answer saying its own environment stopped it (sandbox, permission, a cancelled tool call, no network, no tool) | the provider is skipped (`couldn't do it (sandbox)`)    | nothing lasting                                 |
 

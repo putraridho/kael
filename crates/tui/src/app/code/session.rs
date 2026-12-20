@@ -120,7 +120,7 @@ pub(super) fn startup(repl: &mut Repl, args: &Args, term: &Term, console: &Conso
     }
     if term.interactive() {
         if repl.console.front().is_none() {
-            console.out(&uifmt::truncate_to_width(&style.dim("/help commands  ·  Shift+Tab mode"), width));
+            console.out(&uifmt::truncate_to_width(&style.dim("Type what you want done  ·  /help commands  ·  Shift+Tab mode"), width));
         }
         if let Some(hint) = views::startup::first_run_hint_once(&repl.engine.runtime.avail, state_dir) {
             for line in hint.lines() {
