@@ -19,6 +19,7 @@ fn the_summary_comes_from_the_report() {
         model: Some("claude-sonnet-5-5".into()),
         requested_model: None,
         usage: Some(Usage { input_tokens: 45_000, cached_input_tokens: 40_000, output_tokens: 189, context_tokens: None, ..Usage::default() }),
+        attempt_usage: Vec::new(),
         attempts: 1,
         tool_calls: 0,
         changes: Some(ChangeSummary {

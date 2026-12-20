@@ -806,7 +806,10 @@ Kael session in its agents sidebar. `kael doctor` exits 1 when
 something is a Problem.
 
 `-p ... --output-format json` prints one JSON object on stdout
-(status, exit_code, answer, message, provider, model, attempts, elapsed_ms, usage, files).
+(status, exit_code, answer, message, provider, model, attempts, elapsed_ms, usage, attempts_usage,
+files). `usage` is the attempt that ended the turn; `attempts_usage` lists every attempt in order,
+failed ones included, each with its provider, model and tokens, so a script can add up what the
+whole turn used.
 `-p "..." --every 10m [--times 3]` runs the prompt again on a schedule (an interval such as
 `30s`, `2h`, `1d`, or a quoted five-field cron expression in UTC) until Ctrl-C; a failed run does
 not stop the loop.

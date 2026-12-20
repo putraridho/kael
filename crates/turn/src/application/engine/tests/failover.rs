@@ -30,6 +30,7 @@ async fn quota_cools_the_provider_reruns_the_same_prompt_and_skips_it_next_turn(
     assert_eq!(report.provider, Some(b));
     assert_eq!(report.text, "the answer");
     assert_eq!(report.attempts, 2);
+    assert_eq!(report.attempt_usage.iter().map(|u| u.provider).collect::<Vec<_>>(), vec![a, b], "the failed attempt's tokens are kept too");
     let s = r.started();
     assert_eq!(s.iter().map(|x| x.provider).collect::<Vec<_>>(), vec![a, b]);
     assert!(asked(&s[1].prompt).ends_with("Now the user says:\nadd a retry to the client"));
@@ -40,6 +41,7 @@ async fn quota_cools_the_provider_reruns_the_same_prompt_and_skips_it_next_turn(
 
     let again = r.turn("and add a test", want(TaskType::Feature)).await;
     assert_eq!(again.provider, Some(b));
+    assert_eq!(again.attempt_usage.len(), 1, "each turn lists only its own attempts");
     assert_eq!(r.started().iter().filter(|x| x.provider == a).count(), 1, "A is skipped next turn");
 }
 

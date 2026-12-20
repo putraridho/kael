@@ -165,5 +165,79 @@
       { "package": "jev-approval", "tests": ["a_worker_runs_read_only_and_project_commands_inside_its_folder", "a_worker_never_commits_uses_the_network_or_runs_what_a_person_must_allow", "a_worker_stays_inside_its_worktree"] }
     ],
     "prompt": "Delegated workers (jev-approval's `worker_may_run(command)`, crates/approval/src/domain/worker_command.rs) cannot search the project: `rg`, `find` and `fd` are refused, because no \"always\" rule can allow them safely (a rule for `find` would also allow `find -exec`). Since a worker's command is judged as typed, judge these directly. Allow a simple command (each segment of a `&&`/`|` chain, alongside the existing rules) when it only searches or reports a version:\n\n- `rg` without `--pre` or `--hostname-bin` (both run a program);\n- `find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fls`, `-fprint`, `-fprint0` or `-fprintf`;\n- `fd` (or `fdfind`) without `--exec`, or a short flag group containing `x` or `X`;\n- `<program> --version` with nothing else, where the program is a plain unquoted name (letters, digits, `_`, `-`, `.`), not a path such as `./build`.\n\nEverything else stays as it is: a command that leaves the worktree (an absolute path, `~`, `..`) is still refused, and so is a chain where any segment is refused (committing, adding, the network, ...).\n\nAdd tests."
+  },
+  {
+    "id": "images-blind-model-in-two-turns",
+    "kind": "feature",
+    "commit": "845e2546",
+    "hidden": [
+      "crates/catalog/src/domain/model_table/tests/catalog.rs",
+      "crates/turn/src/application/engine/tests/routing.rs"
+    ],
+    "checks": [
+      {
+        "package": "jev-catalog",
+        "tests": [
+          "only_deepseek_v4_pro_is_blind_to_attached_images"
+        ]
+      },
+      {
+        "package": "jev-turn",
+        "tests": [
+          "a_turn_with_images_never_goes_to_a_model_that_cannot_see_them"
+        ]
+      }
+    ],
+    "prompt": "DeepSeek's API replaces every image sent to the model deepseek-v4-pro with the text [Unsupported Image] (deepseek-flash does read images). As a first step, in jev-catalog, add `pub fn sees_images(spec: &ModelSpec) -> bool`, exported from the model table module next to `models` and `find`. deepseek-v4-pro is the only catalogued model it returns false for.\n\nAdd tests for it and keep the existing tests passing.",
+    "followups": [
+      "Now use it so jev-code never sends a turn with attached images to a model that cannot see them:\n\n- In jev-turn's model choice, when the turn has attached images, routing and failover skip models that cannot see them. With no images attached nothing changes.\n- When the person pinned a model that cannot see the attached images, the turn ends with NoRoute without starting any model, and its message contains \"cannot see the attached images\".\n\nAdd tests for the new behaviour and keep the existing tests passing."
+    ]
+  },
+  {
+    "id": "grok-reasoning-effort-in-two-turns",
+    "kind": "feature",
+    "commit": "40660cb2",
+    "hidden": [
+      "crates/backend/src/infrastructure/gemini/acp/tests/grok.rs",
+      "crates/backend/src/infrastructure/grok/grok_cli/tests/command.rs"
+    ],
+    "checks": [
+      {
+        "package": "jev-backend",
+        "tests": [
+          "a_set_effort_becomes_the_grok_session_option_before_the_prompt",
+          "an_effort_grok_refuses_fails_the_turn_with_its_reason",
+          "antigravity_never_gets_an_effort_option",
+          "a_set_effort_reaches_headless_grok_and_none_passes_nothing"
+        ]
+      }
+    ],
+    "prompt": "Grok turns ignore the reasoning effort chosen in jev-code. Start with the headless grok CLI backend (crates/backend/src/infrastructure/grok/grok_cli): when an effort is set with `set_effort`, pass `--reasoning-effort <effort.name()>`; with none set, pass nothing.\n\nAdd tests.",
+    "followups": [
+      "Now the other way of running Grok. ACP (`grok agent stdio`, crates/backend/src/infrastructure/gemini/acp.rs) takes no such flag. Add `Acp::set_effort(&mut self, effort: Effort)`. For `Agent::Grok`, after the session setup requests and before `session/prompt`, send `session/set_config_option` with params `{sessionId, configId: \"reasoning_effort\", value: <effort.name()>}`, wait for its result, then send the prompt. The effort stays set for later turns. If Grok answers that request with an error, the turn fails with that error, reported the way other ACP request errors are. Other agents (Antigravity) never get this option.\n\nAdd tests."
+    ]
+  },
+  {
+    "id": "markdown-tables-edge-cases-in-two-turns",
+    "kind": "frontend",
+    "commit": "64b796bb",
+    "hidden": [
+      "crates/tui/src/render/markdown/tests/tables.rs"
+    ],
+    "checks": [
+      {
+        "package": "jev-tui",
+        "tests": [
+          "a_pipe_inside_inline_code_stays_in_its_cell",
+          "a_table_without_outer_pipes_matches_the_piped_form",
+          "a_pipe_in_prose_keeps_inline_code_styled",
+          "malformed_tables_fall_back_to_prose"
+        ]
+      }
+    ],
+    "prompt": "jev-code renders Markdown tables in terminal replies (crates/tui/src/render/markdown.rs and markdown/table.rs), but only the simplest form. Make these work first:\n\n- A table written without the outer pipes (`name | n` / `--|--` / `alpha | 1`) renders exactly like the same table with them.\n- A `|` inside an inline code span, or escaped as `\\|`, does not split a cell; the cell shows `a|b` or `x | y`.\n\nAdd tests.",
+    "followups": [
+      "Two more cases for the same table rendering:\n\n- A line of prose that contains a pipe inside inline code is not a table, and its code span is still styled as code.\n- Something that looks like a table but is malformed (no delimiter row, a delimiter row with the wrong number of columns, rows wider than the header) falls back to prose, rendered with the normal inline styling.\n\nAdd tests."
+    ]
   }
 ]

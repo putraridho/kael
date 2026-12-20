@@ -21,6 +21,17 @@ pub struct Task {
     pub hidden: Vec<String>,
     pub checks: Vec<Check>,
     pub prompt: String,
+    /// Messages sent after `prompt` in the same conversation, one turn each, so a router can
+    /// switch provider mid-conversation and pay for it. The hidden tests run after the last.
+    #[serde(default)]
+    pub followups: Vec<String>,
+}
+
+impl Task {
+    /// Every message of the task, in order.
+    pub fn messages(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.prompt.as_str()).chain(self.followups.iter().map(String::as_str))
+    }
 }
 
 /// The tasks in `path`, only those named in `only` when it is not empty.

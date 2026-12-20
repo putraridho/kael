@@ -8,7 +8,7 @@ use std::str::FromStr;
 use serde::Serialize;
 
 use kael_changes::domain::file_change::FileChange;
-use kael_turn::application::turn_report::TurnReport;
+use kael_turn::application::turn_report::{AttemptUsage, TurnReport};
 use kael_session::domain::turn_status::TurnStatus;
 use crate::views::status_facts as views;
 
@@ -75,6 +75,22 @@ impl From<kael_shared::Usage> for UsageOut {
     }
 }
 
+/// One attempt's tokens: the model and what it used. A turn that failed over lists every
+/// attempt, so a script can add up what the whole turn cost and not only its last model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct AttemptOut {
+    provider: String,
+    model: String,
+    #[serde(flatten)]
+    usage: UsageOut,
+}
+
+impl From<&AttemptUsage> for AttemptOut {
+    fn from(a: &AttemptUsage) -> Self {
+        Self { provider: a.provider.as_str().to_string(), model: a.model.clone(), usage: a.usage.into() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct FileOut {
     path: String,
@@ -103,6 +119,9 @@ pub struct JsonResult {
     attempts: u32,
     elapsed_ms: u64,
     usage: Option<UsageOut>,
+    /// Every attempt's tokens, failed ones included; left out when the turn started no model.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attempts_usage: Vec<AttemptOut>,
     files: Vec<FileOut>,
 }
 
@@ -118,6 +137,7 @@ impl JsonResult {
             attempts: report.attempts,
             elapsed_ms,
             usage: report.usage.map(UsageOut::from),
+            attempts_usage: report.attempt_usage.iter().map(AttemptOut::from).collect(),
             files: report.changes.as_ref().map(|c| c.files.iter().map(FileOut::from).collect()).unwrap_or_default(),
         }
     }
@@ -143,6 +163,7 @@ mod tests {
             model: Some("claude-sonnet-5-5".into()),
             requested_model: None,
             usage: Some(Usage { input_tokens: 10, cached_input_tokens: 4, output_tokens: 2, context_tokens: None, ..Usage::default() }),
+            attempt_usage: Vec::new(),
             attempts: 1,
             tool_calls: 0,
             changes: None,
@@ -189,5 +210,20 @@ mod tests {
         let line = JsonResult::of(&report, 5).line();
         assert!(line.contains("\"input_tokens\":null") && line.contains("\"output_tokens\":null"), "{line}");
         assert!(line.contains("\"measurement\":\"unavailable\""), "{line}");
+    }
+
+    #[test]
+    fn a_turn_that_failed_over_lists_every_attempts_tokens() {
+        let mut r = report(TurnStatus::Answered, "done");
+        let used = |input, output| Usage { input_tokens: input, output_tokens: output, ..Usage::default() };
+        r.attempt_usage = vec![
+            AttemptUsage { provider: ProviderId::Claude, model: "claude-opus-5-5".into(), usage: used(900, 40) },
+            AttemptUsage { provider: ProviderId::Codex, model: "gpt-6-astra".into(), usage: used(1000, 60) },
+        ];
+        let line = JsonResult::of(&r, 5).line();
+        assert!(
+            line.contains("\"attempts_usage\":[{\"provider\":\"claude\",\"model\":\"claude-opus-5-5\",\"input_tokens\":900,\"cached_input_tokens\":0,\"output_tokens\":40},{\"provider\":\"codex\",\"model\":\"gpt-6-astra\",\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":60}]"),
+            "{line}"
+        );
     }
 }
