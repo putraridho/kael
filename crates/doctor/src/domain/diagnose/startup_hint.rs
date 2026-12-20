@@ -21,17 +21,17 @@ pub fn first_run_hint(avail: &[Availability]) -> Option<String> {
 
     let mut lines: Vec<String> = Vec::new();
     match ready {
-        0 => lines.push("No provider is ready yet, so nothing can run.".to_string()),
-        1 => lines.push("Only one provider is ready, so there is nothing to route between.".to_string()),
+        0 => lines.push("No AI account is connected yet, so Kael has nothing to answer with.".to_string()),
+        1 => lines.push("Only one AI account is connected, so Kael has nothing to switch between if it hits a limit.".to_string()),
         _ => {}
     }
     for a in half_configured {
         let first = fix_steps(a.provider, a.state, DEFAULT_ENV_PATH).into_iter().next().unwrap_or_default();
-        let why = if a.state == State::NoKey { "has no API key" } else { "is installed but not logged in" };
+        let why = if a.state == State::NoKey { "needs an API key" } else { "is installed but not signed in" };
         lines.push(format!("{} {why}: {first}", a.provider));
     }
     if ready == 0 && lines.len() == 1 {
-        lines.push("Run doctor for the install steps.".to_string());
+        lines.push("Run doctor for step-by-step setup help.".to_string());
     }
     Some(lines.join("\n"))
 }

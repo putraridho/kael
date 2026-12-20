@@ -33,6 +33,16 @@ kael
 - Use **`/orchestrate on`** to split multi-part tasks across parallel workers in isolated git worktrees.
 - Use **`/model`** to pin a model, or **`kael-claude`** to route inside stock Claude Code (Haiku / Sonnet / Opus).
 
+## New to the terminal?
+
+You don't need to be a developer. Kael works in any folder, including one of notes, documents or data.
+
+1. **Get one AI account signed in.** Install one of the provider apps and sign in. Claude Code needs a paid Claude plan; Codex and Grok also work on their free plans. `kael doctor` shows what is missing and the exact step to fix it.
+2. **Open a terminal in your folder** and type `kael`.
+3. **Ask in plain words**, for example "summarize the files in this folder" or "rename these files by date".
+
+Kael can still use a second account if the first hits its limit. Type `/help` inside Kael to see what you can do. In a folder without git, `/undo` is unavailable, and Codex and Gemini are skipped.
+
 ## Why Kael
 
 - **Use existing subscriptions.** Drives your installed, signed-in CLIs—no new API bill.

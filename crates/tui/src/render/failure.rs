@@ -38,7 +38,7 @@ fn login_hint(provider: &str) -> String {
 
 fn unusable_here_hint(provider: &str) -> String {
     match provider {
-        "codex" => "it needs a git repository here (run `git init`, or work in a repo)".into(),
+        "codex" => "it only works in folders tracked by git (optional: run `git init` here to allow it)".into(),
         "antigravity" | "gemini" => "it needs a trusted folder (run `agy` here once and trust it)".into(),
         _ => "it refuses to run in this directory".into(),
     }
@@ -141,7 +141,7 @@ fn stalled_text(provider: &str, model: &str) -> KindText {
         block_title: "Stopped answering",
         steps: vec![
             "Send it again, or split the task into smaller steps".into(),
-            "Raise `CODE_IDLE_TIMEOUT_SECS` if the work is just slow".into(),
+            "If the work is just slow, allow more time (advanced: raise `CODE_IDLE_TIMEOUT_SECS`)".into(),
         ],
     }
 }
@@ -168,9 +168,9 @@ fn unsupported_text(provider: &str) -> KindText {
 
 fn network_text(provider: &str, model: &str) -> KindText {
     KindText {
-        inline: format!("{provider}:{model} hit a network or server error"),
+        inline: format!("{provider}:{model} couldn't connect"),
         hint: None,
-        block_title: "Network or server error",
+        block_title: "Connection problem",
         steps: vec!["Check your connection, then send it again".into(), "See what can run now: `/providers`".into()],
     }
 }
@@ -193,8 +193,8 @@ fn tool_denied_text(provider: &str, model: &str) -> KindText {
         hint: None,
         block_title: "A tool was denied",
         steps: vec![
-            "Allow the tool with `CODE_ALLOWED_TOOLS` (e.g. \"Bash(python3 *)\")".into(),
-            "Or run in an interactive session, where you are asked".into(),
+            "Run it in a regular Kael session, where Kael asks you before a tool runs".into(),
+            "Or allow the tool ahead of time (advanced: `CODE_ALLOWED_TOOLS`, e.g. \"Bash(python3 *)\")".into(),
         ],
     }
 }
@@ -518,7 +518,7 @@ mod tests {
             (ErrorKind::Auth, "deepseek", "x", None, false, "◌ deepseek needs a valid API key: add `DEEPSEEK_API_KEY` to ~/.kael.env"),
             (ErrorKind::Empty, "codex", "gpt", to, false, "✗ codex:gpt gave an empty answer → trying codex · gpt-6.1-sol"),
             (ErrorKind::Stalled, "codex", "gpt", to, false, "✗ codex:gpt stopped answering → trying codex · gpt-6.1-sol"),
-            (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it needs a git repository here (run `git init`, or work in a repo) → trying claude · sonnet"),
+            (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it only works in folders tracked by git (optional: run `git init` here to allow it) → trying claude · sonnet"),
             (ErrorKind::UnusableHere, "gemini", "x", None, false, "✗ gemini can't run in this directory: it needs a trusted folder (run `agy` here once and trust it)"),
             (ErrorKind::Other, "grok", "g5", Some(("claude", "sonnet")), false, "✗ grok:g5 failed → trying claude · sonnet"),
             (quota(), "claude", "opus", to, true, "■ claude hit its limit · back at 5pm → trying codex · gpt-6.1-sol (partial output discarded)"),
@@ -639,9 +639,9 @@ mod tests {
     #[test]
     fn new_failure_kinds_have_their_own_words() {
         use ErrorKind::{Denied, Network, ToolDenied};
-        assert_eq!(failover_note("codex", "gpt", &Network, Some(("claude", "sonnet")), false, OFF), "✗ codex:gpt hit a network or server error → trying claude · sonnet");
+        assert_eq!(failover_note("codex", "gpt", &Network, Some(("claude", "sonnet")), false, OFF), "✗ codex:gpt couldn't connect → trying claude · sonnet");
         assert_eq!(failover_note("grok", "g5", &Denied, None, false, OFF), "✗ grok:g5 refused access");
-        assert!(error_block(&Network, "connection refused", &next_steps_for(&Network, "codex"), OFF).starts_with("✗ Network or server error\n  connection refused\n  Try:\n    • Check your connection"));
+        assert!(error_block(&Network, "connection refused", &next_steps_for(&Network, "codex"), OFF).starts_with("✗ Connection problem\n  connection refused\n  Try:\n    • Check your connection"));
         assert!(error_block(&Denied, "HTTP 403", &next_steps_for(&Denied, "codex"), OFF).contains("Check that your codex account or organisation allows this model"));
         assert!(error_block(&ToolDenied, "stopped", &next_steps_for(&ToolDenied, "claude"), OFF).starts_with("✗ A tool was denied"));
     }

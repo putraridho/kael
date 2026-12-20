@@ -18,7 +18,7 @@ fn non_git_folder_warns_with_the_reason_and_fix() {
     i.in_git_repo = Some(false);
     let c = diagnose(&i).checks.into_iter().find(|c| c.id == "git-repo").unwrap();
     assert!(c.detail.contains("Codex and Gemini") && c.detail.contains("/undo"));
-    assert_eq!(c.fix[0], "git init");
+    assert!(c.fix[0].contains("git init"));
 }
 
 #[test]

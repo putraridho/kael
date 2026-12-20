@@ -84,7 +84,7 @@ fn the_first_run_hint_is_shown_once_per_machine() {
     let dir = temp_dir("first-run");
     let one_ready = vec![av(Claude, State::Ready), av(Codex, State::NotInstalled)];
     let hint = first_run_hint_once(&one_ready, Some(&dir)).expect("first time");
-    assert!(hint.contains("Only one provider is ready"), "{hint}");
+    assert!(hint.contains("Only one AI account is connected"), "{hint}");
     assert!(dir.join(FIRST_RUN_MARKER).exists());
     assert_eq!(first_run_hint_once(&one_ready, Some(&dir)), None, "never again");
 

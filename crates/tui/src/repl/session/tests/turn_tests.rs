@@ -44,7 +44,7 @@ async fn a_turn_whose_every_model_failed_names_each_one_and_why() {
     assert_eq!(report.status, TurnStatus::NoRoute, "{}", report.message);
     r.repl.finish(&report, elapsed);
     let e = r.err.text();
-    assert!(e.contains("hit a network or server error"), "{e}");
+    assert!(e.contains("couldn't connect"), "{e}");
     assert!(e.contains("✗ No model could finish this turn\n  Tried claude ") && e.contains(" (network)\n"), "{e}");
     assert!(e.contains("`/providers`"), "{e}");
     assert_eq!(r.out.text(), "");
