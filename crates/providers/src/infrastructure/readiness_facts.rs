@@ -26,6 +26,7 @@ pub fn cli_bin(provider: ProviderId) -> String {
         ProviderId::Codex => "codex".to_string(),
         ProviderId::Gemini => super::backend_factory::gemini_via().to_string(),
         ProviderId::Grok => "grok".to_string(),
+        ProviderId::Uncensored => "claude".to_string(),
     }
 }
 
@@ -44,7 +45,7 @@ fn login_path(provider: ProviderId, bin: &str) -> Option<&'static str> {
         (ProviderId::Gemini, "agy") => Some(".gemini/antigravity-cli"),
         (ProviderId::Gemini, _) => Some(".gemini/oauth_creds.json"),
         (ProviderId::Grok, _) => Some(".grok/auth.json"),
-        (ProviderId::DeepSeek, _) => None,
+        (ProviderId::DeepSeek | ProviderId::Uncensored, _) => None,
     }
 }
 

@@ -9,6 +9,17 @@ pub enum Tier {
     Top,
 }
 
+impl Tier {
+    /// How a tier is written in lists and route notes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Tier::Top => "top",
+            Tier::Everyday => "everyday",
+            Tier::Light => "light",
+        }
+    }
+}
+
 /// How using a model is paid for. A model the user's plan does not cover must not be
 /// picked silently, because it spends real money rather than a subscription quota.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,7 +33,7 @@ pub enum Billing {
 }
 
 /// One model the router knows about.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSpec {
     pub provider: ProviderId,
     pub id: &'static str,

@@ -41,6 +41,13 @@ impl Engine {
 
     /// Ask Jev. The only network call of a turn before the CLI starts.
     pub(super) async fn judge(&self, prompt: &str, ui: &mut dyn Ui) -> Judged {
+        if self.uncensored_asked() {
+            return if self.enabled {
+                Judged::Providers(None)
+            } else {
+                Judged::Legacy(CodeWant { tier: self.sticky.tier.unwrap_or(1), confident: false, reason: "uncensored turn (Jev not asked)".into(), signals: Value::Null.into() })
+            };
+        }
         let recent_raw = self.sessions.recent_context(3, 300);
         let previous_raw = self.previous.as_ref().map(|(p, r)| format!("{p}\n{r}")).unwrap_or_default();
         let everything = format!("{prompt}\n{recent_raw}\n{previous_raw}");

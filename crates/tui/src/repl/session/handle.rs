@@ -51,6 +51,7 @@ impl Repl {
                 self.console.out(&format!("  orchestrate: {}", on_off(on)));
             }
             Command::ShowOrchestrate => self.show_orchestrate(),
+            Command::UncensoredModel(model) => self.uncensored_model(model).await,
             Command::Verify(None) => self.console.out(&format!("  verify: {}", self.engine.verify_mode().label())),
             Command::Verify(Some(mode)) => {
                 self.engine.set_verify_mode(mode);

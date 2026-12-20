@@ -16,6 +16,7 @@ mod routing;
 mod turn_log;
 mod bench_turn;
 mod trial;
+mod uncensored;
 
 /// What the user asked, without the note every non-Claude prompt ends with.
 fn asked(prompt: &str) -> &str {
@@ -195,7 +196,7 @@ fn rig_in(dir: PathBuf, states: &[(ProviderId, State)], script: &'static str) ->
     let avail = states.iter().map(|(p, s)| availability(*p, *s)).collect();
     let router = Router::new(TypeSafe::with_url("k", "http://127.0.0.1:1"), 1.0);
     let scripts: Arc<Mutex<HashMap<ProviderId, &'static str>>> = Arc::new(Mutex::new(
-        [Claude, Codex, Gemini, Grok, DeepSeek].into_iter().map(|p| (p, script)).collect(),
+        kael_shared::ALL_PROVIDERS.into_iter().map(|p| (p, script)).collect(),
     ));
     let started = Arc::new(Mutex::new(Vec::new()));
     let attached = Arc::new(Mutex::new(Vec::new()));
@@ -266,6 +267,7 @@ fn want(task: TaskType) -> ProviderWant {
         edit_p: 0.3,
         continues_p: 0.9,
         correction_p: None,
+        uncensored_p: 0.0,
         orchestration: kael_judgment::domain::orchestration::Orchestration::default(),
         security_keywords: Security::None,
         signals: json!({ "task": task.as_str() }).into(),

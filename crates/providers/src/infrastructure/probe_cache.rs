@@ -102,6 +102,9 @@ pub fn fingerprint(lookup: &dyn Fn(&str) -> Option<String>) -> u64 {
     }
     lookup("DEEPSEEK_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
     lookup("XAI_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
+    for host in kael_catalog::domain::uncensored::HOSTS {
+        kael_catalog::domain::uncensored::key_of(*host, lookup).is_some().hash(&mut h);
+    }
     h.finish()
 }
 

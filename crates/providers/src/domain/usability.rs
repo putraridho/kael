@@ -11,12 +11,13 @@ use crate::domain::availability::{Availability, State};
 use crate::domain::reset_time::cooldowns::Cooldowns;
 
 /// Models billed as extra credits are allowed exactly when the Claude plan includes them
-/// (Max and Ultra). Per-token models are allowed exactly when DeepSeek is Ready, because
-/// configuring its key is the user's agreement to pay per token.
+/// (Max and Ultra). Per-token models are allowed exactly when a per-token provider (DeepSeek,
+/// or an uncensored host) is Ready, because configuring its key is the user's agreement to pay
+/// per token; another provider's per-token models stay out because it is not Ready.
 pub fn allowances_for(avail: &[Availability]) -> Allowances {
     Allowances {
         credits: claude_plan_includes_fable(avail),
-        per_token: deepseek_ready(avail),
+        per_token: per_token_ready(avail),
     }
 }
 
@@ -37,8 +38,8 @@ fn claude_plan_includes_fable(avail: &[Availability]) -> bool {
     })
 }
 
-fn deepseek_ready(avail: &[Availability]) -> bool {
-    avail.iter().any(|a| a.provider == ProviderId::DeepSeek && a.state == State::Ready)
+fn per_token_ready(avail: &[Availability]) -> bool {
+    avail.iter().any(|a| matches!(a.provider, ProviderId::DeepSeek | ProviderId::Uncensored) && a.state == State::Ready)
 }
 
 /// The models a turn may go to: those of Ready providers (narrowed by the login's

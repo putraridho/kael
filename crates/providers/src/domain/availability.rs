@@ -26,6 +26,7 @@ pub mod host;
 pub mod mise;
 pub mod render;
 pub mod retry;
+pub mod uncensored;
 #[cfg(test)]
 mod tests;
 pub mod usable;
@@ -95,14 +96,15 @@ where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability>,
 {
-    let (claude, deepseek, codex, gemini, grok) = tokio::join!(
+    let (claude, deepseek, codex, gemini, grok, uncensored) = tokio::join!(
         capped(PROBE_CAP, ProviderId::Claude, probe(ProviderId::Claude)),
         capped(PROBE_CAP, ProviderId::DeepSeek, probe(ProviderId::DeepSeek)),
         capped(PROBE_CAP, ProviderId::Codex, probe(ProviderId::Codex)),
         capped(PROBE_CAP, ProviderId::Gemini, probe(ProviderId::Gemini)),
         capped(PROBE_CAP, ProviderId::Grok, probe(ProviderId::Grok)),
+        capped(PROBE_CAP, ProviderId::Uncensored, probe(ProviderId::Uncensored)),
     );
-    vec![claude, deepseek, codex, gemini, grok]
+    vec![claude, deepseek, codex, gemini, grok, uncensored]
 }
 
 /// Run one probe under `cap`. A probe that hangs must not delay startup, and "could

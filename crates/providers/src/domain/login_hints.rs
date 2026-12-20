@@ -16,6 +16,7 @@ pub fn install_hint(provider: ProviderId) -> &'static str {
         ProviderId::Grok => {
             "Install the Grok CLI: see the vendor's install page (if `grok` is a lazy mise wrapper, running `grok` once installs it)"
         }
+        ProviderId::Uncensored => "Uncensored mode runs the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
     }
 }
 
@@ -29,7 +30,7 @@ pub fn login_command(provider: ProviderId) -> Option<&'static str> {
         ProviderId::Codex => Some("codex login"),
         ProviderId::Gemini => Some("agy"),
         ProviderId::Grok => Some("grok"),
-        ProviderId::DeepSeek => None,
+        ProviderId::DeepSeek | ProviderId::Uncensored => None,
     }
 }
 
@@ -43,6 +44,7 @@ pub fn login_instruction(provider: ProviderId) -> String {
     match (provider, login_command(provider)) {
         (ProviderId::Gemini | ProviderId::Grok, Some(cmd)) => format!("run `{cmd}` and sign in"),
         (_, Some(cmd)) => format!("run `{cmd}`"),
+        (ProviderId::Uncensored, None) => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
         (_, None) => format!("add `DEEPSEEK_API_KEY` to {DEFAULT_ENV_PATH}"),
     }
 }
@@ -72,5 +74,19 @@ pub fn login_target(provider: ProviderId) -> &'static str {
         ProviderId::Gemini => "agy",
         ProviderId::Grok => "grok",
         ProviderId::DeepSeek => "DeepSeek: check DEEPSEEK_API_KEY",
+        ProviderId::Uncensored => "uncensored turns: check the host's key",
     }
+}
+
+/// The keys uncensored turns' hosts take, as a message names them: `` `OATHBREAKER_API_KEY` or `NANOGPT_API_KEY` ``.
+pub fn uncensored_keys() -> String {
+    kael_catalog::domain::uncensored::HOSTS.iter().map(|h| format!("`{}`", h.key_setting)).collect::<Vec<_>>().join(" or ")
+}
+
+/// What to add to the key file for each of uncensored turns' hosts, one step a host.
+pub fn uncensored_key_steps(env_path: &str) -> Vec<String> {
+    kael_catalog::domain::uncensored::HOSTS
+        .iter()
+        .map(|h| format!("Add {}=<key> to {env_path} to use {} (billed per token by {})", h.key_setting, h.label, h.label))
+        .collect()
 }

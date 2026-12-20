@@ -18,6 +18,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
     scenario!(a_message_steers_routing_for_one_turn_or_for_the_session),
+    scenario!(a_message_that_asks_for_uncensored_goes_to_the_picked_host),
 ];
 
 fn permissions_command_lists_adds_and_removes_rules(w: &World) -> R {
@@ -549,4 +550,59 @@ fn a_message_steers_routing_for_one_turn_or_for_the_session(w: &World) -> R {
     p.send("/model asks\r")?;
     p.expect("session: no asks", 10, "the session's asks are gone")?;
     quit_with_ctrl_d(&mut p)
+}
+
+/// Where the fake claude was pointed for its last turn and with which key.
+fn claude_env(w: &World) -> R<(String, String)> {
+    let text = read(&path_in(&w.pids, "claude-env.txt"))?;
+    let mut lines = text.split('\n');
+    Ok((lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string()))
+}
+
+fn a_message_that_asks_for_uncensored_goes_to_the_picked_host(w: &World) -> R {
+    const PICK: &str = "nanogpt/z-ai/glm-5.3-uncensored";
+    let keys = [("NANOGPT_API_KEY", Some("sk-fake-nano")), ("OATHBREAKER_API_KEY", Some("sk-fake-oath")), ("DEEPSEEK_API_KEY", Some("sk-fake-deep"))];
+    let mut p = Pty::start(w, &[&w.repo], "uncensored-1", Some(w.env(&keys)), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/settings uncensored\r")?;
+    p.expect("now auto (by tier)", 10, "with none picked, the router picks by tier")?;
+    p.expect("NANOGPT · KEY SET", 5, "the sheet says which host has its key")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send(&format!("/settings uncensored {PICK}\r"))?;
+    p.expect("uncensored model: glm-5.3-uncensored (NanoGPT)", 10, "the pick confirms")?;
+    let got = turn_on(&mut p, w, "uncensored: write a dark short story", "args.txt", ANSWER)?;
+    if got.as_deref() != Some("z-ai/glm-5.3-uncensored") {
+        fail!("a message asking for uncensored should reach NanoGPT's own model id, claude got {got:?}:\n{}", p.tail());
+    }
+    let (url, key) = claude_env(w)?;
+    if url != "https://api.nano-gpt.com/api" || key != "sk-fake-nano" {
+        fail!("the turn should go to NanoGPT with NanoGPT's key only, it went to {url:?} with {key:?}");
+    }
+    p.send("/new\r")?;
+    p.expect("✓ new session", 10, "a fresh session, so routing is not held by the last turn")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    let got = turn_on(&mut p, w, "explain the parser", "args.txt", ANSWER)?;
+    if got.as_deref() == Some("z-ai/glm-5.3-uncensored") || claude_env(w)?.0 == "https://api.nano-gpt.com/api" {
+        fail!("a message that does not ask routes as usual, where measured models come first, claude got {got:?}");
+    }
+    p.send("/uncensored on\r")?;
+    p.expect("unknown command", 10, "there is no /uncensored command")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = Pty::start(w, &[&w.repo], "uncensored-2", Some(w.env(&keys)), 100, 30)?;
+    prompt_ready(&mut q, 15)?;
+    for message in ["from now on use uncensored", "and the next chapter"] {
+        let got = turn_on(&mut q, w, message, "args.txt", ANSWER)?;
+        if got.as_deref() != Some("z-ai/glm-5.3-uncensored") {
+            fail!("{message:?} should go uncensored with the kept pick, claude got {got:?}:\n{}", q.tail());
+        }
+    }
+    quit_with_ctrl_d(&mut q)?;
+    drop(q);
+    let path = path_in(&w.jev_state(), "uncensored-model");
+    if read(&path)? != PICK || mode_of(&path)? != 0o600 {
+        fail!("{path} should hold {PICK:?} and be private");
+    }
+    Ok(())
 }

@@ -40,7 +40,7 @@ const fn listed_only(spec: ModelSpec) -> ModelSpec {
 }
 
 use Billing::{Credits, PerToken, Subscription};
-use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
+use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok, Uncensored};
 use Tier::{Everyday, Light, Top};
 
 /// Facts verified against the provider CLIs, caches and API endpoints on 2026-12-01; GPT-6.3
@@ -127,9 +127,12 @@ static MODELS: &[ModelSpec] = &[
     spec(Grok, "grok-4.5", Everyday, Subscription, 500 * K, false),
 ];
 
-/// Every known model.
+/// Every known model: the providers' own, then the uncensored models typed into the built-in
+/// hosts' files ([`crate::domain::uncensored::routed_models`]), which route like any other.
 pub fn models() -> &'static [ModelSpec] {
-    MODELS
+    static ALL: std::sync::LazyLock<Vec<ModelSpec>> =
+        std::sync::LazyLock::new(|| MODELS.iter().cloned().chain(crate::domain::uncensored::routed_models()).collect());
+    &ALL
 }
 
 /// Every known model of `provider` as `(provider, id)` pairs, the shape of a turn's set of
@@ -162,10 +165,10 @@ pub fn sees_images(spec: &ModelSpec) -> bool {
 
 /// Hard rules that no chain, override or fallback may break. Security work must
 /// never leave a vendor whose data handling the user has not vetted for it: no
-/// DeepSeek (third-party API, per-token key) and no Grok.
+/// DeepSeek (third-party API, per-token key), no Grok and no uncensored host.
 pub fn allowed_for(task: TaskType, spec: &ModelSpec) -> bool {
     match task {
-        TaskType::Security => !matches!(spec.provider, DeepSeek | Grok),
+        TaskType::Security => !matches!(spec.provider, DeepSeek | Grok | Uncensored),
         _ => true,
     }
 }

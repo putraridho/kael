@@ -10,6 +10,7 @@ mod compose;
 mod context;
 pub(super) mod pickers;
 mod setup;
+pub(crate) mod uncensored;
 
 
 /// `/init`: what the agent is asked to do.

@@ -52,6 +52,8 @@ mod quality_retry;
 mod session_commands;
 mod session_naming;
 mod trial;
+mod uncensored;
+pub use uncensored::uncensored_blocker;
 pub use session_naming::Naming;
 pub use trial::{fresh_draw, Coin};
 #[cfg(test)]
@@ -124,6 +126,9 @@ pub struct Engine {
     /// `/orchestrate`: off until asked for, because a planner plus workers costs more
     /// than one model on a small task.
     orchestrate: bool,
+    /// The uncensored model picked in `/settings`, for turns that ask for uncensored (see
+    /// [`uncensored`]); `None` takes the first one on a host whose key is set.
+    uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     /// Where the delegate tool is; `None` means orchestration cannot attach it.
     orch_setup: Option<Setup>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).

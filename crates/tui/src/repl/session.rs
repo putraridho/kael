@@ -92,7 +92,7 @@ impl Repl {
     }
 
     /// Keep an on/off setting the person just chose (`/orchestrate`, `/provider`).
-    fn remember_flag(&self, flag: crate::app::preferences::Flag, on: bool, what: &str) {
+    pub(in crate::repl) fn remember_flag(&self, flag: crate::app::preferences::Flag, on: bool, what: &str) {
         self.remember_pref(what, |dir| crate::app::preferences::save_flag(dir, flag, on));
     }
 

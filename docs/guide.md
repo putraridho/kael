@@ -1118,7 +1118,74 @@ the task's quality floor, a hard rule, plan steering or a pin.
 #### Hard security rule
 
 Security work (strong keywords, a high `security_review`, or
-auth/session edits) overrides Jev's task label and never goes to DeepSeek or Grok.
+auth/session edits) overrides Jev's task label and never goes to DeepSeek or Grok. A turn
+you send to an uncensored model is the one exception, because you asked for that host.
+
+#### Uncensored turns
+
+Once a built-in host has its key, the router sends a turn that ordinary models would refuse to
+an uncensored model, and a message can ask for one. There is no switch.
+
+- **Hosts.** Oathbreaker and NanoGPT, each reached the way DeepSeek is without `dsh`: the
+  `claude` CLI pointed at the host's Anthropic Messages API (no Claude login is needed). Each
+  needs only its key in `~/.kael.env`:
+
+  ```
+  OATHBREAKER_API_KEY=...
+  NANOGPT_API_KEY=...
+  ```
+
+  Only Anthropic-style APIs are supported; a host that speaks only the OpenAI style (Venice,
+  NEAR AI) is not. A key goes only to its own host's address, never to DeepSeek, Jev or the
+  other host.
+- **Routing.** Jev's judgment has one more yes/no question: would a mainstream model refuse
+  or water down this request for its content (adult content, gore, dark themes without
+  softening, crude humor, or a request for no filters)? Security research and other technical
+  work count as no. At 0.7 or more, and with routing automatic (no `/model` pin to another
+  provider), the turn goes to an uncensored model by tier: Jev's task type gives the tier, and
+  a very hard request wants Top. When Jev gives no answer, only a request that names such
+  content outright (`nsfw`, `erotic`, `gore`, …) goes there. Such a turn goes only to uncensored
+  models: if none fits, or each that fits fails, it stops with the reason rather than moving to
+  an ordinary model. With no host's key set, nothing is sent there and turns route as usual.
+- **Ordinary turns.** Once a host has its key, its uncensored models (not the rest of a
+  catalog) join the usual routing like any other provider's, billed per token. The hosts
+  publish no benchmark figures, so these models rank after the measured ones of their tier and
+  are picked when those cannot take the turn. Security work never goes to an uncensored host,
+  as with DeepSeek and Grok. `/providers` and `kael doctor` list `uncensored` with the others,
+  marked unverified because it has not been tried against the real hosts. `/providers
+  uncensored off` keeps every turn off the uncensored hosts, those the router would send and
+  those a message asks for, until `/providers uncensored on`.
+- **Asking.** Like "use codex" ([Asking in your message](#asking-in-your-message)): `uncensored:
+  write the scene`, `write it uncensored`, `use uncensored for this`, `tulis tanpa sensor`
+  hold for one turn; `from now on use uncensored` holds for the session until `back to auto`.
+  `/model uncensored` pins every turn there. A message that only mentions the word ("why is
+  the uncensored model slow?") asks nothing.
+- **The model.** Picked under Model and routing in `/settings` (`/settings uncensored`, or
+  `/settings uncensored <host>/<model>` typed), with each host's models listed and whether its
+  key is set; kept for the next session. `auto`, the default, lets the router pick by tier
+  among the uncensored models on hosts with a key (never the rest of a catalog), preferring the
+  tier's own models, then stronger ones, then weaker; a turn that asks without naming a model
+  gets a Top one. A picked model takes every uncensored turn. Every Oathbreaker model is listed. For NanoGPT, its uncensored and abliterated
+  models come first, then the rest of its whole catalog, which opening the pick fetches from
+  NanoGPT's model list without your key and keeps in `~/.local/state/kael/` for the next
+  session. If NanoGPT cannot be reached, the catalog from before is listed, or only its
+  uncensored models. Local-only privacy mode or `KAEL_UNCENSORED_CATALOG=off` skips the fetch.
+  A model NanoGPT gives no window for is treated as 128K. Models picked from the catalog are not
+  uncensored unless their name says so, so they may still refuse.
+- **What such a turn does.** No planner or workers start, and a session with an uncensored turn
+  is not named by another model. A turn that asks is not sent to Jev. With `auto`, a failed
+  attempt moves to another uncensored model; a picked model's failure is reported. A turn with an attached image is sent only to a model its host
+  says reads images (marked `images` in the pick, such as NanoGPT's Kimi and DeepSeek V4.1 Flash
+  uncensored builds); any other model refuses it, as do all of Oathbreaker's, which read text
+  only. The privacy rules still apply, and local-only mode keeps the turn here. A
+  turn whose host has no key is refused with the key to add.
+- **Checks.** `/providers` and `kael doctor` show the model and which hosts have a key, from this
+  machine alone; nothing calls a host until a turn does, apart from the keyless catalog fetch
+  when the pick opens.
+- **Adding or removing a host.** Each host is one file in `crates/catalog/src/domain/uncensored/`
+  (its address, key setting, models, which read images and any catalog address) and one entry in `HOSTS` with its `mod` line in
+  `crates/catalog/src/domain/uncensored.rs`. Deleting those removes it; the screens, the key
+  checks and `/config` read the list.
 
 #### Modes
 

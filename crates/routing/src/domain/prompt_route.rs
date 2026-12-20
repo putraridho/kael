@@ -64,7 +64,7 @@ impl Avoided {
         match pin {
             Pin::Auto => false,
             Pin::Model(p, id) => self.covers(*p, id),
-            Pin::Provider(p) => models().iter().filter(|m| m.provider == *p).all(|m| self.covers(m.provider, m.id)),
+            Pin::Provider(p) => every_model_of(*p).all(|id| self.covers(*p, id)),
         }
     }
 }
@@ -96,6 +96,14 @@ pub fn runs(pin: &Pin, provider: ProviderId, id: &str) -> bool {
         Pin::Provider(p) => *p == provider,
         Pin::Model(p, model) => *p == provider && model == id,
     }
+}
+
+/// The routed models of `provider`, or for one the catalog lists none of (uncensored turns), the
+/// provider itself as one nameless model, so "all of them" is never true of nothing.
+pub(crate) fn every_model_of(provider: ProviderId) -> impl Iterator<Item = &'static str> {
+    let ids: Vec<&'static str> = models().iter().filter(|m| m.provider == provider).map(|m| m.id).collect();
+    let ids = if ids.is_empty() { vec![""] } else { ids };
+    ids.into_iter()
 }
 
 /// Whose model `id` is, from its name: `claude-opus-5-5-high` is Claude's whoever serves it.

@@ -60,6 +60,7 @@ fn provider_questions(with_previous: bool, with_sequence: bool) -> Value {
         Q_SECURITY: security_review_question(),
         Q_HARD: very_hard_question(),
         Q_MULTI_PART: multi_part_question(),
+        Q_UNCENSORED: uncensored_question(),
     });
     if with_previous {
         q[Q_CORRECTION] = is_correction_question();
@@ -82,7 +83,9 @@ fn provider_state(request: &str, recent_context: &str, previous: Option<(&str, &
 }
 
 /// Turn the batch's `answers` into a [`ProviderWant`]. An unknown task type name is an
-/// error rather than a guess: the caller falls back to its current model. The `sequential`
+/// error rather than a guess: the caller falls back to its current model. The `uncensored`
+/// answer only ever moves a turn to an uncensored model, so when it cannot be read it counts
+/// as no. The `sequential`
 /// answer is the exception: it only feeds the orchestration veto, so when it cannot be read
 /// the judgment keeps every other signal, has no veto information, and the decision log
 /// says why (`sequential_error`).
@@ -98,12 +101,14 @@ fn decode_provider_want(answers: &Value, request: &str, with_previous: bool, wit
     let sequential_error = sequential.as_ref().and_then(|r| r.as_ref().err()).map(|e| format!("{e:#}"));
     let orchestration = Orchestration::judged(decode_noul(answers, Q_MULTI_PART)?, sequential.and_then(Result::ok));
     let correction_p = if with_previous { Some(decode_noul(answers, Q_CORRECTION)?) } else { None };
+    let uncensored_p = decode_noul(answers, Q_UNCENSORED).unwrap_or(0.0);
     let security_keywords = security_level(request);
     let mut signals = json!({
         "task": task.as_str(), "task_confidence": task_answer.confidence,
         "very_hard_p": very_hard_p, "security_p": security_p, "edit_p": edit_p,
         "continues_p": continues_p, "multi_part_p": orchestration.multi_part_p,
         "sequential_p": orchestration.sequential_p, "orch_vetoed": orchestration.vetoed, "correction_p": correction_p,
+        "uncensored_p": uncensored_p,
         "security": format!("{security_keywords:?}").to_lowercase(),
     });
     if let Some(e) = sequential_error {
@@ -117,6 +122,7 @@ fn decode_provider_want(answers: &Value, request: &str, with_previous: bool, wit
         edit_p,
         continues_p,
         correction_p,
+        uncensored_p,
         orchestration,
         security_keywords,
         signals: signals.into(),

@@ -66,6 +66,9 @@ pub struct ProviderWant {
     pub continues_p: f64,
     /// P(the message reacts to the previous answer as wrong); `None` with no previous turn.
     pub correction_p: Option<f64>,
+    /// P(an ordinary model would refuse or water down the request for its content), which
+    /// sends the turn to an uncensored model when a host has its key.
+    pub uncensored_p: f64,
     /// Jev's orchestration judgment: P(the request is a large task that splits into separate
     /// pieces), the signal orchestration triggers on (`ORCH_TRIGGER_P`), and the sequence
     /// veto. Asked in the same single batch.

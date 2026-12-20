@@ -49,7 +49,7 @@ fi
 pkg_args() { for name in "$@"; do printf -- '-p %s ' "$name"; done; }
 
 echo '==> Preparing hermetic environment'
-unset JEV_API_KEY TYPESAFE_API_KEY DEEPSEEK_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+unset JEV_API_KEY TYPESAFE_API_KEY DEEPSEEK_API_KEY GEMINI_API_KEY GOOGLE_API_KEY OATHBREAKER_API_KEY NANOGPT_API_KEY
 unset GOOGLE_GENAI_USE_VERTEXAI GOOGLE_GENAI_USE_GCA CARGO_TARGET_DIR JEV_TRIAL
 for name in ${!ANTHROPIC_@}; do
     unset "$name"

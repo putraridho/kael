@@ -23,6 +23,7 @@ impl Repl {
         let mut text = uifmt::providers_table(&rows, style, self.console.width());
         let mut notes: Vec<String> = self.engine.runtime.readiness_views(self.now()).into_iter().map(|view| view.line).collect();
         notes.extend(self.engine.runtime.overrides.notes.iter().map(|note| format!("override: {note}")));
+        notes.push(self.uncensored_note());
         for note in &notes {
             text.push_str(&format!("\n  {}", style.dim(note)));
         }

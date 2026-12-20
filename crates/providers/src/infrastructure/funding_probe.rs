@@ -27,7 +27,7 @@ pub fn detect_one(facts: &dyn AccountFacts, provider: ProviderId) -> Funding {
         ProviderId::Codex => codex(facts),
         ProviderId::Gemini => gemini(facts),
         ProviderId::Grok => grok(facts),
-        ProviderId::DeepSeek => Access { api_key: true, ..Access::default() },
+        ProviderId::DeepSeek | ProviderId::Uncensored => Access { api_key: true, ..Access::default() },
     };
     Funding::from_access(access)
 }

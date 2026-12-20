@@ -63,6 +63,15 @@ fn orchestrate_toggle() {
 }
 
 #[test]
+fn the_uncensored_model_is_picked_under_settings() {
+    assert_eq!(parse("/settings uncensored"), Command::UncensoredModel(None));
+    assert_eq!(parse("/settings uncensored nanogpt/z-ai/glm-5.3-uncensored"), Command::UncensoredModel(Some("nanogpt/z-ai/glm-5.3-uncensored".into())));
+    assert!(matches!(parse("/settings uncensored a b"), Command::Invalid(m) if m.contains("/settings uncensored")));
+    assert!(matches!(parse("/settings files"), Command::Ext(_)), "other /settings words stay as they were");
+    assert!(matches!(parse("/uncensored on"), Command::Unknown { .. }), "there is no /uncensored command");
+}
+
+#[test]
 fn panel_takes_one_name() {
     assert_eq!(parse("/panel"), Command::Panel(None));
     assert_eq!(parse("/panel team"), Command::Panel(Some("team".into())));

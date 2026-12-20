@@ -148,7 +148,7 @@ impl RouteIntent {
         }
         let ruled_out = match standing {
             Pin::Auto => false,
-            Pin::Provider(p) => models().iter().filter(|m| m.provider == *p).all(|m| self.rules_out(m.provider, m.id)),
+            Pin::Provider(p) => crate::domain::prompt_route::every_model_of(*p).all(|id| self.rules_out(*p, id)),
             Pin::Model(p, id) => self.rules_out(*p, id),
         };
         ruled_out.then_some(Pin::Auto)
