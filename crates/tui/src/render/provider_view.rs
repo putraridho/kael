@@ -13,6 +13,8 @@ pub enum ProviderStatus {
     NotInstalled,
     NotLoggedIn,
     NoKey,
+    /// Logged in, but the plan cannot use this CLI and gives no free use of it.
+    NoPlan,
     Unknown,
 }
 
@@ -23,6 +25,7 @@ impl ProviderStatus {
             Self::NotInstalled => "not installed",
             Self::NotLoggedIn => "not logged in",
             Self::NoKey => "no key",
+            Self::NoPlan => "no plan",
             Self::Unknown => "unknown",
         }
     }
@@ -75,7 +78,7 @@ pub(crate) fn status_mark(status: ProviderStatus, cooling: bool) -> (&'static st
     match (status, cooling) {
         (ProviderStatus::Ready, false) => ("●", Role::Ink),
         (ProviderStatus::Ready, true) => ("■", Role::Alert),
-        (ProviderStatus::NotLoggedIn | ProviderStatus::NoKey, _) => ("◌", Role::Decide),
+        (ProviderStatus::NotLoggedIn | ProviderStatus::NoKey | ProviderStatus::NoPlan, _) => ("◌", Role::Decide),
         (ProviderStatus::NotInstalled, _) => ("○", Role::Faint),
         (ProviderStatus::Unknown, _) => ("?", Role::Faint),
     }
@@ -112,7 +115,7 @@ pub(crate) fn columns(r: &AvailRow) -> [String; 3] {
         _ => one_line(r.via.as_deref().unwrap_or(&r.provider)),
     };
     let login = match r.status {
-        ProviderStatus::Ready => "yes",
+        ProviderStatus::Ready | ProviderStatus::NoPlan => "yes",
         ProviderStatus::NotLoggedIn => "no",
         ProviderStatus::Unknown => "?",
         ProviderStatus::NotInstalled | ProviderStatus::NoKey => "—",

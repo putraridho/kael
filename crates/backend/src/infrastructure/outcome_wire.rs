@@ -14,6 +14,7 @@ pub fn error_kind_name(kind: &ErrorKind) -> &'static str {
         ErrorKind::NotEntitled => "not_entitled",
         ErrorKind::Auth => "auth",
         ErrorKind::OutOfCredit => "out_of_credit",
+        ErrorKind::PlanExcluded => "plan_excluded",
         ErrorKind::Empty => "empty",
         ErrorKind::Stalled => "stalled",
         ErrorKind::UnusableHere => "unusable_here",

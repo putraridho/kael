@@ -18,6 +18,10 @@ pub enum ErrorKind {
     /// Balance", an HTTP 402). Every model of that provider fails the same way until the
     /// account is topped up, so a turn fails over and the provider is held.
     OutOfCredit,
+    /// The account's plan does not include this CLI at all, so every model fails the same way
+    /// until the plan or the login changes (Codex on a ChatGPT plan without Codex in the CLI:
+    /// "To use Codex with your ChatGPT plan, upgrade to Plus"). The provider is held.
+    PlanExcluded,
     /// The CLI finished with an empty answer.
     Empty,
     /// No output for the whole idle timeout.
@@ -58,6 +62,6 @@ impl ErrorKind {
     /// than that the work went wrong. Such a failure costs no retry: the provider or model
     /// is left out and the next one is tried.
     pub fn unavailable(&self) -> bool {
-        matches!(self, Self::Quota { .. } | Self::ModelQuota { .. } | Self::NotEntitled | Self::Auth | Self::OutOfCredit | Self::UnusableHere | Self::Unsupported)
+        matches!(self, Self::Quota { .. } | Self::ModelQuota { .. } | Self::NotEntitled | Self::Auth | Self::OutOfCredit | Self::PlanExcluded | Self::UnusableHere | Self::Unsupported)
     }
 }

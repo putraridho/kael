@@ -24,6 +24,23 @@ pub fn decide_grok(f: GrokFacts) -> Availability {
     }
 }
 
+/// The plan a Grok login's `tier` claim names (grok-build's own tier numbers). `None` for a
+/// number this build does not know, so an unknown plan is never guessed. A free login is still
+/// usable: it gets a free allowance per model, and Kael leaves a model out when it is spent.
+pub fn grok_plan_of_tier(tier: u64) -> Option<&'static str> {
+    Some(match tier {
+        0 => "free",
+        1 => "supergrok",
+        2 => "x_basic",
+        3 => "x_premium",
+        4 => "x_premium_plus",
+        5 => "supergrok_heavy",
+        6 => "supergrok_lite",
+        7 => "supergrok_plus",
+        _ => return None,
+    })
+}
+
 /// What `grok models` said, asked only of an installed CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrokListing {

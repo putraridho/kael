@@ -29,6 +29,7 @@ pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<F
         State::NotInstalled => (Severity::Info, format!("{name} is not installed"), fix_steps(a.provider, a.state, env_path)),
         State::NotLoggedIn => (Severity::Warn, format!("{name} is installed but not logged in"), fix_steps(a.provider, a.state, env_path)),
         State::NoKey => (Severity::Warn, format!("{name} has no API key"), fix_steps(a.provider, a.state, env_path)),
+        State::NoPlan => (Severity::Warn, format!("{name} is logged in, but its plan cannot use it"), fix_steps(a.provider, a.state, env_path)),
         State::Unknown => (Severity::Warn, format!("{name}: could not tell if it is usable"), fix_steps(a.provider, a.state, env_path)),
     };
     fix.dedup();
@@ -84,6 +85,7 @@ pub(super) fn fix_steps(provider: ProviderId, state: State, env_path: &str) -> V
         State::Ready => Vec::new(),
         State::NotInstalled => [install_steps(provider), login_steps(provider, env_path)].concat(),
         State::NotLoggedIn | State::NoKey => login_steps(provider, env_path),
+        State::NoPlan => [vec![format!("Upgrade the {provider} plan, or log in with an account whose plan includes it")], login_steps(provider, env_path)].concat(),
         State::Unknown => unknown_steps(provider),
     }
 }

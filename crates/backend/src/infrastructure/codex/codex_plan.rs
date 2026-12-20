@@ -103,15 +103,28 @@ struct RpcResponse {
 #[serde(rename_all = "camelCase")]
 struct RpcResult {
     rate_limits: Option<RateLimits>,
+    /// The service's own word on whether the plan may still be used now (`false` once a free
+    /// or paid allowance is used up), which the percentages alone may not show.
+    ordinary_usage_allowed: Option<bool>,
 }
 
-/// Parse one stdout line of `codex app-server` for the `account/rateLimits/read` response.
+/// Parse one stdout line of `codex app-server` for the `account/rateLimits/read` response. When
+/// the service says the plan may not be used now, the reading is full whatever its percentages
+/// say, so routing and workers leave Codex until the window resets.
 pub fn plan_from_rate_limits_response(line: &str) -> Option<PlanUsage> {
     let resp: RpcResponse = serde_json::from_str(line).ok()?;
     if resp.id != Some(RATE_LIMITS_ID) {
         return None;
     }
-    plan_from_limits(resp.result?.rate_limits?)
+    let result = resp.result?;
+    let plan = result.rate_limits.and_then(plan_from_limits);
+    if result.ordinary_usage_allowed != Some(false) {
+        return plan;
+    }
+    Some(match plan {
+        Some(plan) => PlanUsage { utilization: 1.0, ..plan },
+        None => PlanUsage::single("plan", 1.0, None),
+    })
 }
 
 /// Ask `codex app-server` for its current rate limits (no tokens spent). Used when rollout
@@ -288,6 +301,18 @@ mod tests {
         let root = temp_dir();
         assert!(latest_plan_in(&root.join("missing")).is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_plan_the_service_no_longer_allows_reads_as_used_up() {
+        let line = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1795508228}},"ordinaryUsageAllowed":false}}"#;
+        let plan = plan_from_rate_limits_response(line).unwrap();
+        assert_eq!((plan.window.as_str(), plan.utilization, plan.resets_at), ("seven_day", 1.0, Some(1795508228)));
+        let bare = plan_from_rate_limits_response(r#"{"id":2,"result":{"ordinaryUsageAllowed":false}}"#).unwrap();
+        assert_eq!(bare.utilization, 1.0);
+        let allowed = plan_from_rate_limits_response(r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":300}},"ordinaryUsageAllowed":true}}"#).unwrap();
+        assert_eq!(allowed.utilization, 0.4);
+        assert!(plan_from_rate_limits_response(r#"{"id":2,"result":{"ordinaryUsageAllowed":true}}"#).is_none());
     }
 
     #[test]

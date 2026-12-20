@@ -17,6 +17,7 @@ fn status_of(state: State) -> ProviderStatus {
         State::NotInstalled => ProviderStatus::NotInstalled,
         State::NotLoggedIn => ProviderStatus::NotLoggedIn,
         State::NoKey => ProviderStatus::NoKey,
+        State::NoPlan => ProviderStatus::NoPlan,
         State::Unknown => ProviderStatus::Unknown,
     }
 }

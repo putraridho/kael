@@ -216,6 +216,25 @@ use crate::application::provider_registry::BlockReason;
     }
 
     #[test]
+    fn a_plan_without_the_cli_keeps_the_provider_out_but_a_limit_on_one_model_does_not() {
+        let ready = |p| Availability { provider: p, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true };
+        let mut rt = Runtime::for_tests(vec![ready(ProviderId::Claude), ready(ProviderId::Codex)]);
+        let model = some_model(ProviderId::Codex);
+        let mut excluded = HashSet::new();
+        let limit = TurnError::new(ErrorKind::ModelQuota { resets_at: Some("5:00 PM".into()) }, "You've hit your usage limit for GPT-6 Sol. Switch to another model now");
+        rt.react(ProviderId::Codex, model.id, &limit, &mut excluded, 1_000).unwrap();
+        assert!(rt.usable(2_000).has_provider(ProviderId::Codex), "a limit on one model leaves Codex's other models");
+        assert!(rt.cooldowns.active(ProviderId::Codex, 2_000).is_none());
+
+        let err = TurnError::new(ErrorKind::PlanExcluded, "To use Codex with your ChatGPT plan, upgrade to Plus");
+        let note = rt.react(ProviderId::Codex, model.id, &err, &mut excluded, 3_000).unwrap();
+        assert!(note.contains("your plan does not include it") && note.contains("trying the next model"), "{note}");
+        assert!(catalog::models().iter().filter(|m| m.provider == ProviderId::Codex).all(|m| excluded.contains(&(m.provider, m.id.to_string()))));
+        assert!(!rt.usable(4_000).has_provider(ProviderId::Codex), "held for later turns");
+        assert!(rt.exclusion(ProviderId::Codex, 4_000).is_some_and(|why| why.contains("plan does not include")), "{:?}", rt.exclusion(ProviderId::Codex, 4_000));
+    }
+
+    #[test]
     fn a_balance_that_cannot_pay_keeps_the_provider_out_before_any_attempt() {
         use crate::domain::credit::Credit;
         let ready = |p| Availability { provider: p, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true };

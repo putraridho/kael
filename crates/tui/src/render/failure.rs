@@ -101,6 +101,18 @@ fn auth_text(provider: &str) -> KindText {
     }
 }
 
+fn plan_excluded_text(provider: &str) -> KindText {
+    KindText {
+        inline: format!("{provider} is not part of your plan"),
+        hint: None,
+        block_title: "Not part of your plan",
+        steps: vec![
+            format!("Upgrade the {provider} plan, or log in with an account whose plan includes it, then `/providers refresh`"),
+            "Use another provider now: `/model auto` or `/model <provider>`".into(),
+        ],
+    }
+}
+
 fn out_of_credit_text(provider: &str) -> KindText {
     KindText {
         inline: format!("{provider} has no credit left"),
@@ -221,6 +233,7 @@ fn kind_text(kind: &ErrorKind, provider: &str, model: &str) -> KindText {
         ErrorKind::NotEntitled => entitlement_text(provider, model),
         ErrorKind::Auth => auth_text(provider),
         ErrorKind::OutOfCredit => out_of_credit_text(provider),
+        ErrorKind::PlanExcluded => plan_excluded_text(provider),
         ErrorKind::Empty => empty_text(provider, model),
         ErrorKind::Stalled => stalled_text(provider, model),
         ErrorKind::UnusableHere => unusable_here_text(provider),
@@ -443,6 +456,11 @@ pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: 
             }
             (None, ProviderStatus::NotInstalled) => details.push(format!("{name}: not installed")),
             (None, ProviderStatus::Unknown) => details.push(format!("{name}: could not be checked")),
+            (None, ProviderStatus::NoPlan) => {
+                details.push(format!("{name}: its plan cannot use it"));
+                steps.push(format!("Upgrade the {name} plan, or log in with an account whose plan includes it"));
+                fixable = true;
+            }
         }
     }
     if task.trim() == "security" {

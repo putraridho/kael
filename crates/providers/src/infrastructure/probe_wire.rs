@@ -65,6 +65,26 @@ pub(super) fn parse_agy_acp_models(line: &str) -> Option<Vec<String>> {
     (!models.is_empty()).then_some(models)
 }
 
+/// The plan of a saved Grok login: the `tier` claim of a token in `auth.json`. Only the token's
+/// claims are decoded (never checked or kept), and only the plan name leaves this function.
+pub(super) fn grok_plan_from_auth(auth_json: &str) -> Option<String> {
+    fn tokens(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) if s.split('.').count() == 3 => out.push(s.clone()),
+            Value::Array(items) => items.iter().for_each(|i| tokens(i, out)),
+            Value::Object(map) => map.values().for_each(|i| tokens(i, out)),
+            _ => {}
+        }
+    }
+    let auth: Value = serde_json::from_str(auth_json).ok()?;
+    let mut found = Vec::new();
+    tokens(&auth, &mut found);
+    found.iter().find_map(|token| {
+        let claims: Value = serde_json::from_slice(&decode_base64url(token.split('.').nth(1)?)?).ok()?;
+        crate::domain::availability::grok::grok_plan_of_tier(claims.get("tier")?.as_u64()?).map(str::to_string)
+    })
+}
+
 pub(super) fn codex_plan_from_auth(auth_json: &str) -> Option<String> {
     let auth: Value = serde_json::from_str(auth_json).ok()?;
     let payload = auth.pointer("/tokens/id_token")?.as_str()?.split('.').nth(1)?;
@@ -76,6 +96,31 @@ pub(super) fn codex_plan_from_auth(auth_json: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grok_login_says_its_plan_through_its_tokens_tier() {
+        let jwt = |claims: &str| {
+            let b64 = |s: &str| {
+                const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+                let bytes = s.as_bytes();
+                let mut out = String::new();
+                for chunk in bytes.chunks(3) {
+                    let n = chunk.iter().enumerate().fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+                    for i in 0..=chunk.len() {
+                        out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                    }
+                }
+                out
+            };
+            format!("{}.{}.sig", b64(r#"{"alg":"none"}"#), b64(claims))
+        };
+        let auth = |claims: &str| format!(r#"{{"session":{{"access_token":"{}","refresh_token":"opaque"}}}}"#, jwt(claims));
+        assert_eq!(grok_plan_from_auth(&auth(r#"{"sub":"u","tier":0}"#)).as_deref(), Some("free"));
+        assert_eq!(grok_plan_from_auth(&auth(r#"{"tier":7}"#)).as_deref(), Some("supergrok_plus"));
+        assert_eq!(grok_plan_from_auth(&auth(r#"{"tier":99}"#)), None, "an unknown tier is not guessed");
+        assert_eq!(grok_plan_from_auth(&auth(r#"{"sub":"u"}"#)), None);
+        assert_eq!(grok_plan_from_auth("not json"), None);
+    }
 
     #[test]
     fn claude_json_status_logged_in_with_plan() {
