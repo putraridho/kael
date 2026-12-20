@@ -76,6 +76,12 @@ pub trait ProviderHost: ReadinessHost {
     fn fetch_gemini_plan(&self) -> BoxFuture<Option<PlanUsage>> {
         Box::pin(std::future::ready(None))
     }
+    /// Antigravity's latest quota reading for Gemini plus whether third-party (`3p-*`) quota
+    /// is exhausted. Defaults to [`Self::fetch_gemini_plan`] with third-party exhaustion false.
+    fn fetch_gemini_usage(&self) -> BoxFuture<Option<(PlanUsage, bool)>> {
+        let fut = self.fetch_gemini_plan();
+        Box::pin(async move { fut.await.map(|p| (p, false)) })
+    }
     /// DeepSeek's remaining balance and whether the account can still pay; `None` on any failure.
     fn fetch_credit(&self, key: String) -> BoxFuture<Option<Credit>>;
     /// A short label for `PLANS` when `provider` is routed through a custom controller (such as

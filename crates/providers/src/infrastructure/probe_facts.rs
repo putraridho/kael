@@ -261,6 +261,16 @@ impl ProviderHost for SystemProbes {
         })
     }
 
+    fn fetch_gemini_usage(&self) -> BoxFuture<Option<(PlanUsage, bool)>> {
+        Box::pin(async {
+            if cfg!(test) {
+                return None;
+            }
+            let bin = super::backend_factory::agy_bin_in_use()?;
+            kael_backend::infrastructure::gemini::agy_plan::fetch_usage(&bin).await
+        })
+    }
+
     fn fetch_credit(&self, key: String) -> BoxFuture<Option<crate::domain::credit::Credit>> {
         Box::pin(async move { super::deepseek_balance::fetch_deepseek_balance(&key).await.as_ref().map(super::deepseek_balance::credit_of) })
     }
