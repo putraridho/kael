@@ -1,7 +1,7 @@
 //! `cargo xtask baseline`: run a fixed task set on fixed providers and record what happened.
 //!
 //! Each task is a tiny self-contained repo with a check (its unit tests, or the facts a read-only
-//! answer must name). Every run is one `jev-code -p --output-format json` turn in a fresh scratch
+//! answer must name). Every run is one `kael -p --output-format json` turn in a fresh scratch
 //! copy, so arms are comparable:
 //!
 //! ```text
@@ -18,8 +18,8 @@
 //!
 //! `run` spends real quota (one full agentic turn per run); without `--yes` it only prints the plan.
 //! It is resumable: runs already in `DIR/runs.jsonl` are skipped. `auto` is the router. The binary is
-//! `jev-code` on PATH, or `JEV_CODE_BIN`. The tasks' own checks are Python unittests: they are the
-//! fixture the model works on, not tooling.
+//! `kael` on PATH, or `KAEL_BIN` (or the older `JEV_CODE_BIN`). The tasks' own checks are Python
+//! unittests: they are the fixture the model works on, not tooling.
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -212,7 +212,7 @@ pub(crate) fn run_timed(command: &mut Command, cwd: &Path, timeout: Duration) ->
     Ok(status.map(|s| Finished { stdout, stderr, code: s.code() }))
 }
 
-/// One `jev-code -p` turn: the parsed JSON report (or a failure shell) and the wall seconds.
+/// One `kael -p` turn: the parsed JSON report (or a failure shell) and the wall seconds.
 fn turn(binary: &str, arm: &str, prompt: &str, cwd: &Path) -> (Value, f64) {
     let mut argv: Vec<&str> = vec!["--mode", "edit", "--output-format", "json", "-p", prompt];
     if arm != "auto" {
@@ -568,7 +568,7 @@ pub fn main(args: &[String]) -> anyhow::Result<i32> {
             return Ok(2);
         }
     };
-    let binary = std::env::var("JEV_CODE_BIN").unwrap_or_else(|_| "jev-code".to_string());
+    let binary = crate::util::kael_binary();
     let result = match cmd.as_str() {
         "plan" => plan(&parsed).map(|todo| {
             println!("{} turns: {}", todo.len(), todo.iter().map(|(a, t, r)| format!("{a}/{t}#{r}")).collect::<Vec<_>>().join(", "));
@@ -588,7 +588,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A fake jev-code: the `good` arm fixes `calc.py` and answers the explain task; any other arm fails on a limit.
+    /// A fake kael: the `good` arm fixes `calc.py` and answers the explain task; any other arm fails on a limit.
     const FAKE: &str = r#"#!/bin/sh
 arm=auto
 prompt=""
@@ -629,7 +629,7 @@ fi
     #[test]
     fn a_fake_jev_code_is_driven_and_resumed() {
         let tmp = scratch("fake");
-        let fake = tmp.join("fake-jev-code");
+        let fake = tmp.join("fake-kael");
         std::fs::write(&fake, FAKE).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fake = fake.display().to_string();

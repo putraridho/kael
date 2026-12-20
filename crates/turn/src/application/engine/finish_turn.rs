@@ -69,6 +69,7 @@ impl Engine {
             model,
             requested_model,
             usage: Some(out.usage),
+            attempt_usage: Vec::new(),
             attempts,
             tool_calls,
             changes: None,

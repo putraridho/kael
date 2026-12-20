@@ -9,10 +9,10 @@ use kael_routing::domain::track_record::TrackRecords;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_shared::domain::acceptance::{judge, rework_of, Evidence, Prior, Quality};
 use kael_shared::application::deferred::Deferred;
-use kael_shared::Usage;
+use kael_shared::{ProviderId, Usage};
 use crate::application::cancel::Cancel;
 use crate::application::ports::Ui;
-use crate::application::turn_report::TurnReport;
+use crate::application::turn_report::{AttemptUsage, TurnReport};
 use crate::application::verify::verify;
 use crate::domain::outcomes::{spent_tokens, Outcomes};
 use crate::domain::turn_check::{ran_check, ToolStep};
@@ -56,6 +56,8 @@ pub(super) struct QualityState {
     /// Of the turn in progress: tokens over all its attempts, the task type, and the failed
     /// tool calls of the attempt that ended it.
     pub(super) spent: u64,
+    /// The same tokens attempt by attempt, with the model of each, for the turn's report.
+    pub(super) attempt_usage: Vec<AttemptUsage>,
     pub(super) task: String,
     pub(super) tool_errors: u32,
     /// The tool calls and results of the attempt that answered.
@@ -85,6 +87,7 @@ impl Default for QualityState {
             told: None,
             prior: None,
             spent: 0,
+            attempt_usage: Vec::new(),
             task: String::new(),
             tool_errors: 0,
             steps: Vec::new(),
@@ -101,6 +104,7 @@ impl Default for QualityState {
 impl QualityState {
     pub(super) fn begin_turn(&mut self) {
         self.spent = 0;
+        self.attempt_usage.clear();
         self.task.clear();
         self.tool_errors = 0;
         self.steps.clear();
@@ -111,8 +115,9 @@ impl QualityState {
         self.answer_checked = false;
     }
 
-    pub(super) fn add_spend(&mut self, usage: &Usage) {
+    pub(super) fn add_spend(&mut self, provider: ProviderId, model: &str, usage: &Usage) {
         self.spent = self.spent.saturating_add(spent_tokens(usage));
+        self.attempt_usage.push(AttemptUsage { provider, model: model.to_string(), usage: *usage });
     }
 }
 

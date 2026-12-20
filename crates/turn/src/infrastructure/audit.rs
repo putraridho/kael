@@ -136,6 +136,7 @@ mod tests {
             message: String::new(),
             requested_model: None,
             usage: None,
+            attempt_usage: Vec::new(),
             changes: None,
             verification: None,
             quality: Quality::default(),

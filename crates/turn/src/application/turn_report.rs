@@ -6,6 +6,14 @@ use kael_session::domain::turn_status::TurnStatus;
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_shared::domain::acceptance::Quality;
 use crate::domain::verification::Verification;
+/// The tokens one attempt of a turn used, and the model that used them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptUsage {
+    pub provider: ProviderId,
+    pub model: String,
+    pub usage: Usage,
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnReport {
     pub status: TurnStatus,
@@ -25,6 +33,9 @@ pub struct TurnReport {
     /// The model Kael asked for, when the provider served a different one (`model`).
     pub requested_model: Option<String>,
     pub usage: Option<Usage>,
+    /// What every attempt of the turn used, in order, failed and retried ones included
+    /// (`usage` is only the one that ended it). Empty when no model was started.
+    pub attempt_usage: Vec<AttemptUsage>,
     /// Models started for this turn.
     pub attempts: u32,
     /// Tool calls the model made in the attempt that ended the turn.
@@ -68,6 +79,6 @@ impl TurnReport {
     }
 
     pub(super) fn ended(status: TurnStatus, message: String, attempts: u32) -> Self {
-        Self { status, text: String::new(), last_piece: None, message, provider: None, model: None, requested_model: None, usage: None, attempts, tool_calls: 0, changes: None, verification: None, quality: Quality::default() }
+        Self { status, text: String::new(), last_piece: None, message, provider: None, model: None, requested_model: None, usage: None, attempt_usage: Vec::new(), attempts, tool_calls: 0, changes: None, verification: None, quality: Quality::default() }
     }
 }

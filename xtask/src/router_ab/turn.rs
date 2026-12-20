@@ -21,6 +21,16 @@ pub struct Usage {
     pub output_tokens: Option<u64>,
 }
 
+/// One attempt of a turn: the model and what it used. Kael lists every attempt, failed ones
+/// included, under `attempts_usage`.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct Attempt {
+    pub provider: String,
+    pub model: String,
+    #[serde(flatten)]
+    pub usage: Usage,
+}
+
 /// The fields of Kael's `--output-format json` object this test reads.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Report {
@@ -35,6 +45,23 @@ pub struct Report {
     #[serde(default)]
     pub elapsed_ms: u64,
     pub usage: Option<Usage>,
+    /// Every attempt's tokens; empty from a Kael too old to report them.
+    #[serde(default)]
+    pub attempts_usage: Vec<Attempt>,
+}
+
+impl Report {
+    /// What the turn used, attempt by attempt. A Kael that reports only the answering attempt
+    /// gives that one, so its failed attempts go uncounted, as they did before.
+    pub fn spent(&self) -> Vec<Attempt> {
+        if !self.attempts_usage.is_empty() {
+            return self.attempts_usage.clone();
+        }
+        match (&self.usage, &self.provider, &self.model) {
+            (Some(usage), Some(provider), Some(model)) => vec![Attempt { provider: provider.clone(), model: model.clone(), usage: usage.clone() }],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// What the turn came to, and its wall time when Kael did not report one.
@@ -54,11 +81,15 @@ pub fn parse(stdout: &str) -> Report {
     }
 }
 
-/// Run `prompt` in `dir` on `arm` (`auto` is the router), building into `target`.
-pub fn run(binary: &str, arm: &str, prompt: &str, dir: &Path, target: &Path) -> Turn {
+/// Run `prompt` in `dir` on `arm` (`auto` is the router), building into `target`. `resume`
+/// continues the folder's last conversation (`-c`), for a task's follow-up messages.
+pub fn run(binary: &str, arm: &str, prompt: &str, dir: &Path, target: &Path, resume: bool) -> Turn {
     let mut command = Command::new(binary);
     if arm != "auto" {
         command.args(["-m", arm]);
+    }
+    if resume {
+        command.arg("-c");
     }
     command.args(["--mode", "auto", "--output-format", "json", "-p", prompt]).env("CARGO_TARGET_DIR", target).env("CODE_ALLOWED_TOOLS", ALLOWED_TOOLS);
     let started = Instant::now();
