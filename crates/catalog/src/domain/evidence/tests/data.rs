@@ -52,7 +52,8 @@ fn each_catalog_id_is_credited_to_at_most_one_measured_model_and_every_credited_
 
 #[test]
 fn routed_models_without_figures_are_only_the_low_and_medium_variants_and_orchestrators() {
-    for m in models().iter().filter(|m| m.routed && !m.only_when_listed && family_of(m.id).is_none()) {
+    let publishes_figures = |m: &&ModelSpec| m.provider != kael_shared::ProviderId::Uncensored;
+    for m in models().iter().filter(|m| m.routed && !m.only_when_listed && family_of(m.id).is_none()).filter(publishes_figures) {
         assert!(
             m.id.ends_with("-low") || m.id.ends_with("-medium") || m.id.contains("orchestrator"),
             "{} is routed but has no measured model: add its figures or say why it has none",

@@ -439,5 +439,9 @@ pub(super) const ALIASES: &[(&str, kael_shared::ProviderId)] = &[
     ("xai", kael_shared::ProviderId::Grok),
 ];
 
+/// Words that ask for uncensored turns' model on their own, as an adverb ("write it
+/// uncensored") or a heading ("uncensored: …"), besides "use uncensored".
+pub(super) const UNCENSORED_WORDS: &[&str] = &["uncensored", "unfiltered", "tanpa sensor"];
+
 /// Words after a provider that name its tool, not a model: "claude code", "codex cli".
 pub(super) const TOOL_WORDS: &[&str] = &["code", "cli"];

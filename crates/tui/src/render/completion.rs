@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(replacements("/orchestrate "), vec!["on", "off"]);
         assert_eq!(replacements("/orchestrate of"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
-        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok"]);
+        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "uncensored"]);
         assert_eq!(replacements("/providers co"), vec!["codex"]);
         assert_eq!(replacements("/diff "), vec!["src/a.rs", "src/b.rs", "README.md"]);
         assert_eq!(replacements("/diff src/b"), vec!["src/b.rs"]);

@@ -31,13 +31,6 @@ fn plan_meter(pct: u8, window: Option<&str>, lk: &Look) -> String {
     format!("{}  {}{}", look::meter(pct, lk), lk.secondary(&format!("{pct:>3}%")), lk.secondary(&window))
 }
 
-fn tier_word(t: Tier) -> &'static str {
-    match t {
-        Tier::Top => "top",
-        Tier::Everyday => "everyday",
-        Tier::Light => "light",
-    }
-}
 
 
 /// One model as `/model` lists it.
@@ -58,7 +51,7 @@ pub(in crate::repl) struct ProviderFacts {
 }
 
 fn model_about(spec: &catalog::ModelSpec) -> String {
-    let mut about = format!("{} · {}", tier_word(spec.tier), human_count(spec.context_tokens));
+    let mut about = format!("{} · {}", spec.tier.word(), human_count(spec.context_tokens));
     if spec.very_hard_only {
         about.push_str(" · very hard only");
     }

@@ -54,6 +54,9 @@ pub enum Command {
     SetOrchestrate(bool),
     /// `/orchestrate` with no argument: show whether it is on.
     ShowOrchestrate,
+    /// `/settings uncensored [<model>|auto]`: the model uncensored turns go to, or `auto`;
+    /// without one, the list to pick from.
+    UncensoredModel(Option<String>),
     /// `/verify [off|auto|<command>]`: check each turn's changes; `None` shows the setting.
     Verify(Option<kael_turn::domain::verify_mode::VerifyMode>),
     /// `/thinking on|off`: print the model's whole reasoning, for this and later sessions.
@@ -351,6 +354,11 @@ pub fn parse(line: &str) -> Command {
                 }
             }
             _ => invalid("usage: /mcp [list | login <server> | add [<name> <url | command…>] | remove <server> | reload]"),
+        },
+        "/settings" if arg == Some("uncensored") => match rest().as_deref().and_then(|r| r.strip_prefix("uncensored")).map(str::trim) {
+            Some("") | None => Command::UncensoredModel(None),
+            Some(model) if !model.contains(char::is_whitespace) => Command::UncensoredModel(Some(model.to_string())),
+            _ => invalid("usage: /settings uncensored [<host>/<model>]"),
         },
         "/extensions" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
             ext::parse_command(head, rest().as_deref()).map_or(Command::Empty, |r| r.map_or_else(Command::Invalid, Command::Ext))

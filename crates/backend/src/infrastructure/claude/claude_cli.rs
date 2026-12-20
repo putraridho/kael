@@ -65,11 +65,18 @@ pub const SESSION_NOTE_ASKING: &str = session_note!("When you need the user to c
 /// The environment variable that sets Claude Code's thinking budget in tokens.
 const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
 
+/// Where a turn's model sends the CLI when the address depends on the model (uncensored turns'
+/// hosts): the id to pass with `--model` and the environment that points at the API.
+pub type Route = fn(&str) -> (String, Vec<(String, String)>);
+
 pub struct ClaudeBackend {
     pub bin: String,
     pub provider: ProviderId,
     /// Extra environment for the child, e.g. `ANTHROPIC_BASE_URL` for DeepSeek.
     pub env: Vec<(String, String)>,
+    /// Set for a profile whose API depends on the turn's model; then [`ClaudeBackend::env`]
+    /// is not used.
+    route: Option<Route>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -107,6 +114,7 @@ impl ClaudeBackend {
             bin: kael_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".into()),
             provider,
             env,
+            route: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp_config: None,
@@ -117,6 +125,11 @@ impl ClaudeBackend {
             streaming: false,
             effort: None,
         }
+    }
+
+    /// The same CLI for a provider whose API comes with each turn's model (see [`Route`]).
+    pub fn with_route(provider: ProviderId, route: Route) -> Self {
+        Self { route: Some(route), ..Self::with_profile(provider, Vec::new()) }
     }
 
     /// For a `kael` session: the CLI asks the host before a tool that needs approval

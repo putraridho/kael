@@ -75,6 +75,7 @@ impl Engine {
             sticky: Sticky::default(),
             downgrade_after: 2,
             orchestrate: false,
+            uncensored_model: None,
             orch_setup: None,
             track_changes: true,
             working_tree: None,

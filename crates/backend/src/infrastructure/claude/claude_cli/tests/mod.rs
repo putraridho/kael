@@ -32,6 +32,7 @@ fn backend() -> ClaudeBackend {
         bin: "claude".into(),
         provider: ProviderId::Claude,
         env: vec![],
+        route: None,
         allowed_tools: None,
         builtin_tools: builtin_tools::BuiltinTools::All,
         mcp_config: None,

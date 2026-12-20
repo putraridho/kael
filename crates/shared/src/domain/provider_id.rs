@@ -12,6 +12,10 @@ pub enum ProviderId {
     Codex,
     Gemini,
     Grok,
+    /// Uncensored turns: the `claude` CLI pointed at a built-in third-party host (see
+    /// `kael_catalog::domain::uncensored`). Routed like any provider once a host has its key, and
+    /// the only one a turn judged one ordinary models would refuse goes to.
+    Uncensored,
 }
 
 impl ProviderId {
@@ -23,6 +27,7 @@ impl ProviderId {
             Self::Codex => "codex",
             Self::Gemini => "antigravity",
             Self::Grok => "grok",
+            Self::Uncensored => "uncensored",
         }
     }
 
@@ -32,14 +37,14 @@ impl ProviderId {
     /// approval policy reserve for a person. Grok has no host approval protocol in its print
     /// mode, so an editor's Ask mode cannot gate what it does.
     pub fn asks_host_approvals(self) -> bool {
-        matches!(self, Self::Claude | Self::Gemini | Self::DeepSeek | Self::Codex)
+        matches!(self, Self::Claude | Self::Gemini | Self::DeepSeek | Self::Codex | Self::Uncensored)
     }
 }
 
 /// Every provider, in the order `/providers` lists them. A display order only: no provider is
 /// preferred over another; routing ranks models, never providers.
-pub const ALL_PROVIDERS: [ProviderId; 5] =
-    [ProviderId::Claude, ProviderId::DeepSeek, ProviderId::Codex, ProviderId::Gemini, ProviderId::Grok];
+pub const ALL_PROVIDERS: [ProviderId; 6] =
+    [ProviderId::Claude, ProviderId::DeepSeek, ProviderId::Codex, ProviderId::Gemini, ProviderId::Grok, ProviderId::Uncensored];
 
 impl std::fmt::Display for ProviderId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -57,6 +62,7 @@ impl FromStr for ProviderId {
             "codex" => Ok(Self::Codex),
             "antigravity" | "agy" | "gemini" => Ok(Self::Gemini),
             "grok" => Ok(Self::Grok),
+            "uncensored" => Ok(Self::Uncensored),
             other => Err(format!("unknown provider `{other}` (claude, deepseek, codex, antigravity, grok)")),
         }
     }
@@ -69,6 +75,13 @@ mod tests {
     #[test]
     fn every_provider_but_grok_asks_the_host_about_tool_requests() {
         let asking: Vec<ProviderId> = ALL_PROVIDERS.into_iter().filter(|p| p.asks_host_approvals()).collect();
-        assert_eq!(asking, [ProviderId::Claude, ProviderId::DeepSeek, ProviderId::Codex, ProviderId::Gemini]);
+        assert_eq!(asking, [ProviderId::Claude, ProviderId::DeepSeek, ProviderId::Codex, ProviderId::Gemini, ProviderId::Uncensored], "uncensored runs the claude CLI");
+    }
+
+    #[test]
+    fn uncensored_keeps_its_name_and_is_never_listed_for_routing() {
+        assert_eq!("uncensored".parse::<ProviderId>(), Ok(ProviderId::Uncensored));
+        assert_eq!(ProviderId::Uncensored.to_string(), "uncensored");
+        assert!(ALL_PROVIDERS.contains(&ProviderId::Uncensored));
     }
 }

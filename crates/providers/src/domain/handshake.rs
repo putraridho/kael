@@ -33,7 +33,7 @@ pub fn required_flags(provider: ProviderId, bin: &str) -> &'static [&'static str
     match (provider, bin) {
         (ProviderId::Claude, _) => &["--output-format", "--permission-mode"],
         (ProviderId::DeepSeek, "dsh") => &[],
-        (ProviderId::DeepSeek, _) => &["--output-format", "--permission-mode"],
+        (ProviderId::DeepSeek | ProviderId::Uncensored, _) => &["--output-format", "--permission-mode"],
         (ProviderId::Codex, _) => &["app-server"],
         (ProviderId::Gemini, "agy") => &[],
         (ProviderId::Gemini, _) => &["--output-format", "--approval-mode"],

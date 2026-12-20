@@ -34,6 +34,7 @@ fn answer_all(req: &Value) -> (u16, String) {
                 "is_correction" => 0.55,
                 "multi_part" => 0.66,
                 "sequential" => 0.11,
+                "uncensored" => 0.77,
                 _ => 0.99,
             };
             json!({ "noul": p })

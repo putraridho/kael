@@ -97,6 +97,7 @@ async fn judged_turn(r: &mut Rig, prompt: &str) -> TurnEnd {
         edit_p: 0.5,
         continues_p: 0.5,
         correction_p: None,
+        uncensored_p: 0.0,
         orchestration: kael_judgment::domain::orchestration::Orchestration::default(),
         security_keywords: kael_judgment::domain::security::Security::None,
         signals: serde_json::json!({}).into(),

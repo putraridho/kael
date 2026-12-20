@@ -88,7 +88,7 @@ fn unverified_providers_are_labelled_and_verified_ones_are_not() {
     for p in ALL_PROVIDERS {
         let r = diagnose(&inputs(vec![av(p, State::Ready)]));
         let labelled = find(&r, provider_id(p)).detail.contains("unverified");
-        assert_eq!(labelled, matches!(p, Gemini | Grok), "{p}");
+        assert_eq!(labelled, matches!(p, Gemini | Grok | ProviderId::Uncensored), "{p}");
     }
 }
 

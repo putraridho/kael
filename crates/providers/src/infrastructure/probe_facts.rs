@@ -29,6 +29,7 @@ pub async fn probe_provider(provider: ProviderId) -> Availability {
         ProviderId::Codex => probe_codex().await,
         ProviderId::Gemini => probe_gemini().await,
         ProviderId::Grok => probe_grok().await,
+        ProviderId::Uncensored => probe_uncensored(),
     }
 }
 
@@ -51,6 +52,17 @@ async fn probe_codex() -> Availability {
     let models = read_home_file(".codex/models_cache.json").map(|t| kael_backend::infrastructure::codex::codex_cli::models::allowed_models_from_cache(&t));
     decide_codex(installed, login_ok, plan.as_deref(), models)
 }
+
+/// Whether uncensored turns can run, from the facts on this machine alone, with no call to any
+/// host: the `claude` CLI and a host's key.
+fn probe_uncensored() -> Availability {
+    use kael_catalog::domain::uncensored::{key_of, HOSTS};
+    crate::domain::availability::uncensored::decide_uncensored(
+        installed_for_real("claude"),
+        HOSTS.iter().copied().filter(|h| key_of(*h, &envfile::lookup).is_some()).collect(),
+    )
+}
+
 
 async fn probe_deepseek() -> Availability {
     decide_deepseek(

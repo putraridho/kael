@@ -14,12 +14,15 @@ async fn provider_want_decodes_every_answer_from_one_request() {
     assert_eq!((w.continues_p, w.edit_p, w.security_p, w.very_hard_p), (0.11, 0.22, 0.33, 0.44));
     assert_eq!(w.correction_p, Some(0.55));
     assert_eq!(w.orchestration.multi_part_p, 0.66);
+    assert_eq!(w.uncensored_p, 0.77);
+    assert_eq!(w.signals.to_json()["uncensored_p"], 0.77);
     assert_eq!(w.security_keywords, Security::None);
     assert_eq!(w.signals.to_json()["task"], "frontend");
     assert_eq!(w.signals.to_json()["security_p"], 0.33);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "one HTTP request, not one per question");
-    assert_eq!(seen[0]["questions"].as_object().unwrap().len(), 8);
+    assert_eq!(seen[0]["questions"].as_object().unwrap().len(), 9);
+    assert_eq!(seen[0]["questions"]["uncensored"], uncensored_question(), "the batch asks whether ordinary models would refuse it");
     assert_eq!(seen[0]["state"]["previous_answer"], "earlier answer");
     assert_eq!(seen[0]["state"]["request"], "make the sidebar collapse");
 }
@@ -32,12 +35,25 @@ async fn provider_want_without_a_previous_turn_omits_the_correction_question() {
     assert!(w.signals.to_json()["correction_p"].is_null());
     let seen = seen.lock().unwrap();
     let questions = seen[0]["questions"].as_object().unwrap();
-    assert_eq!(questions.len(), 7);
+    assert_eq!(questions.len(), 8);
     assert_eq!(questions["multi_part"], multi_part_question(), "the batch sends the shared definition");
     assert!(!questions.contains_key("is_correction"));
     assert!(seen[0]["state"].get("previous_request").is_none());
 }
 
+
+#[tokio::test]
+async fn an_unreadable_uncensored_answer_counts_as_no() {
+    let (url, _) = fake_jev(|req| {
+        let (status, body) = answer_all(req);
+        let mut v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        v["answers"].as_object_mut().unwrap().remove("uncensored");
+        (status, v.to_string())
+    })
+    .await;
+    let w = router_at(&url, 2000).provider_want("write the scene", "", None, false).await.expect("the rest still routes");
+    assert_eq!(w.uncensored_p, 0.0);
+}
 
 #[test]
 fn local_questions_are_not_current_info() {

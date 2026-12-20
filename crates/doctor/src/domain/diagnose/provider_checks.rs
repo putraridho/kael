@@ -44,6 +44,7 @@ pub(super) fn provider_id(p: ProviderId) -> &'static str {
         ProviderId::Codex => "provider-codex",
         ProviderId::Gemini => "provider-gemini",
         ProviderId::Grok => "provider-grok",
+        ProviderId::Uncensored => "provider-uncensored",
     }
 }
 
@@ -110,6 +111,7 @@ pub fn login_steps(provider: ProviderId, env_path: &str) -> Vec<String> {
             format!("or set XAI_API_KEY=<key> in {env_path} (billed per token by xAI)"),
         ],
         ProviderId::DeepSeek => vec![format!("Add DEEPSEEK_API_KEY=<key> to {env_path} (billed per token)")],
+        ProviderId::Uncensored => kael_providers::domain::login_hints::uncensored_key_steps(env_path),
     }
 }
 

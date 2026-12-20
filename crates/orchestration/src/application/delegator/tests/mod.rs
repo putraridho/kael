@@ -253,6 +253,7 @@ fn want(task: TaskType) -> ProviderWant {
         edit_p: 0.9,
         continues_p: 0.0,
         correction_p: None,
+        uncensored_p: 0.0,
         orchestration: kael_judgment::domain::orchestration::Orchestration::default(),
         security_keywords: Security::None,
         signals: json!({ "task": task.as_str() }).into(),

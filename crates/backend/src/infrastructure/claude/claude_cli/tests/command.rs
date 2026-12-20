@@ -138,6 +138,21 @@ fn profile_env_reaches_the_command() {
 }
 
 #[test]
+fn a_route_picks_the_model_id_and_the_environment_from_the_turns_model() {
+    fn route(model: &str) -> (String, Vec<(String, String)>) {
+        (model.trim_start_matches("host/").to_string(), vec![("ANTHROPIC_BASE_URL".into(), format!("https://{model}"))])
+    }
+    let b = ClaudeBackend { env: vec![("ANTHROPIC_BASE_URL".into(), "https://profile".into())], ..ClaudeBackend::with_route(ProviderId::Uncensored, route) };
+    let mut r = req(None);
+    r.model = "host/m-1".into();
+    let cmd = b.command(&r);
+    assert!(args(&cmd).windows(2).any(|w| w == ["--model", "m-1"]), "{:?}", args(&cmd));
+    let urls: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "ANTHROPIC_BASE_URL").map(|(_, v)| v.and_then(|v| v.to_str()).unwrap_or_default().to_string()).collect();
+    assert_eq!(urls, ["https://host/m-1"], "the route's address replaces the profile's");
+    assert_eq!(b.provider(), ProviderId::Uncensored);
+}
+
+#[test]
 fn golden_claude_args() {
     const MASKED: &str = "# masked: the value after --setting-sources (<SOURCES>, from the developer's trust settings)";
     const GOLDEN: &str = golden!("backend/claude_args.txt");

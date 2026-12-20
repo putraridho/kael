@@ -16,6 +16,7 @@ const MODEL_FILE: &str = "model";
 const EFFORT_FILE: &str = "effort";
 const VERIFY_FILE: &str = "verify";
 const PANEL_FILE: &str = "panel";
+const UNCENSORED_MODEL_FILE: &str = "uncensored-model";
 
 /// An on/off setting that is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,17 @@ pub fn save_verify(state_dir: &Path, mode: &VerifyMode) -> std::io::Result<()> {
     write_pref(state_dir, VERIFY_FILE, mode.as_str())
 }
 
+/// The kept uncensored model (`/settings uncensored <model>`), when one was picked and is still
+/// offered; `auto` and anything else leave the pick to the router.
+pub fn load_uncensored_model(state_dir: &Path) -> Option<&'static kael_catalog::domain::model_table::ModelSpec> {
+    read_trimmed(state_dir, UNCENSORED_MODEL_FILE).and_then(|id| kael_catalog::domain::uncensored::find(&id))
+}
+
+/// Keep the uncensored model for the next session.
+pub fn save_uncensored_model(state_dir: &Path, id: &str) -> std::io::Result<()> {
+    write_pref(state_dir, UNCENSORED_MODEL_FILE, id)
+}
+
 /// The kept side panel (`/panel`), when one was picked; the built-in panel is no choice.
 pub fn load_panel(state_dir: &Path) -> Option<String> {
     read_trimmed(state_dir, PANEL_FILE).filter(|name| crate::app::panel_mod::found::valid_name(name))
@@ -107,6 +119,8 @@ pub struct Saved {
     pub orchestrate: Option<bool>,
     pub routing: Option<bool>,
     pub thinking: Option<bool>,
+    /// The model `/settings uncensored` last picked.
+    pub uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     pub pin: Option<Pin>,
     pub effort: Option<EffortSetting>,
     pub verify: Option<VerifyMode>,
@@ -119,6 +133,10 @@ impl Saved {
             orchestrate: load_flag(state_dir, Flag::Orchestrate),
             routing: load_flag(state_dir, Flag::Routing),
             thinking: load_flag(state_dir, Flag::Thinking),
+            uncensored_model: {
+                kael_providers::infrastructure::uncensored_catalog::list_kept_catalogs(state_dir);
+                load_uncensored_model(state_dir)
+            },
             pin: load_pin(state_dir),
             effort: load_effort(state_dir),
             verify: load_verify(state_dir),
@@ -149,6 +167,17 @@ mod tests {
         assert_eq!(load_panel(&d), None);
         std::fs::write(d.join("panel"), "../../etc").unwrap();
         assert_eq!(load_panel(&d), None, "a name that is not a panel's is no choice");
+    }
+
+    #[test]
+    fn the_uncensored_model_is_kept() {
+        let d = dir("uncensored");
+        assert_eq!(load_uncensored_model(&d), None);
+        save_uncensored_model(&d, "nanogpt/z-ai/glm-5.3-uncensored").unwrap();
+        assert_eq!(Saved::load(&d).uncensored_model.map(|m| m.id), Some("nanogpt/z-ai/glm-5.3-uncensored"));
+        save_uncensored_model(&d, "nanogpt/gone").unwrap();
+        assert_eq!(load_uncensored_model(&d), None, "a model no longer offered is no choice");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -216,6 +245,7 @@ mod tests {
                 orchestrate: Some(false),
                 routing: None,
                 thinking: Some(true),
+                uncensored_model: None,
                 pin: Some(Pin::Provider(ProviderId::Codex)),
                 effort: Some(EffortSetting::Fixed(Effort::High)),
                 verify: Some(VerifyMode::Auto),

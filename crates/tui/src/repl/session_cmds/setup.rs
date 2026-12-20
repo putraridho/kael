@@ -46,10 +46,11 @@ impl Repl {
             row("model", self.engine.pin().to_string(), "/model"),
             row("routing", on_off(self.engine.enabled()), "/provider auto|off"),
             row("orchestrate", on_off(self.engine.orchestrate()), "/orchestrate on|off"),
+            row("uncensored model", crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model()), "/settings uncensored"),
         ];
         let shown = |name: &str| envfile::lookup(name).map(|v| clip(&v, 36)).unwrap_or_else(|| "(default)".into());
         let set = |name: &str| if envfile::lookup(name).is_some_and(|v| !v.is_empty()) { "set" } else { "not set" }.to_string();
-        let env = vec![
+        let mut env = vec![
             row("CODE_ALLOWED_TOOLS", shown("CODE_ALLOWED_TOOLS"), "tools allowed without asking"),
             row("DOWNGRADE_AFTER", shown("DOWNGRADE_AFTER"), "turns before a cheaper tier is tried"),
             row("CODE_STRONG_THRESHOLD", shown("CODE_STRONG_THRESHOLD"), "when routing is off: hard-task cut-off"),
@@ -59,6 +60,7 @@ impl Repl {
             row("JEV_API_KEY", crate::app::key_setup::config_value(), &format!("lets Jev pick the model: `{} key`", crate::app::key_setup::program_name())),
             row("DEEPSEEK_API_KEY", set("DEEPSEEK_API_KEY"), "DeepSeek through Claude Code"),
         ];
+        env.extend(kael_catalog::domain::uncensored::HOSTS.iter().map(|h| row(h.key_setting, set(h.key_setting), &format!("uncensored turns on {}", h.label))));
         let home = self.home.clone();
         let env_file = envfile::env_file_path(std::env::var("JEV_ROUTER_ENV").ok(), home.clone());
         let state = log::state_dir();

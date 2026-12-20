@@ -20,12 +20,22 @@ impl ClaudeBackend {
         }
     }
 
+    /// The model id the CLI is given and the environment that points it at its API: the
+    /// profile's own, or what its [`Route`](super::Route) makes of each turn's model.
+    fn target(&self, req: &TurnRequest) -> (String, Vec<(String, String)>) {
+        match self.route {
+            Some(route) => route(&req.model),
+            None => (req.model.clone(), self.env.clone()),
+        }
+    }
+
     pub(super) fn build_command(&self, req: &TurnRequest) -> Command {
         let mut cmd = Command::new(&self.bin);
-        cmd.args(["-p", "--model", &req.model, "--output-format", "stream-json", "--verbose"])
+        let (model, env) = self.target(req);
+        cmd.args(["-p", "--model", &model, "--output-format", "stream-json", "--verbose"])
             .current_dir(&req.dir)
             .env(NO_BACKGROUND_ENV, "1")
-            .envs(self.env.iter().map(|(k, v)| (k, v)));
+            .envs(env.iter().map(|(k, v)| (k, v)));
         if self.streaming {
             cmd.arg("--include-partial-messages");
         }

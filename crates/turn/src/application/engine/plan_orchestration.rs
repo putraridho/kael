@@ -20,7 +20,7 @@ impl Engine {
     /// planner's `merge` would change the working tree. What the person ruled out reaches
     /// the workers through the delegate tool, so they never pick it either.
     fn may_orchestrate(&self) -> bool {
-        self.orchestrate && self.mode != Mode::Plan
+        self.orchestrate && self.mode != Mode::Plan && !self.uncensored_asked()
     }
 
     /// Should this turn have a planner? The decision is [`orchestrate::choose_planner`];

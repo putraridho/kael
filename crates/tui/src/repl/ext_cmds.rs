@@ -28,7 +28,7 @@ pub(crate) struct ProviderSwitch {
     pub set_up: bool,
 }
 
-fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, providers: &[ProviderSwitch]) -> Picker {
+fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, uncensored: &str, providers: &[ProviderSwitch]) -> Picker {
     let state = |on| if on { "on" } else { "off" };
     let switch_rows = providers.iter().map(|p| {
         let found = if p.set_up { "" } else { " (not set up)" };
@@ -42,6 +42,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, pr
         ("Model and routing", "Persistent", "Let Codex work for hours".into(), "/persistent"),
         ("Model and routing", "Routing", format!("{} · select to turn {}", state(routing), state(!routing)), if routing { "/provider off" } else { "/provider auto" }),
         ("Model and routing", "Orchestration", format!("Workers {}", state(orchestrate)), "/orchestrate"),
+        ("Model and routing", "Uncensored model", format!("{uncensored} · for uncensored tasks"), "/settings uncensored"),
         ("Model and routing", "Verification", "Checks after a turn".into(), "/verify"),
         ("Permissions and privacy", "Permission mode", mode.to_string(), "/mode"),
         ("Permissions and privacy", "Permission profiles", "Choose a permission profile".into(), "/profile"),
@@ -191,7 +192,8 @@ impl Repl {
                     self.page_out(&text);
                 } else {
                     let providers = self.provider_switches();
-                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate(), &providers);
+                    let uncensored = crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model());
+                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate(), &uncensored, &providers);
                     self.pick_out(picker, &text);
                 }
             }
@@ -399,7 +401,7 @@ mod settings_tests {
 
     #[test]
     fn each_provider_has_a_row_that_turns_it_off_or_back_on() {
-        let picker = settings_picker("ask", "auto", true, false, &[switch("claude", false, true), switch("codex", true, true), switch("grok", false, false)]);
+        let picker = settings_picker("ask", "auto", true, false, "auto (by tier)", &[switch("claude", false, true), switch("codex", true, true), switch("grok", false, false)]);
         let row = |name: &str| picker.choices.iter().find(|c| c.name == name).unwrap();
         assert_eq!(row("claude").action(PickKey::Enter), Some(&PickAction::Run("/providers claude off".into())));
         assert_eq!(row("codex").action(PickKey::Enter), Some(&PickAction::Run("/providers codex on".into())));
@@ -415,12 +417,16 @@ mod settings_tests {
     #[test]
     fn settings_open_controls_and_routing_toggles_from_its_current_state() {
         for (on, expected) in [(true, "/provider off"), (false, "/provider auto")] {
-            let picker = settings_picker("ask", "auto", on, false, &[]);
+            let picker = settings_picker("ask", "auto", on, false, "glm-5.3-uncensored (NanoGPT)", &[]);
             let routing = picker.choices.iter().find(|choice| choice.name == "Routing").unwrap();
             assert_eq!(routing.action(PickKey::Enter), Some(&PickAction::Run(expected.into())));
             let files = picker.choices.iter().find(|choice| choice.name == "Settings files").unwrap();
             assert_eq!(files.action(PickKey::Enter), Some(&PickAction::Run("/settings files".into())));
             assert!(picker.choices.iter().any(|choice| choice.matches("permission mode")));
         }
+        let picker = settings_picker("ask", "auto", true, false, "glm-5.3-uncensored (NanoGPT)", &[]);
+        let row = picker.choices.iter().find(|choice| choice.name == "Uncensored model").unwrap();
+        assert_eq!(row.action(PickKey::Enter), Some(&PickAction::Run("/settings uncensored".into())));
+        assert_eq!(row.about, "glm-5.3-uncensored (NanoGPT) · for uncensored tasks");
     }
 }

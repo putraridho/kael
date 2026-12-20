@@ -226,6 +226,8 @@ async fn session_configs_persist_across_commands() {
     run(&mut r, "/orchestrate off").await;
     run(&mut r, "/provider off").await;
     run(&mut r, "/thinking on").await;
+    run(&mut r, "/settings uncensored nanogpt/z-ai/glm-5.3-uncensored").await;
+    assert_eq!(r.repl.engine.uncensored_model().map(|m| m.id), Some("nanogpt/z-ai/glm-5.3-uncensored"));
 
     let saved = crate::app::preferences::Saved::load(&state);
     assert_eq!(
@@ -235,6 +237,7 @@ async fn session_configs_persist_across_commands() {
             orchestrate: Some(false),
             routing: Some(false),
             thinking: Some(true),
+            uncensored_model: kael_catalog::domain::uncensored::find("nanogpt/z-ai/glm-5.3-uncensored"),
             pin: Some(kael_routing::domain::decide::Pin::Provider(kael_shared::ProviderId::Codex)),
             effort: Some(kael_turn::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High)),
             verify: Some(kael_turn::domain::verify_mode::VerifyMode::Command("cargo check".into())),

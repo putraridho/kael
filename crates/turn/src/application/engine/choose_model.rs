@@ -55,6 +55,11 @@ impl Engine {
     /// said so, and the turn routes automatically among what was not ruled out; what was
     /// ruled out is never used, and when nothing else is left the refusal says so.
     pub(super) fn choose(&mut self, input: ChooseInput<'_>) -> Result<Chosen, NoRoute> {
+        if let Some(route) = self.uncensored_route(input.judged, input.prompt) {
+            self.git_snapshot = None;
+            self.start_conversation();
+            return self.choose_uncensored(route, input.prompt, input.excluded, input.base, input.attempts, input.now);
+        }
         let chosen = match self.choose_asked(input, None) {
             Err(NoRoute::PinUnusable { what }) if self.asks_pin().is_some() => {
                 let want = self.asks_pin().map(|w| named(&w)).unwrap_or_default();
@@ -319,11 +324,16 @@ impl Engine {
     /// when a rule could match it. The git status it read is kept, so what was checked is
     /// what is sent.
     fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> Vec<(ProviderId, String)> {
+        let usable: Vec<ProviderId> = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| usable.has_provider(*p)).collect();
+        self.privacy_catch_ups_for(usable)
+    }
+
+    /// [`Engine::privacy_catch_ups`] for these providers.
+    pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> Vec<(ProviderId, String)> {
         if self.guards.privacy.rule_count() == 0 {
             return Vec::new();
         }
-        let behind: Vec<ProviderId> =
-            kael_shared::ALL_PROVIDERS.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0 && usable.has_provider(*p)).collect();
+        let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if behind.is_empty() {
             return Vec::new();
         }

@@ -86,6 +86,7 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         | Command::ModelAsks { clear: true }
         | Command::SetRouting(_)
         | Command::SetOrchestrate(_)
+        | Command::UncensoredModel(Some(_))
         | Command::Verify(Some(_))
         | Command::SetThinking(_)
         | Command::Effort(Some(_))
@@ -106,6 +107,7 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         Command::Ext(ExtCmd::TrustHooks) => Refused("the turn's hooks are already set"),
         Command::ShowModel
         | Command::ShowOrchestrate
+        | Command::UncensoredModel(None)
         | Command::ShowThinking
         | Command::ShowMode
         | Command::Verify(None)

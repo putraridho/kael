@@ -272,6 +272,7 @@ impl World {
             ("FAKE_PIDS", &self.pids),
             ("JEV_TIMEOUT_MS", "3000"),
             ("JEV_SKILLS_REGISTRY", "off"),
+            ("KAEL_UNCENSORED_CATALOG", "off"),
             ("JEV_INLINE", "1"),
         ]
         .into_iter()
