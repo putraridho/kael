@@ -800,7 +800,9 @@ bad command line). A one-shot starts a fresh conversation and leaves your saved 
 `--no-color` or `NO_COLOR=1` turns colours and the live line off. A turn of 15 s or more rings
 the terminal bell when it ends (`KAEL_BELL=off` to silence it). In a session the window title
 starts with `?` while anything waits on you (an approval, a question, a worker's question),
-and a new wait rings the bell once when you have not pressed a key for 15 s. `kael doctor` exits 1 when
+and a new wait rings the bell once when you have not pressed a key for 15 s. The same states
+also go to terminals that support OSC 7501, so a multiplexer such as herdr lists the running
+Kael session in its agents sidebar. `kael doctor` exits 1 when
 something is a Problem.
 
 `-p ... --output-format json` prints one JSON object on stdout

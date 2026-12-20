@@ -16,7 +16,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::app::screen_state::{Action, App};
 use crate::input::history::History;
 use crate::tty::frontend_screen::Screen;
-use crate::tty::title::{title_sequence, Activity};
+use crate::tty::title::{status_clear, status_sequence, title_sequence, Activity};
 use crate::views::frontend_view as view;
 
 use crate::console::front::FrontMsg;
@@ -165,6 +165,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     app.last_answer.clone_from(&answer_seen);
 
     let mut title: Option<String> = None;
+    let mut status: Option<String> = None;
     let mut seen_waits = signal::Seen::default();
     let mut last_input = Instant::now();
     let mut hooks = idle.as_ref().map(|(r, _)| r.engine.hooks().clone());
@@ -226,6 +227,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             if title.as_deref() != Some(sequence.as_str()) {
                 screen.raw(&sequence);
                 title = Some(sequence);
+            }
+            let report = status_sequence(activity, waits.first().map(|w| w.kind), &name);
+            if status.as_deref() != Some(report.as_str()) {
+                screen.raw(&report);
+                status = Some(report);
             }
             draw(&mut screen, &mut app, style);
         }
@@ -339,6 +345,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             break c;
         }
     };
+
+    if status.is_some() {
+        screen.raw(&status_clear());
+    }
 
     let mut late = Vec::new();
     while let Ok(FrontMsg::Print(text)) = rx.try_recv() {
