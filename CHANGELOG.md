@@ -5,6 +5,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 ## Unreleased
 
 - **Plainer words for people who don't code.** The first-start hint says which AI account to connect and how, without router jargon ("No AI account is connected yet", "installed but not signed in"). `kael doctor` says a folder without git still works (Codex and Gemini skip it, and `/undo` and the change summary are off) and calls `git init` optional. Errors read more plainly: "couldn't connect" and "Connection problem" for network failures, and the steps for a stalled answer or a denied tool now lead with what to do, with `CODE_IDLE_TIMEOUT_SECS` and `CODE_ALLOWED_TOOLS` labelled as advanced. The start line reads "Type what you want done". The README has a "New to the terminal?" section, and the guide has "Getting started without coding".
+- **Kael has an icon.** A K drawn on a 3×3 grid of dots, in the terminal's own ink and faint colours. Installed apps on Windows shows it beside Kael, and the README opens with it. The SVG sources, PNGs from 16 to 256 pixels and a Windows `.ico` are in `assets/icon/`.
 
 ## 1.61.0
 

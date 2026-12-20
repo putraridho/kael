@@ -31,7 +31,7 @@ try {
     Set-Content -Path (Join-Path $release 'package') -Value 'msi' -Encoding ascii -NoNewline
     $out = Join-Path $Dist "$name.msi"
     & wix build (Join-Path $root 'packaging\windows\kael.wxs') -arch $arch -d "Version=$version" `
-        -bindpath "release=$release" -o $out
+        -bindpath "release=$release" -bindpath "icon=$(Join-Path $root 'assets\icon')" -o $out
     if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
     # The debug database wix writes beside the MSI is not part of a release.
     Remove-Item (Join-Path $Dist "$name.wixpdb") -ErrorAction SilentlyContinue

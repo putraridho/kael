@@ -1,3 +1,5 @@
+<img src="assets/icon/kael-icon.svg" width="72" height="72" alt="Kael icon: a K drawn on a 3×3 grid of dots">
+
 # Kael
 
 **Route every coding-agent turn to the right model across your existing subscriptions—with automatic failover, parallel orchestration, and zero extra API keys.**
