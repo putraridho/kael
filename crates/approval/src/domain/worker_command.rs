@@ -36,7 +36,7 @@ const NOT_FOR_WORKERS: &[(&str, &[&str])] = &[
 /// Whether a worker may run `command` without asking anyone.
 pub fn worker_may_run(command: &str) -> bool {
     let Ok(segments) = split_chain(command) else { return false };
-    let stays_inside = segments.iter().all(|segment| segment.iter().skip(1).all(|word| !leaves_the_folder(&word.text)));
+    let stays_inside = segments.iter().all(|segment| segment_stays_inside(segment));
     if !stays_inside {
         return false;
     }
@@ -50,11 +50,44 @@ pub fn worker_may_run(command: &str) -> bool {
     }
 }
 
+/// Safe environment variable assignments allowed before a worker's command.
+const SAFE_WORKER_ENVS: &[&str] = &[
+    "RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+    "CARGO_TERM_COLOR",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR",
+    "CI",
+    "TZ",
+    "LC_ALL",
+    "LANG",
+];
+
+fn without_safe_env(segment: &[Word]) -> &[Word] {
+    let skip = segment
+        .iter()
+        .take_while(|w| {
+            w.text
+                .split_once('=')
+                .is_some_and(|(name, _)| SAFE_WORKER_ENVS.contains(&name))
+        })
+        .count();
+    if skip < segment.len() { &segment[skip..] } else { segment }
+}
+
 /// Whether every simple command of a chain is one a worker may run on its own: a search or
 /// version report, a filter, or one with an "always" rule that is not for something workers
 /// never do.
 fn segments_allowed(segments: &[Vec<Word>]) -> bool {
-    segments.iter().all(|segment| searches_only(segment) || filters_only(segment) || segment_text(segment).is_some_and(|text| bash_rules(&text).is_ok_and(|rules| rules_allow(&rules))))
+    segments.iter().all(|segment| {
+        let segment = without_safe_env(segment);
+        searches_only(segment)
+            || filters_only(segment)
+            || segment_text(segment).is_some_and(|text| bash_rules(&text).is_ok_and(|rules| rules_allow(&rules)))
+    })
 }
 
 /// `cd <folder>` into a plain relative folder. The caller has already refused a folder that
@@ -142,6 +175,48 @@ fn not_for_workers(rule: &str) -> bool {
     let program = program.rsplit('/').next().unwrap_or(program);
     let sub = words.next().unwrap_or_default();
     NOT_FOR_WORKERS.iter().any(|(p, subs)| *p == program && (subs.is_empty() || subs.contains(&sub)))
+}
+
+/// Whether all path arguments in a segment stay inside the worktree. For `rg` (when not
+/// listing `--files`), the first positional argument is a regex pattern rather than a path,
+/// so patterns like `"/audit|..."` are not mistaken for absolute paths.
+fn segment_stays_inside(segment: &[Word]) -> bool {
+    let segment = without_safe_env(segment);
+    let is_rg = segment.first().is_some_and(|w| !w.quoted && w.text == "rg");
+    let files_mode = is_rg && segment.iter().skip(1).any(|w| w.text == "--files");
+    let mut saw_rg_pattern = !is_rg || files_mode || segment.iter().skip(1).any(|w| w.text == "-e" || w.text == "--regexp" || w.text.starts_with("-e") || w.text.starts_with("--regexp="));
+    let mut after_double_dash = false;
+    let mut skip_flag_value = false;
+    for word in segment.iter().skip(1) {
+        if skip_flag_value {
+            skip_flag_value = false;
+            if leaves_the_folder(&word.text) {
+                return false;
+            }
+            continue;
+        }
+        if !after_double_dash && word.text == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if !after_double_dash && word.text.starts_with('-') {
+            if is_rg && matches!(word.text.as_str(), "-g" | "--glob" | "-t" | "--type" | "-T" | "--type-not" | "-f" | "--file" | "-A" | "-B" | "-C" | "-m" | "--max-count" | "-j" | "--threads" | "--pre" | "--hostname-bin") {
+                skip_flag_value = true;
+            }
+            if leaves_the_folder(&word.text) {
+                return false;
+            }
+            continue;
+        }
+        if !saw_rg_pattern {
+            saw_rg_pattern = true;
+            continue;
+        }
+        if leaves_the_folder(&word.text) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A word that names a place outside the current folder: an absolute path, the home folder,
