@@ -2,9 +2,15 @@
 
 # Kael
 
-**Route every coding-agent turn to the right model across your existing subscriptions—with automatic failover, parallel orchestration, and zero extra API keys.**
+**Your AI coding plan hit its limit mid-task? Kael moves the turn to another one and keeps going.**
 
-![Kael orchestration demo](docs/images/kael-orchestration.gif)
+One terminal in front of the coding CLIs you already pay for (Claude Code, Codex, Gemini, Grok, DeepSeek). It sends each turn to the model that suits it, switches provider when a plan runs out, and splits big jobs across parallel workers. No new accounts, no extra API bill.
+
+![Claude hits its usage limit and the turn continues on Codex](docs/images/kael-failover.gif)
+
+<sub>The limit is simulated for this recording; the hand-over is real: Kael carries on with everything the first model had read.</sub>
+
+![One request split across four workers by a planner](docs/images/kael-orchestration.gif)
 
 ## Install
 
@@ -47,10 +53,11 @@ Kael can still use a second account if the first hits its limit. Type `/help` in
 
 ## Why Kael
 
-- **Use existing subscriptions.** Drives your installed, signed-in CLIs—no new API bill.
-- **Right model, every turn.** Simple lookups go to fast models; hard bugs and reviews go to your strongest model.
-- **Zero rate-limit dead ends.** Automatically fails over to the next available provider when a plan hits its limit.
-- **Private by default.** Zero telemetry. All routing runs locally on your machine unless you add an optional `kael key` (with secrets masked first). See [Security](SECURITY.md).
+- **Never stuck on a limit.** When a plan runs out, the same turn continues on the next provider, with what the first one already read. You keep one conversation.
+- **The right model for each turn.** A quick lookup goes to a fast model; a hard bug or a review goes to your strongest. Kael reads your plan meters, so it spends what you have left.
+- **Big jobs in parallel.** `/orchestrate on` lets a planner hand independent pieces to workers, each in its own git worktree, then reviews and merges their work.
+- **Your subscriptions, not a new bill.** It drives the CLIs you have signed in. Nothing to resell, nothing to top up.
+- **Private by default.** Zero telemetry. Routing runs on your machine unless you add an optional `kael key` (secrets are masked first). See [Security](SECURITY.md).
 
 ## Docs & License
 
