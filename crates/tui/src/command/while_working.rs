@@ -82,6 +82,7 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
         Command::SetPin(_)
+        | Command::SwitchProvider { .. }
         | Command::ModelAsks { clear: true }
         | Command::SetRouting(_)
         | Command::SetOrchestrate(_)
@@ -167,7 +168,7 @@ mod tests {
         for line in ["/status", "/cost", "/usage", "/context", "/model", "/effort", "/mode", "/settings", "/workflows", "/agents", "/budget", "/permissions"] {
             assert_eq!(typed(line), WhileWorking::View, "{line}");
         }
-        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/budget usd 5", "/rename parser fix", "/permissions allow Bash(ls:*)"] {
+        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/budget usd 5", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off"] {
             assert_eq!(typed(line), WhileWorking::Setting, "{line}");
         }
     }

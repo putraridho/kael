@@ -29,6 +29,7 @@ impl Repl {
             }
             Command::Providers { refresh } => self.providers(refresh).await,
             Command::ProbeProviders => self.probe_providers().await,
+            Command::SwitchProvider { provider, on } => self.switch_provider(provider, on),
             Command::Mcp(cmd) => self.mcp(cmd),
             Command::Doctor => {
                 self.console.out(&style.dim("  checking the setup..."));

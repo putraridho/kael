@@ -60,7 +60,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/thinking" => vec!["on", "off"],
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
-        "/providers" => vec!["refresh"],
+        "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
         "/mcp" => vec!["list", "login", "add", "remove", "reload"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
@@ -221,7 +221,8 @@ mod tests {
         assert_eq!(replacements("/orchestrate "), vec!["on", "off"]);
         assert_eq!(replacements("/orchestrate of"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
-        assert_eq!(replacements("/providers "), vec!["refresh"]);
+        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok"]);
+        assert_eq!(replacements("/providers co"), vec!["codex"]);
         assert_eq!(replacements("/diff "), vec!["src/a.rs", "src/b.rs", "README.md"]);
         assert_eq!(replacements("/diff src/b"), vec!["src/b.rs"]);
         for none in ["/model auto ", "/model auto x", "/new ", "/help x", "fix the bug", "fix /model ", "", " /model ", "/nope "] {
@@ -251,7 +252,7 @@ mod tests {
             ("/model", Some(" auto|codex|claude:...")),
             ("/provider ", Some("auto|off")),
             ("/orchestrate ", Some("on|off")),
-            ("/providers ", Some("[refresh|probe]")),
+            ("/providers ", Some("[refresh|probe|<name> on|off]")),
             ("/diff ", Some("[--all|--turn N|--review] [file]")),
             ("/mode ", Some("ask|edit|plan|auto")),
             ("/mod", Some("e")),

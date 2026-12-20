@@ -25,12 +25,16 @@ pub fn display_path(dir: &Path, home: Option<&str>) -> String {
 /// with nothing ready the line says where to look.
 pub fn banner(dir: &Path, home: Option<&str>, routing_on: bool, rows: &[AvailRow], style: Style, width: usize) -> String {
     let width = width.max(uifmt::MIN_WIDTH);
-    let ready: Vec<&str> = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_none()).map(|r| r.provider.as_str()).collect();
-    let cooling: Vec<&str> = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_some()).map(|r| r.provider.as_str()).collect();
+    let ready: Vec<&str> = rows.iter().filter(|r| r.usable()).map(|r| r.provider.as_str()).collect();
+    let cooling: Vec<&str> = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_some() && !r.off).map(|r| r.provider.as_str()).collect();
+    let off: Vec<&str> = rows.iter().filter(|r| r.off && r.status == ProviderStatus::Ready).map(|r| r.provider.as_str()).collect();
     let lk = Look::new(style);
     let mut providers = if ready.is_empty() { lk.decide("no provider ready · /doctor") } else { lk.secondary(&format!("{} ready", ready.join(", "))) };
     if !cooling.is_empty() {
         providers.push_str(&lk.faint(&format!(" · {} cooling down", cooling.join(", "))));
+    }
+    if !off.is_empty() {
+        providers.push_str(&lk.faint(&format!(" · {} off", off.join(", "))));
     }
     let routing = if routing_on { String::new() } else { format!(" {} {}", lk.faint("·"), lk.decide("by tier")) };
     let brand = format!("{} {}", lk.strong("Kael"), lk.faint(env!("CARGO_PKG_VERSION")));

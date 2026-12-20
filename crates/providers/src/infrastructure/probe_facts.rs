@@ -189,6 +189,14 @@ impl ProviderHost for SystemProbes {
         book
     }
 
+    fn load_switches(&self, path: &Path) -> crate::domain::switches::Switches {
+        super::switches_file::load(path)
+    }
+
+    fn save_switches(&self, path: &Path, switches: &crate::domain::switches::Switches) -> std::io::Result<()> {
+        super::switches_file::save(path, switches)
+    }
+
     fn load_breakers(&self, path: &Path) -> crate::domain::breaker::Breakers {
         super::health_file::load(path)
     }
@@ -197,7 +205,7 @@ impl ProviderHost for SystemProbes {
         super::health_file::save(path, breakers)
     }
 
-    fn cooldown_stamp(&self, path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    fn file_stamp(&self, path: &Path) -> Option<(std::time::SystemTime, u64)> {
         super::cooldown_file::stamp(path)
     }
 

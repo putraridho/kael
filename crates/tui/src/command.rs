@@ -70,6 +70,8 @@ pub enum Command {
     Providers { refresh: bool },
     /// `/providers probe`: the capability handshake again (no prompt, no quota).
     ProbeProviders,
+    /// `/providers <name> on|off`: let routing use a provider, or leave it out until turned on.
+    SwitchProvider { provider: kael_shared::ProviderId, on: bool },
     /// `/mcp [list | login <server>]`.
     Mcp(McpCmd),
     /// `/commit`, `/pr`, `/profile`, `/team`, `/audit`, `/history`, `/bench`, `/replay`.
@@ -158,6 +160,22 @@ pub enum Command {
     Unknown { typed: String, args: String, suggestion: Option<&'static str> },
     /// `/extensions`, `/recipe`, `/skill`, `/hooks`.
     Ext(ExtCmd),
+}
+
+const PROVIDERS_USAGE: &str = "usage: /providers [refresh|probe], or /providers <name> on|off";
+
+/// `/providers <name> on|off`: `rest` is everything after `/providers`.
+fn parse_switch(name: &str, rest: &str) -> Command {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let on = match words.as_slice() {
+        [_, word] => match word.to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => return Command::Invalid(PROVIDERS_USAGE.into()),
+        },
+        _ => return Command::Invalid(PROVIDERS_USAGE.into()),
+    };
+    name.parse().map_or_else(Command::Invalid, |provider| Command::SwitchProvider { provider, on })
 }
 
 fn usage_error(name: &str) -> Command {
@@ -299,7 +317,8 @@ pub fn parse(line: &str) -> Command {
             (None, _) => Command::Providers { refresh: false },
             (Some("refresh"), false) => Command::Providers { refresh: true },
             (Some("probe"), false) => Command::ProbeProviders,
-            _ => invalid("usage: /providers [refresh|probe]"),
+            (Some(name), true) => parse_switch(name, rest().as_deref().unwrap_or_default()),
+            _ => invalid(PROVIDERS_USAGE),
         },
         "/mcp" => match (arg, extra) {
             (Some("add"), false) => Command::Mcp(McpCmd::Add(None)),

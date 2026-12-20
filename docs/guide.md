@@ -546,7 +546,8 @@ starts on the current choice (marked `now`), ↑/↓ or j/k move, Enter chooses,
 nothing changed, `/` closes it and starts a command. `/model` has a `›` filter line (type to narrow
 it), `/mode` and `/effort` take 1-5 to choose by number, `/permissions` has tabs (←/→; ⌫ removes one
 of this project's rules, `n` starts a new rule in the box), `/providers` uses a ready provider or
-runs `/doctor` for one that is not (`r` checks them again), and `/rewind` asks before it rewinds.
+runs `/doctor` for one that is not (`t` turns the selected one off or back on, `r` checks them
+again), and `/rewind` asks before it rewinds.
 Choosing runs the same command as typing it (`/model claude:claude-opus-5-5`), and the typed
 arguments work everywhere; inline, in pipes and with `-p` the sheet is printed as before.
 
@@ -608,7 +609,7 @@ gave them; one that was only cut from the first message is named properly the ne
 | `/health`                                             | how each provider did in the last 24 hours (from the turn log): attempts, answers, failures by kind, median time, turns and failovers, and which providers are cooling down, paused or blocked now                                                                                                                                                                        |
 | `/cost`                                               | tokens and time of this session by model, and how full each plan window is (also `/usage`)                                                                                                                                                                                                                                                                                |
 | `/config`                                             | the effective settings and the files they live in (keys show only as set / not set)                                                                                                                                                                                                                                                                                       |
-| `/providers [refresh\|probe]`                         | what was detected and why each provider can or cannot run, with the readiness rung each has reached; `refresh` probes again, `probe` runs the capability check (no prompt, no quota)                                                                                                                                                                                      |
+| `/providers [refresh\|probe\|<name> on\|off]`        | what was detected and why each provider can or cannot run, with the readiness rung each has reached; `refresh` probes again, `probe` runs the capability check (no prompt, no quota); `<name> off` leaves a provider out of routing, the planner and workers until `<name> on` (kept for the next session)                                                               |
 | `/mcp [list\|login <srv>\|add\|remove <srv>\|reload]` | show configured MCP servers across ready providers, log in (`/mcp login <server>`), add one to `.mcp.json` (`/mcp add`), remove one (`/mcp remove <server>`), or check them all again (`/mcp reload`)                                                                                                                                                                     |
 | `/doctor`                                             | the setup check, inside the session                                                                                                                                                                                                                                                                                                                                       |
 | `/update`                                             | update Kael: a downloaded release fetches the newest GitHub release, verifies it and replaces the programs; a build from a checkout fast-forwards the checkout and runs `scripts/install.sh`; `kael update [--yes]` from the shell                                                                                                                                |
@@ -758,7 +759,7 @@ it does one of three things at once.
   milliseconds. `/help`, `/keys`, `/tips` and `/whatsnew` open as they always do, so do
   `/agentview` and `/worker <id>` on the full screen, and `/copy` copies the last answer.
 - **Changes a setting from the next turn.** `/model codex`, `/effort high`, `/mode plan`,
-  `/thinking on`, `/provider off`, `/orchestrate on`, `/verify auto`, `/persistent on`,
+  `/thinking on`, `/provider off`, `/providers codex off`, `/orchestrate on`, `/verify auto`, `/persistent on`,
   `/budget usd 5`, `/failover …`, `/privacy local-only on`, `/permissions allow …`,
   `/profile careful`, `/panel <name>` and `/rename <name>` are confirmed at once
   (`/model codex · from the next turn`) and applied as soon as the turn ends, before any queued
@@ -918,6 +919,16 @@ The router never routes to a provider you cannot use. At startup each provider i
 (installed? logged in? key present?) and only ready ones are used. A probe that cannot
 tell counts as not ready. `/providers` shows everything with the reason, plus
 cooldowns, refused models and billing allowances; `/providers refresh` probes again.
+
+You can also turn a provider off yourself, even when its login or key works:
+`/providers codex off` (or the provider's row under Providers in `/settings`, or `t` in
+`/providers`). Routing, the planner and workers then leave it out until `/providers codex on`.
+The choice is kept for the next session and is followed by the background workers and
+`kael-delegate-mcp` too (it is saved as `providers-off` in the state folder). Every provider is on
+until you turn it off. A `/model` pin on a provider that is off is refused with that reason, and
+turning off the last provider that can run warns that turns will fail until one is back on. There
+is no setting in `~/.kael.env` for this: `JEV_PROVIDERS` and `KAEL_PROVIDERS` are no longer read.
+
 If nothing usable fits a turn, it says so in plain words, with what to fix, and starts nothing;
 a pinned provider that is unusable before the turn starts is reported, never swapped for another
 (one that fails during the turn is, see below).

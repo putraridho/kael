@@ -35,11 +35,22 @@ impl Runtime {
         unusable
     }
 
-    /// The (provider, model) pairs routing may pick right now.
+    /// The (provider, model) pairs routing may pick right now: none of a provider the person
+    /// turned off.
     pub fn usable(&self, now_ms: u64) -> Usable {
+        let switches = self.switches();
+        self.usable_unless(now_ms, |p| switches.is_off(p))
+    }
+
+    /// What [`Runtime::usable`] would be with every provider switched on.
+    pub(super) fn usable_ignoring_switches(&self, now_ms: u64) -> Usable {
+        self.usable_unless(now_ms, |_| false)
+    }
+
+    fn usable_unless(&self, now_ms: u64, off: impl Fn(ProviderId) -> bool) -> Usable {
         let cooldowns = self.current_cooldowns();
         let unusable = self.unusable_pairs();
-        let skipped = |p: ProviderId| self.blocked.contains_key(&p) || self.breaker_blocks(p, now_ms) || self.held(p, now_ms).is_some() || self.out_of_credit(p) || self.credit_unverified(p);
+        let skipped = |p: ProviderId| off(p) || self.blocked.contains_key(&p) || self.breaker_blocks(p, now_ms) || self.held(p, now_ms).is_some() || self.out_of_credit(p) || self.credit_unverified(p);
         if !self.avail.iter().any(|a| skipped(a.provider)) {
             return usable_from(&self.avail, &cooldowns, &unusable, now_ms).with_windows(self.windows_in_force());
         }
