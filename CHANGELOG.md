@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.62.0
+
+Oathbreaker and NanoGPT as providers of their own, plain-language onboarding, the Kael icon, and session state for terminals.
+
 - **Oathbreaker and NanoGPT are providers of their own.** `/providers`, `/model`, `kael doctor` and the TEAM sidebar list `oathbreaker` and `nanogpt` instead of one `uncensored`, each with its own readiness and key check, and the PLANS side panel shows them as `pay per token`. `/providers nanogpt off` turns off one host and `/providers uncensored off` still turns off both. `/model nanogpt` holds every turn to that host, while `/model uncensored`, `uncensored:` in a message and `from now on use uncensored` still go to any host with a key.
 - **Plainer words for people who don't code.** The first-start hint says which AI account to connect and how, without router jargon ("No AI account is connected yet", "installed but not signed in"). `kael doctor` says a folder without git still works (Codex and Gemini skip it, and `/undo` and the change summary are off) and calls `git init` optional. Errors read more plainly: "couldn't connect" and "Connection problem" for network failures, and the steps for a stalled answer or a denied tool now lead with what to do, with `CODE_IDLE_TIMEOUT_SECS` and `CODE_ALLOWED_TOOLS` labelled as advanced. The start line reads "Type what you want done". The README has a "New to the terminal?" section, and the guide has "Getting started without coding".
 - **Kael has an icon.** A K drawn on a 3×3 grid of dots, in the terminal's own ink and faint colours. Installed apps on Windows shows it beside Kael, and the README opens with it. The SVG sources, PNGs from 16 to 256 pixels and a Windows `.ico` are in `assets/icon/`.
