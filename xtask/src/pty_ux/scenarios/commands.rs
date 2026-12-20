@@ -14,6 +14,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
     scenario!(orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session),
+    scenario!(a_provider_turned_off_stays_off_in_the_next_session_until_turned_on),
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
     scenario!(model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one),
     scenario!(a_message_steers_routing_for_one_turn_or_for_the_session),
@@ -329,6 +330,46 @@ fn banner_routing(p: &Pty) -> &'static str {
     } else {
         "routing on"
     }
+}
+
+fn a_provider_turned_off_stays_off_in_the_next_session_until_turned_on(w: &World) -> R {
+    w.add_codex()?;
+    let mut p = start(w, &[], "switch-1")?;
+    if !banner_line(&p).contains("codex") {
+        fail!("codex should start ready:\n{}", banner_line(&p));
+    }
+    p.send("/providers codex off\r")?;
+    p.expect("codex is off", 10, "/providers codex off confirms")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/model codex\r")?;
+    p.expect("model: codex", 10, "the pin is set")?;
+    p.send("hello\r")?;
+    p.expect("you turned it off", 20, "a pin on a provider that is off says why it cannot run")?;
+    wait_prompt(&mut p, 10, "the prompt")?;
+    p.send("/model auto\r")?;
+    p.expect("model: auto", 10, "the pin is cleared")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = start(w, &[], "switch-2")?;
+    let banner = banner_line(&q);
+    if !banner.contains("codex off") {
+        fail!("the start line should say codex is off:\n{banner}");
+    }
+    q.send("/providers\r")?;
+    q.expect("off — /providers codex on", 10, "/providers shows the switch in the next session")?;
+    q.send("\x1b")?;
+    wait_prompt(&mut q, 10, "the prompt")?;
+    q.send("/providers codex on\r")?;
+    q.expect("codex is on", 10, "/providers codex on confirms")?;
+    wait_prompt(&mut q, 10, "the prompt")?;
+    quit_with_ctrl_d(&mut q)?;
+    drop(q);
+    let r = start(w, &[], "switch-3")?;
+    if banner_line(&r).contains("codex off") {
+        fail!("codex should be back on in the next session:\n{}", banner_line(&r));
+    }
+    let mut r = r;
+    quit_with_ctrl_d(&mut r)
 }
 
 fn orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session(w: &World) -> R {
