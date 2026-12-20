@@ -43,6 +43,11 @@ pub(super) fn carry_out(
             Action::Submit(line) => {
                 if let Some(started) = start(idle, &line, true, style, screen, app) {
                     next.start = Some(started);
+                } else if app.working.is_none() {
+                    // The turn is over on screen but its task is still handing the session
+                    // back (a few milliseconds): the line runs as soon as it has, instead of
+                    // being refused as if a turn were working.
+                    app.queue.push_back(line);
                 } else {
                     todo.extend(app.while_working(line));
                 }
