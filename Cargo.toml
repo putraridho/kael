@@ -5,7 +5,7 @@ exclude = [".claude"]
 resolver = "2"
 
 [workspace.package]
-version = "1.59.0"
+version = "1.60.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -31,7 +31,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 [package]
 name = "kael"
 publish = false
-version = "1.59.0"
+version = "1.60.0"
 edition = "2021"
 license.workspace = true
 description = "Kael: kael-claude, a gateway that routes Claude Code between Claude models, and kael, a terminal agent that routes across Claude, Codex, Gemini, Grok and DeepSeek with failover and orchestration."
