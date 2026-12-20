@@ -12,7 +12,7 @@
   <Package Name="Kael" Manufacturer="Kael" Version="$(var.Version)"
            UpgradeCode="08fc1a82-58cc-4b51-9bfb-6bb5f2539f37" Scope="perMachine" Compressed="yes"
            Language="1033">
-    <SummaryInformation Description="Kael $(var.Version): terminal coding agent, kael-claude and helpers" />
+    <SummaryInformation Description="Kael $(var.Version): multi-provider routing coding agent and Claude Code gateway" />
     <MajorUpgrade DowngradeErrorMessage="A newer Kael is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/putraridho/kael" />

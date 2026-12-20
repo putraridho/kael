@@ -34,7 +34,12 @@ publish = false
 version = "1.60.0"
 edition = "2021"
 license.workspace = true
-description = "Kael: kael-claude, a gateway that routes Claude Code between Claude models, and kael, a terminal agent that routes across Claude, Codex, Gemini, Grok and DeepSeek with failover and orchestration."
+description = "Route every coding-agent turn to the best available model across Claude Code, Codex, Gemini, Grok, and DeepSeek—with automatic failover and multi-agent orchestration."
+repository = "https://github.com/putraridho/kael"
+homepage = "https://github.com/putraridho/kael"
+readme = "README.md"
+keywords = ["coding-agent", "llm-router", "cli", "claude", "codex"]
+categories = ["command-line-utilities", "development-tools"]
 
 [lib]
 # There are no doc-tests; skipping the doc-test pass saves a compile on every `cargo test`.
