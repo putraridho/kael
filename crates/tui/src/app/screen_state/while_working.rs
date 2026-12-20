@@ -35,6 +35,19 @@ impl App {
         }
     }
 
+    /// ↑ took `text` out of the queue, but the turn had already written it to the CLI, which
+    /// reads it at its next pause: it goes back to the end of the queue it came from, out of
+    /// the box, and the footer says why. Stopping the turn (Esc, Ctrl-C) still drops it.
+    pub fn already_sent(&mut self, text: String) {
+        if self.editor.text() == text {
+            self.editor.take();
+            self.menu = None;
+            self.menu_closed_for = None;
+        }
+        self.queue.push_back(text);
+        self.notice = Some(("Already sent to the running turn, so it can't be taken back. Esc stops the turn without it".to_string(), Instant::now()));
+    }
+
     /// `/word` that is no command, custom command, skill or recipe: a typo, said at once
     /// rather than after the turn.
     fn no_such_command(&self, cmd: &Command) -> bool {

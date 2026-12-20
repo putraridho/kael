@@ -165,6 +165,9 @@ struct Inner {
     /// Messages the person took back out of the queue ([`Console::withdraw_steer`]) after they
     /// were offered to the turn: the turn skips each one once instead of sending it.
     withdrawn: Vec<String>,
+    /// Messages the turn has written to the CLI and the CLI has not reported taking yet
+    /// ([`Event::Steered`]): too late to take back.
+    offered: Vec<String>,
     /// Whether the model's whole reasoning is printed. `/thinking` sets it; the
     /// `JEV_SHOW_THINKING` environment variable seeds it.
     show_thinking: bool,

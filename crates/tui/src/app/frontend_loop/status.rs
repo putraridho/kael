@@ -46,6 +46,29 @@ pub(super) fn provider_chips(repl: &Repl) -> Vec<crate::app::screen_state::Provi
         .collect()
 }
 
+/// While a turn runs the session is in the turn's task, so [`provider_chips`] cannot be asked.
+/// A plan reading the turn takes is saved to the plan file as it arrives; this reads that file
+/// into the chips the screen already has, so the PLANS meters move during the turn instead of
+/// after it. A chip that shows a label or a credit instead of a meter is left alone.
+pub(super) fn live_plans(app: &mut App) {
+    let Some(path) = kael_providers::infrastructure::plan_store::default_path() else { return };
+    let saved = kael_providers::infrastructure::plan_store::load(&path);
+    let now_s = log::now_ms() / 1000;
+    let pct = |u: f64| (u.clamp(0.0, 1.0) * 100.0).round() as u8;
+    for chip in &mut app.providers {
+        if chip.used.is_none() && chip.credit.is_some() {
+            continue;
+        }
+        let Some(usage) = chip.name.parse::<kael_backend::ProviderId>().ok().and_then(|p| saved.get(&p)) else { continue };
+        if !kael_providers::infrastructure::plan_store::is_current(usage, now_s) {
+            continue;
+        }
+        chip.used = Some(pct(usage.utilization));
+        chip.window = Some(crate::render::summary::window_name(&usage.window));
+        chip.other = usage.other.as_ref().map(|o| (pct(o.utilization), crate::render::summary::window_name(&o.window)));
+    }
+}
+
 /// Bring the screen's view of the session up to date (between lines).
 pub(super) fn refresh(app: &mut App, repl: &Repl) {
     app.route = route_label(repl);
