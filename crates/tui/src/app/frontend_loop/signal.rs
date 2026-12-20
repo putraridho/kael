@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::app::screen_state::App;
+use crate::tty::title::Blocked;
 
 /// A new wait rings the bell only after the person has not typed or clicked for this long:
 /// a card that comes up while they type is seen, a bell then is noise.
@@ -24,6 +25,9 @@ pub(super) struct Wait {
     pub tool: Option<String>,
     /// One line about it, for a hook: who waits and on what (`w2: Bash rm -rf target`).
     pub summary: String,
+    /// Why it waits on the person, as OSC 7501 says it: a tool wants permission, or the
+    /// person is asked a question or a form.
+    pub kind: Blocked,
 }
 
 /// What waits on the person now: the planner's card first, then each running worker's
@@ -32,18 +36,18 @@ pub(super) fn waits(app: &App) -> Vec<Wait> {
     let mut out = Vec::new();
     if let Some(a) = &app.approval {
         let line = a.lines.iter().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or_default();
-        out.push(Wait { key: format!("approval\n{}\n{line}", a.tool), tool: Some(a.tool.clone()), summary: first_line(&format!("{} {line}", a.tool)) });
+        out.push(Wait { key: format!("approval\n{}\n{line}", a.tool), tool: Some(a.tool.clone()), summary: first_line(&format!("{} {line}", a.tool)), kind: Blocked::Permission });
     } else if let Some(c) = &app.confirm {
-        out.push(Wait { key: format!("confirm\n{}", c.question), tool: None, summary: first_line(&c.question) });
+        out.push(Wait { key: format!("confirm\n{}", c.question), tool: None, summary: first_line(&c.question), kind: Blocked::Question });
     } else if let Some(q) = &app.asking {
-        out.push(Wait { key: format!("asking\n{}", q.request.id), tool: None, summary: "the model asks you a question".to_string() });
+        out.push(Wait { key: format!("asking\n{}", q.request.id), tool: None, summary: "the model asks you a question".to_string(), kind: Blocked::Question });
     } else if let Some(e) = &app.elicitation {
-        out.push(Wait { key: format!("form\n{}", e.request.id), tool: None, summary: format!("{} asks you to fill in a form", first_line(&e.request.server)) });
+        out.push(Wait { key: format!("form\n{}", e.request.id), tool: None, summary: format!("{} asks you to fill in a form", first_line(&e.request.server)), kind: Blocked::Question });
     }
     for w in app.workers.iter().filter(|w| w.running) {
         if let Some(q) = &w.asks {
             let what = first_line(&format!("{} {}", q.tool, q.detail));
-            out.push(Wait { key: format!("worker\n{}\n{}\n{}", w.id, q.tool, q.detail), tool: Some(q.tool.clone()), summary: format!("{}: {what}", w.short_id()) });
+            out.push(Wait { key: format!("worker\n{}\n{}\n{}", w.id, q.tool, q.detail), tool: Some(q.tool.clone()), summary: format!("{}: {what}", w.short_id()), kind: Blocked::Permission });
         }
     }
     out
