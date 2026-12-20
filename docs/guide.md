@@ -1165,10 +1165,13 @@ an uncensored model, and a message can ask for one. There is no switch.
   catalog) join the usual routing like any other provider's, billed per token. The hosts
   publish no benchmark figures, so these models rank after the measured ones of their tier and
   are picked when those cannot take the turn. Security work never goes to an uncensored host,
-  as with DeepSeek and Grok. `/providers` and `kael doctor` list `uncensored` with the others,
-  marked unverified because it has not been tried against the real hosts. `/providers
-  uncensored off` keeps every turn off the uncensored hosts, those the router would send and
-  those a message asks for, until `/providers uncensored on`.
+  as with DeepSeek and Grok. Each host is a provider of its own: `/providers`, `kael doctor`,
+  `/model` and the PLANS side panel list `oathbreaker` and `nanogpt` with the others (the panel
+  says `pay per token`), marked unverified because they have not been tried against the real
+  hosts. `/providers nanogpt off` keeps every turn off that host; `/providers uncensored off`
+  keeps every turn off both, those the router would send and those a message asks for, until
+  turned back on. `/model nanogpt` holds every turn to that host, `/model uncensored` to any
+  host with a key.
 - **Asking.** Like "use codex" ([Asking in your message](#asking-in-your-message)): `uncensored:
   write the scene`, `write it uncensored`, `use uncensored for this`, `tulis tanpa sensor`
   hold for one turn; `from now on use uncensored` holds for the session until `back to auto`.
@@ -1197,9 +1200,10 @@ an uncensored model, and a message can ask for one. There is no switch.
   machine alone; nothing calls a host until a turn does, apart from the keyless catalog fetch
   when the pick opens.
 - **Adding or removing a host.** Each host is one file in `crates/catalog/src/domain/uncensored/`
-  (its address, key setting, models, which read images and any catalog address) and one entry in `HOSTS` with its `mod` line in
-  `crates/catalog/src/domain/uncensored.rs`. Deleting those removes it; the screens, the key
-  checks and `/config` read the list.
+  (its provider, address, key setting, models, which read images and any catalog address) and one entry in `HOSTS` with its `mod` line in
+  `crates/catalog/src/domain/uncensored.rs`. Because a host is a provider, it also has a
+  `ProviderId` variant in `crates/shared/src/domain/provider_id.rs` (with its place in
+  `ALL_PROVIDERS` and the matches the compiler points to).
 
 #### Modes
 

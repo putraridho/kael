@@ -84,23 +84,47 @@ impl Engine {
         key_of(host, &|name| self.host.env(name)).is_some()
     }
 
+    /// Whether a turn may go to `host`: its key is set and neither the host nor the word
+    /// `uncensored` was turned off (`/providers nanogpt off`, `/providers uncensored off`).
+    fn host_open(&self, host: Host) -> bool {
+        self.has_key(host) && !self.runtime.switched_off(host.provider) && !self.runtime.switched_off(ProviderId::Uncensored)
+    }
+
+    /// Whether the pin asks for uncensored: the word, one of its hosts, or a model of a host.
+    fn pin_asks_uncensored(pin: &Pin) -> bool {
+        pin.provider().is_some_and(|p| p.is_or_hosts(ProviderId::Uncensored))
+    }
+
+    /// The host the pin holds uncensored turns to (`/model nanogpt`); `None` for the word
+    /// `uncensored`, which any host with a key may answer.
+    fn pinned_host(pin: &Pin) -> Option<ProviderId> {
+        match pin {
+            Pin::Provider(p) if p.is_uncensored_host() => Some(*p),
+            _ => None,
+        }
+    }
+
     /// Whether this turn is uncensored and how: asked by its message or the pin, else sent by
     /// the router when routing is automatic and a host has its key.
     pub(super) fn uncensored_route(&self, judged: &Judged, prompt: &str) -> Option<UncensoredRoute> {
         match self.effective_pin().0 {
-            Pin::Provider(ProviderId::Uncensored) => return Some(UncensoredRoute::Asked(None)),
-            Pin::Model(ProviderId::Uncensored, id) => return Some(UncensoredRoute::Asked(find(&id))),
+            pin @ (Pin::Provider(_) | Pin::Model(..)) if Self::pin_asks_uncensored(&pin) => {
+                return Some(UncensoredRoute::Asked(match &pin {
+                    Pin::Model(_, id) => find(id),
+                    _ => None,
+                }));
+            }
             Pin::Auto => {}
             _ => return None,
         }
-        let keyed = kael_catalog::domain::uncensored::HOSTS.iter().any(|h| self.has_key(*h));
-        let ruled_out = self.asked.rules_out(ProviderId::Uncensored, "") || self.runtime.switched_off(ProviderId::Uncensored);
+        let keyed = kael_catalog::domain::uncensored::HOSTS.iter().any(|h| self.host_open(*h));
+        let ruled_out = self.asked.rules_out(ProviderId::Uncensored, "");
         keyed.then(|| routed_tier(judged, prompt)).flatten().filter(|_| !ruled_out).map(UncensoredRoute::Routed)
     }
 
     /// Whether this turn's message or the pin asks for uncensored, before Jev is asked.
     pub(super) fn uncensored_asked(&self) -> bool {
-        matches!(self.effective_pin().0, Pin::Provider(ProviderId::Uncensored) | Pin::Model(ProviderId::Uncensored, _))
+        Self::pin_asks_uncensored(&self.effective_pin().0)
     }
 
     /// The model of an uncensored attempt. A model the message named or `/settings` picked is
@@ -111,6 +135,7 @@ impl Engine {
         if self.runtime.switched_off(ProviderId::Uncensored) {
             return Err(NoRoute::Refused { why: "uncensored is turned off: /providers uncensored on turns it back on".into() });
         }
+        let only = Self::pinned_host(&self.effective_pin().0);
         let named = match route {
             UncensoredRoute::Asked(named) => named.or(self.uncensored_model),
             UncensoredRoute::Routed(_) => self.uncensored_model,
@@ -127,7 +152,7 @@ impl Engine {
                     UncensoredRoute::Routed(tier) => tier,
                     UncensoredRoute::Asked(_) => Tier::Top,
                 };
-                let has_key = |h: Host| self.has_key(h);
+                let has_key = |h: Host| self.host_open(h) && only.is_none_or(|o| h.provider == o);
                 let fit = Fit { has_key: &has_key, failed: &failed, images: !self.images.is_empty(), context_tokens };
                 match pick_by_tier(tier, &fit) {
                     Some(spec) => spec,
@@ -136,6 +161,9 @@ impl Engine {
                 }
             }
         };
+        if self.runtime.switched_off(spec.provider) {
+            return Err(NoRoute::Refused { why: format!("{} is turned off: /providers {} on turns it back on", spec.provider, spec.provider) });
+        }
         let key_set = split(spec.id).is_some_and(|(host, _)| self.has_key(host));
         if let Some(why) = uncensored_blocker(spec, key_set, self.images.len(), context_tokens) {
             return Err(NoRoute::Refused { why });

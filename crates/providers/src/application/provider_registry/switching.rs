@@ -51,7 +51,8 @@ impl Runtime {
 
     /// Whether the person turned `p` off.
     pub fn switched_off(&self, p: ProviderId) -> bool {
-        self.switches().is_off(p)
+        let switches = self.switches();
+        switches.is_off(p) || (p.is_uncensored_host() && switches.is_off(ProviderId::Uncensored))
     }
 
     /// Turn `p` on or off and keep it for the next session. The saved list is read first, so a

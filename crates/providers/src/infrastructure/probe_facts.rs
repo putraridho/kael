@@ -29,7 +29,8 @@ pub async fn probe_provider(provider: ProviderId) -> Availability {
         ProviderId::Codex => probe_codex().await,
         ProviderId::Gemini => probe_gemini().await,
         ProviderId::Grok => probe_grok().await,
-        ProviderId::Uncensored => probe_uncensored(),
+        ProviderId::Oathbreaker | ProviderId::NanoGpt => probe_uncensored_host(provider),
+        ProviderId::Uncensored => probe_uncensored_host(ProviderId::Uncensored),
     }
 }
 
@@ -53,14 +54,14 @@ async fn probe_codex() -> Availability {
     decide_codex(installed, login_ok, plan.as_deref(), models)
 }
 
-/// Whether uncensored turns can run, from the facts on this machine alone, with no call to any
-/// host: the `claude` CLI and a host's key.
-fn probe_uncensored() -> Availability {
+/// Whether turns can run on an uncensored host, from the facts on this machine alone, with no
+/// call to any host: the `claude` CLI and the host's key. `provider` is a host, or the word
+/// `uncensored` for whichever host has its key.
+fn probe_uncensored_host(provider: ProviderId) -> Availability {
     use kael_catalog::domain::uncensored::{key_of, HOSTS};
-    crate::domain::availability::uncensored::decide_uncensored(
-        installed_for_real("claude"),
-        HOSTS.iter().copied().filter(|h| key_of(*h, &envfile::lookup).is_some()).collect(),
-    )
+    let hosts = HOSTS.iter().copied().filter(|h| h.provider.is_or_hosts(provider));
+    let keyed = hosts.filter(|h| key_of(*h, &envfile::lookup).is_some()).collect();
+    crate::domain::availability::uncensored::decide_uncensored(provider, installed_for_real("claude"), keyed)
 }
 
 

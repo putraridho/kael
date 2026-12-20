@@ -784,4 +784,17 @@ mod tests {
         let v = plan_value(&p, 10, 7, PANEL, &lk).unwrap();
         assert!(v.contains("71%") && v.contains("5h"), "{v:?}");
     }
+
+    #[test]
+    fn a_pay_per_token_host_has_a_row_in_plans() {
+        use crate::app::screen_state::ProviderChip;
+        use crate::render::look::Look;
+        use crate::render::Style;
+        let lk = Look::new(Style::off());
+        for name in ["oathbreaker", "nanogpt"] {
+            let p = ProviderChip { shared: None, name: name.into(), used: None, window: None, other: None, cooling: None, via: None, credit: Some("pay per token".into()) };
+            let v = plan_value(&p, 14, 0, PANEL, &lk).unwrap();
+            assert!(v.contains("pay per token"), "{name}: {v:?}");
+        }
+    }
 }

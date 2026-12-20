@@ -113,7 +113,7 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
                 claude_code(ClaudeBackend::with_profile(ProviderId::DeepSeek, deepseek_env(&key)))
             }
         },
-        ProviderId::Uncensored => claude_code(ClaudeBackend::with_route(ProviderId::Uncensored, super::uncensored_route::route)),
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => claude_code(ClaudeBackend::with_route(provider, super::uncensored_route::route)),
     }
 }
 

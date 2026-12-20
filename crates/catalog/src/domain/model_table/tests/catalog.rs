@@ -90,7 +90,7 @@ fn very_hard_only_models_need_very_hard() {
 fn allowed_for_blocks_security_on_deepseek_grok_and_uncensored_hosts_for_every_task() {
     for spec in models() {
         for t in TaskType::ALL {
-            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::Uncensored);
+            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt);
             assert_eq!(allowed_for(t, spec), !blocked, "{t} {}", spec.id);
         }
     }
@@ -134,7 +134,7 @@ fn each_routing_off_rung_holds_its_tier_from_every_provider_that_has_one() {
         let expected: std::collections::HashSet<_> =
             models().iter().filter(|s| s.tier == tier && s.routed && !s.very_hard_only).map(|s| s.provider).collect();
         let expected: std::collections::HashSet<_> = match tier {
-            Tier::Top => expected.into_iter().filter(|p| !matches!(p, ProviderId::DeepSeek | ProviderId::Grok | ProviderId::Uncensored)).collect(),
+            Tier::Top => expected.into_iter().filter(|p| !matches!(p, ProviderId::DeepSeek | ProviderId::Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt)).collect(),
             _ => expected,
         };
         assert_eq!(providers, expected, "{tier:?}");

@@ -29,7 +29,7 @@ pub fn worker_prompt(brief: &str, files: &[String], read_only: bool) -> String {
 /// approval mode, which is not a guarantee, so their read-only workers get a worktree.
 pub fn plan_mode_enforced(provider: ProviderId) -> bool {
     match provider {
-        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek | ProviderId::Uncensored => true,
+        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => true,
         ProviderId::Gemini | ProviderId::Grok => false,
     }
 }

@@ -39,7 +39,7 @@ fn claude_plan_includes_fable(avail: &[Availability]) -> bool {
 }
 
 fn per_token_ready(avail: &[Availability]) -> bool {
-    avail.iter().any(|a| matches!(a.provider, ProviderId::DeepSeek | ProviderId::Uncensored) && a.state == State::Ready)
+    avail.iter().any(|a| matches!(a.provider, ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt) && a.state == State::Ready)
 }
 
 /// The models a turn may go to: those of Ready providers (narrowed by the login's

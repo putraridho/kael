@@ -40,7 +40,7 @@ const fn listed_only(spec: ModelSpec) -> ModelSpec {
 }
 
 use Billing::{Credits, PerToken, Subscription};
-use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok, Uncensored};
+use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok, NanoGpt, Oathbreaker};
 use Tier::{Everyday, Light, Top};
 
 /// Facts verified against the provider CLIs, caches and API endpoints on 2026-12-01; GPT-6.3
@@ -168,7 +168,7 @@ pub fn sees_images(spec: &ModelSpec) -> bool {
 /// DeepSeek (third-party API, per-token key), no Grok and no uncensored host.
 pub fn allowed_for(task: TaskType, spec: &ModelSpec) -> bool {
     match task {
-        TaskType::Security => !matches!(spec.provider, DeepSeek | Grok | Uncensored),
+        TaskType::Security => !matches!(spec.provider, DeepSeek | Grok | Oathbreaker | NanoGpt),
         _ => true,
     }
 }

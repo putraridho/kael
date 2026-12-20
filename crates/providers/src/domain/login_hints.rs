@@ -16,7 +16,7 @@ pub fn install_hint(provider: ProviderId) -> &'static str {
         ProviderId::Grok => {
             "Install the Grok CLI: see the vendor's install page (if `grok` is a lazy mise wrapper, running `grok` once installs it)"
         }
-        ProviderId::Uncensored => "Uncensored mode runs the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "Uncensored hosts run the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
     }
 }
 
@@ -30,7 +30,7 @@ pub fn login_command(provider: ProviderId) -> Option<&'static str> {
         ProviderId::Codex => Some("codex login"),
         ProviderId::Gemini => Some("agy"),
         ProviderId::Grok => Some("grok"),
-        ProviderId::DeepSeek | ProviderId::Uncensored => None,
+        ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => None,
     }
 }
 
@@ -44,6 +44,10 @@ pub fn login_instruction(provider: ProviderId) -> String {
     match (provider, login_command(provider)) {
         (ProviderId::Gemini | ProviderId::Grok, Some(cmd)) => format!("run `{cmd}` and sign in"),
         (_, Some(cmd)) => format!("run `{cmd}`"),
+        (ProviderId::Oathbreaker | ProviderId::NanoGpt, None) => match host_key(provider) {
+            Some(key) => format!("add `{key}` to {DEFAULT_ENV_PATH}"),
+            None => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
+        },
         (ProviderId::Uncensored, None) => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
         (_, None) => format!("add `DEEPSEEK_API_KEY` to {DEFAULT_ENV_PATH}"),
     }
@@ -74,8 +78,15 @@ pub fn login_target(provider: ProviderId) -> &'static str {
         ProviderId::Gemini => "agy",
         ProviderId::Grok => "grok",
         ProviderId::DeepSeek => "DeepSeek: check DEEPSEEK_API_KEY",
+        ProviderId::Oathbreaker => "Oathbreaker: check OATHBREAKER_API_KEY",
+        ProviderId::NanoGpt => "NanoGPT: check NANOGPT_API_KEY",
         ProviderId::Uncensored => "uncensored turns: check the host's key",
     }
+}
+
+/// The setting that holds `provider`'s key when it is one of the uncensored hosts.
+pub fn host_key(provider: ProviderId) -> Option<&'static str> {
+    kael_catalog::domain::uncensored::HOSTS.iter().find(|h| h.provider == provider).map(|h| h.key_setting)
 }
 
 /// The keys uncensored turns' hosts take, as a message names them: `` `OATHBREAKER_API_KEY` or `NANOGPT_API_KEY` ``.

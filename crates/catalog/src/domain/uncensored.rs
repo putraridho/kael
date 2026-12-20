@@ -22,6 +22,9 @@ use kael_shared::ProviderId;
 /// One built-in host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Host {
+    /// The provider this host is: its models belong to it, and it is listed, pinned and switched
+    /// on and off by its own name.
+    pub provider: ProviderId,
     /// The name in a model's id (`nanogpt/...`) and in messages.
     pub name: &'static str,
     /// How people write it.
@@ -44,8 +47,8 @@ pub struct Host {
 pub const HOSTS: &[Host] = &[oathbreaker::HOST, nanogpt::HOST];
 
 /// One model of a host: billed per token, never routed to.
-pub(crate) const fn model(id: &'static str, tier: Tier, context_tokens: u64) -> ModelSpec {
-    ModelSpec { provider: ProviderId::Uncensored, id, tier, billing: Billing::PerToken, context_tokens, very_hard_only: false, routed: false, only_when_listed: false }
+pub(crate) const fn model(provider: ProviderId, id: &'static str, tier: Tier, context_tokens: u64) -> ModelSpec {
+    ModelSpec { provider, id, tier, billing: Billing::PerToken, context_tokens, very_hard_only: false, routed: false, only_when_listed: false }
 }
 
 /// The host an uncensored model runs on and the id that host knows it by:
@@ -162,7 +165,7 @@ mod tests {
             }
             for m in h.models {
                 assert_eq!(split(m.id).map(|(host, _)| host), Some(*h), "{}", m.id);
-                assert_eq!(m.provider, ProviderId::Uncensored, "{}", m.id);
+                assert_eq!(m.provider, h.provider, "{}", m.id);
                 assert!(!m.routed, "{}", m.id);
             }
         }
@@ -177,10 +180,10 @@ mod tests {
 
     #[test]
     fn routing_sees_the_typed_uncensored_models_and_no_catalog_one() {
-        let routed: Vec<&str> = crate::domain::model_table::models().iter().filter(|m| m.provider == ProviderId::Uncensored).map(|m| m.id).collect();
+        let routed: Vec<&str> = crate::domain::model_table::models().iter().filter(|m| m.provider.is_uncensored_host()).map(|m| m.id).collect();
         let typed: Vec<&str> = HOSTS.iter().flat_map(|h| h.models.iter()).map(|m| m.id).collect();
         assert_eq!(routed, typed);
-        let spec = crate::domain::model_table::find(ProviderId::Uncensored, "nanogpt/z-ai/glm-5.3-uncensored").unwrap();
+        let spec = crate::domain::model_table::find(ProviderId::NanoGpt, "nanogpt/z-ai/glm-5.3-uncensored").unwrap();
         assert!(spec.routed && !find("nanogpt/z-ai/glm-5.3-uncensored").unwrap().routed, "the routed copy, while the pick's own stays apart");
         listed::list(nanogpt::HOST, vec![listed::Listed { id: "test-r/catalog-only".into(), context_tokens: 0, reads_images: false, input_price: None }]);
         assert!(crate::domain::model_table::models().iter().all(|m| m.id != "nanogpt/test-r/catalog-only"));
