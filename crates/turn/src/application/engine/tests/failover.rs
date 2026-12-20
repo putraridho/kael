@@ -614,3 +614,38 @@ async fn a_turn_in_a_folder_that_was_deleted_stops_at_once_instead_of_trying_eve
     assert!(report.message.contains("no longer exists"), "{}", report.message);
     assert!(r.engine.runtime.blocked.is_empty() && ready.iter().all(|p| r.engine.runtime.cooldowns.active(*p, NOW).is_none()), "no provider is blamed");
 }
+
+fn only_models(provider: ProviderId, models: &[&str]) -> Availability {
+    Availability { models: Some(models.iter().map(|m| m.to_string()).collect()), ..availability(provider, State::Ready) }
+}
+
+#[tokio::test]
+async fn a_failover_with_only_a_lighter_model_left_continues_on_it_and_says_so() {
+    let avail = vec![availability(Claude, State::Ready), only_models(Codex, &["gpt-6-luna"])];
+    let mut r = rig_serving(std::env::temp_dir(), avail, OK);
+    r.script(Claude, QUOTA);
+    r.engine.set_pin(Pin::Provider(Claude));
+
+    let report = r.turn("add a retry to the client", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::Answered, "{:?}", r.ui.notes);
+    assert_eq!(report.provider, Some(Codex));
+    assert!(r.ui.notes.iter().any(|n| n.contains("no model of this task's tier is left") && n.contains("gpt-6-luna") && n.contains("lighter")), "{:?}", r.ui.notes);
+}
+
+#[tokio::test]
+async fn a_turn_that_has_not_failed_is_never_widened_to_another_tier() {
+    let avail = vec![only_models(Codex, &["gpt-6-luna"])];
+    let mut r = rig_serving(std::env::temp_dir(), avail, OK);
+    let report = r.turn("add a retry to the client", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::NoRoute);
+}
+
+#[tokio::test]
+async fn security_work_never_drops_to_a_lighter_tier_after_a_failover() {
+    let avail = vec![availability(Claude, State::Ready), only_models(Codex, &["gpt-6-luna"])];
+    let mut r = rig_serving(std::env::temp_dir(), avail, OK);
+    r.script(Claude, QUOTA);
+    r.engine.set_pin(Pin::Provider(Claude));
+    let report = r.turn("find the injection in the login code", want(TaskType::Security)).await;
+    assert_eq!(report.status, TurnStatus::NoRoute, "{:?}", r.ui.notes);
+}

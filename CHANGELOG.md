@@ -4,7 +4,13 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.63.0
+
+A boot screen, failover that keeps going on a lighter model, and Python tests for workers.
+
 - **A boot screen while Kael checks your AI accounts.** A start that has to ask the provider CLIs (which can take a few seconds) used to show a dim `checking providers...` line. It now shows the Kael mark, a K drawn on a 3×3 grid of dots as in the icon, beside the name and version, with a dot meter that fills while the accounts are checked. It is erased as soon as they have answered. It shows only on a terminal; a pipe, `-p` and `NO_COLOR` get nothing, and reduced motion keeps it still. A terminal narrower than 46 columns gets only the meter line.
+- **A failover no longer ends the turn when only a lighter model is left.** When every model of a task's own tier had failed or was unavailable, the turn ended with "No model could finish this turn" even though another provider could still run, for example a free Codex login that only has a Light model while Claude was out of quota. After a failover, Kael now tries the models of another tier (a stronger one first, then a lighter one) and says so: `no model of this task's tier is left: continuing on codex gpt-6-luna (lighter)`. A turn that has not failed yet is never widened, and security work stays in its own tier.
+- **Workers can run the project's Python tests.** A background worker had no one to ask when it ran `python3 -m pytest`, `pytest` or `python3 -m unittest`, so the turn stopped after a denied Bash call (seen on Antigravity workers). These now run inside the worker's own worktree like `cargo test`. `python3 -c`, running a script, other `-m` modules and `pytest -p` (loads a plugin) are still refused.
 
 ## 1.62.0
 

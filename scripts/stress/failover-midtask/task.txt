@@ -1,0 +1,8 @@
+Extend the ledger package in this repo. Do all six steps, in order, then run the tests with `python3 -m pytest -q` and fix anything that fails.
+
+1. ledger/money.py: make parse_amount accept "$1,234.50" (dollar sign and thousands commas), "-3" and "(12.00)" (parentheses mean negative), returning cents as int. Raise ValueError for anything else, including "" and "12.345". Add format_cents(cents) -> str that renders 123405 as "$1,234.05", -5 as "-$0.05" and 0 as "$0.00".
+2. ledger/accounts.py: add class InsufficientFunds(ValueError). Account.withdraw raises it, leaving the balance unchanged, when the balance would go below zero. deposit and withdraw raise ValueError for amounts <= 0.
+3. ledger/accounts.py: every Account keeps `history`, a list of (kind, cents) tuples where kind is "deposit" or "withdraw", appended only on success. Add a module-level transfer(src, dst, cents) that withdraws from src then deposits into dst; if the withdraw fails, nothing changes on either account and the error propagates.
+4. ledger/report.py: summary(accounts) lists one "name: <format_cents(balance)>" line per account, sorted by balance from highest to lowest (ties by name), followed by a last line "Total: <format_cents(sum)>".
+5. New file ledger/csvio.py: load_accounts(path) reads a CSV of `name,amount` rows (amount parsed with parse_amount), skips blank lines and lines starting with "#", strips spaces around fields, and merges repeated names by summing their amounts into one Account (set the balance directly, no history entries; the sum may be negative). Returns a list of Accounts in first-seen order.
+6. Add tests for each step under tests/ (one test file per module).

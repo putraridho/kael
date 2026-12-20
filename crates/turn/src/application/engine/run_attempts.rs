@@ -49,7 +49,7 @@ impl Engine {
             }
             let now = (self.now)();
             let failed = last_failure.as_ref().and_then(Attempt::failure);
-            let chosen = match next.take().map(Ok).unwrap_or_else(|| self.choose(ChooseInput {
+            let input = ChooseInput {
                 judged: &judged,
                 signals: signals.as_ref(),
                 prompt,
@@ -59,7 +59,12 @@ impl Engine {
                 pin_released,
                 failed: failed.as_deref(),
                 now,
-            })) {
+            };
+            let routed = match next.take() {
+                Some(chosen) => Ok(chosen),
+                None => self.choose(input).or_else(|e| self.below_the_band(input, e, tried.is_empty())),
+            };
+            let chosen = match routed {
                 Ok(c) => c,
                 Err(e) => {
                     if let Some(blocked) = kept.take().or_else(|| last_failure.take_if(|a| a.kept_answer.is_some())) {
@@ -279,6 +284,28 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// A turn that failed over and left nothing in its task's own tier: the models of another
+    /// tier, a stronger one first, then a lighter one, with a note saying so. Security work
+    /// stays in its tier, and a turn that has not failed yet is not widened.
+    fn below_the_band(&mut self, input: ChooseInput<'_>, error: NoRoute, nothing_failed: bool) -> Result<super::attempt::Chosen, NoRoute> {
+        let NoRoute::NothingUsable { task } = &error else { return Err(error) };
+        if nothing_failed || *task == kael_catalog::domain::model_table::TaskType::Security || self.quality.retry_floor.is_some() {
+            return Err(error);
+        }
+        use kael_catalog::domain::model_table::Tier;
+        for floor in [Tier::Top, Tier::Light] {
+            self.quality.retry_floor = Some(floor);
+            let found = self.choose(input);
+            self.quality.retry_floor = None;
+            if let Ok(mut chosen) = found {
+                let how = if chosen.spec.tier < Tier::Everyday { "lighter" } else { "a different tier" };
+                chosen.notice = Some(format!("no model of this task's tier is left: continuing on {} {} ({how})", chosen.spec.provider, chosen.spec.id));
+                return Ok(chosen);
+            }
+        }
+        Err(error)
     }
 
     /// Where a turn whose answer was blocked goes next: another provider that routing would

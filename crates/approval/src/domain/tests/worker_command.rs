@@ -150,3 +150,37 @@ fn a_filter_that_writes_a_file_and_a_cd_that_leaves_the_worktree_stay_refused() 
         assert!(!worker_may_run(command), "{command}");
     }
 }
+
+#[test]
+fn a_worker_runs_the_projects_python_tests_but_not_arbitrary_python() {
+    for command in [
+        "python3 -m pytest",
+        "python3 -m pytest -q",
+        "python3 -m pytest -q tests/test_money.py",
+        "python3 -m pytest -q 2>&1 | tail -15",
+        "python -m pytest -x",
+        "python3.12 -m pytest",
+        "pytest -q",
+        "pytest tests/test_report.py -k total",
+        "python3 -m unittest discover",
+        "cd backend && python3 -m pytest -q",
+    ] {
+        assert!(worker_may_run(command), "{command}");
+    }
+    for command in [
+        "python3 -c 'import os; os.system(\"id\")'",
+        "python3 -m http.server",
+        "python3 -m pip install x",
+        "python3 -m pytest -p evil_plugin",
+        "pytest -pevil",
+        "python3 -m pytest /etc",
+        "python3 /tmp/x.py",
+        "python3 tests/run.py",
+        "python3 ../x.py",
+        "python3 script",
+        "python3 -S x.py",
+        "python3",
+    ] {
+        assert!(!worker_may_run(command), "{command}");
+    }
+}
