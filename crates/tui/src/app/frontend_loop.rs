@@ -43,6 +43,8 @@ use turn::{start, Done, Stops};
 const SLOW_TICK: Duration = Duration::from_millis(250);
 /// How often the registry is read between turns, whatever wakes the loop (a key, a tick).
 const WORKERS_IDLE_EVERY: Duration = Duration::from_millis(500);
+/// How often the saved plan readings are read while a turn runs, so PLANS moves with the turn.
+const PLANS_LIVE_EVERY: Duration = Duration::from_millis(1000);
 
 /// What the loop needs besides the session.
 pub struct Options {
@@ -139,6 +141,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let project = repl.engine.dir().to_path_buf();
     let state_dir = repl.state_dir().map(std::path::Path::to_path_buf);
     let mut workers_read: Option<Instant> = None;
+    let mut plans_read: Option<Instant> = None;
     let tracked = lineedit::completion::tracked_files(&project);
     let mut app = App::new(project.clone(), History::load(opts.history.as_deref()), repl.engine.mode(), route_label(&repl), tracked);
     app.fullscreen = FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst);
@@ -188,6 +191,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             if app.mode != repl.engine.mode() {
                 app.mode = repl.adopt_mode(app.mode);
             }
+        } else if plans_read.is_none_or(|at| at.elapsed() >= PLANS_LIVE_EVERY) {
+            // A turn has the session, so the chips cannot be rebuilt from it; the readings it
+            // takes meanwhile are saved at once, and the PLANS meters follow them from there.
+            plans_read = Some(Instant::now());
+            status::live_plans(&mut app);
         }
         if task.is_none() && !app.suspended {
             let next = match app.after_turn.pop_front() {

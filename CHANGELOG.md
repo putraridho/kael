@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **PLANS moves while a turn runs.** The plan meters in the side panel used to stay as they were when the turn started and jump only once it ended. They now follow the readings a turn takes as they arrive, about once a second.
+
 ## 1.62.0
 
 Oathbreaker and NanoGPT as providers of their own, plain-language onboarding, the Kael icon, and session state for terminals.
