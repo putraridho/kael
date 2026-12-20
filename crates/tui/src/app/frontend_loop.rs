@@ -346,7 +346,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     };
 
-    // The agent is gone: take its OSC 7501 record off the multiplexer's list, when one went out.
     if status.is_some() {
         screen.raw(&status_clear());
     }

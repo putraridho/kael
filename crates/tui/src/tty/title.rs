@@ -68,7 +68,7 @@ const APP: &str = "kael";
 /// The OSC 7501 status report (`ESC ] 7501 ; key=value … ESC \`) for `activity`: terminals
 /// and multiplexers that know the protocol list the running agent and its state. Each report
 /// replaces the last one whole, so `app` and `title` go out every time; `blocked` says why the
-/// agent waits, and is left out when it does not wait. The title is the session's name as the
+/// agent waits, and goes out only with `blocked`, since the protocol reads it nowhere else. The title is the session's name as the
 /// window title writes it, base64 so no byte of it can end the sequence early or carry a
 /// control character, and cut to whole characters so the cut never splits one.
 pub fn status_sequence(activity: Activity, blocked: Option<Blocked>, session: &str) -> String {
@@ -80,7 +80,6 @@ pub fn status_sequence(activity: Activity, blocked: Option<Blocked>, session: &s
         Activity::Failed => "error",
     };
     let mut pairs = format!("state={state}:app={APP}");
-    // The protocol reads `kind` only with `blocked`, so it never goes out with another state.
     if let Some(blocked) = blocked.filter(|_| activity == Activity::Waiting) {
         pairs.push_str(&format!(":kind={}", blocked.value()));
     }
