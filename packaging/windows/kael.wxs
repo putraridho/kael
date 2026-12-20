@@ -18,6 +18,9 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/putraridho/kael" />
     <Property Id="ARPHELPLINK" Value="https://github.com/putraridho/kael/blob/main/docs/guide.md" />
     <Property Id="ARPCOMMENTS" Value="Run kael doctor in a new terminal to check the setup." />
+    <!-- The icon Installed apps shows beside Kael; `icon` is bound to assets/icon by package-msi.ps1. -->
+    <Icon Id="KaelIcon" SourceFile="!(bindpath.icon)\kael.ico" />
+    <Property Id="ARPPRODUCTICON" Value="KaelIcon" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="Kael" />
