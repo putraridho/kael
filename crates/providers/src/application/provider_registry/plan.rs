@@ -133,10 +133,12 @@ impl Runtime {
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
         self.gemini_plan.asked_ms = Some(now);
         let slot = self.gemini_plan.reading.clone();
+        let third_party = self.gemini_third_party_exhausted.clone();
         let host = self.host.clone();
         handle.spawn(async move {
-            if let Some(plan) = host.fetch_gemini_plan().await {
+            if let Some((plan, exhausted)) = host.fetch_gemini_usage().await {
                 *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plan);
+                third_party.store(exhausted, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }

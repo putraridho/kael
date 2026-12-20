@@ -72,6 +72,8 @@ pub struct Runtime {
     codex_noted_ms: u64,
     /// Gemini's quota, filled in by a background fetch (see [`plan`]).
     gemini_plan: plan::PlanSlot,
+    /// Whether Antigravity's third-party (`3p-*`) quota bucket is exhausted (0% remaining).
+    gemini_third_party_exhausted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Providers that failed in a way another provider can cover and that is not a usage
     /// limit, with why. Session-only and kept out of the persisted cooldowns on purpose:
     /// a login problem or an unusable directory is not a limit, and an hour-long cooldown
@@ -177,6 +179,7 @@ impl Runtime {
             codex_plan: Default::default(),
             codex_noted_ms: 0,
             gemini_plan: Default::default(),
+            gemini_third_party_exhausted: std::sync::Arc::default(),
             blocked: HashMap::new(),
             breakers: Breakers::default(),
             breaker_path: None,

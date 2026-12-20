@@ -70,7 +70,13 @@ impl Engine {
             Outcome::Normal => (normal.spec, normal.reason.clone(), None),
             Outcome::Unavailable(why) => (normal.spec, format!("{}; orchestration skipped: {why}", normal.reason), None),
             Outcome::Planner(spec) => {
-                let avoid = self.asked.ruled_out_models();
+                let mut avoid = self.asked.ruled_out_models();
+                for (p, m) in self.runtime.unusable_pairs() {
+                    let pair = format!("{p}:{m}");
+                    if !avoid.contains(&pair) {
+                        avoid.push(pair);
+                    }
+                }
                 let mcp = self.orch_setup.as_ref().and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
                 let moved = if spec == normal.spec {
                     String::new()

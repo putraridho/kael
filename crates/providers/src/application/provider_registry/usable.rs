@@ -21,15 +21,30 @@ impl Runtime {
         Cow::Owned(self.cooldowns.union(disk.refresh(path, &*self.host)))
     }
 
+    /// All `(provider, model)` pairs currently ruled unusable: explicit session refusals plus
+    /// Antigravity third-party models when `agy /usage` reports `3p-*` at 0%.
+    pub fn unusable_pairs(&self) -> std::collections::HashSet<(ProviderId, String)> {
+        let mut unusable = self.unusable_models.clone();
+        if self.gemini_third_party_exhausted.load(std::sync::atomic::Ordering::Relaxed) {
+            for (p, id) in kael_catalog::domain::model_table::every_model_of(ProviderId::Gemini) {
+                if !id.starts_with("gemini-") {
+                    unusable.insert((p, id));
+                }
+            }
+        }
+        unusable
+    }
+
     /// The (provider, model) pairs routing may pick right now.
     pub fn usable(&self, now_ms: u64) -> Usable {
         let cooldowns = self.current_cooldowns();
+        let unusable = self.unusable_pairs();
         let skipped = |p: ProviderId| self.blocked.contains_key(&p) || self.breaker_blocks(p, now_ms) || self.held(p, now_ms).is_some() || self.out_of_credit(p) || self.credit_unverified(p);
         if !self.avail.iter().any(|a| skipped(a.provider)) {
-            return usable_from(&self.avail, &cooldowns, &self.unusable_models, now_ms).with_windows(self.windows_in_force());
+            return usable_from(&self.avail, &cooldowns, &unusable, now_ms).with_windows(self.windows_in_force());
         }
         let unblocked: Vec<Availability> = self.avail.iter().filter(|a| !skipped(a.provider)).cloned().collect();
-        usable_from(&unblocked, &cooldowns, &self.unusable_models, now_ms).with_windows(self.windows_in_force())
+        usable_from(&unblocked, &cooldowns, &unusable, now_ms).with_windows(self.windows_in_force())
     }
 
     /// The tokens a session may fill for `spec`: the window its backend reported, else the catalog's.
