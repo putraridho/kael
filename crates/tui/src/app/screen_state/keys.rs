@@ -162,7 +162,7 @@ impl App {
                     if let Some(queued) = self.queue.pop_back() {
                         self.editor.set(&queued);
                         self.menu = None;
-                        return vec![Action::Unsteer(queued)];
+                        return vec![Action::TakeBack(queued)];
                     }
                 }
                 if let Some(older) = self.history.older(self.editor.text()) {

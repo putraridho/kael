@@ -89,6 +89,9 @@ impl Inner {
                 self.emit_err(&text);
             }
             Event::Steered(text) => {
+                if let Some(at) = self.offered.iter().position(|o| o.trim() == text.trim()) {
+                    self.offered.remove(at);
+                }
                 self.flush_run();
                 self.flush_text(true);
                 if let Some(front) = &self.front {

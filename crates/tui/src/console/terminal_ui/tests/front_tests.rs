@@ -187,6 +187,22 @@ fn a_message_taken_back_out_of_the_queue_is_not_also_sent_to_the_turn() {
 }
 
 #[test]
+fn a_message_the_turn_already_sent_on_cannot_be_taken_back() {
+    let (front, _heard) = Front::channel();
+    let (c, _, _) = console(false, Style::off(), true);
+    let mut c = c.with_front(front);
+    let _turn = c.steering().unwrap();
+    let wanted = c.steer_wanted().unwrap();
+    assert!(c.steer("update the plans"));
+    assert!(wanted("update the plans"), "the turn writes it to the CLI");
+    assert!(!c.withdraw_steer("update the plans"), "too late: the CLI has it");
+    c.event(&Event::Steered("update the plans".into()));
+    assert!(c.withdraw_steer("update the plans"), "once taken it is no longer pending");
+    let _fresh = c.steering().unwrap();
+    assert!(c.withdraw_steer("anything"), "a new turn starts with nothing sent");
+}
+
+#[test]
 fn clearing_the_queue_withdraws_every_pending_copy_from_the_turn() {
     let (front, _heard) = Front::channel();
     let (c, _, _) = console(false, Style::off(), true);

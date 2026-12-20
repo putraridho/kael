@@ -60,9 +60,11 @@ pub enum Action {
     Submit(String),
     /// Offer this queued message to the running turn.
     Steer(String),
-    /// The person took this message back out of the queue to edit it: the turn must not
-    /// send the copy it was offered.
+    /// The turn must not send the copy of this message it was offered (the queue was dropped).
     Unsteer(String),
+    /// The person took this message back out of the queue to edit it (↑): the turn must not
+    /// send it, and if it already has, the message goes back to the queue and they are told.
+    TakeBack(String),
     /// Stop the running turn.
     Stop,
     /// Show at once what this command shows while the session works: help, a usage line,

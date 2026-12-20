@@ -29,6 +29,7 @@ impl Console {
             fresh_turn: true,
             steer: None,
             withdrawn: Vec::new(),
+            offered: Vec::new(),
             show_thinking: show_thinking_from_env(),
             thoughts: 0,
             answered_elsewhere: false,
@@ -142,11 +143,17 @@ impl Console {
         steerable_text(text) && self.lock().steer.as_ref().is_some_and(|tx| tx.send(text.to_string()).is_ok())
     }
 
-    /// The person took `text` back out of the queue to edit it. If it was already offered to the
-    /// turn ([`Console::steer`]) but not taken yet, the turn must not send it as well: it comes
-    /// back through the queue, edited.
-    pub fn withdraw_steer(&self, text: &str) {
-        self.lock().withdrawn.push(text.to_string());
+    /// The person took `text` back out of the queue to edit it. If it was offered to the turn
+    /// ([`Console::steer`]) but the turn has not sent it on yet, it never will: it comes back
+    /// through the queue, edited. `false` when the turn already wrote it to the CLI, which
+    /// reads it at its next pause whatever the queue shows: it cannot be taken back.
+    pub fn withdraw_steer(&self, text: &str) -> bool {
+        let mut g = self.lock();
+        if g.offered.iter().any(|o| o == text) {
+            return false;
+        }
+        g.withdrawn.push(text.to_string());
+        true
     }
 
     /// The next queued message, oldest first (one sent with Esc before the rest).

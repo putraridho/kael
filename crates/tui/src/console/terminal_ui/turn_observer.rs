@@ -44,6 +44,9 @@ impl Ui for Console {
                 if let Some(at) = g.queued.iter().position(|q| q == text) {
                     g.queued.remove(at);
                 }
+                if let Some(at) = g.offered.iter().position(|o| o.trim() == text.trim()) {
+                    g.offered.remove(at);
+                }
                 let line = steered_line(text, g.cfg.err_style);
                 g.emit_err(&line);
             }
@@ -64,6 +67,7 @@ impl Ui for Console {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         g.steer = Some(tx);
         g.withdrawn.clear();
+        g.offered.clear();
         Some(rx)
     }
 
@@ -76,7 +80,10 @@ impl Ui for Console {
                     g.withdrawn.remove(at);
                     false
                 }
-                None => true,
+                None => {
+                    g.offered.push(text.to_string());
+                    true
+                }
             }
         }))
     }
