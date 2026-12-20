@@ -39,6 +39,7 @@ mod sheet;
 pub use sheet::OpenSheet;
 mod view;
 mod stop_menu;
+mod while_working;
 mod moments;
 pub use moments::Moments;
 use crate::render::motion::Motion;
@@ -64,6 +65,9 @@ pub enum Action {
     Unsteer(String),
     /// Stop the running turn.
     Stop,
+    /// Show at once what this command shows while the session works: help, a usage line,
+    /// or the view the session laid out when the turn started.
+    RunNow(String),
     /// End the program.
     Quit,
     /// Put finished output above the live area.
@@ -318,6 +322,13 @@ pub struct App {
     pub asking: Option<Asking>,
     /// Messages typed during a turn, run after it in order.
     pub queue: VecDeque<String>,
+    /// Setting commands typed during a turn (`/model codex`): said at once, applied before
+    /// the next turn and before the queue.
+    pub after_turn: VecDeque<String>,
+    /// `/quit` was typed during a turn: the turn was stopped, and the program ends once it has.
+    pub quit_after_turn: bool,
+    /// The last answer, for `/copy` while a turn works.
+    pub last_answer: Option<String>,
     pub mode: Mode,
     /// The pin or routing state, shown in the footer: `auto`, `codex`, `by tier`.
     pub route: String,
@@ -572,6 +583,9 @@ impl App {
             elicitation: None,
             asking: None,
             queue: VecDeque::new(),
+            after_turn: VecDeque::new(),
+            quit_after_turn: false,
+            last_answer: None,
             mode,
             route,
             ctx: CompleteCtx::default(),

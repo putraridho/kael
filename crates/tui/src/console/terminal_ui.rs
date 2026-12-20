@@ -17,6 +17,7 @@ pub mod lines;
 mod output;
 mod turn_events;
 mod turn_observer;
+pub mod turn_views;
 
 #[cfg(test)]
 mod tests;
@@ -136,6 +137,8 @@ struct Inner {
     type_ahead: bool,
     /// Messages typed during a turn, to run when it is over (oldest first).
     queued: std::collections::VecDeque<String>,
+    /// The views laid out for the running turn, and what is being laid out now.
+    kept: turn_views::Kept,
     /// The interactive front end, when one owns the screen: everything goes to it as a
     /// message and nothing is drawn here.
     front: Option<Front>,

@@ -64,7 +64,7 @@ impl App {
         self.edit_key(k, now)
     }
 
-    /// Enter: send the text, or queue it while a turn runs.
+    /// Enter: send the text; while a turn runs, see [`App::while_working`].
     pub(super) fn submit(&mut self) -> Vec<Action> {
         let text = self.editor.take();
         self.menu = None;
@@ -87,8 +87,7 @@ impl App {
         self.suggestion = None;
         self.history.remember(&text);
         if self.working.is_some() {
-            self.queue.push_back(text.clone());
-            return vec![Action::Steer(text)];
+            return self.while_working(text);
         }
         vec![Action::Submit(text)]
     }

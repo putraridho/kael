@@ -2,6 +2,7 @@
 
 use crate::render::Notice;
 use crate::render::look::Look;
+use crate::console::terminal_ui::turn_views::Shown;
 use crate::command::Command;
 use crate::render as uifmt;
 use crate::repl::session::{Flow, Io, Repl};
@@ -17,8 +18,11 @@ impl Repl {
             Command::Empty => {}
             Command::Quit => return Flow::Quit,
             Command::Prompt(text) => return self.prompt(&text, io).await,
-            Command::Help => self.page_out(&uifmt::help_text(style, self.console.width())),
-            Command::Learn(learn) => self.page_out(&learn.render(style, self.console.width())),
+            Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::AgentView(_) => {
+                for shown in sessionless(&cmd, style, self.console.width()).unwrap_or_default() {
+                    self.console.show(shown);
+                }
+            }
             Command::Status => {
                 let facts = views::providers::status_facts(&self.engine, self.last_summary.as_ref(), self.home.as_deref(), self.now());
                 self.page_out(&uifmt::status_text(&facts, style, self.console.width()));
@@ -117,7 +121,6 @@ impl Repl {
                 let text = self.worker_text(id.as_deref(), style);
                 self.page_out(&text);
             }
-            Command::AgentView(_) => self.console.out("  /agentview needs the full-screen layout"),
             Command::Agents => {
                 let text = crate::views::agent_stored::agents_text(&self.stored_workers(), self.now(), self.console.width(), style);
                 let (open, asking) = self.open_workers();
@@ -144,18 +147,14 @@ impl Repl {
             Command::Diff(args) => self.diff(args.as_deref(), io),
             Command::Rewind(turn) => self.rewind(turn, io),
             Command::Undo => self.undo(io).await,
-            Command::Invalid(message) => self.console.out(&format!("{} {message}", Notice::Failed.paint(style))),
             Command::Ext(cmd) => return self.ext_command(cmd, io).await,
-            Command::Unknown { typed, args, suggestion } => {
-                if let Some(flow) = self.custom(&typed, &args, io).await {
+            Command::Unknown { ref typed, ref args, .. } => {
+                if let Some(flow) = self.custom(typed, args, io).await {
                     return flow;
                 }
-                let mut text = format!("{} unknown command {typed}", Notice::Failed.paint(style));
-                if let Some(s) = suggestion {
-                    text.push_str(&format!(". Did you mean {}?", Look::new(style).ink(s)));
+                for shown in sessionless(&cmd, style, self.console.width()).unwrap_or_default() {
+                    self.console.show(shown);
                 }
-                text.push_str(&format!(" Type {} for the commands.", Look::new(style).ink("/help")));
-                self.console.out(&text);
             }
         }
         Flow::Continue
@@ -189,10 +188,44 @@ impl Repl {
     }
 }
 
+/// What a command that needs no session shows: help, the learning sheets, a usage line, a
+/// slash word that is no command, `/agentview` inline. `None` for any other command. The
+/// screen shows these at once while a turn holds the session.
+pub fn sessionless(cmd: &Command, style: crate::render::Style, width: usize) -> Option<Vec<Shown>> {
+    Some(match cmd {
+        Command::Help => Shown::page(&uifmt::help_text(style, width)),
+        Command::Learn(learn) => Shown::page(&learn.render(style, width)),
+        Command::Invalid(message) => vec![Shown::Print(format!("{} {message}", Notice::Failed.paint(style)))],
+        Command::AgentView(_) => vec![Shown::Print("  /agentview needs the full-screen layout".to_string())],
+        Command::Unknown { typed, suggestion, .. } => {
+            let mut text = format!("{} unknown command {typed}", Notice::Failed.paint(style));
+            if let Some(s) = suggestion {
+                text.push_str(&format!(". Did you mean {}?", Look::new(style).ink(s)));
+            }
+            text.push_str(&format!(" Type {} for the commands.", Look::new(style).ink("/help")));
+            vec![Shown::Print(text)]
+        }
+        _ => return None,
+    })
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
     } else {
         "off"
+    }
+}
+
+impl Repl {
+    /// Lay out the views that show at once while the turn about to start holds the session
+    /// ([`crate::command::while_working::TURN_VIEWS`]): each runs as typed, and the console keeps
+    /// what it shows until the turn ends.
+    pub fn keep_turn_views(&mut self, io: &mut Io<'_>) {
+        use futures_util::FutureExt;
+        let console = self.console.clone();
+        console.keep_turn_views(&crate::command::while_working::TURN_VIEWS, |cmd| {
+            let _ = self.handle(cmd.clone(), io).now_or_never();
+        });
     }
 }

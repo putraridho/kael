@@ -4,7 +4,7 @@
 
 | Key                            | What it does                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Enter                          | Send; while a turn runs, queue it for after the turn                                                                                          |
+| Enter                          | Send; while a turn runs, a message waits for it and a command runs at once                                                                    |
 | Shift-Enter                    | New line inside the message (also Alt-Enter, Ctrl-J, or `\` then Enter; `/terminal-setup` makes Shift-Enter work in your terminal)            |
 | `/`                            | Command menu: Up/Down choose, Tab complete, Enter run, Esc close                                                                              |
 | Ctrl-P                         | Command menu, as `/` on an empty box                                                                                                          |

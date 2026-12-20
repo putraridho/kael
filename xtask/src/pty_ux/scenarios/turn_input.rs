@@ -4,6 +4,7 @@ use super::prelude::*;
 
 pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(typing_during_a_turn_queues_a_message_that_runs_after_it),
+    scenario!(a_command_typed_during_a_turn_runs_at_once_and_only_messages_wait),
     scenario!(the_input_box_stays_under_the_working_row_for_the_whole_turn),
     scenario!(esc_stops_the_turn_and_sends_what_was_typed_right_after),
     scenario!(backslash_enter_adds_a_line_and_bang_runs_a_shell_command),
@@ -41,6 +42,34 @@ fn typing_during_a_turn_queues_a_message_that_runs_after_it(w: &World) -> R {
     p.expect("you    and then hello", 10, "the queued message run as the next one")?;
     p.expect(ANSWER, 20, "the answer to the queued message")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_command_typed_during_a_turn_runs_at_once_and_only_messages_wait(w: &World) -> R {
+    let mut p = Pty::new(w, &[&w.repo], "commands-during")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("lingering work please\r")?;
+    expect_stop_key(&mut p, 15.0, "the working row of the long turn")?;
+    p.settle(0.3)?;
+    p.send("/cost\r")?;
+    p.expect("COST THIS SESSION", 5, "/cost shown at once, while the turn works")?;
+    p.send("/thinking on\r")?;
+    p.expect("/thinking on · from the next turn", 5, "the setting confirmed at once")?;
+    p.send("/clear\r")?;
+    p.expect("/clear can't run while a turn works", 5, "why /clear waits for no turn")?;
+    if !wait_until(&mut p, |p| p.vt.screen().iter().any(|r| r.starts_with("› /clear")), 5)? {
+        fail!("/clear should be back in the box:\n{}", p.screen_tail());
+    }
+    p.send("\x15")?;
+    p.send("and then hello\r")?;
+    p.expect("#1 and then hello", 5, "the message waiting above the box")?;
+    if p.printed().contains("#1 /") || p.printed().contains("#2 /") {
+        fail!("no command should wait in the queue:\n{}", p.screen_tail());
+    }
+    p.expect("✓ claude", 20, "the end of the long turn")?;
+    p.expect("thinking: on", 10, "the setting applied once the turn ended")?;
+    p.expect("you    and then hello", 10, "the waiting message run next")?;
+    wait_prompt(&mut p, 20, "the next prompt")?;
     quit_with_ctrl_d(&mut p)
 }
 

@@ -17,6 +17,7 @@ use kael_session::domain::session_log::SessionLog;
 
 mod commands;
 mod handle;
+pub use handle::sessionless;
 mod saved_session;
 mod turn;
 mod undo;
@@ -182,12 +183,9 @@ impl Repl {
     }
 
     pub fn page_out(&self, text: &str) {
-        if crate::render::sheet::opens_sheet(text) {
-            self.console.sheet(text);
-            return;
+        for shown in crate::console::terminal_ui::turn_views::Shown::page(text) {
+            self.console.show(shown);
         }
-        self.console.out(text);
-        self.console.out("");
     }
 
 }

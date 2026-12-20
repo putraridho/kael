@@ -711,7 +711,7 @@ checked.
 | key                  | what it does                                                                                                                                                                                                                                                                          |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/`, `@`             | open the command menu or the file menu (above); Tab completes the selected item, Enter runs it                                                                                                                                                                                        |
-| typing during a turn | the box stays usable; Enter queues the message (queued ones are listed above the box, in order). On Claude and Codex the model takes it into the turn that is running, at its next step; on the other providers it runs after the turn                                                |
+| typing during a turn | the box stays usable; Enter queues the message (queued ones are listed above the box, in order), and a built-in command runs at once (see [Commands typed during a turn](#commands-typed-during-a-turn)). On Claude and Codex the model takes it into the turn that is running, at its next step; on the other providers it runs after the turn                                                |
 | Esc                  | while a turn runs: stop it; a message typed before Esc is sent right after (queued ones keep waiting)                                                                                                                                                                                 |
 | Ctrl-C               | while a turn runs: stop it (the model CLI and everything it started are killed), drop the queue, and carry on; in the box: clear it; on an empty box, press again within 2 s to exit                                                                                                  |
 | Ctrl-D               | exit (on an empty box)                                                                                                                                                                                                                                                                |
@@ -743,6 +743,39 @@ privacy policy and the secret scan apply to the message as to any prompt; a mess
 keeps from the provider is not sent in and waits for the next turn, where routing decides. A message
 taken into a turn is kept with that turn's prompt in the session history. Esc (stop, then send what
 is typed) and Ctrl-C (stop, drop the queue) work as before.
+
+#### Commands typed during a turn
+
+Only what is for the model waits in the queue: a message, a skill, a recipe, a custom command,
+and the built-ins that ask the model (`/compact`, `/review`, `/init`, `/commit`, `/pr`,
+`/project check … fix`). A built-in command never waits there; while the turn holds the session,
+it does one of three things at once.
+
+- **Shows a view.** `/status`, `/cost` (`/usage`), `/context`, `/cache`, `/why`, `/config`,
+  `/model`, `/effort`, `/mode`, `/orchestrate`, `/thinking`, `/verify`, `/persistent`,
+  `/settings`, `/workflows`, `/orchestration`, `/agents`, `/worker`, `/rename`, `/permissions`,
+  `/budget`, `/failover` and `/scoreboard` show the session as it was when the turn started
+  (the footer says so). The session lays these out as the turn starts, which takes a few
+  milliseconds. `/help`, `/keys`, `/tips` and `/whatsnew` open as they always do, so do
+  `/agentview` and `/worker <id>` on the full screen, and `/copy` copies the last answer.
+- **Changes a setting from the next turn.** `/model codex`, `/effort high`, `/mode plan`,
+  `/thinking on`, `/provider off`, `/providers codex off`, `/orchestrate on`, `/verify auto`, `/persistent on`,
+  `/budget usd 5`, `/failover …`, `/privacy local-only on`, `/permissions allow …`,
+  `/profile careful`, `/panel <name>` and `/rename <name>` are confirmed at once
+  (`/model codex · from the next turn`) and applied as soon as the turn ends, before any queued
+  message. The running turn keeps the model and settings it started with. Choosing a row in the
+  `/model` or `/settings` picker during a turn does the same.
+- **Says why it can't run now.** `/new`, `/clear` and `/resume` would start another conversation;
+  `/undo`, `/rewind` and `/diff` would read or change files the turn is still changing;
+  `/export` would miss the turn; `/edit`, `/memory`, `/terminal-setup` and `/mcp` need the
+  terminal; `/update` and `/uninstall` reinstall Kael; the other commands that read what the
+  session keeps (`/doctor`, `/providers`, `/sessions`, `/audit`, `/history`, `/bench`, `/health`,
+  `/hooks`, `/skill`, …) need the session the turn is using. The footer says which, and the
+  command goes back into the box, so Enter runs it once the turn ends; Esc stops the turn.
+
+`/quit` (`/exit`) stops the turn and then quits, once any setting typed during it is saved. A
+`/word` that is no command, custom command, skill or recipe says so at once. `!command` and
+`#note` still wait for the turn.
 
 #### One-shot and scripting
 

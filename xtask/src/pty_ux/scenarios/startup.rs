@@ -69,8 +69,12 @@ fn an_answer_that_offers_a_next_step_suggests_it_and_right_takes_it(w: &World) -
     p.expect("you    please offernextpause", 15, "the sent message")?;
     p.settle(0.3)?;
     p.send("/keys\r")?;
+    p.expect("search earlier messages for what is typed", 5, "the key sheet, at once while the turn works")?;
+    p.send("hello\r")?;
     p.expect("Want me to commit this and tag v9.9.9?", 15, "the answer with its offer")?;
-    wait_prompt(&mut p, 15, "the prompt after the queued command")?;
+    p.expect("you    hello", 15, "the queued message, run after the turn")?;
+    p.expect(ANSWER, 15, "its answer")?;
+    wait_prompt(&mut p, 15, "the prompt after the queued message")?;
     p.settle(0.5)?;
     if p.vt.screen().iter().any(|r| r.contains("→ to accept")) {
         fail!("a queued message that ran should clear the offer:\n{}", p.screen_tail());
