@@ -23,6 +23,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(diff_opens_a_full_screen_viewer_that_esc_closes),
     scenario!(commit_proposes_a_message_in_a_card_and_esc_commits_nothing),
     scenario!(the_side_panel_names_each_workers_part_and_the_worker_view_switches_with_arrows),
+    scenario!(left_on_an_empty_box_reaches_the_workers_and_esc_comes_back_through_the_list),
     scenario!(a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pilot_files),
     scenario!(agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_enter_opens_one),
     scenario!(a_file_another_conversation_changed_during_the_turn_is_not_listed_shown_or_undone),
@@ -707,6 +708,62 @@ fn the_side_panel_names_each_workers_part_and_the_worker_view_switches_with_arro
     p.expect("tests · ", 10, "← goes back to w1, its part in the status")?;
     p.send("\x1b")?;
     p.settle(0.4)?;
+    p.send("\x04")?;
+    let code = p.wait_exit(10)?;
+    if code != 0 {
+        fail!("Ctrl-D should exit with 0, got {code}");
+    }
+    Ok(())
+}
+
+/// Reaching a worker as in Claude Code: the status line says `← workers`, ← on an empty box
+/// selects one in the panel (the newest running one), ↓ moves, Enter opens it, and Esc
+/// comes back to the list and then to the box.
+fn left_on_an_empty_box_reaches_the_workers_and_esc_comes_back_through_the_list(w: &World) -> R {
+    let workers = path_in(&w.jev_state(), "workers");
+    std::fs::create_dir_all(&workers)?;
+    let owner = serde_json::json!({"pid": std::process::id(), "start": null});
+    let conversation = w.seed_conversation()?;
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| Fail(e.to_string()))?.as_millis() as u64;
+    for (wid, part, running, age) in [("w7-1", "importer", true, 30_000u64), ("w7-2", "readme", false, 20_000)] {
+        let record = serde_json::json!({
+            "worker_id": wid, "path": w.repo, "repo": w.repo, "provider": "codex", "model": "gpt-x", "created_ms": now_ms - age,
+            "running": running, "owner": owner, "conversation": conversation, "part": {"title": part, "attempt": 1, "took_over": null}
+        });
+        std::fs::write(path_in(&workers, &format!("{wid}.json")), record.to_string())?;
+    }
+    let mut p = Pty::start(w, &["-c", &w.repo], "team-left", Some(w.env(FULL)), 140, 34)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.expect("readme", 10, "the workers in the panel")?;
+    if !wait_until(&mut p, |p| p.printed().contains("← workers") || p.printed().contains("←  workers"), 10)? {
+        fail!("the status line should say how to reach the workers:\n{}", p.tail());
+    }
+    let mark = p.raw.len();
+    p.send("\x1b[D")?;
+    if !wait_until(&mut p, |p| p.printed_since(mark).contains("› w1") && p.printed_since(mark).contains("move"), 10)? {
+        fail!("← should select the running worker and show the list's keys:\n{:?}", p.printed_since(mark));
+    }
+    let mark = p.raw.len();
+    p.send("\x1b[B")?;
+    if !wait_until(&mut p, |p| p.printed_since(mark).contains("›"), 10)? {
+        fail!("↓ should move the selection to w2:\n{:?}", p.printed_since(mark));
+    }
+    p.send("\r")?;
+    p.expect("done, waiting for the planner", 10, "Enter opens w2")?;
+    let mark = p.raw.len();
+    p.send("\x1b")?;
+    if !wait_until(&mut p, |p| p.printed_since(mark).contains("› w2") && p.printed_since(mark).contains("move"), 10)? {
+        fail!("Esc in the worker should come back to the list on w2:\n{:?}", p.printed_since(mark));
+    }
+    let mark = p.raw.len();
+    p.send("\x1b")?;
+    if !wait_until(&mut p, |p| p.printed_since(mark).contains("workers"), 10)? {
+        fail!("a second Esc should go back to the box:\n{:?}", p.printed_since(mark));
+    }
+    p.send("hi")?;
+    p.settle(0.4)?;
+    p.send("\x15")?;
+    p.settle(0.2)?;
     p.send("\x04")?;
     let code = p.wait_exit(10)?;
     if code != 0 {

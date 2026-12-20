@@ -12,6 +12,7 @@ mod input;
 mod live;
 mod motion;
 mod panel_mod;
+mod team_focus;
 
 pub(super) const OFF: Style = Style { enabled: false, terminal: false };
 pub(super) const ON: Style = Style { enabled: true, terminal: true };

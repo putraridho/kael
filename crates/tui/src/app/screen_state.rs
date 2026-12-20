@@ -32,6 +32,7 @@ mod front;
 mod agent_view;
 mod keys;
 mod mouse;
+mod team_focus;
 mod completion;
 mod picker;
 mod sheet;
@@ -408,6 +409,10 @@ pub struct App {
     dragging: bool,
     /// The last press and where, to tell a double-click.
     last_press: Option<(Instant, (usize, usize))>,
+    /// The worker the list of workers has selected (the side panel's TEAM, or the team strip):
+    /// `←` on an empty box puts the selection there. While a worker opened from the list is
+    /// watched it stays set, so Esc comes back to the list.
+    pub team_focus: Option<String>,
     /// The worker being watched, if any.
     pub worker_view: Option<WorkerView>,
     /// Agent View: the list of every agent and saved session, when open.
@@ -548,6 +553,9 @@ impl App {
             self.ready_since.entry(w.id.clone()).or_insert(now);
         }
         self.workers = workers;
+        if self.team_focus.as_ref().is_some_and(|id| !self.workers.iter().any(|w| &w.id == id)) {
+            self.team_focus = None;
+        }
     }
 
     pub fn new(project: PathBuf, history: History, mode: Mode, route: String, tracked: Vec<String>) -> Self {
@@ -603,6 +611,7 @@ impl App {
             selection: None,
             dragging: false,
             last_press: None,
+            team_focus: None,
             worker_view: None,
             agent_view: None,
             agent_saved: None,

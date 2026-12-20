@@ -49,6 +49,9 @@ impl App {
             if let Some(actions) = self.worker_view_key(&k) {
                 return actions;
             }
+            if let Some(actions) = self.team_key(&k) {
+                return actions;
+            }
         }
         if self.menu.is_some() {
             if let Some(actions) = self.menu_key(&k) {
@@ -178,6 +181,7 @@ impl App {
             KeyCode::Right if ctrl(&k) || alt(&k) => self.editor.word_right(),
             KeyCode::Char('b') if alt(&k) => self.editor.word_left(),
             KeyCode::Char('f') if alt(&k) => self.editor.word_right(),
+            KeyCode::Left if self.may_enter_team(&k) => self.enter_team(),
             KeyCode::Left => self.editor.left(),
             KeyCode::Right if !self.accept_ghost() => self.editor.right(),
             KeyCode::Char('b') if ctrl(&k) => self.editor.left(),

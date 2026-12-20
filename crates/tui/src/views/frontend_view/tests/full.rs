@@ -250,7 +250,7 @@ fn under_110_columns_the_panel_folds_into_a_team_strip_and_a_plans_strip() {
     let (f, pane) = render_full(&a, 80, 36, Instant::now(), OFF);
     assert_eq!(f.rows.len(), 36);
     assert!(!f.rows.join("\n").contains('┊'));
-    assert_eq!(f.rows[1], format!("● opus 0:00   ▶ w1 0:42   ▶ w2 0:38   ◆ w0{}[ctrl t] watch", " ".repeat(23)));
+    assert_eq!(f.rows[1], format!("● opus 0:00   ▶ w1 0:42   ▶ w2 0:38   ◆ w0{}[←] workers", " ".repeat(26)));
     assert_eq!(f.rows[2], "┄".repeat(79));
     let at = f.rows.iter().position(|r| r == "claude 42%   codex 18%   agy 7%").expect("plans strip");
     assert_eq!(f.rows[at - 1], "┄".repeat(79));
@@ -299,7 +299,7 @@ fn the_team_strips_and_the_panel_fit_every_width_with_and_without_colour() {
     let (narrow, _) = render_full(&a, 109, 30, Instant::now(), OFF);
     assert!(!narrow.rows.join("\n").contains('┊') && narrow.rows[1].starts_with("● opus 0:00   ▶ w1 0:42"), "{:#?}", narrow.rows);
     let (tight, _) = render_full(&a, 40, 30, Instant::now(), OFF);
-    assert!(tight.rows[1].starts_with("● opus 0:00") && tight.rows[1].ends_with("[ctrl t] watch"), "{:?}", tight.rows[1]);
+    assert!(tight.rows[1].starts_with("● opus 0:00") && tight.rows[1].ends_with("[←] workers"), "{:?}", tight.rows[1]);
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn the_team_names_each_workers_part_and_state() {
     let (narrow, _) = render_full(&a, 80, 36, Instant::now(), OFF);
     let strip = narrow.rows.iter().find(|r| r.contains("● opus")).expect("team strip");
     assert!(strip.contains("▶ w1 1:30") && strip.contains("✗ w2") && strip.contains("◌ w4"), "{strip}");
-    assert!(strip.ends_with("[ctrl t] watch"), "Ctrl-T opens the worker view: {strip}");
+    assert!(strip.ends_with("[←] workers"), "the strip says which key reaches the workers: {strip}");
 }
 
 #[test]

@@ -266,6 +266,11 @@ pub fn word_text(row: &str, col: usize) -> Option<String> {
     Some(cells(row).into_iter().filter(|(_, c)| *c >= from && *c < to).map(|(ch, _)| ch).collect())
 }
 
+/// The text of `row` from column `from` up to, not including, column `to`.
+pub fn text_between(row: &str, from: usize, to: usize) -> String {
+    cells(row).into_iter().filter(|(_, c)| *c >= from && *c < to).map(|(ch, _)| ch).collect()
+}
+
 /// The text of the whitespace-free run at column `col` of `row`.
 pub fn token_at(row: &str, col: usize) -> Option<String> {
     let cells = cells(row);

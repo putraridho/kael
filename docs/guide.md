@@ -396,7 +396,7 @@ does not move you while you read back. Because the app draws the screen, the ter
 scrollback does not apply; Kael handles the mouse itself instead. Drag to select text and
 it is copied when you let go (`pbcopy`, `wl-copy`/`xclip`, else the terminal's OSC 52, which
 also works over SSH); double-click copies a word or path; click a link to open it; any key
-clears the highlight. Holding Shift still hands the mouse to the terminal's own selection. While a planner has workers out, the side panel (or the strip above the chat) lists them: click a worker's id, or type `/worker [id]`, to watch it live in the chat's place (every tool call, the start of what each returned, its reasoning and what it wrote; arrows and PageUp/PageDown scroll, Esc goes back). Inline, `/worker` prints the steps so far. A worker's step log is kept for a day under `<state dir>/workers/logs/`. `KAEL_INLINE=1` starts the inline layout instead: the conversation goes
+clears the highlight. Holding Shift still hands the mouse to the terminal's own selection. While a planner has workers out, the side panel (or the strip above the chat) lists them and the status line says `← workers`: press ← on an empty box to go to the list, ↑ and ↓ to choose a worker and Enter (or →) to watch it live in the chat's place; Esc there comes back to the list and Esc again to the box. Clicking anywhere on a worker's row, or typing `/worker [id]`, opens it too (every tool call, the start of what each returned, its reasoning and what it wrote; arrows and PageUp/PageDown scroll, Esc goes back). Inline, `/worker` prints the steps so far. A worker's step log is kept for a day under `<state dir>/workers/logs/`. `KAEL_INLINE=1` starts the inline layout instead: the conversation goes
 into the terminal's own scrollback (scroll, search and copy work as usual) and only the area
 under it is redrawn. Each kind of thing in a turn has its own look, so a glance tells them
 apart:
@@ -550,8 +550,9 @@ runs `/doctor` for one that is not (`r` checks them again), and `/rewind` asks b
 Choosing runs the same command as typing it (`/model claude:claude-opus-5-5`), and the typed
 arguments work everywhere; inline, in pipes and with `-p` the sheet is printed as before.
 
-Shortcuts: Ctrl-P opens the command menu (on an empty box), Ctrl-N starts a new session, and
-Ctrl-T (full screen) watches the newest worker and goes back.
+Shortcuts: Ctrl-P opens the command menu (on an empty box), Ctrl-N starts a new session,
+← on an empty box (full screen) goes to the list of workers, and Ctrl-T (full screen) watches
+the worker that needs you, else the newest, and goes back.
 
 The theme follows the terminal's background: `KAEL_THEME=light` or `dark` sets it (else
 `COLORFGBG`, else the terminal is asked; inside tmux or screen, where it cannot be asked, dark is
