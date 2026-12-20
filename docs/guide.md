@@ -920,6 +920,13 @@ The router never routes to a provider you cannot use. At startup each provider i
 tell counts as not ready. `/providers` shows everything with the reason, plus
 cooldowns, refused models and billing allowances; `/providers refresh` probes again.
 
+A login without a paid plan counts as ready when the plan gives free use of the CLI, and
+`/providers` names its plan (`free` for a free Codex or Grok login). A free allowance that runs
+out for one model leaves only that model out; a plan with no use of the CLI at all is held until
+the plan or the login changes (Codex: "To use Codex with your ChatGPT plan, upgrade to Plus"),
+and a Claude Free login shows as `no plan` and is never routed to. Codex's own "usage allowed"
+flag is read with its plan meter, so routing moves off a spent Codex before a turn fails.
+
 You can also turn a provider off yourself, even when its login or key works:
 `/providers codex off` (or the provider's row under Providers in `/settings`, or `t` in
 `/providers`). Routing, the planner and workers then leave it out until `/providers codex on`.

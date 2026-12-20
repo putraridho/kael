@@ -31,6 +31,7 @@ fn failure_text(kind: &ErrorKind) -> &'static str {
         ErrorKind::UnusableHere => "the CLI refuses this folder (untrusted, or not a git repository)",
         ErrorKind::NotEntitled => "the model is not on the plan",
         ErrorKind::OutOfCredit => "the account has no credit left",
+        ErrorKind::PlanExcluded => "the account's plan does not include this CLI",
         _ => "failed",
     }
 }

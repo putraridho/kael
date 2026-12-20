@@ -12,7 +12,7 @@ use crate::application::ports::{BoxFuture, ProviderHost};
 use crate::domain::availability::claude::decide_claude;
 use crate::domain::availability::codex::{decide_codex, parse_codex_login};
 use super::probe_host::{home, home_path_exists, installed_for_real, probe_command, read_home_file, run_capture};
-use super::probe_wire::{codex_plan_from_auth, parse_agy_acp_models, parse_claude_login, parse_grok_models};
+use super::probe_wire::{codex_plan_from_auth, grok_plan_from_auth, parse_agy_acp_models, parse_claude_login, parse_grok_models};
 use crate::domain::availability::deepseek::decide_deepseek;
 use crate::domain::availability::gemini::{decide_gemini, GeminiFacts};
 use crate::domain::availability::grok::{decide_grok, with_listing, GrokFacts, GrokListing};
@@ -92,16 +92,15 @@ async fn probe_gemini() -> Availability {
 
 async fn probe_grok() -> Availability {
     let api_key = !grok::auth_env(&envfile::lookup).is_empty();
-    let found = decide_grok(GrokFacts {
-        real_binary: installed_for_real("grok"),
-        home_dir: grok::key_home::real_home(&envfile::lookup, home().as_deref()).is_some_and(|p| p.join("auth.json").is_file()),
-        api_key,
-    });
+    let auth_file = grok::key_home::real_home(&envfile::lookup, home().as_deref()).map(|p| p.join("auth.json")).filter(|p| p.is_file());
+    let found = decide_grok(GrokFacts { real_binary: installed_for_real("grok"), home_dir: auth_file.is_some(), api_key });
     if found.state != State::Ready || cfg!(test) {
         return found;
     }
     let env = grok::key_home::with_key_home(grok::auth_env(&envfile::lookup), &envfile::lookup);
-    with_listing(found, api_key, probe_grok_models(&env).await)
+    let listed = with_listing(found, api_key, probe_grok_models(&env).await);
+    let plan = if api_key { None } else { auth_file.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| grok_plan_from_auth(&t)) };
+    Availability { plan: plan.or(listed.plan.clone()), ..listed }
 }
 
 async fn probe_grok_models(env: &[(String, String)]) -> GrokListing {

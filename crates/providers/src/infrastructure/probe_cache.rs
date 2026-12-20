@@ -33,6 +33,7 @@ enum StateWire {
     NotInstalled,
     NotLoggedIn,
     NoKey,
+    NoPlan,
     Unknown,
 }
 
@@ -43,6 +44,7 @@ impl From<State> for StateWire {
             State::NotInstalled => Self::NotInstalled,
             State::NotLoggedIn => Self::NotLoggedIn,
             State::NoKey => Self::NoKey,
+            State::NoPlan => Self::NoPlan,
             State::Unknown => Self::Unknown,
         }
     }
@@ -55,6 +57,7 @@ impl From<StateWire> for State {
             StateWire::NotInstalled => Self::NotInstalled,
             StateWire::NotLoggedIn => Self::NotLoggedIn,
             StateWire::NoKey => Self::NoKey,
+            StateWire::NoPlan => Self::NoPlan,
             StateWire::Unknown => Self::Unknown,
         }
     }

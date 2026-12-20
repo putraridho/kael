@@ -98,3 +98,10 @@ fn a_bare_cancelled_from_grok_is_a_dead_run_that_fails_over() {
     }
     assert_eq!(backend().classify_error("tool call cancelled by hook"), ErrorKind::Other);
 }
+
+#[test]
+fn a_free_login_out_of_one_models_allowance_leaves_only_that_model() {
+    let acp = "grok ACP: Rate limited: API error (status 429 Too Many Requests): subscription:free-usage-exhausted: You've used all the included free usage for model grok-4.7 for now. Usage resets over a rolling 24-hour window";
+    assert_eq!(backend().classify_error(acp), ErrorKind::ModelQuota { resets_at: Some("over a rolling 24-hour window".into()) });
+    assert!(matches!(backend().classify_error("HTTP 429 Too Many Requests"), ErrorKind::Quota { .. }), "a limit that names no model is still Grok's");
+}

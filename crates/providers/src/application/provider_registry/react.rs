@@ -80,6 +80,10 @@ impl Runtime {
                 self.refresh_balance();
                 Some(format!("{provider} has no credit left (top up the account, then /providers refresh): trying the next model"))
             }
+            ErrorKind::PlanExcluded => {
+                skip_provider(excluded);
+                Some(format!("{provider}: your plan does not include it (upgrade the plan or log in with another account, then /providers refresh): trying the next model"))
+            }
             ErrorKind::UnusableHere => {
                 self.blocked.insert(provider, BlockReason::UnusableHere);
                 skip_provider(excluded);

@@ -14,13 +14,14 @@ pub fn has_token(hay: &str, needle: &str) -> bool {
 }
 
 /// The "resets ..." tail of a limit message ("resets 3pm", "resets Nov 24", "resets 5pm
-/// (Asia/Jakarta)"), or the epoch in the older "... limit reached|<epoch>" form. Kept
-/// as the CLI's own wording.
+/// (Asia/Jakarta)"), Codex's "try again at 5:00 PM.", or the epoch in the older
+/// "... limit reached|<epoch>" form. Kept as the CLI's own wording.
 pub fn resets_tail(message: &str) -> Option<String> {
     let lower = message.to_ascii_lowercase();
-    if let Some(i) = lower.find("resets") {
-        let tail = message[i + "resets".len()..].lines().next().unwrap_or("");
-        let tail = tail.trim().trim_start_matches([':', '-']).trim();
+    for marker in ["resets", "try again at"] {
+        let Some(i) = lower.find(marker) else { continue };
+        let tail = message[i + marker.len()..].lines().next().unwrap_or("");
+        let tail = tail.trim().trim_start_matches([':', '-']).trim().trim_end_matches('.').trim();
         return (!tail.is_empty()).then(|| tail.chars().take(80).collect());
     }
     let (_, epoch) = lower.split_once("limit reached|")?;

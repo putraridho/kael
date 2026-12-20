@@ -42,6 +42,9 @@ pub enum State {
     NotLoggedIn,
     /// An API-key provider with no key configured.
     NoKey,
+    /// Logged in, but the account's plan cannot use this CLI at all and gives no free use of
+    /// it (a Claude Free account: Claude Code needs Pro or higher).
+    NoPlan,
     /// The probe could not tell (timed out, crashed, unreadable output).
     Unknown,
 }
@@ -53,6 +56,7 @@ impl State {
             Self::NotInstalled => "not installed",
             Self::NotLoggedIn => "not logged in",
             Self::NoKey => "no key",
+            Self::NoPlan => "no plan",
             Self::Unknown => "unknown",
         }
     }
