@@ -259,7 +259,7 @@ fn the_first_run_hint_shows_once_per_machine(w: &World) -> R {
     let mut first = Pty::new(w, &[&w.repo], "first-run-1")?;
     prompt_ready(&mut first, 15)?;
     let shown = first.visible();
-    if !shown.contains("Only one provider is ready") || !shown.contains("/doctor") {
+    if !shown.contains("Only one AI account is connected") || !shown.contains("/doctor") {
         fail!("the first start should show the hint and point at /doctor:\n{}", first.tail());
     }
     if !exists(&marker) {
@@ -269,7 +269,7 @@ fn the_first_run_hint_shows_once_per_machine(w: &World) -> R {
     drop(first);
     let mut second = Pty::new(w, &[&w.repo], "first-run-2")?;
     prompt_ready(&mut second, 15)?;
-    if second.visible().contains("Only one provider is ready") {
+    if second.visible().contains("Only one AI account is connected") {
         fail!("the hint must never be shown twice");
     }
     second.send("/doctor\r")?;
