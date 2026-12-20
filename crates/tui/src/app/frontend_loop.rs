@@ -162,6 +162,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
     let mut answer_seen: Option<String> = idle.as_ref().and_then(|(r, _)| r.engine.last_answer()).map(String::from);
+    app.last_answer.clone_from(&answer_seen);
 
     let mut title: Option<String> = None;
     let mut seen_waits = signal::Seen::default();
@@ -188,8 +189,13 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
         }
         if task.is_none() && !app.suspended {
-            if let Some(line) = app.queue.pop_front() {
-                if let Some(started) = start(&mut idle, &line, style, &mut screen, &mut app) {
+            let next = match app.after_turn.pop_front() {
+                Some(setting) => Some((setting, false)),
+                None if app.quit_after_turn => None,
+                None => app.queue.pop_front().map(|line| (line, true)),
+            };
+            if let Some((line, echo)) = next {
+                if let Some(started) = start(&mut idle, &line, echo, style, &mut screen, &mut app) {
                     task = Some(started);
                 }
             }
@@ -308,9 +314,13 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                             app.suggestion = answer.and_then(crate::input::suggest::next_prompt);
                             answer_seen = answer.map(String::from);
                         }
+                        app.last_answer.clone_from(&answer_seen);
                         idle = Some((repl, stops));
                         if let Some(c) = flow_code {
                             break c;
+                        }
+                        if app.quit_after_turn && app.after_turn.is_empty() {
+                            break 0;
                         }
                     }
                     None => break 1,

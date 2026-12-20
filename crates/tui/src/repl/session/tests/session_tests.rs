@@ -259,3 +259,18 @@ async fn model_asks_shows_and_drops_what_messages_asked_for_the_session() {
     run(&mut r, "/model asks clear").await;
     assert!(r.out.text().contains("session: no asks to drop"), "{}", r.out.text());
 }
+
+#[tokio::test]
+async fn every_view_for_a_turn_is_laid_out_at_once_and_nothing_is_printed() {
+    let mut r = rig("turn-views", ANSWER);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.keep_turn_views(&mut io);
+    assert_eq!(r.out.text() + &r.err.text(), "", "nothing reached the terminal");
+    for cmd in crate::command::while_working::TURN_VIEWS {
+        let shown = r.repl.console.turn_view(&cmd).unwrap_or_else(|| panic!("{cmd:?} was not laid out"));
+        assert!(!shown.is_empty(), "{cmd:?} showed nothing: its view needs the session to wait");
+    }
+    r.repl.console.drop_turn_views();
+    assert!(r.repl.console.turn_view(&crate::command::Command::Status).is_none());
+}

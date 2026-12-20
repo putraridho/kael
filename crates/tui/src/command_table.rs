@@ -108,7 +108,7 @@ pub const COMMANDS: [Cmd; 66] = [
 ];
 
 pub const KEYS: [(&str, &str); 21] = [
-    ("Enter", "send; while a turn runs, queue it for after the turn"),
+    ("Enter", "send; while a turn runs, a message waits for it and a command runs at once"),
     ("Shift-Enter", "new line inside your message (also Alt-Enter, Ctrl-J, or \\ then Enter)"),
     ("/", "open the command menu: ↑↓ choose, Tab complete, Enter run, Esc close"),
     ("Ctrl-P", "open the command menu (on an empty box, as / does)"),

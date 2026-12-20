@@ -4,6 +4,7 @@
 //! drives `/help` and Tab completion.
 
 pub mod typo;
+pub mod while_working;
 
 use typo::closest_command;
 use crate::permissions_command;

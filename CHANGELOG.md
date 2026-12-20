@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Commands typed during a turn run at once; only messages wait.** A built-in slash command no longer joins the queue of messages. `/status`, `/cost`, `/context`, `/model`, `/effort`, `/settings`, `/agents` and the other views open at once, showing the session as it was when the turn started. `/help`, `/keys`, `/tips` and `/whatsnew` open at once too. A setting such as `/model codex`, `/effort high` or `/mode plan` is confirmed at once and takes effect from the next turn, before any queued message. `/quit` stops the turn and then quits, and `/copy` copies the last answer. A command that would pull the conversation or the files out from under the turn (`/clear`, `/new`, `/resume`, `/undo`, `/rewind`, `/diff`, `/export`) or needs the terminal (`/edit`, `/memory`) says why it can't run now and goes back into the box. A message, a skill, a recipe, a custom command, and the built-ins that ask the model (`/compact`, `/review`, `/init`, `/commit`, `/pr`) still wait for the turn, as before. A mistyped command says so at once instead of after the turn.
+
 ## 1.60.0
 
 Reach a worker with ←, and fewer Antigravity workers fail.

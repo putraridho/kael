@@ -19,6 +19,7 @@ impl Console {
             draft: String::new(),
             type_ahead: false,
             queued: std::collections::VecDeque::new(),
+            kept: Default::default(),
             front: None,
             pending_text: None,
             live_answer: String::new(),
@@ -265,7 +266,12 @@ impl Console {
 
     /// Print text on stdout (command output), with a newline.
     pub fn out(&self, text: &str) {
-        self.lock().emit_out(text);
+        let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Print(text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return;
+        }
+        g.emit_out(text);
     }
 
     /// Show a report or setting sheet: full screen, the front draws it over the screen until
@@ -273,6 +279,10 @@ impl Console {
     /// after it.
     pub fn sheet(&self, text: &str) {
         let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Sheet(text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return;
+        }
         if let Some(front) = &g.front {
             front.send(FrontMsg::Sheet(text.strip_suffix('\n').unwrap_or(text).to_string()));
             return;
@@ -284,7 +294,11 @@ impl Console {
     /// Offer a picker to the front (it opens it on the full screen and prints `text` inline).
     /// `false` when no front is attached: the caller prints `text` itself.
     pub fn pick(&self, picker: crate::render::picker::Picker, text: &str) -> bool {
-        let g = self.lock();
+        let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Pick(Box::new(picker), text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return true;
+        }
         let Some(front) = &g.front else { return false };
         front.send(FrontMsg::Pick { picker: Box::new(picker), text: text.strip_suffix('\n').unwrap_or(text).to_string() });
         true
@@ -292,7 +306,12 @@ impl Console {
 
     /// Print text on stderr (messages), with a newline.
     pub fn err(&self, text: &str) {
-        self.lock().emit_err(text);
+        let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Print(text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return;
+        }
+        g.emit_err(text);
     }
 
     /// A turn starts: the status line appears, saying the router is working.
