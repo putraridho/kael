@@ -74,7 +74,7 @@ impl Engine {
             }
         }
         let request = naming_request(&first_message, &first_answer);
-        let candidates = if self.sessions.providers_used().contains(&kael_backend::ProviderId::Uncensored) { Vec::new() } else { self.naming_candidates(&request) };
+        let candidates = if self.sessions.providers_used().iter().any(|p| p.is_uncensored_host()) { Vec::new() } else { self.naming_candidates(&request) };
         if candidates.is_empty() {
             self.save_quietly();
             return Naming::NoModel;

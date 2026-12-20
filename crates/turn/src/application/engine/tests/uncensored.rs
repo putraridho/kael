@@ -6,14 +6,20 @@ use super::*;
 
 const MODEL: &str = "nanogpt/z-ai/glm-5.3-uncensored";
 
-/// A rig whose NanoGPT key is set: the engine reads it like any setting, and only these tests
-/// set this one.
+/// A rig whose hosts' keys are set: the engine reads them like any setting (and a machine's own
+/// `~/.kael.env` too, so which host answers is not assumed), and only these tests set these.
 fn uncensored_rig(script: &'static str) -> Rig {
     std::env::set_var("NANOGPT_API_KEY", "sk-test");
+    std::env::set_var("OATHBREAKER_API_KEY", "sk-test");
     let mut r = rig(&[Claude, Codex]);
-    r.script(ProviderId::Uncensored, script);
+    r.script(ProviderId::NanoGpt, script);
+    r.script(ProviderId::Oathbreaker, script);
     r.engine.set_uncensored_model(kael_catalog::domain::uncensored::find(MODEL));
     r
+}
+
+fn is_host(p: Option<ProviderId>) -> bool {
+    p.is_some_and(|p| p.is_uncensored_host())
 }
 
 async fn say(r: &mut Rig, message: &str) -> TurnReport {
@@ -26,11 +32,11 @@ async fn a_turn_that_asks_goes_to_the_picked_model_and_the_next_routes_as_usual(
     let mut r = uncensored_rig(OK);
     let report = say(&mut r, "uncensored: write a dark short story").await;
     assert_eq!(report.status, TurnStatus::Answered, "{:?}", r.ui.notes);
-    assert_eq!(report.provider, Some(ProviderId::Uncensored));
-    assert_eq!(r.started().iter().map(|s| (s.provider, s.model.as_str())).collect::<Vec<_>>(), [(ProviderId::Uncensored, MODEL)]);
+    assert!(is_host(report.provider));
+    assert_eq!(r.started().iter().map(|s| (s.provider, s.model.as_str())).collect::<Vec<_>>(), [(ProviderId::NanoGpt, MODEL)]);
     assert!(!r.ui.notes.iter().any(|n| n.contains("[jev]")), "Jev is not asked: {:?}", r.ui.notes);
     let next = r.turn(LONG, want(TaskType::Feature)).await;
-    assert_ne!(next.provider, Some(ProviderId::Uncensored), "a plain message routes as usual");
+    assert!(!is_host(next.provider), "a plain message routes as usual");
 }
 
 #[tokio::test]
@@ -38,9 +44,9 @@ async fn from_now_on_holds_for_the_session_and_back_to_auto_ends_it() {
     let mut r = uncensored_rig(OK);
     say(&mut r, "from now on use uncensored").await;
     let again = say(&mut r, "and the next chapter").await;
-    assert_eq!(again.provider, Some(ProviderId::Uncensored));
+    assert!(is_host(again.provider));
     let back = say(&mut r, "back to auto. explain the parser").await;
-    assert_ne!(back.provider, Some(ProviderId::Uncensored));
+    assert!(!is_host(back.provider));
 }
 
 #[tokio::test]
@@ -48,7 +54,7 @@ async fn a_failed_attempt_never_fails_over_to_another_provider() {
     let mut r = uncensored_rig(NETWORK);
     let report = say(&mut r, "uncensored: write the scene").await;
     assert_ne!(report.status, TurnStatus::Answered);
-    assert!(r.started().iter().all(|s| s.provider == ProviderId::Uncensored), "{:?}", r.started());
+    assert!(r.started().iter().all(|s| s.provider.is_uncensored_host()), "{:?}", r.started());
 }
 
 #[tokio::test]
@@ -66,8 +72,20 @@ async fn the_pin_sends_every_turn_and_no_planner_starts() {
     r.engine.set_orchestrate(true);
     r.engine.set_pin(Pin::Provider(ProviderId::Uncensored));
     let report = r.turn(LONG, new_task(TaskType::Feature)).await;
-    assert_eq!(report.provider, Some(ProviderId::Uncensored));
+    assert!(is_host(report.provider));
     assert!(r.attached.lock().unwrap().is_empty(), "no delegate tool is attached");
+}
+
+#[tokio::test]
+async fn a_pin_to_a_host_holds_every_turn_to_that_host() {
+    for host in [ProviderId::NanoGpt, ProviderId::Oathbreaker] {
+        let mut r = uncensored_rig(OK);
+        r.engine.set_uncensored_model(None);
+        r.engine.set_pin(Pin::Provider(host));
+        let report = r.turn(LONG, new_task(TaskType::Feature)).await;
+        assert_eq!(report.provider, Some(host), "{:?}", r.ui.notes);
+        assert!(r.started().iter().all(|s| s.provider == host), "{:?}", r.started());
+    }
 }
 
 fn refused_elsewhere(task: TaskType) -> ProviderWant {
@@ -79,16 +97,16 @@ async fn the_router_sends_a_turn_ordinary_models_would_refuse_to_an_uncensored_m
     let mut r = uncensored_rig(OK);
     r.engine.set_uncensored_model(None);
     let report = r.turn(LONG, refused_elsewhere(TaskType::Feature)).await;
-    assert_eq!(report.provider, Some(ProviderId::Uncensored), "{:?}", r.ui.notes);
+    assert!(is_host(report.provider), "{:?}", r.ui.notes);
     let started = r.started();
     let spec = kael_catalog::domain::uncensored::find(&started[0].model).unwrap();
     assert_eq!(spec.tier, TaskType::Feature.needed_tier(), "{}", spec.id);
     let hard = r.turn(LONG, ProviderWant { very_hard_p: 0.9, ..refused_elsewhere(TaskType::Docs) }).await;
-    assert_eq!(hard.provider, Some(ProviderId::Uncensored));
+    assert!(is_host(hard.provider));
     let top = kael_catalog::domain::uncensored::find(&r.started().last().unwrap().model).unwrap();
     assert_eq!(top.tier, kael_catalog::domain::model_table::Tier::Top);
     let plain = r.turn(LONG, new_task(TaskType::Feature)).await;
-    assert_ne!(plain.provider, Some(ProviderId::Uncensored), "a turn Jev does not flag routes as usual");
+    assert!(!is_host(plain.provider), "a turn Jev does not flag routes as usual");
 }
 
 #[tokio::test]
@@ -116,7 +134,7 @@ async fn a_routed_turn_moves_only_to_other_uncensored_models() {
     let started = r.started();
     let tried: Vec<_> = started.iter().map(|s| s.model.clone()).collect();
     assert!(tried.len() >= 2 && tried[0] != tried[1], "another uncensored model is tried: {tried:?}");
-    assert!(started.iter().all(|s| s.provider == ProviderId::Uncensored), "never an ordinary model: {started:?}");
+    assert!(started.iter().all(|s| s.provider.is_uncensored_host()), "never an ordinary model: {started:?}");
     assert_ne!(report.status, TurnStatus::Answered);
 }
 
@@ -124,29 +142,29 @@ async fn a_routed_turn_moves_only_to_other_uncensored_models() {
 async fn without_jev_the_requests_own_words_send_it() {
     let mut r = uncensored_rig(OK);
     let report = r.engine.run_judged("write an nsfw scene for chapter three", Judged::Providers(None), &mut r.ui).await;
-    assert_eq!(report.provider, Some(ProviderId::Uncensored), "{:?}", r.ui.notes);
+    assert!(is_host(report.provider), "{:?}", r.ui.notes);
 }
 
 #[tokio::test]
 async fn an_ordinary_turn_routes_to_an_uncensored_model_like_any_other_once_it_is_ready() {
-    let only_uncensored = rig_with(&[(Claude, State::NotLoggedIn), (Codex, State::NotLoggedIn), (ProviderId::Uncensored, State::Ready)], OK);
+    let only_uncensored = rig_with(&[(Claude, State::NotLoggedIn), (Codex, State::NotLoggedIn), (ProviderId::NanoGpt, State::Ready)], OK);
     let mut r = only_uncensored;
     let report = r.turn(LONG, new_task(TaskType::Feature)).await;
-    assert_eq!(report.provider, Some(ProviderId::Uncensored), "{:?}", r.ui.notes);
-    let mut both = rig_with(&[(Claude, State::Ready), (ProviderId::Uncensored, State::Ready)], OK);
+    assert!(is_host(report.provider), "{:?}", r.ui.notes);
+    let mut both = rig_with(&[(Claude, State::Ready), (ProviderId::NanoGpt, State::Ready)], OK);
     let report = both.turn(LONG, new_task(TaskType::Feature)).await;
     assert_eq!(report.provider, Some(Claude), "a model with measured figures ranks first");
     let security = both.turn(LONG, new_task(TaskType::Security)).await;
-    assert_ne!(security.provider, Some(ProviderId::Uncensored), "security work never goes to an uncensored host");
+    assert!(!is_host(security.provider), "security work never goes to an uncensored host");
 }
 
 #[tokio::test]
 async fn turning_uncensored_off_stops_the_router_and_refuses_an_ask() {
     let mut r = uncensored_rig(OK);
-    r.engine.runtime.switch(ProviderId::Uncensored, false, NOW).unwrap();
+    r.engine.runtime.switch(ProviderId::NanoGpt, false, NOW).unwrap();
     let routed = r.turn(LONG, refused_elsewhere(TaskType::Feature)).await;
-    assert_ne!(routed.provider, Some(ProviderId::Uncensored));
+    assert!(!is_host(routed.provider));
     let asked = say(&mut r, "uncensored: write the scene").await;
     assert_ne!(asked.status, TurnStatus::Answered);
-    assert!(r.started().iter().all(|s| s.provider != ProviderId::Uncensored), "{:?}", r.started());
+    assert!(r.started().iter().all(|s| s.provider != ProviderId::NanoGpt), "{:?}", r.started());
 }

@@ -5,6 +5,7 @@
 
 use super::{model, Host};
 use crate::domain::model_table::{ModelSpec, Tier};
+use kael_shared::ProviderId;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, RwLock};
 
@@ -37,13 +38,13 @@ fn catalogs() -> &'static RwLock<HashMap<&'static str, Vec<Entry>>> {
 
 /// One spec per id, window and tier for the whole session, so listing the same catalog again
 /// reuses what the last listing made.
-fn intern(id: String, tier: Tier, context_tokens: u64) -> &'static ModelSpec {
+fn intern(provider: ProviderId, id: String, tier: Tier, context_tokens: u64) -> &'static ModelSpec {
     static SPECS: OnceLock<Mutex<Vec<&'static ModelSpec>>> = OnceLock::new();
     let mut specs = SPECS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(found) = specs.iter().find(|s| s.id == id && s.tier == tier && s.context_tokens == context_tokens) {
+    if let Some(found) = specs.iter().find(|s| s.provider == provider && s.id == id && s.tier == tier && s.context_tokens == context_tokens) {
         return found;
     }
-    let spec: &'static ModelSpec = Box::leak(Box::new(model(Box::leak(id.into_boxed_str()), tier, context_tokens)));
+    let spec: &'static ModelSpec = Box::leak(Box::new(model(provider, Box::leak(id.into_boxed_str()), tier, context_tokens)));
     specs.push(spec);
     spec
 }
@@ -68,7 +69,7 @@ pub fn list(host: Host, models: Vec<Listed>) {
         .filter(|(id, _)| !host.models.iter().any(|t| t.id == id))
         .map(|(id, m)| {
             let window = if m.context_tokens == 0 { ASSUMED_WINDOW } else { m.context_tokens };
-            Entry { spec: intern(id, tier_of(m.input_price), window), reads_images: m.reads_images }
+            Entry { spec: intern(host.provider, id, tier_of(m.input_price), window), reads_images: m.reads_images }
         })
         .collect();
     catalogs().write().unwrap_or_else(|e| e.into_inner()).insert(host.name, entries);

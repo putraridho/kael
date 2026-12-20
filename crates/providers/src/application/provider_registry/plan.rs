@@ -240,6 +240,9 @@ impl Runtime {
         {
             return Some("jitera".to_string());
         }
+        if p.is_uncensored_host() {
+            return Some("pay per token".to_string());
+        }
         self.host.plan_label(p)
     }
 

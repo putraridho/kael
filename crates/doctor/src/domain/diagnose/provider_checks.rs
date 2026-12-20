@@ -44,6 +44,8 @@ pub(super) fn provider_id(p: ProviderId) -> &'static str {
         ProviderId::Codex => "provider-codex",
         ProviderId::Gemini => "provider-gemini",
         ProviderId::Grok => "provider-grok",
+        ProviderId::Oathbreaker => "provider-oathbreaker",
+        ProviderId::NanoGpt => "provider-nanogpt",
         ProviderId::Uncensored => "provider-uncensored",
     }
 }
@@ -111,6 +113,10 @@ pub fn login_steps(provider: ProviderId, env_path: &str) -> Vec<String> {
             format!("or set XAI_API_KEY=<key> in {env_path} (billed per token by xAI)"),
         ],
         ProviderId::DeepSeek => vec![format!("Add DEEPSEEK_API_KEY=<key> to {env_path} (billed per token)")],
+        ProviderId::Oathbreaker | ProviderId::NanoGpt => kael_providers::domain::login_hints::uncensored_key_steps(env_path)
+            .into_iter()
+            .filter(|step| kael_providers::domain::login_hints::host_key(provider).is_some_and(|key| step.contains(key)))
+            .collect(),
         ProviderId::Uncensored => kael_providers::domain::login_hints::uncensored_key_steps(env_path),
     }
 }

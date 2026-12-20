@@ -494,7 +494,7 @@ mod tests {
                     assert_eq!(crate::render::next_steps_for(&kael_backend::ErrorKind::Auth, p.as_str())[0].to_lowercase(), sentence.to_lowercase());
                 }
                 None => {
-                    let key = if p == kael_shared::ProviderId::Uncensored { "NANOGPT_API_KEY" } else { "DEEPSEEK_API_KEY" };
+                    let key = kael_providers::domain::login_hints::host_key(p).unwrap_or("DEEPSEEK_API_KEY");
                     assert!(steps.contains(key) && sentence.contains(key), "{p}: {steps} / {sentence}");
                 }
             }

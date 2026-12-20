@@ -89,22 +89,23 @@ fn avail(provider: ProviderId, state: State, detail: impl Into<String>) -> Avail
 }
 
 
-/// Probe all five providers concurrently, each capped at [`PROBE_CAP`]. `probe` is the one
+/// Probe every provider concurrently, each capped at [`PROBE_CAP`]. `probe` is the one
 /// provider's uncapped probe: it gathers the facts, so it lives outside the domain.
 pub async fn probe_all<P, Fut>(probe: P) -> Vec<Availability>
 where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability>,
 {
-    let (claude, deepseek, codex, gemini, grok, uncensored) = tokio::join!(
+    let (claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt) = tokio::join!(
         capped(PROBE_CAP, ProviderId::Claude, probe(ProviderId::Claude)),
         capped(PROBE_CAP, ProviderId::DeepSeek, probe(ProviderId::DeepSeek)),
         capped(PROBE_CAP, ProviderId::Codex, probe(ProviderId::Codex)),
         capped(PROBE_CAP, ProviderId::Gemini, probe(ProviderId::Gemini)),
         capped(PROBE_CAP, ProviderId::Grok, probe(ProviderId::Grok)),
-        capped(PROBE_CAP, ProviderId::Uncensored, probe(ProviderId::Uncensored)),
+        capped(PROBE_CAP, ProviderId::Oathbreaker, probe(ProviderId::Oathbreaker)),
+        capped(PROBE_CAP, ProviderId::NanoGpt, probe(ProviderId::NanoGpt)),
     );
-    vec![claude, deepseek, codex, gemini, grok, uncensored]
+    vec![claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt]
 }
 
 /// Run one probe under `cap`. A probe that hangs must not delay startup, and "could
