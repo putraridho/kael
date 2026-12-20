@@ -192,8 +192,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 app.mode = repl.adopt_mode(app.mode);
             }
         } else if plans_read.is_none_or(|at| at.elapsed() >= PLANS_LIVE_EVERY) {
-            // A turn has the session, so the chips cannot be rebuilt from it; the readings it
-            // takes meanwhile are saved at once, and the PLANS meters follow them from there.
             plans_read = Some(Instant::now());
             status::live_plans(&mut app);
         }

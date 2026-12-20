@@ -19,6 +19,9 @@ pub(super) struct Next {
     pub(super) exit: Option<i32>,
 }
 
+/// Carry out `actions`. A line submitted once the turn is over on screen but before its task
+/// has handed the session back (a few milliseconds) waits in the queue and runs as soon as it
+/// has, instead of being refused as if a turn were working.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn carry_out(
     actions: Vec<Action>,
@@ -51,9 +54,6 @@ pub(super) fn carry_out(
                 if let Some(started) = start(idle, &line, true, style, screen, app) {
                     next.start = Some(started);
                 } else if app.working.is_none() {
-                    // The turn is over on screen but its task is still handing the session
-                    // back (a few milliseconds): the line runs as soon as it has, instead of
-                    // being refused as if a turn were working.
                     app.queue.push_back(line);
                 } else {
                     todo.extend(app.while_working(line));
