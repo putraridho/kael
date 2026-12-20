@@ -193,7 +193,11 @@ fn rig_with(states: &[(ProviderId, State)], script: &'static str) -> Rig {
 
 /// A rig whose engine works in `dir`. Change tracking is off unless a test turns it on.
 fn rig_in(dir: PathBuf, states: &[(ProviderId, State)], script: &'static str) -> Rig {
-    let avail = states.iter().map(|(p, s)| availability(*p, *s)).collect();
+    rig_serving(dir, states.iter().map(|(p, s)| availability(*p, *s)).collect(), script)
+}
+
+/// A rig whose providers offer exactly what `avail` says.
+fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> Rig {
     let router = Router::new(TypeSafe::with_url("k", "http://127.0.0.1:1"), 1.0);
     let scripts: Arc<Mutex<HashMap<ProviderId, &'static str>>> = Arc::new(Mutex::new(
         kael_shared::ALL_PROVIDERS.into_iter().map(|p| (p, script)).collect(),

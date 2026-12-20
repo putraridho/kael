@@ -1,0 +1,51 @@
+#!/bin/sh
+# Stress-test stand-in for `claude`: the first streamed turn of a trial runs the REAL claude,
+# kills it after $STRESS_KILL_AFTER seconds, copies the half-done tree to $STRESS_SNAP, then
+# fails with Claude's real usage-limit message so Kael has to fail over mid-task.
+# Every other call (version, login checks, side calls, other API hosts) goes to the real claude.
+here=$(cd "$(dirname "$0")" && pwd)
+rest=
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  [ "$(cd "$dir" 2>/dev/null && pwd)" = "$here" ] && continue
+  rest="${rest:+$rest:}$dir"
+done
+IFS=$old_ifs
+real=$(PATH=$rest command -v claude)
+[ -n "$real" ] || { echo "stress claude: no real claude on PATH" >&2; exit 127; }
+
+streamed=no
+for arg in "$@"; do
+  [ "$arg" = "stream-json" ] && streamed=yes
+done
+if [ "$streamed" = no ] || [ -n "${ANTHROPIC_BASE_URL:-}" ] || [ -z "${STRESS_MARK:-}" ] || [ -e "$STRESS_MARK" ]; then
+  PATH=$rest exec "$real" "$@"
+fi
+
+date +%s > "$STRESS_MARK"
+echo "$*" > "$STRESS_MARK.args"
+PATH=$rest setsid "$real" "$@" <&0 &
+pid=$!
+waited=0
+while [ "$waited" -lt "${STRESS_KILL_AFTER:-60}" ]; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid"
+    code=$?
+    echo "finished-before-cut $waited" > "$STRESS_MARK.cut"
+    exit "$code"
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
+kill -TERM -- "-$pid" 2>/dev/null
+sleep 1
+kill -KILL -- "-$pid" 2>/dev/null
+wait "$pid" 2>/dev/null
+echo "cut $waited" > "$STRESS_MARK.cut"
+if [ -n "${STRESS_SNAP:-}" ]; then
+  mkdir -p "$STRESS_SNAP"
+  (cd "$PWD" && tar --exclude=.git --exclude=__pycache__ --exclude=.kael -cf - .) | (cd "$STRESS_SNAP" && tar -xf -)
+fi
+echo "Claude AI usage limit reached|$(( $(date +%s) + 3 * 3600 ))" >&2
+exit 1

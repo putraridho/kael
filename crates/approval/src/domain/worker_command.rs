@@ -86,6 +86,7 @@ fn segments_allowed(segments: &[Vec<Word>]) -> bool {
         let segment = without_safe_env(segment);
         searches_only(segment)
             || filters_only(segment)
+            || runs_python_tests(segment)
             || segment_text(segment).is_some_and(|text| bash_rules(&text).is_ok_and(|rules| rules_allow(&rules)))
     })
 }
@@ -110,6 +111,30 @@ fn filters_only(segment: &[Word]) -> bool {
     match program.text.as_str() {
         "sort" => !args.iter().any(|arg| sort_writes_or_runs(arg)),
         "uniq" => args.iter().filter(|arg| !arg.starts_with('-')).count() <= 1,
+        _ => false,
+    }
+}
+
+/// One simple command that runs the project's Python tests the way `cargo test` runs Rust
+/// ones: `pytest ...`, `python -m pytest ...` or `python -m unittest ...` (any `python`,
+/// `python3`, `python3.12`). Code the worker wrote runs, as it does under `cargo test`, inside
+/// its own throwaway worktree. Never `python -c`, a script (`python3 x.py`), or `-m` for another
+/// module, and `pytest -p` (loads a plugin by name) is left out.
+fn runs_python_tests(segment: &[Word]) -> bool {
+    let Some((program, args)) = segment.split_first() else { return false };
+    if program.quoted {
+        return false;
+    }
+    let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+    let python = {
+        let name = program.text.as_str();
+        name.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    };
+    let pytest_flags_ok = |flags: &[&str]| !flags.iter().any(|f| f.starts_with("-p") && !f.starts_with("--"));
+    match (program.text.as_str(), python, args.as_slice()) {
+        ("pytest" | "py.test", _, flags) => pytest_flags_ok(flags),
+        (_, true, ["-m", "pytest", flags @ ..]) => pytest_flags_ok(flags),
+        (_, true, ["-m", "unittest", ..]) => true,
         _ => false,
     }
 }
