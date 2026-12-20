@@ -36,7 +36,7 @@ const NOT_FOR_WORKERS: &[(&str, &[&str])] = &[
 /// Whether a worker may run `command` without asking anyone.
 pub fn worker_may_run(command: &str) -> bool {
     let Ok(segments) = split_chain(command) else { return false };
-    let stays_inside = segments.iter().all(segment_stays_inside);
+    let stays_inside = segments.iter().all(|segment| segment_stays_inside(segment));
     if !stays_inside {
         return false;
     }
@@ -180,7 +180,7 @@ fn not_for_workers(rule: &str) -> bool {
 /// Whether all path arguments in a segment stay inside the worktree. For `rg` (when not
 /// listing `--files`), the first positional argument is a regex pattern rather than a path,
 /// so patterns like `"/audit|..."` are not mistaken for absolute paths.
-fn segment_stays_inside(segment: &Vec<Word>) -> bool {
+fn segment_stays_inside(segment: &[Word]) -> bool {
     let segment = without_safe_env(segment);
     let is_rg = segment.first().is_some_and(|w| !w.quoted && w.text == "rg");
     let files_mode = is_rg && segment.iter().skip(1).any(|w| w.text == "--files");
