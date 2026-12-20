@@ -33,8 +33,8 @@ fn the_banner_is_one_line_naming_the_ready_providers(w: &World) -> R {
     if !rows.get(1).is_some_and(|r| r.starts_with("KAEL ── ")) || !rows.get(2).is_some_and(|r| r.starts_with("› ")) {
         fail!("the header row and the input row should follow the one banner line:\n{}", p.screen_tail());
     }
-    if p.visible().replacen("checking providers...", "", 1).contains("checking providers") {
-        fail!("the progress notice must be erased, not left as a banner line");
+    if p.visible().contains("checking your AI accounts") || p.visible().contains("K A E L") {
+        fail!("the boot screen must be erased once the providers answered, not left above the banner:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }

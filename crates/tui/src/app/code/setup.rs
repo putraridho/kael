@@ -19,7 +19,6 @@ use kael_turn::application::engine::Engine;
 use kael_turn::domain::outcomes::Outcomes;
 use kael_turn::infrastructure::audit;
 use kael_judgment::infrastructure::typesafe_http::TypeSafe;
-use crate::render as uifmt;
 
 /// How long the check after a turn may run before it counts as not checked.
 const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -50,20 +49,62 @@ pub(super) fn probe_cache() -> Option<ProbeCache> {
     Some(ProbeCache { path: probecache::default_path()?, fingerprint: probecache::fingerprint(&|name| envfile::lookup(name)) })
 }
 
-/// Probe the providers, with a one-line notice on a terminal when it has to ask the CLIs
-/// (that can take seconds); a cached answer needs no notice.
+/// Probe the providers. On a terminal, when it has to ask the CLIs (that can take seconds),
+/// the boot screen ([`crate::render::boot`]) shows meanwhile and is erased once they have
+/// answered; a cached answer needs none.
 pub(super) async fn start_runtime(console: &Console, mode: ProbeMode) -> (Runtime, ProbeSource) {
     let cache = (mode == ProbeMode::Cached).then(probe_cache).flatten();
     let warm = cache.as_ref().is_some_and(|c| probecache::load(&c.path, log::now_ms(), c.fingerprint).is_some());
     let live = !warm && console.err_style().enabled && std::io::stderr().is_terminal();
-    if live {
-        eprint!("{}", console.err_style().dim("checking providers..."));
+    let probe = Runtime::start_cached(cache, std::sync::Arc::new(kael_providers::infrastructure::probe_facts::SystemProbes));
+    if !live {
+        return probe.await;
     }
-    let started = Runtime::start_cached(cache, std::sync::Arc::new(kael_providers::infrastructure::probe_facts::SystemProbes)).await;
-    if live {
-        eprint!("{}", uifmt::clear_line());
+    boot_screen(console, probe).await
+}
+
+/// Draw the boot screen until `probe` is done, then erase it and show the cursor again.
+async fn boot_screen<T>(console: &Console, probe: impl std::future::Future<Output = T>) -> T {
+    use crate::render::{boot, look::Look, motion::{Motion, FRAME}};
+    use std::io::Write as _;
+    let style = console.err_style();
+    let (look, motion) = (Look::new(style), Motion::for_style(style));
+    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+    let started = std::time::Instant::now();
+    let mut shown = 0usize;
+    let mut draw = |since: std::time::Duration| {
+        let rows = boot::screen(&look, motion, env!("CARGO_PKG_VERSION"), since, width);
+        let mut out = String::from(if shown == 0 { "\x1b[?25l" } else { "\r" });
+        if shown > 1 {
+            out.push_str(&format!("\x1b[{}A", shown - 1));
+        }
+        out.push_str("\x1b[J");
+        out.push_str(&rows.join("\r\n"));
+        shown = rows.len();
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(out.as_bytes());
+        let _ = err.flush();
+        shown
+    };
+    draw(std::time::Duration::ZERO);
+    tokio::pin!(probe);
+    let mut tick = tokio::time::interval(FRAME);
+    let done = loop {
+        tokio::select! {
+            done = &mut probe => break done,
+            _ = tick.tick(), if !motion.is_still() => {
+                draw(started.elapsed());
+            }
+        }
+    };
+    let rows = draw(started.elapsed());
+    let mut erase = String::from("\r");
+    if rows > 1 {
+        erase.push_str(&format!("\x1b[{}A", rows - 1));
     }
-    started
+    erase.push_str("\x1b[J\x1b[?25h");
+    eprint!("{erase}");
+    done
 }
 
 /// What past turns came to (`Outcomes` from the audit log), worked out on a thread of its

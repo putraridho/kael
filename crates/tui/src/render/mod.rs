@@ -26,6 +26,7 @@
 pub mod agents_list;
 pub mod ansi;
 pub mod autopsy;
+pub mod boot;
 pub mod changes;
 pub mod collapse;
 pub mod completion;

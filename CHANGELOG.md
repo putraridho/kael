@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **A boot screen while Kael checks your AI accounts.** A start that has to ask the provider CLIs (which can take a few seconds) used to show a dim `checking providers...` line. It now shows the Kael mark, a K drawn on a 3×3 grid of dots as in the icon, beside the name and version, with a dot meter that fills while the accounts are checked. It is erased as soon as they have answered. It shows only on a terminal; a pipe, `-p` and `NO_COLOR` get nothing, and reduced motion keeps it still. A terminal narrower than 46 columns gets only the meter line.
+
 ## 1.62.0
 
 Oathbreaker and NanoGPT as providers of their own, plain-language onboarding, the Kael icon, and session state for terminals.
