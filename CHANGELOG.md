@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Reach a worker with ←, as in Claude Code.** On the full screen, ← on an empty box goes to the list of workers in the side panel (or the strip above the chat on a narrow terminal), ↑ and ↓ choose one, Enter or → opens it live, and Esc comes back to the list, then to the box. The status line says `← workers` whenever there is a worker to go to, and `↑↓ move  ⏎ open  esc back` while the list is chosen; the strip's `ctrl t watch` hint now says `← workers`. Before, the only ways in were a click on the worker's short id, `/worker` or Ctrl-T, and nothing on the screen said so. A click anywhere on a worker's row in the panel, on the line under it, or on its piece of the strip now opens it too. ← still moves the cursor when you have typed something.
 - **The repository is now putraridho/kael.** The install commands, `/update`, `kael --help` and every link name the new address. GitHub sends the old `putraridho/jev-switch` addresses on to it, so 1.59.0 and earlier keep finding new releases and the old install commands keep working.
 
 ## 1.59.0

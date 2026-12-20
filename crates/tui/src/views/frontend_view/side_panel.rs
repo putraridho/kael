@@ -454,11 +454,21 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
         rows.push(format!("  {}", lk.decide(&format!("└ waits for you · {}", clock(now.saturating_duration_since(since).as_millis() as u64)))));
     }
     let under = |text: &str| format!("  {}", lk.faint(&format!("└ {text}")));
-    for wk in app.workers.iter().take(listed) {
+    let selected = app.team_selected();
+    let focus = selected.and_then(|id| app.workers.iter().position(|w| w.id == id));
+    let skip = focus.filter(|&f| listed > 0 && f >= listed).map_or(0, |f| f + 1 - listed);
+    for wk in app.workers.iter().skip(skip).take(listed) {
         let first = rows.len();
         let name = team::who(wk);
         let state = wk.status();
-        let mark = if state == WorkerState::Running && wk.asks.is_some() { lk.alert("?") } else { team::mark(state, lk) };
+        let picked = selected == Some(wk.id.as_str());
+        let mark = if picked {
+            lk.strong(team::SELECTED)
+        } else if state == WorkerState::Running && wk.asks.is_some() {
+            lk.alert("?")
+        } else {
+            team::mark(state, lk)
+        };
         match state {
             WorkerState::Running => {
                 rows.push(line(mark, &name, wk.role(), &clock(wk.age_ms), &|s| lk.ink(s)));
@@ -490,6 +500,9 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
             *row = super::arrive::worker_row(app, &wk.id, row, now, lk);
         }
         rows[first] = super::arrive::blink_mark(&rows[first], 0, state != WorkerState::Done || super::arrive::review_mark_shown(app, &wk.id, now));
+        if picked {
+            rows[first] = lk.band(&rows[first], pw, lk.palette.raised);
+        }
     }
     if app.workers.len() > listed {
         rows.push(lk.faint(&format!("  … and {} more", app.workers.len() - listed)));
@@ -628,6 +641,7 @@ pub(super) fn team_strip(app: &App, now: Instant, w: usize, lk: &Look) -> Vec<St
             WorkerState::Stopped => format!("{mark} {}", lk.alert(&id)),
         };
         let part = if wk.away.is_some() && wk.asks.is_none() { format!("{part} {}", lk.decide("away")) } else { part };
+        let part = if app.team_selected() == Some(wk.id.as_str()) { format!("{} {}", lk.strong(team::SELECTED), lk.on_raised(&lk.strong(&id))) } else { part };
         parts.push(super::arrive::worker_row(app, &wk.id, &part, now, lk));
     }
     let needs = app.needs_you();
@@ -640,7 +654,8 @@ pub(super) fn team_strip(app: &App, now: Instant, w: usize, lk: &Look) -> Vec<St
         (format!("{mark} {}", lk.ink(&words)), does, answers_in(need))
     });
     let keyed = |does: &str, when: Option<&str>, left: &dyn Fn(usize) -> String| {
-        let key = crate::render::look::keys(&[("ctrl t", does)], w, lk);
+        let cap = if when.is_none() && first.is_none() { "←" } else { "ctrl t" };
+        let key = crate::render::look::keys(&[(cap, does)], w, lk);
         let right = match when {
             Some(t) => format!("{} {key}", lk.alert(t)),
             None => key,
@@ -654,7 +669,7 @@ pub(super) fn team_strip(app: &App, now: Instant, w: usize, lk: &Look) -> Vec<St
     };
     let mut rows = match &first {
         Some((need, does, when)) => vec![strip(&parts, w), keyed(does, when.as_deref(), &|room| truncate_to_width(need, room))],
-        None => vec![keyed("watch", None, &|room| strip(&parts, room))],
+        None => vec![keyed("workers", None, &|room| strip(&parts, room))],
     };
     rows.push(crate::render::look::dashed(w, lk));
     if let Some(since) = app.moved("section:team", now) {

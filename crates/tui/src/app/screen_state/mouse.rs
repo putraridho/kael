@@ -90,7 +90,8 @@ impl App {
     fn click(&mut self, (r, c): (usize, usize)) -> Vec<Action> {
         let Some(row) = self.screen_rows.get(r) else { return Vec::new() };
         let word = sel::word_text(row, c);
-        if let Some(id) = word.and_then(|w| self.workers.iter().find(|x| x.id == w || x.short_id() == w).map(|x| x.id.clone())) {
+        let named = word.and_then(|w| self.worker_named(&w)).or_else(|| self.worker_row_at((r, c)));
+        if let Some(id) = named {
             self.open_worker(&id);
             return Vec::new();
         }
@@ -118,7 +119,7 @@ impl App {
                     let id = self.workers[before].id.clone();
                     self.open_worker(&id);
                 }
-                None => self.worker_view = None,
+                None => self.leave_worker_view(),
             },
             (KeyCode::Right, Some(i)) if switch && i + 1 < self.workers.len() => {
                 let id = self.workers[i + 1].id.clone();
@@ -137,7 +138,7 @@ impl App {
                     }
                 }
                 match k.code {
-                    KeyCode::Esc => self.worker_view = None,
+                    KeyCode::Esc => self.leave_worker_view(),
                     KeyCode::Up => view.scroll += 1,
                     KeyCode::Down => view.scroll = view.scroll.saturating_sub(1),
                     KeyCode::PageUp => view.scroll += page,

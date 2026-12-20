@@ -6,6 +6,9 @@ use kael_orchestration::domain::worker_part::WorkerState;
 use crate::app::screen_state::WorkerChip;
 use crate::render::look::Look;
 
+/// The mark of the worker the list of workers has selected (`←` on an empty box).
+pub const SELECTED: &str = "›";
+
 /// The open workers (oldest first) with the failed attempts set in: each failed one just
 /// before the worker that took its part over, the rest after the open ones. A failed
 /// attempt whose worker is still on record is left out (the record is newer).
