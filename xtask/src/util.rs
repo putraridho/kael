@@ -24,3 +24,25 @@ pub fn state_folder(base: &std::path::Path) -> PathBuf {
         kael
     }
 }
+
+/// The Kael program a benchmark runs: `KAEL_BIN`, else the older `JEV_CODE_BIN`, else `kael` on
+/// PATH.
+pub fn kael_binary() -> String {
+    binary_from(std::env::var("KAEL_BIN").ok(), std::env::var("JEV_CODE_BIN").ok())
+}
+
+fn binary_from(kael: Option<String>, old: Option<String>) -> String {
+    kael.or(old).filter(|b| !b.is_empty()).unwrap_or_else(|| "kael".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::binary_from;
+
+    #[test]
+    fn a_benchmark_runs_kael_unless_told_otherwise() {
+        assert_eq!(binary_from(None, None), "kael");
+        assert_eq!(binary_from(None, Some("/opt/jev-code".into())), "/opt/jev-code", "the older setting still works");
+        assert_eq!(binary_from(Some("/opt/kael".into()), Some("/opt/jev-code".into())), "/opt/kael");
+    }
+}
