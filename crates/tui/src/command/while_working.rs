@@ -62,6 +62,8 @@ pub const TURN_VIEWS: [Command; 24] = [
 const NEW_CONVERSATION: &str = "it starts another conversation";
 const FILES_IN_USE: &str = "the turn is still changing files";
 const NEEDS_TERMINAL: &str = "it needs the terminal";
+/// Why the other reads wait: the ones in [`TURN_VIEWS`] are laid out when a turn starts, and
+/// these need the session itself.
 const SESSION_BUSY: &str = "the session is busy with the turn";
 
 /// What `cmd`, typed while a turn works, does. A custom command, skill or recipe is
@@ -101,8 +103,6 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         Command::Edit | Command::Memory | Command::TerminalSetup { .. } | Command::Mcp(McpCmd::Login(_) | McpCmd::Browse) => Refused(NEEDS_TERMINAL),
         Command::Update | Command::Uninstall => Refused("it reinstalls Kael"),
         Command::Ext(ExtCmd::TrustHooks) => Refused("the turn's hooks are already set"),
-        // Views lay out what the session holds: the ones in TURN_VIEWS were matched above,
-        // and these other reads need the session itself.
         Command::ShowModel
         | Command::ShowOrchestrate
         | Command::ShowThinking

@@ -31,6 +31,7 @@ fn a_command_that_cannot_run_now_goes_back_in_the_box_with_why() {
     let mut a = app();
     assert!(sent_during_a_turn(&mut a, "/clear").is_empty());
     assert_eq!(a.editor.text(), "/clear");
+    assert!(a.menu.is_none(), "the command menu stays shut over it");
     assert!(a.queue.is_empty() && a.after_turn.is_empty());
     assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("/clear can't run while a turn works") && n.contains("another conversation")));
 }

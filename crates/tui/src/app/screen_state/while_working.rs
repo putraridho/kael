@@ -26,6 +26,7 @@ impl App {
                 let head = text.split_whitespace().next().unwrap_or_default().to_string();
                 if self.editor.is_empty() {
                     self.editor.set(&text);
+                    self.menu_closed_for = Some(text.clone());
                     self.edited();
                 }
                 self.notice = Some((format!("{head} can't run while a turn works: {why}. It's back in the box"), Instant::now()));

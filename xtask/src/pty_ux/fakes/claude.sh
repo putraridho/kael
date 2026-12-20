@@ -145,6 +145,11 @@ case "$last" in
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"@LONGCMD@"}}]}}'
     sleep 5
     ;;
+  *lingering*)
+    # Long enough to type several commands while it works.
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}'
+    sleep 8
+    ;;
   *slow*)
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}'
     sleep 1.5
