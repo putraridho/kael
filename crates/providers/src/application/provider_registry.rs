@@ -15,6 +15,7 @@ pub mod disk_watch;
 mod probing;
 mod react;
 mod render;
+mod switching;
 #[cfg(test)]
 mod tests;
 mod usable;
@@ -35,6 +36,7 @@ use crate::domain::funding::Fundings;
 use crate::domain::readiness::{Readiness, ReadinessKey};
 use crate::domain::reset_time::cooldowns::Cooldowns;
 use disk_watch::DiskWatch;
+pub use switching::Switched;
 
 /// What the router knows about providers right now. Availability comes from probes;
 /// cooldowns persist across runs; unusable models and plan utilization live only for
@@ -102,6 +104,10 @@ pub struct Runtime {
     /// The background retry of probes that timed out at startup, until
     /// [`Runtime::absorb_late`] has folded its answers into `avail`.
     late: Option<LateProbes>,
+    /// The providers the person turned off, as last read from `switches_path`.
+    switch_watch: Mutex<switching::SwitchWatch>,
+    /// Where the switches are saved; `None` in tests and without a state directory.
+    switches_path: Option<PathBuf>,
     /// The machine: probes, probe cache, saved plan readings, Codex's plan, DeepSeek's balance.
     host: Arc<dyn ProviderHost>,
 }
@@ -191,6 +197,8 @@ impl Runtime {
             probed_ms: host.now_ms(),
             windows: WindowBook::default(),
             late: None,
+            switch_watch: Mutex::default(),
+            switches_path: None,
             host,
         }
     }

@@ -409,11 +409,7 @@ pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: 
         (true, true) => "Nothing can take this turn".to_string(),
         (true, false) => format!("Nothing can take this {} turn", one_line(task)),
     };
-    let ready: Vec<&str> = rows
-        .iter()
-        .filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_none())
-        .map(|r| r.provider.as_str())
-        .collect();
+    let ready: Vec<&str> = rows.iter().filter(|r| r.usable()).map(|r| r.provider.as_str()).collect();
     let mut details: Vec<String> = tried.iter().map(|t| format!("Tried {t}")).collect();
     details.push(if ready.is_empty() {
         "No provider is ready to run it.".to_string()
@@ -424,6 +420,11 @@ pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: 
     let mut fixable = false;
     for r in rows {
         let name = &r.provider;
+        if r.off {
+            details.push(format!("{name}: you turned it off"));
+            steps.push(format!("Turn {name} back on: `/providers {name} on`"));
+            continue;
+        }
         match (&r.cooldown, r.status) {
             (Some(left), _) => {
                 details.push(format!("{name}: cooling down after a usage limit ({left} left)"));

@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Turn any provider off, and back on.** `/providers codex off` keeps Codex out of routing, the planner and workers, even while its login or key works, until `/providers codex on`. `/settings` now has a Providers group with a row per provider that turns it off or on, and `t` does the same on the selected row of `/providers`. The choice is kept for the next session, and the background workers and `kael-delegate-mcp` follow it as soon as it changes. `/providers`, the start line and `/health` show which providers are off, a `/model` pin on one says why it cannot run, and turning off the last provider that can run warns that turns will fail until one is back on. Every provider stays on until you turn it off.
+
 ## 1.60.0
 
 Reach a worker with ←, and fewer Antigravity workers fail.

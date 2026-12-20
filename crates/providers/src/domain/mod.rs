@@ -10,5 +10,6 @@ pub mod readiness;
 pub mod readiness_view;
 pub mod reset_time;
 pub mod shared_allowance;
+pub mod switches;
 pub mod usability;
 pub mod window_book;

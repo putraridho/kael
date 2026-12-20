@@ -30,6 +30,34 @@ impl Repl {
         self.pick_out(picker, &text);
     }
 
+    /// `/providers <name> on|off`: let routing, the planner and workers use a provider, or leave
+    /// it out until it is turned back on. Kept for the next session and the background workers.
+    pub(super) fn switch_provider(&mut self, provider: kael_shared::ProviderId, on: bool) {
+        use kael_providers::application::provider_registry::Switched;
+        let style = self.out_style();
+        let state = if on { "on" } else { "off" };
+        let outcome = self.engine.runtime.switch(provider, on, self.now());
+        let line = match &outcome {
+            Ok(Switched::Already) => format!("  {}", style.dim(&format!("{provider} is already {state}"))),
+            Ok(Switched::Changed { .. }) | Err(_) if on => format!("{} {provider} is on: routing may use it again", Notice::Done.paint(style)),
+            Ok(Switched::Changed { .. }) | Err(_) => format!(
+                "{} {provider} is off: routing, the planner and workers leave it out {}",
+                Notice::Done.paint(style),
+                style.dim(&format!("(/providers {provider} on turns it back on)"))
+            ),
+        };
+        self.console.out(&line);
+        if let Err(e) = &outcome {
+            self.console.out(&format!("{} it could not be kept for the next session: {e}", Notice::Failed.paint(style)));
+        }
+        if matches!(outcome, Ok(Switched::Changed { none_left: true })) {
+            self.console.out(&format!("{} no provider that can run is on now, so turns will fail until you turn one on", Notice::Failed.paint(style)));
+        }
+        if !on && self.engine.pin().provider() == Some(provider) {
+            self.console.out(&format!("  {}", style.dim(&format!("your /model pin is on {provider}: pick another with /model, or /model auto"))));
+        }
+    }
+
     /// `/providers probe`: run the capability handshake again, then show the ladders. It sends
     /// no prompt, so it spends no quota.
     pub(super) async fn probe_providers(&mut self) {
