@@ -3,8 +3,7 @@
 //! and orchestration menus, the context ring, and Stop beside Send.
 
 use gpui::{
-    anchored, deferred, div, prelude::*, px, Anchor, Context, Div, Focusable, FontWeight, Hsla,
-    SharedString,
+    deferred, div, prelude::*, px, Context, Div, Focusable, FontWeight, SharedString,
 };
 use turnout_core::domain::asks::ApprovalAnswer;
 use turnout_core::domain::session::{Effort, Mode, Pick};
@@ -280,12 +279,6 @@ impl Workspace {
 
         // The toolbar.
         let mut bar = div().flex().items_center().gap(t.len(6.0));
-        bar = bar.child(
-            crate::ui::icon_button("attach", Icon::Plus, false, t)
-                .tooltip(crate::tooltip::text("Attach files"))
-                .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
-        );
-        bar = bar.child(self.mode_picker(t, cx));
         bar = bar.child(self.model_trigger(t, cx));
         bar = bar.child(div().flex_1());
         if let Some(pct) = self.session.context_percent() {
@@ -328,52 +321,6 @@ impl Workspace {
         outer.child(boxed.child(bar))
     }
 
-    fn mode_picker(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut seg = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(t.control())
-            .p(px(2.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(Palette::line());
-        for mode in Mode::ALL {
-            let on = self.session.mode == mode;
-            let color: Hsla = if mode == Mode::Auto && on {
-                Palette::needs().into()
-            } else if on {
-                Palette::text().into()
-            } else {
-                Palette::text2().into()
-            };
-            seg = seg.child(
-                div()
-                    .id(("mode", mode as usize))
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .px(t.len(8.0))
-                    .rounded(px(6.0))
-                    .text_size(t.small())
-                    .text_color(color)
-                    .when(on, |d| {
-                        d.bg(Palette::raised()).font_weight(FontWeight::MEDIUM)
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Palette::hover()))
-                    .tooltip(crate::tooltip::text(mode.meaning()))
-                    .child(mode.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.mode = mode;
-                        this.keep_steer();
-                        cx.notify();
-                    })),
-            );
-        }
-        seg
-    }
-
     pub(crate) fn trigger(
         id: &'static str,
         lead: gpui::AnyElement,
@@ -383,6 +330,7 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         div()
             .id(id)
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -400,39 +348,47 @@ impl Workspace {
     }
 
     fn model_trigger(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
-        let (lead, label) = match &self.session.pick {
-            Pick::Auto => (
-                Icon::Auto
-                    .view(t.icon(), Palette::text2())
-                    .into_any_element(),
-                "Auto".to_owned(),
-            ),
-            Pick::Provider(p) => (
-                icon::provider(p, t.icon(), Palette::text2()).into_any_element(),
-                provider_name(p),
-            ),
-            Pick::Model { provider, model } => (
-                icon::provider(provider, t.icon(), Palette::text2()).into_any_element(),
-                model.clone(),
-            ),
+        let icon_color = if self.session.mode == Mode::Auto {
+            Palette::needs()
+        } else {
+            Palette::text2()
         };
-        let mut label = label;
-        if self.session.effort != Effort::Default {
-            label = format!("{label} \u{b7} {}", effort_label(self.session.effort));
-        }
-        if self.session.orchestrate {
-            label = format!("{label} \u{b7} helpers");
-        }
+        let lead = match &self.session.pick {
+            Pick::Auto => Icon::Auto.view(t.icon(), icon_color).into_any_element(),
+            Pick::Provider(p) => icon::provider(p, t.icon(), icon_color).into_any_element(),
+            Pick::Model { provider, .. } => {
+                icon::provider(provider, t.icon(), icon_color).into_any_element()
+            }
+        };
+        let label = composer_trigger_label(
+            self.session.mode,
+            &self.session.pick,
+            self.session.effort,
+        );
+        let model_name = match &self.session.pick {
+            Pick::Auto => "Auto".to_owned(),
+            Pick::Provider(p) => provider_name(p),
+            Pick::Model { model, .. } => model.clone(),
+        };
+        let tip = format!(
+            "Mode: {} \u{b7} Model: {model_name} \u{b7} Effort: {} \u{b7} Helpers: {}",
+            self.session.mode.label(),
+            effort_label(self.session.effort),
+            if self.session.orchestrate { "on" } else { "off" }
+        );
         let open = matches!(
             self.menu,
-            Some(Menu::Model | Menu::Models(_) | Menu::Effort)
+            Some(Menu::Model | Menu::Models(_) | Menu::Mode | Menu::Effort)
         );
         let mut el = Self::trigger("model", lead, label, open, t)
-            .tooltip(crate::tooltip::text("Model, effort and helpers"))
+            .when(self.session.mode == Mode::Auto, |d| {
+                d.text_color(Palette::needs())
+            })
+            .tooltip(crate::tooltip::text(tip))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = if matches!(
                     this.menu,
-                    Some(Menu::Model | Menu::Models(_) | Menu::Effort)
+                    Some(Menu::Model | Menu::Models(_) | Menu::Mode | Menu::Effort)
                 ) {
                     None
                 } else {
@@ -448,24 +404,49 @@ impl Workspace {
 
     fn model_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let pick = self.session.pick.clone();
-        let mut m = menu(t).child(
-            MenuRow::new("pick-auto", "Auto")
-                .lead(Icon::Auto.view(t.icon(), Palette::text2()))
-                .hint("Best model for each turn")
-                .checked(pick == Pick::Auto)
-                .render(t)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.pick = Pick::Auto;
-                    this.keep_steer();
-                    this.menu = None;
-                    cx.notify();
-                })),
-        );
+        let mode_row = MenuRow::new("mode-row", "Mode")
+            .lead(Icon::Plan.view(t.icon(), Palette::text2()))
+            .hint(self.session.mode.label())
+            .submenu(true)
+            .render(t)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = Some(Menu::Mode);
+                cx.notify();
+            }));
+        let mut m = menu(t)
+            .child(
+                MenuRow::new("attach-files", "Attach files")
+                    .lead(Icon::Plus.view(t.icon(), Palette::text2()))
+                    .render(t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.attach(cx);
+                    })),
+            )
+            .child(mode_row)
+            .child(divider())
+            .child(
+                MenuRow::new("pick-auto", "Auto")
+                    .lead(Icon::Auto.view(t.icon(), Palette::text2()))
+                    .hint("Best model for each turn")
+                    .checked(pick == Pick::Auto)
+                    .render(t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.pick = Pick::Auto;
+                        this.keep_steer();
+                        this.menu = None;
+                        cx.notify();
+                    })),
+            );
+        let mut visible_providers: Vec<&str> = Vec::new();
         for (i, p) in self.providers.iter().enumerate() {
             let id = p.id.clone();
             let chosen = matches!(&pick, Pick::Provider(x) if *x == id)
                 || matches!(&pick, Pick::Model { provider, .. } if *provider == id);
-            let showing = matches!(&self.menu, Some(Menu::Models(x)) if *x == id);
+            if !p.ready && !chosen {
+                continue;
+            }
+            visible_providers.push(&p.id);
             let mut row = MenuRow::new(("pick-provider", i), p.name.clone())
                 .lead(icon::provider(
                     &p.id,
@@ -486,16 +467,13 @@ impl Workspace {
                     row = row.hint(model.clone());
                 }
             }
-            let mut el = row.render(t).on_click(cx.listener(move |this, _, _, cx| {
+            let el = row.render(t).on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some(Menu::Models(id.clone()));
                 cx.notify();
             }));
-            if showing {
-                el = el.child(self.submenu(self.models_menu(&p.id, t, cx), t));
-            }
             m = m.child(el);
         }
-        let mut effort = MenuRow::new("effort-row", "Effort")
+        let effort = MenuRow::new("effort-row", "Effort")
             .lead(Icon::Effort.view(t.icon(), Palette::text2()))
             .hint(effort_label(self.session.effort))
             .submenu(true)
@@ -504,10 +482,7 @@ impl Workspace {
                 this.menu = Some(Menu::Effort);
                 cx.notify();
             }));
-        if self.menu == Some(Menu::Effort) {
-            effort = effort.child(self.submenu(self.effort_menu(t, cx), t));
-        }
-        m.child(divider()).child(effort).child(
+        let m = m.child(divider()).child(effort).child(
             MenuRow::new("orchestrate", "Use helpers")
                 .lead(Icon::Orchestrate.view(t.icon(), Palette::text2()))
                 .toggle(self.session.orchestrate)
@@ -518,24 +493,47 @@ impl Workspace {
                     this.keep_steer();
                     cx.notify();
                 })),
-        )
+        );
+        let (align_top, offset, sub) = match &self.menu {
+            Some(Menu::Mode) => (true, t.len(26.0), Some(self.mode_menu(t, cx))),
+            Some(Menu::Models(id)) => {
+                let idx = visible_providers
+                    .iter()
+                    .position(|x| *x == id.as_str())
+                    .unwrap_or(0);
+                // Bottom-aligned: Use helpers (26) + Effort (26) + divider (9) + rows below this provider.
+                let rows_below = visible_providers.len().saturating_sub(1 + idx);
+                let bottom = t.len(61.0 + (rows_below as f32) * 26.0);
+                (false, bottom, Some(self.models_menu(id, t, cx)))
+            }
+            Some(Menu::Effort) => (false, t.len(26.0), Some(self.effort_menu(t, cx))),
+            _ => (false, px(0.0), None),
+        };
+        div()
+            .flex()
+            .when(align_top, |d| d.items_start())
+            .when(!align_top, |d| d.items_end())
+            .gap(px(6.0))
+            .child(m)
+            .when_some(sub, |d, panel| {
+                d.child(
+                    div()
+                        .when(align_top, |w| w.mt(offset))
+                        .when(!align_top, |w| w.mb(offset))
+                        .child(enter("submenu", panel, 0.0)),
+                )
+            })
     }
 
     fn models_menu(&self, provider: &str, t: Type, cx: &mut Context<Self>) -> Div {
         let pick = self.session.pick.clone();
         let p = provider.to_owned();
-        let mut m = menu(t).child(menu_label(provider_name(provider), t)).child(
-            MenuRow::new("any-model", "Any model")
-                .hint("jev-code picks")
-                .checked(pick == Pick::Provider(p.clone()))
-                .render(t)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session.pick = Pick::Provider(p.clone());
-                    this.keep_steer();
-                    this.menu = None;
-                    cx.notify();
-                })),
-        );
+        let mut list = div()
+            .id("models-list")
+            .flex()
+            .flex_col()
+            .max_h(t.len(280.0))
+            .overflow_y_scroll();
         for (i, (_, model)) in self
             .models
             .iter()
@@ -544,7 +542,7 @@ impl Workspace {
         {
             let chosen = matches!(&pick, Pick::Model { model: m, .. } if m == model);
             let (provider, model) = (provider.to_owned(), model.clone());
-            m = m.child(
+            list = list.child(
                 MenuRow::new(("model", i), model.clone())
                     .checked(chosen)
                     .render(t)
@@ -553,6 +551,39 @@ impl Workspace {
                             provider: provider.clone(),
                             model: model.clone(),
                         };
+                        this.keep_steer();
+                        this.menu = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        menu(t)
+            .child(menu_label(provider_name(provider), t))
+            .child(
+                MenuRow::new("any-model", "Any model")
+                    .hint("kael picks")
+                    .checked(pick == Pick::Provider(p.clone()))
+                    .render(t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.pick = Pick::Provider(p.clone());
+                        this.keep_steer();
+                        this.menu = None;
+                        cx.notify();
+                    })),
+            )
+            .child(list)
+    }
+
+    fn mode_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let mut m = menu(t).child(menu_label("Mode", t));
+        for mode in Mode::ALL {
+            m = m.child(
+                MenuRow::new(("mode", mode as usize), mode.label())
+                    .hint(mode.meaning())
+                    .checked(self.session.mode == mode)
+                    .render(t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.mode = mode;
                         this.keep_steer();
                         this.menu = None;
                         cx.notify();
@@ -593,38 +624,21 @@ impl Workspace {
         t: Type,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // Absolute against the trigger (which is `relative`), so the menu sits right above it
+        // and shares its left edge instead of floating wherever the anchor happened to land.
         deferred(
-            anchored()
-                .anchor(Anchor::BottomLeft)
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    div()
-                        .mb(t.len(36.0))
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.menu = None;
-                            cx.notify();
-                        }))
-                        .child(enter("popover", content, 6.0)),
-                ),
+            div()
+                .absolute()
+                .bottom(t.control() + px(6.0))
+                .left_0()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }))
+                .child(enter("popover", content, 6.0)),
         )
         .with_priority(1)
-    }
-
-    /// A submenu beside its row.
-    fn submenu(&self, content: Div, t: Type) -> impl IntoElement {
-        deferred(
-            anchored()
-                .anchor(Anchor::TopLeft)
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    div()
-                        .ml(t.len(210.0))
-                        .occlude()
-                        .child(enter("submenu", content, 0.0)),
-                ),
-        )
-        .with_priority(2)
     }
 
     /// Who is asking and what for: "Codex wants to run", and the label of the yes button.
@@ -901,9 +915,17 @@ impl Workspace {
                 } else {
                     "Something else, type it below…".to_string()
                 }))
-                .on_click(cx.listener(|this, _, w, cx| {
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
+                        if !qs.questions.get(qi).is_some_and(|q| q.multi) {
+                            if let Some(l) = picks.labels.get_mut(qi) {
+                                l.clear();
+                            }
+                        }
+                    }
                     let focus = this.composer.read(cx).focus_handle(cx);
                     w.focus(&focus, cx);
+                    cx.notify();
                 })),
         );
         let answered = picks.labels.get(qi).is_some_and(|l| !l.is_empty()) || typed;
@@ -1065,5 +1087,42 @@ pub(crate) fn tick(on: bool, multi: bool, t: Type) -> Div {
         )
     } else {
         d.border_1().border_color(Palette::line_strong())
+    }
+}
+
+fn composer_trigger_label(mode: Mode, pick: &Pick, effort: Effort) -> String {
+    let mut parts = vec![match mode {
+        Mode::Auto => "Full auto".to_owned(),
+        _ => mode.label().to_owned(),
+    }];
+    match pick {
+        Pick::Auto => {}
+        Pick::Provider(p) => parts.push(provider_name(p)),
+        Pick::Model { model, .. } => parts.push(model.clone()),
+    }
+    if effort != Effort::Default {
+        parts.push(effort_label(effort).to_owned());
+    }
+    parts.join(" \u{b7} ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_label_stays_compact_and_avoids_duplicate_auto() {
+        assert_eq!(
+            composer_trigger_label(Mode::Auto, &Pick::Auto, Effort::Default),
+            "Full auto"
+        );
+        assert_eq!(
+            composer_trigger_label(Mode::Ask, &Pick::Auto, Effort::Default),
+            "Ask"
+        );
+        assert_eq!(
+            composer_trigger_label(Mode::Plan, &Pick::Provider("claude".into()), Effort::High),
+            "Plan \u{b7} Claude \u{b7} High"
+        );
     }
 }

@@ -2,7 +2,7 @@
 //! Built only with the `demo` feature: `TURNOUT_DEMO=<scene> turnout`.
 
 use gpui::Context;
-use turnout_core::application::{Command, EnginePort, HistoryPort, PlanRow, Provider, Update};
+use turnout_core::application::{Command, EnginePort, HistoryPort, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
 use turnout_core::domain::session::{Pick, SessionRow};
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
@@ -72,13 +72,21 @@ fn plans() -> Vec<PlanRow> {
     vec![
         PlanRow {
             provider: "Claude".into(),
+            window: "5h".into(),
             used: 84,
             resets_ms: Some(now + 90 * 60_000),
+            other: Some(PlanWindow {
+                window: "7d".into(),
+                used: 61,
+                resets_ms: Some(now + 3 * 86_400_000),
+            }),
         },
         PlanRow {
             provider: "Codex".into(),
+            window: "7d".into(),
             used: 41,
             resets_ms: Some(now + 4 * 86_400_000),
+            other: None,
         },
     ]
 }

@@ -95,12 +95,22 @@ impl Page {
 }
 
 impl Workspace {
-    pub(crate) fn settings_view(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn settings_view(
+        &self,
+        t: Type,
+        viewport_w: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let nav_w = crate::window::clamp_panel_width(
+            crate::window::PanelSide::Settings,
+            self.settings_width,
+            viewport_w,
+        );
         let mut nav = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(t.len(220.0))
+            .w(px(nav_w))
             .p(t.len(8.0))
             .gap(t.len(2.0))
             .bg(Palette::chrome())
@@ -140,7 +150,17 @@ impl Workspace {
             Page::WhatsNew => whats_new(t).into_any_element(),
             Page::About => about(t).into_any_element(),
         };
-        div().flex().flex_1().min_h_0().child(nav).child(
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(nav)
+            .child(self.resize_handle(
+                "resize-settings",
+                crate::window::PanelSide::Settings,
+                cx,
+            ))
+            .child(
             div()
                 .id("settings")
                 .flex()

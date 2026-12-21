@@ -2,13 +2,15 @@
 //! pane. It holds the open [`Session`] and folds the engine's [`Update`]s into it; every turn
 //! runs on jev-code's engine through the [`EngineHost`].
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, Window, WindowAppearance,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, ScrollHandle,
+    SharedString, Subscription, Task, Window, WindowAppearance,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use turnout_core::application::{
@@ -30,12 +32,14 @@ actions!(
         TextLarger,
         TextSmaller,
         AllowOnce,
-        OpenCommands
+        OpenCommands,
+        CloseWindow,
+        Quit
     ]
 );
 
-/// Binds the window's keys: Cmd-N, Cmd-, Esc, and Cmd-+ / Cmd-- for the text size (Enter and
-/// Shift-Enter belong to the composer).
+/// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, and Cmd-+ / Cmd-- for the text size
+/// (Enter and Shift-Enter belong to the composer).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(crate::secondary!("n"), NewSession, None),
@@ -46,7 +50,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!("="), TextLarger, None),
         KeyBinding::new(crate::secondary!("+"), TextLarger, None),
         KeyBinding::new(crate::secondary!("-"), TextSmaller, None),
+        KeyBinding::new(crate::secondary!("w"), CloseWindow, None),
+        KeyBinding::new(crate::secondary!("q"), Quit, None),
     ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(vec![gpui::Menu::new("Turnout").items([
+        gpui::MenuItem::action("Settings…", OpenSettings),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action("Close Window", CloseWindow),
+        gpui::MenuItem::action("Quit Turnout", Quit),
+    ])]);
 }
 
 /// What the centre shows.
@@ -67,6 +80,8 @@ pub enum Menu {
     Model,
     /// A provider's models.
     Models(String),
+    /// Approval mode: Ask, Edit, Plan, Auto.
+    Mode,
     /// Effort and orchestration.
     Effort,
     /// The text size, on the welcome.
@@ -81,6 +96,53 @@ pub enum Menu {
 
 /// Below this width the details pane folds by itself.
 const NARROW: f32 = 1100.0;
+
+/// Which side panel is being dragged to resize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelSide {
+    Left,
+    Right,
+    Settings,
+}
+
+/// Active pointer drag on a side panel edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PanelResize {
+    pub(crate) side: PanelSide,
+    pub(crate) start_x: f32,
+    pub(crate) start_width: f32,
+}
+
+pub(crate) fn default_panel_width(side: PanelSide) -> f32 {
+    match side {
+        PanelSide::Left => 260.0,
+        PanelSide::Right => 300.0,
+        PanelSide::Settings => 220.0,
+    }
+}
+
+pub(crate) fn clamp_panel_width(side: PanelSide, width: f32, viewport_w: f32) -> f32 {
+    let (min_w, hard_max, min_centre) = match side {
+        PanelSide::Left => (180.0, 560.0, 360.0),
+        PanelSide::Right => (220.0, 600.0, 360.0),
+        PanelSide::Settings => (160.0, 420.0, 320.0),
+    };
+    let max_w = if viewport_w > 0.0 {
+        (viewport_w - min_centre).max(min_w).min(hard_max)
+    } else {
+        hard_max
+    };
+    width.clamp(min_w, max_w)
+}
+
+fn dragged_panel_width(drag: PanelResize, x: f32, viewport_w: f32) -> f32 {
+    let dx = x - drag.start_x;
+    let raw = match drag.side {
+        PanelSide::Left | PanelSide::Settings => drag.start_width + dx,
+        PanelSide::Right => drag.start_width - dx,
+    };
+    clamp_panel_width(drag.side, raw, viewport_w)
+}
 
 /// The main window.
 pub struct Workspace {
@@ -97,6 +159,10 @@ pub struct Workspace {
     /// Sessions, when the window is narrow: folded until opened.
     pub(crate) left_narrow: bool,
     pub(crate) right_open: bool,
+    pub(crate) left_width: f32,
+    pub(crate) right_width: f32,
+    pub(crate) settings_width: f32,
+    pub(crate) resizing: Option<PanelResize>,
     pub(crate) centre: Centre,
     pub(crate) settings_page: crate::settings::Page,
     /// The first window, until it's left.
@@ -110,8 +176,6 @@ pub struct Workspace {
     pub(crate) title_edit: Option<(Entity<TextArea>, gpui::Subscription)>,
     /// The title field takes a tag, not a new name.
     pub(crate) tagging: bool,
-    /// The field that narrows the sessions list, while it's open.
-    pub(crate) session_search: Option<(Entity<TextArea>, gpui::Subscription)>,
     /// The attachment open in the preview: its turn and its place among that turn's files.
     pub(crate) preview: Option<(usize, usize)>,
     /// Whether the workers panel shows its rows.
@@ -126,6 +190,8 @@ pub struct Workspace {
     pub(crate) diffs: Option<turnout_core::infrastructure::diff::Diffs>,
     /// Files whose whole diff is showing.
     pub(crate) diff_open: HashSet<String>,
+    /// Cached remote images downloaded for inline Markdown rendering.
+    pub(crate) image_cache: Arc<Mutex<HashMap<String, Option<PathBuf>>>>,
     /// Which of the AI's questions is showing.
     pub(crate) page: usize,
     pub(crate) notice: Option<String>,
@@ -199,8 +265,21 @@ impl Workspace {
                     FieldEvent::Escape => this.stop(cx),
                     FieldEvent::Changed => {
                         this.command_at = 0;
-                        if !this.composer.read(cx).text().starts_with('/') {
+                        let text = this.composer.read(cx).text().to_owned();
+                        if !text.starts_with('/') {
                             this.commands_hidden = false;
+                        }
+                        if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
+                            let qi = this.page.min(qs.questions.len().saturating_sub(1));
+                            let trimmed = text.trim().to_owned();
+                            if !trimmed.is_empty() && !qs.questions.get(qi).is_some_and(|q| q.multi) {
+                                if let Some(l) = picks.labels.get_mut(qi) {
+                                    l.clear();
+                                }
+                            }
+                            if let Some(other) = picks.other.get_mut(qi) {
+                                *other = trimmed;
+                            }
                         }
                         cx.notify();
                     }
@@ -226,6 +305,10 @@ impl Workspace {
             left_open: true,
             left_narrow: false,
             right_open: true,
+            left_width: default_panel_width(PanelSide::Left),
+            right_width: default_panel_width(PanelSide::Right),
+            settings_width: default_panel_width(PanelSide::Settings),
+            resizing: None,
             centre: Centre::Conversation,
             settings_page: crate::settings::Page::default(),
             welcome: crate::settings::first_run(),
@@ -236,7 +319,6 @@ impl Workspace {
             command_at: 0,
             title_edit: None,
             tagging: false,
-            session_search: None,
             open_steps: HashSet::new(),
             folds: HashSet::new(),
             open_switches: HashSet::new(),
@@ -244,6 +326,7 @@ impl Workspace {
             page: 0,
             diffs: None,
             diff_open: HashSet::new(),
+            image_cache: Arc::new(Mutex::new(HashMap::new())),
             notice: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -520,9 +603,11 @@ impl Workspace {
         }
         let text = self.composer.read(cx).text().to_owned();
         let attachments = self.attachments.clone();
+        let sent = text.clone();
         match self.session.submit(&text, attachments.clone(), now_ms()) {
             Submitted::Nothing => return,
             Submitted::Started(text) => {
+                self.composer.update(cx, |a, _| a.remember(&sent));
                 self.host.send(Command::Send {
                     text,
                     attachments,
@@ -530,7 +615,7 @@ impl Workspace {
                 });
                 self.start_tick(cx);
             }
-            Submitted::Queued => {}
+            Submitted::Queued => self.composer.update(cx, |a, _| a.remember(&sent)),
         }
         self.attachments.clear();
         self.notice = None;
@@ -803,21 +888,60 @@ impl Render for Workspace {
                 WindowAppearance::Light | WindowAppearance::VibrantLight
             ),
         });
-        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let viewport_w = f32::from(window.viewport_size().width);
+        let narrow = viewport_w < NARROW;
+        let left_open = if narrow {
+            self.left_narrow
+        } else {
+            self.left_open
+        };
         let right = self.right_open && !narrow;
+        let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
+        let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
             Centre::Conversation => self.conversation(t, cx).into_any_element(),
             Centre::Changes => self.changes(t, cx).into_any_element(),
             Centre::Settings => div().into_any_element(),
         };
         let welcome = self.welcome.then(|| self.welcome_view(t, cx));
-        let settings =
-            (!self.welcome && self.centre == Centre::Settings).then(|| self.settings_view(t, cx));
+        let settings = (!self.welcome && self.centre == Centre::Settings)
+            .then(|| self.settings_view(t, viewport_w, cx));
         let preview = self.preview_view(t, cx);
         div()
             .id("turnout")
             .key_context("Turnout")
             .track_focus(&self.focus)
+            .when(self.resizing.is_some(), |d| d.cursor_col_resize())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some(drag) = this.resizing else {
+                    return;
+                };
+                if !event.dragging() {
+                    this.resizing = None;
+                    cx.notify();
+                    return;
+                }
+                let vw = f32::from(window.viewport_size().width);
+                let next = dragged_panel_width(drag, f32::from(event.position.x), vw);
+                this.set_panel_width(drag.side, next);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.resizing.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.resizing.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::escape))
@@ -836,6 +960,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &TextSmaller, _, cx| {
                 this.set_text_size(Self::t(cx).size.smaller(), cx)
+            }))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
+                window.remove_window();
+            }))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| {
+                cx.quit();
             }))
             .size_full()
             .relative()
@@ -858,28 +988,30 @@ impl Render for Workspace {
                         .child(crate::ui::slide(
                             true,
                             "left-pane",
-                            if narrow {
-                                self.left_narrow
-                            } else {
-                                self.left_open
-                            },
-                            t.len(260.0),
-                            self.sessions_pane(t, cx),
+                            left_open,
+                            px(left_w),
+                            self.sessions_pane(t, left_w, cx),
                         ))
+                        .when(left_open, |d| {
+                            d.child(self.resize_handle("resize-left", PanelSide::Left, cx))
+                        })
                         .child(crate::ui::enter(
                             ("centre", self.centre as usize),
                             div().flex().flex_col().flex_1().min_w_0().child(centre),
                             0.0,
                         ))
+                        .when(right, |d| {
+                            d.child(self.resize_handle("resize-right", PanelSide::Right, cx))
+                        })
                         .child(crate::ui::slide(
                             false,
                             "right-pane",
                             right,
-                            t.len(300.0),
+                            px(right_w),
                             if self.centre == Centre::Changes {
-                                self.changes_files_pane(t).into_any_element()
+                                self.changes_files_pane(t, right_w).into_any_element()
                             } else {
-                                self.details_pane(t, cx).into_any_element()
+                                self.details_pane(t, right_w, cx).into_any_element()
                             },
                         )),
                 )
@@ -1061,6 +1193,59 @@ impl Workspace {
             })
     }
 
+    pub(crate) fn panel_width(&self, side: PanelSide) -> f32 {
+        match side {
+            PanelSide::Left => self.left_width,
+            PanelSide::Right => self.right_width,
+            PanelSide::Settings => self.settings_width,
+        }
+    }
+
+    fn set_panel_width(&mut self, side: PanelSide, width: f32) {
+        match side {
+            PanelSide::Left => self.left_width = width,
+            PanelSide::Right => self.right_width = width,
+            PanelSide::Settings => self.settings_width = width,
+        }
+    }
+
+    pub(crate) fn resize_handle(
+        &self,
+        id: &'static str,
+        side: PanelSide,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.resizing.is_some_and(|r| r.side == side);
+        div()
+            .id(id)
+            .flex()
+            .justify_center()
+            .flex_none()
+            .w(px(6.0))
+            .h_full()
+            .mx(px(-3.0))
+            .cursor_col_resize()
+            .when(active, |d| d.bg(Palette::line()))
+            .hover(|s| s.bg(Palette::line()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        this.set_panel_width(side, default_panel_width(side));
+                        this.resizing = None;
+                    } else {
+                        this.resizing = Some(PanelResize {
+                            side,
+                            start_x: f32::from(event.position.x),
+                            start_width: this.panel_width(side),
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
     /// Every file the session's turns changed, summed per path.
     pub(crate) fn changed_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
         let mut out: Vec<turnout_core::domain::transcript::Edit> = Vec::new();
@@ -1074,5 +1259,40 @@ impl Workspace {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_resize_respects_direction_and_bounds() {
+        let left = PanelResize {
+            side: PanelSide::Left,
+            start_x: 260.0,
+            start_width: 260.0,
+        };
+        assert_eq!(dragged_panel_width(left, 340.0, 1400.0), 340.0);
+        assert_eq!(dragged_panel_width(left, 0.0, 1400.0), 180.0);
+        assert_eq!(dragged_panel_width(left, 1200.0, 1400.0), 560.0);
+
+        let right = PanelResize {
+            side: PanelSide::Right,
+            start_x: 1100.0,
+            start_width: 300.0,
+        };
+        assert_eq!(dragged_panel_width(right, 1000.0, 1400.0), 400.0);
+        assert_eq!(dragged_panel_width(right, 1350.0, 1400.0), 220.0);
+        assert_eq!(dragged_panel_width(right, 0.0, 1400.0), 600.0);
+
+        let settings = PanelResize {
+            side: PanelSide::Settings,
+            start_x: 220.0,
+            start_width: 220.0,
+        };
+        assert_eq!(dragged_panel_width(settings, 300.0, 1000.0), 300.0);
+        assert_eq!(dragged_panel_width(settings, 10.0, 1000.0), 160.0);
+        assert_eq!(dragged_panel_width(settings, 900.0, 600.0), 280.0);
     }
 }

@@ -297,7 +297,7 @@ impl Workspace {
     }
 
     /// The files list beside the changes view.
-    pub(crate) fn changes_files_pane(&self, t: Type) -> impl IntoElement {
+    pub(crate) fn changes_files_pane(&self, t: Type, width: f32) -> impl IntoElement {
         let files: Vec<(String, bool, u32, u32)> = match &self.diffs {
             Some(Diffs::Files(d)) if !d.is_empty() => d
                 .iter()
@@ -361,7 +361,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
-            .w(t.len(300.0))
+            .w(px(width))
             .h_full()
             .bg(Palette::chrome())
             .border_l_1()

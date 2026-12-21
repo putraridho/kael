@@ -29,14 +29,26 @@ mod keys {
         [
             Backspace,
             Delete,
+            DeleteWordBack,
+            DeleteWordForward,
+            DeleteToLineStart,
+            DeleteToLineEnd,
             Left,
             Right,
+            WordLeft,
+            WordRight,
             Up,
             Down,
+            ParagraphUp,
+            ParagraphDown,
             SelectLeft,
             SelectRight,
+            SelectWordLeft,
+            SelectWordRight,
             SelectUp,
             SelectDown,
+            SelectParagraphUp,
+            SelectParagraphDown,
             SelectAll,
             Home,
             End,
@@ -44,6 +56,8 @@ mod keys {
             SelectEnd,
             Top,
             Bottom,
+            SelectTop,
+            SelectBottom,
             Paste,
             Cut,
             Copy,
@@ -65,23 +79,49 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("shift-backspace", Backspace, c),
         KeyBinding::new("delete", Delete, c),
+        KeyBinding::new("alt-backspace", DeleteWordBack, c),
+        KeyBinding::new("ctrl-backspace", DeleteWordBack, c),
+        KeyBinding::new("alt-delete", DeleteWordForward, c),
+        KeyBinding::new("ctrl-delete", DeleteWordForward, c),
+        KeyBinding::new("cmd-backspace", DeleteToLineStart, c),
+        KeyBinding::new("cmd-delete", DeleteToLineEnd, c),
         KeyBinding::new("left", Left, c),
         KeyBinding::new("right", Right, c),
+        KeyBinding::new("alt-left", WordLeft, c),
+        KeyBinding::new("alt-right", WordRight, c),
+        KeyBinding::new("ctrl-left", WordLeft, c),
+        KeyBinding::new("ctrl-right", WordRight, c),
         KeyBinding::new("up", Up, c),
         KeyBinding::new("down", Down, c),
+        KeyBinding::new("alt-up", ParagraphUp, c),
+        KeyBinding::new("alt-down", ParagraphDown, c),
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+        KeyBinding::new("alt-shift-right", SelectWordRight, c),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
         KeyBinding::new("shift-up", SelectUp, c),
         KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("alt-shift-up", SelectParagraphUp, c),
+        KeyBinding::new("alt-shift-down", SelectParagraphDown, c),
         KeyBinding::new(crate::secondary!("a"), SelectAll, c),
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
+        KeyBinding::new("cmd-left", Home, c),
+        KeyBinding::new("cmd-right", End, c),
         KeyBinding::new("shift-home", SelectHome, c),
         KeyBinding::new("shift-end", SelectEnd, c),
+        KeyBinding::new("cmd-shift-left", SelectHome, c),
+        KeyBinding::new("cmd-shift-right", SelectEnd, c),
         KeyBinding::new(crate::secondary!("home"), Top, c),
         KeyBinding::new(crate::secondary!("end"), Bottom, c),
         KeyBinding::new(crate::secondary!("up"), Top, c),
         KeyBinding::new(crate::secondary!("down"), Bottom, c),
+        KeyBinding::new(crate::secondary!("shift-home"), SelectTop, c),
+        KeyBinding::new(crate::secondary!("shift-end"), SelectBottom, c),
+        KeyBinding::new(crate::secondary!("shift-up"), SelectTop, c),
+        KeyBinding::new(crate::secondary!("shift-down"), SelectBottom, c),
         KeyBinding::new(crate::secondary!("v"), Paste, c),
         KeyBinding::new(crate::secondary!("x"), Cut, c),
         KeyBinding::new(crate::secondary!("c"), Copy, c),
@@ -89,6 +129,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-enter", Newline, c),
         KeyBinding::new("enter", Submit, c),
         KeyBinding::new("escape", Escape, c),
+    ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-a", Home, c),
+        KeyBinding::new("ctrl-e", End, c),
+        KeyBinding::new("ctrl-shift-a", SelectHome, c),
+        KeyBinding::new("ctrl-shift-e", SelectEnd, c),
+        KeyBinding::new("ctrl-k", DeleteToLineEnd, c),
+        KeyBinding::new("ctrl-u", DeleteToLineStart, c),
+        KeyBinding::new("ctrl-w", DeleteWordBack, c),
     ]);
 }
 
@@ -136,6 +186,13 @@ pub struct TextArea {
     marks: Vec<Range<usize>>,
     /// Faint words after the text's end (the argument a command takes).
     ghost: Option<SharedString>,
+    /// Messages sent before, oldest first: Up on the first row walks back through them, as
+    /// in a terminal.
+    sent: Vec<String>,
+    /// Which of `sent` is on screen, while walking through them.
+    recalling: Option<usize>,
+    /// What was typed before the walk began, back on Down past the newest.
+    draft: String,
 }
 
 impl EventEmitter<FieldEvent> for TextArea {}
@@ -168,7 +225,54 @@ impl TextArea {
             selecting: false,
             marks: Vec::new(),
             ghost: None,
+            sent: Vec::new(),
+            recalling: None,
+            draft: String::new(),
         }
+    }
+
+    /// Notes a message that was sent, for Up to bring back.
+    pub fn remember(&mut self, text: &str) {
+        let text = text.trim();
+        if !text.is_empty() && self.sent.last().map(String::as_str) != Some(text) {
+            self.sent.push(text.to_owned());
+        }
+        self.recalling = None;
+        self.draft.clear();
+    }
+
+    /// Up on the first row or Down on the last walks through sent messages. False when the
+    /// key should just move the caret.
+    fn recall(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.disabled {
+            return false;
+        }
+        let (first, last) = match &self.layout {
+            Some(l) => {
+                let row = l.rows.row_of(self.lines.caret());
+                (row == 0, row + 1 >= l.rows.len())
+            }
+            None => (true, true),
+        };
+        let (index, text) = match (down, self.recalling) {
+            (false, _) if !first || self.sent.is_empty() => return false,
+            (false, None) => {
+                self.draft = self.lines.text().to_owned();
+                let i = self.sent.len() - 1;
+                (Some(i), self.sent[i].clone())
+            }
+            (false, Some(0)) => return true,
+            (false, Some(i)) => (Some(i - 1), self.sent[i - 1].clone()),
+            (true, Some(i)) if last && i + 1 < self.sent.len() => {
+                (Some(i + 1), self.sent[i + 1].clone())
+            }
+            (true, Some(_)) if last => (None, std::mem::take(&mut self.draft)),
+            _ => return false,
+        };
+        self.lines.set(&text);
+        self.changed(window, cx);
+        self.recalling = index;
+        true
     }
 
     /// The text.
@@ -215,6 +319,7 @@ impl TextArea {
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recalling = None;
         self.shown = SharedString::from(self.lines.text().to_owned());
         self.goal_x = None;
         self.reveal = true;
@@ -249,6 +354,9 @@ impl TextArea {
     /// Up or Down a row on screen, keeping to the column it started in; past the first or
     /// last row, to the text's start or end.
     fn vertical(&mut self, down: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !select && self.lines.selected().is_empty() && self.recall(down, window, cx) {
+            return;
+        }
         let caret = match (select, self.lines.selected()) {
             (false, s) if !s.is_empty() => {
                 if down {
@@ -373,6 +481,100 @@ fn word_end(text: &str, offset: usize) -> usize {
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// The previous word boundary before `offset` (skips whitespace, then a word or punctuation run).
+fn prev_word_boundary(text: &str, offset: usize) -> usize {
+    let mut at = offset.min(text.len());
+    while at > 0 {
+        let Some(c) = text[..at].chars().next_back() else {
+            break;
+        };
+        if !c.is_whitespace() {
+            break;
+        }
+        at -= c.len_utf8();
+    }
+    if at == 0 {
+        return 0;
+    }
+    let Some(first) = text[..at].chars().next_back() else {
+        return 0;
+    };
+    let word = is_word(first);
+    while at > 0 {
+        let Some(c) = text[..at].chars().next_back() else {
+            break;
+        };
+        if c.is_whitespace() || is_word(c) != word {
+            break;
+        }
+        at -= c.len_utf8();
+    }
+    at
+}
+
+/// The next word boundary after `offset` (skips whitespace, then a word or punctuation run).
+fn next_word_boundary(text: &str, offset: usize) -> usize {
+    let len = text.len();
+    let mut at = offset.min(len);
+    while at < len {
+        let Some(c) = text[at..].chars().next() else {
+            break;
+        };
+        if !c.is_whitespace() {
+            break;
+        }
+        at += c.len_utf8();
+    }
+    if at >= len {
+        return len;
+    }
+    let Some(first) = text[at..].chars().next() else {
+        return len;
+    };
+    let word = is_word(first);
+    while at < len {
+        let Some(c) = text[at..].chars().next() else {
+            break;
+        };
+        if c.is_whitespace() || is_word(c) != word {
+            break;
+        }
+        at += c.len_utf8();
+    }
+    at
+}
+
+/// Start of the current paragraph, or the previous paragraph's start if already at its start.
+fn paragraph_up(text: &str, offset: usize) -> usize {
+    let offset = offset.min(text.len());
+    if offset == 0 {
+        return 0;
+    }
+    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    if offset > start {
+        start
+    } else {
+        text[..offset - 1].rfind('\n').map_or(0, |i| i + 1)
+    }
+}
+
+/// End of the current paragraph, or the next paragraph's end if already at its end.
+fn paragraph_down(text: &str, offset: usize) -> usize {
+    let offset = offset.min(text.len());
+    if offset >= text.len() {
+        return text.len();
+    }
+    let end = text[offset..]
+        .find('\n')
+        .map_or(text.len(), |i| offset + i);
+    if offset < end {
+        end
+    } else {
+        let next = (offset + 1).min(text.len());
+        text[next..].find('\n').map_or(text.len(), |i| next + i)
+    }
 }
 
 impl EntityInputHandler for TextArea {
@@ -515,17 +717,135 @@ impl Render for TextArea {
         };
         area.on_action(cx.listener(|a, _: &Backspace, w, cx| a.edit(w, cx, Lines::backspace)))
             .on_action(cx.listener(|a, _: &Delete, w, cx| a.edit(w, cx, Lines::delete)))
+            .on_action(cx.listener(|a, _: &DeleteWordBack, w, cx| {
+                a.edit(w, cx, |l| {
+                    if !l.selected().is_empty() {
+                        l.replace(None, "");
+                        return true;
+                    }
+                    let caret = l.caret();
+                    let target = prev_word_boundary(l.text(), caret);
+                    if target == caret {
+                        return false;
+                    }
+                    l.replace(Some(target..caret), "");
+                    true
+                })
+            }))
+            .on_action(cx.listener(|a, _: &DeleteWordForward, w, cx| {
+                a.edit(w, cx, |l| {
+                    if !l.selected().is_empty() {
+                        l.replace(None, "");
+                        return true;
+                    }
+                    let caret = l.caret();
+                    let target = next_word_boundary(l.text(), caret);
+                    if target == caret {
+                        return false;
+                    }
+                    l.replace(Some(caret..target), "");
+                    true
+                })
+            }))
+            .on_action(cx.listener(|a, _: &DeleteToLineStart, w, cx| {
+                let to = a.row_end(false);
+                a.edit(w, cx, |l| {
+                    if !l.selected().is_empty() {
+                        l.replace(None, "");
+                        return true;
+                    }
+                    let caret = l.caret();
+                    if to >= caret {
+                        return false;
+                    }
+                    l.replace(Some(to..caret), "");
+                    true
+                })
+            }))
+            .on_action(cx.listener(|a, _: &DeleteToLineEnd, w, cx| {
+                let to = a.row_end(true);
+                a.edit(w, cx, |l| {
+                    if !l.selected().is_empty() {
+                        l.replace(None, "");
+                        return true;
+                    }
+                    let caret = l.caret();
+                    if to <= caret {
+                        return false;
+                    }
+                    l.replace(Some(caret..to), "");
+                    true
+                })
+            }))
             .on_action(cx.listener(|a, _: &Left, w, cx| a.step(w, cx, Lines::left)))
             .on_action(cx.listener(|a, _: &Right, w, cx| a.step(w, cx, Lines::right)))
+            .on_action(cx.listener(|a, _: &WordLeft, w, cx| {
+                a.step(w, cx, |l| {
+                    let from = if l.selected().is_empty() {
+                        l.caret()
+                    } else {
+                        l.selected().start
+                    };
+                    let to = prev_word_boundary(l.text(), from);
+                    l.move_to(to);
+                })
+            }))
+            .on_action(cx.listener(|a, _: &WordRight, w, cx| {
+                a.step(w, cx, |l| {
+                    let from = if l.selected().is_empty() {
+                        l.caret()
+                    } else {
+                        l.selected().end
+                    };
+                    let to = next_word_boundary(l.text(), from);
+                    l.move_to(to);
+                })
+            }))
             .on_action(cx.listener(|a, _: &Up, w, cx| a.vertical(false, false, w, cx)))
             .on_action(cx.listener(|a, _: &Down, w, cx| a.vertical(true, false, w, cx)))
+            .on_action(cx.listener(|a, _: &ParagraphUp, w, cx| {
+                a.step(w, cx, |l| {
+                    let to = paragraph_up(l.text(), l.caret());
+                    l.move_to(to);
+                })
+            }))
+            .on_action(cx.listener(|a, _: &ParagraphDown, w, cx| {
+                a.step(w, cx, |l| {
+                    let to = paragraph_down(l.text(), l.caret());
+                    l.move_to(to);
+                })
+            }))
             .on_action(cx.listener(|a, _: &SelectUp, w, cx| a.vertical(false, true, w, cx)))
             .on_action(cx.listener(|a, _: &SelectDown, w, cx| a.vertical(true, true, w, cx)))
+            .on_action(cx.listener(|a, _: &SelectParagraphUp, w, cx| {
+                a.step(w, cx, |l| {
+                    let to = paragraph_up(l.text(), l.caret());
+                    l.select_to(to);
+                })
+            }))
+            .on_action(cx.listener(|a, _: &SelectParagraphDown, w, cx| {
+                a.step(w, cx, |l| {
+                    let to = paragraph_down(l.text(), l.caret());
+                    l.select_to(to);
+                })
+            }))
             .on_action(cx.listener(|a, _: &SelectLeft, w, cx| {
                 a.step(w, cx, |l| l.select_to(l.previous(l.caret())))
             }))
             .on_action(cx.listener(|a, _: &SelectRight, w, cx| {
                 a.step(w, cx, |l| l.select_to(l.next(l.caret())))
+            }))
+            .on_action(cx.listener(|a, _: &SelectWordLeft, w, cx| {
+                a.step(w, cx, |l| {
+                    let to = prev_word_boundary(l.text(), l.caret());
+                    l.select_to(to);
+                })
+            }))
+            .on_action(cx.listener(|a, _: &SelectWordRight, w, cx| {
+                a.step(w, cx, |l| {
+                    let to = next_word_boundary(l.text(), l.caret());
+                    l.select_to(to);
+                })
             }))
             .on_action(cx.listener(|a, _: &SelectAll, w, cx| a.step(w, cx, Lines::select_all)))
             .on_action(cx.listener(|a, _: &Home, w, cx| {
@@ -548,6 +868,10 @@ impl Render for TextArea {
             .on_action(
                 cx.listener(|a, _: &Bottom, w, cx| a.step(w, cx, |l| l.move_to(l.text().len()))),
             )
+            .on_action(cx.listener(|a, _: &SelectTop, w, cx| a.step(w, cx, |l| l.select_to(0))))
+            .on_action(cx.listener(|a, _: &SelectBottom, w, cx| {
+                a.step(w, cx, |l| l.select_to(l.text().len()))
+            }))
             .on_action(cx.listener(|a, _: &Copy, _, cx| {
                 a.copy_selection(cx);
             }))
@@ -1008,5 +1332,65 @@ mod tests {
         assert_eq!((word_start(text, 9), word_end(text, 9)), (6, 15));
         assert_eq!((word_start(text, 0), word_end(text, 0)), (0, 3));
         assert_eq!((word_start(text, 22), word_end(text, 22)), (16, 22));
+    }
+
+    #[test]
+    fn word_and_paragraph_boundaries_step_cleanly() {
+        let text = "hello   world_2, foo!";
+        assert_eq!(next_word_boundary(text, 0), 5);
+        assert_eq!(next_word_boundary(text, 5), 15);
+        assert_eq!(next_word_boundary(text, 15), 16);
+        assert_eq!(next_word_boundary(text, 16), 20);
+        assert_eq!(next_word_boundary(text, 20), 21);
+
+        assert_eq!(prev_word_boundary(text, 21), 20);
+        assert_eq!(prev_word_boundary(text, 20), 17);
+        assert_eq!(prev_word_boundary(text, 17), 15);
+        assert_eq!(prev_word_boundary(text, 15), 8);
+        assert_eq!(prev_word_boundary(text, 8), 0);
+
+        let lines = "first line\nsecond line\nthird";
+        assert_eq!(paragraph_up(lines, 16), 11);
+        assert_eq!(paragraph_up(lines, 11), 0);
+        assert_eq!(paragraph_down(lines, 3), 10);
+        assert_eq!(paragraph_down(lines, 10), 22);
+        assert_eq!(paragraph_down(lines, 22), lines.len());
+    }
+
+    #[test]
+    fn keystroke_bindings_parse() {
+        for spec in [
+            "alt-left",
+            "alt-right",
+            "ctrl-left",
+            "ctrl-right",
+            "alt-shift-left",
+            "alt-shift-right",
+            "ctrl-shift-left",
+            "ctrl-shift-right",
+            "cmd-left",
+            "cmd-right",
+            "cmd-shift-left",
+            "cmd-shift-right",
+            "alt-up",
+            "alt-down",
+            "alt-shift-up",
+            "alt-shift-down",
+            crate::secondary!("shift-up"),
+            crate::secondary!("shift-down"),
+            crate::secondary!("shift-home"),
+            crate::secondary!("shift-end"),
+            "alt-backspace",
+            "ctrl-backspace",
+            "alt-delete",
+            "ctrl-delete",
+            "cmd-backspace",
+            "cmd-delete",
+        ] {
+            assert!(
+                gpui::Keystroke::parse(spec).is_ok(),
+                "invalid keystroke spec: {spec}"
+            );
+        }
     }
 }

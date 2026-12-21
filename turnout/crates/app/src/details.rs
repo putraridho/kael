@@ -113,14 +113,19 @@ impl Workspace {
             })
     }
 
-    pub(crate) fn details_pane(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn details_pane(
+        &self,
+        t: Type,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let now = now_ms();
         let mut pane = div()
             .id("details")
             .flex()
             .flex_col()
             .flex_none()
-            .w(t.len(300.0))
+            .w(gpui::px(width))
             .h_full()
             .overflow_y_scroll()
             .bg(Palette::chrome())
@@ -137,123 +142,133 @@ impl Workspace {
                 ),
             );
 
-        // Usage: every model's plan, and the ones that aren't ready yet.
+        // Usage: every active model's plan, with 5h and 7d windows when reported.
         let mut usage = div();
         for p in &self.plans {
             let id = p.provider.to_lowercase();
-            usage = usage.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.len(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(t.len(8.0))
-                            .child(icon::provider(&id, t.icon(), Palette::text2()))
-                            .child(div().flex_1().child(p.provider.clone()))
-                            .when_some(p.resets_ms, |d, at| {
-                                d.child(
+            let mut windows: Vec<(&str, u8, Option<u64>)> =
+                vec![(p.window.as_str(), p.used, p.resets_ms)];
+            if let Some(o) = &p.other {
+                windows.push((o.window.as_str(), o.used, o.resets_ms));
+            }
+            // Show shorter window first (e.g. 5h before 7d / 30d).
+            windows.sort_by_key(|(w, _, _)| window_minutes(w));
+
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .gap(t.len(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.len(8.0))
+                        .child(icon::provider(&id, t.icon(), Palette::text2()))
+                        .child(div().flex_1().child(p.provider.clone())),
+                );
+            for (win, used, resets_ms) in windows {
+                block = block.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.len(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.len(8.0))
+                                .child(
                                     div()
+                                        .flex_1()
                                         .text_size(t.small())
                                         .text_color(Palette::muted())
-                                        .child(resets(at, now)),
+                                        .child(window_label(win)),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .text_size(t.small())
-                                    .text_color(if p.used >= 80 {
-                                        Palette::needs()
-                                    } else {
-                                        Palette::text2()
-                                    })
-                                    .child(format!("{}%", p.used)),
-                            ),
-                    )
-                    .child(usage_bar(p.used, t)),
-            );
+                                .when_some(resets_ms, |d, at| {
+                                    d.child(
+                                        div()
+                                            .text_size(t.small())
+                                            .text_color(Palette::muted())
+                                            .child(resets(at, now)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(t.small())
+                                        .text_color(if used >= 80 {
+                                            Palette::needs()
+                                        } else {
+                                            Palette::text2()
+                                        })
+                                        .child(format!("{used}%")),
+                                ),
+                        )
+                        .child(usage_bar(used, t)),
+                );
+            }
+            usage = usage.child(block);
         }
-        for p in self.providers.iter().filter(|p| !p.ready) {
-            usage = usage.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.len(8.0))
-                    .text_color(Palette::muted())
-                    .child(icon::provider(&p.id, t.icon(), Palette::faint()))
-                    .child(div().flex_1().child(p.name.clone()))
-                    .child(div().text_size(t.small()).child(p.detail.clone())),
-            );
+        if !self.plans.is_empty() {
+            pane = pane.child(self.fold("Usage", true, String::new(), usage, t, cx));
         }
-        pane = pane.child(self.fold("Usage", true, String::new(), usage, t, cx));
 
-        // Workers: the team on this turn, each with what it's doing.
-        let mut workers = div();
-        for w in &self.session.workers {
-            workers = workers.child(
-                div()
-                    .flex()
-                    .gap(t.len(8.0))
-                    .text_size(t.small())
-                    .child(div().flex_none().w(t.len(70.0)).child(w.role.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(match w.state {
-                                turnout_core::domain::team::WorkerState::Failed => {
-                                    Palette::failed()
-                                }
-                                _ => Palette::muted(),
-                            })
-                            .child(w.doing.clone()),
-                    ),
-            );
+        if !self.session.workers.is_empty() {
+            let mut workers = div();
+            for w in &self.session.workers {
+                workers = workers.child(
+                    div()
+                        .flex()
+                        .gap(t.len(8.0))
+                        .text_size(t.small())
+                        .child(div().flex_none().w(t.len(70.0)).child(w.role.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(match w.state {
+                                    turnout_core::domain::team::WorkerState::Failed => {
+                                        Palette::failed()
+                                    }
+                                    _ => Palette::muted(),
+                                })
+                                .child(w.doing.clone()),
+                        ),
+                );
+            }
+            let n = self.session.workers.len();
+            pane = pane.child(self.fold("Workers", false, n.to_string(), workers, t, cx));
         }
-        let n = self.session.workers.len();
-        pane = pane.child(self.fold(
-            "Workers",
-            false,
-            if n == 0 { "none".into() } else { n.to_string() },
-            workers,
-            t,
-            cx,
-        ));
 
         // Files: what the session changed; a click opens Changes.
         let files = self.changed_files();
-        let mut list = div();
-        for (i, f) in files.iter().enumerate() {
-            list = list.child(
-                div()
-                    .id(("details-file", i))
-                    .flex()
-                    .items_center()
-                    .gap(t.len(8.0))
-                    .text_size(t.small())
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(Palette::text()))
-                    .child(Icon::File.view(t.icon(), Palette::muted()))
-                    .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
-                    .child(counts(f.added, f.removed, t))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx))),
-            );
+        if !files.is_empty() {
+            let mut list = div();
+            for (i, f) in files.iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(("details-file", i))
+                        .flex()
+                        .items_center()
+                        .gap(t.len(8.0))
+                        .text_size(t.small())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(Palette::text()))
+                        .child(Icon::File.view(t.icon(), Palette::muted()))
+                        .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
+                        .child(counts(f.added, f.removed, t))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx))),
+                );
+            }
+            pane = pane.child(self.fold(
+                "Files",
+                false,
+                format!("{} changed", files.len()),
+                list,
+                t,
+                cx,
+            ));
         }
-        pane = pane.child(self.fold(
-            "Files",
-            false,
-            if files.is_empty() {
-                "none".into()
-            } else {
-                format!("{} changed", files.len())
-            },
-            list,
-            t,
-            cx,
-        ));
 
         if let Some((used, window)) = self.session.context {
             let pct = self.session.context_percent().unwrap_or(0);
@@ -302,6 +317,48 @@ impl Workspace {
     }
 }
 
+fn window_minutes(raw: &str) -> u64 {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "five_hour" | "5h" | "5-hour" | "5 hour" => 5 * 60,
+        "seven_day" | "7d" | "7-day" | "week" | "weekly" => 7 * 24 * 60,
+        s => {
+            if let Some(m) = s.strip_suffix('m').and_then(|n| n.parse::<u64>().ok()) {
+                m
+            } else if let Some(h) = s.strip_suffix('h').and_then(|n| n.parse::<u64>().ok()) {
+                h.saturating_mul(60)
+            } else if let Some(d) = s.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
+                d.saturating_mul(24 * 60)
+            } else {
+                u64::MAX
+            }
+        }
+    }
+}
+
+fn window_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Plan".to_owned();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "five_hour" | "5h" | "5-hour" | "5 hour" => "5h".to_owned(),
+        "seven_day" | "7d" | "7-day" | "week" | "weekly" => "7d".to_owned(),
+        s => {
+            if let Some(m) = s.strip_suffix('m').and_then(|n| n.parse::<u64>().ok()) {
+                if m > 0 && m % (24 * 60) == 0 {
+                    format!("{}d", m / (24 * 60))
+                } else if m > 0 && m % 60 == 0 {
+                    format!("{}h", m / 60)
+                } else {
+                    format!("{m}m")
+                }
+            } else {
+                trimmed.replace('_', " ")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -309,5 +366,16 @@ mod tests {
         assert_eq!(super::resets(0, 10), "resets now");
         assert_eq!(super::resets(30 * 60_000, 0), "resets in 30m");
         assert_eq!(super::resets(3 * 3_600_000, 0), "resets in 3h");
+    }
+
+    #[test]
+    fn window_labels_read_short_and_sort_by_duration() {
+        assert_eq!(super::window_label("five_hour"), "5h");
+        assert_eq!(super::window_label("seven_day"), "7d");
+        assert_eq!(super::window_label("43200m"), "30d");
+        assert_eq!(super::window_label("10080m"), "7d");
+        assert_eq!(super::window_label("300m"), "5h");
+        assert!(super::window_minutes("five_hour") < super::window_minutes("seven_day"));
+        assert!(super::window_minutes("seven_day") < super::window_minutes("43200m"));
     }
 }

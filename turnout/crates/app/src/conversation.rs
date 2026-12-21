@@ -139,17 +139,25 @@ impl Workspace {
     }
 
     fn first_run(&self, t: Type) -> Div {
-        let mut list = div().flex().flex_col().gap(t.len(6.0));
+        let mut list = div().flex().flex_col().min_w_0().gap(t.len(6.0));
         for p in &self.providers {
             list = list.child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
+                    .min_w_0()
                     .gap(t.len(8.0))
-                    .child(icon::provider(&p.id, t.icon(), Palette::text2()))
-                    .child(div().w(t.len(110.0)).child(p.name.clone()))
                     .child(
                         div()
+                            .flex_none()
+                            .mt(px(2.0))
+                            .child(icon::provider(&p.id, t.icon(), Palette::text2())),
+                    )
+                    .child(div().flex_none().w(t.len(110.0)).child(p.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(t.small())
                             .text_color(if p.ready {
                                 Palette::muted()
@@ -167,6 +175,8 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
+            .min_w_0()
+            .overflow_hidden()
             .gap(t.len(12.0))
             .p(t.len(16.0))
             .rounded(px(14.0))
@@ -178,7 +188,7 @@ impl Workspace {
     }
 
     fn turn_view(&self, index: usize, turn: &Turn, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut col = div().flex().flex_col().gap(t.len(12.0));
+        let mut col = div().flex().flex_col().min_w_0().gap(t.len(12.0));
         // What was sent.
         let mut sent = div().flex().flex_col().items_end().gap(t.len(6.0));
         if !turn.attachments.is_empty() {
@@ -314,7 +324,7 @@ impl Workspace {
 
         // The answer.
         if !turn.answer.is_empty() {
-            col = col.child(answer(&turn.answer, running, t));
+            col = col.child(self.answer_body(index, &turn.answer, running, t, cx));
         }
 
         // Files it changed.
@@ -554,17 +564,18 @@ impl Workspace {
 fn note_line(provider: Option<&str>, text: String, t: Type) -> Div {
     div()
         .flex()
-        .items_center()
+        .items_start()
+        .min_w_0()
         .gap(t.len(8.0))
         .text_size(t.small())
         .text_color(Palette::text2())
-        .child(match provider {
+        .child(div().flex_none().mt(px(2.0)).child(match provider {
             Some(p) => icon::provider(p, t.icon(), Palette::muted()).into_any_element(),
             None => Icon::ArrowRight
                 .view(t.icon(), Palette::muted())
                 .into_any_element(),
-        })
-        .child(text)
+        }))
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 /// A step's words, with what it acted on in the mono face after them.
@@ -611,21 +622,24 @@ fn step_row(number: usize, step: &Step, t: Type) -> Div {
     };
     let mut line = div()
         .flex()
-        .items_center()
+        .items_start()
         .gap(t.len(10.0))
         .min_h(t.len(28.0))
+        .py(t.len(4.0))
         .child(
             div()
                 .flex()
                 .flex_none()
                 .justify_center()
                 .w(t.icon())
+                .mt(px(2.0))
                 .child(mark),
         )
         .child(
             div()
                 .flex_none()
                 .w(t.len(28.0))
+                .mt(px(1.0))
                 .font_family(face::MONO)
                 .text_size(t.mono())
                 .text_color(Palette::faint())
@@ -882,6 +896,15 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
                     font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 },
+                Mark::Link => HighlightStyle {
+                    color: Some(Palette::text().into()),
+                    underline: Some(gpui::UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(Palette::muted().into()),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
             };
             (range.clone(), style)
         })
@@ -908,40 +931,259 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
         .with_font_family_overrides(mono)
 }
 
-fn answer(text: &str, streaming: bool, t: Type) -> Div {
-    let mut col = div().flex().flex_col().gap(t.len(10.0));
-    let blocks = blocks(text);
-    let last = blocks.len().saturating_sub(1);
-    let caret_inline = streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item(_)));
-    for (i, block) in blocks.into_iter().enumerate() {
-        let cursor = caret_inline && i == last;
-        col = col.child(match block {
-            Block::Para(line) => div().child(styled(&line, cursor)),
-            Block::Heading(line) => div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(styled(&line, false)),
-            Block::Item(line) => div()
+fn styled_el(id: (&'static str, usize), line: &Line, cursor: bool) -> gpui::AnyElement {
+    let text = styled(line, cursor);
+    if line.links.is_empty() {
+        return text.into_any_element();
+    }
+    let ranges: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
+    let urls: Vec<String> = line.links.iter().map(|(_, u)| u.clone()).collect();
+    gpui::InteractiveText::new(id, text)
+        .on_click(ranges, move |ix, _, cx| {
+            if let Some(url) = urls.get(ix) {
+                cx.open_url(url);
+            }
+        })
+        .into_any_element()
+}
+
+impl Workspace {
+    fn inline_image(
+        &self,
+        alt: &str,
+        src: &str,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let local_path = if src.starts_with("http://") || src.starts_with("https://") {
+            let mut cache = self
+                .image_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.get(src) {
+                entry.clone()
+            } else {
+                cache.insert(src.to_owned(), None);
+                let url = src.to_owned();
+                let fetch_url = url.clone();
+                let cache_ref = self.image_cache.clone();
+                cx.spawn(async move |this, cx| {
+                    let path = cx
+                        .background_executor()
+                        .spawn(async move { fetch_image_to_cache(&fetch_url) })
+                        .await;
+                    if let Some(p) = path {
+                        cache_ref
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(url, Some(p));
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }
+                })
+                .detach();
+                None
+            }
+        } else {
+            let p = std::path::PathBuf::from(src);
+            let resolved = if p.is_absolute() {
+                p
+            } else {
+                std::path::PathBuf::from(&self.session.folder).join(p)
+            };
+            resolved.is_file().then_some(resolved)
+        };
+
+        if let Some(path) = local_path {
+            let mut box_el = div()
                 .flex()
+                .flex_col()
+                .gap(t.len(4.0))
+                .child(
+                    gpui::img(path)
+                        .max_w_full()
+                        .max_h(t.len(360.0))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(Palette::line())
+                        .object_fit(gpui::ObjectFit::Contain),
+                );
+            if !alt.is_empty() {
+                box_el = box_el.child(
+                    div()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(alt.to_owned()),
+                );
+            }
+            box_el
+        } else {
+            let label = if alt.is_empty() { src } else { alt };
+            div()
+                .flex()
+                .items_center()
                 .gap(t.len(8.0))
-                .child(div().flex_none().text_color(Palette::muted()).child("•"))
-                .child(div().flex_1().child(styled(&line, cursor))),
-            Block::Code(code) => div()
-                .px(t.len(14.0))
-                .py(t.len(10.0))
+                .px(t.len(10.0))
+                .py(t.len(6.0))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(Palette::line())
                 .bg(Palette::well())
-                .font_family(face::MONO)
-                .text_size(t.mono())
-                .text_color(Palette::text2())
-                .child(code),
-        });
+                .text_size(t.small())
+                .text_color(Palette::muted())
+                .child(Icon::Image.view(t.icon(), Palette::muted()))
+                .child(label.to_owned())
+        }
     }
-    if streaming && !caret_inline {
-        col = col.child(div().w(t.len(7.0)).h(t.len(16.0)).bg(Palette::text2()));
+
+    fn answer_body(
+        &self,
+        turn_index: usize,
+        text: &str,
+        streaming: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut col = div().flex().flex_col().min_w_0().gap(t.len(10.0));
+        let blocks = blocks(text);
+        let last = blocks.len().saturating_sub(1);
+        let caret_inline =
+            streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item(_)));
+        let base = turn_index.saturating_mul(10_000);
+        for (i, block) in blocks.into_iter().enumerate() {
+            let cursor = caret_inline && i == last;
+            let bid = base + i;
+            col = col.child(match block {
+                Block::Para(line) => div().min_w_0().child(styled_el(("prose", bid), &line, cursor)),
+                Block::Heading(line) => div()
+                    .min_w_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(styled_el(("prose", bid), &line, false)),
+                Block::Item(line) => div()
+                    .flex()
+                    .min_w_0()
+                    .gap(t.len(8.0))
+                    .child(div().flex_none().text_color(Palette::muted()).child("•"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(styled_el(("prose", bid), &line, cursor)),
+                    ),
+                Block::Code(code) => div()
+                    .min_w_0()
+                    .px(t.len(14.0))
+                    .py(t.len(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(Palette::line())
+                    .bg(Palette::well())
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .text_color(Palette::text2())
+                    .child(code),
+                Block::Table { headers, rows } => {
+                    let cols = headers
+                        .len()
+                        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                        .max(1);
+                    let mut head = div()
+                        .flex()
+                        .min_w_0()
+                        .bg(Palette::chrome())
+                        .border_b_1()
+                        .border_color(Palette::line());
+                    for c in 0..cols {
+                        let cell = headers.get(c);
+                        head = head.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(t.len(10.0))
+                                .py(t.len(6.0))
+                                .text_size(t.small())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Palette::text())
+                                .when_some(cell, |d, line| {
+                                    d.child(styled_el(("th", bid * 64 + c), line, false))
+                                }),
+                        );
+                    }
+                    let mut table = div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(Palette::line())
+                        .overflow_hidden()
+                        .child(head);
+                    let last_row = rows.len().saturating_sub(1);
+                    for (ri, r) in rows.iter().enumerate() {
+                        let mut row_el = div().flex().min_w_0().when(ri < last_row, |d| {
+                            d.border_b_1().border_color(Palette::line())
+                        });
+                        for c in 0..cols {
+                            let cell = r.get(c);
+                            row_el = row_el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(t.len(10.0))
+                                    .py(t.len(6.0))
+                                    .text_size(t.small())
+                                    .text_color(Palette::text2())
+                                    .when_some(cell, |d, line| {
+                                        d.child(styled_el(
+                                            ("td", (bid * 64 + ri) * 32 + c),
+                                            line,
+                                            false,
+                                        ))
+                                    }),
+                            );
+                        }
+                        table = table.child(row_el);
+                    }
+                    table
+                }
+                Block::Image { alt, src } => self.inline_image(&alt, &src, t, cx),
+            });
+        }
+        if streaming && !caret_inline {
+            col = col.child(div().w(t.len(7.0)).h(t.len(16.0)).bg(Palette::text2()));
+        }
+        col
     }
-    col
+}
+
+fn fetch_image_to_cache(url: &str) -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let key = hasher.finish();
+    let ext = url
+        .split('?')
+        .next()
+        .and_then(|u| u.rsplit('.').next())
+        .filter(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
+        .unwrap_or("img");
+    let dir = std::env::temp_dir().join("turnout-images");
+    let _ = std::fs::create_dir_all(&dir);
+    let out = dir.join(format!("{key:016x}.{ext}"));
+    if out.is_file() && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
+        return Some(out);
+    }
+    let ok = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "10", "-A", "turnout/0.1", "-o"])
+        .arg(&out)
+        .arg(url)
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
+        Some(out)
+    } else {
+        let _ = std::fs::remove_file(&out);
+        None
+    }
 }
 
 #[cfg(test)]

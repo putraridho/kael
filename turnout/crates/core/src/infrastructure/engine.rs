@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Mutex};
 
-use crate::application::{Canned, Command, EnginePort, PlanRow, Provider, Steer, Update};
+use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
 use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply};
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
 use crate::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent};
@@ -37,6 +37,8 @@ pub fn provider_name(id: &str) -> String {
         "antigravity" => "Antigravity",
         "deepseek" => "DeepSeek",
         "grok" => "Grok",
+        "oathbreaker" => "Oathbreaker",
+        "nanogpt" => "NanoGPT",
         other => other,
     }
     .to_owned()
@@ -737,8 +739,14 @@ fn plans(eng: &engine::Engine) -> Vec<PlanRow> {
         .iter()
         .map(|(p, u)| PlanRow {
             provider: provider_name(p.as_str()),
+            window: u.window.clone(),
             used: percent(u.utilization),
             resets_ms: u.resets_at.map(|s| s.saturating_mul(1000)),
+            other: u.other.as_ref().map(|o| PlanWindow {
+                window: o.window.clone(),
+                used: percent(o.utilization),
+                resets_ms: o.resets_at.map(|s| s.saturating_mul(1000)),
+            }),
         })
         .collect();
     rows.sort_by(|a, b| a.provider.cmp(&b.provider));
@@ -1238,5 +1246,7 @@ mod tests {
     fn provider_names_read_as_people_write_them() {
         assert_eq!(provider_name("deepseek"), "DeepSeek");
         assert_eq!(provider_name("antigravity"), "Antigravity");
+        assert_eq!(provider_name("oathbreaker"), "Oathbreaker");
+        assert_eq!(provider_name("nanogpt"), "NanoGPT");
     }
 }

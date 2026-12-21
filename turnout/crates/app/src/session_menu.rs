@@ -4,7 +4,7 @@
 //! `/thinking` and `/verify`.
 
 use gpui::prelude::*;
-use gpui::{anchored, deferred, div, px, Anchor, Context, Div, Focusable, Window};
+use gpui::{deferred, div, px, Context, Div, Focusable, Window};
 use turnout_core::domain::session::{Check, SessionMark};
 
 use crate::icon::Icon;
@@ -47,6 +47,7 @@ impl Workspace {
             }));
         let mut el = div().relative().flex_none().child(button);
         if open {
+            let check = (self.menu == Some(Menu::Check)).then(|| self.check_menu(t, cx));
             el = el.child(
                 deferred(
                     div()
@@ -60,11 +61,20 @@ impl Workspace {
                                 cx.notify();
                             }
                         }))
-                        .child(crate::ui::enter(
-                            "session-menu",
-                            self.session_menu(t, cx),
-                            -6.0,
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(6.0))
+                                .when_some(check, |d, sub| {
+                                    d.child(crate::ui::enter("check-menu", sub, 0.0))
+                                })
+                                .child(crate::ui::enter(
+                                    "session-menu",
+                                    self.session_menu(t, cx),
+                                    -6.0,
+                                )),
+                        ),
                 )
                 .with_priority(1),
             );
@@ -231,7 +241,7 @@ impl Workspace {
 
     /// "Check each turn's changes", with the choice and, while open, Auto and Off beside it.
     fn check_row(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = MenuRow::new("session-check", "Check each turn's changes")
+        MenuRow::new("session-check", "Check each turn's changes")
             .lead(Icon::Done.view(t.icon(), Palette::text2()))
             .hint(self.session.check.label())
             .submenu(true)
@@ -242,42 +252,30 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = Some(Menu::Check);
                 cx.notify();
-            }));
-        if self.menu == Some(Menu::Check) {
-            let mut choices = vec![Check::Auto, Check::Off];
-            if let Check::Command(_) = &self.session.check {
-                choices.push(self.session.check.clone());
-            }
-            let mut m = menu(t).min_w(t.len(200.0));
-            for (i, choice) in choices.into_iter().enumerate() {
-                let on = choice == self.session.check;
-                m = m.child(
-                    MenuRow::new(("check-choice", i), choice.label())
-                        .checked(on)
-                        .render(t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.session.check = choice.clone();
-                            this.menu = Some(Menu::Session);
-                            this.keep_steer();
-                            cx.notify();
-                        })),
-                );
-            }
-            row = row.child(
-                deferred(
-                    anchored()
-                        .anchor(Anchor::TopLeft)
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(div().ml(t.len(286.0)).occlude().child(crate::ui::enter(
-                            "check-menu",
-                            m,
-                            0.0,
-                        ))),
-                )
-                .with_priority(2),
+            }))
+    }
+
+    fn check_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let mut choices = vec![Check::Auto, Check::Off];
+        if let Check::Command(_) = &self.session.check {
+            choices.push(self.session.check.clone());
+        }
+        let mut m = menu(t).min_w(t.len(200.0));
+        for (i, choice) in choices.into_iter().enumerate() {
+            let on = choice == self.session.check;
+            m = m.child(
+                MenuRow::new(("check-choice", i), choice.label())
+                    .checked(on)
+                    .render(t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.check = choice.clone();
+                        this.menu = Some(Menu::Session);
+                        this.keep_steer();
+                        cx.notify();
+                    })),
             );
         }
-        row
+        m
     }
 
     /// Opens jev-code in a terminal window, in this session's folder, on its latest session.
@@ -306,32 +304,6 @@ impl Workspace {
                 self.reload_saved(cx);
             }
             Err(e) => self.notice = Some(format!("Couldn't save that: {e}.")),
-        }
-        cx.notify();
-    }
-
-    /// Opens or closes the field that narrows the sessions list by title; Esc closes it.
-    pub(crate) fn toggle_session_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session_search.take().is_none() {
-            let field = cx.new(|cx| {
-                let mut area = TextArea::new("Find a session", None, cx);
-                area.set_height(
-                    Height {
-                        min: px(0.0),
-                        max_rows: 1,
-                    },
-                    cx,
-                );
-                area
-            });
-            let sub = cx.subscribe_in(&field, window, |this, _, e: &FieldEvent, window, cx| {
-                if matches!(e, FieldEvent::Escape) {
-                    this.toggle_session_search(window, cx);
-                }
-                cx.notify();
-            });
-            window.focus(&field.read(cx).focus_handle(cx), cx);
-            self.session_search = Some((field, sub));
         }
         cx.notify();
     }

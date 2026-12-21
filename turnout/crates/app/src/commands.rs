@@ -14,6 +14,16 @@ use crate::theme::{face, Palette, Type};
 use crate::ui::{cmd, kbd, menu_label};
 use crate::window::{Centre, Menu, Workspace};
 
+enum PaletteItem {
+    Command(Entry),
+    Session {
+        key: String,
+        folder: String,
+        title: String,
+        hint: String,
+    },
+}
+
 impl Workspace {
     /// The entries the composer's text asks for, and the words after the command; `None` while
     /// the menu is shut.
@@ -29,7 +39,50 @@ impl Workspace {
         matching(text).map(|(found, arg)| (found, arg.to_owned()))
     }
 
-    /// ⌘K: starts a command in the composer.
+    fn palette_items(&self, cx: &Context<Self>) -> Option<(Vec<PaletteItem>, String)> {
+        let (found, arg) = self.commands(cx)?;
+        let raw = self.composer.read(cx).text();
+        let query = raw
+            .trim()
+            .strip_prefix('/')
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let tag_query = query.trim_start_matches('#');
+        let mut items: Vec<PaletteItem> = found.into_iter().map(PaletteItem::Command).collect();
+        let open_key = self.session.key.as_ref();
+        let limit = if query.is_empty() { 5 } else { 8 };
+        for s in self
+            .saved
+            .iter()
+            .filter(|s| Some(&s.key) != open_key)
+            .filter(|s| {
+                query.is_empty()
+                    || s.title.to_lowercase().contains(&query)
+                    || s.folder.to_lowercase().contains(&query)
+                    || (!tag_query.is_empty()
+                        && s.tags
+                            .iter()
+                            .any(|t| t.to_lowercase().contains(tag_query)))
+            })
+            .take(limit)
+        {
+            let folder_label = Path::new(&s.folder)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&s.folder)
+                .to_owned();
+            items.push(PaletteItem::Session {
+                key: s.key.clone(),
+                folder: s.folder.clone(),
+                title: s.title.clone(),
+                hint: folder_label,
+            });
+        }
+        Some((items, arg))
+    }
+
+    /// ⌘K: starts a command or session search in the composer.
     pub(crate) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.centre = Centre::Conversation;
         self.commands_hidden = false;
@@ -41,7 +94,7 @@ impl Workspace {
 
     /// Moves the highlight up or down, wrapping.
     pub(crate) fn command_step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some((found, _)) = self.commands(cx) else {
+        let Some((found, _)) = self.palette_items(cx) else {
             return;
         };
         if found.is_empty() {
@@ -56,14 +109,33 @@ impl Workspace {
     /// Enter with the menu open: runs the highlighted entry. False when nothing matches, so the
     /// text goes as a message.
     pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((found, arg)) = self.commands(cx) else {
+        let Some((found, arg)) = self.palette_items(cx) else {
             return false;
         };
-        let Some(entry) = found.get(self.command_at.min(found.len().saturating_sub(1))) else {
+        let Some(item) = found.get(self.command_at.min(found.len().saturating_sub(1))) else {
             return false;
         };
-        self.run_command(entry.action, arg, window, cx);
+        match item {
+            PaletteItem::Command(entry) => self.run_command(entry.action, arg, window, cx),
+            PaletteItem::Session { folder, key, .. } => {
+                self.open_palette_session(folder.clone(), key.clone(), window, cx);
+            }
+        }
         true
+    }
+
+    fn open_palette_session(
+        &mut self,
+        folder: String,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |a, cx| {
+            a.take(window, cx);
+        });
+        self.command_at = 0;
+        self.open(folder, Some(key), cx);
     }
 
     fn run_command(
@@ -225,7 +297,7 @@ impl Workspace {
 
     /// The menu over the composer, or nothing while it's shut.
     pub(crate) fn command_menu(&self, t: Type, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (found, _) = self.commands(cx)?;
+        let (found, _) = self.palette_items(cx)?;
         let at = self.command_at.min(found.len().saturating_sub(1));
         let head = div()
             .flex()
@@ -247,7 +319,7 @@ impl Workspace {
                     .flex_1()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("Type to filter"),
+                    .child("Type to filter commands or sessions"),
             )
             .child(
                 div()
@@ -272,69 +344,129 @@ impl Workspace {
                     .py(t.len(10.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("No command by that name. Enter sends it as a message."),
+                    .child("No matching command or session. Enter sends it as a message."),
             );
         }
         let mut group: Option<Group> = None;
-        for (i, e) in found.iter().enumerate() {
-            if group != Some(e.group) {
-                group = Some(e.group);
-                list = list.child(menu_label(e.group.label(), t));
-            }
-            let mut words = div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_baseline()
-                .gap(t.len(8.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(t.body())
-                        .text_color(Palette::text())
-                        .child(e.label),
-                );
-            if !e.hint.is_empty() {
-                words = words.child(
-                    div()
-                        .truncate()
-                        .text_size(t.small())
-                        .text_color(Palette::muted())
-                        .child(e.hint),
-                );
-            }
-            let action = e.action;
-            list = list.child(
-                div()
-                    .id(("command", i))
-                    .flex()
-                    .items_center()
-                    .gap(t.len(12.0))
-                    .h(t.len(30.0))
-                    .px(t.len(8.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .when(i == at, |d| d.bg(Palette::hover()))
-                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                        if *over && this.command_at != i {
-                            this.command_at = i;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let arg = this.commands(cx).map(|(_, a)| a).unwrap_or_default();
-                        this.run_command(action, arg, window, cx);
-                    }))
-                    .child(words)
-                    .child(
+        let mut sessions_headed = false;
+        for (i, item) in found.iter().enumerate() {
+            match item {
+                PaletteItem::Command(e) => {
+                    if group != Some(e.group) {
+                        group = Some(e.group);
+                        list = list.child(menu_label(e.group.label(), t));
+                    }
+                    let mut words = div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_baseline()
+                        .gap(t.len(8.0))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(t.body())
+                                .text_color(Palette::text())
+                                .child(e.label),
+                        );
+                    if !e.hint.is_empty() {
+                        words = words.child(
+                            div()
+                                .truncate()
+                                .text_size(t.small())
+                                .text_color(Palette::muted())
+                                .child(e.hint),
+                        );
+                    }
+                    let action = e.action;
+                    list = list.child(
                         div()
-                            .flex_none()
-                            .font_family(face::MONO)
-                            .text_size(t.mono())
-                            .text_color(Palette::muted())
-                            .child(format!("/{}", e.slug)),
-                    ),
-            );
+                            .id(("command", i))
+                            .flex()
+                            .items_center()
+                            .gap(t.len(12.0))
+                            .h(t.len(30.0))
+                            .px(t.len(8.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .when(i == at, |d| d.bg(Palette::hover()))
+                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                if *over && this.command_at != i {
+                                    this.command_at = i;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let arg =
+                                    this.commands(cx).map(|(_, a)| a).unwrap_or_default();
+                                this.run_command(action, arg, window, cx);
+                            }))
+                            .child(words)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(face::MONO)
+                                    .text_size(t.mono())
+                                    .text_color(Palette::muted())
+                                    .child(format!("/{}", e.slug)),
+                            ),
+                    );
+                }
+                PaletteItem::Session {
+                    key,
+                    folder,
+                    title,
+                    hint,
+                } => {
+                    if !sessions_headed {
+                        sessions_headed = true;
+                        list = list.child(menu_label("Sessions", t));
+                    }
+                    let (folder_click, key_click) = (folder.clone(), key.clone());
+                    list = list.child(
+                        div()
+                            .id(("command-session", i))
+                            .flex()
+                            .items_center()
+                            .gap(t.len(12.0))
+                            .h(t.len(30.0))
+                            .px(t.len(8.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .when(i == at, |d| d.bg(Palette::hover()))
+                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                if *over && this.command_at != i {
+                                    this.command_at = i;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_palette_session(
+                                    folder_click.clone(),
+                                    key_click.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(t.body())
+                                    .text_color(Palette::text())
+                                    .child(title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(t.small())
+                                    .text_color(Palette::muted())
+                                    .child(hint.clone()),
+                            ),
+                    );
+                }
+            }
         }
         let foot = div()
             .flex()

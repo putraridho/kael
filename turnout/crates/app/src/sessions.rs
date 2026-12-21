@@ -41,7 +41,12 @@ pub fn tilde(path: &str) -> String {
 }
 
 impl Workspace {
-    pub(crate) fn sessions_pane(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn sessions_pane(
+        &self,
+        t: Type,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let now = now_ms();
         let status = self.session.status();
         let (color, line): (Option<Hsla>, String) = match status {
@@ -85,11 +90,6 @@ impl Workspace {
             _ => Palette::muted().into(),
         };
         let open_key = self.session.key.clone();
-        let query = self
-            .session_search
-            .as_ref()
-            .map(|(f, _)| f.read(cx).text().trim().to_lowercase())
-            .unwrap_or_default();
         // Running or waiting here, plus those running in the terminal.
         let active = usize::from(status != Status::Idle)
             + self.saved.iter().filter(|s| s.also_open.is_some()).count();
@@ -98,6 +98,9 @@ impl Workspace {
         } else {
             (self.saved.len().max(1)).to_string()
         };
+        let open_in_saved = open_key
+            .as_ref()
+            .is_some_and(|k| self.saved.iter().take(120).any(|s| &s.key == k));
         let mut list = div()
             .id("sessions")
             .flex()
@@ -106,31 +109,21 @@ impl Workspace {
             .overflow_y_scroll()
             .px(t.len(8.0))
             .gap(t.len(2.0));
-        list = list.child(row(
-            "open",
-            color,
-            self.session.title.clone().into(),
-            Some(line.into()),
-            line_color,
-            "now".into(),
-            true,
-            t,
-        ));
+        if !open_in_saved {
+            list = list.child(row(
+                "open",
+                color,
+                self.session.title.clone().into(),
+                Some(line.clone().into()),
+                line_color,
+                "now".into(),
+                true,
+                t,
+            ));
+        }
         let mut group: Option<&str> = None;
-        for (i, s) in self
-            .saved
-            .iter()
-            .filter(|s| Some(&s.key) != open_key.as_ref())
-            .filter(|s| {
-                query.is_empty()
-                    || s.title.to_lowercase().contains(&query)
-                    || s.tags
-                        .iter()
-                        .any(|t| t.contains(query.trim_start_matches('#')))
-            })
-            .take(120)
-            .enumerate()
-        {
+        for (i, s) in self.saved.iter().take(120).enumerate() {
+            let is_open = Some(&s.key) == open_key.as_ref();
             let label = group_of(now.saturating_sub(s.saved_ms));
             if group != Some(label) {
                 group = Some(label);
@@ -143,6 +136,19 @@ impl Workspace {
                         .text_color(Palette::faint())
                         .child(label),
                 );
+            }
+            if is_open {
+                list = list.child(row(
+                    ("saved", i),
+                    color,
+                    self.session.title.clone().into(),
+                    Some(line.clone().into()),
+                    line_color,
+                    age(now.saturating_sub(s.saved_ms)).into(),
+                    true,
+                    t,
+                ));
+                continue;
             }
             let (folder, key) = (s.folder.clone(), s.key.clone());
             let mut note: Vec<String> = Vec::new();
@@ -174,27 +180,13 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
-            .w(t.len(260.0))
+            .w(px(width))
             .h_full()
             .bg(Palette::chrome())
             .border_r_1()
             .border_color(Palette::line())
             .child(
                 pane_header("Sessions", Some(count.into()), t)
-                    .child(
-                        icon_button(
-                            "find-session",
-                            Icon::Search,
-                            self.session_search.is_some(),
-                            t,
-                        )
-                        .tooltip(crate::tooltip::text("Find a session"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.toggle_session_search(window, cx)
-                            }),
-                        ),
-                    )
                     .child(
                         icon_button("new-session", Icon::Plus, false, t)
                             .tooltip(crate::tooltip::text(format!(
@@ -216,19 +208,6 @@ impl Workspace {
                             })),
                     ),
             )
-            .when_some(self.session_search.as_ref(), |d, (field, _)| {
-                d.child(
-                    div()
-                        .mx(t.len(8.0))
-                        .mb(t.len(6.0))
-                        .px(t.len(8.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(Palette::line_strong())
-                        .bg(Palette::well())
-                        .child(field.clone()),
-                )
-            })
             .child(list)
             .child(
                 div()

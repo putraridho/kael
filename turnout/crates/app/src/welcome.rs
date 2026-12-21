@@ -334,7 +334,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.finish_welcome(window, cx))),
             );
 
-        div().id("welcome").flex().flex_1().justify_center().overflow_y_scroll().child(
+        div().id("welcome").flex().flex_1().min_h_0().items_start().justify_center().overflow_y_scroll().child(
             div()
                 .flex()
                 .flex_col()

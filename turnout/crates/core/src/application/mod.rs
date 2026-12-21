@@ -81,15 +81,30 @@ pub struct Provider {
     pub detail: String,
 }
 
+/// One rate-limit window of a plan (for example `5h` or `7d`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanWindow {
+    /// Window label, such as `5h` or `7d`.
+    pub window: String,
+    /// Share used, 0 to 100.
+    pub used: u8,
+    /// When it resets, in ms since the epoch.
+    pub resets_ms: Option<u64>,
+}
+
 /// How much of a plan's window is used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanRow {
     /// The provider's name.
     pub provider: String,
+    /// Primary window label, such as `5h` or `7d`.
+    pub window: String,
     /// Share used, 0 to 100.
     pub used: u8,
     /// When it resets, in ms since the epoch.
     pub resets_ms: Option<u64>,
+    /// Second window of the same plan, when reported (for example `5h` alongside `7d`).
+    pub other: Option<PlanWindow>,
 }
 
 /// Something the engine tells the window.
