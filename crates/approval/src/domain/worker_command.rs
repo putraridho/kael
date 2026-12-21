@@ -168,6 +168,7 @@ fn searches_only(segment: &[Word]) -> bool {
     }
     let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
     match program.text.as_str() {
+        "kael-grep" | "jev-grep" => true,
         "rg" => !args.iter().any(|arg| arg.starts_with("--pre") || arg.starts_with("--hostname-bin")),
         "find" => !args.iter().any(|arg| FIND_ACTIONS.contains(arg)),
         "fd" | "fdfind" => !args.iter().any(|arg| arg.starts_with("--exec") || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['x', 'X']))),

@@ -11,6 +11,7 @@ use std::time::Duration;
             ("cat a.rs && head -5 b.rs", ToolKind::File),
             ("rg 'a|b' src", ToolKind::Search),
             ("grep -rn foo . | wc -l", ToolKind::Search),
+            ("kael-grep -g '*.rs' foo crates/", ToolKind::Search),
             ("ls -la", ToolKind::Directory),
             ("cd web && git diff HEAD~1", ToolKind::Command),
             ("git status --short --branch && printf '\\n--- PR ---\\n' && gh pr view 2598 --repo a/b", ToolKind::Command),

@@ -43,7 +43,7 @@ pub(super) const TOO_BROAD: &[&str] = &[
 /// `hostname name`, `less` and `bat` (a pager runs commands), `cp`, `mv`, `ln`. `jq` is kept: it
 /// cannot write a file or run anything.
 pub(super) const READ_ONLY: &[&str] = &[
-    "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "pwd", "echo", "printf", "stat", "du", "df", "which", "whoami", "id",
+    "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "kael-grep", "jev-grep", "wc", "pwd", "echo", "printf", "stat", "du", "df", "which", "whoami", "id",
     "uname", "basename", "dirname", "realpath", "readlink", "diff", "cmp", "cut", "tr", "nl", "md5sum", "sha1sum", "sha256sum",
     "sha512sum", "b3sum", "true", "false", "sleep", "jq",
     "mkdir", "touch",
