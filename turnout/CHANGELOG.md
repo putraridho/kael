@@ -5,6 +5,7 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Smoother long answers, and no pictures fetched behind your back.** Earlier answers are drawn from a cache and files are read off the screen's thread, so streaming stays smooth in long sessions. A picture from the web in an answer loads only when you press Load picture, and never from this computer or your local network.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
   step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
