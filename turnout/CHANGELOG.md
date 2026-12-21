@@ -5,6 +5,13 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
+  included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
+  step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
+  A failed step's words no longer turn orange; its last output lines sit under it in the same
+  mono text instead of a bordered box, without the "Command exited" and "Command output:"
+  headings, and its last line is red until the AI moves past it. The list has one expand control
+  at a time: the folded row opens it, and "Fold steps" closes it.
 - **Calmer turns.** An answer coming in now eases onto the screen a few characters a frame, its
   newest words fading in, instead of landing in bursts. The conversation glides down to the newest
   line instead of jumping a line at a time, new steps fade in, and the caret no longer pops in and
