@@ -32,7 +32,6 @@ pub enum Icon {
     More,
     Pin,
     Done,
-    Running,
     Failed,
     NeedsYou,
     PanelRight,
@@ -65,7 +64,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 51] = [
+    pub const ALL: [Icon; 50] = [
         Icon::Plus,
         Icon::Search,
         Icon::Attach,
@@ -88,7 +87,6 @@ impl Icon {
         Icon::More,
         Icon::Pin,
         Icon::Done,
-        Icon::Running,
         Icon::Failed,
         Icon::NeedsYou,
         Icon::PanelRight,
@@ -144,7 +142,6 @@ impl Icon {
             Icon::More => "more",
             Icon::Pin => "pin",
             Icon::Done => "done",
-            Icon::Running => "running",
             Icon::Failed => "failed",
             Icon::NeedsYou => "needs-you",
             Icon::PanelRight => "panel-right",
@@ -176,60 +173,59 @@ impl Icon {
         }
     }
 
-    /// Its 25 dots, row by row: `#` on, `.` off.
-    pub fn glyph(self) -> &'static str {
+    /// The SVG body inside a 24x24 viewBox (stroke="black" by default).
+    pub fn svg_body(self) -> &'static str {
         match self {
-            Icon::Plus => "..#....#..#####..#....#..",
-            Icon::Search => ".##..#..#.#..#..##......#",
-            Icon::Attach => "...##..#.#.#.#.#.#..##...",
-            Icon::Send => "..#...###.#.#.#..#....#..",
-            Icon::Stop => "......###..###..###......",
-            Icon::Auto => "#.....#.....###.#...#....",
-            Icon::Effort => "....#...##..###.#########",
-            Icon::Orchestrate => "..#....#..######.#.##.#.#",
-            Icon::Ask => "######...##...#.#.#...#..",
-            Icon::Edit => "...##..###.###.###..#....",
-            Icon::Plan => "#.###.....#.###.....#.###",
-            Icon::AutoMode => "..##..##..#####..##..##..",
-            Icon::Folder => "##...######...##...######",
-            Icon::Settings => "#.#.#.###.##.##.###.#.#.#",
-            Icon::Copy => "###..#.####.#.####.#..###",
-            Icon::Rewind => ".#...####..#..#....#.###.",
-            Icon::Changes => ".#...###...#..........###",
-            Icon::Workers => "..#..######.#.#######...#",
-            Icon::PanelLeft => "#######..###..###..######",
-            Icon::More => "..........#.#.#..........",
-            Icon::Pin => ".###..###.#####..#....#..",
-            Icon::Done => ".........##..#..##.......",
-            Icon::Running => ".......#...###...#.......",
-            Icon::Failed => "#...#.#.#...#...#.#.#...#",
-            Icon::NeedsYou => "..#....#....#.........#..",
-            Icon::PanelRight => "######..###..###..#######",
-            Icon::ChevronRight => ".#.....#.....#...#...#...",
-            Icon::ChevronLeft => "...#...#...#.....#.....#.",
-            Icon::ChevronDown => ".....#...#.#.#...#.......",
-            Icon::ChevronUp => ".......#...#.#.#...#.....",
-            Icon::ChevronsLeft => "..#.#.#.#.#.#...#.#...#.#",
-            Icon::ChevronsRight => "#.#...#.#...#.#.#.#.#.#..",
-            Icon::ChevronsUpdown => "..#...#.#.......#.#...#..",
-            Icon::Branch => "#...##...##..#.#.#..#....",
-            Icon::File => "###..#..#.#...##...######",
-            Icon::FileText => "###..#..#.#.#.##...######",
-            Icon::At => ".###.#...##.####.##..#...",
-            Icon::ArrowRight => "..#.....#.#####...#...#..",
-            Icon::ArrowLeft => "..#...#...#####.#.....#..",
-            Icon::Close => "#...#.#.#...#...#.#.#...#",
-            Icon::Terminal => "#.....#.....#...#...#.###",
-            Icon::Layers => "..#...#.#...#..#...#.###.",
-            Icon::Image => "######..###...##.#.######",
-            Icon::Video => "#....###..########..#....",
-            Icon::Log => "#####.....####......###..",
-            Icon::Clipboard => ".###.#...##.#.##...######",
-            Icon::Open => "..###...###.#.##....###..",
-            Icon::Tag => "###..#.##.#...#.#.#...#..",
-            Icon::Brain => ".#.#.#.#.##.#.##.#.#.#.#.",
-            Icon::Download => "..#..#.#.#.###...#..#####",
-            Icon::Archive => "#####.....#.#.##...######",
+            Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+            Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
+            Icon::Attach => r#"<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>"#,
+            Icon::Send => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
+            Icon::Stop => r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="black" stroke="none"/>"#,
+            Icon::Auto => r#"<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/>"#,
+            Icon::Effort => r#"<path d="M4 19v-3M9 19v-6M14 19V9M19 19V5"/>"#,
+            Icon::Orchestrate => r#"<circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M12 7.5v3.5M12 11l-4.5 4.5M12 11l4.5 4.5"/>"#,
+            Icon::Ask => r#"<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.8c0 1.7-2.3 2.2-2.3 3.7"/><circle cx="12" cy="17" r="1" fill="black" stroke="none"/>"#,
+            Icon::Edit => r#"<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>"#,
+            Icon::Plan => r#"<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>"#,
+            Icon::AutoMode => r#"<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>"#,
+            Icon::Folder => r#"<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>"#,
+            Icon::Settings => r#"<circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/>"#,
+            Icon::Copy => r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#,
+            Icon::Rewind => r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>"#,
+            Icon::Changes => r#"<path d="M12 4v10M7 9h10M7 19h10"/>"#,
+            Icon::Workers => r#"<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M21 20a4.5 4.5 0 0 0-4-4.5"/>"#,
+            Icon::PanelLeft => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#,
+            Icon::More => r#"<circle cx="5" cy="12" r="1.5" fill="black" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="black" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="black" stroke="none"/>"#,
+            Icon::Pin => r#"<path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5V3h-9v2H8a1 1 0 0 1 1 1Z"/>"#,
+            Icon::Done => r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#,
+            Icon::Failed => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
+            Icon::NeedsYou => r#"<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.5" r="1" fill="black" stroke="none"/>"#,
+            Icon::PanelRight => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>"#,
+            Icon::ChevronRight => r#"<path d="m9 6 6 6-6 6"/>"#,
+            Icon::ChevronLeft => r#"<path d="m15 6-6 6 6 6"/>"#,
+            Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Icon::ChevronUp => r#"<path d="m6 15 6-6 6 6"/>"#,
+            Icon::ChevronsLeft => r#"<path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/>"#,
+            Icon::ChevronsRight => r#"<path d="m13 17 5-5-5-5M6 17l5-5-5-5"/>"#,
+            Icon::ChevronsUpdown => r#"<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>"#,
+            Icon::Branch => r#"<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-12 2-12 5"/>"#,
+            Icon::File => r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/>"#,
+            Icon::FileText => r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>"#,
+            Icon::At => r#"<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>"#,
+            Icon::ArrowRight => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
+            Icon::ArrowLeft => r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#,
+            Icon::Close => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
+            Icon::Terminal => r#"<path d="m4 17 6-5-6-5M12 19h8"/>"#,
+            Icon::Layers => r#"<path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/>"#,
+            Icon::Image => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5" fill="black" stroke="none"/><path d="m21 16-5-5L5 20"/>"#,
+            Icon::Video => r#"<rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3Z"/>"#,
+            Icon::Log => r#"<path d="M4 6h16M4 12h12M4 18h8"/>"#,
+            Icon::Clipboard => r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#,
+            Icon::Open => r#"<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#,
+            Icon::Tag => r#"<path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l9 9a2 2 0 0 0 2.82 0l7.17-7.17a2 2 0 0 0 0-2.82Z"/><circle cx="7.5" cy="7.5" r="1.2" fill="black" stroke="none"/>"#,
+            Icon::Brain => r#"<path d="M12 4.5a2.5 2.5 0 0 0-4.96-.46 2.5 2.5 0 0 0-1.98 3 2.5 2.5 0 0 0-1.32 4.24 3 3 0 0 0 .34 5.58 2.5 2.5 0 0 0 2.96 3.08A2.5 2.5 0 0 0 12 19.5ZM12 4.5a2.5 2.5 0 0 1 4.96-.46 2.5 2.5 0 0 1 1.98 3 2.5 2.5 0 0 1 1.32 4.24 3 3 0 0 1-.34 5.58 2.5 2.5 0 0 1-2.96 3.08A2.5 2.5 0 0 1 12 19.5Z"/>"#,
+            Icon::Download => r#"<path d="M12 3v12M7 10l5 5 5-5M5 20h14"/>"#,
+            Icon::Archive => r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/>"#,
         }
     }
 
@@ -272,25 +268,11 @@ const OATHBREAKER: &str = "M12 4l7 4v5.5l-3.5-2V10L12 8l-3.5 2v4l3.5 2 3.5-2 3.5
 /// NanoGPT's iceberg mark: its six facets, traced from the logo on nano-gpt.com into one flat shape.
 const NANOGPT: &str = "M13.96 1.02 18.79 8.49 6.31 12.4 9.53 4.06ZM6.31 13.21 18.79 9.24 12.35 22.98ZM4.58 5.85 7.51 7.05 5.5 12.35 1.25 10.22ZM2.46 11.77 5.33 12.57 5.9 13.5 8.95 19.25ZM16.77 3.78 17.35 3.2 22.12 9.36 19.53 8.61ZM19.59 9.24 22.7 10.62 14.36 20.86Z";
 
-/// The SVG for a glyph: dots of radius 1.5 on a 4-unit grid in a 20-unit box, padded by 20/14.
-pub fn glyph_svg(glyph: &str) -> String {
-    let pad = 20.0 / 14.0;
-    let side = 20.0 + pad * 2.0;
-    let mut out = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}">"#,
-        -pad, -pad, side, side
-    );
-    for (i, c) in glyph.chars().enumerate().take(25) {
-        if c == '#' {
-            out.push_str(&format!(
-                r#"<circle cx="{}" cy="{}" r="1.5" fill="black"/>"#,
-                (i % 5) * 4 + 2,
-                (i / 5) * 4 + 2
-            ));
-        }
-    }
-    out.push_str("</svg>");
-    out
+/// The SVG for a crisp stroke icon in a 24x24 box.
+pub fn icon_svg(body: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+    )
 }
 
 fn mark_svg(path: &str) -> String {
@@ -316,7 +298,7 @@ impl AssetSource for Assets {
             .strip_prefix("icon/")
             .and_then(|p| p.strip_suffix(".svg"))
         {
-            Icon::by_name(name).map(|i| glyph_svg(i.glyph()))
+            Icon::by_name(name).map(|i| icon_svg(i.svg_body()))
         } else {
             match path {
                 "provider/claude.svg" => Some(mark_svg(CLAUDE)),
@@ -342,12 +324,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_glyph_has_25_dots_and_a_unique_name() {
+    fn every_icon_has_a_unique_name_and_svg() {
         let mut names: Vec<_> = Icon::ALL.iter().map(|i| i.name()).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), Icon::ALL.len());
-        assert!(Icon::ALL.iter().all(|i| i.glyph().len() == 25));
+        assert!(Icon::ALL.iter().all(|i| !i.svg_body().is_empty()));
     }
 
     #[test]
@@ -358,6 +340,6 @@ mod tests {
         assert!(matches!(a.load("provider/oathbreaker.svg"), Ok(Some(_))));
         assert!(matches!(a.load("provider/nanogpt.svg"), Ok(Some(_))));
         assert!(matches!(a.load("icon/nope.svg"), Ok(None)));
-        assert_eq!(glyph_svg(Icon::Plus.glyph()).matches("<circle").count(), 9);
+        assert!(icon_svg(Icon::Plus.svg_body()).contains("stroke=\"black\""));
     }
 }
