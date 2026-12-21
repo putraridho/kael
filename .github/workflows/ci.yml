@@ -6,7 +6,7 @@ on:
   # caches, never another pull request's). List a branch here while pull requests target it;
   # the scope job stops a push run at once if none does any more.
   push:
-    branches: [main]
+    branches: [main, feat/turnout]
   pull_request:
   # Manual runs (Actions → ci → Run workflow) also run the Windows unit tests.
   workflow_dispatch:
@@ -43,6 +43,7 @@ jobs:
       full: ${{ steps.scope.outputs.full }}
       pty: ${{ steps.scope.outputs.pty }}
       run: ${{ steps.scope.outputs.run }}
+      turnout: ${{ steps.scope.outputs.turnout }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,7 +74,16 @@ jobs:
               full=0 pty=0 run=0
             fi
           fi
-          printf 'full=%s\npty=%s\nrun=%s\n' "$full" "$pty" "$run" | tee -a "$GITHUB_OUTPUT"
+          # Turnout (turnout/, its own workspace) builds on the engine: it is checked when it, the
+          # engine or the toolchain changed, and on every full run.
+          turnout=$run
+          if [ "$run" = 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(git merge-base HEAD "$JEV_SCOPE_BASE")
+            git diff --name-only "$base" HEAD \
+              | grep -qE '^(turnout/|crates/|Cargo\.lock|rust-toolchain|\.github/workflows/ci\.yml|\.github/actions/)' \
+              || turnout=0
+          fi
+          printf 'full=%s\npty=%s\nrun=%s\nturnout=%s\n' "$full" "$pty" "$run" "$turnout" | tee -a "$GITHUB_OUTPUT"
       - if: steps.scope.outputs.run == '1'
         run: scripts/check.sh
         env:
@@ -118,6 +128,39 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/rust
       - run: scripts/check.sh
+
+  turnout:
+    # The desktop app: its own Cargo workspace, so the engine jobs above never build it.
+    name: turnout (ubuntu-latest)
+    needs: scope
+    if: needs.scope.outputs.turnout == '1'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: turnout
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux system libraries
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev
+      - uses: ./.github/actions/rust
+        with:
+          key: turnout
+          workspaces: turnout -> target
+      # Some tests make git repositories.
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      - name: Lint
+        run: |
+          cargo clippy --locked -p turnout -p turnout-core --all-targets
+          cargo clippy --locked -p turnout -p turnout-core --all-targets --features turnout/demo
+      - name: Tests
+        run: cargo test --locked -p turnout -p turnout-core
 
   macos:
     # Cross-check Apple Silicon on the same Intel runner image as release.yml so this
