@@ -2,7 +2,7 @@
 # turnout/ (package.sh runs it from there). Version, license and description come from
 # crates/app/Cargo.toml, which takes them from [workspace.package].
 name = "turnout"
-summary = "jev-code in a window"
+summary = "Kael in a window"
 release = "1"
 auto-req = "disabled"
 assets = [

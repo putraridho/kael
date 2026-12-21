@@ -86,7 +86,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
-            Page::Shared => "Shared with jev-code",
+            Page::Shared => "Shared with Kael",
             Page::Shortcuts => "Shortcuts",
             Page::WhatsNew => "What's new",
             Page::About => "About",
@@ -471,11 +471,11 @@ fn shared(t: Type) -> impl IntoElement {
         .flex_col()
         .gap(t.len(18.0))
         .child(note(
-            "Turnout is jev-code in a window. These are jev-code's own settings, so the terminal and this window always agree. Change them in either place.",
+            "Turnout is Kael in a window. These are Kael's own settings, so the terminal and this window always agree. Change them in either place.",
             t,
         ))
         .child(row("Sessions", "Every session started here or in the terminal shows in both, within two seconds.", t))
-        .child(row("Mode and model pins", "The mode menu and the model menu under the message box set the same mode and pins as jev-code.", t))
+        .child(row("Mode and model pins", "The mode menu and the model menu under the message box set the same mode and pins as Kael.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
 }
 
@@ -514,7 +514,7 @@ fn shortcuts(t: Type) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(t.len(12.0))
-        .child(note("Everything here also has a button. jev-code's slash commands are menus and buttons in this window.", t))
+        .child(note("Everything here also has a button. Kael's slash commands are menus and buttons in this window.", t))
         .child(list)
 }
 
@@ -561,7 +561,7 @@ fn whats_new(t: Type) -> impl IntoElement {
         .gap(t.len(4.0))
         .mt(-t.len(14.0))
         .child(note(
-            "Read from jev-code's changelog, so there's nothing to keep up by hand.",
+            "Read from Kael's changelog, so there's nothing to keep up by hand.",
             t,
         ))
         .child(list)
@@ -574,7 +574,7 @@ fn about(t: Type) -> impl IntoElement {
         .gap(t.len(6.0))
         .child(heading("Turnout"))
         .child(note(
-            "jev-code in a window: the same engine, sessions and settings as the terminal.",
+            "Kael in a window: the same engine, sessions and settings as the terminal.",
             t,
         ))
         .child(

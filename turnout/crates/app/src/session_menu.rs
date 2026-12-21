@@ -150,7 +150,7 @@ impl Workspace {
             .child(
                 pin.render(t)
                     .tooltip(crate::tooltip::text(
-                        "Pinned sessions stay at the top here and in jev-code",
+                        "Pinned sessions stay at the top here and in Kael",
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -162,7 +162,7 @@ impl Workspace {
             .child(
                 tag.render(t)
                     .tooltip(crate::tooltip::text(
-                        "The same tags as jev-code's /sessions tag",
+                        "The same tags as Kael's /sessions tag",
                     ))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.menu = None;
@@ -215,7 +215,7 @@ impl Workspace {
                     .lead(lead(Icon::Terminal))
                     .render(t)
                     .tooltip(crate::tooltip::text(
-                        "Opens jev-code in this folder, on its latest session",
+                        "Opens Kael in this folder, on its latest session",
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
@@ -227,7 +227,7 @@ impl Workspace {
                 archive
                     .render(t)
                     .tooltip(crate::tooltip::text(
-                        "Takes it off the list. jev-code's /sessions can bring it back.",
+                        "Takes it off the list. Kael's /sessions can bring it back.",
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -298,7 +298,7 @@ impl Workspace {
                     let folder = self.session.folder.clone();
                     self.open(folder, None, cx);
                     self.notice = Some(format!(
-                        "Archived \u{201c}{title}\u{201d}. jev-code's /sessions can bring it back."
+                        "Archived \u{201c}{title}\u{201d}. Kael's /sessions can bring it back."
                     ));
                 }
                 self.reload_saved(cx);

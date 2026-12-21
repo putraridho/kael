@@ -183,7 +183,7 @@ impl Workspace {
             .border_1()
             .border_color(Palette::line())
             .text_color(Palette::text2())
-            .child("Ask for anything in this folder. Turnout runs on jev-code, so the terminal sees this session too.")
+            .child("Ask for anything in this folder. Turnout runs on Kael, so the terminal sees this session too.")
             .when(!self.providers.is_empty(), |d| d.child(list))
     }
 
@@ -477,9 +477,18 @@ impl Workspace {
                 },
             );
         if failed > 0 {
+            let all_moved_past = turn
+                .steps
+                .iter()
+                .enumerate()
+                .all(|(i, s)| s.state != StepState::Failed || turn.moved_past(i));
             head = head.child(
                 div()
-                    .text_color(Palette::failed())
+                    .text_color(if all_moved_past {
+                        Palette::muted()
+                    } else {
+                        Palette::failed()
+                    })
                     .child(format!("{failed} failed")),
             );
         }
@@ -529,7 +538,7 @@ impl Workspace {
         }
         for &i in &fold.shown {
             if let Some(step) = turn.steps.get(i) {
-                rows = rows.child(step_row(i + 1, step, t));
+                rows = rows.child(step_row(i + 1, step, turn.moved_past(i), t));
             }
         }
         div()
@@ -601,7 +610,10 @@ fn step_label(label: &str, color: Hsla, t: Type) -> Div {
         })
 }
 
-fn step_row(number: usize, step: &Step, t: Type) -> Div {
+/// One step. A failed step shows the end of its output; once the turn has moved past it (the
+/// AI fixed its mistake and went on) only the last line stays, quiet, so a slip it recovered
+/// from doesn't fill the turn in red.
+fn step_row(number: usize, step: &Step, moved_past: bool, t: Type) -> Div {
     let (mark, color): (gpui::AnyElement, Hsla) = match step.state {
         StepState::Running => (
             crate::ui::dot(Some(Palette::text().into())).into_any_element(),
@@ -656,7 +668,19 @@ fn step_row(number: usize, step: &Step, t: Type) -> Div {
     }
     let mut row = div().flex().flex_col().child(line);
     if step.state == StepState::Failed && !step.output.is_empty() {
-        row = row.child(log_block(&step.output, true, t));
+        row = match step.output.lines().rev().find(|l| !l.trim().is_empty()) {
+            Some(last) if moved_past => row.child(
+                div()
+                    .ml(t.len(54.0))
+                    .min_w_0()
+                    .truncate()
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .text_color(Palette::muted())
+                    .child(last.trim().to_owned()),
+            ),
+            _ => row.child(log_block(&step.output, true, t)),
+        };
     }
     row
 }
@@ -1063,7 +1087,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut col = div().flex().flex_col().min_w_0().gap(t.len(10.0));
-        let blocks = blocks(text);
+        // While it streams, the last line can stop inside a marker (`**[QAD-204](https://lin`);
+        // close it for now so the words show, not the half-written marks.
+        let blocks = if streaming {
+            blocks(&crate::prose::closed_for_now(text))
+        } else {
+            blocks(text)
+        };
         let last = blocks.len().saturating_sub(1);
         let caret_inline =
             streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item { .. }));

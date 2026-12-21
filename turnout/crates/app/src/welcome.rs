@@ -99,9 +99,9 @@ impl Workspace {
         for (i, p) in self.providers.iter().enumerate() {
             let right: Div = if p.ready {
                 let plan = if p.detail.is_empty() {
-                    "from jev-code".to_owned()
+                    "from Kael".to_owned()
                 } else {
-                    format!("{} \u{b7} from jev-code", p.detail)
+                    format!("{} \u{b7} from Kael", p.detail)
                 };
                 div()
                     .text_size(t.small())
@@ -111,7 +111,7 @@ impl Workspace {
                 div()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child(format!("{}. Sign in from jev-code", p.detail))
+                    .child(format!("{}. Sign in from Kael", p.detail))
             };
             let mark = if p.ready {
                 icon::provider(&p.id, t.icon(), Palette::text()).into_any_element()
@@ -153,9 +153,9 @@ impl Workspace {
             );
         }
         let found = match ready {
-            0 => "No sign-ins found in jev-code yet".to_owned(),
-            1 => "Found 1 sign-in from jev-code".to_owned(),
-            n => format!("Found {n} sign-ins from jev-code"),
+            0 => "No sign-ins found in Kael yet".to_owned(),
+            1 => "Found 1 sign-in from Kael".to_owned(),
+            n => format!("Found {n} sign-ins from Kael"),
         };
 
         // 2. Folder.
@@ -350,7 +350,7 @@ impl Workspace {
                         .gap(t.len(8.0))
                         .child(div().font_family(face::SERIF).text_size(t.headline()).child("Welcome to Turnout"))
                         .child(div().text_color(Palette::text2()).child(
-                            "jev-code in a window. It uses the same sessions, sign-ins and settings as jev-code in your terminal, so most of this is already filled in.",
+                            "Kael in a window. It uses the same sessions, sign-ins and settings as Kael in your terminal, so most of this is already filled in.",
                         )),
                 )
                 .child(step(
@@ -368,9 +368,9 @@ impl Workspace {
                     "3",
                     "When the AI wants to do something",
                     Some(if self.session.mode == Mode::Plan {
-                        "jev-code is in plan mode; pick one to change it".into()
+                        "Kael is in plan mode; pick one to change it".into()
                     } else {
-                        "Same choice as jev-code's mode".into()
+                        "Same choice as Kael's mode".into()
                     }),
                     div()
                         .flex()

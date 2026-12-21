@@ -1,7 +1,24 @@
 # Turnout changelog
 
-Turnout is jev-code in a desktop window. It uses jev-code's engine, sessions, sign-ins and
-settings, so the terminal and the window work on the same things.
+Turnout is Kael (formerly jev-code) in a desktop window. It uses Kael's engine, sessions,
+sign-ins and settings, so the terminal and the window work on the same things.
+
+## Unreleased
+
+- **A streaming line cut off inside a marker shows its words.** While an answer streams, a last
+  line that stops inside bold text, code or a link (`**[QAD-204](https://lin`) shows the words
+  so far, formatted, instead of the half-written marks.
+- **Quieter steps.** The "auto-allowed" lines that repeated each tool call's whole input (a JSON
+  object or a whole Python script) are gone, since the step list shows the call. A call to a
+  connected tool reads as "Use linear · list_issues" when the engine names the server and tool,
+  and a long script shows on one line. A failed step the AI then moved past keeps only its last
+  line, in grey, and the "1 failed" count turns grey with it.
+- **Says Kael, not jev-code.** The new-session card, settings, the session menu and the
+  installers' descriptions use the new name, and "Open in terminal" runs `kael -c`.
+- **Plan use is never from before a reset.** A plan reading whose window has reset since it came
+  in (which showed as "resets now" beside an old share) is left out, and Turnout asks the engine
+  for its freshest reading. The Cost fold shows the tokens spent ("48k tokens") instead of the
+  time, which read like a cost.
 
 ## 0.1.0
 
