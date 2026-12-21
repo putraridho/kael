@@ -61,3 +61,62 @@ fn the_ai_can_ask_through_a_desktop_window() {
     let answer = kael_embed::QuestionAnswer::Picked { labels: vec!["Yes".into()], other: None };
     let _: kael_embed::QuestionReply = Box::pin(async move { vec![answer] });
 }
+
+#[test]
+fn the_desktop_live_session_exports_keep_their_signatures() {
+    use kael_embed::live;
+    use std::path::Path;
+    let _: fn(&Path, &Path, Option<&Path>, &str, &str, u64) = live::begin_in;
+    let _: fn(&Path, &str) = live::doing;
+    let _: fn(&Path, &str) = live::routed;
+    let _: fn(&Path) = live::end;
+    let _ = |state: &Path, session: &Path| -> Option<live::Marker> { live::running_elsewhere(state, session, &live::marker_alive) };
+    let _: fn(&live::Marker) -> bool = live::marker_alive;
+    let _: fn(u32) -> bool = live::process_alive;
+    let _: (&str, &str) = (live::TERMINAL, live::DESKTOP);
+    let _: fn(&Path, &str, Option<&Path>, u64) = live::announce;
+    let _: fn(&Path) = live::leave;
+    let _ = |state: &Path| -> Vec<live::Open> { live::others(state, &live::open_alive) };
+    let _ = |state: &Path, session: &Path| -> Vec<live::Open> { live::open_elsewhere(state, session, &live::open_alive) };
+    let _: fn(&live::Open) -> bool = live::open_alive;
+    let _: fn(&Path, u32, u64) -> Vec<live::OpenAsk> = live::posted;
+    let _: fn(&Path, &live::AskId, &live::RemoteAnswer) -> bool = live::give;
+    let ask = live::AskId { pid: 1, n: 2 };
+    let _: fn(&live::AskId) -> String = live::AskId::stem;
+    let _ = |open: live::OpenAsk| -> (live::AskId, live::AskKind, u64) { (open.id, open.kind, open.asked_ms) };
+    let _ = |q: live::AskedQuestion| -> (String, Vec<String>, bool) { (q.text, q.choices, q.multi) };
+    assert_eq!(ask.stem(), "1-2");
+}
+
+#[test]
+fn the_desktop_team_prefs_and_canned_exports_keep_their_signatures() {
+    use kael_embed::{canned, prefs, team};
+    use std::path::Path;
+    let _: fn(&Path, &Path, &str, u64) -> team::Team = team::conversation_team;
+    let _ = |t: team::Team| -> (Vec<team::TeamWorker>, Vec<team::TeamAttempt>) { (t.open, t.attempts) };
+    let _ = |w: team::TeamWorker| {
+        let team::TeamWorker { worker_id, provider, model, part, state, activity, merged, created_ms, took_over } = w;
+        let _: [String; 4] = [worker_id, provider, model, part];
+        let _: (team::WorkerState, Option<String>, usize, u64, Option<team::TookOver>) = (state, activity, merged, created_ms, took_over);
+    };
+    let _ = |a: team::TeamAttempt| {
+        let team::TeamAttempt { worker_id, provider, model, part, ok, error, wall_ms, started_ms, files_changed } = a;
+        let _: [Option<String>; 3] = [worker_id, part, error];
+        let _: (String, String, bool, u64, u64, Vec<String>) = (provider, model, ok, wall_ms, started_ms, files_changed);
+    };
+    let _ = |t: team::TookOver| -> (String, String) { (t.worker_id, t.provider) };
+    let _: [team::WorkerState; 5] = [team::WorkerState::Starting, team::WorkerState::Running, team::WorkerState::Done, team::WorkerState::Failed, team::WorkerState::Stopped];
+    let _ = |state: &Path| -> std::io::Result<()> { prefs::save_mode_with(&prefs::SystemHost, state, kael_embed::Mode::Edit) };
+    let _: fn(&Path, prefs::Flag, bool) -> std::io::Result<()> = prefs::save_flag;
+    let _: fn(&Path, &kael_embed::Pin) -> std::io::Result<()> = prefs::save_pin;
+    let _: fn(&Path, kael_embed::EffortSetting) -> std::io::Result<()> = prefs::save_effort;
+    let _: fn(&Path, &prefs::VerifyMode) -> std::io::Result<()> = prefs::save_verify;
+    let _: fn(Option<&str>) -> String = canned::commit_prompt;
+    let _: fn(Option<&str>, Option<&str>, Option<&str>) -> String = canned::pr_prompt;
+    let _: fn(&str) -> String = canned::compact_note;
+    let _: fn(&Path) -> Option<String> = canned::current_branch;
+    let _: fn() = kael_embed::serve_question_tool_if_asked;
+    let _: fn(&mut kael_embed::Engine) -> Option<Vec<kael_embed::SavedTurn>> = kael_embed::follow_session;
+    let _: fn(kael_embed::ProviderId, &str) -> Option<u64> = kael_embed::model_context_window;
+    let _: fn(&str) -> Option<String> = kael_embed::clean_tag;
+}
