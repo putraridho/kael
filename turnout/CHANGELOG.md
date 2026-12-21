@@ -5,6 +5,7 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Cards and menus that match.** Approval, question and form cards share one layout with one main button, disabled buttons look disabled, menus have a visible shadow, corners follow one scale and What's new shows formatted text. The model line says plainly why a model was picked (the details are in Details > Why this model), the usage-limit card says once that Claude hit its limit, which AIs were skipped and when Claude is back, and Details opens in narrow windows.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
   step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
