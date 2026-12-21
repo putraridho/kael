@@ -353,7 +353,7 @@ impl Workspace {
                     }
                 }
                 FieldEvent::Escape => this.end_rename(window, cx),
-                FieldEvent::Changed => {}
+                FieldEvent::Changed | FieldEvent::Files => {}
             },
         );
         let focus = field.read(cx).focus_handle(cx);

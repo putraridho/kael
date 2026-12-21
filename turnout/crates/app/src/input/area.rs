@@ -6,10 +6,12 @@
 //! box around it and listens for [`FieldEvent`]s.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use gpui::px;
 use gpui::{
-    div, point, prelude::*, relative, App, AvailableSpace, Bounds, ClipboardItem, ContentMask,
+    div, point, prelude::*, relative, App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem,
+    ContentMask,
     Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point, ScrollEvent, SharedString, Size,
@@ -193,9 +195,36 @@ pub struct TextArea {
     recalling: Option<usize>,
     /// What was typed before the walk began, back on Down past the newest.
     draft: String,
+    /// Whether pasted files (and images) are handed to the owner instead of pasted as text.
+    takes_files: bool,
+    /// Files pasted and not yet collected.
+    files: Vec<PathBuf>,
 }
 
 impl EventEmitter<FieldEvent> for TextArea {}
+
+/// The files on the clipboard: those copied in Finder, or an image (a screenshot) saved to a
+/// temporary file so it can be attached like any other.
+fn clipboard_files(item: &ClipboardItem) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
+            ClipboardEntry::Image(image) if files.is_empty() => {
+                let ext = image.format.mime_type().rsplit('/').next().unwrap_or("png");
+                let ext = ext.trim_end_matches("+xml");
+                let dir = std::env::temp_dir().join("turnout-paste");
+                let path = dir.join(format!("pasted-{:016x}.{ext}", image.id));
+                if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, &image.bytes).is_ok()
+                {
+                    files.push(path);
+                }
+            }
+            _ => {}
+        }
+    }
+    files
+}
 
 impl Focusable for TextArea {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -228,7 +257,20 @@ impl TextArea {
             sent: Vec::new(),
             recalling: None,
             draft: String::new(),
+            takes_files: false,
+            files: Vec::new(),
         }
+    }
+
+    /// Has pasted files and images go to the owner (as [`FieldEvent::Files`]) instead of
+    /// being pasted as their paths.
+    pub fn take_pasted_files(&mut self) {
+        self.takes_files = true;
+    }
+
+    /// The files pasted since the last call.
+    pub fn take_files(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.files)
     }
 
     /// Notes a message that was sent, for Up to bring back.
@@ -884,7 +926,18 @@ impl Render for TextArea {
                 }
             }))
             .on_action(cx.listener(|a, _: &Paste, w, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let item = cx.read_from_clipboard();
+                if a.takes_files {
+                    if let Some(item) = &item {
+                        let files = clipboard_files(item);
+                        if !files.is_empty() {
+                            a.files.extend(files);
+                            cx.emit(FieldEvent::Files);
+                            return;
+                        }
+                    }
+                }
+                if let Some(text) = item.and_then(|item| item.text()) {
                     a.edit(w, cx, |l| {
                         l.replace(None, &text);
                         true

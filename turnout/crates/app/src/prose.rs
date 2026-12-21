@@ -1,16 +1,21 @@
-//! The answer's text as blocks: paragraphs with inline code and bold, list items, and fenced
-//! code. Only what jev-code's models write; everything else shows as plain text.
+//! The answer's text as blocks: paragraphs with inline marks, list items, quotes, headings,
+//! tables, images and fenced code. Only what jev-code's models write; everything else shows as
+//! plain text.
 
 use std::ops::Range;
 
-/// A stretch styled inside a line.
+/// A stretch styled inside a line. Marks may overlap: a link can hold bold text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     /// `code`
     Code,
     /// **bold**
     Bold,
-    /// `[label](url)` or bare URL
+    /// *italic*
+    Italic,
+    /// ~~struck~~
+    Strike,
+    /// `[label](url)`, `<url>` or a bare URL
     Link,
 }
 
@@ -27,10 +32,18 @@ pub struct Line {
 pub enum Block {
     /// A paragraph (its lines joined by spaces).
     Para(Line),
-    /// A list item.
-    Item(Line),
-    /// A heading line.
-    Heading(Line),
+    /// A list item: how deep it is nested, its marker (`•`, `1.`, `☐`) and its text.
+    Item {
+        depth: usize,
+        marker: String,
+        line: Line,
+    },
+    /// A heading line, `level` 1 to 6.
+    Heading { level: usize, line: Line },
+    /// A `> quote`.
+    Quote(Line),
+    /// A horizontal rule.
+    Rule,
     /// Fenced code.
     Code(String),
     /// A Markdown table.
@@ -46,12 +59,19 @@ pub enum Block {
 pub fn blocks(text: &str) -> Vec<Block> {
     let mut out = Vec::new();
     let mut para: Vec<&str> = Vec::new();
+    let mut quote: Vec<&str> = Vec::new();
     let mut table: Vec<&str> = Vec::new();
     let mut code: Option<Vec<&str>> = None;
     let flush = |para: &mut Vec<&str>, out: &mut Vec<Block>| {
         if !para.is_empty() {
             out.push(Block::Para(inline(&para.join(" "))));
             para.clear();
+        }
+    };
+    let flush_quote = |quote: &mut Vec<&str>, out: &mut Vec<Block>| {
+        if !quote.is_empty() {
+            out.push(Block::Quote(inline(&quote.join(" "))));
+            quote.clear();
         }
     };
     let flush_table = |table: &mut Vec<&str>, out: &mut Vec<Block>| {
@@ -69,11 +89,12 @@ pub fn blocks(text: &str) -> Vec<Block> {
     };
     for raw in text.lines() {
         let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") {
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             match code.take() {
                 Some(lines) => out.push(Block::Code(lines.join("\n"))),
                 None => {
                     flush(&mut para, &mut out);
+                    flush_quote(&mut quote, &mut out);
                     flush_table(&mut table, &mut out);
                     code = Some(Vec::new());
                 }
@@ -87,36 +108,116 @@ pub fn blocks(text: &str) -> Vec<Block> {
         let end_trimmed = trimmed.trim_end();
         if end_trimmed.starts_with('|') && end_trimmed.matches('|').count() >= 2 {
             flush(&mut para, &mut out);
+            flush_quote(&mut quote, &mut out);
             table.push(end_trimmed);
             continue;
         }
         flush_table(&mut table, &mut out);
-        if let Some((alt, src)) = parse_image_line(trimmed.trim_end()) {
+        if let Some(rest) = end_trimmed.strip_prefix('>') {
+            flush(&mut para, &mut out);
+            let rest = rest.strip_prefix(' ').unwrap_or(rest).trim();
+            if rest.is_empty() {
+                flush_quote(&mut quote, &mut out);
+            } else {
+                quote.push(rest);
+            }
+            continue;
+        }
+        flush_quote(&mut quote, &mut out);
+        if let Some((alt, src)) = parse_image_line(end_trimmed) {
             flush(&mut para, &mut out);
             out.push(Block::Image { alt, src });
         } else if trimmed.is_empty() {
             flush(&mut para, &mut out);
-        } else if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
+        } else if is_rule(end_trimmed) {
             flush(&mut para, &mut out);
-            out.push(Block::Item(inline(rest)));
-        } else if trimmed.starts_with('#') {
+            out.push(Block::Rule);
+        } else if let Some((marker, rest)) = list_marker(end_trimmed) {
             flush(&mut para, &mut out);
-            out.push(Block::Heading(inline(
-                trimmed.trim_start_matches('#').trim(),
-            )));
+            out.push(Block::Item {
+                depth: depth_of(raw),
+                marker,
+                line: inline(rest),
+            });
+        } else if let Some((level, rest)) = heading(end_trimmed) {
+            flush(&mut para, &mut out);
+            out.push(Block::Heading {
+                level,
+                line: inline(rest),
+            });
         } else {
-            para.push(trimmed);
+            para.push(trimmed.trim_end());
         }
     }
     flush(&mut para, &mut out);
+    flush_quote(&mut quote, &mut out);
     flush_table(&mut table, &mut out);
     if let Some(lines) = code {
         out.push(Block::Code(lines.join("\n")));
     }
     out
+}
+
+/// How deep a list line is nested: two spaces (or a tab) per level, at most four levels.
+fn depth_of(raw: &str) -> usize {
+    let width: usize = raw
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum();
+    (width / 2).min(4)
+}
+
+/// `---`, `***` or `___`, spaced or not.
+fn is_rule(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.len() >= 3
+        && ['-', '*', '_']
+            .iter()
+            .any(|m| compact.chars().all(|c| c == *m))
+}
+
+/// A bullet (`- `, `* `, `+ `), a task (`- [ ] `) or a number (`1. `, `1) `); gives the marker to
+/// show and the text after it.
+fn list_marker(line: &str) -> Option<(String, &str)> {
+    for bullet in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(bullet) {
+            let rest = rest.trim_start();
+            if let Some(task) = rest.strip_prefix("[ ] ") {
+                return Some(("☐".to_owned(), task.trim_start()));
+            }
+            if let Some(task) = rest
+                .strip_prefix("[x] ")
+                .or_else(|| rest.strip_prefix("[X] "))
+            {
+                return Some(("☑".to_owned(), task.trim_start()));
+            }
+            return Some(("•".to_owned(), rest));
+        }
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if (1..=9).contains(&digits) {
+        let after = &line[digits..];
+        let rest = after
+            .strip_prefix(". ")
+            .or_else(|| after.strip_prefix(") "))?;
+        return Some((format!("{}.", &line[..digits]), rest.trim_start()));
+    }
+    None
+}
+
+/// `# Title` up to six hashes, then a space.
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.chars().take_while(|c| *c == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = &line[hashes..];
+    if rest.is_empty() {
+        return Some((hashes, ""));
+    }
+    let rest = rest.strip_prefix(' ')?;
+    Some((hashes, rest.trim().trim_end_matches('#').trim_end()))
 }
 
 fn split_cells(row: &str) -> Vec<&str> {
@@ -149,93 +250,63 @@ fn parse_image_line(line: &str) -> Option<(String, String)> {
     (!src.is_empty()).then_some((alt, src))
 }
 
-/// Takes out `code`, **bold**, and `[label](url)` markers, noting where each stretch is.
+/// Takes out the `code`, **bold**, *italic*, ~~strike~~ and `[label](url)` markers, noting where
+/// each stretch is. Marks nest: `**see [the docs](https://x.y)**` is bold and a link.
 pub fn inline(src: &str) -> Line {
     let mut line = Line::default();
+    push_inline(src, &mut line);
+    line
+}
+
+/// What the next marker in a stretch of text is.
+enum Hit<'a> {
+    /// `code`: the text inside, and where the stretch ends.
+    Code { inner: &'a str, end: usize },
+    /// A styled stretch: the text inside, its mark, and where the stretch ends.
+    Styled {
+        inner: &'a str,
+        mark: Mark,
+        end: usize,
+    },
+    /// A link: the label, the target, and where the stretch ends.
+    Link {
+        label: &'a str,
+        url: String,
+        end: usize,
+    },
+    /// A URL shown as it is: `<url>` or bare.
+    Bare { url: &'a str, end: usize },
+}
+
+fn push_inline(src: &str, line: &mut Line) {
     let mut rest = src;
     while !rest.is_empty() {
-        let tick = rest.find('`');
-        let star = rest.find("**");
-        let md_link = find_markdown_link(rest);
-        let bare_url = find_bare_url(rest);
-
-        enum Hit<'a> {
-            Code(usize),
-            Bold(usize),
-            MdLink {
-                at: usize,
-                label: &'a str,
-                url: &'a str,
-                end: usize,
-            },
-            BareUrl {
-                at: usize,
-                url: &'a str,
-                end: usize,
-            },
-        }
-
-        let mut best: Option<Hit<'_>> = None;
-        let pick_pos = |h: &Hit<'_>| match h {
-            Hit::Code(p) | Hit::Bold(p) | Hit::MdLink { at: p, .. } | Hit::BareUrl { at: p, .. } => *p,
+        let Some((at, hit)) = next_hit(rest) else {
+            break;
         };
-        if let Some(p) = tick {
-            best = Some(Hit::Code(p));
-        }
-        if let Some(p) = star {
-            if best.as_ref().is_none_or(|b| p < pick_pos(b)) {
-                best = Some(Hit::Bold(p));
-            }
-        }
-        if let Some((at, label, url, end)) = md_link {
-            if best.as_ref().is_none_or(|b| at < pick_pos(b)) {
-                best = Some(Hit::MdLink { at, label, url, end });
-            }
-        }
-        if let Some((at, url, end)) = bare_url {
-            if best.as_ref().is_none_or(|b| at < pick_pos(b)) {
-                best = Some(Hit::BareUrl { at, url, end });
-            }
-        }
-
-        match best {
-            None => break,
-            Some(Hit::Code(at)) => {
-                let after = &rest[at + 1..];
-                let Some(close) = after.find('`') else {
-                    break;
-                };
-                line.text.push_str(&rest[..at]);
-                let start = line.text.len();
-                line.text.push_str(&after[..close]);
+        line.text.push_str(&rest[..at]);
+        let start = line.text.len();
+        match hit {
+            Hit::Code { inner, end } => {
+                line.text.push_str(inner);
                 line.marks.push((start..line.text.len(), Mark::Code));
-                rest = &after[close + 1..];
+                rest = &rest[end..];
             }
-            Some(Hit::Bold(at)) => {
-                let after = &rest[at + 2..];
-                let Some(close) = after.find("**") else {
-                    break;
-                };
-                line.text.push_str(&rest[..at]);
-                let start = line.text.len();
-                line.text.push_str(&after[..close]);
-                line.marks.push((start..line.text.len(), Mark::Bold));
-                rest = &after[close + 2..];
+            Hit::Styled { inner, mark, end } => {
+                push_inline(inner, line);
+                line.marks.push((start..line.text.len(), mark));
+                rest = &rest[end..];
             }
-            Some(Hit::MdLink { at, label, url, end }) => {
-                line.text.push_str(&rest[..at]);
-                let start = line.text.len();
-                line.text.push_str(label);
+            Hit::Link { label, url, end } => {
+                push_inline(label, line);
                 let range = start..line.text.len();
                 if !range.is_empty() {
                     line.marks.push((range.clone(), Mark::Link));
-                    line.links.push((range, url.to_owned()));
+                    line.links.push((range, url));
                 }
                 rest = &rest[end..];
             }
-            Some(Hit::BareUrl { at, url, end }) => {
-                line.text.push_str(&rest[..at]);
-                let start = line.text.len();
+            Hit::Bare { url, end } => {
                 line.text.push_str(url);
                 let range = start..line.text.len();
                 line.marks.push((range.clone(), Mark::Link));
@@ -245,51 +316,208 @@ pub fn inline(src: &str) -> Line {
         }
     }
     line.text.push_str(rest);
-    line
 }
 
-fn find_markdown_link(src: &str) -> Option<(usize, &str, &str, usize)> {
-    let mut offset = 0;
-    while let Some(rel) = src[offset..].find('[') {
-        let open = offset + rel;
-        let after_open = &src[open + 1..];
-        if let Some(mid) = after_open.find("](") {
-            let label = &after_open[..mid];
-            if !label.contains('\n') && !label.contains('[') {
-                let after_mid = &after_open[mid + 2..];
-                if let Some(close) = after_mid.find(')') {
-                    let url = after_mid[..close].trim();
-                    if url.starts_with("http://")
-                        || url.starts_with("https://")
-                        || url.starts_with("file://")
-                        || url.starts_with("mailto:")
-                    {
-                        let end = open + 1 + mid + 2 + close + 1;
-                        return Some((open, label, url, end));
-                    }
+/// The first marker in `rest` that closes properly, with where it starts. Markers that never close
+/// stay as typed.
+fn next_hit(rest: &str) -> Option<(usize, Hit<'_>)> {
+    let mut prev: Option<char> = None;
+    for (i, c) in rest.char_indices() {
+        let tail = &rest[i..];
+        let hit = match c {
+            '`' => tail[1..].find('`').filter(|n| *n > 0).map(|n| Hit::Code {
+                inner: &tail[1..=n],
+                end: i + n + 2,
+            }),
+            '*' | '_' | '~' => styled_hit(tail, i, prev),
+            '[' => markdown_link(tail).map(|(label, url, len)| Hit::Link {
+                label,
+                url,
+                end: i + len,
+            }),
+            '<' => autolink(tail).map(|(url, len)| Hit::Bare { url, end: i + len }),
+            'h' if tail.starts_with("http://") || tail.starts_with("https://") => {
+                if prev.is_some_and(char::is_alphanumeric) {
+                    None
+                } else {
+                    bare_url(tail).map(|(url, len)| Hit::Bare { url, end: i + len })
                 }
             }
+            _ => None,
+        };
+        if let Some(hit) = hit {
+            return Some((i, hit));
         }
-        offset = open + 1;
+        prev = Some(c);
     }
     None
 }
 
-fn find_bare_url(src: &str) -> Option<(usize, &str, usize)> {
-    let pos = match (src.find("https://"), src.find("http://")) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => return None,
+/// `**bold**`, `__bold__`, `*italic*`, `_italic_` or `~~strike~~` at the start of `tail`.
+fn styled_hit(tail: &str, at: usize, prev: Option<char>) -> Option<Hit<'_>> {
+    let c = tail.chars().next()?;
+    let double = tail.starts_with(&format!("{c}{c}"));
+    if c == '~' && !double {
+        return None;
+    }
+    // Word_with_underscores and 2*3*4 stay as typed.
+    if c == '_' && prev.is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let width = if double { 2 } else { 1 };
+    let body = &tail[width..];
+    if body.chars().next().is_none_or(char::is_whitespace) {
+        return None;
+    }
+    let close = find_close(body, c, double)?;
+    let inner = &body[..close];
+    if inner.is_empty() || inner.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let end_in_tail = width + close + width;
+    if c == '_' {
+        let after = tail[end_in_tail..].chars().next();
+        if after.is_some_and(char::is_alphanumeric) {
+            return None;
+        }
+    }
+    let mark = match (c, double) {
+        ('~', _) => Mark::Strike,
+        (_, true) => Mark::Bold,
+        (_, false) => Mark::Italic,
     };
-    let tail = &src[pos..];
-    let raw_end = tail
-        .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\''))
-        .unwrap_or(tail.len());
-    let mut url = &tail[..raw_end];
-    while let Some(trimmed) = url.strip_suffix(['.', ',', ';', ':', '!']) {
+    Some(Hit::Styled {
+        inner,
+        mark,
+        end: at + end_in_tail,
+    })
+}
+
+/// Where the closing run of `c` is in `body`: two of them when `double`, else one on its own.
+/// Code spans inside are skipped over.
+fn find_close(body: &str, c: char, double: bool) -> Option<usize> {
+    let mut chars = body.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        if ch == '`' {
+            // Jump over a code span so its stars do not close the stretch.
+            if let Some(n) = body[i + 1..].find('`') {
+                let skip_to = i + 1 + n;
+                while chars.peek().is_some_and(|(j, _)| *j <= skip_to) {
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        if ch != c {
+            continue;
+        }
+        let next_same = body[i + 1..].starts_with(c);
+        if double {
+            if next_same {
+                return Some(i);
+            }
+        } else if !next_same && !body[..i].ends_with(char::is_whitespace) {
+            return Some(i);
+        } else if next_same {
+            // A `**` inside an italic stretch: step over both stars.
+            chars.next();
+        }
+    }
+    None
+}
+
+/// `[label](target)` at the start of `tail`: the label, where it opens (an absolute path opens as
+/// a file), and how long the whole link is. A target that opens nothing is left as typed.
+fn markdown_link(tail: &str) -> Option<(&str, String, usize)> {
+    let after_open = &tail[1..];
+    let mut depth = 0usize;
+    let mut mid = None;
+    for (i, c) in after_open.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            ']' => {
+                mid = Some(i);
+                break;
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    let mid = mid?;
+    let label = &after_open[..mid];
+    let target = after_open[mid + 1..].strip_prefix('(')?;
+    let mut parens = 0usize;
+    let mut close = None;
+    for (i, c) in target.char_indices() {
+        match c {
+            '(' => parens += 1,
+            ')' if parens > 0 => parens -= 1,
+            ')' => {
+                close = Some(i);
+                break;
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    let close = close?;
+    // `[x](url "title")`: the title is dropped.
+    let url = target[..close].split_whitespace().next().unwrap_or("");
+    let url = url.trim_matches(['<', '>']);
+    let url = if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("file://")
+        || url.starts_with("mailto:")
+    {
+        url.to_owned()
+    } else if url.starts_with('/') {
+        format!("file://{url}")
+    } else {
+        return None;
+    };
+    let len = 1 + mid + 2 + close + 1;
+    Some((label, url, len))
+}
+
+/// `<https://x.y>` or `<name@host>` at the start of `tail`.
+fn autolink(tail: &str) -> Option<(&str, usize)> {
+    let close = tail.find('>')?;
+    let inner = &tail[1..close];
+    let looks_like_url = inner.starts_with("http://") || inner.starts_with("https://");
+    (looks_like_url && !inner.contains(char::is_whitespace)).then_some((inner, close + 1))
+}
+
+/// A bare `http(s)://` address at the start of `tail`, without the punctuation that ends a
+/// sentence after it.
+fn bare_url(tail: &str) -> Option<(&str, usize)> {
+    let mut parens = 0usize;
+    let mut end = tail.len();
+    for (i, c) in tail.char_indices() {
+        match c {
+            c if c.is_whitespace() => {
+                end = i;
+                break;
+            }
+            '<' | '>' | '"' | '\'' | '`' | ']' => {
+                end = i;
+                break;
+            }
+            '(' => parens += 1,
+            ')' if parens == 0 => {
+                end = i;
+                break;
+            }
+            ')' => parens -= 1,
+            _ => {}
+        }
+    }
+    let mut url = &tail[..end];
+    while let Some(trimmed) = url.strip_suffix(['.', ',', ';', ':', '!', '?']) {
         url = trimmed;
     }
-    (!url.is_empty()).then_some((pos, url, pos + url.len()))
+    let scheme = if url.starts_with("https://") { 8 } else { 7 };
+    (url.len() > scheme).then_some((url, url.len()))
 }
 
 #[cfg(test)]
@@ -306,6 +534,47 @@ mod tests {
     #[test]
     fn an_unclosed_marker_stays_as_typed() {
         assert_eq!(inline("a `b").text, "a `b");
+        assert_eq!(inline("a **b").text, "a **b");
+        assert_eq!(inline("2 * 3 * 4").text, "2 * 3 * 4");
+        assert_eq!(inline("snake_case_name").text, "snake_case_name");
+    }
+
+    #[test]
+    fn marks_nest() {
+        let l = inline("**run `cargo` now**");
+        assert_eq!(l.text, "run cargo now");
+        assert!(l.marks.contains(&(4..9, Mark::Code)));
+        assert!(l.marks.contains(&(0..13, Mark::Bold)));
+
+        let l = inline("**see [the docs](https://x.y/a_(b))**");
+        assert_eq!(l.text, "see the docs");
+        assert_eq!(l.links, vec![(4..12, "https://x.y/a_(b)".to_owned())]);
+        assert!(l.marks.contains(&(0..12, Mark::Bold)));
+    }
+
+    #[test]
+    fn italic_and_strike() {
+        let l = inline("a *b* and _c_ and ~~d~~");
+        assert_eq!(l.text, "a b and c and d");
+        assert_eq!(
+            l.marks,
+            vec![(2..3, Mark::Italic), (8..9, Mark::Italic), (14..15, Mark::Strike)]
+        );
+    }
+
+    #[test]
+    fn autolinks_and_bare_urls() {
+        let l = inline("Go to <https://a.io/x> or https://b.io/y, then (https://c.io/z).");
+        assert_eq!(l.text, "Go to https://a.io/x or https://b.io/y, then (https://c.io/z).");
+        let urls: Vec<_> = l.links.iter().map(|(_, u)| u.as_str()).collect();
+        assert_eq!(urls, ["https://a.io/x", "https://b.io/y", "https://c.io/z"]);
+    }
+
+    #[test]
+    fn absolute_paths_open_as_files_and_relative_ones_stay_text() {
+        let l = inline("[a](/tmp/a.rs) [b](src/b.rs)");
+        assert_eq!(l.text, "a [b](src/b.rs)");
+        assert_eq!(l.links, vec![(0..1, "file:///tmp/a.rs".to_owned())]);
     }
 
     #[test]
@@ -314,6 +583,47 @@ mod tests {
         assert_eq!(b.len(), 4);
         assert!(matches!(&b[0], Block::Para(l) if l.text == "One two"));
         assert!(matches!(&b[2], Block::Code(c) if c == "let x = 1;"));
+    }
+
+    #[test]
+    fn lists_keep_numbers_nesting_and_tasks() {
+        let b = blocks("1. first\n2) second\n  - nested\n- [x] done\n- [ ] todo");
+        let items: Vec<_> = b
+            .iter()
+            .map(|b| match b {
+                Block::Item {
+                    depth,
+                    marker,
+                    line,
+                } => (*depth, marker.as_str(), line.text.as_str()),
+                other => panic!("expected item, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (0, "1.", "first"),
+                (0, "2.", "second"),
+                (1, "•", "nested"),
+                (0, "☑", "done"),
+                (0, "☐", "todo"),
+            ]
+        );
+    }
+
+    #[test]
+    fn headings_quotes_and_rules() {
+        let b = blocks("## Title\n> one\n> two\n\n---\ntext");
+        assert!(matches!(&b[0], Block::Heading { level: 2, line } if line.text == "Title"));
+        assert!(matches!(&b[1], Block::Quote(l) if l.text == "one two"));
+        assert_eq!(b[2], Block::Rule);
+        assert!(matches!(&b[3], Block::Para(l) if l.text == "text"));
+    }
+
+    #[test]
+    fn a_hash_without_a_space_is_text() {
+        let b = blocks("#hashtag");
+        assert!(matches!(&b[0], Block::Para(l) if l.text == "#hashtag"));
     }
 
     #[test]

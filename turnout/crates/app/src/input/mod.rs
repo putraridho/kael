@@ -18,6 +18,8 @@ pub enum FieldEvent {
     Submit,
     /// Escape.
     Escape,
+    /// Files were pasted; the owner collects them with [`TextArea::take_files`].
+    Files,
 }
 
 /// The colours the text area paints with, from Turnout's palette.

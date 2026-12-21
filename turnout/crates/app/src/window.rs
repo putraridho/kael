@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    actions, div, prelude::*, px, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
 };
@@ -230,6 +231,7 @@ impl Workspace {
         });
         let composer = cx.new(|cx| {
             let mut area = TextArea::new("Ask anything…", None, cx);
+            area.take_pasted_files();
             area.set_height(
                 Height {
                     min: px(20.0),
@@ -263,6 +265,10 @@ impl Workspace {
                 |this, _, event: &FieldEvent, window, cx| match event {
                     FieldEvent::Submit => this.submit(window, cx),
                     FieldEvent::Escape => this.stop(cx),
+                    FieldEvent::Files => {
+                        let files = this.composer.update(cx, |c, _| c.take_files());
+                        this.attach_paths(files, cx);
+                    }
                     FieldEvent::Changed => {
                         this.command_at = 0;
                         let text = this.composer.read(cx).text().to_owned();
@@ -819,18 +825,18 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
-                let _ = this.update(cx, |this, cx| {
-                    for p in paths {
-                        let p = p.display().to_string();
-                        if !this.attachments.contains(&p) {
-                            this.attachments.push(p);
-                        }
-                    }
-                    cx.notify();
-                });
+                let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
             }
         })
         .detach();
+    }
+
+    /// Adds files dropped, pasted or picked to the next message, each once. Folders are
+    /// skipped: only files can be attached.
+    pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if add_files(&mut self.attachments, paths) {
+            cx.notify();
+        }
     }
 
     fn new_session(&mut self, _: &NewSession, _: &mut Window, cx: &mut Context<Self>) {
@@ -942,6 +948,9 @@ impl Render for Workspace {
                     }
                 }),
             )
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                this.attach_paths(dropped.paths().to_vec(), cx);
+            }))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::escape))
@@ -1262,9 +1271,39 @@ impl Workspace {
     }
 }
 
+/// Adds the files among `paths` to `list`, each once and in order; folders and missing paths
+/// are skipped. True when the list changed.
+fn add_files(list: &mut Vec<String>, paths: Vec<PathBuf>) -> bool {
+    let before = list.len();
+    for p in paths {
+        if !p.is_file() {
+            continue;
+        }
+        let p = p.display().to_string();
+        if !list.contains(&p) {
+            list.push(p);
+        }
+    }
+    list.len() != before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_attach_once_and_folders_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("turnout-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let mut list = Vec::new();
+        assert!(add_files(&mut list, vec![file.clone(), dir.clone(), dir.join("gone")]));
+        assert_eq!(list, vec![file.display().to_string()]);
+        assert!(!add_files(&mut list, vec![file]));
+        assert_eq!(list.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn panel_resize_respects_direction_and_bounds() {

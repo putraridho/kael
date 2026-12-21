@@ -882,33 +882,52 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
 /// `cursor` is set a caret block after the last word while the answer streams.
 pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
     let mut text = line.text.clone();
-    let mut highlights = line
+    // Marks can overlap (a link inside bold), so cut the text at every mark edge and give each
+    // piece the styles of all the marks that cover it.
+    let mut edges: Vec<usize> = line
         .marks
         .iter()
-        .map(|(range, mark)| {
-            let style = match mark {
-                Mark::Code => HighlightStyle {
-                    background_color: Some(Palette::raised().into()),
-                    color: Some(Palette::text().into()),
-                    ..Default::default()
-                },
-                Mark::Bold => HighlightStyle {
-                    font_weight: Some(FontWeight::MEDIUM),
-                    ..Default::default()
-                },
-                Mark::Link => HighlightStyle {
-                    color: Some(Palette::text().into()),
-                    underline: Some(gpui::UnderlineStyle {
+        .flat_map(|(r, _)| [r.start, r.end])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut highlights = Vec::new();
+    for pair in edges.windows(2) {
+        let piece = pair[0]..pair[1];
+        let mut style = HighlightStyle::default();
+        let mut covered = false;
+        for (range, mark) in &line.marks {
+            if range.start > piece.start || range.end < piece.end {
+                continue;
+            }
+            covered = true;
+            match mark {
+                Mark::Code => {
+                    style.background_color = Some(Palette::raised().into());
+                    style.color = Some(Palette::text().into());
+                }
+                Mark::Bold => style.font_weight = Some(FontWeight::MEDIUM),
+                Mark::Italic => style.font_style = Some(gpui::FontStyle::Italic),
+                Mark::Strike => {
+                    style.strikethrough = Some(gpui::StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(Palette::muted().into()),
+                    });
+                }
+                Mark::Link => {
+                    style.color = Some(Palette::text().into());
+                    style.underline = Some(gpui::UnderlineStyle {
                         thickness: px(1.0),
                         color: Some(Palette::muted().into()),
                         wavy: false,
-                    }),
-                    ..Default::default()
-                },
-            };
-            (range.clone(), style)
-        })
-        .collect::<Vec<_>>();
+                    });
+                }
+            }
+        }
+        if covered {
+            highlights.push((piece, style));
+        }
+    }
     if cursor {
         let start = text.len() + 1;
         text.push_str("   ");
@@ -1047,22 +1066,43 @@ impl Workspace {
         let blocks = blocks(text);
         let last = blocks.len().saturating_sub(1);
         let caret_inline =
-            streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item(_)));
+            streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item { .. }));
         let base = turn_index.saturating_mul(10_000);
         for (i, block) in blocks.into_iter().enumerate() {
             let cursor = caret_inline && i == last;
             let bid = base + i;
             col = col.child(match block {
                 Block::Para(line) => div().min_w_0().child(styled_el(("prose", bid), &line, cursor)),
-                Block::Heading(line) => div()
+                Block::Heading { level, line } => div()
                     .min_w_0()
+                    .when(level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
+                    .when(level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
                     .font_weight(FontWeight::MEDIUM)
                     .child(styled_el(("prose", bid), &line, false)),
-                Block::Item(line) => div()
+                Block::Quote(line) => div()
+                    .min_w_0()
+                    .pl(t.len(12.0))
+                    .border_l_2()
+                    .border_color(Palette::line())
+                    .text_color(Palette::text2())
+                    .child(styled_el(("prose", bid), &line, false)),
+                Block::Rule => div().h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
+                Block::Item {
+                    depth,
+                    marker,
+                    line,
+                } => div()
                     .flex()
                     .min_w_0()
                     .gap(t.len(8.0))
-                    .child(div().flex_none().text_color(Palette::muted()).child("•"))
+                    .pl(t.len(18.0 * depth as f32))
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(t.len(12.0))
+                            .text_color(Palette::muted())
+                            .child(marker),
+                    )
                     .child(
                         div()
                             .flex_1()
