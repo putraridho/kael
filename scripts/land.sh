@@ -57,3 +57,5 @@ if ! git merge-base --is-ancestor origin/main HEAD; then
 fi
 git push origin "HEAD:main"
 echo "Landed $branch on main."
+# target/ only grows: drop what cargo will not reuse. Never fails a landing.
+scripts/prune-target.sh || true

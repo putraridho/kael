@@ -8,7 +8,7 @@ Kael: a Rust workspace (edition 2021, Rust 1.83+) with two products. `kael` is a
 - Test helpers another crate's tests need are compiled under `#[cfg(any(test, feature = "testing"))]`; a crate's dev-dependencies turn on its upstream crates' `testing` feature.
 - The root package `kael` (`src/lib.rs`) is a facade (`pub use kael_<context> as <context>;`) plus the binaries in `src/bin/`: thin entry points. `code` = kael, `gateway` = kael-claude's gateway, `ask`, `chat`, `route`, `tune`, `orch_tune`, `delegate_mcp`.
 - `tests/`: integration tests (`architecture.rs`: the context map, the layer rule and domain purity; `perf_budget.rs`; `fixtures/`, `golden/`). Most tests are unit tests inside the crates.
-- `scripts/`: `install.sh`, `cached-test.sh`, `check.sh`, `land.sh` and the release shell scripts.
+- `scripts/`: `install.sh`, `cached-test.sh`, `check.sh`, `land.sh`, `prune-target.sh` and the release shell scripts.
 - `xtask/`: the repository's own tooling in Rust, its own small Cargo workspace (not a root-workspace member), run as `cargo xtask <command>` (`cargo xtask help` lists them): `gate-scope`, `pty` (terminal UX suite), `drive`, `acp-test`, `budget`, `move-check`, `parity`, `comment-policy`, `feature-map`, `arch-ratchet`, `bench`, `baseline`, `orch-report`, `provider-eval`, `task-type-accuracy`. Each command's tests are unit tests in its module. The repository needs no Python.
 - `mods/kael-orchestrate`: mod loaded by kael-claude. `eval/`: routing eval cases. `docs/`: guide, shortcuts, `architecture/DDD.md` (the architecture plan; the layout above follows it).
 
@@ -17,7 +17,8 @@ Kael: a Rust workspace (edition 2021, Rust 1.83+) with two products. `kael` is a
 ```bash
 scripts/check.sh                   # gate: outside CI, only what this branch changed since origin/main
                                    # (touched crates + dependents); JEV_CHECK_ALL=1 for every step
-scripts/land.sh                    # push the branch, wait for GitHub CI, then fast-forward main
+scripts/land.sh                    # push the branch, wait for GitHub CI, then fast-forward main (then prune target/)
+scripts/prune-target.sh [--dry-run] # drop stale incremental data and old flag variants from target/ (it only grows); safe, cargo rebuilds
 cargo xtask move-check [rev]       # verify a pure move commit
 cargo xtask parity [rev]           # compare binaries against a revision
 cargo xtask pty [name]             # the terminal UX suite (build `--bin code` first)
