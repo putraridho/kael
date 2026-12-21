@@ -25,6 +25,9 @@ fn command_line_options() {
     assert!(parse_args(["--dir".to_string()]).is_err());
     let avoid = parse_args(["--avoid".to_string(), "claude:claude-sonnet-5-5,antigravity:claude-opus-5-5-high".into()]).unwrap().avoid;
     assert!(avoid.contains(&(ProviderId::Claude, "claude-sonnet-5-5".into())) && avoid.contains(&(ProviderId::Gemini, "claude-opus-5-5-high".into())));
+    assert_eq!(parse_args(["--worker".to_string(), "w3".into()]).unwrap().worker.as_deref(), Some("w3"));
+    assert_eq!(parse_args(["--worker".to_string(), String::new()]).unwrap().worker, None);
+    assert!(parse_args(["--worker".to_string()]).is_err());
     assert!(parse_args(["--avoid".to_string(), "claude".into()]).is_err());
     assert!(parse_args(["--avoid".to_string(), "nobody:x".into()]).is_err());
     assert_eq!(parse_args(["--conversation".to_string(), "1765500000000-4242".into()]).unwrap().conversation.as_deref(), Some("1765500000000-4242"));

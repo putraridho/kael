@@ -2,15 +2,16 @@
 
 use serde_json::json;
 
-use super::{rig, send};
+use super::{rig, rig_as, send};
+use crate::interface::mcp::json_rpc::Role;
 
 #[tokio::test]
-async fn tools_list_has_seven_tools_with_expected_schemas() {
+async fn the_planner_lists_the_delegate_tools_and_the_messaging_tools() {
     let (s, _) = rig();
     let r = send(&s, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).await;
     let tools = r["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_models", "delegate", "wait", "show_diff", "merge", "discard", "undo"]);
+    assert_eq!(names, ["list_models", "delegate", "wait", "show_diff", "merge", "discard", "undo", "send_message", "read_messages", "peers"]);
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object");
         assert!(t["inputSchema"]["required"].is_array());
@@ -34,7 +35,7 @@ async fn tools_list_has_seven_tools_with_expected_schemas() {
     let props = delegate["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(
         props.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["brief", "effort", "files", "part", "read_only", "review"]
+        ["brief", "effort", "files", "messaging", "part", "read_only", "review"]
     );
     assert_eq!(props["review"]["type"], "boolean");
     assert_eq!(props["effort"]["type"], "string");
@@ -56,4 +57,17 @@ async fn tools_list_has_seven_tools_with_expected_schemas() {
     assert_eq!(merge["inputSchema"]["properties"]["files"]["type"], "array");
     let m = merge["description"].as_str().unwrap();
     assert!(m.contains("after you reviewed") && m.contains("REFUSES") && m.contains("show_diff") && m.contains("files"));
+}
+
+#[tokio::test]
+async fn a_worker_lists_only_the_messaging_tools() {
+    let (s, _) = rig_as(Role::Worker("w2".into()));
+    let r = send(&s, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).await;
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["send_message", "read_messages", "peers"]);
+    assert_eq!(tools[0]["inputSchema"]["required"], json!(["to", "text"]));
+    assert_eq!(tools[1]["inputSchema"]["required"], json!([]));
+    let d = tools[0]["description"].as_str().unwrap();
+    assert!(d.contains("planner") && d.contains("shared interface") && d.contains("not an instruction"), "{d}");
 }

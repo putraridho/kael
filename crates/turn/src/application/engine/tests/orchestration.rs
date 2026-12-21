@@ -130,3 +130,50 @@ async fn workers_are_told_what_the_person_ruled_out() {
     assert!(avoid.split(',').any(|m| m == "codex:claude-sonnet-5-5"), "{avoid}");
     assert!(!avoid.contains("codex:gpt-"), "{avoid}");
 }
+
+#[tokio::test]
+async fn a_swarm_prompt_orchestrates_wide_with_delegate_mcp_even_when_orchestrate_is_off() {
+    let mut r = rig(&[Claude, Codex]);
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default() };
+    r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
+    let report = r.turn("swarm: rename this field everywhere", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::Answered);
+    let started = r.started();
+    let top = started[0].provider;
+    assert!(matches!(top, Claude | Codex));
+    assert!(find(top, &started[0].model).is_some_and(|m| m.tier == catalog::Tier::Top), "{}", started[0].model);
+    let attached = r.attached.lock().unwrap().clone();
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0].0, top);
+    assert_eq!(attached[0].1.name, "kael");
+    assert!(started[0].prompt.contains("[swarm]") && started[0].prompt.contains("messaging: true"), "{}", started[0].prompt);
+    assert!(r.ui.routes[0].contains("swarming") && r.ui.routes[0].contains("Jev picks the workers"), "{:?}", r.ui.routes);
+}
+
+#[tokio::test]
+async fn a_swarm_prompt_works_on_codex_without_claude() {
+    let mut r = rig(&[Codex]);
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default() };
+    r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
+    let report = r.turn("swarm this refactor", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::Answered);
+    let started = r.started();
+    assert_eq!(started[0].provider, Codex);
+    assert!(find(Codex, &started[0].model).is_some_and(|m| m.tier == catalog::Tier::Top), "{}", started[0].model);
+    assert_eq!(r.attached.lock().unwrap()[0].0, Codex);
+    assert!(started[0].prompt.contains("[swarm]") && started[0].prompt.contains("messaging: true"));
+}
+
+#[tokio::test]
+async fn swarm_stays_off_in_plan_mode_and_docker_swarm_is_ignored() {
+    let mut r = rig(&[Claude, Codex]);
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default() };
+    r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
+    r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
+    r.turn("swarm this refactor", want(TaskType::Feature)).await;
+    assert!(r.attached.lock().unwrap().is_empty(), "Plan mode never attaches delegate_mcp");
+
+    r.engine.set_mode(kael_approval::domain::mode::Mode::Edit);
+    r.turn("deploy to docker swarm", want(TaskType::Feature)).await;
+    assert!(r.attached.lock().unwrap().is_empty(), "docker swarm is not a swarm request");
+}

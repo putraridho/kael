@@ -57,6 +57,8 @@ mod background;
 pub use background::TaskCounts;
 mod held;
 mod land;
+mod mailbox;
+pub use mailbox::McpWriter;
 mod outcome;
 mod piloted;
 mod recover;
@@ -82,7 +84,7 @@ use crate::domain::worker_part::Part;
 use crate::domain::worker_pick::{available_models, pick_worker, render_available_models, NoWorker, WorkerView};
 use kael_providers::application::provider_registry::Runtime;
 
-use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Pilot, Records, Scanner, WorkerPolicy, Worktrees};
+use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Mailbox, Pilot, Records, Scanner, WorkerPolicy, Worktrees};
 use background::Task;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -116,6 +118,14 @@ pub struct Delegator {
     pilot_grace: Duration,
     /// How long the person is quiet before held messages restart a worker ([`piloted::QUIET`]).
     pilot_quiet: Duration,
+    /// The messages between the planner and the workers; `None` gives workers no messaging.
+    mailbox: Option<Arc<dyn Mailbox>>,
+    /// The server and config directory a worker's messaging tools are attached from.
+    worker_mcp: Option<mailbox::WorkerMcp>,
+    /// How the config file of that server is written.
+    mcp_writer: Option<McpWriter>,
+    /// Messages for the planner that `wait` counted, kept until `read_messages` hands them over.
+    planner_inbox: Mutex<Vec<crate::domain::worker_mailbox::Envelope>>,
     /// One record write at a time. Each takes a fresh snapshot of the registry when its turn
     /// comes, so the file always ends up as the registry is, whatever the order of writers.
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -182,6 +192,10 @@ impl Delegator {
             pilot: None,
             pilot_grace: piloted::UNWATCHED_GRACE,
             pilot_quiet: piloted::QUIET,
+            mailbox: None,
+            worker_mcp: None,
+            mcp_writer: None,
+            planner_inbox: Mutex::new(Vec::new()),
             gate: Arc::new(tokio::sync::Mutex::new(())),
             owner: liveness.me(),
             conversation: None,

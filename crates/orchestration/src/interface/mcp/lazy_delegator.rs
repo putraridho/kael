@@ -12,11 +12,12 @@ use tokio::sync::OnceCell;
 use kael_judgment::application::judge::Router;
 use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 use crate::application::delegator::Delegator;
-use crate::application::ports::{router_judge, BoxFut, DelegateApi, WorkerPolicy};
+use crate::application::ports::{router_judge, BoxFut, DelegateApi, MailboxApi, WorkerPolicy};
 use crate::domain::delegation::DelegateRequest;
 use crate::infrastructure::adapters;
 use crate::infrastructure::git_worktrees::GitWorktrees;
 use crate::infrastructure::worker_file::Store;
+use crate::infrastructure::worker_mailbox_file::MailboxFiles;
 use crate::infrastructure::worker_pilot_file::FilePilot;
 use kael_providers::application::provider_registry::Runtime;
 use kael_shared::infrastructure::jsonl_log as log;
@@ -60,7 +61,12 @@ impl Lazy {
             .with_session(self.conversation.clone())
             .with_auto_merge(auto_merge_on(kael_shared::infrastructure::env_file::lookup("JEV_AUTO_MERGE").as_deref()))
             .with_records(Arc::new(Store { dir: state.join("workers") }))
-            .with_pilot(Arc::new(FilePilot::new(&state)));
+            .with_pilot(Arc::new(FilePilot::new(&state)))
+            .with_mailbox(Arc::new(MailboxFiles::new(&state)));
+        let delegator = match std::env::current_exe() {
+            Ok(bin) => delegator.with_worker_mcp(bin, state.clone()).with_mcp_writer(Arc::new(kael_backend::infrastructure::claude::claude_cli::mcp_config::write_mcp_config)),
+            Err(_) => delegator,
+        };
         delegator.recover().await;
         Ok(Arc::new(delegator))
     }
@@ -126,6 +132,21 @@ impl DelegateApi for Lazy {
 
     fn undo(&self, worker_id: String) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move { DelegateApi::undo(self.known().await?, worker_id).await })
+    }
+}
+
+/// Every messaging call goes to the real delegator's own [`MailboxApi`] once it is built.
+impl MailboxApi for Lazy {
+    fn send_message(&self, me: String, to: String, text: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { MailboxApi::send_message(self.known().await?, me, to, text).await })
+    }
+
+    fn read_messages(&self, me: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { MailboxApi::read_messages(self.known().await?, me).await })
+    }
+
+    fn peers(&self, me: String) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { MailboxApi::peers(self.known().await?, me).await })
     }
 }
 

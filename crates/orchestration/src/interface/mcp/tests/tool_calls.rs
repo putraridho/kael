@@ -19,7 +19,7 @@ async fn delegate_starts_a_task_and_wait_returns_its_report() {
     assert!(started.starts_with("started task t1") && started.contains("call wait") && started.contains("Nothing lands"), "{started}");
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None }]
+        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None, messaging: false }]
     );
     let r = send(&s, call(40, "wait", json!({}))).await;
     assert_eq!(r["result"]["isError"], false);
@@ -83,7 +83,7 @@ async fn delegate_takes_effort_but_never_the_worker_s_provider_or_model() {
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High) }]
+        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High), messaging: false }]
     );
     for (key, value) in [("provider", json!("codex")), ("model", json!("gpt-6.1-sol"))] {
         let err = parse_delegate(&json!({ "brief": "x", key: value })).unwrap_err();
@@ -166,4 +166,55 @@ async fn bad_show_diff_and_merge_arguments_are_invalid_params() {
         assert_eq!(r["error"]["code"], -32602, "{tool} {args}");
     }
     assert!(api.shown.lock().unwrap().is_empty() && api.merged.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn messaging_tools_run_as_the_caller_and_a_refusal_is_a_tool_error() {
+    use super::rig_as;
+    use crate::interface::mcp::json_rpc::Role;
+    let (s, api) = rig_as(Role::Worker("w2".into()));
+    let r = send(&s, call(60, "send_message", json!({ "to": "planner", "text": "  does /users return email?  " }))).await;
+    assert_eq!(r["result"]["isError"], false);
+    assert_eq!(r["result"]["content"][0]["text"], "sent to planner");
+    let r = send(&s, call(61, "send_message", json!({ "to": "nobody", "text": "hi" }))).await;
+    assert_eq!(r["result"]["isError"], true);
+    send(&s, call(62, "read_messages", json!({}))).await;
+    send(&s, call(63, "peers", json!({}))).await;
+    assert_eq!(
+        *api.mail.lock().unwrap(),
+        [
+            ("send_message".to_string(), "w2".to_string(), "planner: does /users return email?".to_string()),
+            ("send_message".to_string(), "w2".to_string(), "nobody: hi".to_string()),
+            ("read_messages".to_string(), "w2".to_string(), String::new()),
+            ("peers".to_string(), "w2".to_string(), String::new()),
+        ]
+    );
+    for args in [json!({ "text": "hi" }), json!({ "to": "planner" }), json!({ "to": " ", "text": "hi" })] {
+        let err = send(&s, call(64, "send_message", args)).await;
+        assert!(err["error"]["message"].as_str().unwrap().contains("is required"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn the_planner_messages_as_the_planner_and_a_worker_cannot_call_its_tools() {
+    use super::rig_as;
+    use crate::interface::mcp::json_rpc::Role;
+    let (s, api) = rig();
+    send(&s, call(70, "read_messages", json!({}))).await;
+    assert_eq!(api.mail.lock().unwrap()[0].1, "planner");
+    let (w, api) = rig_as(Role::Worker("w1".into()));
+    for tool in ["delegate", "wait", "merge", "list_models"] {
+        let r = send(&w, call(71, tool, json!({ "brief": "x", "worker_id": "w1" }))).await;
+        assert!(r["error"]["message"].as_str().unwrap().contains("planner's tool"), "{tool}: {r}");
+    }
+    assert!(api.delegated.lock().unwrap().is_empty() && api.waited.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn delegate_passes_messaging_on_only_when_asked() {
+    let (s, api) = rig();
+    send(&s, call(72, "delegate", json!({ "brief": "a", "messaging": true }))).await;
+    send(&s, call(73, "delegate", json!({ "brief": "b" }))).await;
+    let sent = api.delegated.lock().unwrap();
+    assert!(sent[0].messaging && !sent[1].messaging);
 }

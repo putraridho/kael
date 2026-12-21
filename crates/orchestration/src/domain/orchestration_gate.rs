@@ -124,6 +124,43 @@ impl GateSettings {
     }
 }
 
+/// Whether a prompt asks for a swarm (`"swarm this"`, `"Swarm: add X"`).
+/// Matches the standalone word `swarm` (case-insensitive); `"docker swarm"`
+/// is the container tool, not a request.
+pub fn wants_swarm(prompt: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut prev_end = 0usize;
+    let mut prev_word: Option<&str> = None;
+    let mut start: Option<usize> = None;
+    for (i, c) in prompt.char_indices() {
+        if is_word(c) {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(s) = start.take() {
+            let word = &prompt[s..i];
+            if word.eq_ignore_ascii_case("swarm") && !is_docker_before(prompt, prev_word, prev_end, s) {
+                return true;
+            }
+            prev_word = Some(word);
+            prev_end = i;
+        }
+    }
+    if let Some(s) = start {
+        let word = &prompt[s..];
+        if word.eq_ignore_ascii_case("swarm") && !is_docker_before(prompt, prev_word, prev_end, s) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_docker_before(prompt: &str, prev_word: Option<&str>, prev_end: usize, start: usize) -> bool {
+    prev_word.is_some_and(|w| w.eq_ignore_ascii_case("docker"))
+        && !prompt[prev_end..start].is_empty()
+        && prompt[prev_end..start].chars().all(char::is_whitespace)
+}
+
 /// Decide the planner. `normal` is the model the turn would run on anyway;
 /// `mcp_providers` are the providers that can take the delegate tool;
 /// `restricted_route` re-runs the routing with only those providers usable and returns
@@ -142,6 +179,31 @@ pub fn choose_planner(
     {
         return Outcome::Normal;
     }
+    pick_planner(normal, tool_ready, mcp_providers, restricted_route)
+}
+
+/// Decide the planner for an explicit `swarm` request. Bypasses the `multi_part` cutoff,
+/// the sequence veto and `require_top`, while still requiring `allowed` (not Plan mode or
+/// uncensored) and an MCP-capable top planner with `delegate_mcp` ready.
+pub fn choose_swarm_planner(
+    allowed: bool,
+    normal: &'static ModelSpec,
+    tool_ready: bool,
+    mcp_providers: &[ProviderId],
+    restricted_route: impl FnOnce(&[ProviderId]) -> Option<&'static ModelSpec>,
+) -> Outcome {
+    if !allowed {
+        return Outcome::Normal;
+    }
+    pick_planner(normal, tool_ready, mcp_providers, restricted_route)
+}
+
+fn pick_planner(
+    normal: &'static ModelSpec,
+    tool_ready: bool,
+    mcp_providers: &[ProviderId],
+    restricted_route: impl FnOnce(&[ProviderId]) -> Option<&'static ModelSpec>,
+) -> Outcome {
     if !tool_ready {
         return Outcome::Unavailable(format!("the {DELEGATE_BIN} binary was not found next to kael"));
     }
@@ -150,6 +212,10 @@ pub fn choose_planner(
     }
     match restricted_route(mcp_providers).filter(|s| s.tier == Tier::Top) {
         Some(spec) => Outcome::Planner(spec),
+        None if mcp_providers.contains(&normal.provider) => Outcome::Unavailable(format!(
+            "no provider that can take the delegate tool ({}) has a usable top model for this task",
+            names(mcp_providers)
+        )),
         None => Outcome::Unavailable(format!(
             "{} cannot take the delegate tool and no provider that can ({}) has a usable top model for this task",
             normal.provider,
@@ -297,6 +363,19 @@ uncommitted edits); when its tests pass and its changes apply cleanly, `wait` au
 and file list (`undo` takes them back out). Otherwise you get the diff with the reason: files listed as not shown need \
 `show_diff`, `merge` only what you verified (pass `files` for a subset), and `discard` the rest. Pass `review: true` for risky \
 changes you want to read first. Do the integration work yourself. You cannot choose the worker's model.";
+
+/// Put in front of the prompt of a swarm turn so the planner fans out as wide as the work
+/// allows via `delegate` with the worker mailbox (`messaging: true`) enabled.
+pub const SWARM_PLANNER_NOTE: &str = "[swarm] The user asked for a swarm: fan this out as wide as the work allows. \
+You have a `delegate` tool (MCP server `kael`) that runs each piece in a cheaper worker model, plus `send_message`, \
+`read_messages` and `peers` for worker-to-worker and worker-to-planner coordination. Cut the work into the smallest \
+self-contained pieces you can (pieces editing the same file stay one piece) and start every independent piece in parallel \
+with `delegate` and `messaging: true`, giving each a clear `part` title and a complete, self-contained brief (a worker does \
+not see this conversation). Mark research and lookups `read_only`: they read your folder and return a report. Editing \
+workers run in isolated git worktrees from the last commit (they do not see uncommitted edits); when tests pass and changes \
+apply cleanly, `wait` auto-merges them (`undo` takes them back out). Otherwise review the diff (`show_diff`), `merge` only \
+what you verified, and `discard` the rest. Pass `review: true` for risky or security changes. Check mail noted by `wait`, \
+do the integration and final review yourself, and you cannot choose the worker's model.";
 
 #[cfg(test)]
 mod tests {
@@ -498,6 +577,34 @@ mod tests {
     #[test]
     fn the_planner_note_does_not_let_the_planner_pick_models() {
         assert!(PLANNER_NOTE.contains("cannot choose the worker's model"));
+        assert!(SWARM_PLANNER_NOTE.contains("cannot choose the worker's model"));
+        assert!(SWARM_PLANNER_NOTE.contains("messaging: true"));
+        assert!(SWARM_PLANNER_NOTE.contains("delegate"));
+    }
+
+    #[test]
+    fn wants_swarm_matches_standalone_word_and_skips_docker_swarm() {
+        for yes in ["swarm this", "Please SWARM the migration", "add swarm.", "swarm: rename everywhere", "mega swarm it", "docker swarm, then swarm this"] {
+            assert!(wants_swarm(yes), "expected true for {yes:?}");
+        }
+        for no in ["swarming", "my_swarm", "deploy to docker swarm", "deploy to Docker  Swarm", "add audit logging", ""] {
+            assert!(!wants_swarm(no), "expected false for {no:?}");
+        }
+    }
+
+    #[test]
+    fn choose_swarm_planner_bypasses_gate_and_upgrades_everyday_routes() {
+        let (opus, sonnet) = (spec(Claude, "claude-opus-5-5"), spec(Claude, "claude-sonnet-5-5"));
+        let gemini = spec(Gemini, "gemini-4-argon");
+        assert_eq!(choose_swarm_planner(true, opus, true, &MCP, |_| None), Outcome::Planner(opus));
+        assert_eq!(choose_swarm_planner(true, sonnet, true, &MCP, |_| Some(opus)), Outcome::Planner(opus), "everyday route upgrades to top planner");
+        assert_eq!(choose_swarm_planner(true, gemini, true, &MCP, |_| Some(opus)), Outcome::Planner(opus), "non-MCP provider switches to MCP top planner");
+        assert_eq!(choose_swarm_planner(false, opus, true, &MCP, |_| None), Outcome::Normal, "disallowed (e.g. Plan mode) stays normal");
+        assert!(matches!(choose_swarm_planner(true, opus, false, &MCP, |_| None), Outcome::Unavailable(w) if w.contains(DELEGATE_BIN)));
+        match choose_swarm_planner(true, sonnet, true, &MCP, |_| None) {
+            Outcome::Unavailable(why) => assert!(!why.contains("cannot take the delegate tool"), "{why}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The delegate server's MCP config as Claude Code reads it, pinned byte for byte.

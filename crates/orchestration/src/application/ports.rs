@@ -98,6 +98,27 @@ pub trait Pilot: Send + Sync {
     fn finish(&self, id: &str);
 }
 
+/// The messages between the planner and the workers of one conversation. The delegate
+/// server holds one per state directory; [`crate::infrastructure::worker_mailbox_file`]
+/// keeps it in files. Every message sent is kept in a log the planner can read.
+pub trait Mailbox: Send + Sync {
+    /// Keep `message` for its recipient and in the log. Refuses what
+    /// [`crate::domain::worker_mailbox::check`] refuses; `known` names the workers there are.
+    fn send(&self, message: &crate::domain::worker_mailbox::Envelope, known: &[String]) -> Result<(), crate::domain::worker_mailbox::Refused>;
+    /// What was sent `to` since the last call, oldest first.
+    fn take(&self, to: &str) -> Vec<crate::domain::worker_mailbox::Envelope>;
+    /// Every message sent so far, oldest first, whoever it was for.
+    fn log(&self) -> Vec<crate::domain::worker_mailbox::Envelope>;
+}
+
+/// The messaging tools the MCP server offers beside [`DelegateApi`]: `send_message`,
+/// `read_messages` and `peers`. Each says who is asking (`me`: `planner` or a worker id).
+pub trait MailboxApi: Send + Sync {
+    fn send_message(&self, me: String, to: String, text: String) -> BoxFut<'_, Result<String, String>>;
+    fn read_messages(&self, me: String) -> BoxFut<'_, Result<String, String>>;
+    fn peers(&self, me: String) -> BoxFut<'_, Result<String, String>>;
+}
+
 /// What the MCP server calls. Implemented by [`Delegator`]; tests use a fake.
 pub trait DelegateApi: Send + Sync {
     /// List usable provider/model options currently available for delegation.

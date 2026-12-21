@@ -16,7 +16,7 @@ use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::file_patch::{split_patch, truncate_with_note, FileDiff, FileStat, MAX_SUMMARY_CHARS};
-use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt};
+use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt_with};
 use crate::domain::worker_part::Part;
 use crate::domain::worker_pilot::{continue_prompt, restart_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
@@ -24,6 +24,7 @@ use crate::domain::worker_step::WorkerStep;
 use crate::application::ports::{AttemptLog, CheckRun};
 use super::outcome::{AttemptFailure, AttemptOutcome, Finished, Pending, Verdict};
 use super::held::Held;
+use super::mailbox::MailApprover;
 use super::piloted::{Answers, PilotedApprover, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
 use super::{lock, Delegator};
@@ -64,12 +65,14 @@ impl Delegator {
         prompt: String,
         read_only: bool,
         effort: Option<Effort>,
+        messaging: bool,
         hold: Held<'_>,
     ) -> (Ran, Vec<String>) {
         let mut backend = (self.backend_factory)(spec.provider);
         if let Some(level) = effort {
             backend.set_effort(level);
         }
+        let mail = if messaging { self.attach_mail(&mut *backend, id).await } else { None };
         let mut tools: Vec<String> = Vec::new();
         let history: Mutex<Vec<WorkerStep>> = Mutex::new(Vec::new());
         let step = |s: WorkerStep| {
@@ -84,6 +87,7 @@ impl Delegator {
             }
         };
         let rules = self.policy.approver(dir, read_only);
+        let rules: Arc<dyn Approver> = if mail.is_some() { Arc::new(MailApprover { rules }) } else { rules };
         let answers = Answers::default();
         let approver: Arc<dyn Approver> = match &self.pilot {
             Some(pilot) => Arc::new(PilotedApprover { rules, pilot: pilot.clone(), records: self.records.clone(), id: id.to_string(), answers: answers.clone(), asked: AtomicU64::new(0), grace: self.pilot_grace }),
@@ -325,12 +329,13 @@ impl Delegator {
         }
         let started = Instant::now();
         let started_ms = (self.now)();
-        let base = worker_prompt(&req.brief, &req.files, req.read_only);
+        let messaging = req.messaging && self.can_message(spec.provider);
+        let base = worker_prompt_with(&req.brief, &req.files, req.read_only, messaging);
         let prompt = match dependency_note {
             Some(note) => self.policy.outgoing(&format!("{note}\n\n{base}"), spec.provider, spec.id, (self.now)()),
             None => self.policy.outgoing(&base, spec.provider, spec.id, (self.now)()),
         };
-        let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, hold).await;
+        let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, messaging, hold).await;
         self.update(&id, |w| w.running = false).await;
         let result = match ran {
             Ran::Turn(result) => *result,

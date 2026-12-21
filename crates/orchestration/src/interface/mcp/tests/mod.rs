@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::json_rpc::{handle, Server};
-use crate::application::ports::{BoxFut, DelegateApi};
+use super::json_rpc::{handle, Role, Server};
+use crate::application::ports::{BoxFut, DelegateApi, MailboxApi};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::file_patch::FileStat;
 
@@ -33,6 +33,8 @@ pub(super) struct FakeApi {
     pub(super) counts: Mutex<crate::application::delegator::TaskCounts>,
     /// The planner of every later connection that took this delegator over.
     pub(super) renewed: Mutex<Vec<String>>,
+    /// Every messaging call: which tool, who asked, and the rest.
+    pub(super) mail: Mutex<Vec<(String, String, String)>>,
 }
 
 impl super::daemon::Hosted for FakeApi {
@@ -63,6 +65,21 @@ fn canned_result() -> DelegateResult {
         retries: vec![],
         took_over: None,
         landing: Landing::Review(ReviewReason::NoTestCommand),
+    }
+}
+
+impl MailboxApi for FakeApi {
+    fn send_message(&self, me: String, to: String, text: String) -> BoxFut<'_, Result<String, String>> {
+        self.mail.lock().unwrap().push(("send_message".into(), me, format!("{to}: {text}")));
+        Box::pin(async move { if to == "nobody" { Err("no planner or worker here goes by that name".into()) } else { Ok(format!("sent to {to}")) } })
+    }
+    fn read_messages(&self, me: String) -> BoxFut<'_, Result<String, String>> {
+        self.mail.lock().unwrap().push(("read_messages".into(), me, String::new()));
+        Box::pin(async move { Ok("no new messages".into()) })
+    }
+    fn peers(&self, me: String) -> BoxFut<'_, Result<String, String>> {
+        self.mail.lock().unwrap().push(("peers".into(), me, String::new()));
+        Box::pin(async move { Ok("planner".into()) })
     }
 }
 
@@ -105,8 +122,12 @@ impl DelegateApi for FakeApi {
 }
 
 pub(super) fn rig() -> (Server, Arc<FakeApi>) {
+    rig_as(Role::Planner)
+}
+
+pub(super) fn rig_as(role: Role) -> (Server, Arc<FakeApi>) {
     let api = Arc::new(FakeApi::default());
-    (Server { api: api.clone() }, api)
+    (Server { api: api.clone(), mail: api.clone(), role }, api)
 }
 
 pub(super) async fn send(server: &Server, msg: Value) -> Value {

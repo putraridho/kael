@@ -22,6 +22,9 @@ pub struct DelegateRequest {
     pub part: Option<String>,
     /// Optional reasoning effort (`low`, `medium`, `high`) for backends that support it.
     pub effort: Option<Effort>,
+    /// The planner lets this worker message the planner and its peers (`send_message`,
+    /// `read_messages`, `peers`). Off unless asked: messages cost tokens and turns.
+    pub messaging: bool,
 }
 
 /// Why a worker's changes were not merged on their own and wait for the planner's review.

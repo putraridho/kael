@@ -19,6 +19,8 @@ pub(super) struct Chosen {
     pub(super) legacy_tier: Option<usize>,
     /// Orchestration: the delegate tool to attach, when this model is the planner.
     pub(super) mcp: Option<McpAttachment>,
+    /// Whether this orchestrated turn was explicitly requested as a `swarm`.
+    pub(super) swarm: bool,
     /// What the person should be told before it starts: the model they asked for cannot
     /// take the turn.
     pub(super) notice: Option<String>,

@@ -28,9 +28,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::compose::{serve_lines, Ending};
-use super::json_rpc::Server;
+use super::json_rpc::{Role, Server};
 use crate::application::delegator::TaskCounts;
-use crate::application::ports::DelegateApi;
+use crate::application::ports::{DelegateApi, MailboxApi};
 use kael_shared::ProviderId;
 
 /// The start of the name of the file under the state directory that says where the daemon
@@ -74,9 +74,17 @@ pub(super) struct Hello {
     /// `provider:model` pairs no worker may use.
     pub(super) avoid: Vec<String>,
     pub(super) conversation: Option<String>,
+    /// The worker this connection is the messaging tools of; none for the planner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) worker: Option<String>,
 }
 
 impl Hello {
+    /// Who is on the other end: the planner, or the worker `--worker` named.
+    pub(super) fn role(&self) -> Role {
+        self.worker.clone().map_or(Role::Planner, Role::Worker)
+    }
+
     /// The models to avoid, skipping any pair that does not parse.
     pub(super) fn avoided(&self) -> HashSet<(ProviderId, String)> {
         self.avoid
@@ -98,7 +106,7 @@ pub(super) struct Welcome {
 }
 
 /// A delegator the daemon hosts: the API, and how much it still holds.
-pub(super) trait Hosted: DelegateApi {
+pub(super) trait Hosted: DelegateApi + MailboxApi {
     fn counts(&self) -> TaskCounts;
     /// The conversation's next planner connected: take its plan (planner, avoided models).
     fn renew(&self, _hello: &Hello) {}
@@ -196,7 +204,8 @@ impl Host {
         if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
             return;
         }
-        let server = Server { api: self.hosted(&hello) };
+        let hosted = self.hosted(&hello);
+        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role() };
         serve_lines(read, write, server, Ending::DropWaits).await;
     }
 

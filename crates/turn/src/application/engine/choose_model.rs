@@ -252,9 +252,9 @@ impl Engine {
                 (decision, input, None)
             }
         };
-        let outcome = self.plan_orchestration(signals, &decision, &input, base);
+        let (outcome, swarm) = self.plan_orchestration(prompt, signals, &decision, &input, base);
         let team = self.team_score(signals, &decision, &outcome);
-        let (spec, reason, mcp) = self.apply_orchestration(outcome, &decision, Some(&conversation));
+        let (spec, reason, mcp) = self.apply_orchestration(outcome, swarm, &decision, Some(&conversation));
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
             let names = self.named_mcp.join(", ");
             if !matches!(input.pin, Pin::Auto) {
@@ -291,7 +291,7 @@ impl Engine {
             lift: if spec.tier < decision.task.needed_tier() { 2 } else { lift_for(decision.adjustment) },
             previous: self.last_effort,
         };
-        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, mcp, notice: set_aside.filter(|_| attempts == 0), effort })
+        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, swarm: swarm && mcp.is_some(), mcp, notice: set_aside.filter(|_| attempts == 0), effort })
     }
 
     /// Per usable provider, the tokens its request adds to the session's size `shared_tokens`
@@ -385,7 +385,7 @@ impl Engine {
             reason: reason.clone(),
             ..RouteFacts::default()
         };
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, notice: None, effort: EffortFacts::of_tier(spec.tier) })
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, swarm: false, notice: None, effort: EffortFacts::of_tier(spec.tier) })
     }
 
 }

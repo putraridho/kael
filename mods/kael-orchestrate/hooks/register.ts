@@ -41,13 +41,14 @@ Orchestrate mode (Kael): you are running on the expensive planner model, so plan
 </kael-orchestrate>`
 
 /// The brief for a prompt that says "swarm": same planner and workers as orchestrate mode, but
-/// fanned out as wide as the work allows. It keeps the marker, so the gateway runs the main thread
-/// on the planner model.
+/// fanned out as wide as the work allows. Prefers Kael's `mcp__kael__delegate` tool with the
+/// worker mailbox (`messaging: true`) when attached, falling back to the built-in Agent tool.
+/// It keeps the marker, so the gateway runs the main thread on the planner model.
 export const SWARM_BRIEF = `<kael-orchestrate>
-Swarm mode (Kael): the user asked for a swarm, so fan this out as wide as the work allows. You are running on the expensive planner model, so plan and review, and leave all file edits to cheaper subagents. Don't use Write, Edit or NotebookEdit yourself in this turn, however small the change.
+Swarm mode (Kael): the user asked for a swarm, so fan this out as wide as the work allows. You are running on the expensive planner model, so plan and review, and leave all file edits to cheaper workers. Don't use Write, Edit or NotebookEdit yourself in this turn, however small the change.
 1. Split: read only what you need, then cut the work into the smallest self-contained steps you can, each checkable on its own. Prefer many small steps to a few big ones. Steps that edit the same file are one step.
-2. Fan out: one Agent call per step, and launch every step that doesn't depend on another in ONE message as several Agent calls, never one call per message. Give each a complete brief (the files involved, what to change, how to verify it, what to report back). Don't choose the worker's model: it is picked for you from the task. Only a step that needs another's result waits for it.
-3. Review: don't take a worker's report on trust. Read the diffs, run the tests or the build, send any step that fell short back out as a new Agent call with what was wrong, and only then report to the user. Look hardest at steps that touch security (auth, permissions, secrets, crypto, untrusted input): read those diffs line by line.
+2. Fan out: if \`mcp__kael__delegate\` is available, start every independent step in parallel with \`mcp__kael__delegate\` (\`messaging: true\` and a clear \`part\` title, so workers run in isolated worktrees and can coordinate via \`send_message\`, \`read_messages\` and \`peers\`), then collect them with \`mcp__kael__wait\`. Only if \`mcp__kael__delegate\` is not available, fall back to one Agent call per step in ONE message. Give each worker a complete, self-contained brief (the files involved, what to change, how to verify it, what to report back). Don't choose the worker's model: it is picked for you from the task. Only a step that needs another's result waits for it.
+3. Review: don't take a worker's report on trust. Read the diffs (\`show_diff\` / \`merge\` / \`discard\` when using \`delegate\`), check any mail noted by \`wait\`, run the tests or the build, send any step that fell short back out as a new worker with what was wrong, and only then report to the user. Look hardest at steps that touch security (auth, permissions, secrets, crypto, untrusted input): read those diffs line by line.
 </kael-orchestrate>`
 
 /// Whether a prompt says "swarm" as a word ("swarm this", "Swarm: add X"). "docker swarm" is the

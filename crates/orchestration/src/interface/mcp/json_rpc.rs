@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 
 use super::tool_arguments::call_tool;
 use super::tool_schema::tools_list;
-use crate::application::ports::DelegateApi;
+use crate::application::ports::{DelegateApi, MailboxApi};
+use crate::domain::worker_mailbox::PLANNER;
 
 /// Protocol versions this server speaks, newest first. A client's requested version is
 /// echoed when it is one of these, else the newest is offered (the client then decides).
@@ -30,11 +31,33 @@ fn initialize_result(params: &Value) -> Value {
     })
 }
 
-/// What the protocol layer needs: the delegation API. Cloning shares it, which is how
-/// parallel `delegate` calls run concurrently.
+/// Who is on the other end of a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Role {
+    /// The planner: every tool.
+    Planner,
+    /// A worker with this id: only the messaging tools, as itself.
+    Worker(String),
+}
+
+impl Role {
+    /// The name this connection sends and reads messages under.
+    pub(super) fn mailbox_name(&self) -> &str {
+        match self {
+            Role::Planner => PLANNER,
+            Role::Worker(id) => id,
+        }
+    }
+}
+
+/// What the protocol layer needs: the delegation API and the mailbox, for the one `role`
+/// that connected. Cloning shares them, which is how parallel `delegate` calls run
+/// concurrently.
 #[derive(Clone)]
 pub(super) struct Server {
     pub(super) api: Arc<dyn DelegateApi>,
+    pub(super) mail: Arc<dyn MailboxApi>,
+    pub(super) role: Role,
 }
 
 /// One line in, at most one line out. A notification (no `id`) never gets a reply.
@@ -53,7 +76,7 @@ pub(super) async fn handle(line: &str, server: &Server) -> Option<String> {
     Some(match method {
         "initialize" => rpc_result(&id, initialize_result(params)),
         "ping" => rpc_result(&id, json!({})),
-        "tools/list" => rpc_result(&id, tools_list()),
+        "tools/list" => rpc_result(&id, tools_list(&server.role)),
         "tools/call" => match call_tool(server, params).await {
             Ok(result) => rpc_result(&id, result),
             Err(message) => rpc_error(&id, -32602, &message),
