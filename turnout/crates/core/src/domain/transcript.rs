@@ -435,6 +435,23 @@ impl Turn {
     }
 }
 
+/// How much of an answer that is still coming in to show on the next frame, from `shown`
+/// bytes now: a few characters more each frame, and more the further behind, so a burst of text
+/// eases in over about half a second instead of landing all at once, and a steady stream reads
+/// at its own pace. Always on a character boundary; `text.len()` once caught up.
+pub fn reveal_step(text: &str, shown: usize) -> usize {
+    let mut shown = shown.min(text.len());
+    while !text.is_char_boundary(shown) {
+        shown -= 1;
+    }
+    let behind = text[shown..].chars().count();
+    let step = (behind / 8).max(2);
+    text[shown..]
+        .char_indices()
+        .nth(step)
+        .map_or(text.len(), |(i, _)| shown + i)
+}
+
 /// The last `n` lines of `text`.
 fn tail_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
@@ -548,6 +565,23 @@ mod tests {
             0,
         );
         assert!(turn.moved_past(0));
+    }
+
+    #[test]
+    fn a_burst_of_text_eases_in_and_catches_up() {
+        let text = "x".repeat(800);
+        let mut shown = 0;
+        let mut frames = 0;
+        while shown < text.len() {
+            let next = reveal_step(&text, shown);
+            assert!(next > shown, "always moves on");
+            shown = next;
+            frames += 1;
+        }
+        assert!((20..=60).contains(&frames), "about half a second at 60 frames: {frames}");
+        assert_eq!(reveal_step("ab", 0), 2, "a short tail shows at once");
+        assert_eq!(reveal_step("héllo wörld", 2), 4, "never inside a character");
+        assert_eq!(reveal_step("abc", 9), 3);
     }
 
     #[test]

@@ -30,6 +30,7 @@ fn parse(text: &str) -> Type {
             .find(|th| th.label() == get("theme"))
             .unwrap_or_default(),
         compact: get("spacing") == "Compact",
+        reduce_motion: get("motion") == "Reduced",
     }
 }
 
@@ -58,6 +59,7 @@ pub fn save(t: Type) {
             "code_text": t.code.map(TextSize::label),
             "theme": t.theme.label(),
             "spacing": spacing,
+            "motion": if t.reduce_motion { "Reduced" } else { "Full" },
         });
         let _ = std::fs::write(f, json.to_string());
     }
@@ -333,6 +335,32 @@ impl Workspace {
                 ),
                 t,
             ))
+            .child(choice(
+                "Motion",
+                "Reduced shows new text, panels and scrolling at once, with no fading",
+                self.segments(
+                    "motion",
+                    vec![
+                        (
+                            "Full",
+                            Type {
+                                reduce_motion: false,
+                                ..t
+                            },
+                        ),
+                        (
+                            "Reduced",
+                            Type {
+                                reduce_motion: true,
+                                ..t
+                            },
+                        ),
+                    ],
+                    t,
+                    cx,
+                ),
+                t,
+            ))
     }
 
     /// A row of choices, the current one raised. Each sets the whole look it carries.
@@ -598,5 +626,7 @@ mod tests {
         assert_eq!(t.code, Some(TextSize::Small));
         assert_eq!(t.theme, Theme::Light);
         assert!(t.compact);
+        assert!(!t.reduce_motion);
+        assert!(parse(r#"{"motion":"Reduced"}"#).reduce_motion);
     }
 }

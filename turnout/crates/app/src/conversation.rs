@@ -322,9 +322,15 @@ impl Workspace {
             col = col.child(self.steps_box(index, turn, t, cx));
         }
 
-        // The answer.
-        if !turn.answer.is_empty() {
-            col = col.child(self.answer_body(index, &turn.answer, running, t, cx));
+        // The answer, shown a little more each frame while it comes in.
+        let (answer, revealing) = match self.reveal {
+            Some((i, shown)) if i == index && shown < turn.answer.len() => {
+                (turn.answer.get(..shown).unwrap_or(&turn.answer), true)
+            }
+            _ => (turn.answer.as_str(), false),
+        };
+        if !answer.is_empty() {
+            col = col.child(self.answer_body(index, answer, running || revealing, t, cx));
         }
 
         // Files it changed.
@@ -538,7 +544,11 @@ impl Workspace {
         }
         for &i in &fold.shown {
             if let Some(step) = turn.steps.get(i) {
-                rows = rows.child(step_row(i + 1, step, turn.moved_past(i), t));
+                rows = rows.child(enter(
+                    ("step", index * 100_000 + i),
+                    step_row(i + 1, step, turn.moved_past(i), t),
+                    0.0,
+                ));
             }
         }
         div()
@@ -908,10 +918,16 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
     let mut text = line.text.clone();
     // Marks can overlap (a link inside bold), so cut the text at every mark edge and give each
     // piece the styles of all the marks that cover it.
+    let fade = if cursor && !crate::theme::still() {
+        crate::prose::fading_tail(&line.text)
+    } else {
+        Vec::new()
+    };
     let mut edges: Vec<usize> = line
         .marks
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
+        .chain(fade.iter().flat_map(|(r, _)| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
     edges.dedup();
@@ -947,6 +963,14 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
                     });
                 }
             }
+        }
+        if let Some((_, alpha)) = fade
+            .iter()
+            .find(|(r, _)| r.start <= piece.start && piece.end <= r.end)
+        {
+            let base: gpui::Hsla = style.color.unwrap_or_else(|| Palette::text().into());
+            style.color = Some(base.alpha(*alpha));
+            covered = true;
         }
         if covered {
             highlights.push((piece, style));
@@ -1217,9 +1241,6 @@ impl Workspace {
                 }
                 Block::Image { alt, src } => self.inline_image(&alt, &src, t, cx),
             });
-        }
-        if streaming && !caret_inline {
-            col = col.child(div().w(t.len(7.0)).h(t.len(16.0)).bg(Palette::text2()));
         }
         col
     }

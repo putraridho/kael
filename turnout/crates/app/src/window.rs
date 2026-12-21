@@ -10,7 +10,8 @@ use std::time::Duration;
 use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, ScrollHandle,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
+    ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -19,6 +20,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
+use turnout_core::domain::transcript::reveal_step;
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::input::{FieldEvent, Height, TextArea};
@@ -197,6 +199,11 @@ pub struct Workspace {
     pub(crate) page: usize,
     pub(crate) notice: Option<String>,
     pub(crate) scroll: ScrollHandle,
+    /// The conversation is easing down to its newest line; where it was last put, so a scroll
+    /// by the person stops it.
+    glide: Option<Pixels>,
+    /// How much of the last turn's answer shows while it comes in: its turn and the bytes.
+    pub(crate) reveal: Option<(usize, usize)>,
     focus: FocusHandle,
     _pump: Task<()>,
     _tick: Option<Task<()>>,
@@ -335,6 +342,8 @@ impl Workspace {
             image_cache: Arc::new(Mutex::new(HashMap::new())),
             notice: None,
             scroll: ScrollHandle::new(),
+            glide: None,
+            reveal: None,
             focus: cx.focus_handle(),
             _pump: pump,
             _tick: None,
@@ -504,11 +513,70 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Keeps the newest text in view while the person is at the bottom.
-    fn follow(&self) {
-        let (offset, most) = (self.scroll.offset().y, self.scroll.max_offset().y);
-        if -offset >= most - px(120.0) {
+    /// Keeps the newest text in view while the person is at the bottom: the view eases down to
+    /// it over a few frames instead of jumping a line at a time (at once with motion reduced).
+    fn follow(&mut self) {
+        if !self.at_bottom() {
+            return;
+        }
+        if crate::theme::still() {
             self.scroll.scroll_to_bottom();
+        } else if self.glide.is_none() {
+            self.glide = Some(self.scroll.offset().y);
+        }
+    }
+
+    /// Whether the conversation shows its end, or nearly.
+    fn at_bottom(&self) -> bool {
+        let (offset, most) = (self.scroll.offset().y, self.scroll.max_offset().y);
+        -offset >= most - px(120.0)
+    }
+
+    /// One frame of easing down to the newest line, and of showing more of an answer that is
+    /// coming in. Asks for another frame while either has further to go. A scroll by the person
+    /// stops the easing.
+    fn ease(&mut self, window: &mut Window) {
+        if crate::theme::still() {
+            self.glide = None;
+            self.reveal = None;
+            return;
+        }
+        // Show a bit more of the answer coming in, and keep following it down.
+        self.reveal = match self.session.turns.len().checked_sub(1) {
+            Some(last) => {
+                let answer = &self.session.turns[last].answer;
+                let shown = match self.reveal {
+                    Some((turn, shown)) if turn == last => shown,
+                    _ if self.session.turns[last].running() => 0,
+                    _ => answer.len(),
+                };
+                if shown < answer.len() {
+                    window.request_animation_frame();
+                    if self.glide.is_none() && self.at_bottom() {
+                        self.glide = Some(self.scroll.offset().y);
+                    }
+                }
+                Some((last, reveal_step(answer, shown)))
+            }
+            None => None,
+        };
+        if let Some(put) = self.glide {
+            let now = self.scroll.offset();
+            let target = -self.scroll.max_offset().y;
+            let gap = target - now.y;
+            if (now.y - put).abs() > px(1.0) && gap.abs() > px(1.0) && now.y > put {
+                // The person scrolled up: leave the view where they put it.
+                self.glide = None;
+            } else if gap.abs() <= px(1.0) {
+                self.scroll.set_offset(gpui::point(now.x, target));
+                self.glide = None;
+            } else {
+                let step = if gap.abs() < px(2.0) { gap } else { gap * 0.3 };
+                let y = now.y + step;
+                self.scroll.set_offset(gpui::point(now.x, y));
+                self.glide = Some(y);
+                window.request_animation_frame();
+            }
         }
     }
 
@@ -886,6 +954,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Self::t(cx);
+        crate::theme::set_still(t.reduce_motion);
+        self.ease(window);
         crate::theme::set_light(match t.theme {
             Theme::Light => true,
             Theme::Dark => false,
@@ -1292,17 +1362,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dropped_files_attach_once_and_folders_are_skipped() {
+    fn dropped_files_attach_once_and_folders_are_skipped() -> std::io::Result<()> {
         let dir = std::env::temp_dir().join(format!("turnout-attach-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let file = dir.join("a.txt");
-        std::fs::write(&file, "x").unwrap();
+        std::fs::write(&file, "x")?;
         let mut list = Vec::new();
         assert!(add_files(&mut list, vec![file.clone(), dir.clone(), dir.join("gone")]));
         assert_eq!(list, vec![file.display().to_string()]);
         assert!(!add_files(&mut list, vec![file]));
         assert_eq!(list.len(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir)
     }
 
     #[test]

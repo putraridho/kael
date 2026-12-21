@@ -5,6 +5,11 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Calmer turns.** An answer coming in now eases onto the screen a few characters a frame, its
+  newest words fading in, instead of landing in bursts. The conversation glides down to the newest
+  line instead of jumping a line at a time, new steps fade in, and the caret no longer pops in and
+  out as its own block. Settings > Appearance > Motion: Reduced shows everything at once with no
+  fading or gliding.
 - **A streaming line cut off inside a marker shows its words.** While an answer streams, a last
   line that stops inside bold text, code or a link (`**[QAD-204](https://lin`) shows the words
   so far, formatted, instead of the half-written marks.
