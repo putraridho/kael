@@ -2,15 +2,15 @@
 
 use std::collections::{ HashMap,HashSet };
 
-use jev_catalog::domain::model_table::LADDER_TIERS;
-use jev_backend::{ProviderId};
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::{find, ModelSpec, TaskType};
+use kael_catalog::domain::model_table::LADDER_TIERS;
+use kael_backend::{ProviderId};
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::{find, ModelSpec, TaskType};
 use crate::application::guards::TurnFacts;
-use jev_judgment::domain::want::CodeWant;
-use jev_routing::domain::decide as routing;
-use jev_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
-use jev_routing::domain::prompt_route::named;
+use kael_judgment::domain::want::CodeWant;
+use kael_routing::domain::decide as routing;
+use kael_routing::domain::decide::{NoRoute, Pin, PinOrigin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
+use kael_routing::domain::prompt_route::named;
 use crate::application::judged::Judged;
 use crate::domain::delivered_context::Outgoing;
 use crate::domain::effort::{lift_for, EffortFacts};
@@ -25,7 +25,7 @@ const UPGRADE_WAITS_SETTING: &str = "JEV_UPGRADE_WAITS";
 
 /// What the turn before left that counts against its model: an undone change, else a failed
 /// check.
-fn setback_of(prior: &jev_shared::domain::acceptance::Prior) -> Option<routing::Setback> {
+fn setback_of(prior: &kael_shared::domain::acceptance::Prior) -> Option<routing::Setback> {
     if prior.reverted {
         Some(routing::Setback::Reverted)
     } else {
@@ -55,6 +55,11 @@ impl Engine {
     /// said so, and the turn routes automatically among what was not ruled out; what was
     /// ruled out is never used, and when nothing else is left the refusal says so.
     pub(super) fn choose(&mut self, input: ChooseInput<'_>) -> Result<Chosen, NoRoute> {
+        if let Some(route) = self.uncensored_route(input.judged, input.prompt) {
+            self.git_snapshot = None;
+            self.start_conversation();
+            return self.choose_uncensored(route, input.prompt, input.excluded, input.base, input.attempts, input.now);
+        }
         let chosen = match self.choose_asked(input, None) {
             Err(NoRoute::PinUnusable { what }) if self.asks_pin().is_some() => {
                 let want = self.asks_pin().map(|w| named(&w)).unwrap_or_default();
@@ -71,8 +76,13 @@ impl Engine {
 
     /// Whether `provider` can reach the session's other repositories; every provider can
     /// when there are none.
+    /// The team file's name as this project has it, for route notes.
+    fn team_file(&self) -> String {
+        crate::application::team_rules::file_in(kael_shared::domain::kael_names::project_folder_name_with(&self.dir, &|p| self.host.exists(p)))
+    }
+
     fn reaches_session_dirs(&self, provider: ProviderId) -> bool {
-        self.session_dirs.is_empty() || (self.backend_factory)(provider).reaches_extra_dirs()
+        self.session_dirs.is_empty() || (self.backend_factory)(provider).capabilities().extra_dirs.is_supported()
     }
 
     /// Whether `model` sees this turn's attached images; every model does when none are attached.
@@ -203,8 +213,8 @@ impl Engine {
             records: self.quality.learn.then(|| &self.quality.past.get().records).filter(|r| !r.is_empty()),
             video: routing::situation::mentions_video(prompt),
             setback: self.quality.prior.as_ref().and_then(setback_of),
-            defer_upgrades: matches!(self.effort, crate::domain::effort::EffortSetting::Auto | crate::domain::effort::EffortSetting::Fixed(jev_backend::Effort::High))
-                && !jev_shared::domain::switch::switched_off(self.host.env(UPGRADE_WAITS_SETTING).as_deref()),
+            defer_upgrades: matches!(self.effort, crate::domain::effort::EffortSetting::Auto | crate::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High))
+                && !kael_shared::domain::switch::switched_off(self.host.env(UPGRADE_WAITS_SETTING).as_deref()),
             minimum_tier: self.quality.retry_floor,
         };
         let mut state = base.clone();
@@ -217,7 +227,7 @@ impl Engine {
         }
         let (decision, input, team_note) = match team_pin_reachable {
             Some(p) if !usable.has_provider(p) => {
-                let note = format!("{} pin to {pin} skipped: your routing rules exclude {p}", crate::application::team_rules::FILE);
+                let note = format!("{} pin to {pin} skipped: your routing rules exclude {p}", self.team_file());
                 let auto = RouteInput { pin: &Pin::Auto, ..input };
                 let (decision, input) = decide_preferring_mcp(&mut state, auto, preferred)?;
                 (decision, input, Some(note))
@@ -227,12 +237,12 @@ impl Engine {
                     state = base.clone();
                     let auto = RouteInput { pin: &Pin::Auto, ..input };
                     let (decision, input) = decide_preferring_mcp(&mut state, auto, preferred)?;
-                    (decision, input, Some(format!("{} pin skipped: {what}", crate::application::team_rules::FILE)))
+                    (decision, input, Some(format!("{} pin skipped: {what}", self.team_file())))
                 }
-                decided => (decided?, input, Some(format!("pinned by {}", crate::application::team_rules::FILE))),
+                decided => (decided?, input, Some(format!("pinned by {}", self.team_file()))),
             },
             None if team_pin_failed => {
-                let note = format!("{} pin to {pin} skipped: it failed this turn", crate::application::team_rules::FILE);
+                let note = format!("{} pin to {pin} skipped: it failed this turn", self.team_file());
                 let auto = RouteInput { pin: &Pin::Auto, ..input };
                 let (decision, input) = decide_preferring_mcp(&mut state, auto, preferred)?;
                 (decision, input, Some(note))
@@ -294,7 +304,7 @@ impl Engine {
     ) -> HashMap<ProviderId, u64> {
         let session_chars = self.sessions.context_chars();
         let prompt_chars = prompt.chars().count();
-        jev_shared::ALL_PROVIDERS
+        kael_shared::ALL_PROVIDERS
             .into_iter()
             .filter(|p| usable.has_provider(*p))
             .map(|p| {
@@ -314,11 +324,16 @@ impl Engine {
     /// when a rule could match it. The git status it read is kept, so what was checked is
     /// what is sent.
     fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> Vec<(ProviderId, String)> {
+        let usable: Vec<ProviderId> = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| usable.has_provider(*p)).collect();
+        self.privacy_catch_ups_for(usable)
+    }
+
+    /// [`Engine::privacy_catch_ups`] for these providers.
+    pub(super) fn privacy_catch_ups_for(&mut self, providers: impl IntoIterator<Item = ProviderId>) -> Vec<(ProviderId, String)> {
         if self.guards.privacy.rule_count() == 0 {
             return Vec::new();
         }
-        let behind: Vec<ProviderId> =
-            jev_shared::ALL_PROVIDERS.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0 && usable.has_provider(*p)).collect();
+        let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if behind.is_empty() {
             return Vec::new();
         }
@@ -357,7 +372,7 @@ impl Engine {
             Some(spec) => match origin {
                 PinOrigin::User if self.asked.want().is_some() => (spec, "asked for in your message".to_string()),
                 PinOrigin::User => (spec, "pinned with /model".to_string()),
-                PinOrigin::Team => (spec, format!("pinned by {}", crate::application::team_rules::FILE)),
+                PinOrigin::Team => (spec, format!("pinned by {}", self.team_file())),
             },
             None => (rungs().find(|s| open(s)).ok_or(NoRoute::NothingUsable { task: catalog::TaskType::Unclear })?, tier_why),
         };
@@ -428,8 +443,8 @@ fn decide_preferring_mcp<'a>(
 #[cfg(test)]
 mod learned_task_tests {
     use super::*;
-    use jev_judgment::domain::orchestration::Orchestration;
-    use jev_judgment::domain::security::Security;
+    use kael_judgment::domain::orchestration::Orchestration;
+    use kael_judgment::domain::security::Security;
 
     fn signals(source: SignalSource) -> Signals {
         Signals {

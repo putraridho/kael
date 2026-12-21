@@ -1,9 +1,9 @@
-//! Extensibility: what the person adds to jev-code without changing it.
+//! Extensibility: what the person adds to Kael without changing it.
 //!
 //! * [`library`]: custom slash commands, skills and recipes from markdown files;
 //! * [`hooks`]: shell commands on tool calls and turn events;
 //! * [`market`]: install, update and remove extensions with a checksum for every file
-//!   (`jev-code ext ...`);
+//!   (`kael ext ...`);
 //! * [`frontmatter`], [`sha256`]: their small parsers.
 //!
 //! Everything here is pure or works on folders it is given, so each rule is a unit test; the
@@ -11,6 +11,9 @@
 
 
 use std::path::{Path, PathBuf};
+
+use kael_shared::application::kael_paths;
+use kael_shared::domain::kael_names;
 
 use crate::application::extension_library as library;
 
@@ -22,13 +25,16 @@ pub struct Places {
     pub user: Option<PathBuf>,
 }
 
-/// `$JEV_CODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/jev-code`, else `~/.config/jev-code`.
+/// `$KAEL_CONFIG_DIR` (or the older `$JEV_CODE_CONFIG_DIR`), else `$XDG_CONFIG_HOME/kael`, else
+/// `~/.config/kael`. An older `jev-code` config folder there moves to `kael` first, leaving a
+/// link at the old name ([`kael_paths::moved_folder`]).
 pub fn config_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |name: &str| env(name).filter(|v| !v.is_empty());
-    set("JEV_CODE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| set("XDG_CONFIG_HOME").map(|x| Path::new(&x).join("jev-code")))
-        .or_else(|| set("HOME").map(|h| Path::new(&h).join(".config").join("jev-code")))
+    if let Some(dir) = set("KAEL_CONFIG_DIR").or_else(|| set("JEV_CODE_CONFIG_DIR")) {
+        return Some(PathBuf::from(dir));
+    }
+    let base = kael_names::config_base(set("XDG_CONFIG_HOME"), set("HOME"))?;
+    Some(kael_paths::moved_folder(&base, kael_names::OLD_CONFIG_FOLDER, kael_names::CONFIG_FOLDER))
 }
 
 impl Places {
@@ -58,7 +64,7 @@ pub enum ExtCmd {
     NewSkill { name: String, description: String },
     /// `/hooks`.
     Hooks,
-    /// `/settings`: the layered settings and profiles ([`jev_tui::app::layered_settings`]).
+    /// `/settings`: the layered settings and profiles ([`kael_tui::app::layered_settings`]).
     Settings,
     /// `/settings files`: layered settings and profiles.
     SettingsFiles,
@@ -113,8 +119,9 @@ mod tests {
     fn config_dir_prefers_the_override_then_xdg_then_home() {
         let env = |pairs: &'static [(&'static str, &'static str)]| move |n: &str| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string());
         assert_eq!(config_dir(env(&[("JEV_CODE_CONFIG_DIR", "/x"), ("HOME", "/h")])), Some(PathBuf::from("/x")));
-        assert_eq!(config_dir(env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")])), Some(PathBuf::from("/xdg/jev-code")));
-        assert_eq!(config_dir(env(&[("HOME", "/h")])), Some(PathBuf::from("/h/.config/jev-code")));
+        assert_eq!(config_dir(env(&[("KAEL_CONFIG_DIR", "/k"), ("JEV_CODE_CONFIG_DIR", "/x")])), Some(PathBuf::from("/k")), "the Kael name wins");
+        assert_eq!(config_dir(env(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/h")])), Some(PathBuf::from("/xdg/kael")));
+        assert_eq!(config_dir(env(&[("HOME", "/h")])), Some(PathBuf::from("/h/.config/kael")));
         assert_eq!(config_dir(env(&[("HOME", "")])), None);
     }
 

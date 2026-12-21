@@ -11,7 +11,7 @@ pub(super) fn jev_key_check(present: bool, env_path: &str) -> Check {
             "Jev key not set",
             Severity::Info,
             "Without Jev, local keyword rules judge each request on this machine: a lookup goes to the cheapest good-enough model, a change to the everyday one, a long failure report or review to the top one, a short follow-up stays put. Jev judges more precisely.",
-            vec![format!("Add JEV_API_KEY=... to {env_path}")],
+            vec![format!("Run `kael key` to add one (it checks the key with Jev first), or add JEV_API_KEY=... to {env_path}")],
         )
     }
 }
@@ -22,7 +22,13 @@ pub(super) fn jev_reachable_check(inputs: &Inputs) -> Option<Check> {
         return None;
     }
     Some(match inputs.jev_reachable? {
-        true => check("jev-reachable", "Jev is reachable", Severity::Ok, "A test request was answered.", Vec::new()),
+        true => {
+            let detail = match &inputs.jev_model {
+                Some(model) => format!("A test request to {model} was answered. JEV_MODEL picks another Jev model."),
+                None => "A test request was answered.".to_string(),
+            };
+            check("jev-reachable", "Jev is reachable", Severity::Ok, detail, Vec::new())
+        }
         false => check(
             "jev-reachable",
             "Jev did not answer",

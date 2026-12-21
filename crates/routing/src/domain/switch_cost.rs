@@ -1,10 +1,10 @@
 //! Cache economics in relative cost units, using the measured Claude Code rates from the
 //! routing experiment, not a claim about today's API price. Unknown pairs keep MAX_HOLD.
 
-use jev_catalog::domain::model_table::{ModelSpec, MODEL_MID, MODEL_STRONG};
-use jev_shared::ProviderId;
+use kael_catalog::domain::model_table::{ModelSpec, MODEL_MID, MODEL_STRONG};
+use kael_shared::ProviderId;
 use super::warm_cache::WarmCache;
-use jev_judgment::domain::thresholds::MAX_HOLD;
+use kael_judgment::domain::thresholds::MAX_HOLD;
 
 /// Break-even easier turns: rebuilding costs cached tokens at the lower model's write
 /// price, less the read it replaces. Holding pays a premium on eight cached reads, 14k

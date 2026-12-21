@@ -2,7 +2,7 @@
 //! (tokens and time by model), `/export` (the conversation as Markdown) and `/copy` (the
 //! last answer). Pure data and formatting; the REPL fills it after every turn.
 
-use jev_backend::Usage;
+use kael_backend::Usage;
 use crate::domain::turn_status::TurnStatus;
 
 /// One turn as the REPL saw it.
@@ -15,7 +15,7 @@ pub struct TurnRecord {
     /// `provider · model` that answered or failed last; empty when no model was started.
     pub model: String,
     /// The same as ids, to look the model up in the catalog.
-    pub route: Option<(jev_backend::ProviderId, String)>,
+    pub route: Option<(kael_backend::ProviderId, String)>,
     pub usage: Option<Usage>,
     pub elapsed_ms: u64,
     /// When the turn ended, in ms since 1970 (the cache window counts from it).
@@ -23,7 +23,7 @@ pub struct TurnRecord {
     /// Tool calls the model made in the attempt that ended the turn.
     pub tool_calls: u32,
     /// What the project's tests said about the turn's changes, when they ran and decided.
-    pub verdict: Option<jev_shared::domain::audit::Verdict>,
+    pub verdict: Option<kael_shared::domain::audit::Verdict>,
 }
 
 /// Tokens and time of one model over the session.
@@ -117,7 +117,7 @@ impl SessionLog {
             for row in [&mut rows[at], &mut all] {
                 row.turns += 1;
                 row.elapsed_ms += t.elapsed_ms;
-                if let Some(u) = &t.usage.filter(|usage| usage.measurement == jev_shared::Measurement::Reported) {
+                if let Some(u) = &t.usage.filter(|usage| usage.measurement == kael_shared::Measurement::Reported) {
                     row.in_tokens += u.input_tokens;
                     row.cached_tokens += u.cached_input_tokens;
                     row.out_tokens += u.output_tokens;
@@ -132,13 +132,13 @@ impl SessionLog {
     /// The conversation as Markdown: each prompt as a quote, each answer as written, with
     /// a dim line saying which model answered.
     pub fn to_markdown(&self, project: &str, started: &str) -> String {
-        let mut out = format!("# jev-code session\n\n- Project: `{project}`\n- Exported: {started}\n- Turns: {}\n", self.turns.len());
+        let mut out = format!("# Kael session\n\n- Project: `{project}`\n- Exported: {started}\n- Turns: {}\n", self.turns.len());
         for (i, t) in self.turns.iter().enumerate() {
             out.push_str(&format!("\n## {}. You\n\n", i + 1));
             for line in t.prompt.lines() {
                 out.push_str(&format!("> {line}\n"));
             }
-            let who = if t.model.is_empty() { "jev-code".to_string() } else { t.model.clone() };
+            let who = if t.model.is_empty() { "Kael".to_string() } else { t.model.clone() };
             out.push_str(&format!("\n### {who}\n\n"));
             let body = match t.status {
                 TurnStatus::Answered => t.answer.trim_end().to_string(),
@@ -189,7 +189,7 @@ mod tests {
     fn totals_distinguish_unreported_consumption_from_a_reported_zero() {
         let mut log = SessionLog::default();
         log.push(record("gemini", "known zero", (0, 0, 0)));
-        log.push(TurnRecord { usage: Some(Usage { measurement: jev_shared::Measurement::Unavailable, ..Usage::default() }), ..record("gemini", "unknown", (0, 0, 0)) });
+        log.push(TurnRecord { usage: Some(Usage { measurement: kael_shared::Measurement::Unavailable, ..Usage::default() }), ..record("gemini", "unknown", (0, 0, 0)) });
         log.push(TurnRecord { usage: None, ..record("gemini", "", (0, 0, 0)) });
         let (rows, total) = log.totals();
         assert_eq!(rows[0].turns, 3);
@@ -214,7 +214,7 @@ mod tests {
         log.push(record("claude · s", "Done.\n", (0, 0, 0)));
         log.push(record("codex · g", "", (0, 0, 0)));
         let md = log.to_markdown("/p", "2026-11-17 10:00");
-        assert!(md.starts_with("# jev-code session\n\n- Project: `/p`"), "{md}");
+        assert!(md.starts_with("# Kael session\n\n- Project: `/p`"), "{md}");
         assert!(md.contains("## 1. You\n\n> fix it\n> please\n\n### claude · s\n\nDone.\n"), "{md}");
         assert!(md.contains("### codex · g\n\n_(stopped)_"), "{md}");
     }
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn a_resumed_transcript_is_the_conversation_but_costs_nothing_in_this_run() {
         use crate::domain::turn_record::{TurnRecord as Saved, INTERRUPTED_NOTE, UNDO_NOTE};
-        use jev_shared::ProviderId;
+        use kael_shared::ProviderId;
         let saved = |prompt: &str, reply: &str, ok: bool| Saved { prompt: prompt.into(), provider: ProviderId::Claude, model: "sonnet".into(), reply: reply.into(), tools: vec!["Edit a.rs".into()], ok, shown: Default::default() };
         let mut log = SessionLog::resumed(&[saved("first", "the answer", true), saved("/undo", UNDO_NOTE, false), saved("second", INTERRUPTED_NOTE, false)]);
         assert_eq!(log.turns().len(), 2, "the undo note is not a turn");

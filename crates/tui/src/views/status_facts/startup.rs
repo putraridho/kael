@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use jev_doctor::domain::diagnose as doctor;
-use jev_providers::domain::availability::Availability;
-use jev_session::domain::saved_session::SessionInfo;
+use kael_doctor::domain::diagnose as doctor;
+use kael_providers::domain::availability::Availability;
+use kael_session::domain::saved_session::SessionInfo;
 use crate::render as uifmt;
 use crate::render::look::Look;
 use crate::render::{AvailRow, ProviderStatus, Style};
@@ -20,20 +20,24 @@ pub fn display_path(dir: &Path, home: Option<&str>) -> String {
     }
 }
 
-/// The session header, one line: `jev-code 0.2.0 · claude, codex ready · ~/proj`. Providers
+/// The session header, one line: `Kael 0.2.0 · claude, codex ready · ~/proj`. Providers
 /// are named in words (no symbol to learn); the full table lives behind `/providers`, and
 /// with nothing ready the line says where to look.
 pub fn banner(dir: &Path, home: Option<&str>, routing_on: bool, rows: &[AvailRow], style: Style, width: usize) -> String {
     let width = width.max(uifmt::MIN_WIDTH);
-    let ready: Vec<&str> = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_none()).map(|r| r.provider.as_str()).collect();
-    let cooling: Vec<&str> = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_some()).map(|r| r.provider.as_str()).collect();
+    let ready: Vec<&str> = rows.iter().filter(|r| r.usable()).map(|r| r.provider.as_str()).collect();
+    let cooling: Vec<&str> = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_some() && !r.off).map(|r| r.provider.as_str()).collect();
+    let off: Vec<&str> = rows.iter().filter(|r| r.off && r.status == ProviderStatus::Ready).map(|r| r.provider.as_str()).collect();
     let lk = Look::new(style);
     let mut providers = if ready.is_empty() { lk.decide("no provider ready · /doctor") } else { lk.secondary(&format!("{} ready", ready.join(", "))) };
     if !cooling.is_empty() {
         providers.push_str(&lk.faint(&format!(" · {} cooling down", cooling.join(", "))));
     }
+    if !off.is_empty() {
+        providers.push_str(&lk.faint(&format!(" · {} off", off.join(", "))));
+    }
     let routing = if routing_on { String::new() } else { format!(" {} {}", lk.faint("·"), lk.decide("by tier")) };
-    let brand = format!("{} {}", lk.strong("jev-code"), lk.faint(env!("CARGO_PKG_VERSION")));
+    let brand = format!("{} {}", lk.strong("Kael"), lk.faint(env!("CARGO_PKG_VERSION")));
     let sep = lk.faint("·");
     let head = format!("{brand} {sep} {providers}{routing} {sep} ");
     let room = width.saturating_sub(uifmt::display_width(&head));

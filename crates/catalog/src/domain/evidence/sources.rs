@@ -52,6 +52,11 @@ pub static AA_GPT_6_3: Source = source(
 /// GPT-6.3 Astra's model page (read 2026-12-12): text, image, video and speech in.
 pub static AA_GPT_6_3_MODEL: Source =
     source("Artificial Analysis", "https://artificialanalysis.ai/models/gpt-6-3-astra", Day::new(2026, 12, 12), Independent);
+/// Gemini Helium's model page (read 2026-12-19): Intelligence Index 55 at extra-high effort,
+/// $3.80 per Index task, $1.50 and $7.50 per million tokens in and out. It has no Coding Agent
+/// Index yet, so Helium ranks below Hydrogen for coding until one is published.
+pub static AA_HELIUM_MODEL: Source =
+    source("Artificial Analysis", "https://artificialanalysis.ai/models/gemini-helium", Day::new(2026, 12, 19), Independent);
 /// Gemini 4 Argon's write-up: hallucination rates of Argon, GPT-6 Astra and GPT-6.1 Sol, Argon's price.
 pub static AA_ARGON: Source = source(
     "Artificial Analysis",
@@ -148,7 +153,7 @@ pub static DATASTUDIOS_PRICES: Source = source(
 
 /// Every source above, so tests can check each one is used and well formed.
 #[cfg(test)]
-pub static ALL: [&Source; 28] = [
+pub static ALL: [&Source; 29] = [
     &AA_LEADERBOARD,
     &AA_CODING_AGENTS,
     &AA_INDEX_V5,
@@ -157,6 +162,7 @@ pub static ALL: [&Source; 28] = [
     &AA_GPT_6_2,
     &AA_GPT_6_3,
     &AA_GPT_6_3_MODEL,
+    &AA_HELIUM_MODEL,
     &AA_ARGON,
     &AA_GROK_4_7,
     &AA_NEON,

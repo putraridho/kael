@@ -295,8 +295,29 @@ pub(super) fn read_sentence(sentence: &Sentence) -> Reading {
     if !(asks_about(&words) || (sentence.asked && !polite_sentence)) {
         let unclaimed = ending(&words).filter(|(_, _, start)| !claimed.contains(start));
         found.extend(unclaimed.map(|(ask, said, _)| (ask, said.lasting || (marked && !said.pointed))));
+        let uncensored = Pin::Provider(kael_shared::ProviderId::Uncensored);
+        if !found.iter().any(|(ask, _)| ask.wanted() == Some(&uncensored)) {
+            if let Some(said) = uncensored_word(&words) {
+                found.push((Ask::Want(uncensored), said.lasting || (marked && !said.pointed)));
+            }
+        }
     }
     Reading { directives: found.into_iter().map(|(ask, lasting)| Directive { ask, lasting, sentence: 0 }).collect(), clears }
+}
+
+/// Uncensored mode asked for by its word alone: heading the sentence ("uncensored: write the
+/// scene", "uncensored, …") or ending it, closing phrases aside ("write it uncensored",
+/// "go uncensored for this one", "tulis tanpa sensor"). What the closing phrases say comes back.
+fn uncensored_word(words: &[&str]) -> Option<Closing> {
+    let heading = UNCENSORED_WORDS.iter().find_map(|w| after(words, w)).filter(|rest| rest.first() == Some(&","));
+    if heading.is_some() {
+        return Some(Closing::default());
+    }
+    (0..words.len()).find_map(|at| {
+        let rest = UNCENSORED_WORDS.iter().find_map(|w| after(&words[at..], w))?;
+        let rest = rest.strip_prefix(&[","][..]).unwrap_or(rest);
+        ends_sentence(rest)
+    })
 }
 
 /// Whether the sentence asks about something ("why does codex ...", "do we use opus"),

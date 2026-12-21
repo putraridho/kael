@@ -5,7 +5,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use jev_embed::{Answer, Decision, Event, Failover, Mode, NoRouteInfo, Offer, PermissionRequest, PlanUsage, ProviderId, RouteFacts, Settled, TurnReport, TurnStatus, Ui, PIECE_BREAK};
+use kael_embed::{
+    Answer, Decision, Event, Failover, Mode, NoRouteInfo, Offer, PermissionRequest, PlanUsage, ProviderId, RouteFacts, Settled, SubAgentKind,
+    SubAgentStep, TurnReport, TurnStatus, Ui, PIECE_BREAK,
+};
 
 use super::peer::Peer;
 use super::wire::{AskPermission, Outcome, PermissionOption, TextContent, ToolCall, ToolContent, ToolKind, ToolStatus, Update};
@@ -60,10 +63,10 @@ impl AcpUi {
         self.peer.update(&self.session_id, update);
     }
 
-    /// A line of jev's own, visible in the conversation.
+    /// A line of Kael's own, visible in the conversation.
     fn say(&mut self, line: &str) {
         let lead = if self.answered { PIECE_BREAK } else { "" };
-        self.update(Update::AgentMessageChunk { content: TextContent::new(format!("{lead}[jev] {line}{PIECE_BREAK}")) });
+        self.update(Update::AgentMessageChunk { content: TextContent::new(format!("{lead}[kael] {line}{PIECE_BREAK}")) });
         self.broke = false;
     }
 
@@ -227,6 +230,20 @@ fn kind_of(tool: &str) -> ToolKind {
     }
 }
 
+/// A step of the model's own native multi-agent feature, as one plain line: ACP has no
+/// concept of jev's `delegate` worker panel, so this is shown as an aside rather than a tool
+/// call (its calls do not pair up the way [`AcpUi::start_tool`]/[`AcpUi::end_tool`] expect: one
+/// agent can be spawned, waited on and closed by three separate, non-nested calls).
+fn sub_agent_note(step: &SubAgentStep) -> String {
+    let who = step.nickname.as_deref().unwrap_or(&step.agent_id);
+    match &step.kind {
+        SubAgentKind::Spawned => format!("spawned agent {who}{}", step.prompt.as_deref().map_or(String::new(), |p| format!(": {p}"))),
+        SubAgentKind::Running => format!("agent {who} running"),
+        SubAgentKind::Done { message } => format!("agent {who} done: {message}"),
+        SubAgentKind::Stopped { message } => format!("agent {who} stopped{}", message.as_deref().map_or(String::new(), |m| format!(": {m}"))),
+    }
+}
+
 /// What the editor's choice means. Anything not offered is a refusal, never an approval.
 fn decision(outcome: &Outcome, may_always: bool) -> Option<Decision> {
     match outcome {
@@ -267,6 +284,7 @@ impl Ui for AcpUi {
             Event::ToolResult { ok, text, .. } => self.end_tool(*ok, text),
             Event::Edit { path, removed, added } => self.show_edit(path, removed, added),
             Event::Failed { message } => self.aside(message),
+            Event::SubAgent(step) => self.aside(&sub_agent_note(step)),
             Event::Finished(_)
             | Event::Plan(_)
             | Event::ModelSwap(_)

@@ -36,11 +36,11 @@ use super::*;
     }
 
     #[test]
-    fn link_urls_are_never_broken() {
+    fn long_link_urls_wrap() {
         let url = "https://example.com/some/really/long/path/that/never/fits/on/one/line";
         let out = answer_text(&format!("read [the guide]({url}) for more details"), ON, 30);
-        assert!(out.contains(&lk().faint(&format!("({url})"))), "{out:?}");
+        assert!(strip_ansi(&out).replace(['\n', ' '], "").contains(url), "{out:?}");
         let path = "docs/a/very/long/relative/path/to/a/file.md";
         let out = answer_text(&format!("[x]({path})"), ON, 20);
-        assert!(strip_ansi(&out).contains(&format!("({path})")), "{out:?}");
+        assert!(strip_ansi(&out).replace(['\n', ' '], "").contains(path), "{out:?}");
     }

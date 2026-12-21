@@ -1,7 +1,7 @@
 //! `/project`: what kind of project this is, its map, its checks (with an optional
 //! fix-and-rerun loop) and the notes every session of it starts with. Parsing only.
 
-use jev_orchestration::infrastructure::project_kind::Check;
+use kael_orchestration::infrastructure::project_kind::Check;
 
 /// What `/project` was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]

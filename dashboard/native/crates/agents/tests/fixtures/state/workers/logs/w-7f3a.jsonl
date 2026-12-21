@@ -1,9 +1,0 @@
-{"k":"thought","ok":null,"t":"Look at the open PRs first."}
-{"k":"tool","ok":null,"t":"Bash gh pr view 1129 --json body"}
-{"k":"result","ok":true,"t":"{\"body\":\"…\"}"}
-{"k":"said","ok":null,"t":"PR 1129 still ships the stale `Lunagraph.AppImage`; commenting."}
-{"k":"tool","ok":null,"t":"Bash gh pr comment 1129 --body …"}
-{"k":"result","ok":true,"t":"https://github.com/…#issuecomment"}
-{"k":"tool","ok":null,"t":"Edit .github/workflows/release.yml"}
-{"k":"result","ok":false,"t":"no such file"}
-{"k":"tool","ok":null,"t":"Bash gh pr checks 1129 --watch"}

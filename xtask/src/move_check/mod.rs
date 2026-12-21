@@ -27,7 +27,7 @@ fn visibility() -> &'static Regex {
 
 fn module_path() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b(?:crate|jev_router|super)(?:::[a-z_][a-z0-9_]*)+::([A-Za-z_{])").unwrap())
+    RE.get_or_init(|| Regex::new(r"\b(?:crate|kael|super)(?:::[a-z_][a-z0-9_]*)+::([A-Za-z_{])").unwrap())
 }
 
 /// A failed `git` run, with its exit code.

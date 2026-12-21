@@ -2,11 +2,11 @@
 
 use serde_json::Value;
 
-use jev_judgment::domain::want::{CodeWant, ProviderWant};
-use jev_judgment::domain::orchestration::Orchestration;
-use jev_judgment::domain::local_judge;
-use jev_judgment::domain::security::{security_level, Security};
-use jev_routing::domain::decide::{SignalSource, Signals};
+use kael_judgment::domain::want::{CodeWant, ProviderWant};
+use kael_judgment::domain::orchestration::Orchestration;
+use kael_judgment::domain::local_judge;
+use kael_judgment::domain::security::{security_level, Security};
+use kael_routing::domain::decide::{SignalSource, Signals};
 /// What Jev (or the legacy tier judgment) said about one turn.
 pub enum Judged {
     /// Provider routing; `None` when Jev was unavailable or not asked.

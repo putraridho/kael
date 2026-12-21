@@ -72,7 +72,7 @@ fn git_with_input(root: &Path, index: &Path, args: &[&str], input: &[u8]) -> Opt
     let mut child = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(jev_shared::infrastructure::git_guard::no_repo_programs(root))
+        .args(kael_shared::infrastructure::git_guard::no_repo_programs(root))
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")

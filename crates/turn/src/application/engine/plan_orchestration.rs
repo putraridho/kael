@@ -1,26 +1,26 @@
 //! Giving a turn a planner when the orchestration gate opens.
 
-use jev_backend::{McpAttachment, ProviderId};
-use jev_catalog::domain::model_table::{self as catalog, ModelSpec, Tier, Usable};
-use jev_approval::domain::mode::Mode;
-use jev_orchestration::domain::orchestration_gate as orchestrate;
-use jev_orchestration::domain::orchestration_gate::Outcome;
-use jev_routing::domain::decide as routing;
-use jev_routing::domain::decide::{Pin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
+use kael_backend::{McpAttachment, ProviderId};
+use kael_catalog::domain::model_table::{self as catalog, ModelSpec, Tier, Usable};
+use kael_approval::domain::mode::Mode;
+use kael_orchestration::domain::orchestration_gate as orchestrate;
+use kael_orchestration::domain::orchestration_gate::Outcome;
+use kael_routing::domain::decide as routing;
+use kael_routing::domain::decide::{Pin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
 use super::Engine;
 
 impl Engine {
     /// Providers whose CLI can have the delegate tool attached. A backend is cheap to
     /// build and says it itself, so no list of providers is kept here to drift.
     fn mcp_providers(&self) -> Vec<ProviderId> {
-        jev_shared::ALL_PROVIDERS.into_iter().filter(|p| (self.backend_factory)(*p).supports_mcp()).collect()
+        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| (self.backend_factory)(*p).capabilities().mcp.is_supported()).collect()
     }
 
     /// Whether this turn may have a planner at all. Plan mode changes nothing, and the
     /// planner's `merge` would change the working tree. What the person ruled out reaches
     /// the workers through the delegate tool, so they never pick it either.
     fn may_orchestrate(&self) -> bool {
-        self.orchestrate && self.mode != Mode::Plan
+        self.orchestrate && self.mode != Mode::Plan && !self.uncensored_asked()
     }
 
     /// Should this turn have a planner? The decision is [`orchestrate::choose_planner`];
@@ -70,7 +70,13 @@ impl Engine {
             Outcome::Normal => (normal.spec, normal.reason.clone(), None),
             Outcome::Unavailable(why) => (normal.spec, format!("{}; orchestration skipped: {why}", normal.reason), None),
             Outcome::Planner(spec) => {
-                let avoid = self.asked.ruled_out_models();
+                let mut avoid = self.asked.ruled_out_models();
+                for (p, m) in self.runtime.unusable_pairs() {
+                    let pair = format!("{p}:{m}");
+                    if !avoid.contains(&pair) {
+                        avoid.push(pair);
+                    }
+                }
                 let mcp = self.orch_setup.as_ref().and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
                 let moved = if spec == normal.spec {
                     String::new()

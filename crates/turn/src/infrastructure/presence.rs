@@ -42,7 +42,7 @@ pub fn announce(state_dir: &Path, surface: &str, session: Option<&Path>, now_ms:
     }
     let open = Open { pid, since_ms: now_ms, surface: surface.to_string(), session };
     if let Ok(text) = serde_json::to_string(&open) {
-        let _ = jev_shared::infrastructure::private_file::write_atomic(&file, &text);
+        let _ = kael_shared::infrastructure::private_file::write_atomic(&file, &text);
     }
 }
 

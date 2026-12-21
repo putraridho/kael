@@ -167,6 +167,7 @@ pub(super) fn run_case(case: &Case) -> Result<(i32, Snapshot)> {
         ("LANG", "C.UTF-8".into()),
         ("TERM", "dumb".into()),
         ("NO_COLOR", "1".into()),
+        ("JEV_DELEGATE_DAEMON", "off".into()),
     ];
     command.envs(vars);
     let (code, stdout, stderr) = run_command(command, case.input.unwrap_or(""))?;

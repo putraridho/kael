@@ -11,7 +11,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use jev_backend::{PlanUsage, ProviderId};
+use kael_backend::{PlanUsage, ProviderId};
 use crate::domain::availability::Availability;
 use crate::domain::breaker::Breakers;
 use crate::domain::credit::Credit;
@@ -19,6 +19,7 @@ use crate::domain::funding::Fundings;
 use crate::domain::handshake::Handshake;
 use crate::domain::readiness::{Readiness, ReadinessKey};
 use crate::domain::reset_time::cooldowns::Cooldowns;
+use crate::domain::switches::Switches;
 
 /// A boxed future the port hands back, so the trait stays object safe.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -54,7 +55,12 @@ pub trait ProviderHost: ReadinessHost {
     /// Context windows the machine's own backends report, filed under the backend that
     /// reported them; empty when none is known.
     fn reported_windows(&self) -> crate::domain::window_book::WindowBook;
-    fn cooldown_stamp(&self, path: &Path) -> Option<(std::time::SystemTime, u64)>;
+    /// When a saved file last changed (its time and size), so a watcher re-reads it only then.
+    fn file_stamp(&self, path: &Path) -> Option<(std::time::SystemTime, u64)>;
+    /// The providers the person turned off; every provider is on when nothing is saved.
+    fn load_switches(&self, path: &Path) -> Switches;
+    /// Replace the saved provider switches.
+    fn save_switches(&self, path: &Path, switches: &Switches) -> std::io::Result<()>;
     fn resolve_reset_time(&self, text: &str, zone: Option<&str>) -> Option<u64>;
     fn reset_zone_exists(&self, zone: &str) -> bool;
     /// Where plan readings are saved; `None` without a state directory.
@@ -63,16 +69,33 @@ pub trait ProviderHost: ReadinessHost {
     fn save_plans(&self, path: &Path, plans: &HashMap<ProviderId, PlanUsage>);
     /// Whether the reading's window has not reset by `now_s`.
     fn plan_is_current(&self, plan: &PlanUsage, now_s: u64) -> bool;
-    /// Codex's own latest reading, from its session files.
-    fn latest_codex_plan(&self) -> Option<PlanUsage>;
+    /// Codex's own latest reading, from its session files, and when that file was written
+    /// (unix milliseconds).
+    fn latest_codex_plan(&self) -> Option<(PlanUsage, u64)>;
+    /// Codex's latest quota reading, asked from `codex app-server` when no recent reading is
+    /// at hand; `None` on any failure.
+    fn fetch_codex_plan(&self) -> BoxFuture<Option<PlanUsage>> {
+        Box::pin(std::future::ready(None))
+    }
     /// Antigravity's latest quota reading for Gemini, asked from `agy` itself; `None` when
     /// Gemini does not run through `agy`, or on any failure.
     fn fetch_gemini_plan(&self) -> BoxFuture<Option<PlanUsage>> {
         Box::pin(std::future::ready(None))
     }
+    /// Antigravity's latest quota reading for Gemini plus whether third-party (`3p-*`) quota
+    /// is exhausted. Defaults to [`Self::fetch_gemini_plan`] with third-party exhaustion false.
+    fn fetch_gemini_usage(&self) -> BoxFuture<Option<(PlanUsage, bool)>> {
+        let fut = self.fetch_gemini_plan();
+        Box::pin(async move { fut.await.map(|p| (p, false)) })
+    }
     /// DeepSeek's remaining balance and whether the account can still pay; `None` on any failure.
     fn fetch_credit(&self, key: String) -> BoxFuture<Option<Credit>>;
-    /// A setting (`JEV_ALLOW_CREDITS`, `DEEPSEEK_API_KEY`): the environment first, then the key file.
+    /// A short label for `PLANS` when `provider` is routed through a custom controller (such as
+    /// `"jitera"` for Jitera AI Controller) instead of its native subscription.
+    fn plan_label(&self, _provider: ProviderId) -> Option<String> {
+        None
+    }
+    /// A setting (`DEEPSEEK_API_KEY`, `JEV_CHAINS`): the environment first, then the key file.
     fn env(&self, name: &str) -> Option<String>;
     /// Unix time in milliseconds.
     fn now_ms(&self) -> u64;
@@ -87,7 +110,7 @@ pub trait ProviderHost: ReadinessHost {
 /// a credential's value: a key is asked about with `*_set`, so it cannot be read, logged
 /// or leak into a label.
 pub trait AccountFacts: Debug + Send + Sync {
-    /// A setting is set and non-empty in the environment or `~/.jev-router.env`.
+    /// A setting is set and non-empty in the environment or `~/.kael.env`.
     fn setting_set(&self, name: &str) -> bool;
     /// A variable is set and non-empty in this process's own environment (what a child
     /// CLI inherits; the key file is not).

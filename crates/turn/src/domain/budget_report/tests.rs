@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::budget::{Allowance, PriceTable};
-use jev_backend::{ProviderId, Usage};
+use kael_backend::{ProviderId, Usage};
 
 #[test]
 fn paid_money_and_subscription_quota_are_shown_apart_with_their_kind_of_limit() {

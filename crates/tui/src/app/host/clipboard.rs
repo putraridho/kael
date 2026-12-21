@@ -57,7 +57,7 @@ pub enum Copied {
 
 /// The OSC 52 sequence that asks the terminal to set its clipboard to `text`.
 pub fn osc52(text: &str) -> String {
-    format!("\x1b]52;c;{}\x07", jev_shared::domain::base64::encode(text.as_bytes()))
+    format!("\x1b]52;c;{}\x07", kael_shared::domain::base64::encode(text.as_bytes()))
 }
 
 /// What goes on the clipboard for `text`: escape sequences and control characters (tabs and

@@ -1,46 +1,36 @@
-//! Questions the model asks the person (Claude's `AskUserQuestion` tool), and how their
-//! answers become the reply the CLI is waiting for.
-//!
-//! Not a tool approval: no permission mode, rule or "always" answers it. The adapter
-//! (`jev_backend`'s Claude wire) turns the CLI's JSON into a [`QuestionRequest`] and a
-//! [`Reply`] back into JSON; this module only owns what a question is and what the answers
-//! mean. No JSON here.
+//! Provider-neutral agent questions and lossless answers, separate from tool approvals.
 
 use super::tool_input::ToolInput;
 
-/// What the CLI is told when the person declined to answer.
 pub const DECLINED: &str = "the user declined to answer the questions";
-/// What the CLI is told when nobody can be asked (`-p`, piped input, a worker).
 pub const NOBODY_THERE: &str = "no one to answer: this session has no terminal to ask the user questions";
-/// What the CLI is told when the request held no usable question.
 pub const MALFORMED: &str = "the questions were missing or malformed";
+pub const CANCELLED: &str = "the user cancelled the questions";
 
-/// What separates the chosen labels (and an "Other" text) in one answer.
-const JOIN: &str = ", ";
-
-/// One choice of a question.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuestionOption {
+    /// Stable value returned to the provider; presentation can change independently.
+    pub value: String,
     pub label: String,
     pub description: String,
 }
 
-/// One question: a short `header`, the `text` (also the key its answer is sent under), the
-/// choices and whether several may be picked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
+    pub id: String,
     pub header: String,
     pub text: String,
     pub options: Vec<QuestionOption>,
     pub multi_select: bool,
+    pub allow_other: bool,
 }
 
-/// The CLI's request: one to four questions to ask in order. `input` is the tool's input as
-/// the CLI sent it, for the adapter to send back with the answers added.
 #[derive(Clone, PartialEq)]
 pub struct QuestionRequest {
     pub id: String,
     pub questions: Vec<Question>,
+    /// Compatibility envelope for adapters that must echo an original tool input.
+    /// Domain rules never inspect it; adapters own its contents and serialization.
     pub input: ToolInput,
 }
 
@@ -50,110 +40,104 @@ impl std::fmt::Debug for QuestionRequest {
     }
 }
 
-/// The person's answer to one question.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    /// The labels chosen (one for a single choice) and, when they typed one, the "Other" text.
+    /// Chosen option values. The legacy field name stays compatible with remote answers.
     Picked { labels: Vec<String>, other: Option<String> },
-    /// The person skipped the questions.
     Declined,
-    /// Nobody could be asked.
+    Cancelled,
     NobodyThere,
 }
 
 impl Answer {
-    /// One chosen label.
-    pub fn label(label: &str) -> Self {
-        Self::Picked { labels: vec![label.to_string()], other: None }
+    pub fn label(value: &str) -> Self {
+        Self::Picked { labels: vec![value.to_string()], other: None }
     }
 
-    /// Only a typed "Other" text.
     pub fn other(text: &str) -> Self {
         Self::Picked { labels: Vec::new(), other: Some(text.to_string()) }
     }
-
-    /// The answer as the one text sent for its question; `None` when nothing was picked.
-    fn text(&self) -> Option<String> {
-        let Self::Picked { labels, other } = self else { return None };
-        let other = other.as_deref().map(str::trim).filter(|t| !t.is_empty());
-        let parts: Vec<&str> = labels.iter().map(String::as_str).chain(other).collect();
-        (!parts.is_empty()).then(|| parts.join(JOIN))
-    }
 }
 
-/// What the CLI is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionAnswer {
+    pub id: String,
+    pub values: Vec<String>,
+    pub text: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    /// Every question answered: `(question text, answer)` in the order asked.
-    Answered(Vec<(String, String)>),
-    /// The tool call is refused, with the reason the model reads.
+    Answered(Vec<QuestionAnswer>),
     Declined(&'static str),
+    Cancelled,
+    Unavailable,
 }
 
-/// The reply for `answers` (one per question, in order). Any question left unanswered,
-/// skipped or not asked makes the whole call declined: half an answer would mislead the model.
+/// Validate the complete request and answers without serializing a provider's wire format.
 pub fn reply(req: &QuestionRequest, answers: &[Answer]) -> Reply {
-    if req.questions.is_empty() {
+    let mut ids = std::collections::HashSet::new();
+    if req.questions.is_empty() || req.questions.iter().any(|q| {
+        let mut values = std::collections::HashSet::new();
+        q.id.is_empty() || !ids.insert(&q.id) || (!q.allow_other && q.options.is_empty())
+            || q.options.iter().any(|o| !values.insert(&o.value))
+    }) {
         return Reply::Declined(MALFORMED);
     }
-    if answers.iter().any(|a| matches!(a, Answer::NobodyThere)) {
-        return Reply::Declined(NOBODY_THERE);
+    if answers.iter().any(|a| matches!(a, Answer::NobodyThere)) { return Reply::Unavailable; }
+    if answers.iter().any(|a| matches!(a, Answer::Cancelled)) { return Reply::Cancelled; }
+    if req.questions.len() != answers.len() { return Reply::Declined(DECLINED); }
+    let mut result = Vec::new();
+    for (q, answer) in req.questions.iter().zip(answers) {
+        let Answer::Picked { labels, other } = answer else { return Reply::Declined(DECLINED) };
+        let text = other.as_ref().filter(|t| !t.trim().is_empty()).cloned();
+        let mut selected = std::collections::HashSet::new();
+        if (!q.multi_select && labels.len() + usize::from(text.is_some()) > 1) || (text.is_some() && !q.allow_other)
+            || labels.iter().any(|v| !selected.insert(v) || !q.options.iter().any(|o| o.value == *v))
+            || (labels.is_empty() && text.is_none()) {
+            return Reply::Declined(DECLINED);
+        }
+        result.push(QuestionAnswer { id: q.id.clone(), values: labels.clone(), text });
     }
-    let texts: Vec<Option<String>> = req.questions.iter().enumerate().map(|(i, _)| answers.get(i).and_then(Answer::text)).collect();
-    if texts.iter().any(Option::is_none) {
-        return Reply::Declined(DECLINED);
-    }
-    Reply::Answered(req.questions.iter().zip(texts).filter_map(|(q, t)| Some((q.text.clone(), t?))).collect())
+    Reply::Answered(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn question(text: &str, multi: bool) -> Question {
-        let option = |label: &str| QuestionOption { label: label.into(), description: String::new() };
-        Question { header: "H".into(), text: text.into(), options: vec![option("A"), option("B")], multi_select: multi }
-    }
-
-    fn request(questions: Vec<Question>) -> QuestionRequest {
-        QuestionRequest { id: "r".into(), questions, input: ToolInput::default() }
-    }
-
-    #[test]
-    fn a_single_choice_is_its_label_under_the_question_text() {
-        let req = request(vec![question("Which?", false)]);
-        assert_eq!(reply(&req, &[Answer::label("B")]), Reply::Answered(vec![("Which?".into(), "B".into())]));
+    fn request() -> QuestionRequest {
+        QuestionRequest { id: "r".into(), input: ToolInput::default(), questions: vec![Question {
+            id: "one".into(), header: "H".into(), text: "Which?".into(), multi_select: true, allow_other: true,
+            options: vec![QuestionOption { value: "a,b".into(), label: "First".into(), description: String::new() }],
+        }] }
     }
 
     #[test]
-    fn labels_and_other_text_are_joined_with_a_comma() {
-        let req = request(vec![question("Which?", true)]);
-        let both = Answer::Picked { labels: vec!["A".into(), "B".into()], other: Some(" mine ".into()) };
-        assert_eq!(reply(&req, &[both]), Reply::Answered(vec![("Which?".into(), "A, B, mine".into())]));
-        assert_eq!(reply(&req, &[Answer::other("just this")]), Reply::Answered(vec![("Which?".into(), "just this".into())]));
+    fn ids_values_and_free_text_remain_lossless_with_duplicate_question_text() {
+        let mut req = request();
+        let mut second = req.questions[0].clone(); second.id = "two".into(); req.questions.push(second);
+        let answer = Answer::Picked { labels: vec!["a,b".into()], other: Some(" exact, text ".into()) };
+        assert_eq!(reply(&req, &[answer, Answer::other("free")]), Reply::Answered(vec![
+            QuestionAnswer { id: "one".into(), values: vec!["a,b".into()], text: Some(" exact, text ".into()) },
+            QuestionAnswer { id: "two".into(), values: vec![], text: Some("free".into()) },
+        ]));
     }
 
     #[test]
-    fn questions_are_answered_in_the_order_asked() {
-        let req = request(vec![question("One?", false), question("Two?", false)]);
-        assert_eq!(
-            reply(&req, &[Answer::label("A"), Answer::other("x")]),
-            Reply::Answered(vec![("One?".into(), "A".into()), ("Two?".into(), "x".into())])
-        );
+    fn invalid_values_duplicate_ids_and_incomplete_answers_fail() {
+        let mut req = request();
+        assert_eq!(reply(&req, &[Answer::label("First")]), Reply::Declined(DECLINED));
+        assert_eq!(reply(&req, &[]), Reply::Declined(DECLINED));
+        req.questions.push(req.questions[0].clone());
+        assert_eq!(reply(&req, &[]), Reply::Declined(MALFORMED));
     }
 
     #[test]
-    fn a_skipped_missing_or_empty_answer_declines_the_whole_call() {
-        let req = request(vec![question("One?", false), question("Two?", false)]);
-        assert_eq!(reply(&req, &[Answer::label("A"), Answer::Declined]), Reply::Declined(DECLINED));
-        assert_eq!(reply(&req, &[Answer::label("A")]), Reply::Declined(DECLINED));
-        assert_eq!(reply(&req, &[Answer::label("A"), Answer::Picked { labels: vec![], other: Some("  ".into()) }]), Reply::Declined(DECLINED));
-    }
-
-    #[test]
-    fn nobody_there_and_an_empty_request_say_why() {
-        let req = request(vec![question("One?", false)]);
-        assert_eq!(reply(&req, &[Answer::NobodyThere]), Reply::Declined(NOBODY_THERE));
-        assert_eq!(reply(&request(vec![]), &[]), Reply::Declined(MALFORMED));
+    fn decline_cancel_and_unavailable_are_distinct() {
+        let req = request();
+        assert_eq!(reply(&req, &[Answer::Declined]), Reply::Declined(DECLINED));
+        assert_eq!(reply(&req, &[Answer::Cancelled]), Reply::Cancelled);
+        assert_eq!(reply(&req, &[Answer::NobodyThere]), Reply::Unavailable);
     }
 }

@@ -1,16 +1,17 @@
 use super::*;
-use jev_backend::Usage;
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::file_change::{ChangeStatus, FileChange as GitChange};
-use jev_turn::application::turn_report::TurnReport;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_backend::Usage;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::file_change::{ChangeStatus, FileChange as GitChange};
+use kael_turn::application::turn_report::TurnReport;
+use kael_session::domain::turn_status::TurnStatus;
 use super::super::turns::{exit_code, file_changes, summary_facts};
 
 #[test]
 fn the_summary_comes_from_the_report() {
     let mut rt = runtime();
-    rt.note_plan(Claude, jev_backend::PlanUsage::single("five_hour", 0.32, None));
+    rt.note_plan(Claude, kael_backend::PlanUsage::single("five_hour", 0.32, None));
     let report = TurnReport {
+        last_piece: None,
         status: TurnStatus::Answered,
         text: "x".into(),
         message: String::new(),
@@ -18,6 +19,7 @@ fn the_summary_comes_from_the_report() {
         model: Some("claude-sonnet-5-5".into()),
         requested_model: None,
         usage: Some(Usage { input_tokens: 45_000, cached_input_tokens: 40_000, output_tokens: 189, context_tokens: None, ..Usage::default() }),
+        attempt_usage: Vec::new(),
         attempts: 1,
         tool_calls: 0,
         changes: Some(ChangeSummary {

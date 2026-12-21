@@ -148,7 +148,7 @@ fn no_route_for_a_task_is_left_for_the_caller_and_a_bad_pin_is_explained() {
     assert_eq!(err.text(), "");
     assert_eq!(c.take_no_route(), Some(("security".to_string(), Vec::new())));
     assert_eq!(c.take_no_route(), None, "taken once");
-    let tried = [jev_turn::domain::failover::Tried::new(jev_backend::ProviderId::Codex, "gpt-6", &jev_backend::ErrorKind::Network, "connection refused")];
+    let tried = [kael_turn::domain::failover::Tried::new(kael_backend::ProviderId::Codex, "gpt-6", &kael_backend::ErrorKind::Network, "connection refused")];
     c.no_route(&NoRouteInfo::Nothing { task: "feature", tried: &tried }, "text");
     assert_eq!(c.take_no_route(), Some(("feature".to_string(), vec!["codex gpt-6 (network)".to_string()])));
     assert_eq!(c.take_no_route(), None, "taken once");
@@ -164,6 +164,16 @@ fn a_cancelled_turn_prints_nothing_of_its_own() {
     let (mut c, out, err) = console(false, Style::off(), true);
     c.cancelled("[cancelled] stopped by the user");
     assert_eq!((out.text(), err.text()), (String::new(), String::new()));
+}
+
+#[test]
+fn a_passing_check_is_not_marked_as_a_failure() {
+    let off = Style::off();
+    assert_eq!(note_line("[verify] the check passed", off), "  ✓ verify: the check passed");
+    assert_eq!(note_line("[verify] `cargo check` passed in the turn after its last change; not run again", off), "  ✓ verify: `cargo check` passed in the turn after its last change; not run again");
+    assert_eq!(note_line("[verify] running `cargo check`", off), "  · verify: running `cargo check`");
+    assert_eq!(note_line("[verify] the check failed; the work is not accepted", off), "  ✗ verify: the check failed; the work is not accepted");
+    assert_eq!(note_line("[verify] not checked: no test command", off), "  ✗ verify: not checked: no test command");
 }
 
 #[test]

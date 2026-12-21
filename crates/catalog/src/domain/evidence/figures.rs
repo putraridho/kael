@@ -116,6 +116,7 @@ pub static FIGURES: &[Figure] = &[
     fig(GPT_6_ASTRA, IntelligenceIndex, 57.0, &AA_INDEX_V5, "max"),
     fig(SONNET_5_5, IntelligenceIndex, 55.0, &AA_LEADERBOARD, "max"),
     fig(GPT_6_1_SOL, IntelligenceIndex, 55.0, &AA_INDEX_V5, "max"),
+    fig(HELIUM, IntelligenceIndex, 55.0, &AA_HELIUM_MODEL, "xhigh"),
     fig(HYDROGEN, IntelligenceIndex, 54.0, &AA_LEADERBOARD, "xhigh"),
     fig(GPT_6_1_TERRA, IntelligenceIndex, 51.0, &AA_LEADERBOARD, "max"),
     fig(ARGON, IntelligenceIndex, 51.0, &AA_LEADERBOARD, "high"),

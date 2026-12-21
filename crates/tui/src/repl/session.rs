@@ -9,16 +9,16 @@
 
 use crate::console::terminal_ui::Console;
 use crate::repl::library_cmds;
-use jev_shared::infrastructure::jsonl_log as log;
+use kael_shared::infrastructure::jsonl_log as log;
 use crate::render as uifmt;
 use crate::render::Style;
-use jev_turn::application::engine::Engine;
-use jev_session::domain::session_log::SessionLog;
+use kael_turn::application::engine::Engine;
+use kael_session::domain::session_log::SessionLog;
 
 mod commands;
 mod handle;
+pub use handle::sessionless;
 mod saved_session;
-mod shared_session;
 mod turn;
 mod undo;
 pub mod pager;
@@ -66,19 +66,21 @@ pub struct Repl {
     pub library: library_cmds::LibraryState,
     /// Each provider's plan window as read before the running turn, so the turn's own share
     /// of it can be told (`+2% of codex 5h`).
-    pub plan_before: Vec<(jev_backend::ProviderId, f64)>,
+    pub plan_before: Vec<(kael_backend::ProviderId, f64)>,
+    /// The side panel picked with `/panel` (kept in the state folder).
+    pub panel: crate::app::panel_mod::PanelPick,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new() }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default() }
     }
 
     /// Keep the mode the person just chose for the next session. Only their choices come
     /// here: the read-only mode `/review` and `/compact` borrow for one turn is not kept.
     pub fn remember_mode(&self) {
         if let Some(dir) = &self.state_dir {
-            self.said_if_failed(jev_approval::application::mode_store::save(&jev_shared::infrastructure::system_host::SystemHost, dir, self.engine.mode()), "the mode");
+            self.said_if_failed(kael_approval::application::mode_store::save(&kael_shared::infrastructure::system_host::SystemHost, dir, self.engine.mode()), "the mode");
         }
     }
 
@@ -90,7 +92,7 @@ impl Repl {
     }
 
     /// Keep an on/off setting the person just chose (`/orchestrate`, `/provider`).
-    fn remember_flag(&self, flag: crate::app::preferences::Flag, on: bool, what: &str) {
+    pub(in crate::repl) fn remember_flag(&self, flag: crate::app::preferences::Flag, on: bool, what: &str) {
         self.remember_pref(what, |dir| crate::app::preferences::save_flag(dir, flag, on));
     }
 
@@ -102,7 +104,7 @@ impl Repl {
 
     /// Keep scratch files (the message `/edit` composes) in the state folder.
     pub fn with_state_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
-        self.console.note_steps_in(dir.clone());
+        self.panel.name = dir.as_deref().and_then(crate::app::preferences::load_panel);
         self.state_dir = dir;
         self
     }
@@ -127,16 +129,40 @@ impl Repl {
         let Some(state) = log::state_dir() else { return "no state directory: workers keep no log".to_string() };
         let newest = || self.stored_workers().into_iter().max_by_key(|w| w.created_ms).map(|w| w.id);
         let Some(id) = id.map(str::to_string).or_else(newest) else { return "no worker to show: none is open".to_string() };
-        let steps = jev_orchestration::infrastructure::worker_file::worker_steps(&state, &id);
+        if !self.is_conversation_worker(&id) {
+            return format!("no worker {id} in this conversation: /agents lists its workers");
+        }
+        let steps = kael_orchestration::infrastructure::worker_file::worker_steps(&state, &id);
         crate::views::frontend_view::worker_log_text(&id, &steps, self.console.width(), style)
+    }
+
+    /// Whether worker `id` is this conversation's: open on record, or in the orchestration log.
+    fn is_conversation_worker(&self, id: &str) -> bool {
+        let Some(conversation) = self.engine.conversation_key() else { return false };
+        if self.stored_workers().iter().any(|w| w.id == id) {
+            return true;
+        }
+        let Some(path) = log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl") else { return false };
+        kael_orchestration::infrastructure::delegation_log::recent_delegations(std::path::Path::new(&path), self.engine.dir(), 200)
+            .iter()
+            .any(|d| d.conversation.as_deref() == Some(conversation.as_str()) && d.worker_id.as_deref() == Some(id))
+    }
+
+    /// This conversation's open workers in this project, oldest first, and the ids of the
+    /// running ones whose question waits for the person.
+    fn open_workers(&self) -> (Vec<kael_orchestration::infrastructure::worker_file::OpenWorker>, Vec<String>) {
+        let (Some(state), Some(conversation)) = (log::state_dir(), self.engine.conversation_key()) else { return (Vec::new(), Vec::new()) };
+        let open = kael_orchestration::infrastructure::worker_file::open_workers(&state, self.engine.dir(), &conversation);
+        let asking = open.iter().filter(|w| w.state.live() && kael_orchestration::infrastructure::worker_pilot_file::question(&state, &w.worker_id).is_some()).map(|w| w.worker_id.clone()).collect();
+        (open, asking)
     }
 
     /// This conversation's worker records on disk: none without a state directory or before
     /// its first turn. Workers that other conversations started, in this terminal or
     /// another, are not listed.
-    fn stored_workers(&self) -> Vec<jev_orchestration::infrastructure::worker_file::StoredWorker> {
+    fn stored_workers(&self) -> Vec<kael_orchestration::infrastructure::worker_file::StoredWorker> {
         let Some(conversation) = self.engine.conversation_key() else { return Vec::new() };
-        log::state_dir().map(|d| jev_orchestration::infrastructure::worker_file::stored_workers(&d, &conversation)).unwrap_or_default()
+        log::state_dir().map(|d| kael_orchestration::infrastructure::worker_file::stored_workers(&d, &conversation)).unwrap_or_default()
     }
 
     pub fn out_style(&self) -> Style {
@@ -157,12 +183,9 @@ impl Repl {
     }
 
     pub fn page_out(&self, text: &str) {
-        if crate::render::sheet::opens_sheet(text) {
-            self.console.sheet(text);
-            return;
+        for shown in crate::console::terminal_ui::turn_views::Shown::page(text) {
+            self.console.show(shown);
         }
-        self.console.out(text);
-        self.console.out("");
     }
 
 }

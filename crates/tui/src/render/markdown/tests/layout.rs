@@ -15,11 +15,10 @@ use super::*;
     }
 
     #[test]
-    fn answer_wraps_prose_not_urls_or_blank_lines() {
+    fn answer_wraps_prose_and_urls_preserving_blank_lines() {
         let url = "https://example.com/some/really/long/path/that/never/fits/on/one/line";
         let out = answer_text(&format!("see {url} for more details on this"), ON, 30);
-        assert!(out.contains(url));
-        assert!(out.split('\n').any(|l| strip_ansi(l) == url));
+        assert!(strip_ansi(&out).replace(['\n', ' '], "").contains(url));
         assert_eq!(answer_text("a\n\n\nb\n", ON, 80), ink("a\n\n\nb\n"));
         assert_eq!(answer_text("one two three four five six", ON, 20), ink("one two three four\nfive six"));
         assert_eq!(answer_text("a\r\nb\r\n", ON, 80), ink("a\nb\n"));

@@ -1,5 +1,5 @@
 //! One step of a worker's run, as its log keeps it for a screen to show: a tool call, what
-//! the tool returned, what the worker said, or a line of its reasoning.
+//! the tool returned, what the worker said, a line of its reasoning, or what the person sent it.
 
 /// The most characters one step keeps; a worker's log is for watching, not a full record.
 pub const STEP_CHARS: usize = 4_000;
@@ -14,6 +14,11 @@ pub enum WorkerStep {
     Said(String),
     /// Its reasoning before it acts.
     Thought(String),
+    /// A message the person sent it from Kael.
+    You(String),
+    /// What happened to the run because of the person: the message reached it, it was
+    /// stopped, restarted, or asked something.
+    Note(String),
 }
 
 impl WorkerStep {
@@ -26,6 +31,8 @@ impl WorkerStep {
             Self::Result { ok, text } => Self::Result { ok, text: cap(text) },
             Self::Said(t) => Self::Said(cap(t)),
             Self::Thought(t) => Self::Thought(cap(t)),
+            Self::You(t) => Self::You(cap(t)),
+            Self::Note(t) => Self::Note(cap(t)),
         }
     }
 }

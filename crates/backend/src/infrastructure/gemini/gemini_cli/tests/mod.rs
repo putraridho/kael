@@ -4,7 +4,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::*;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 use crate::{Event, TurnRequest, Usage};
 
 mod agy;

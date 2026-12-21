@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use super::word_hash::WordHash;
 
-use jev_catalog::domain::model_table::TaskType;
+use kael_catalog::domain::model_table::TaskType;
 
 /// What the local rules make of one request, in the shape routing reads from Jev.
 #[derive(Debug, Clone, Copy, PartialEq)]

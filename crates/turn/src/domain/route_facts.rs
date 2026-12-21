@@ -12,5 +12,5 @@ pub struct RouteFacts {
     pub switched_provider: bool,
     pub dropped_tier: bool,
     /// How the orchestration gate scored the turn; `None` when Jev gave no judgment.
-    pub team: Option<jev_orchestration::domain::orchestration_gate::TeamScore>,
+    pub team: Option<kael_orchestration::domain::orchestration_gate::TeamScore>,
 }

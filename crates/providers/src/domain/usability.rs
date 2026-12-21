@@ -3,21 +3,21 @@
 
 use std::collections::HashSet;
 
-use jev_backend::ProviderId;
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::{Allowances, Usable};
+use kael_backend::ProviderId;
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::{Allowances, Usable};
 use crate::domain::availability;
 use crate::domain::availability::{Availability, State};
 use crate::domain::reset_time::cooldowns::Cooldowns;
 
-/// Credits are opt-in via `JEV_ALLOW_CREDITS` ("1" or "true"). Per-token models are
-/// allowed exactly when DeepSeek is Ready, because configuring its key is the
-/// user's agreement to pay per token.
-pub fn allowances_for(credits_env: Option<&str>, avail: &[Availability]) -> Allowances {
+/// Models billed as extra credits are allowed exactly when the Claude plan includes them
+/// (Max and Ultra). Per-token models are allowed exactly when a per-token provider (DeepSeek,
+/// or an uncensored host) is Ready, because configuring its key is the user's agreement to pay
+/// per token; another provider's per-token models stay out because it is not Ready.
+pub fn allowances_for(avail: &[Availability]) -> Allowances {
     Allowances {
-        credits: credits_env.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
-            || claude_plan_includes_fable(avail),
-        per_token: deepseek_ready(avail),
+        credits: claude_plan_includes_fable(avail),
+        per_token: per_token_ready(avail),
     }
 }
 
@@ -38,8 +38,8 @@ fn claude_plan_includes_fable(avail: &[Availability]) -> bool {
     })
 }
 
-fn deepseek_ready(avail: &[Availability]) -> bool {
-    avail.iter().any(|a| a.provider == ProviderId::DeepSeek && a.state == State::Ready)
+fn per_token_ready(avail: &[Availability]) -> bool {
+    avail.iter().any(|a| matches!(a.provider, ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt) && a.state == State::Ready)
 }
 
 /// The models a turn may go to: those of Ready providers (narrowed by the login's
@@ -51,7 +51,7 @@ pub fn usable_from(
     now_ms: u64,
 ) -> Usable {
     let catalog_ids = |p: ProviderId| {
-        catalog::models().iter().filter(|m| m.provider == p).map(|m| m.id.to_string()).collect::<Vec<_>>()
+        catalog::models().iter().filter(|m| m.provider == p && !m.only_when_listed).map(|m| m.id.to_string()).collect::<Vec<_>>()
     };
     Usable::new(
         availability::usable::usable_models(avail, &catalog_ids)
@@ -71,16 +71,12 @@ mod tests {
     }
 
     #[test]
-    fn allowances_follow_credits_env_and_deepseek_key() {
+    fn per_token_models_follow_the_deepseek_key() {
         let ready = [availability(DeepSeek, State::Ready)];
         let no_key = [availability(DeepSeek, State::NoKey)];
-        assert_eq!(allowances_for(None, &ready), Allowances { credits: false, per_token: true });
-        assert_eq!(allowances_for(Some("1"), &no_key), Allowances { credits: true, per_token: false });
-        assert!(allowances_for(Some("true"), &[]).credits);
-        assert!(allowances_for(Some(" TRUE "), &[]).credits);
-        assert!(!allowances_for(Some("0"), &[]).credits);
-        assert!(!allowances_for(Some("yes"), &[]).credits);
-        assert!(!allowances_for(Some(""), &[]).credits);
+        assert_eq!(allowances_for(&ready), Allowances { credits: false, per_token: true });
+        assert_eq!(allowances_for(&no_key), Allowances { credits: false, per_token: false });
+        assert!(!allowances_for(&[]).credits);
     }
 
     #[test]
@@ -103,9 +99,37 @@ mod tests {
             detail: String::new(),
             verified: true,
         };
-        assert!(allowances_for(None, &[claude("max_5x")]).credits);
-        assert!(allowances_for(None, &[claude("Ultra")]).credits);
-        assert!(!allowances_for(None, &[claude("pro")]).credits);
-        assert!(allowances_for(Some("1"), &[claude("pro")]).credits, "the env opt-in still works on Pro");
+        assert!(allowances_for(&[claude("max_5x")]).credits);
+        assert!(allowances_for(&[claude("Ultra")]).credits);
+        assert!(!allowances_for(&[claude("pro")]).credits);
+    }
+
+    #[test]
+    fn listed_only_models_require_the_provider_to_advertise_them() {
+        let jitera = catalog::find(ProviderId::Codex, "jitera").unwrap();
+        let jitera_small = catalog::find(ProviderId::Codex, "jitera-small").unwrap();
+        let codex_sonnet = catalog::find(ProviderId::Codex, "claude-sonnet-5-5").unwrap();
+        let codex_glm = catalog::find(ProviderId::Codex, "GLM-5.3-Flash-UNCENSORED-FP8").unwrap();
+        let sol = catalog::find(ProviderId::Codex, "gpt-6.1-sol").unwrap();
+        let none = Cooldowns::default();
+        let empty = HashSet::new();
+
+        let unlisted = usable_from(&[availability(ProviderId::Codex, State::Ready)], &none, &empty, 0);
+        assert!(unlisted.contains(sol));
+        assert!(!unlisted.contains(jitera));
+        assert!(!unlisted.contains(jitera_small));
+        assert!(!unlisted.contains(codex_sonnet));
+        assert!(!unlisted.contains(codex_glm));
+
+        let listed = Availability {
+            models: Some(vec!["jitera".into(), "jitera-small".into(), "claude-sonnet-5-5".into(), "GLM-5.3-Flash-UNCENSORED-FP8".into()]),
+            ..availability(ProviderId::Codex, State::Ready)
+        };
+        let usable = usable_from(&[listed], &none, &empty, 0);
+        assert!(usable.contains(jitera));
+        assert!(usable.contains(jitera_small));
+        assert!(usable.contains(codex_sonnet));
+        assert!(usable.contains(codex_glm));
+        assert!(!usable.contains(sol));
     }
 }

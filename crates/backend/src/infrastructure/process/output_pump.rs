@@ -8,8 +8,8 @@ use tokio::process::ChildStdout;
 use tokio::sync::mpsc;
 
 use super::stdin_feed::StdinFeed;
-use jev_approval::domain::permission_request::{Decision, PermissionRequest};
-use jev_approval::domain::question::{Answer, QuestionRequest};
+use kael_approval::domain::permission_request::{Decision, PermissionRequest};
+use kael_approval::domain::question::{Answer, QuestionRequest};
 use crate::application::ports::{Approver, Backend, Steering, NO_ONE_TO_ASK};
 use crate::domain::event::{Event, Finish};
 use crate::domain::elicitation::{ElicitationRequest, ElicitationAnswer};

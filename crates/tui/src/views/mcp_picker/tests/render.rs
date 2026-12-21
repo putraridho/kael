@@ -1,6 +1,6 @@
 use super::*;
-use jev_backend::infrastructure::mcp_discovery::McpTransport;
-use jev_backend::infrastructure::mcp_server::group;
+use kael_backend::infrastructure::mcp_discovery::McpTransport;
+use kael_backend::infrastructure::mcp_server::group;
 
 use crate::render::display_width;
 

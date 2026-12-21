@@ -149,7 +149,7 @@ pub fn took_label(took: Duration) -> String {
     if ms < 10_000 {
         format!("{:.1}s", ms as f64 / 1000.0)
     } else {
-        jev_shared::domain::wording::human_duration(ms)
+        kael_shared::domain::wording::human_duration(ms)
     }
 }
 

@@ -1,5 +1,4 @@
 pub mod claude_settings_file;
-pub mod hook_runner;
 pub mod mode_store;
 pub mod path_facts;
 pub mod settings_json;

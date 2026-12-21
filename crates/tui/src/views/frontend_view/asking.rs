@@ -8,7 +8,7 @@ use super::{approval::choice, theme::Theme, CARD_INPUT_ROWS};
 use crate::app::screen_state::Asking;
 use crate::render::look::{decide_rule, keys, Look};
 use crate::render::{truncate_to_width, wrap_to_width};
-use jev_approval::domain::visible_text::visible;
+use kael_approval::domain::visible_text::visible;
 
 /// What the "Other" row says.
 const OTHER: &str = "Other…";
@@ -48,7 +48,9 @@ fn card_in(a: &Asking, width: usize, t: Tight, th: &Theme, lk: &Look) -> (Vec<St
     }
     let other = a.other_row();
     let typed = if a.other.is_empty() { String::new() } else { format!(": {}", visible(&a.other)) };
-    rows.push(choice(&row_text(a, other, &format!("{OTHER}{typed}")), a.cursor == other, width, th));
+    if q.allow_other {
+        rows.push(choice(&row_text(a, other, &format!("{OTHER}{typed}")), a.cursor == other, width, th));
+    }
     let mut cursor = None;
     if a.typing {
         let (text, at) = a.editor.layout(inner.saturating_sub(1));

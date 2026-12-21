@@ -4,25 +4,27 @@ use std::path::Path;
 
 use crate::domain::diagnose::Inputs;
 use super::machine_facts::{claude_effort_settings, env_file_facts, in_git_repo, jev_status, state_dir_writable};
-use jev_providers::application::provider_registry::{BlockReason, Runtime};
-use jev_providers::infrastructure::cooldown_file;
-use jev_shared::domain::duration_text::format_left;
-use jev_shared::ProviderId;
-use jev_shared::ALL_PROVIDERS;
+use kael_providers::application::provider_registry::{BlockReason, Runtime};
+use kael_providers::infrastructure::cooldown_file;
+use kael_shared::domain::duration_text::format_left;
+use kael_shared::ProviderId;
+use kael_shared::ALL_PROVIDERS;
 
 /// Collect the facts. Thin IO: every probe is bounded and a failure becomes a fact.
 pub async fn gather(runtime: &Runtime, dir: &Path) -> Inputs {
-    let (jev_key_present, jev_reachable) = jev_status().await;
+    let (jev_key_present, jev_reachable, jev_model) = jev_status().await;
     Inputs {
         avail: runtime.avail.clone(),
         jev_key_present,
         jev_reachable,
+        jev_model,
         in_git_repo: in_git_repo(dir).await,
         state_dir_writable: Some(state_dir_writable()),
         env_file: env_file_facts(),
         cooldown_lines: cooldown_lines(runtime),
         blocked: blocked(runtime),
         allow_credits: runtime.allow.credits,
+        retired: kael_shared::domain::retired_settings::still_set(|name| kael_shared::infrastructure::env_file::lookup(name).is_some()),
         fundings: runtime.fundings.clone(),
         readiness: runtime.readiness_views(now_ms()),
         handshake: Vec::new(),
@@ -43,7 +45,7 @@ fn blocked(runtime: &Runtime) -> Vec<(ProviderId, String)> {
         .iter()
         .filter_map(|p| {
             let why = runtime.blocked.get(p).map(|reason| block_reason_text(*p, *reason)).or_else(|| {
-                runtime.avail.iter().any(|a| a.provider == *p && a.state == jev_providers::domain::availability::State::Ready)
+                runtime.avail.iter().any(|a| a.provider == *p && a.state == kael_providers::domain::availability::State::Ready)
                     .then(|| runtime.exclusion(*p, now_ms())).flatten()
             })?;
             Some((*p, why))

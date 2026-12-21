@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 use crate::domain::budget::{Budget, PriceTable};
 use crate::domain::failover_policy::FailoverPolicy;
 
@@ -43,7 +43,7 @@ pub fn save_failover(host: &dyn Host, policy: &FailoverPolicy, state_dir: &Path)
 mod tests {
     use super::*;
     use crate::domain::budget::Cap;
-    use jev_shared::infrastructure::system_host::SystemHost;
+    use kael_shared::infrastructure::system_host::SystemHost;
 
     #[test]
     fn the_cap_is_kept_between_sessions() {

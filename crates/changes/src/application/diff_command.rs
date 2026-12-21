@@ -98,10 +98,10 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp(name: &str) -> PathBuf {
-        jev_testkit::scratch_dir::scratch_dir("diffcmd", name)
+        kael_testkit::scratch_dir::scratch_dir("diffcmd", name)
     }
 
-    use jev_testkit::git_repo::git;
+    use kael_testkit::git_repo::git;
 
     fn summary(before: &str, after: &str, file: &str) -> ChangeSummary {
         let f = FileChange { path: file.into(), status: ChangeStatus::Modified, added: 2, removed: 1, old_path: None };

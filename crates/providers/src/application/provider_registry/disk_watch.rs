@@ -13,7 +13,7 @@ pub struct DiskWatch {
 
 impl DiskWatch {
     pub fn refresh(&mut self, path: &Path, host: &dyn ProviderHost) -> &Cooldowns {
-        let stamp = host.cooldown_stamp(path);
+        let stamp = host.file_stamp(path);
         if stamp != self.stamp {
             self.disk = host.load_cooldowns(path);
             self.stamp = stamp;

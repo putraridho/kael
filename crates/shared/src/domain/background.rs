@@ -14,7 +14,7 @@ pub const NOTICE_PREFIX: &str = "\u{26a0} still running";
 
 /// `prompt` with [`NOTE`] after it, for CLIs that take no system note of their own.
 pub fn with_note(prompt: &str) -> String {
-    format!("{prompt}\n\n(jev-code: {NOTE})")
+    format!("{prompt}\n\n(kael: {NOTE})")
 }
 
 fn is_shell(tool: &str) -> bool {
@@ -110,6 +110,6 @@ mod tests {
         assert_eq!(notice(0, false), None);
         assert!(notice(0, true).unwrap().starts_with(NOTICE_PREFIX));
         assert!(notice(2, true).unwrap().contains("2 commands"));
-        assert!(with_note("fix it").starts_with("fix it\n\n(jev-code: You cannot speak again"));
+        assert!(with_note("fix it").starts_with("fix it\n\n(kael: You cannot speak again"));
     }
 }

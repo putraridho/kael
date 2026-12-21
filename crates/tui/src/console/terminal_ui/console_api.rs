@@ -19,6 +19,7 @@ impl Console {
             draft: String::new(),
             type_ahead: false,
             queued: std::collections::VecDeque::new(),
+            kept: Default::default(),
             front: None,
             pending_text: None,
             live_answer: String::new(),
@@ -28,6 +29,7 @@ impl Console {
             fresh_turn: true,
             steer: None,
             withdrawn: Vec::new(),
+            offered: Vec::new(),
             show_thinking: show_thinking_from_env(),
             thoughts: 0,
             answered_elsewhere: false,
@@ -142,11 +144,17 @@ impl Console {
         steerable_text(text) && self.lock().steer.as_ref().is_some_and(|tx| tx.send(text.to_string()).is_ok())
     }
 
-    /// The person took `text` back out of the queue to edit it. If it was already offered to the
-    /// turn ([`Console::steer`]) but not taken yet, the turn must not send it as well: it comes
-    /// back through the queue, edited.
-    pub fn withdraw_steer(&self, text: &str) {
-        self.lock().withdrawn.push(text.to_string());
+    /// The person took `text` back out of the queue to edit it. If it was offered to the turn
+    /// ([`Console::steer`]) but the turn has not sent it on yet, it never will: it comes back
+    /// through the queue, edited. `false` when the turn already wrote it to the CLI, which
+    /// reads it at its next pause whatever the queue shows: it cannot be taken back.
+    pub fn withdraw_steer(&self, text: &str) -> bool {
+        let mut g = self.lock();
+        if g.offered.iter().any(|o| o == text) {
+            return false;
+        }
+        g.withdrawn.push(text.to_string());
+        true
     }
 
     /// The next queued message, oldest first (one sent with Esc before the rest).
@@ -266,7 +274,12 @@ impl Console {
 
     /// Print text on stdout (command output), with a newline.
     pub fn out(&self, text: &str) {
-        self.lock().emit_out(text);
+        let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Print(text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return;
+        }
+        g.emit_out(text);
     }
 
     /// Show a report or setting sheet: full screen, the front draws it over the screen until
@@ -274,6 +287,10 @@ impl Console {
     /// after it.
     pub fn sheet(&self, text: &str) {
         let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Sheet(text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return;
+        }
         if let Some(front) = &g.front {
             front.send(FrontMsg::Sheet(text.strip_suffix('\n').unwrap_or(text).to_string()));
             return;
@@ -285,7 +302,11 @@ impl Console {
     /// Offer a picker to the front (it opens it on the full screen and prints `text` inline).
     /// `false` when no front is attached: the caller prints `text` itself.
     pub fn pick(&self, picker: crate::render::picker::Picker, text: &str) -> bool {
-        let g = self.lock();
+        let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Pick(Box::new(picker), text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return true;
+        }
         let Some(front) = &g.front else { return false };
         front.send(FrontMsg::Pick { picker: Box::new(picker), text: text.strip_suffix('\n').unwrap_or(text).to_string() });
         true
@@ -293,7 +314,12 @@ impl Console {
 
     /// Print text on stderr (messages), with a newline.
     pub fn err(&self, text: &str) {
-        self.lock().emit_err(text);
+        let mut g = self.lock();
+        if g.keeps() {
+            g.keep(turn_views::Shown::Print(text.strip_suffix('\n').unwrap_or(text).to_string()));
+            return;
+        }
+        g.emit_err(text);
     }
 
     /// A turn starts: the status line appears, saying the router is working.

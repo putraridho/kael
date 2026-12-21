@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use jev_backend::{Effort, ProviderId};
+use kael_backend::Effort;
 
 use super::{call, rig, send};
 use crate::domain::delegation::DelegateRequest;
@@ -19,7 +19,7 @@ async fn delegate_starts_a_task_and_wait_returns_its_report() {
     assert!(started.starts_with("started task t1") && started.contains("call wait") && started.contains("Nothing lands"), "{started}");
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, provider: None, model: None, effort: None }]
+        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None }]
     );
     let r = send(&s, call(40, "wait", json!({}))).await;
     assert_eq!(r["result"]["isError"], false);
@@ -73,35 +73,24 @@ async fn a_delegation_that_cannot_start_is_an_error_the_model_sees() {
 }
 
 #[tokio::test]
-async fn delegate_accepts_optional_provider_model_and_effort() {
+async fn delegate_takes_effort_but_never_the_worker_s_provider_or_model() {
     let (s, api) = rig();
     send(&s, call(50, "show_diff", json!({ "worker_id": "w1", "model": "claude-opus-5-5" }))).await;
     send(&s, call(51, "merge", json!({ "worker_id": "w1", "model": "claude-opus-5-5", "provider": "codex" }))).await;
     assert_eq!(*api.shown.lock().unwrap(), [("w1".to_string(), None, 0)]);
     assert_eq!(*api.merged.lock().unwrap(), [("w1".to_string(), None)]);
-    api.shown.lock().unwrap().clear();
-    api.merged.lock().unwrap().clear();
-    let r = send(
-        &s,
-        call(5, "delegate", json!({ "brief": "do it", "model": "gpt-6.1-sol", "provider": "codex", "effort": "high", "read_only": true })),
-    )
-    .await;
+    let r = send(&s, call(5, "delegate", json!({ "brief": "do it", "effort": "high", "read_only": true }))).await;
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest {
-            brief: "do it".into(),
-            files: vec![],
-            read_only: true,
-            review: false,
-            part: None,
-            provider: Some(ProviderId::Codex),
-            model: Some("gpt-6.1-sol".into()),
-            effort: Some(Effort::High),
-        }]
+        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High) }]
     );
-    let parsed = parse_delegate(&json!({ "brief": "x", "provider": "claude", "effort": "low" })).unwrap();
-    assert_eq!((parsed.provider, parsed.model, parsed.effort), (Some(ProviderId::Claude), None, Some(Effort::Low)));
+    for (key, value) in [("provider", json!("codex")), ("model", json!("gpt-6.1-sol"))] {
+        let err = parse_delegate(&json!({ "brief": "x", key: value })).unwrap_err();
+        assert!(err.contains(&format!("`{key}` is not accepted")) && err.contains("Kael picks"), "{err}");
+    }
+    let parsed = parse_delegate(&json!({ "brief": "x", "provider": null, "model": null, "effort": "low" })).unwrap();
+    assert_eq!(parsed.effort, Some(Effort::Low), "a null left by an old client is the same as leaving it out");
 }
 
 #[tokio::test]
@@ -113,9 +102,8 @@ async fn bad_delegate_arguments_are_invalid_params() {
         json!({ "brief": 5 }),
         json!({ "brief": "x", "files": "a.rs" }),
         json!({ "brief": "x", "files": [1] }),
-        json!({ "brief": "x", "provider": "unknown" }),
-        json!({ "brief": "x", "provider": 123 }),
-        json!({ "brief": "x", "model": 123 }),
+        json!({ "brief": "x", "provider": "codex" }),
+        json!({ "brief": "x", "model": "gpt-6.1-sol" }),
         json!({ "brief": "x", "effort": "ultra" }),
     ] {
         let r = send(&s, call(6, "delegate", args.clone())).await;

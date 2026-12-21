@@ -50,21 +50,21 @@ use crate::render::ColorDepth;
 
     #[test]
     fn delegation_has_its_own_mark_and_a_worker_result_says_who_did_what() {
-        let row = tool_row("mcp__jev__delegate write the parser tests", Path::new("/p"), OFF, 80);
+        let row = tool_row("mcp__kael__delegate write the parser tests", Path::new("/p"), OFF, 80);
         assert_eq!(row, "       ⇉ write the parser tests");
         assert_eq!(tool_row("jev__delegate write the parser tests", Path::new("/p"), OFF, 80), "       ⇉ write the parser tests");
         assert_eq!(tool_row("Agent write the parser tests", Path::new("/p"), OFF, 80), "       ⇉ write the parser tests");
         assert_eq!(tool_row("spawn_agent write the parser tests", Path::new("/p"), OFF, 80), "       ⇉ write the parser tests");
-        assert_eq!(tool_row("mcp__jev__delegate", Path::new("/p"), OFF, 80), "       ⇉ delegate");
+        assert_eq!(tool_row("mcp__kael__delegate", Path::new("/p"), OFF, 80), "       ⇉ delegate");
         assert!(tool_row_in("Agent x", Path::new("/p"), &truecolor(), 80).contains("38;2;242;239;232"), "a hand-off is in ink");
         assert_eq!(tool_row("mcp__github__create_issue x", Path::new("/p"), OFF, 80), "       → github·create_issue x");
         let done = "worker w1 (gemini gemini-4-argon): done\nfiles changed (2):\n  a.rs +3 −1\nworker report:\nok";
-        assert_eq!(tool_result_row("mcp__jev__delegate", true, done, OFF, 80).as_deref(), Some("                w1 gemini · done · 2 files"));
+        assert_eq!(tool_result_row("mcp__kael__delegate", true, done, OFF, 80).as_deref(), Some("                w1 gemini · done · 2 files"));
         let retried = "worker w7-3 (claude sonnet): done\ntook over from: w7-2 agy\nretry: agy hit its limit\nfiles changed: none\nworker report:\nok";
-        assert_eq!(tool_result_row("mcp__jev__delegate", true, retried, OFF, 80).as_deref(), Some("                w3 claude · took over from w2 agy · done · no files"), "a part taken over says from whom");
+        assert_eq!(tool_result_row("mcp__kael__delegate", true, retried, OFF, 80).as_deref(), Some("                w3 claude · took over from w2 agy · done · no files"), "a part taken over says from whom");
         let failed = "worker w2 (codex gpt-6): FAILED\nerror: limit";
-        let row = tool_result_row_in("mcp__jev__delegate", true, failed, &truecolor(), 80).unwrap_or_default();
+        let row = tool_result_row_in("mcp__kael__delegate", true, failed, &truecolor(), 80).unwrap_or_default();
         assert!(row.contains("\x1b[38;2;239;125;97mFAILED"), "{row:?}");
         assert!(!row.contains("✗"), "a worker that ran and reported is not a failed call: {row:?}");
-        assert_eq!(display_tool("mcp__jev__show_diff"), "Show diff");
+        assert_eq!(display_tool("mcp__kael__show_diff"), "Show diff");
     }

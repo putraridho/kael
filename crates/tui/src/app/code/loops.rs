@@ -7,8 +7,8 @@ use crate::console::terminal_ui::Console;
 use crate::input::line_editor as lineedit;
 use crate::input::line_editor::interrupt::InterruptGuard;
 use crate::input::line_editor::Input;
-use jev_shared::infrastructure::jsonl_log as log;
-use jev_approval::domain::mode;
+use kael_shared::infrastructure::jsonl_log as log;
+use kael_approval::domain::mode;
 use crate::repl::session::turn_race::{Interrupt, SigInt};
 use crate::repl::session::{Confirm, Flow, Io, Repl};
 use crate::views::status_facts as views;
@@ -31,7 +31,7 @@ pub(super) async fn edit_loop(repl: &mut Repl, term: &Term, console: &Console, s
     let mut editor = match lineedit::build_editor(term.out_style, history.as_deref(), shared_mode.clone()) {
         Ok(e) => e,
         Err(e) => {
-            console.err(&format!("jev-code: cannot start the line editor: {}", lineedit::describe(&e)));
+            console.err(&format!("kael: cannot start the line editor: {}", lineedit::describe(&e)));
             return pipe_loop(repl, sigint).await;
         }
     };
@@ -39,9 +39,8 @@ pub(super) async fn edit_loop(repl: &mut Repl, term: &Term, console: &Console, s
         helper.set_project(repl.engine.dir());
     }
     let mut guard = InterruptGuard::default();
-    let code = loop {
+    loop {
         settle_late_probes(repl);
-        repl.announce();
         shared_mode.set(repl.engine.mode());
         let label = views::prompt::prompt_label(repl.engine.pin(), repl.engine.enabled());
         let plain = views::prompt::plain_prompt(label.as_deref());
@@ -68,26 +67,24 @@ pub(super) async fn edit_loop(repl: &mut Repl, term: &Term, console: &Console, s
                 }
                 match flow {
                     Flow::Continue => {}
-                    Flow::Quit => break 0,
-                    Flow::Aborted => break 130,
+                    Flow::Quit => return 0,
+                    Flow::Aborted => return 130,
                 }
             }
             Input::Interrupted => match guard.on_interrupt(Instant::now()) {
                 lineedit::interrupt::Interrupt::Warn => console.err(&format!("\n{}", term.err_style.dim(lineedit::interrupt::EXIT_HINT))),
-                lineedit::interrupt::Interrupt::Exit => break 0,
+                lineedit::interrupt::Interrupt::Exit => return 0,
             },
             Input::Eof => {
                 console.out("");
-                break 0;
+                return 0;
             }
             Input::Failed(message) => {
-                console.err(&format!("jev-code: {message}"));
-                break 1;
+                console.err(&format!("kael: {message}"));
+                return 1;
             }
         }
-    };
-    repl.leave();
-    code
+    }
 }
 
 /// One line from the person (typed, or queued during a turn), with `/undo` able to ask.
@@ -111,7 +108,7 @@ pub(super) async fn pipe_loop(repl: &mut Repl, sigint: &mut SigInt) -> i32 {
             Ok(Some(line)) => line,
             Ok(None) => return 0,
             Err(e) => {
-                repl.console.err(&format!("jev-code: cannot read input: {e}"));
+                repl.console.err(&format!("kael: cannot read input: {e}"));
                 return 1;
             }
         };

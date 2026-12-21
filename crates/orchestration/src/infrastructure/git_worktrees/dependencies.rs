@@ -17,7 +17,9 @@ const PACKAGE_DIR: &str = "node_modules";
 const WRITTEN_ENTRIES: [&str; 6] = [".cache", ".vite", ".vite-temp", ".vitest", ".eslintcache", ".tmp"];
 
 /// The file in the worktree's own git directory that lists what was linked.
-const RECORD: &str = "jev-linked-dependencies";
+const RECORD: &str = "kael-linked-dependencies";
+/// Its name before the rename, read in a worktree an older version set up.
+const OLD_RECORD: &str = "jev-linked-dependencies";
 
 /// Set the worktree's dependencies up: link the main tree's installed packages in, and when
 /// there is nothing to link, install them from the lockfile, offline. Returns what to tell the
@@ -82,7 +84,7 @@ fn install_command(repo: &Path) -> Option<String> {
 /// Run `command` in the worktree through the shell; `Err` is the tail of its output when it
 /// could not be run or failed.
 fn run_install(worktree: &Path, command: &str) -> Result<(), String> {
-    let out = jev_shared::infrastructure::platform::shell_merged(command)
+    let out = kael_shared::infrastructure::platform::shell_merged(command)
         .current_dir(worktree)
         .env("CI", "true")
         .output()
@@ -108,7 +110,7 @@ fn failed_note(command: &str, why: &str) -> String {
 /// the index: a link is not a folder to git, so a `node_modules/` ignore rule does not always
 /// cover it.
 pub(super) fn linked(worktree: &Path) -> Vec<String> {
-    let Some(record) = own_git_dir(worktree).and_then(|d| std::fs::read_to_string(d.join(RECORD)).ok()) else {
+    let Some(record) = own_git_dir(worktree).and_then(|d| std::fs::read_to_string(d.join(RECORD)).or_else(|_| std::fs::read_to_string(d.join(OLD_RECORD))).ok()) else {
         return Vec::new();
     };
     record
@@ -221,7 +223,7 @@ fn own_git_dir(worktree: &Path) -> Option<PathBuf> {
 mod tests {
     use std::path::Path;
 
-    use jev_testkit::temp_folder::Dir;
+    use kael_testkit::temp_folder::Dir;
 
     use super::{ failed_note, install_command, package_dirs, run_install, setup, stays_inside };
 

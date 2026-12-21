@@ -87,7 +87,7 @@ mod tests {
     }
 
     fn log_with(name: &str, lines: usize) -> std::path::PathBuf {
-        let path = jev_testkit::scratch_dir::unique_scratch_dir("privacy-audit", name).join("audit.jsonl");
+        let path = kael_testkit::scratch_dir::unique_scratch_dir("privacy-audit", name).join("audit.jsonl");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         for ts in 0..lines as u64 {
             FilePrivacyAudit.record(&path, &record(ts));

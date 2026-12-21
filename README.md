@@ -1,111 +1,66 @@
-# jev-router
+<img src="assets/icon/kael-icon.svg" width="72" height="72" alt="Kael icon: a K drawn on a 3×3 grid of dots">
 
-A routing layer for coding agents.
+# Kael
 
-**`jev-code`** is a terminal coding agent that sends each turn to the best provider CLI you can
-actually use — Claude Code, Codex, Antigravity (Gemini), Grok and DeepSeek — on the subscriptions
-you already have, and fails over to the next one when a provider hits its limit. It needs no API
-key of its own. **`jev-claude`**
-is a smaller gateway that routes inside stock Claude Code, switching between Haiku, Sonnet and
-Opus per turn.
+**Your AI coding plan hit its limit mid-task? Kael moves the turn to another one and keeps going.**
 
-<!-- hero: 20s GIF of a real routed turn (TODO) -->
+One terminal in front of the coding CLIs you already pay for (Claude Code, Codex, Gemini, Grok, DeepSeek). It sends each turn to the model that suits it, switches provider when a plan runs out, and splits big jobs across parallel workers. No new accounts, no extra API bill.
+
+![Claude hits its usage limit and the turn continues on Codex](docs/images/kael-failover.gif)
+
+<sub>The limit is simulated for this recording; the hand-over is real: Kael carries on with everything the first model had read.</sub>
+
+![One request split across four workers by a planner](docs/images/kael-orchestration.gif)
 
 ## Install
 
-**jev-code** (also installs `jev-claude`), on Linux or macOS:
+Requires at least one signed-in provider CLI (Claude Code, Codex, Antigravity/Gemini, Grok, or DeepSeek). No Rust toolchain required.
+
+**Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/putraridho/jev-switch/main/scripts/install-release.sh | sh
+curl -fsSL https://raw.githubusercontent.com/putraridho/kael/main/scripts/install-release.sh | sh
 ```
 
-**Flashboard**, the desktop app (see [below](#flashboard)):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/putraridho/jev-switch/main/dashboard/scripts/install-flashboard.sh | sh
-```
-
-On Windows, in PowerShell:
+**Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/putraridho/jev-switch/main/scripts/install-release.ps1 | iex
-irm https://raw.githubusercontent.com/putraridho/jev-switch/main/dashboard/scripts/install-flashboard.ps1 | iex
+irm https://raw.githubusercontent.com/putraridho/kael/main/scripts/install-release.ps1 | iex
 ```
 
-No Rust needed. Each script downloads the newest release, checks its SHA-256 and installs the
-native package or app for your system, asking for `sudo` when the package needs it. Add
-`--portable` (`curl … | sh -s -- --portable`) for a per-user copy in `~/.local/bin` without
-root, or `--uninstall` to remove it. On macOS, prefer the script to the `.dmg`: Flashboard isn't
-notarized by Apple, so a copy downloaded in a browser has to be allowed once in System Settings
-([how](dashboard/README.md#macos-installing-from-the-dmg-instead)). To build from a clone instead, run `./scripts/install.sh`. More in
-the [guide](docs/guide.md#install) and [dashboard/README.md](dashboard/README.md).
-
-You also need at least one provider CLI installed and signed in: Claude Code, Codex, Antigravity (Gemini), Grok, or DeepSeek.
+Pass `--portable` for a per-user install in `~/.local/bin`, or `--uninstall` to remove it. See the [install guide](docs/guide.md#install) for building from source.
 
 ## Quick start
 
 ```bash
 cd your-project
-jev-code
+kael
 ```
 
-Type a request and press Enter. Press `/` for the command list and `Shift-Tab` to switch
-permission modes. `jev-code doctor` checks your setup and says what to run for each gap; `/update`
-installs a newer version when one is out. To route inside Claude Code instead, run `jev-claude`.
+- Run **`kael doctor`** to verify your provider CLIs.
+- Use **`/orchestrate on`** to split multi-part tasks across parallel workers in isolated git worktrees.
+- Use **`/model`** to pin a model, or **`kael-claude`** to route inside stock Claude Code (Haiku / Sonnet / Opus).
 
-No key is needed. A Jev key (`JEV_API_KEY` in `~/.jev-router.env`) is optional: it adds per-turn
-judgment of task type and difficulty, at the cost of one extra call per turn (see below).
+## New to the terminal?
 
-## Flashboard
+You don't need to be a developer. Kael works in any folder, including one of notes, documents or data.
 
-Flashboard is a native desktop app for Linux, macOS and Windows. It shows how much of your
-Claude, Codex, Antigravity, Grok and DeepSeek plans you have used, and has a chat that runs the
-same routing engine as jev-code. You can switch sessions while a turn keeps working, see every
-running agent at once, and review what changed in your folder. Press Ctrl K (⌘ K on a Mac) for
-every command. Settings › Diagnostics checks for updates.
+1. **Get one AI account signed in.** Install one of the provider apps and sign in. Claude Code needs a paid Claude plan; Codex and Grok also work on their free plans. `kael doctor` shows what is missing and the exact step to fix it.
+2. **Open a terminal in your folder** and type `kael`.
+3. **Ask in plain words**, for example "summarize the files in this folder" or "rename these files by date".
 
-## Data flow & privacy
+Kael can still use a second account if the first hits its limit. Type `/help` inside Kael to see what you can do. In a folder without git, `/undo` is unavailable, and Codex and Gemini are skipped.
 
-Each turn's prompt and context go to whichever provider CLI the turn is routed to — that is the
-model actually doing the work, on a subscription you already have. `jev-code` routes across every
-provider CLI that is installed and ready (Claude Code, Codex, Antigravity, Grok and DeepSeek;
-security work never goes to DeepSeek or Grok).
+## Why Kael
 
-**No key, no classifier calls.** With neither `JEV_API_KEY` nor `TYPESAFE_API_KEY` set, nothing
-goes to a routing service. Instead, local keyword rules judge each request on your machine: a
-lookup or explanation goes to the cheapest model that is good enough (usually Codex), a clear
-change to the everyday model, a long failure report or a review to the top model, and a short
-follow-up stays where it is; a warm session can keep a turn where it is. Strong security keywords, a nearly used-up plan (any provider's), failover,
-cooldowns and your `/model` pin apply as always. With a key, Jev judges each turn instead, more
-precisely.
+- **Never stuck on a limit.** When a plan runs out, the same turn continues on the next provider, with what the first one already read. You keep one conversation.
+- **The right model for each turn.** A quick lookup goes to a fast model; a hard bug or a review goes to your strongest. Kael reads your plan meters, so it spends what you have left.
+- **Big jobs in parallel.** `/orchestrate on` lets a planner hand independent pieces to workers, each in its own git worktree, then reviews and merges their work.
+- **Your subscriptions, not a new bill.** It drives the CLIs you have signed in. Nothing to resell, nothing to top up.
+- **Private by default.** Zero telemetry. Routing runs on your machine unless you add an optional `kael key` (secrets are masked first). See [Security](SECURITY.md).
 
-**With a key, one extra call per turn.** jev-router asks the Jev judgment service at
-`api.typesafe.ai` to classify the turn (task type, difficulty, security). `jev-code` and
-`jev-claude` send the prompt and a short recent context with detected secrets (API keys, tokens,
-`KEY=value` settings, private keys) masked first.
+## Docs & License
 
-Other network calls jev-router makes on its own:
-
-| Call | When | Turn it off |
-|---|---|---|
-| Update check (GitHub release lookup, or `git fetch` for a source checkout) | at most once a day, at startup | `JEV_UPDATE_CHECK=off` |
-| Flashboard update check (GitHub release lookup) | only when you press **Check for updates**, or once after startup if you turn on automatic checks (off by default) | leave it off |
-| DeepSeek balance (`api.deepseek.com`) | only if `DEEPSEEK_API_KEY` is set | remove the key |
-| Skill registry (`skills.sh`, GitHub) | only when you browse `/skill` | `JEV_SKILLS_REGISTRY=off` |
-| Anthropic API, via the local gateway | `jev-claude` only: it relays Claude Code's own requests and login | — |
-
-There is no telemetry or analytics. jev-router does not copy, store or send your provider logins.
-To know what it can route to, it reads `~/.codex/auth.json` (sign-in type and plan), checks that
-the other CLIs' login files exist, and reads the CLIs' MCP config files to list your MCP servers.
-Details are in the [guide](docs/guide.md) and the [security policy](SECURITY.md).
-
-## Documentation
-
-- [Guide](docs/guide.md) — commands, configuration, providers and how routing works
-- [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security](SECURITY.md)
-
-## License
+[Guide](docs/guide.md) · [Configuration](docs/configuration.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

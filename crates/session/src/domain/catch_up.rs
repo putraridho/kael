@@ -8,7 +8,7 @@
 
 use super::tool_trail::{commands_run, files_touched};
 use super::turn_record::TurnRecord;
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// Tokens are estimated as characters / 4 everywhere in the hand-off.
 pub(super) const CHARS_PER_TOKEN: usize = 4;

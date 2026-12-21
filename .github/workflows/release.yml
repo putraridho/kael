@@ -1,6 +1,6 @@
-name: release
+name: release-kael
 
-# Builds jev-code for each platform and publishes a GitHub release that `/update` and
+# Builds Kael for each platform and publishes a GitHub release that `/update` and
 # scripts/install-release.sh download. Two ways to start it:
 #   - "Run workflow" on the Actions page, on main: releases the version in Cargo.toml from the
 #     newest commit, creating its tag vX.Y.Z. If that version is out already it stops and says
@@ -10,7 +10,9 @@ name: release
 # run's artifacts, without tagging or publishing anything.
 #
 # Each platform gets its archive (what `/update` downloads) and native installers: .deb and .rpm
-# on Linux, a .pkg on macOS, an .msi on Windows (64-bit and 32-bit), each with its .sha256. The
+# on Linux, a .pkg on macOS, an .msi on Windows (64-bit and 32-bit), each with its .sha256, all
+# named kael-<tag>-<platform>. The archive and the .pkg also go out as jev-code-<tag>-<platform>,
+# the names the /update of 1.58 and earlier looks for. The
 # macOS programs and .pkg are signed and notarized when these secrets are set, else unsigned:
 # APPLE_CERTIFICATE (base64 .p12 holding a "Developer ID Application" and a "Developer ID
 # Installer" identity), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
@@ -32,7 +34,7 @@ on:
 
 # The run's title in the Actions list: the tag's commit message for a pushed tag, else what
 # the button was asked to do.
-run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run && format('Dry run, every jev-code installer from {0}', github.ref_name) || inputs.replace && 'Release again from main (replacing the current version)' || 'Release the Cargo.toml version from main') || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run && format('Dry run, every Kael installer from {0}', github.ref_name) || inputs.replace && 'Release again from main (replacing the current version)' || 'Release the Cargo.toml version from main') || github.event.head_commit.message }}
 
 permissions:
   contents: read
@@ -52,19 +54,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       replace: ${{ steps.tag.outputs.replace }}
     steps:
       - uses: actions/checkout@v4
-      # A release ships one commit: only one that ci checked in full (a push to main, or a
-      # manual run) may be released. A dry run builds anything, publishing nothing.
-      - name: ci passed on this commit
-        if: ${{ !inputs.dry_run }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/require-ci-green.sh "$GITHUB_SHA"
       - id: tag
         name: The tag, from Cargo.toml
         shell: bash
@@ -129,11 +123,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - name: Runner cores
+        run: |
+          getconf _NPROCESSORS_ONLN || nproc || sysctl -n hw.ncpu
+          rustc -vV
       - name: Build
         env:
           # Marks the binary as a downloaded release: `/update` then updates from releases.
           JEV_RELEASE_BUILD: "1"
-        run: cargo build --release --locked --target "$TARGET" --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp
+        run: cargo build --release --locked --timings --target "$TARGET" --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp
+      - name: Keep the build timings
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: timings-${{ matrix.platform }}
+          path: target/cargo-timings/cargo-timing.html
       - name: The programs start on Ubuntu 24.04's glibc
         if: runner.os == 'Linux'
         run: |
@@ -194,19 +198,19 @@ jobs:
           $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
           ./scripts/package-msi.ps1 -Tag $env:TAG -Platform $env:PLATFORM -Dist dist
           # An administrative install unpacks the MSI without installing it: check what it holds.
-          $msi = (Resolve-Path "dist/jev-code-$env:TAG-$env:PLATFORM.msi").Path
+          $msi = (Resolve-Path "dist/kael-$env:TAG-$env:PLATFORM.msi").Path
           $unpacked = Join-Path $env:RUNNER_TEMP 'msi-contents'
           $p = Start-Process msiexec -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$unpacked`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /a failed ($($p.ExitCode))" }
           Get-ChildItem -Recurse -File $unpacked | ForEach-Object { '{0,10}  {1}' -f $_.Length, $_.FullName.Substring($unpacked.Length) }
-          foreach ($f in 'jev-code.exe', 'jev-gateway.exe', 'jev-claude.cmd', 'package', 'plugin.json') {
+          foreach ($f in 'kael.exe', 'kael-gateway.exe', 'kael-claude.cmd', 'jev-code.exe', 'package', 'plugin.json') {
             if (-not (Get-ChildItem -Recurse -File $unpacked -Filter $f)) { throw "the MSI does not hold $f" }
           }
       - name: List what was built
         run: ls -la dist
       - uses: actions/upload-artifact@v4
         with:
-          name: jev-code-${{ matrix.platform }}
+          name: kael-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
 
@@ -239,10 +243,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      # Builds start immediately so they overlap with main's CI; only publishing waits for
+      # main's full CI to be green on this commit.
+      - name: ci passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/require-ci-green.sh --wait "$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -251,7 +262,7 @@ jobs:
         run: |
           version="${TAG#v}"
           awk -v v="## $version" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
-          test -s notes.md || echo "jev-code $version" > notes.md
+          test -s notes.md || echo "Kael $version" > notes.md
           { echo; scripts/release-downloads.sh dist "$TAG"; } >> notes.md
       - name: Take down the release being replaced
         if: needs.prepare.outputs.replace == 'true'
@@ -269,9 +280,9 @@ jobs:
           theme=$(sed -n '/./{p;q}' notes.md | sed 's/^- //; s/\*\*//g' | cut -c1-200)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "jev-code ${TAG#v}: $theme" "$GITHUB_SHA"
+          git tag -a "$TAG" -m "Kael ${TAG#v}: $theme" "$GITHUB_SHA"
           git push origin "refs/tags/$TAG"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/* --title "jev-code ${TAG#v}" --notes-file notes.md --verify-tag
+        run: gh release create "$TAG" dist/* --title "Kael ${TAG#v}" --notes-file notes.md --verify-tag

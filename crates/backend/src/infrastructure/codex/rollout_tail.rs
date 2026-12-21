@@ -1,7 +1,7 @@
 //! The last line of a rollout that says something, read from the end of the file.
 //!
 //! A rollout grows by a line per event for the whole life of a thread (tens of MB on a
-//! long one), while what jev-code wants from it (the latest `token_count`) sits near the
+//! long one), while what Kael wants from it (the latest `token_count`) sits near the
 //! end. Reading backwards in chunks costs the tail, not the file.
 
 use std::fs::File;
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn finds_what_a_forward_read_finds() {
-        let dir = jev_testkit::scratch_dir::unique_scratch_dir("rollout-tail", "t");
+        let dir = kael_testkit::scratch_dir::unique_scratch_dir("rollout-tail", "t");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("r.jsonl");
         let long = "x".repeat(CHUNK * 3 + 17);
@@ -103,7 +103,7 @@ mod tests {
     #[ignore = "timing; run with --release -- --ignored --nocapture"]
     fn time_reading_a_long_rollout() {
         const ID: &str = "01a1f9f1-a69b-73e0-8fb5-b2ed1db076c2";
-        let root = jev_testkit::scratch_dir::unique_scratch_dir("rollout-tail-time", "t");
+        let root = kael_testkit::scratch_dir::unique_scratch_dir("rollout-tail-time", "t");
         let day = root.join("2026/11/21");
         std::fs::create_dir_all(&day).unwrap();
         let content = long_rollout(20 << 20);

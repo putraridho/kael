@@ -19,7 +19,7 @@ use crate::render::{truncate_to_width, MIN_WIDTH};
 /// A single plain line from untrusted text: escapes and control characters removed,
 /// whitespace runs collapsed.
 pub fn clean(s: &str) -> String {
-    jev_shared::domain::text::one_line(s)
+    kael_shared::domain::text::one_line(s)
 }
 
 /// `s` cleaned and cut to `width` columns.

@@ -2,6 +2,9 @@ use super::*;
 
 impl Inner {
     /// An event of the turn, laid out for the interactive screen (see [`crate::render`]'s roles).
+    /// A shell command that went well is counted in the run's row (`ran 3 commands ✓ all exit 0`)
+    /// and not given a row each, so a long run of them does not bury the turn; one that failed
+    /// keeps its row, in full.
     pub(super) fn front_event(&mut self, e: &Event) {
         let (style, width) = (self.cfg.err_style, self.width());
         match e {
@@ -61,12 +64,13 @@ impl Inner {
                         held.resolved = true;
                         held.failed = uifmt::tool_failed(&tool, ok, text);
                         match (held.folded, uifmt::roles::shell::command_of(&held.summary)) {
+                            (None, Some(_)) if ok => self.group.count(uifmt::ToolKind::Command),
                             (None, Some(command)) => held.rows = vec![uifmt::shell_row(command, ok, *exit, held.started.elapsed(), width, &uifmt::look::Look::new(style))],
                             (_, None) if held.failed => held.rows = uifmt::tool_failure_rows(&held.summary, ok, text, &project, style, width),
                             _ => {}
                         }
-                        let shell_done = held.folded.is_none();
-                        if shell_done && self.run.iter().all(|h| h.resolved) {
+                        let own_row = !held.rows.is_empty() && held.folded.is_none();
+                        if own_row && self.run.iter().all(|h| h.resolved) {
                             self.flush_run();
                         } else {
                             self.show_run();
@@ -85,6 +89,9 @@ impl Inner {
                 self.emit_err(&text);
             }
             Event::Steered(text) => {
+                if let Some(at) = self.offered.iter().position(|o| o.trim() == text.trim()) {
+                    self.offered.remove(at);
+                }
                 self.flush_run();
                 self.flush_text(true);
                 if let Some(front) = &self.front {
@@ -102,6 +109,18 @@ impl Inner {
                 self.live_answer.push_str(t);
                 if let Some(front) = &self.front {
                     front.send(FrontMsg::AnswerDelta(t.clone()));
+                }
+            }
+            Event::SubAgent(step) => {
+                self.flush_text(true);
+                self.flush_run();
+                let who = step.nickname.as_deref().unwrap_or(&step.agent_id);
+                self.set_activity(&format!("spawn_agent {who} {}", uifmt::roles::sub_agent::activity_word(&step.kind)));
+                self.fresh_turn = false;
+                let row = uifmt::sub_agent_row(step, style, width);
+                self.emit_err(&row);
+                if let Some(front) = &self.front {
+                    front.send(FrontMsg::SubAgent(crate::app::screen_state::SubAgentChip::from_step(step)));
                 }
             }
             _ => {}
@@ -134,7 +153,7 @@ impl Inner {
     }
 
     pub(super) fn route(&mut self, f: &RouteFacts) {
-        self.last_route = Some(f.clone());
+        let previous = self.last_route.replace(f.clone());
         if let Some(p) = self.pending.take() {
             let line = self.failover_line(&p, Some((&f.provider, &f.model)));
             self.emit_err(&line);
@@ -143,10 +162,12 @@ impl Inner {
         self.flush_run();
         if let Some(front) = self.front.clone() {
             front.send(FrontMsg::Label(label));
-            let row = uifmt::route_row(f, self.cfg.err_style, self.width());
-            let row = if self.fresh_turn { row } else { format!("\n{row}") };
-            self.fresh_turn = true;
-            self.emit_err(&row);
+            if uifmt::worth_announcing(previous.as_ref(), f) {
+                let row = uifmt::route_row(f, self.cfg.err_style, self.width());
+                let row = if self.fresh_turn { row } else { format!("\n{row}") };
+                self.fresh_turn = true;
+                self.emit_err(&row);
+            }
             if let Some(card) = crate::views::agent_orch::decision::team_route_card(f, self.cfg.err_style, self.width()) {
                 self.emit_err(&card);
             }

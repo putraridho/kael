@@ -2,7 +2,7 @@
 //!
 //! Gathers MCP servers configured for Claude Code (`~/.claude.json` and local `.mcp.json`),
 //! Codex (`~/.codex/config.toml`), Gemini / Antigravity (`~/.gemini/config/mcp_config.json`),
-//! and `jev-code`'s internal worker delegation tool (`delegate_mcp`).
+//! and Kael's internal worker delegation tool (`delegate_mcp`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -248,7 +248,7 @@ pub fn discover(project_dir: &Path, home: Option<&Path>, orchestrate_on: bool) -
     let mut rows = Vec::new();
 
     if orchestrate_on {
-        rows.push(McpRow::new("jev", McpScope::Orchestrate, McpTransport::Stdio, "delegate_mcp (worker delegation)"));
+        rows.push(McpRow::new("kael", McpScope::Orchestrate, McpTransport::Stdio, "delegate_mcp (worker delegation)"));
     }
 
     rows.extend(config_file_rows(&project_dir.join(".mcp.json"), McpScope::Project));
@@ -396,7 +396,7 @@ inline = { url = "https://inline.example/mcp" }
         let rows = discover(&empty, None, true);
         let _ = std::fs::remove_dir_all(&empty);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].name, "jev");
+        assert_eq!(rows[0].name, "kael");
         assert_eq!(rows[0].scope, McpScope::Orchestrate);
     }
 }

@@ -1,6 +1,6 @@
 //! The `gemini` command line of one turn.
 
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 use crate::TurnRequest;
 
 /// Gemini CLI's edit-approval mode, used only for Edit and Auto turns. Ask and
@@ -8,7 +8,7 @@ use crate::TurnRequest;
 const GEMINI_APPROVAL_MODE: &str = "auto_edit";
 
 pub(super) fn bin_from_env(var: &str, default: &str) -> String {
-    jev_shared::infrastructure::env_file::lookup(var).unwrap_or_else(|| default.into())
+    kael_shared::infrastructure::env_file::lookup(var).unwrap_or_else(|| default.into())
 }
 
 /// The prompt travels on stdin (see `stdin_payload`): a piped stdin already makes

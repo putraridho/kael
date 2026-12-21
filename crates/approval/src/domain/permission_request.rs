@@ -1,6 +1,6 @@
 //! What one tool call asks and how it was answered, and the one-line texts for the answers.
 
-use jev_shared::domain::text::one_line;
+use kael_shared::domain::text::one_line;
 
 
 /// The hint when a tool call was denied because nobody could be asked (`-p`, a pipe).

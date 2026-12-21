@@ -1,9 +1,9 @@
-//! What `/verify` and `JEV_VERIFY` choose: whether a turn's changes are checked, and with what.
+//! What `/verify` chooses: whether a turn's changes are checked, and with what.
 
 /// How a turn that changed files is checked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum VerifyMode {
-    /// Never run a check; `JEV_VERIFY=off` or `/verify off`.
+    /// Never run a check; `/verify off`.
     Off,
     /// Run the project's cheapest check (`cargo check`, `npm test`, `pytest -x`), found from
     /// its manifests, after a turn that changed files. The default.
@@ -14,7 +14,7 @@ pub enum VerifyMode {
 }
 
 impl VerifyMode {
-    /// The argument of `/verify` or the value of `JEV_VERIFY`: `off`, `auto`, or a command.
+    /// The argument of `/verify`: `off`, `auto`, or a command.
     /// The old switch words keep working: `on` is `auto`.
     pub fn parse(arg: &str) -> Result<Self, String> {
         let arg = arg.trim();
@@ -24,12 +24,6 @@ impl VerifyMode {
             "auto" | "on" | "1" | "true" | "yes" => Ok(Self::Auto),
             _ => Ok(Self::Command(arg.to_string())),
         }
-    }
-
-    /// The environment's choice; unset or empty is `auto`, so a turn that changed files is
-    /// checked unless `JEV_VERIFY=off` (or `/verify off`) says otherwise.
-    pub fn from_env(value: Option<&str>) -> Self {
-        value.and_then(|v| Self::parse(v).ok()).unwrap_or_default()
     }
 
     pub fn is_off(&self) -> bool {
@@ -45,7 +39,7 @@ impl VerifyMode {
         }
     }
 
-    /// The raw setting value as passed to `/verify` or `JEV_VERIFY` (round-trips through [`Self::parse`]).
+    /// The raw setting value as passed to `/verify` (round-trips through [`Self::parse`]).
     pub fn as_str(&self) -> &str {
         match self {
             Self::Off => "off",
@@ -72,11 +66,8 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_defaults_to_auto() {
-        assert_eq!(VerifyMode::from_env(None), VerifyMode::Auto);
-        assert_eq!(VerifyMode::from_env(Some("")), VerifyMode::Auto);
-        assert_eq!(VerifyMode::from_env(Some("off")), VerifyMode::Off);
-        assert_eq!(VerifyMode::from_env(Some("auto")), VerifyMode::Auto);
+    fn the_default_is_auto() {
+        assert_eq!(VerifyMode::default(), VerifyMode::Auto);
         assert_eq!(VerifyMode::Command("x y".into()).label(), "command: x y");
     }
 }

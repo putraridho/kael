@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::mcp_discovery::McpScope;
 use super::mcp_server::{McpHealth, McpServer};
-use jev_shared::infrastructure::env_file;
+use kael_shared::infrastructure::env_file;
 
 /// Claude's check connects to every server in turn, so it is slow; past this it is dropped.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
@@ -129,7 +129,7 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<
 /// Stops `child` and everything it started (the servers `claude mcp list` connects to), so
 /// none of them keeps its output pipe open.
 fn stop(child: &mut std::process::Child) {
-    jev_shared::infrastructure::platform::kill_tree(child.id());
+    kael_shared::infrastructure::platform::kill_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -267,18 +267,18 @@ fn claude_list_dir(has_project_servers: bool, project_trusted: bool, neutral: &P
 /// Whether the project's servers may be started to check them: the person trusted the project
 /// with `/hooks trust`, or approved its `.mcp.json` as it is now ([`approve_project_servers`]).
 pub fn project_trusted(dir: &Path) -> bool {
-    jev_approval::application::extensions::Places::from_env(dir).user.is_some_and(|user| project_trusted_by(&user, dir))
+    kael_approval::application::extensions::Places::from_env(dir).user.is_some_and(|user| project_trusted_by(&user, dir))
 }
 
 /// [`project_trusted`] with the approvals kept in `user`.
 pub fn project_trusted_by(user: &Path, dir: &Path) -> bool {
-    jev_approval::application::extension_hooks::trust::is_trusted(user, dir) || approved::is_approved(user, dir)
+    kael_approval::application::extension_hooks::trust::is_trusted(user, dir) || approved::is_approved(user, dir)
 }
 
 /// Approve checking the project's servers as its `.mcp.json` stands now. A later change to the
 /// file (a server added by someone else, a command changed) needs approving again.
 pub fn approve_project_servers(dir: &Path) -> Result<(), String> {
-    let user = jev_approval::application::extensions::Places::from_env(dir).user.ok_or("no user folder to keep the approval in")?;
+    let user = kael_approval::application::extensions::Places::from_env(dir).user.ok_or("no user folder to keep the approval in")?;
     approve_project_servers_by(&user, dir)
 }
 
@@ -296,7 +296,7 @@ mod approved {
     }
 
     fn hash(dir: &Path) -> String {
-        jev_shared::domain::sha256::hex(&std::fs::read(super::super::mcp_project_file::path(dir)).unwrap_or_default())
+        kael_shared::domain::sha256::hex(&std::fs::read(super::super::mcp_project_file::path(dir)).unwrap_or_default())
     }
 
     pub fn is_approved(user: &Path, dir: &Path) -> bool {

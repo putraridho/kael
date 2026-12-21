@@ -8,8 +8,8 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-pub use jev_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
-pub use jev_shared::domain::limit_notice::{is_limit_message, is_limit_phrase};
+pub use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
+pub use kael_shared::domain::limit_notice::{is_limit_message, is_limit_phrase};
 
 #[derive(Deserialize)]
 struct Response {

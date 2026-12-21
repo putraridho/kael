@@ -1,6 +1,7 @@
 use super::*;
 use std::path::Path;
 
+mod agent_view;
 mod asking;
 mod dialogs;
 mod elicitation;
@@ -12,6 +13,7 @@ mod mouse;
 mod picker;
 mod sheet;
 mod view;
+mod while_working;
 
 pub(super) fn app() -> App {
     let mut a = App::new(Path::new("/nonexistent").into(), History::from_entries(&["older message"]), Mode::Edit, "auto".into(), Vec::new());

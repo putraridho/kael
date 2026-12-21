@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use jev_backend::{Effort, ProviderId};
+use kael_backend::Effort;
 
 use super::json_rpc::Server;
 use crate::domain::delegation::DelegateRequest;
@@ -25,11 +25,15 @@ fn optional_str(args: &Value, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn parse_provider(args: &Value) -> Result<Option<ProviderId>, String> {
-    let Some(raw) = optional_str(args, "provider")? else { return Ok(None) };
-    raw.parse::<ProviderId>()
-        .map(Some)
-        .map_err(|_| format!("unknown `provider` `{raw}` (expected claude, codex, gemini, grok, or deepseek)"))
+/// Kael picks every worker's provider and model, whichever client is planning. A planner that
+/// still sends either is told so rather than silently ignored.
+fn refuse_worker_choice(args: &Value) -> Result<(), String> {
+    for key in ["provider", "model"] {
+        if args.get(key).is_some_and(|v| !v.is_null()) {
+            return Err(format!("`{key}` is not accepted: Kael picks every worker's provider and model. Leave it out."));
+        }
+    }
+    Ok(())
 }
 
 fn parse_effort(args: &Value) -> Result<Option<Effort>, String> {
@@ -47,10 +51,9 @@ pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let files = string_list(args, "files")?.unwrap_or_default();
     let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
     let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
-    let provider = parse_provider(args)?;
-    let model = optional_str(args, "model")?;
+    refuse_worker_choice(args)?;
     let effort = parse_effort(args)?;
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, provider, model, effort })
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.
@@ -62,8 +65,15 @@ fn string_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
     }
 }
 
+/// What a `wait` call asks for: which tasks, for how long, and whether the first to finish is enough.
+struct WaitArguments {
+    task_ids: Option<Vec<String>>,
+    timeout: Option<Duration>,
+    any: bool,
+}
+
 /// `wait`'s optional `task_ids`, `timeout_seconds`, and `any`.
-fn parse_wait(args: &Value) -> Result<(Option<Vec<String>>, Option<Duration>, bool), String> {
+fn parse_wait(args: &Value) -> Result<WaitArguments, String> {
     let ids = string_list(args, "task_ids")?;
     let timeout = match args.get("timeout_seconds") {
         None | Some(Value::Null) => None,
@@ -73,7 +83,7 @@ fn parse_wait(args: &Value) -> Result<(Option<Vec<String>>, Option<Duration>, bo
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or("`any` must be a boolean")?,
     };
-    Ok((ids, timeout, any))
+    Ok(WaitArguments { task_ids: ids, timeout, any })
 }
 
 /// What the planner reads after starting a task.
@@ -115,8 +125,8 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
         "list_models" => Ok(outcome(server.api.list_models().await)),
         "delegate" => Ok(outcome(server.api.start(parse_delegate(args)?).await.map(|id| started_text(&id)))),
         "wait" => {
-            let (ids, timeout, any) = parse_wait(args)?;
-            Ok(outcome(server.api.wait(ids, timeout, any).await))
+            let wait = parse_wait(args)?;
+            Ok(outcome(server.api.wait(wait.task_ids, wait.timeout, wait.any).await))
         }
         "show_diff" => {
             let (file, offset) = parse_show_diff(args)?;

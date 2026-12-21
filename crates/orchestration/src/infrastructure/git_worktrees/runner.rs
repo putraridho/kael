@@ -12,7 +12,7 @@ pub(super) fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Stri
     let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(jev_shared::infrastructure::git_guard::no_repo_programs(dir))
+        .args(kael_shared::infrastructure::git_guard::no_repo_programs(dir))
         .args(args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())

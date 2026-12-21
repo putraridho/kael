@@ -5,7 +5,7 @@
 //!
 //! Everything that decides is pure, so each rule is a unit test and the engine only
 //! sequences them. Orchestration is ON by default in a session and what `/orchestrate
-//! on|off` sets is kept for the next one (a one-shot `-p` stays off unless `JEV_ORCHESTRATE=on`):
+//! on|off` sets is kept for the next one (a one-shot `-p` stays off):
 //! a planner plus workers costs more than one model on a small task, so it only triggers when
 //! Jev says the request splits into pieces.
 //!
@@ -14,22 +14,24 @@
 //!   [`ORCH_TRIGGER_P`] or above) AND the normal route for the turn would already be a
 //!   Top-tier model ([`orch_gate`], the one rule the Claude-only gateway also uses);
 //! - the planner is only chosen among providers whose CLI can have the delegate tool
-//!   attached ([`jev_backend::Backend::supports_mcp`]); if none can, the turn runs
+//!   attached ([`kael_backend::Backend::supports_mcp`]); if none can, the turn runs
 //!   normally and the `[route]` line says why.
 
 use std::path::{Path, PathBuf};
 
-use jev_backend::{McpAttachment, ProviderId};
-use jev_catalog::domain::model_table::{ModelSpec, Tier};
-use jev_judgment::domain::orchestration::Orchestration;
-use jev_judgment::domain::thresholds::CODE_ORCH_TRIGGER_P;
+use kael_backend::{McpAttachment, ProviderId};
+use kael_catalog::domain::model_table::{ModelSpec, Tier};
+use kael_judgment::domain::orchestration::Orchestration;
+use kael_judgment::domain::thresholds::CODE_ORCH_TRIGGER_P;
 
-/// The MCP server name; the tools reach the planner as `mcp__jev__delegate` etc.
-pub const MCP_NAME: &str = "jev";
+/// The MCP server name; the tools reach the planner as `mcp__kael__delegate` etc.
+pub const MCP_NAME: &str = "kael";
 /// The binary that serves the delegate tool (`src/bin/delegate_mcp.rs`).
 pub const DELEGATE_BIN: &str = "delegate_mcp";
-/// The name `scripts/install.sh` gives it next to `jev-code`; [`Setup::detect`] finds both.
-pub const DELEGATE_BIN_INSTALLED: &str = "jev-delegate-mcp";
+/// The name the installers give it next to `kael`; [`Setup::detect`] finds every name.
+pub const DELEGATE_BIN_INSTALLED: &str = "kael-delegate-mcp";
+/// Its older installed name, which installs from before the rename still have.
+pub const DELEGATE_BIN_OLD: &str = "jev-delegate-mcp";
 
 /// Whether a prompt is orchestrated, as far as the numbers go.
 #[derive(Debug, PartialEq)]
@@ -89,7 +91,7 @@ pub enum Outcome {
     Unavailable(String),
 }
 
-/// When jev-code orchestrates: the `multi_part` cutoff and whether the turn's normal route must
+/// When Kael orchestrates: the `multi_part` cutoff and whether the turn's normal route must
 /// already be a top model. Read by the caller from `JEV_ORCH_TRIGGER_P` and
 /// `JEV_ORCH_REQUIRE_TOP` ([`GateSettings::from_settings`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,7 +119,7 @@ impl GateSettings {
             .and_then(|t| t.trim().parse::<f64>().ok())
             .filter(|p| (0.0..=1.0).contains(p))
             .unwrap_or(CODE_ORCH_TRIGGER_P);
-        let require_top = !jev_shared::domain::switch::switched_off(require_top);
+        let require_top = !kael_shared::domain::switch::switched_off(require_top);
         Self { cutoff, require_top }
     }
 }
@@ -141,7 +143,7 @@ pub fn choose_planner(
         return Outcome::Normal;
     }
     if !tool_ready {
-        return Outcome::Unavailable(format!("the {DELEGATE_BIN} binary was not found next to jev-code"));
+        return Outcome::Unavailable(format!("the {DELEGATE_BIN} binary was not found next to kael"));
     }
     if normal.tier == Tier::Top && mcp_providers.contains(&normal.provider) {
         return Outcome::Planner(normal);
@@ -206,7 +208,7 @@ fn names(providers: &[ProviderId]) -> String {
     providers.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-/// What `JEV_ORCHESTRATE` says: `on` (also `1`, `true`, `yes`), `off` (also `0`, `false`, `no`),
+/// What an on/off setting says: `on` (also `1`, `true`, `yes`), `off` (also `0`, `false`, `no`),
 /// or nothing when it is unset or says something else.
 pub fn env_choice(env: Option<&str>) -> Option<bool> {
     match env?.trim().to_ascii_lowercase().as_str() {
@@ -217,14 +219,9 @@ pub fn env_choice(env: Option<&str>) -> Option<bool> {
 }
 
 /// Whether orchestration starts on. A session: what the last one left (`/orchestrate`), else
-/// `JEV_ORCHESTRATE`, else on. A one-shot (`-p`) has no one to ask and costs what it costs
-/// in a script, so there only an explicit `JEV_ORCHESTRATE=on` turns it on.
-pub fn start(saved: Option<bool>, env: Option<&str>, session: bool) -> bool {
-    if session {
-        saved.or(env_choice(env)).unwrap_or(true)
-    } else {
-        env_choice(env) == Some(true)
-    }
+/// on. A one-shot (`-p`) has no one to ask and costs what it costs in a script, so it stays off.
+pub fn start(saved: Option<bool>, session: bool) -> bool {
+    session && saved.unwrap_or(true)
 }
 
 /// Where the delegate tool lives and where its per-run config goes.
@@ -267,17 +264,17 @@ impl Setup {
     }
 }
 
-/// The delegate binary next to `exe`: [`DELEGATE_BIN`] (where `cargo build` puts it)
-/// or [`DELEGATE_BIN_INSTALLED`] (where `scripts/install.sh` puts it), whichever `is_file`
-/// says exists.
+/// The delegate binary next to `exe`: [`DELEGATE_BIN`] (where `cargo build` puts it),
+/// [`DELEGATE_BIN_INSTALLED`] (where the installers put it) or [`DELEGATE_BIN_OLD`], the first
+/// that `is_file` says exists.
 pub fn beside(exe: &Path, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    [DELEGATE_BIN, DELEGATE_BIN_INSTALLED].iter().map(|name| exe.with_file_name(name)).find(|p| is_file(p))
+    [DELEGATE_BIN, DELEGATE_BIN_INSTALLED, DELEGATE_BIN_OLD].iter().map(|name| exe.with_file_name(name)).find(|p| is_file(p))
 }
 
 /// The server entry for one planner. Its workers never use a model in `avoid`
 /// (`provider:model` each): what the person ruled out for the turn, and carry `conversation`,
 /// the conversation's key, so only that conversation lists and adopts them. `instance` (the
-/// process id) keeps two `jev-code` sessions from overwriting each other's config file.
+/// process id) keeps two Kael sessions from overwriting each other's config file.
 pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[String], conversation: Option<&str>, config_dir: &Path, instance: u32) -> McpAttachment {
     let mut args = vec!["--dir".into(), project.to_string_lossy().into_owned(), "--planner".into(), format!("{}:{}", planner.provider, planner.id)];
     if !avoid.is_empty() {
@@ -304,7 +301,7 @@ changes you want to read first. Do the integration work yourself. You cannot cho
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_catalog::domain::model_table::{find, models};
+    use kael_catalog::domain::model_table::{find, models};
     use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 
     fn spec(p: ProviderId, id: &str) -> &'static ModelSpec {
@@ -385,14 +382,11 @@ mod tests {
         for off in ["off", "0", "False", "no"] {
             assert_eq!(env_choice(Some(off)), Some(false), "{off}");
         }
-        assert!(start(None, None, true));
-        assert!(start(None, Some("maybe"), true));
-        assert!(!start(None, Some("off"), true));
-        assert!(!start(Some(false), Some("on"), true), "what the person set last wins over the env");
-        assert!(start(Some(true), Some("off"), true));
-        assert!(!start(Some(true), None, false));
-        assert!(!start(None, Some("off"), false));
-        assert!(start(None, Some("on"), false));
+        assert!(start(None, true));
+        assert!(!start(Some(false), true), "what the person set last wins");
+        assert!(start(Some(true), true));
+        assert!(!start(Some(true), false), "a one-shot run never orchestrates");
+        assert!(!start(None, false));
     }
 
     const MCP: [ProviderId; 3] = [Claude, DeepSeek, Codex];
@@ -474,7 +468,7 @@ mod tests {
     fn attachment_names_the_project_and_planner() {
         let opus = spec(Claude, "claude-opus-5-5");
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], None, Path::new("/state"), 42);
-        assert_eq!(a.name, "jev");
+        assert_eq!(a.name, "kael");
         assert_eq!(a.args, ["--dir", "/repo", "--planner", "claude:claude-opus-5-5"]);
         assert_eq!(a.config_path, Path::new("/state/mcp-delegate-42.json"));
         let avoid = ["codex:gpt-6.2-sol".to_string(), "grok:grok-4.7".to_string()];
@@ -487,11 +481,13 @@ mod tests {
     }
 
     #[test]
-    fn the_delegate_binary_is_found_beside_jev_code_under_either_name() {
+    fn the_delegate_binary_is_found_beside_kael_under_each_name() {
         let dir = std::env::temp_dir().join(format!("jev-orch-beside-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("jev-code");
+        let exe = dir.join("kael");
         assert_eq!(beside(&exe, &|p| p.is_file()), None, "nothing installed");
+        std::fs::write(dir.join(DELEGATE_BIN_OLD), "").unwrap();
+        assert_eq!(beside(&exe, &|p| p.is_file()), Some(dir.join(DELEGATE_BIN_OLD)), "an install from before the rename");
         std::fs::write(dir.join(DELEGATE_BIN_INSTALLED), "").unwrap();
         assert_eq!(beside(&exe, &|p| p.is_file()), Some(dir.join(DELEGATE_BIN_INSTALLED)), "the installed name");
         std::fs::write(dir.join(DELEGATE_BIN), "").unwrap();
@@ -507,8 +503,8 @@ mod tests {
     /// The delegate server's MCP config as Claude Code reads it, pinned byte for byte.
     #[test]
     fn golden_mcp_config() {
-        use jev_backend::infrastructure::claude::claude_cli::mcp_config::write_mcp_config;
-        use jev_backend::{McpAttachment, ProviderId};
+        use kael_backend::infrastructure::claude::claude_cli::mcp_config::write_mcp_config;
+        use kael_backend::{McpAttachment, ProviderId};
         use std::path::Path;
         use ProviderId::Claude;
         let dir = std::env::temp_dir().join(format!("jev-golden-mcp-{}", std::process::id()));
@@ -524,7 +520,7 @@ mod tests {
             write_mcp_config(&mcp).unwrap();
             std::fs::read_to_string(&mcp.config_path).unwrap()
         };
-        let real = attachment(Path::new("/opt/jev/bin/delegate_mcp"), Path::new("/work/app"), jev_catalog::domain::model_table::find(Claude, "claude-opus-5-5").unwrap(), &[], None, &dir, 1);
+        let real = attachment(Path::new("/opt/jev/bin/delegate_mcp"), Path::new("/work/app"), kael_catalog::domain::model_table::find(Claude, "claude-opus-5-5").unwrap(), &[], None, &dir, 1);
         write_mcp_config(&real).unwrap();
         let typical = std::fs::read_to_string(&real.config_path).unwrap();
         let actual = format!(

@@ -1,7 +1,7 @@
 //! Permission profiles: four named levels of trust that each stand for one [`Mode`], so a
 //! team can say "this repo is `standard`" instead of explaining modes. A profile is ordered
 //! from the most to the least restrictive, which is what lets a shared team file cap it (see
-//! [`jev_turn::application::team_rules`]).
+//! [`kael_turn::application::team_rules`]).
 
 use std::fmt;
 use std::str::FromStr;

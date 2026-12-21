@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 use std::sync::PoisonError;
 
-use jev_backend::ProviderId;
-use jev_catalog::domain::model_table::Usable;
+use kael_backend::ProviderId;
+use kael_catalog::domain::model_table::Usable;
 use crate::domain::availability::Availability;
 use crate::domain::reset_time::cooldowns::Cooldowns;
 use crate::domain::usability::usable_from;
@@ -21,19 +21,45 @@ impl Runtime {
         Cow::Owned(self.cooldowns.union(disk.refresh(path, &*self.host)))
     }
 
-    /// The (provider, model) pairs routing may pick right now.
+    /// All `(provider, model)` pairs currently ruled unusable: explicit session refusals plus
+    /// Antigravity third-party models when `agy /usage` reports `3p-*` at 0%.
+    pub fn unusable_pairs(&self) -> std::collections::HashSet<(ProviderId, String)> {
+        let mut unusable = self.unusable_models.clone();
+        if self.gemini_third_party_exhausted.load(std::sync::atomic::Ordering::Relaxed) {
+            for (p, id) in kael_catalog::domain::model_table::every_model_of(ProviderId::Gemini) {
+                if !id.starts_with("gemini-") {
+                    unusable.insert((p, id));
+                }
+            }
+        }
+        unusable
+    }
+
+    /// The (provider, model) pairs routing may pick right now: none of a provider the person
+    /// turned off.
     pub fn usable(&self, now_ms: u64) -> Usable {
+        let switches = self.switches();
+        self.usable_unless(now_ms, |p| switches.is_off(p))
+    }
+
+    /// What [`Runtime::usable`] would be with every provider switched on.
+    pub(super) fn usable_ignoring_switches(&self, now_ms: u64) -> Usable {
+        self.usable_unless(now_ms, |_| false)
+    }
+
+    fn usable_unless(&self, now_ms: u64, off: impl Fn(ProviderId) -> bool) -> Usable {
         let cooldowns = self.current_cooldowns();
-        let skipped = |p: ProviderId| self.blocked.contains_key(&p) || self.breaker_blocks(p, now_ms) || self.held(p, now_ms).is_some() || self.out_of_credit(p) || self.credit_unverified(p);
+        let unusable = self.unusable_pairs();
+        let skipped = |p: ProviderId| off(p) || self.blocked.contains_key(&p) || self.breaker_blocks(p, now_ms) || self.held(p, now_ms).is_some() || self.out_of_credit(p) || self.credit_unverified(p);
         if !self.avail.iter().any(|a| skipped(a.provider)) {
-            return usable_from(&self.avail, &cooldowns, &self.unusable_models, now_ms).with_windows(self.windows_in_force());
+            return usable_from(&self.avail, &cooldowns, &unusable, now_ms).with_windows(self.windows_in_force());
         }
         let unblocked: Vec<Availability> = self.avail.iter().filter(|a| !skipped(a.provider)).cloned().collect();
-        usable_from(&unblocked, &cooldowns, &self.unusable_models, now_ms).with_windows(self.windows_in_force())
+        usable_from(&unblocked, &cooldowns, &unusable, now_ms).with_windows(self.windows_in_force())
     }
 
     /// The tokens a session may fill for `spec`: the window its backend reported, else the catalog's.
-    pub fn window_of(&self, spec: &jev_catalog::domain::model_table::ModelSpec) -> u64 {
+    pub fn window_of(&self, spec: &kael_catalog::domain::model_table::ModelSpec) -> u64 {
         self.windows.get(spec.provider, spec.id, &self.fundings.identity(spec.provider)).unwrap_or(spec.context_tokens)
     }
 

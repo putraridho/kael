@@ -1,5 +1,5 @@
 //! Timing harness: the gateway's own added latency on a realistic 1.5 MB streamed request.
-//! `cargo test --release -p jev-gateway latency_bench -- --ignored --nocapture`
+//! `cargo test --release -p kael-gateway latency_bench -- --ignored --nocapture`
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,9 +12,9 @@ use tokio::sync::Mutex;
 
 use crate::application::app_state::{App, Orch};
 use crate::application::session_state::Sessions;
-use jev_catalog::domain::model_table::MODEL_STRONG;
-use jev_judgment::application::judge::Router;
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
+use kael_catalog::domain::model_table::MODEL_STRONG;
+use kael_judgment::application::judge::Router;
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 
 use super::golden_rig::{fake_server, jev_answers};
 use super::proxy_handler::tests::big_request;
@@ -72,7 +72,7 @@ async fn latency_bench_added_time_on_a_1_5_mb_stream() {
         http: reqwest::Client::new(),
         upstream: upstream.clone(),
         downgrade_after: 2,
-        sessions: Mutex::new(Sessions::new(Arc::new(jev_shared::infrastructure::system_host::SystemHost))),
+        sessions: Mutex::new(Sessions::new(Arc::new(kael_shared::infrastructure::system_host::SystemHost))),
         auxiliary_cooldown: Mutex::default(),
         log_path: path("gateway.jsonl"),
         usage_path: path("usage.jsonl"),

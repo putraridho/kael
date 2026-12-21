@@ -3,15 +3,15 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use jev_backend::{
+use kael_backend::{
     self as backend, ErrorKind, Event, ProviderId, TurnError,
     TurnRequest,
 };
-use jev_approval::domain::mode::Mode;
-use jev_backend::domain::blocked_answer::{blocked_by, Evidence};
-use jev_routing::domain::warm_cache as cache;
-use jev_approval::application::extension_hooks as hooks;
-use jev_orchestration::domain::orchestration_gate as orchestrate;
+use kael_approval::domain::mode::Mode;
+use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
+use kael_routing::domain::warm_cache as cache;
+use kael_approval::application::extension_hooks as hooks;
+use kael_orchestration::domain::orchestration_gate as orchestrate;
 use crate::application::approve_tool::{lock_ui, EngineApprover, SharedUi};
 use crate::application::cancel::Cancel;
 use crate::application::ports::Ui;
@@ -25,8 +25,8 @@ use super::{Engine, CATCH_UP_TOKENS};
 const KEPT_FAILED_TOOLS: usize = 20;
 const KEPT_FAILED_CHARS: usize = 500;
 
-/// Where the missed turns in full go, under the project.
-const HANDOFF_DIRS: [&str; 2] = [".jev", "handoff"];
+/// Where the missed turns in full go, under the project's folder.
+const HANDOFF_DIR: &str = "handoff";
 
 impl Engine {
     /// The prompt for `provider`: with the catch-up in front when its own session
@@ -44,7 +44,7 @@ impl Engine {
         match self.sessions.catch_up_for(provider, model, &git, CATCH_UP_TOKENS) {
             Some(text) => {
                 let text = match self.handoff_file(provider, &text) {
-                    Some(path) => jev_session::domain::catch_up::with_full_text(&text, &path),
+                    Some(path) => kael_session::domain::catch_up::with_full_text(&text, &path),
                     None => text,
                 };
                 format!("{text}{prompt}")
@@ -54,7 +54,7 @@ impl Engine {
     }
 
     /// When the catch-up for `provider` had to be shrunk, the missed turns in full in
-    /// `<project>/.jev/handoff/<provider>.md` (secrets blanked as in a prompt), and that path
+    /// `<project>/.kael/handoff/<provider>.md` (`.jev/` in a project from before the rename) (secrets blanked as in a prompt), and that path
     /// as the model should name it. Not written when `JEV_DIGEST=off`, when the privacy policy
     /// would keep the full text from `provider`, or when nothing was left out.
     fn handoff_file(&self, provider: ProviderId, catch_up: &str) -> Option<String> {
@@ -67,10 +67,12 @@ impl Engine {
             return None;
         }
         let full = self.guards.blank_secrets(&full);
-        self.host.write_private_under(&self.dir, &HANDOFF_DIRS, ".gitignore", "*\n").ok()?;
+        let folder = kael_shared::domain::kael_names::project_folder_name_with(&self.dir, &|p| self.host.exists(p));
+        let dirs = [folder, HANDOFF_DIR];
+        self.host.write_private_under(&self.dir, &dirs, ".gitignore", "*\n").ok()?;
         let name = format!("{provider}.md");
-        self.host.write_private_under(&self.dir, &HANDOFF_DIRS, &name, &full).ok()?;
-        Some(format!(".jev/handoff/{name}"))
+        self.host.write_private_under(&self.dir, &dirs, &name, &full).ok()?;
+        Some(format!("{folder}/{HANDOFF_DIR}/{name}"))
     }
 
     pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
@@ -92,7 +94,7 @@ impl Engine {
             backend.set_persistent(on);
         }
         backend.set_streaming(self.stream_text);
-        if let Some(mcp) = chosen.mcp.as_ref().filter(|_| backend.supports_mcp()) {
+        if let Some(mcp) = chosen.mcp.as_ref().filter(|_| backend.capabilities().mcp.is_supported()) {
             match (self.write_mcp)(mcp) {
                 Ok(()) => {
                     backend.attach_mcp(mcp);
@@ -102,7 +104,7 @@ impl Engine {
             }
         }
         if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek) {
-            sent = jev_shared::domain::background::with_note(&sent);
+            sent = kael_shared::domain::background::with_note(&sent);
         }
         let req = TurnRequest {
             dir: self.dir.clone(),
@@ -115,7 +117,7 @@ impl Engine {
             extra_dirs: self.extra_dirs(),
         };
         let mut tools: Vec<String> = Vec::new();
-        let mut seen = jev_session::domain::turn_record::TurnShown::default();
+        let mut seen = kael_session::domain::turn_record::TurnShown::default();
         let mut steps: Vec<ToolStep> = Vec::new();
         let mut tool_errors = 0u32;
         let mut thrashing = crate::domain::thrashing::Thrashing::default();
@@ -198,8 +200,8 @@ impl Engine {
                                 failed_tools.push(text.chars().take(KEPT_FAILED_CHARS).collect());
                             }
                         }
-                        Event::ToolResult { text, .. } if jev_shared::domain::background::result_reports_background(text) => background_results += 1,
-                        Event::Hint(t) if t.starts_with(jev_shared::domain::background::NOTICE_PREFIX) => background_noticed = true,
+                        Event::ToolResult { text, .. } if kael_shared::domain::background::result_reports_background(text) => background_results += 1,
+                        Event::Hint(t) if t.starts_with(kael_shared::domain::background::NOTICE_PREFIX) => background_noticed = true,
                         _ => {}
                     }
                 }
@@ -233,11 +235,13 @@ impl Engine {
         };
         let discarded = result.is_err() && (!held.is_empty() || streamed_any);
         let mut unshown: Vec<Event> = Vec::new();
+        let mut last_piece = None;
         if let Ok(out) = &mut result {
             let pieces: Vec<&str> = held.iter().filter_map(|e| if let Event::Text(s) = e { Some(s.as_str()) } else { None }).collect();
             let rejoined = answer_segments::rejoin(&out.text, &pieces);
             let streamed = rejoined.is_some() || pieces.iter().any(|s| s.trim() == out.text.trim());
             if let Some(text) = rejoined {
+                last_piece = answer_segments::last_piece(&pieces);
                 out.text = text;
             }
             let answer = out.text.trim();
@@ -255,6 +259,6 @@ impl Engine {
             }
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
-        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None }
+        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
     }
 }

@@ -1,31 +1,31 @@
-//! Owns `jev-code doctor` and `jev-code -p`. Must not run a session.
+//! Owns `kael doctor` and `kael -p`. Must not run a session.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use crate::cli_args as cli;
 use crate::cli_args::{Args, PromptSource};
 use crate::console::terminal_ui::Console;
-use jev_shared::infrastructure::jsonl_log as log;
+use kael_shared::infrastructure::jsonl_log as log;
 use crate::repl::session::turn_race::SigInt;
 use crate::repl::session::Repl;
 use crate::views::status_facts as views;
 use super::setup::{engine_for, jev_client, router_for, start_runtime, PastOutcomes, ProbeMode};
 
 
-/// `jev-code doctor`: the report on stdout; exit 1 when something is a Problem.
+/// `kael doctor`: the report on stdout; exit 1 when something is a Problem.
 pub(super) async fn doctor(dir: &Path, console: &Console) -> i32 {
     let (mut runtime, _) = start_runtime(console, ProbeMode::Live).await;
     runtime.attach_project(dir);
     let handshake = runtime.handshake(false).await;
-    let mut inputs = jev_doctor::infrastructure::gather_inputs::gather(&runtime, dir).await;
+    let mut inputs = kael_doctor::infrastructure::gather_inputs::gather(&runtime, dir).await;
     inputs.handshake = handshake;
-    let report = jev_doctor::domain::diagnose::diagnose(&inputs);
+    let report = kael_doctor::domain::diagnose::diagnose(&inputs);
     console.out(&views::doctor::doctor_text(&report, console.out_style(), console.width()));
     i32::from(views::doctor::has_problem(&report))
 }
 
 
-/// `jev-code -p`: one turn. The answer alone on stdout; exit 0 answered, 1 failed, 130 stopped.
+/// `kael -p`: one turn. The answer alone on stdout; exit 0 answered, 1 failed, 130 stopped.
 pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, console: Console, state_dir: Option<PathBuf>) -> i32 {
     let past = PastOutcomes::start();
     let prompt = match source {
@@ -33,14 +33,14 @@ pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, c
         PromptSource::Stdin => {
             let mut text = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut text) {
-                eprintln!("jev-code: cannot read the prompt from stdin: {e}");
+                eprintln!("kael: cannot read the prompt from stdin: {e}");
                 return 2;
             }
             text
         }
     };
     if prompt.trim().is_empty() {
-        eprintln!("jev-code: no prompt given (nothing on stdin)\n{}", cli::USAGE);
+        eprintln!("kael: no prompt given (nothing on stdin)\n{}", cli::USAGE);
         return 2;
     }
     let router = router_for(jev_client());
@@ -55,7 +55,7 @@ pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, c
     let mut sigint = match SigInt::install() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("jev-code: cannot listen for Ctrl-C: {e}");
+            eprintln!("kael: cannot listen for Ctrl-C: {e}");
             return 1;
         }
     };

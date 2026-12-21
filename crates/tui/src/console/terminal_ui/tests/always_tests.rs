@@ -22,9 +22,9 @@ fn always_for_a_path_blocked_call_saves_the_folder_and_says_exactly_what_was_sav
     assert!(e.contains("[a] Always for Bash(touch:*)"), "{e}");
     assert!(e.contains("[a] also lets Claude Code use everything in the folder /tmp/spike"), "{e}");
     assert!(e.trim_end().ends_with("✓ allowed, and always in this project: Bash(touch:*) and folder /tmp/spike"), "{e}");
-    let saved = jev_approval::infrastructure::claude_settings_file::load(&jev_approval::domain::settings_document::local_settings_path(&dir)).unwrap();
-    assert_eq!(saved.list(jev_approval::domain::settings_document::List::Directories), ["/tmp/spike"]);
-    assert_eq!(saved.list(jev_approval::domain::settings_document::List::Allow), ["Bash(touch:*)"], "rule and folder in one write");
+    let saved = kael_approval::infrastructure::claude_settings_file::load(&kael_approval::domain::settings_document::local_settings_path(&dir)).unwrap();
+    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Directories), ["/tmp/spike"]);
+    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Allow), ["Bash(touch:*)"], "rule and folder in one write");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -38,8 +38,8 @@ fn the_folder_alone_is_offered_when_the_command_has_no_safe_rule() {
     assert_eq!(*offered.lock().unwrap(), vec![true]);
     assert_eq!(d, Some(Decision::AllowAlways));
     assert!(err.text().trim_end().ends_with("✓ allowed, and always in this project: folder /tmp/spike"), "{}", err.text());
-    let saved = jev_approval::infrastructure::claude_settings_file::load(&jev_approval::domain::settings_document::local_settings_path(&dir)).unwrap();
-    assert_eq!(saved.list(jev_approval::domain::settings_document::List::Directories), ["/tmp/spike"]);
+    let saved = kael_approval::infrastructure::claude_settings_file::load(&kael_approval::domain::settings_document::local_settings_path(&dir)).unwrap();
+    assert_eq!(saved.list(kael_approval::domain::settings_document::List::Directories), ["/tmp/spike"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -48,7 +48,7 @@ fn a_plain_yes_for_a_path_blocked_call_saves_nothing_and_a_broad_folder_is_not_o
     let dir = tmp_project("blocked-yes");
     let (mut c, _) = console_in(&dir, AnswerKey::Yes);
     assert_eq!(ask(&mut c, &blocked_touch("touch /tmp/spike/outside.txt")), Some(Decision::Allow));
-    assert!(!jev_approval::domain::settings_document::local_settings_path(&dir).exists());
+    assert!(!kael_approval::domain::settings_document::local_settings_path(&dir).exists());
     let (c, err) = console_in(&dir, AnswerKey::Yes);
     let (keys, offered) = presses(AnswerKey::Yes);
     let mut c = c.with_key_reader(keys);
@@ -67,7 +67,7 @@ fn the_console_saves_nothing_and_prints_the_answer_only_once_the_engine_has_sett
     let offer = offer_for(&c, &req);
     assert_eq!(wait(c.ask_permission(&req, &offer)), Some(Decision::AllowAlways));
     assert!(!err.text().contains('\u{2713}'), "no answer line before the save: {}", err.text());
-    assert!(!jev_approval::domain::settings_document::local_settings_path(&dir).exists(), "the console saves nothing itself");
+    assert!(!kael_approval::domain::settings_document::local_settings_path(&dir).exists(), "the console saves nothing itself");
     c.permission_settled(&req, &Settled::NotSaved(settings_document::SettingsError("settings: cannot write it".into())));
     let e = err.text();
     assert!(e.contains("✓ allowed\n") && e.contains("nothing was saved") && !e.contains("always in this project:"), "{e}");

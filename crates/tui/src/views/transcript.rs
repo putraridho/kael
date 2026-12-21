@@ -19,23 +19,55 @@ pub struct Transcript {
     /// The latest pieces that arrived while the screen moves: the number of their first line
     /// and when, oldest first. Only the last few are kept; older ones have long inked in.
     arrivals: VecDeque<(usize, Option<Instant>)>,
-    /// The rows [`Transcript::window_cut`] gave last, kept for the next frame.
-    cuts: Mutex<Cuts>,
+    /// Every line wrapped to the width the pane was last drawn at, kept for the next frame.
+    wrapped: Mutex<Wrapped>,
 }
 
-/// The lines of the last window, each cut to `width` columns. A line never changes once it
-/// arrived and lines are numbered across drops and clears, so a line's cut at one width is
-/// the same on every frame: only the lines that scrolled into the window are cut again.
+/// The lines laid out for one pane `width`: a line is stored as it arrived (laid out for the
+/// width of that moment) and wrapped again here for the width the pane has now, so a font
+/// made bigger, or a window made narrower, re-wraps the whole conversation instead of cutting
+/// the tail off each row. A line never changes once it arrived, so only the lines that came
+/// since the last frame are wrapped again; a new width starts over.
 #[derive(Debug, Default)]
-struct Cuts {
+struct Wrapped {
+    /// The width the rows are wrapped to (0: nothing wrapped yet).
     width: usize,
-    /// The number (counting dropped lines) of the line `rows[0]` is.
-    first: usize,
+    /// How many lines the transcript had dropped when the rows were made: a different count
+    /// means the lines are not the ones wrapped here.
+    dropped: usize,
+    /// How many of the transcript's lines are wrapped so far.
+    done: usize,
+    /// The first row of each wrapped line.
+    starts: Vec<usize>,
     rows: Vec<String>,
+}
+
+impl Wrapped {
+    /// The wrapped line that `row` belongs to.
+    fn line_of(&self, row: usize) -> usize {
+        self.starts.partition_point(|&s| s <= row).saturating_sub(1)
+    }
 }
 
 /// How many recent arrivals are remembered for their ink-in.
 const ARRIVALS: usize = 16;
+
+/// The width used while the pane has not been drawn yet: nothing reaches it, so nothing wraps.
+const UNBOUNDED: usize = u16::MAX as usize;
+
+/// Bring `w` up to date with `lines` at `width` (0: no width yet). Only lines it has not
+/// wrapped yet are wrapped; a new width or a different run of lines starts over.
+fn fit(w: &mut Wrapped, lines: &[String], dropped: usize, width: usize) {
+    let width = if width == 0 { UNBOUNDED } else { width };
+    if w.width != width || w.dropped != dropped || w.done > lines.len() {
+        *w = Wrapped { width, dropped, ..Wrapped::default() };
+    }
+    for line in &lines[w.done..] {
+        w.starts.push(w.rows.len());
+        w.rows.extend(crate::render::wrap_styled(line, width));
+    }
+    w.done = lines.len();
+}
 
 impl Transcript {
     /// Add finished output, each row closing its own colour. While scrolled back the view
@@ -47,6 +79,10 @@ impl Transcript {
     /// [`Transcript::push_text`], noting that the text arrived at `at` (when it is to ink in).
     /// Returns how many lines it added.
     pub fn push_text_at(&mut self, text: &str, at: Option<Instant>) -> usize {
+        let w = self.wrapped.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = w.width;
+        fit(w, &self.lines, self.dropped, width);
+        let rows_before = w.rows.len();
         let before = self.lines.len();
         self.arrivals.push_back((self.dropped + before, at));
         if self.arrivals.len() > ARRIVALS {
@@ -54,14 +90,21 @@ impl Transcript {
         }
         self.lines.extend(crate::render::ansi::split_styled_lines(text));
         let added = self.lines.len() - before;
+        fit(w, &self.lines, self.dropped, width);
         if self.scroll > 0 {
-            self.scroll += added;
+            self.scroll += w.rows.len() - rows_before;
         }
         if self.lines.len() > MAX_LINES {
             let drop = self.lines.len() - MAX_LINES;
+            let gone = w.starts[drop];
             self.lines.drain(..drop);
             self.dropped += drop;
-            self.scroll = self.scroll.saturating_sub(drop);
+            w.rows.drain(..gone);
+            w.starts.drain(..drop);
+            w.starts.iter_mut().for_each(|s| *s -= gone);
+            w.done -= drop;
+            w.dropped = self.dropped;
+            self.scroll = self.scroll.saturating_sub(gone);
         }
         added
     }
@@ -71,8 +114,11 @@ impl Transcript {
         self.dropped += self.lines.len();
         self.lines.clear();
         self.scroll = 0;
+        let w = self.wrapped.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *w = Wrapped { width: w.width, ..Wrapped::default() };
     }
 
+    /// How many lines were added (not how many rows they take at the pane's width).
     pub fn len(&self) -> usize {
         self.lines.len()
     }
@@ -81,14 +127,30 @@ impl Transcript {
         self.lines.is_empty()
     }
 
-    /// Lines the view is above the end.
+    /// Rows the view is above the end.
     pub fn scrolled(&self) -> usize {
         self.scroll
     }
 
-    /// Move the view `by` lines (positive goes back in time) in a pane `height` rows tall.
+    /// The rows for the pane's width as of the last frame (`width` 0), or for `width`.
+    fn layout(&self, width: usize) -> std::sync::MutexGuard<'_, Wrapped> {
+        let mut w = self.wrapped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = if width == 0 { w.width } else { width };
+        fit(&mut w, &self.lines, self.dropped, width);
+        w
+    }
+
+    /// How many rows the lines take at the pane's width.
+    fn rows_now(&mut self) -> usize {
+        let w = self.wrapped.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let width = w.width;
+        fit(w, &self.lines, self.dropped, width);
+        w.rows.len()
+    }
+
+    /// Move the view `by` rows (positive goes back in time) in a pane `height` rows tall.
     pub fn scroll_by(&mut self, by: isize, height: usize) {
-        let max = self.lines.len().saturating_sub(height);
+        let max = self.rows_now().saturating_sub(height);
         let next = if by >= 0 { self.scroll.saturating_add(by as usize) } else { self.scroll.saturating_sub(by.unsigned_abs()) };
         self.scroll = next.min(max);
     }
@@ -98,43 +160,36 @@ impl Transcript {
     }
 
     pub fn to_start(&mut self, height: usize) {
-        self.scroll = self.lines.len().saturating_sub(height);
+        self.scroll = self.rows_now().saturating_sub(height);
     }
 
-    /// Exactly `height` rows: the newest lines (or the stretch scrolled to), the rest blank
+    /// Exactly `height` rows: the newest rows (or the stretch scrolled to), the rest blank
     /// above when the conversation is shorter than the pane.
     pub fn window(&self, height: usize) -> Vec<String> {
-        let (start, end) = self.span(height);
+        let w = self.layout(0);
+        let (start, end) = self.span(&w, height);
         let mut rows: Vec<String> = Vec::with_capacity(height);
         rows.resize(height.saturating_sub(end - start), String::new());
-        rows.extend(self.lines[start..end].iter().cloned());
+        rows.extend(w.rows[start..end].iter().cloned());
         rows
     }
 
-    /// [`Transcript::window`] with each row cut to `width` columns, as
-    /// [`crate::render::truncate_to_width`] cuts it, cutting only the rows not cut last time.
+    /// [`Transcript::window`] for a pane `width` columns wide. Lines that were laid out for a
+    /// wider pane wrap again here, so a bigger font or a narrower window never cuts the end of
+    /// a line off; [`crate::render::truncate_to_width`] only guards what cannot be split.
     pub fn window_cut(&self, height: usize, width: usize) -> Vec<String> {
-        let (start, end) = self.span(height);
-        let first = self.dropped + start;
-        let mut cuts = self.cuts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut kept = if cuts.width == width { std::mem::take(&mut cuts.rows) } else { Vec::new() };
-        let kept_first = cuts.first;
-        let fresh: Vec<String> = (start..end)
-            .map(|i| match (self.dropped + i).checked_sub(kept_first).and_then(|k| kept.get_mut(k)) {
-                Some(row) => std::mem::take(row),
-                None => crate::render::truncate_to_width(&self.lines[i], width),
-            })
-            .collect();
+        let w = self.layout(width.max(1));
+        let (start, end) = self.span(&w, height);
         let mut rows: Vec<String> = Vec::with_capacity(height);
         rows.resize(height.saturating_sub(end - start), String::new());
-        rows.extend(fresh.iter().cloned());
-        *cuts = Cuts { width, first, rows: fresh };
+        rows.extend(w.rows[start..end].iter().map(|row| crate::render::truncate_to_width(row, width)));
         rows
     }
 
-    /// The lines [`Transcript::window`] shows, as `start..end`.
-    fn span(&self, height: usize) -> (usize, usize) {
-        let end = self.lines.len().saturating_sub(self.scroll.min(self.lines.len().saturating_sub(height)));
+    /// The rows [`Transcript::window`] shows, as `start..end`.
+    fn span(&self, w: &Wrapped, height: usize) -> (usize, usize) {
+        let total = w.rows.len();
+        let end = total.saturating_sub(self.scroll.min(total.saturating_sub(height)));
         (end.saturating_sub(height), end)
     }
 
@@ -143,16 +198,18 @@ impl Transcript {
     /// turn has not come is at zero, still empty). `None` for a blank row, a row that arrived
     /// with no ink-in, or one that has long finished.
     pub fn ages(&self, height: usize, now: Instant) -> Vec<Option<Duration>> {
-        let (start, end) = self.span(height);
+        let w = self.layout(0);
+        let (start, end) = self.span(&w, height);
         let mut ages = vec![None; height.saturating_sub(end - start)];
-        ages.extend((start..end).map(|i| {
-            let n = self.dropped + i;
+        ages.extend((start..end).map(|row| {
+            let n = self.dropped + w.line_of(row);
             let &(first, at) = self.arrivals.iter().rev().find(|(first, _)| *first <= n)?;
             let since = now.saturating_duration_since(at?);
             if since >= crate::render::motion::BLOCK_TIME {
                 return None;
             }
-            Some(since.saturating_sub(crate::render::motion::Motion::stagger(n - first)))
+            let first_row = first.checked_sub(self.dropped).and_then(|line| w.starts.get(line)).copied().unwrap_or(0);
+            Some(since.saturating_sub(crate::render::motion::Motion::stagger(row - first_row)))
         }));
         ages
     }
@@ -217,33 +274,106 @@ mod tests {
         assert!(t.ages(3, t0).iter().all(Option::is_none));
     }
 
+    fn plain(rows: &[String]) -> String {
+        rows.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).collect::<Vec<_>>().join(" ")
+    }
+
+    const SENTENCE: &str = "reading it fails with Operation not permitted and nothing else is lost";
+
     #[test]
-    fn a_cut_window_is_the_window_cut_whatever_happened_since_the_last_one() {
-        use crate::render::truncate_to_width;
+    fn a_narrower_pane_wraps_a_line_instead_of_cutting_it_off() {
         let mut t = Transcript::default();
-        let check = |t: &Transcript, height: usize, width: usize| {
-            let cut: Vec<String> = t.window(height).iter().map(|l| truncate_to_width(l, width)).collect();
-            assert_eq!(t.window_cut(height, width), cut, "{height} rows at {width}");
-        };
-        check(&t, 3, 10);
-        t.push_text(&(0..30).map(|i| format!("\x1b[31mline {i} {}\x1b[0m", "word ".repeat(i % 7))).collect::<Vec<_>>().join("\n"));
-        for (height, width) in [(5, 12), (5, 12), (8, 12), (4, 12), (4, 30), (6, 9), (40, 9)] {
-            check(&t, height, width);
+        t.push_text(SENTENCE);
+        assert_eq!(t.window_cut(3, 80), ["", "", SENTENCE]);
+        let rows = t.window_cut(8, 20);
+        assert!(rows.iter().all(|r| crate::render::display_width(r) <= 20), "{rows:?}");
+        assert!(rows.iter().all(|r| !r.contains('…')), "nothing is clipped: {rows:?}");
+        assert_eq!(plain(&rows), SENTENCE, "every word is still there, in order");
+    }
+
+    #[test]
+    fn a_wider_pane_joins_the_rows_back_into_one() {
+        let mut t = Transcript::default();
+        t.push_text(SENTENCE);
+        assert!(t.window_cut(8, 20).iter().filter(|r| !r.is_empty()).count() > 2);
+        assert_eq!(t.window_cut(3, 120), ["", "", SENTENCE]);
+        assert_eq!(t.window_cut(3, 30).iter().filter(|r| !r.is_empty()).count(), 3);
+    }
+
+    #[test]
+    fn a_wrapped_row_keeps_the_indent_and_the_colour_of_its_line() {
+        let mut t = Transcript::default();
+        t.push_text("  \x1b[31mred words that run on past the edge\x1b[0m");
+        let rows: Vec<String> = t.window_cut(6, 18).into_iter().filter(|r| !r.is_empty()).collect();
+        assert!(rows.len() > 1, "{rows:?}");
+        for row in &rows {
+            assert!(row.starts_with("  "), "indent kept: {row:?}");
+            assert!(row.contains("\x1b[31m") && row.ends_with("\x1b[0m"), "own colour, closed: {row:?}");
         }
-        t.scroll_by(3, 5);
-        check(&t, 5, 9);
-        t.scroll_by(-1, 5);
-        check(&t, 5, 9);
-        t.push_text("new\nrows");
-        check(&t, 5, 9);
+    }
+
+    #[test]
+    fn scrolling_counts_rows_at_the_current_width_and_clamps_when_it_changes() {
+        let mut t = Transcript::default();
+        t.push_text(&(1..=10).map(|i| format!("l{i} {SENTENCE}")).collect::<Vec<_>>().join("\n"));
+        let narrow = t.window_cut(4, 24).len();
+        assert_eq!(narrow, 4);
+        t.scroll_by(1000, 4);
+        let top = t.window_cut(4, 24);
+        assert!(top[0].starts_with("l1 "), "the first line is reachable: {top:?}");
+        assert!(t.scrolled() > 10, "rows, not lines: {}", t.scrolled());
+        let wide = t.window_cut(4, 200);
+        assert!(wide[0].starts_with("l1 ") && wide[3].starts_with("l4 "), "a wider pane clamps the view: {wide:?}");
         t.to_end();
-        check(&t, 5, 9);
+        assert!(t.window_cut(1, 200)[0].starts_with("l10 "));
+        t.to_start(4);
+        assert!(t.window_cut(4, 200)[0].starts_with("l1 "));
+    }
+
+    #[test]
+    fn output_arriving_while_scrolled_back_does_not_move_wrapped_rows() {
+        let mut t = Transcript::default();
+        t.push_text(&(1..=12).map(|i| format!("l{i} {SENTENCE}")).collect::<Vec<_>>().join("\n"));
+        t.window_cut(4, 24);
+        t.scroll_by(5, 4);
+        let seen = t.window_cut(4, 24);
+        t.push_text(&format!("new {SENTENCE}\nand more"));
+        assert_eq!(t.window_cut(4, 24), seen);
+        t.to_end();
+        assert_eq!(plain(&t.window_cut(1, 24)), "and more");
+    }
+
+    #[test]
+    fn rows_of_one_arrival_ink_in_one_after_the_other_even_when_they_wrap() {
+        use crate::render::motion::Motion;
+        let mut t = Transcript::default();
+        let t0 = Instant::now();
+        t.push_text_at(SENTENCE, Some(t0));
+        t.window_cut(5, 24);
+        let ms = Duration::from_millis;
+        let ages = t.ages(5, t0 + ms(60));
+        assert_eq!(ages[..2], [None, None]);
+        assert_eq!(ages[2], Some(ms(60)));
+        assert_eq!(ages[3], Some(ms(60).saturating_sub(Motion::stagger(1))));
+        assert_eq!(ages[4], Some(ms(60).saturating_sub(Motion::stagger(2))));
+    }
+
+    #[test]
+    fn dropping_the_oldest_and_clearing_keep_the_wrapped_rows_right() {
+        let mut t = Transcript::default();
+        t.push_text(SENTENCE);
+        t.window_cut(5, 20);
+        t.scroll_by(1, 2);
         t.push_text(&"x y z\n".repeat(MAX_LINES));
-        check(&t, 5, 9);
+        assert_eq!(t.len(), MAX_LINES);
+        assert_eq!(t.window_cut(2, 9), ["x y z", "x y z"], "the line being read was dropped: the view rests at the oldest");
+        t.to_end();
+        assert_eq!(t.window_cut(2, 9), ["x y z", ""], "the text ended with a newline");
+        assert_eq!(t.scrolled(), 0);
         t.clear();
-        check(&t, 5, 9);
+        assert_eq!(t.window_cut(2, 9), ["", ""]);
         t.push_text("after the clear");
-        check(&t, 5, 9);
+        assert_eq!(plain(&t.window_cut(5, 9)), "after the clear");
     }
 
     #[test]

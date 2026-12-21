@@ -5,7 +5,7 @@ pub(super) fn full_app() -> App {
     let mut a = app();
     a.fullscreen = true;
     a.git = Some("main ±3".into());
-    a.providers = vec![crate::app::screen_state::ProviderChip { name: "codex".into(), used: Some(71), window: None, other: None, cooling: None, via: None, credit: None }];
+    a.providers = vec![crate::app::screen_state::ProviderChip { shared: None, name: "codex".into(), used: Some(71), window: None, other: None, cooling: None, via: None, credit: None }];
     a.show("one\ntwo\nthree");
     a
 }
@@ -16,7 +16,7 @@ fn full_screen_is_the_header_on_top_the_chat_beside_the_panel_and_the_box_at_the
     let (f, pane) = render_full(&a, 140, 40, Instant::now(), OFF);
     assert_eq!(f.rows.len(), 40);
     assert!(f.rows.iter().all(|r| display_width(r) < 140), "no row reaches the last column");
-    assert!(f.rows[0].starts_with("JEV ── /nonexistent ── main ±3 ─") && f.rows[0].ends_with("─ auto · codex 71%"), "{}", f.rows[0]);
+    assert!(f.rows[0].starts_with("KAEL ── /nonexistent ── main ±3 ─") && f.rows[0].ends_with("─ auto"), "{}", f.rows[0]);
     let cw = chat_width(140);
     assert_eq!(f.rows[pane], format!("{:cw$} ┊ ", "three"));
     assert!(f.rows[1].contains(" ┊ ") && f.rows[2].ends_with(" ┊ THIS TURN ────────────────────────"), "{}", f.rows[2]);
@@ -132,16 +132,16 @@ fn the_answer_being_written_sits_under_the_model_that_writes_it() {
     assert!(f.rows.iter().any(|r| r == "codex  FSEvents batches changes."), "{:#?}", f.rows);
 }
 
-fn team_app() -> App {
+pub(super) fn team_app() -> App {
     use crate::app::screen_state::{ProviderChip, WorkerChip};
     let mut a = full_app();
     a.session_name = Some("Importer retries".into());
     a.context = Some(21);
     a.context_tokens = Some(41_203);
     a.providers = vec![
-        ProviderChip { name: "claude".into(), used: Some(42), window: None, other: None, cooling: None, via: None, credit: None },
-        ProviderChip { name: "codex".into(), used: Some(18), window: None, other: None, cooling: None, via: None, credit: None },
-        ProviderChip { name: "agy".into(), used: Some(7), window: None, other: None, cooling: None, via: None, credit: None },
+        ProviderChip { shared: None, name: "claude".into(), used: Some(42), window: None, other: None, cooling: None, via: None, credit: None },
+        ProviderChip { shared: None, name: "codex".into(), used: Some(18), window: None, other: None, cooling: None, via: None, credit: None },
+        ProviderChip { shared: None, name: "agy".into(), used: Some(7), window: None, other: None, cooling: None, via: None, credit: None },
     ];
     let wk = |id: &str, provider: &str, running: bool, age_ms: u64, activity: Option<&str>| WorkerChip {
         id: id.into(),
@@ -160,7 +160,7 @@ fn team_app() -> App {
 }
 
 /// The panel column of a wide frame: what stands right of the dashed rule.
-fn panel_of(f: &Frame) -> Vec<String> {
+pub(super) fn panel_of(f: &Frame) -> Vec<String> {
     f.rows.iter().filter_map(|r| r.split_once(" ┊ ").map(|(_, p)| p.trim_end().to_string())).collect()
 }
 
@@ -205,7 +205,7 @@ fn the_side_panel_shows_the_last_turn_its_plans_and_context() {
         "CONTEXT ────────────────────── 21%",
         "●●○○○○○○○○",
         "",
-        "/why for the whole decision",
+        "/why shows the whole decision",
     ];
     assert_eq!(&panel[..expected.len()], &expected, "{panel:#?}");
     assert!(panel[expected.len()..].iter().all(String::is_empty));
@@ -250,7 +250,7 @@ fn under_110_columns_the_panel_folds_into_a_team_strip_and_a_plans_strip() {
     let (f, pane) = render_full(&a, 80, 36, Instant::now(), OFF);
     assert_eq!(f.rows.len(), 36);
     assert!(!f.rows.join("\n").contains('┊'));
-    assert_eq!(f.rows[1], format!("● opus 0:00   ▶ w1 0:42   ▶ w2 0:38   ◆ w0{}[ctrl t] watch", " ".repeat(23)));
+    assert_eq!(f.rows[1], format!("● opus 0:00   ▶ w1 0:42   ▶ w2 0:38   ◆ w0{}[←] workers", " ".repeat(26)));
     assert_eq!(f.rows[2], "┄".repeat(79));
     let at = f.rows.iter().position(|r| r == "claude 42%   codex 18%   agy 7%").expect("plans strip");
     assert_eq!(f.rows[at - 1], "┄".repeat(79));
@@ -299,7 +299,7 @@ fn the_team_strips_and_the_panel_fit_every_width_with_and_without_colour() {
     let (narrow, _) = render_full(&a, 109, 30, Instant::now(), OFF);
     assert!(!narrow.rows.join("\n").contains('┊') && narrow.rows[1].starts_with("● opus 0:00   ▶ w1 0:42"), "{:#?}", narrow.rows);
     let (tight, _) = render_full(&a, 40, 30, Instant::now(), OFF);
-    assert!(tight.rows[1].starts_with("● opus 0:00") && tight.rows[1].ends_with("[ctrl t] watch"), "{:?}", tight.rows[1]);
+    assert!(tight.rows[1].starts_with("● opus 0:00") && tight.rows[1].ends_with("[←] workers"), "{:?}", tight.rows[1]);
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn the_full_screen_draws_in_the_light_palette_and_at_256_colours() {
 #[test]
 fn the_worker_view_keeps_working_beside_the_panel() {
     let mut a = team_app();
-    a.worker_view = Some(crate::app::screen_state::WorkerView { id: "w1".into(), steps: Vec::new(), scroll: 0 });
+    a.worker_view = Some(crate::app::screen_state::WorkerView { id: "w1".into(), steps: Vec::new(), scroll: 0, question: None, answered: None, stop_asked: None });
     let (f, _) = render_full(&a, 140, 30, Instant::now(), OFF);
     assert!(f.rows[1].starts_with("w1 · codex ─") && f.rows[1].contains(" ┊ "), "{}", f.rows[1]);
     let (f, _) = render_full(&a, 80, 30, Instant::now(), OFF);
@@ -341,7 +341,7 @@ fn while_a_worker_is_watched_the_working_row_offers_ctrl_c_since_esc_goes_back()
     a.working = Some(crate::app::screen_state::Working { label: "claude · opus".into(), activity: None, started: Instant::now() });
     let joined = |a: &App| render_full(a, 100, 30, Instant::now(), OFF).0.rows.join("\n");
     assert!(joined(&a).contains("[esc] stop"));
-    a.worker_view = Some(crate::app::screen_state::WorkerView { id: "w1".into(), steps: Vec::new(), scroll: 0 });
+    a.worker_view = Some(crate::app::screen_state::WorkerView { id: "w1".into(), steps: Vec::new(), scroll: 0, question: None, answered: None, stop_asked: None });
     let f = joined(&a);
     assert!(f.contains("[ctrl c] stop") && !f.contains("[esc] stop"), "{f}");
     assert!(f.contains("[esc] back"), "{f}");
@@ -446,7 +446,7 @@ fn a_short_panel_lets_the_team_give_way_so_plans_and_context_stay() {
     let panel = panel_of(&f);
     assert!(panel.len() <= pane);
     let all = panel.join("\n");
-    assert!(all.contains("PLANS") && all.contains("CONTEXT ────────────────────── 85%") && all.contains("/compact to make room"), "{panel:#?}");
+    assert!(all.contains("PLANS") && all.contains("CONTEXT ────────────────────── 85%") && all.contains("compacts itself at 90%"), "{panel:#?}");
     assert!(all.contains("… and"), "the workers left out are counted: {panel:#?}");
     let (tall, _) = render_full(&a, 140, 60, Instant::now(), OFF);
     let tall = panel_of(&tall).join("\n");
@@ -473,7 +473,7 @@ fn the_team_strip_counts_the_workers_it_leaves_out_and_cuts_a_first_piece_too_wi
 /// A team with a part per worker and every state a worker can be drawn in.
 fn team_with_parts() -> App {
     use crate::app::screen_state::WorkerChip;
-    use jev_orchestration::domain::worker_part::{Part, TakeOver, WorkerState};
+    use kael_orchestration::domain::worker_part::{Part, TakeOver, WorkerState};
     let mut a = full_app();
     a.session_name = Some("Importer retries".into());
     let wk = |id: &str, provider: &str, part: &str, state: WorkerState, age_ms: u64| WorkerChip {
@@ -486,6 +486,7 @@ fn team_with_parts() -> App {
         ..Default::default()
     };
     let mut tests = wk("w7-1", "codex", "tests", WorkerState::Running, 90_000);
+    tests.model = "gpt-5".into();
     tests.activity = Some("cargo test importer".into());
     tests.tools = 3;
     let mut failed = wk("w7-2", "agy", "docs", WorkerState::Failed, 41_000);
@@ -512,8 +513,9 @@ fn the_team_names_each_workers_part_and_state() {
         "TEAM ────────────────────── 3 LIVE",
         "● planner     claude    0:00",
         "▶ w1 codex    tests     1:30",
-        "  └ cargo test importer",
+        "  └ gpt-5 · cargo test importer",
         "✗ w2 agy      failed    0:41",
+        "  └ no docs folder found",
         "▶ w3 claude   docs      0:05",
         "  └ try 2 · took over from w2 agy",
         "◌ w4 codex    starting",
@@ -525,12 +527,12 @@ fn the_team_names_each_workers_part_and_state() {
     let (narrow, _) = render_full(&a, 80, 36, Instant::now(), OFF);
     let strip = narrow.rows.iter().find(|r| r.contains("● opus")).expect("team strip");
     assert!(strip.contains("▶ w1 1:30") && strip.contains("✗ w2") && strip.contains("◌ w4"), "{strip}");
-    assert!(strip.ends_with("[ctrl t] watch"), "Ctrl-T opens the worker view: {strip}");
+    assert!(strip.ends_with("[←] workers"), "the strip says which key reaches the workers: {strip}");
 }
 
 #[test]
 fn two_finished_workers_on_one_file_are_flagged_in_the_panel() {
-    use jev_orchestration::domain::worker_part::WorkerState;
+    use kael_orchestration::domain::worker_part::WorkerState;
     let mut a = team_with_parts();
     for (i, w) in a.workers.iter_mut().enumerate() {
         if i != 1 {
@@ -540,8 +542,7 @@ fn two_finished_workers_on_one_file_are_flagged_in_the_panel() {
         }
     }
     let panel = panel_of(&render_full(&a, 140, 30, Instant::now(), OFF).0);
-    let at = panel.iter().position(|r| r.starts_with("◆ w1 and w3")).expect("conflict row");
-    assert!(panel[at].contains("both changed") && panel[at + 1] == "  └ docs/importer.md", "{panel:#?}");
+    assert_eq!(&panel[..4], ["", "NEEDS YOU ────────────────────── 1", "◆ w1 and w3 and w4 both changed", "  docs/importer.md"], "it needs the person, so it stands first: {panel:#?}");
     assert!(panel.contains(&"◆ w1 codex    tests     done".to_string()), "{panel:#?}");
 }
 
@@ -560,8 +561,8 @@ fn the_stop_menu_sits_over_the_screen_with_its_own_keys() {
 fn a_provider_cooling_down_shows_a_full_alert_meter_and_when_it_cools() {
     let mut a = full_app();
     a.providers = vec![
-        crate::app::screen_state::ProviderChip { name: "claude".into(), used: None, window: None, other: None, cooling: Some("1h 12m".into()), via: None, credit: None },
-        crate::app::screen_state::ProviderChip { name: "codex".into(), used: Some(27), window: None, other: None, cooling: None, via: None, credit: None },
+        crate::app::screen_state::ProviderChip { shared: None, name: "claude".into(), used: None, window: None, other: None, cooling: Some("1h 12m".into()), via: None, credit: None },
+        crate::app::screen_state::ProviderChip { shared: None, name: "codex".into(), used: Some(27), window: None, other: None, cooling: None, via: None, credit: None },
     ];
     let panel = panel_of(&render_full(&a, 140, 30, Instant::now(), OFF).0);
     assert!(panel.contains(&"claude  ●●●●●●●●●● cools in 1h 12m".to_string()) && panel.contains(&"codex   ●●●○○○○○○○  27%".to_string()), "{panel:#?}");
@@ -581,4 +582,248 @@ fn this_turn_says_it_waits_for_you_while_a_card_is_up() {
     let (on, _) = render_full(&a, 140, 40, Instant::now(), ON);
     let lk = crate::render::look::Look::new(ON);
     assert!(on.rows.iter().any(|r| r.contains(&lk.decide("◆ waiting for you · 0:00"))), "amber: the person decides");
+}
+
+#[test]
+fn a_worker_waiting_on_a_question_says_so_in_the_panel_and_the_strip() {
+    let mut a = team_app();
+    a.workers[1].asks = Some(crate::app::screen_state::Asked { tool: "Bash".into(), detail: "rm -rf target".into(), answers_in_ms: None });
+    let (f, _) = render_full(&a, 140, 30, Instant::now(), OFF);
+    let panel = panel_of(&f);
+    assert_eq!(&panel[..5], ["", "NEEDS YOU ────────────────────── 1", "? w2 agy asks · Bash", "  rm -rf target", "  ctrl t, then y or n"], "{panel:#?}");
+    assert!(panel.contains(&"? w2 agy                0:38".to_string()), "its team row carries the same mark: {panel:#?}");
+    let (narrow, _) = render_full(&a, 80, 36, Instant::now(), OFF);
+    assert!(narrow.rows[1].contains("▶ w2 asks you"), "{:?}", narrow.rows[1]);
+    assert!(narrow.rows[2].starts_with("? w2: asks · Bash rm -rf target") && narrow.rows[2].ends_with("[ctrl t] answer"), "{:?}", narrow.rows[2]);
+    assert!(!narrow.rows[1].contains("[ctrl t]"), "one row carries the key: {:?}", narrow.rows[1]);
+}
+
+#[test]
+fn needs_you_puts_the_question_whose_rules_answer_soonest_first_and_counts_down() {
+    use crate::app::screen_state::Asked;
+    let mut a = team_app();
+    let ask = |detail: &str, ms: Option<u64>| Some(Asked { tool: "Bash".into(), detail: detail.into(), answers_in_ms: ms });
+    a.workers[0].asks = ask("cargo publish --dry-run --allow-dirty --no-verify --registry crates-io", Some(31_000));
+    a.workers[1].asks = ask("rm -rf target", Some(9_400));
+    let (f, _) = render_full(&a, 140, 34, Instant::now(), OFF);
+    let panel = panel_of(&f);
+    let expected = [
+        "",
+        "NEEDS YOU ────────────────────── 2",
+        "? w2 agy asks · Bash    no in 0:09",
+        "  rm -rf target",
+        "  ctrl t, then y or n",
+        "? w1 codex asks · Bash  no in 0:31",
+        "  cargo publish --dry-run…",
+        "",
+        "Importer retries",
+    ];
+    assert_eq!(&panel[..expected.len()], &expected, "the later one keeps to one row of what it runs: {panel:#?}");
+    a.workers[1].provider = "antigravity".into();
+    let panel = panel_of(&render_full(&a, 140, 34, Instant::now(), OFF).0);
+    assert_eq!(panel[2], "? w2 asks · Bash        no in 0:09", "a long provider gives way to the tool, not the other way: {panel:#?}");
+    a.workers[1].provider = "agy".into();
+    a.workers[1].asks = ask("rm -rf target", Some(400));
+    let panel = panel_of(&render_full(&a, 140, 34, Instant::now(), OFF).0);
+    assert_eq!(panel[2], "? w2 agy asks · Bash", "under a second there is nothing left to count: {panel:#?}");
+    a.workers[1].running = false;
+    let panel = panel_of(&render_full(&a, 140, 34, Instant::now(), OFF).0);
+    assert!(panel[2].starts_with("? w1 codex") && !panel.join("\n").contains("rm -rf"), "a question of a worker that stopped is gone: {panel:#?}");
+    let (narrow, _) = render_full(&a, 80, 36, Instant::now(), OFF);
+    assert!(narrow.rows[2].ends_with("no in 0:31 [ctrl t] answer"), "{:?}", narrow.rows[2]);
+}
+
+#[test]
+fn needs_you_lists_four_and_counts_the_rest_and_shrinks_to_a_short_panel() {
+    use crate::app::screen_state::{Asked, WorkerChip};
+    let mut a = team_app();
+    a.workers = (1..=7)
+        .map(|i| WorkerChip { id: format!("w{i}"), provider: "codex".into(), running: true, age_ms: 1000, asks: Some(Asked { tool: "Edit".into(), detail: format!("src/file{i}.rs"), answers_in_ms: None }), ..Default::default() })
+        .collect();
+    for height in [13, 16, 34] {
+        let (f, _) = render_full(&a, 140, height, Instant::now(), OFF);
+        let panel = panel_of(&f);
+        assert_eq!(&panel[1..5], ["NEEDS YOU ────────────────────── 7", "? w1 codex asks · Edit", "  src/file1.rs", "  ctrl t, then y or n"], "{height}: {panel:#?}");
+        let listed = panel.iter().filter(|r| r.starts_with("? w") && r.contains("asks")).count();
+        assert!(panel.contains(&format!("  … and {} more", 7 - listed)), "{height}: {panel:#?}");
+        let details = panel.iter().filter(|r| r.starts_with("  src/")).count();
+        match height {
+            34 => assert_eq!((listed, details), (4, 4), "room for all four with what they run: {panel:#?}"),
+            16 => assert_eq!((listed, details), (4, 1), "the later ones keep their names: {panel:#?}"),
+            _ => assert!(listed < 4 && details == 1, "fewer listed: {panel:#?}"),
+        }
+    }
+}
+
+#[test]
+fn ctrl_t_opens_the_worker_needs_you_puts_first() {
+    use crate::app::screen_state::{Asked, Away};
+    let mut a = team_app();
+    a.workers[2].away = Some(Away::Finished);
+    a.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w0"), "a worker that finished while away comes before the newest running one");
+    a.worker_view = None;
+    a.workers[0].asks = Some(Asked { tool: "Bash".into(), detail: "ls".into(), answers_in_ms: Some(20_000) });
+    a.workers[1].asks = Some(Asked { tool: "Bash".into(), detail: "ls".into(), answers_in_ms: Some(5_000) });
+    a.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w2"), "the question that runs out first");
+    let panel = panel_of(&render_full(&a, 140, 34, Instant::now(), OFF).0);
+    assert_eq!(&panel[2..4], ["? w1 codex asks · Bash  no in 0:20", "  ls"], "the watched worker's question is in its view, not the card: {panel:#?}");
+    a.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w1"), "from a view, ctrl t goes on to the next that needs you");
+    a.workers[1].asks = None;
+    a.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
+    assert!(a.worker_view.is_none(), "w0 was seen when it was opened, so with nothing left that needs you ctrl t goes back");
+}
+
+#[test]
+fn a_wide_terminal_gives_the_panel_more_room_up_to_a_limit() {
+    assert_eq!([110, 140, 150, 153, 180, 192, 260].map(side_panel::panel_width), [34, 34, 34, 35, 44, 48, 48]);
+    assert_eq!(chat_width(200), 199 - 48 - 3, "the panel stops growing at 48");
+    assert_eq!(chat_width(170), 169 - 40 - 3);
+    let a = team_app();
+    for cols in [150, 180, 192, 260] {
+        let (f, _) = render_full(&a, cols, 30, Instant::now(), OFF);
+        let panel = panel_of(&f);
+        let team = panel.iter().find(|r| r.starts_with("TEAM")).expect("team rule");
+        assert_eq!(display_width(team), side_panel::panel_width(cols), "{cols}: {panel:#?}");
+        assert!(f.rows.iter().all(|r| display_width(r) < cols), "{cols}");
+    }
+}
+
+#[test]
+fn workers_that_went_on_while_the_conversation_was_away_say_so_in_the_panel_and_the_strip() {
+    use crate::app::screen_state::Away;
+    let mut a = team_app();
+    a.workers[0].away = Some(Away::KeptRunning);
+    a.workers[2].away = Some(Away::Finished);
+    let (f, _) = render_full(&a, 140, 34, Instant::now(), OFF);
+    let panel = panel_of(&f);
+    assert_eq!(&panel[..5], ["", "NEEDS YOU ────────────────────── 2", "◆ w1 codex ran on while away", "  ctrl t to see it", "◆ w0 codex finished while away"], "{panel:#?}");
+    assert!(f.rows.iter().any(|r| r.contains("⚑ 2 need you")), "the box counts what the card counts: {:#?}", f.rows);
+    let (narrow, _) = render_full(&a, 80, 36, Instant::now(), OFF);
+    assert!(narrow.rows[1].contains("▶ w1 0:42 away"), "{:?}", narrow.rows[1]);
+    assert!(narrow.rows[2].starts_with("◆ w1: ran on while away") && narrow.rows[2].ends_with("[ctrl t] see"), "{:?}", narrow.rows[2]);
+    let mut a = a;
+    a.on_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
+    a.set_workers(a.workers.clone(), Instant::now());
+    let panel = panel_of(&render_full(&a, 140, 34, Instant::now(), OFF).0);
+    assert_eq!(&panel[..4], ["", "NEEDS YOU ────────────────────── 1", "◆ w0 codex finished while away", "  ctrl t to see it"], "opened is seen: {panel:#?}");
+}
+
+fn agent_screen_app() -> App {
+    use crate::app::screen_state::WorkerChip;
+    use crate::views::agent_view::{Row, State};
+    let mut a = full_app();
+    a.workers = vec![
+        WorkerChip { id: "w7-1".into(), provider: "codex".into(), model: "gpt".into(), running: true, asks: Some(crate::app::screen_state::Asked { tool: "Bash".into(), detail: "rm -rf target".into(), answers_in_ms: None }), activity: Some("Bash rm -rf target".into()), tools: 5, ..Default::default() },
+        WorkerChip { id: "w7-2".into(), provider: "agy".into(), model: "argon".into(), running: true, ..Default::default() },
+    ];
+    a.agent_saved = Some(vec![Row::saved("/s/a.json", "fix flaky test", 3 * 3_600_000, false, "api", 12)]);
+    let mut view = State::default();
+    view.step(&a.agent_rows(), 0);
+    a.agent_view = Some(view);
+    a
+}
+
+#[test]
+fn agent_view_fills_the_screen_with_the_list_and_the_selected_rows_digest() {
+    let a = agent_screen_app();
+    let (f, _) = render_full(&a, 120, 30, Instant::now(), OFF);
+    let text = f.rows.join("\n");
+    assert_eq!(f.rows.len(), 30);
+    assert!(f.rows.iter().all(|r| display_width(r) < 120), "no row reaches the last column");
+    assert!(text.contains("AGENTS ─") && text.contains("1 NEED YOU"), "{text}");
+    assert!(text.contains("▾ Needs you  1") && text.contains("▸ ◆ w7-1") || text.contains("▸ ◆ w1"), "{text}");
+    assert!(text.contains("Approval") && text.contains("allow once"), "the digest shows what it waits on: {text}");
+    assert!(text.contains("⚑ 1 need you"), "the footer counts: {text}");
+    assert!(f.panes.is_empty(), "the list is one column");
+}
+
+#[test]
+fn agent_view_split_puts_the_list_beside_the_chat_with_two_panes() {
+    let mut a = agent_screen_app();
+    a.agent_view.as_mut().unwrap().layout = crate::views::agent_view::Layout::SplitList;
+    let (f, _) = render_full(&a, 120, 30, Instant::now(), OFF);
+    let text = f.rows.join("\n");
+    assert!(text.contains(" ┊ ") && text.contains("Needs you") && text.contains("three"), "{text}");
+    assert_eq!(f.panes.len(), 2, "a selection stays inside the list or the chat");
+    a.agent_view.as_mut().unwrap().layout = crate::views::agent_view::Layout::Chat;
+    let (f, _) = render_full(&a, 120, 30, Instant::now(), OFF);
+    assert!(!f.rows.join("\n").contains("AGENTS ─"), "the chat-only layout hides the list");
+}
+
+#[test]
+fn the_panel_does_not_cut_a_long_plan_name_or_credit_at_its_edge() {
+    use crate::app::screen_state::ProviderChip;
+    let mut a = full_app();
+    a.providers = vec![
+        ProviderChip { shared: None, name: "antigravity".into(), used: Some(100), window: Some("week".into()), other: None, cooling: None, via: None, credit: None },
+        ProviderChip { shared: None, name: "deepseek".into(), used: None, window: None, other: None, cooling: None, via: None, credit: Some("$-0.26 left (unavailable)".into()) },
+    ];
+    let (f, _) = render_full(&a, 140, 40, Instant::now(), OFF);
+    let panel = panel_of(&f);
+    let at = panel.iter().position(|r| r.starts_with("antigravity")).unwrap_or_else(|| panic!("the whole name: {panel:#?}"));
+    assert!(panel[at].contains("100% week"), "{panel:#?}");
+    assert_eq!(panel[at + 1], "deepseek", "{panel:#?}");
+    assert_eq!(panel[at + 2], "  $-0.26 left (unavailable)", "the credit goes under its name: {panel:#?}");
+    assert!(panel.iter().all(|r| !r.contains('…')), "{panel:#?}");
+}
+
+#[test]
+fn a_plan_shared_with_another_product_says_so_under_its_meter() {
+    let mut a = team_app();
+    a.providers[1].shared = Some("ChatGPT");
+    let (f, _) = render_full(&a, 140, 40, Instant::now(), OFF);
+    let panel = panel_of(&f);
+    let codex = panel.iter().position(|r| r.starts_with("codex ")).expect("the codex plan row");
+    assert_eq!(panel[codex + 1].trim_start(), "shared with ChatGPT", "{panel:#?}");
+    assert!(!panel.iter().any(|r| r.contains("shared with") && !r.contains("ChatGPT")));
+    a.providers[1].shared = None;
+    let (f, _) = render_full(&a, 140, 40, Instant::now(), OFF);
+    assert!(!panel_of(&f).iter().any(|r| r.contains("shared with")));
+}
+
+#[test]
+fn needs_you_fits_every_width_and_height_with_and_without_colour() {
+    use crate::app::screen_state::{Asked, Away};
+    let mut a = team_app();
+    a.workers[1].asks = Some(Asked { tool: "WebFetch".into(), detail: "https://example.com/a/very/long/path/that/wraps/over/rows?and=a&query=too".into(), answers_in_ms: Some(29_000) });
+    a.workers[0].away = Some(Away::KeptRunning);
+    a.workers[2].away = Some(Away::Finished);
+    for w in [20, 40, 79, 109, 110, 140, 151, 200, 300] {
+        for h in [8, 12, 20, 40] {
+            for style in [OFF, ON] {
+                let (f, _) = render_full(&a, w, h, Instant::now(), style);
+                assert_eq!(f.rows.len(), h, "{w}x{h}");
+                for r in &f.rows {
+                    assert!(display_width(r) < w.max(21), "a row reaches the last column at {w}x{h}: {:?}", strip_ansi(r));
+                }
+            }
+        }
+    }
+    let (on, _) = render_full(&a, 140, 34, Instant::now(), ON);
+    let on = on.rows.join("\n");
+    assert!(on.contains(&format!("{ALERT}?")) && on.contains(&format!("{DECIDE}NEEDS YOU")), "the question mark is red and the title amber: {on:?}");
+}
+
+#[test]
+fn context_says_when_the_conversation_compacts_itself() {
+    let line = |pct: u8, at: Option<u8>, next: bool| {
+        let mut a = team_app();
+        a.context = Some(pct);
+        a.compact_at = at;
+        a.compacts_next = next;
+        let panel = panel_of(&render_full(&a, 140, 40, Instant::now(), OFF).0);
+        let at = panel.iter().position(|r| r.starts_with("CONTEXT")).expect("context rule");
+        panel.get(at + 2).cloned().unwrap_or_default()
+    };
+    assert_eq!(line(79, Some(90), false), "", "nothing to say yet");
+    assert_eq!(line(80, Some(90), false), "compacts itself at 90%");
+    assert_eq!(line(90, Some(90), true), "compacts before your next message");
+    assert_eq!(line(93, Some(90), false), "/compact to make room", "too few turns to compact itself: only /compact helps");
+    assert_eq!(line(52, Some(60), false), "compacts itself at 60%", "a lower setting is named 10 points before it");
+    assert_eq!(line(49, Some(60), false), "");
+    assert_eq!(line(85, None, false), "/compact to make room", "with it off, /compact is the way");
+    assert_eq!(line(60, None, false), "");
 }

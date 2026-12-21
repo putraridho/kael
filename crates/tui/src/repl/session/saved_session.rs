@@ -1,7 +1,7 @@
 //! Commands on the session itself: `/rename` and `/resume`.
 
 use crate::render::Notice;
-use jev_session::domain::saved_session::ResumeError;
+use kael_session::domain::saved_session::ResumeError;
 use crate::render as uifmt;
 use crate::repl::session::Repl;
 use crate::views::session_picker as picker;
@@ -81,9 +81,9 @@ impl Repl {
 
     /// The full-screen list with a preview of each session; the pins, tags and archives made
     /// there are saved whatever was chosen.
-    fn resume_in_view(&mut self, candidates: Vec<jev_session::domain::saved_session::SessionEntry>, now: u64) {
-        use jev_session::application::ports::SessionStore;
-        use jev_session::infrastructure::session_file::DbSessions;
+    fn resume_in_view(&mut self, candidates: Vec<kael_session::domain::saved_session::SessionEntry>, now: u64) {
+        use kael_session::application::ports::SessionStore;
+        use kael_session::infrastructure::session_file::DbSessions;
         let style = self.out_style();
         let state = self.engine.state_dir().map(std::path::Path::to_path_buf);
         let store = state.as_deref().map(|s| DbSessions.load_marks(s)).unwrap_or_default();
@@ -95,7 +95,7 @@ impl Repl {
         let out = self.console.view(view).unwrap_or_default();
         if let Some(state) = &state {
             for (path, mark) in &out.marks {
-                if let Err(e) = jev_session::application::session_library::marks::mark(&DbSessions, state, path, mark) {
+                if let Err(e) = kael_session::application::session_library::marks::mark(&DbSessions, state, path, mark) {
                     self.console.out(&format!("  {}", style.dim(&format!("could not save a mark: {e}"))));
                 }
             }
@@ -112,7 +112,7 @@ impl Repl {
         match self.engine.resume_from(path) {
             Ok(info) => {
                 self.last_summary = None;
-                self.log = jev_session::domain::session_log::SessionLog::resumed(self.engine.sessions.records());
+                self.log = kael_session::domain::session_log::SessionLog::resumed(self.engine.sessions.records());
                 self.carry.clear();
                 let history = crate::views::resumed_history::history_block(self.engine.sessions.records(), style, terminal::width());
                 if !history.is_empty() {

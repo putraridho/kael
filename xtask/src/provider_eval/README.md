@@ -1,7 +1,7 @@
 # provider_eval
 
 The routing table (task type to provider chain) is a guess. This replays graded prompts from the
-lunagraph training run (`~/.local/state/jev-router/train-lunagraph`) on each provider, grades the
+lunagraph training run (`~/.local/state/kael/train-lunagraph`, or the older `jev-router` folder) on each provider, grades the
 answers blind, and compares quality per task type, so the table can be corrected from data.
 
 **Cost warning:** `run` and `grade` spend real quota (each call is a full agentic turn in the repo

@@ -1,5 +1,5 @@
 [package]
-name = "jev-calibration"
+name = "kael-calibration"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,5 +15,5 @@ testing = []
 [dependencies]
 
 [dev-dependencies]
-jev-testkit = { path = "../testkit" }
+kael-testkit = { path = "../testkit" }
 tokio = { workspace = true, features = ["net"] }

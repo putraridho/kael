@@ -97,7 +97,7 @@ pub fn provisional_name(first_message: &str) -> Option<String> {
     let line = describe_links(&line);
     let clause = first_clause(&line);
     let clause = strip_openers(clause.trim());
-    let clause = clause.trim_end_matches(|c: char| matches!(c, ':' | ',' | ';' | '-' | '.' | '?' | '!')).trim();
+    let clause = clause.trim_end_matches([':', ',', ';', '-', '.', '?', '!']).trim();
     if is_small_talk(clause) {
         return None;
     }

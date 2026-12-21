@@ -14,7 +14,7 @@ fn best_of(runs: usize, mut f: impl FnMut()) -> Duration {
 
 /// 50 rules: bare tools, prefixes, exact commands and wildcards, as a `CODE_ALLOWED_TOOLS` list.
 fn fifty_rules() -> Vec<String> {
-    let mut list = String::from("Edit Write Read Grep Glob WebSearch mcp__jev__delegate ");
+    let mut list = String::from("Edit Write Read Grep Glob WebSearch mcp__kael__delegate ");
     for p in ["git status", "git diff", "git log", "cargo test", "cargo build", "cargo check", "cargo clippy", "npm test", "npm run lint", "ls", "cat", "head", "tail", "wc", "rg", "grep", "find", "pytest", "go test", "make"] {
         list.push_str(&format!("Bash({p}:*) "));
     }
@@ -28,7 +28,7 @@ fn fifty_rules() -> Vec<String> {
 }
 
 const CALLS: [(&str, Option<&str>); 8] = [
-    ("Bash", Some("cargo test -p jev-approval --release")),
+    ("Bash", Some("cargo test -p kael-approval --release")),
     ("Bash", Some("git status --short && git diff --stat | head -20")),
     ("Bash", Some("python3 -c 'print(1)'")),
     ("Bash", Some("rm -rf build")),
@@ -70,7 +70,7 @@ fn time_start_up_loading() {
     write(&user.join("trusted-projects"), &(0..30).map(|i| format!("/elsewhere/{i}\tabc\tdef\n")).collect::<String>());
     for e in 0..20 {
         let ext = user.join("extensions").join(format!("ext-{e:02}"));
-        write(&ext.join("jev-extension.json"), "{}");
+        write(&ext.join("kael-extension.json"), "{}");
         for c in 0..3 {
             write(&ext.join(format!("commands/cmd-{e}-{c}.md")), &format!("---\ndescription: command {c}\n---\nDo thing {c} with $ARGUMENTS.\n"));
         }

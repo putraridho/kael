@@ -1,5 +1,5 @@
 //! `/bench`: which model has actually served you best. The ranking is built from the audit
-//! log (see [`jev_shared::domain::audit`]): per model, how many turns answered, how long they took and how
+//! log (see [`kael_shared::domain::audit`]): per model, how many turns answered, how long they took and how
 //! many tokens they used, so the router's guesses can be checked against your own work.
 //!
 //! Besides answers, it shows accepted work: how many of the turns whose work was checked held
@@ -15,12 +15,12 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use jev_shared::domain::audit::{Entry, Event, Outcome};
+use kael_shared::domain::audit::{Entry, Event, Outcome};
 use crate::domain::outcomes::{Outcomes, Tally};
 use crate::domain::provider_day::median;
-use jev_routing::domain::cache_facts::CacheBook;
-use jev_routing::domain::track_record::{Rate, MIN_VERIFIED};
-use jev_shared::domain::wording::human_duration;
+use kael_routing::domain::cache_facts::CacheBook;
+use kael_routing::domain::track_record::{Rate, MIN_VERIFIED};
+use kael_shared::domain::wording::human_duration;
 
 /// One model's record.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,8 +140,10 @@ pub fn bench_text(ranks: &[Rank], project: &Path) -> String {
             ));
         }
     }
-    for (label, file) in [("eval/cases.json", "eval/cases.json"), (".jev/bench.json", ".jev/bench.json")] {
-        let n = count_tasks(&project.join(file));
+    let bench = kael_shared::application::kael_paths::project_file(project, "bench.json");
+    let bench_label = bench.strip_prefix(project).map(|p| p.display().to_string()).unwrap_or_default();
+    for (label, path) in [("eval/cases.json", project.join("eval/cases.json")), (bench_label.as_str(), bench)] {
+        let n = count_tasks(&path);
         if n > 0 {
             lines.push(format!("  {label}: {n} tasks to run across providers (not run from here: it spends quota)"));
         }
@@ -199,10 +201,10 @@ pub fn bench_report(entries: &[Entry], project: &Path, cache: &CacheBook) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_shared::domain::acceptance::{Acceptance, Quality, Rejection, Rework};
+    use kael_shared::domain::acceptance::{Acceptance, Quality, Rejection, Rework};
 
     fn turn(model: &str, outcome: Outcome, ms: u64, out: u64) -> Entry {
-        Entry { ts_ms: 0, project: "/p".into(), event: Event::Turn { model: model.into(), outcome, measurement: jev_shared::Measurement::Reported, elapsed_ms: ms, in_tokens: 1, out_tokens: out, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: Default::default() } }
+        Entry { ts_ms: 0, project: "/p".into(), event: Event::Turn { model: model.into(), outcome, measurement: kael_shared::Measurement::Reported, elapsed_ms: ms, in_tokens: 1, out_tokens: out, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: Default::default(), trial: Default::default() } }
     }
 
     #[test]
@@ -276,19 +278,19 @@ mod tests {
 
     #[test]
     fn the_cache_section_shows_observed_ratio_with_n_and_assumed_or_observed_windows() {
-        use jev_routing::domain::cache_facts::CacheKey;
+        use kael_routing::domain::cache_facts::CacheKey;
         let mut book = CacheBook::default();
         assert!(cache_text(&book).is_empty(), "nothing counted: nothing claimed");
-        let usage = |cached| jev_shared::Usage {
+        let usage = |cached| kael_shared::Usage {
             input_tokens: 1_000,
             cached_input_tokens: cached,
             output_tokens: 1,
             ..Default::default()
 };
-        let claude = CacheKey::new(jev_shared::ProviderId::Claude, "sonnet", "Claude login");
+        let claude = CacheKey::new(kael_shared::ProviderId::Claude, "sonnet", "Claude login");
         book.observe(&claude, &usage(900), None, 1);
         book.observe(&claude, &usage(700), Some(60_000), 2);
-        let gemini = CacheKey::new(jev_shared::ProviderId::Gemini, "flash", "");
+        let gemini = CacheKey::new(kael_shared::ProviderId::Gemini, "flash", "");
         book.observe(&gemini, &usage(800), Some(600_000), 3);
         let text = cache_text(&book);
         assert!(

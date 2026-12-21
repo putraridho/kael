@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use jev_backend::{self as backend, BackendFactory, Decision, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnOutcome};
-use jev_session::application::ports::SessionStore;
-use jev_shared::application::host::Host;
-use jev_approval::domain::always_plan::{Offer, Settled};
-use jev_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
+use kael_backend::{self as backend, BackendFactory, Decision, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnOutcome};
+use kael_session::application::ports::SessionStore;
+use kael_shared::application::host::Host;
+use kael_approval::domain::always_plan::{Offer, Settled};
+use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
 use crate::domain::failover::{Failover, NoRouteInfo};
 use crate::domain::route_facts::RouteFacts;
 use crate::domain::usage_ledger::Book;
@@ -153,7 +153,7 @@ pub type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Option<Deci
 /// Settle a question's answer: the one place "always" is saved. The offer is what was shown;
 /// "always" saves exactly that (rule and folder in one write) or, when the file cannot be
 /// written, allows once and says so. An "always" with nothing on offer is a plain yes.
-pub fn settle(rules: &dyn jev_approval::application::ports::RememberedRules, answer: Option<Decision>, offer: &Offer, project: &Path) -> Settled {
+pub fn settle(rules: &dyn kael_approval::application::ports::RememberedRules, answer: Option<Decision>, offer: &Offer, project: &Path) -> Settled {
     match answer {
         None => Settled::Stopped,
         Some(Decision::Allow) => Settled::Allowed,
@@ -194,6 +194,10 @@ pub struct AttemptRow<'a> {
     pub orchestrated: bool,
     pub cancelled: bool,
     pub notes: &'a [String],
+    /// The front end that ran the turn.
+    pub surface: kael_shared::domain::audit::Surface,
+    /// The trial's facts as the turn started (its side, who judged it, whether the route was overridden).
+    pub trial: kael_shared::domain::trial::TrialFacts,
 }
 
 /// Where a turn's attempts are logged. Real: `turn_log::FileTurnLog`.
@@ -248,13 +252,13 @@ pub struct Adapters {
     /// Where saved sessions are kept.
     pub sessions: Arc<dyn SessionStore>,
     /// What grant checks ask about the disk.
-    pub path_facts: Arc<dyn jev_approval::domain::grantable::PathFacts>,
+    pub path_facts: Arc<dyn kael_approval::domain::grantable::PathFacts>,
     /// The rules a person already saved, and where an "always" answer is saved.
-    pub remembered_rules: Arc<dyn jev_approval::application::ports::RememberedRules>,
+    pub remembered_rules: Arc<dyn kael_approval::application::ports::RememberedRules>,
     /// Where the privacy audit log is written.
     pub privacy_audit: Arc<dyn PrivacyAudit>,
     /// Where session usage is shared with the workers' processes.
     pub usage_ledger: Arc<dyn UsageLedger>,
     /// Whether another process is still running (reservations of dead ones are reaped).
-    pub liveness: Arc<dyn jev_orchestration::application::ports::Liveness>,
+    pub liveness: Arc<dyn kael_orchestration::application::ports::Liveness>,
 }

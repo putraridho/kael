@@ -1,13 +1,13 @@
 //! Owns the provider facts of `/providers`, `/status`, the banner rows and Tab completion, read
 //! from the runtime and the engine. Must not print or read the clock (`now_ms` is passed in).
 
-use jev_backend::ProviderId;
-use jev_catalog::domain::model_table as catalog;
-use jev_providers::application::provider_registry::{BlockReason, Runtime};
-use jev_providers::domain::availability::{Availability, State};
-use jev_shared::domain::duration_text::format_left;
-use jev_shared::ALL_PROVIDERS;
-use jev_turn::application::engine::Engine;
+use kael_backend::ProviderId;
+use kael_catalog::domain::model_table as catalog;
+use kael_providers::application::provider_registry::{BlockReason, Runtime};
+use kael_providers::domain::availability::{Availability, State};
+use kael_shared::domain::duration_text::format_left;
+use kael_shared::ALL_PROVIDERS;
+use kael_turn::application::engine::Engine;
 use crate::render::{AvailRow, CompleteCtx, ProviderStatus, ReadyProvider, StatusFacts, SummaryFacts};
 use super::startup::display_path;
 
@@ -17,6 +17,7 @@ fn status_of(state: State) -> ProviderStatus {
         State::NotInstalled => ProviderStatus::NotInstalled,
         State::NotLoggedIn => ProviderStatus::NotLoggedIn,
         State::NoKey => ProviderStatus::NoKey,
+        State::NoPlan => ProviderStatus::NoPlan,
         State::Unknown => ProviderStatus::Unknown,
     }
 }
@@ -34,11 +35,12 @@ fn avail_row(a: &Availability, rt: &Runtime, now_ms: u64) -> AvailRow {
     row.detail = a.detail.clone();
     row.verified = a.verified;
     row.cooldown = rt.cooldown_left(a.provider, now_ms).map(format_left);
+    row.off = rt.switched_off(a.provider);
     if a.provider == ProviderId::Gemini {
-        row.via = Some(jev_providers::infrastructure::backend_factory::gemini_via().to_string());
+        row.via = Some(kael_providers::infrastructure::backend_factory::gemini_via().to_string());
     }
     if a.provider == ProviderId::DeepSeek {
-        row.via = Some(jev_providers::infrastructure::backend_factory::deepseek_via().to_string());
+        row.via = Some(kael_providers::infrastructure::backend_factory::deepseek_via().to_string());
     }
     match rt.blocked.get(&a.provider) {
         Some(BlockReason::Auth) => {
@@ -69,7 +71,9 @@ pub fn holds(rt: &Runtime, now_ms: u64) -> Vec<String> {
         .zip(rows)
         .filter_map(|(a, row)| {
             let p = a.provider;
-            if let Some(left) = rt.cooldown_left(p, now_ms) {
+            if row.off {
+                Some(format!("{p} is off (/providers {p} on)"))
+            } else if let Some(left) = rt.cooldown_left(p, now_ms) {
                 Some(format!("{p} cooling down for {}", format_left(left)))
             } else if rt.blocked.contains_key(&p) {
                 Some(format!("{p} blocked: {}", row.detail))
@@ -104,20 +108,28 @@ pub fn complete_ctx(engine: &Engine, now_ms: u64) -> CompleteCtx {
         changed_files: engine.last_changes().map(|c| c.files.iter().map(|f| f.path.clone()).collect()).unwrap_or_default(),
         skills: skill_choices(engine.dir()),
         mcp_servers: mcp_server_names(engine),
+        panels: panel_names(),
     }
+}
+
+/// The person's panels, for `/panel` completion.
+fn panel_names() -> Vec<String> {
+    kael_approval::application::extensions::config_dir(|n| std::env::var(n).ok())
+        .map(|config| crate::app::panel_mod::found::find(&config).panels.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default()
 }
 
 /// Every configured MCP server once, for `/mcp login` completion.
 fn mcp_server_names(engine: &Engine) -> Vec<String> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let rows = jev_backend::infrastructure::mcp_discovery::discover(engine.dir(), home.as_deref(), engine.orchestrate());
-    jev_backend::infrastructure::mcp_server::group(&rows).into_iter().map(|s| s.name).collect()
+    let rows = kael_backend::infrastructure::mcp_discovery::discover(engine.dir(), home.as_deref(), engine.orchestrate());
+    kael_backend::infrastructure::mcp_server::group(&rows).into_iter().map(|s| s.name).collect()
 }
 
 /// The skills of this project and the user, for `/skill` completion.
 fn skill_choices(project: &std::path::Path) -> Vec<crate::render::SkillChoice> {
-    let lib = jev_approval::application::extension_library::Library::discover(&jev_approval::application::extensions::Places::from_env(project), &crate::render::command_names());
-    lib.of_kind(jev_approval::application::extension_library::Kind::Skill)
+    let lib = kael_approval::application::extension_library::Library::discover(&kael_approval::application::extensions::Places::from_env(project), &crate::render::command_names());
+    lib.of_kind(kael_approval::application::extension_library::Kind::Skill)
         .map(|e| crate::render::SkillChoice { name: e.name.clone(), description: e.meta.description.clone(), hint: e.meta.hint.clone() })
         .collect()
 }

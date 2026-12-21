@@ -1,22 +1,22 @@
-//! `jev-code ext ...`: install, update, remove, list and pack extensions from the shell.
+//! `kael ext ...`: install, update, remove, list and pack extensions from the shell.
 //!
-//!   jev-code ext list
-//!   jev-code ext install <folder>
-//!   jev-code ext update [name]
-//!   jev-code ext remove <name>
-//!   jev-code ext pack <folder> <name> <version>
+//!   kael ext list
+//!   kael ext install <folder>
+//!   kael ext update [name]
+//!   kael ext remove <name>
+//!   kael ext pack <folder> <name> <version>
 //!
 //! [`parse`] and [`run`] are pure over a config folder, so each spelling and outcome is a test.
 
 use crate::render::Notice;
 use std::path::{Path, PathBuf};
 
-use jev_approval::application::extension_market as market;
-use jev_shared::infrastructure::system_host::SystemHost;
+use kael_approval::application::extension_market as market;
+use kael_shared::infrastructure::system_host::SystemHost;
 use crate::render::extension_view as view;
 use crate::render::Style;
 
-pub const USAGE: &str = "usage: jev-code ext list\n       jev-code ext install <folder>\n       jev-code ext update [name]\n       jev-code ext remove <name>\n       jev-code ext pack <folder> <name> <version>";
+pub const USAGE: &str = "usage: kael ext list\n       kael ext install <folder>\n       kael ext update [name]\n       kael ext remove <name>\n       kael ext pack <folder> <name> <version>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtAction {

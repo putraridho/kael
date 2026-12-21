@@ -46,7 +46,7 @@ pub const MAX_SHELL_OUTPUT: usize = 20_000;
 
 /// Run `cmd` through the platform's shell (`sh -c`, `cmd /C` on Windows) in `cwd`, stdout and stderr together, with no input.
 pub fn run_shell(cmd: &str, cwd: &Path) -> std::io::Result<ShellResult> {
-    let out = jev_shared::infrastructure::platform::shell_merged(cmd).current_dir(cwd).stdin(Stdio::null()).output()?;
+    let out = kael_shared::infrastructure::platform::shell_merged(cmd).current_dir(cwd).stdin(Stdio::null()).output()?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     if text.len() > MAX_SHELL_OUTPUT {
         let mut cut = MAX_SHELL_OUTPUT;
@@ -79,7 +79,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        jev_testkit::scratch_dir::scratch_dir("shortcuts", name)
+        kael_testkit::scratch_dir::scratch_dir("shortcuts", name)
     }
 
     #[test]

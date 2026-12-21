@@ -5,10 +5,10 @@
 
 use std::path::Path;
 
-use jev_backend::infrastructure::gemini::gemini_cli::auth::selected_auth_type;
-use jev_backend::infrastructure::grok::grok_cli::API_KEY_ENV as XAI_KEY;
-use jev_backend::ProviderId;
-use jev_shared::ALL_PROVIDERS;
+use kael_backend::infrastructure::gemini::gemini_cli::auth::selected_auth_type;
+use kael_backend::infrastructure::grok::grok_cli::API_KEY_ENV as XAI_KEY;
+use kael_backend::ProviderId;
+use kael_shared::ALL_PROVIDERS;
 use serde_json::Value;
 
 use crate::application::ports::AccountFacts;
@@ -27,7 +27,7 @@ pub fn detect_one(facts: &dyn AccountFacts, provider: ProviderId) -> Funding {
         ProviderId::Codex => codex(facts),
         ProviderId::Gemini => gemini(facts),
         ProviderId::Grok => grok(facts),
-        ProviderId::DeepSeek => Access { api_key: true, ..Access::default() },
+        ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => Access { api_key: true, ..Access::default() },
     };
     Funding::from_access(access)
 }
@@ -79,7 +79,7 @@ fn gemini(facts: &dyn AccountFacts) -> Access {
     }
 }
 
-/// The Grok CLI prefers a saved login to the key, but jev-code gives it the key alone when
+/// The Grok CLI prefers a saved login to the key, but Kael gives it the key alone when
 /// one is set (`key_home`), so a key wins here as it does at run time.
 fn grok(facts: &dyn AccountFacts) -> Access {
     let login = facts.home_dir().is_some_and(|h| facts.exists(&h.join(".grok").join("auth.json")));
@@ -92,7 +92,7 @@ pub struct SystemAccountFacts;
 
 impl AccountFacts for SystemAccountFacts {
     fn setting_set(&self, name: &str) -> bool {
-        jev_shared::infrastructure::env_file::lookup(name).is_some_and(|v| !v.trim().is_empty())
+        kael_shared::infrastructure::env_file::lookup(name).is_some_and(|v| !v.trim().is_empty())
     }
 
     fn process_env_set(&self, name: &str) -> bool {
@@ -104,7 +104,7 @@ impl AccountFacts for SystemAccountFacts {
     }
 
     fn codex_home(&self) -> Option<std::path::PathBuf> {
-        jev_backend::infrastructure::codex::codex_plan::codex_home()
+        kael_backend::infrastructure::codex::codex_plan::codex_home()
     }
 
     fn read_text(&self, path: &Path) -> Option<String> {

@@ -1,7 +1,7 @@
 //! A failed turn.
 
 use super::error_kind::ErrorKind;
-use jev_shared::Usage;
+use kael_shared::Usage;
 
 /// A failed turn: `kind` for callers that react, `message` for people.
 #[derive(Debug, Clone, PartialEq, Eq)]

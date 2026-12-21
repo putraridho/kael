@@ -350,7 +350,7 @@ fn a_question_answered_in_flashboard_is_erased_and_its_answer_line_says_so() {
 #[test]
 fn questions_answered_in_flashboard_print_what_was_chosen() {
     let (mut c, _, err) = console(false, Style::off(), true);
-    let req = jev_approval::domain::question::QuestionRequest { id: "q".into(), questions: Vec::new(), input: Default::default() };
-    c.questions_answered_elsewhere(&req, &[jev_approval::domain::question::Answer::label("Yes, release"), jev_approval::domain::question::Answer::Declined]);
+    let req = kael_approval::domain::question::QuestionRequest { id: "q".into(), questions: Vec::new(), input: Default::default() };
+    c.questions_answered_elsewhere(&req, &[kael_approval::domain::question::Answer::label("Yes, release"), kael_approval::domain::question::Answer::Declined]);
     assert_eq!(err.text(), "  ✓ Yes, release; skipped · answered in Flashboard\n");
 }

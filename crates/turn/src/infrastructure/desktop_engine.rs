@@ -5,24 +5,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jev_approval::application::extensions::Places;
-use jev_approval::domain::mode::Mode;
-use jev_catalog::domain::model_table;
-use jev_changes::infrastructure::git_tree::GitWorkingTree;
-use jev_judgment::application::judge::Router;
-use jev_judgment::domain::thresholds::CODE_STRONG_THRESHOLD;
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
-use jev_orchestration::domain::orchestration_gate::{self, Setup};
-use jev_orchestration::infrastructure::worker_check::ProjectChecks;
-use jev_providers::application::provider_registry::{ProbeCache, Runtime};
-use jev_providers::domain::availability::State as ProviderState;
-use jev_providers::infrastructure::backend_factory::run_backends_with_questions;
-use jev_providers::infrastructure::probe_cache as probecache;
-use jev_providers::infrastructure::probe_facts::SystemProbes;
-use jev_routing::domain::decide::Pin;
-use jev_shared::infrastructure::env_file as envfile;
-use jev_shared::infrastructure::jsonl_log as log;
-use jev_shared::ProviderId;
+use kael_approval::application::extension_hooks::Hooks;
+use kael_approval::application::extensions::Places;
+use kael_approval::domain::mode::Mode;
+use kael_catalog::domain::model_table;
+use kael_changes::infrastructure::git_tree::GitWorkingTree;
+use kael_judgment::application::judge::Router;
+use kael_judgment::domain::thresholds::CODE_STRONG_THRESHOLD;
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
+use kael_orchestration::domain::orchestration_gate::{self, Setup};
+use kael_orchestration::infrastructure::worker_check::ProjectChecks;
+use kael_providers::application::provider_registry::{ProbeCache, Runtime};
+use kael_providers::domain::availability::State as ProviderState;
+use kael_providers::infrastructure::backend_factory::run_backends_with_questions;
+use kael_providers::infrastructure::probe_cache as probecache;
+use kael_providers::infrastructure::probe_facts::SystemProbes;
+use kael_routing::domain::decide::Pin;
+use kael_shared::infrastructure::env_file as envfile;
+use kael_shared::infrastructure::jsonl_log as log;
+use kael_shared::ProviderId;
 
 use crate::application::engine::Engine;
 use crate::domain::outcomes::Outcomes;
@@ -86,10 +87,10 @@ pub async fn build_desktop_engine_asking(
         Err(_) => (TypeSafe::unconfigured(), false),
     };
     let router = Router::new(ts, 1.0)
-        .with_jev_timeout_from(&jev_shared::infrastructure::system_host::SystemHost)
+        .with_jev_timeout_from(&kael_shared::infrastructure::system_host::SystemHost)
         .with_strong_threshold(envfile::lookup_f64("CODE_STRONG_THRESHOLD", CODE_STRONG_THRESHOLD));
 
-    let hooks = Arc::new(jev_approval::infrastructure::hook_runner::load_hooks(&Places::from_env(&dir)));
+    let hooks = Arc::new(Hooks::load(&Places::from_env(&dir)));
     let checks = Arc::new(ProjectChecks { timeout: VERIFY_TIMEOUT });
     let state = log::state_dir();
     let entries = state
@@ -104,7 +105,7 @@ pub async fn build_desktop_engine_asking(
         std::env::current_exe().ok().as_deref(),
         &|p| p.is_file(),
     )
-    .map(|s| s.with_gate(jev_orchestration::infrastructure::gate_settings::from_env()));
+    .map(|s| s.with_gate(kael_orchestration::infrastructure::gate_settings::from_env()));
     let downgrade_after = envfile::lookup_f64("DOWNGRADE_AFTER", 2.0).max(0.0) as u32;
 
     let mut engine = Engine::new(runtime, router, dir, engine_adapters::real())
@@ -115,7 +116,7 @@ pub async fn build_desktop_engine_asking(
         .with_mode(mode)
         .with_orchestrate(orchestrate)
         .with_verify(
-            VerifyMode::from_env(envfile::lookup("JEV_VERIFY").as_deref()),
+            VerifyMode::default(),
             Some(checks.clone()),
             Some(checks),
         )

@@ -24,17 +24,17 @@ fn the_banner_is_one_line_naming_the_ready_providers(w: &World) -> R {
     prompt_ready(&mut p, 15)?;
     let rows: Vec<String> = p.vt.screen().into_iter().filter(|r| !r.trim().is_empty()).collect();
     let line = banner_line(&p);
-    if !re(r"^jev-code \d+\.\d+\.\d+\S* · ").is_match(&line) {
+    if !re(r"^Kael \d+\.\d+\.\d+\S* · ").is_match(&line) {
         fail!("the banner should start with the name and version:\n{}", p.screen_tail());
     }
     if !line.contains("claude ready") {
         fail!("the banner should name the ready provider in words:\n{}", p.screen_tail());
     }
-    if !rows.get(1).is_some_and(|r| r.starts_with("JEV ── ")) || !rows.get(2).is_some_and(|r| r.starts_with("› ")) {
+    if !rows.get(1).is_some_and(|r| r.starts_with("KAEL ── ")) || !rows.get(2).is_some_and(|r| r.starts_with("› ")) {
         fail!("the header row and the input row should follow the one banner line:\n{}", p.screen_tail());
     }
-    if p.visible().replacen("checking providers...", "", 1).contains("checking providers") {
-        fail!("the progress notice must be erased, not left as a banner line");
+    if p.visible().contains("checking your AI accounts") || p.visible().contains("K A E L") {
+        fail!("the boot screen must be erased once the providers answered, not left above the banner:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }
@@ -69,8 +69,12 @@ fn an_answer_that_offers_a_next_step_suggests_it_and_right_takes_it(w: &World) -
     p.expect("you    please offernextpause", 15, "the sent message")?;
     p.settle(0.3)?;
     p.send("/keys\r")?;
+    p.expect("search earlier messages for what is typed", 5, "the key sheet, at once while the turn works")?;
+    p.send("hello\r")?;
     p.expect("Want me to commit this and tag v9.9.9?", 15, "the answer with its offer")?;
-    wait_prompt(&mut p, 15, "the prompt after the queued command")?;
+    p.expect("you    hello", 15, "the queued message, run after the turn")?;
+    p.expect(ANSWER, 15, "its answer")?;
+    wait_prompt(&mut p, 15, "the prompt after the queued message")?;
     p.settle(0.5)?;
     if p.vt.screen().iter().any(|r| r.contains("→ to accept")) {
         fail!("a queued message that ran should clear the offer:\n{}", p.screen_tail());
@@ -105,18 +109,18 @@ fn update_shows_the_new_commits_asks_then_pulls_and_reinstalls(w: &World) -> R {
     p.send("/update\r")?;
     p.expect("→ 9.9.9: 1 new commit on origin/main", 15, "the version change and the commit count")?;
     p.expect("release 9.9.9", 5, "the incoming commit")?;
-    p.expect("Pull it and reinstall jev-code now?", 10, "the confirmation card")?;
+    p.expect("Pull it and reinstall Kael now?", 10, "the confirmation card")?;
     p.settle(0.3)?;
     p.send("y")?;
     p.expect("FAKE INSTALL RAN", 15, "the install script's output")?;
-    p.expect("jev-code 9.9.9 is installed", 15, "the result")?;
+    p.expect("Kael 9.9.9 is installed", 15, "the result")?;
     if !exists(&path_in(&clone, "installed")) {
         fail!("the install script should have run in the checkout");
     }
     wait_prompt(&mut p, 10, "the prompt")?;
     p.send("/update\r")?;
     p.expect("the checkout is newer than the installed program", 15, "the reinstall offer")?;
-    p.expect("Reinstall jev-code from the checkout now?", 10, "its confirmation card")?;
+    p.expect("Reinstall Kael from the checkout now?", 10, "its confirmation card")?;
     p.settle(0.3)?;
     p.send("n")?;
     p.expect("Left as it is.", 10, "the refusal")?;

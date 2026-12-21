@@ -1,9 +1,9 @@
 //! Tests for [`super`], grouped by the check family they cover. Shared fixtures live here.
 
 use super::*;
-use jev_providers::domain::availability::{Availability, State};
-use jev_shared::ProviderId;
-use jev_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
+use kael_providers::domain::availability::{Availability, State};
+use kael_shared::ProviderId;
+use kael_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 
 mod hint;
 mod jev;

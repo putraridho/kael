@@ -103,7 +103,8 @@ fn workers_get_every_model_the_turn_may_not_use() {
     let (_, intent) = after(&["never use claude"]);
     let ruled_out = intent.ruled_out_models();
     assert!(ruled_out.contains(&"claude:claude-sonnet-5-5".to_string()) && ruled_out.contains(&"antigravity:claude-opus-5-5-high".to_string()));
-    assert!(!ruled_out.iter().any(|m| m.starts_with("codex:")));
+    assert!(ruled_out.contains(&"codex:claude-sonnet-5-5".to_string()));
+    assert!(!ruled_out.iter().any(|m| m.starts_with("codex:gpt-")));
     assert!(RouteIntent::default().ruled_out_models().is_empty());
 }
 

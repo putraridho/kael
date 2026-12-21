@@ -1,7 +1,7 @@
 use super::super::cooldowns::Cooldowns;
 use super::super::{DEFAULT_MS, MINUTE_MS};
 use super::{never, NOW};
-use jev_shared::ProviderId::{Claude, Codex};
+use kael_shared::ProviderId::{Claude, Codex};
 
 #[test]
 fn active_counts_down_then_expires() {

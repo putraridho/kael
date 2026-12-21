@@ -6,8 +6,8 @@ use super::listing::{listing_of, State};
 use super::manifest::{checked_path, read_manifest, reject_links};
 use super::pristine::is_pristine_copy;
 use super::{extensions_dir, fail, load_registry, save_registry, MarketError, Record, MANIFEST};
-use jev_shared::application::host::Host;
-use jev_shared::domain::sha256;
+use kael_shared::application::host::Host;
+use kael_shared::domain::sha256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {

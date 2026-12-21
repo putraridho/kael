@@ -1,7 +1,7 @@
 //! The Gemini probe: two CLIs (`gemini`, `agy`) and several ways of being signed in.
 
 use super::{avail, Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// Everything the Gemini decision needs. Two CLIs serve it (`gemini` and `agy`), and
 /// each has several ways of being signed in, so the facts are listed rather than

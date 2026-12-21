@@ -1,9 +1,9 @@
 //! The arguments of `/diff` and the checkpoint list `/diff --list` and `/rewind` print:
 //! parsing and wording on the interface side, the scope itself is [`Scope`].
 
-use jev_changes::application::diff_command::Scope;
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::file_change::FileChange;
+use kael_changes::application::diff_command::Scope;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::file_change::FileChange;
 use crate::render::changes::line_counts;
 use crate::render::diffview::TurnRow;
 use crate::render::look::{marker, section, Look};
@@ -122,7 +122,7 @@ pub fn checkpoint_list(history: &[ChangeSummary], width: usize, style: Style) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_changes::domain::file_change::ChangeStatus;
+    use kael_changes::domain::file_change::ChangeStatus;
 
     fn summary(before: &str, after: &str, file: &str) -> ChangeSummary {
         let f = FileChange { path: file.into(), status: ChangeStatus::Modified, added: 2, removed: 1, old_path: None };

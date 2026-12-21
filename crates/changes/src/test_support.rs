@@ -45,7 +45,7 @@ impl Drop for Scratch {
 /// A repo with a.txt (3 lines), b.txt, c.txt committed and `*.log` ignored.
 pub fn repo() -> Scratch {
     let s = Scratch::new("repo");
-    jev_testkit::git_repo::init_with_commit(
+    kael_testkit::git_repo::init_with_commit(
         s.path(),
         &[(".gitignore", "*.log\n"), ("a.txt", "one\ntwo\nthree\n"), ("b.txt", "bee\n"), ("src/c.txt", "see\n")],
     );

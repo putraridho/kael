@@ -2,10 +2,10 @@
 //! see and answer it. The terminal asks as always; the question is also posted, and whichever
 //! answer reaches the turn first settles it. Pure: the files it travels in are an adapter's.
 
-use jev_approval::domain::always_plan::Offer;
-use jev_approval::domain::mode::Mode;
-use jev_approval::domain::permission_request::{Decision, PermissionRequest};
-use jev_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
+use kael_approval::domain::always_plan::Offer;
+use kael_approval::domain::mode::Mode;
+use kael_approval::domain::permission_request::{Decision, PermissionRequest};
+use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
 
 /// Names one posted question: the turn's process and a number it counts up from 1. Never
 /// reused while that process runs.

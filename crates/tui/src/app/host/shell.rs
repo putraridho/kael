@@ -43,7 +43,7 @@ pub fn run_shell(command: &str, dir: &Path, on_line: &mut dyn FnMut(&str)) -> Sh
 
 /// Where a long output is kept whole: the project folder, unless `JEV_DIGEST=off`.
 pub fn keep_dir(project: &Path) -> Option<&Path> {
-    let off = jev_shared::infrastructure::env_file::lookup("JEV_DIGEST").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
+    let off = kael_shared::infrastructure::env_file::lookup("JEV_DIGEST").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
     (!off).then_some(project)
 }
 
@@ -52,7 +52,7 @@ pub fn keep_dir(project: &Path) -> Option<&Path> {
 /// command, with everything it started, once `stop` is set (Esc or Ctrl-C).
 pub fn run_shell_with(command: &str, dir: &Path, keep: Option<&Path>, stop: &AtomicBool, on_line: &mut dyn FnMut(&str)) -> ShellRun {
     let started = std::time::Instant::now();
-    let mut shell = jev_shared::infrastructure::platform::shell_merged(command);
+    let mut shell = kael_shared::infrastructure::platform::shell_merged(command);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut shell, 0);
     let child = shell.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
@@ -93,7 +93,7 @@ pub fn run_shell_with(command: &str, dir: &Path, keep: Option<&Path>, stop: &Ato
     let mut checked = std::time::Instant::now();
     let status = loop {
         if stop.load(Ordering::SeqCst) {
-            jev_shared::infrastructure::platform::kill_tree(child.id());
+            kael_shared::infrastructure::platform::kill_tree(child.id());
             stopped = true;
             let status = child.wait();
             if open {

@@ -8,7 +8,6 @@ mod arch_ratchet;
 mod baseline;
 mod bench;
 mod budget;
-mod check_dmg;
 mod comment_policy;
 mod drive;
 mod feature_map;
@@ -38,10 +37,9 @@ const COMMANDS: &[Command] = &[
     Command { name: "budget", about: "size budgets: lines per file and per function", run: budget::main },
     Command { name: "move-check", about: "check that a commit only moves code", run: move_check::main },
     Command { name: "parity", about: "compare the working tree's binaries with a revision", run: parity::main },
-    Command { name: "check-dmg", about: "check a mounted Flashboard .dmg against packager.json", run: check_dmg::main },
-    Command { name: "pty", about: "the terminal UX suite: jev-code over a real pseudo-terminal", run: pty_ux::main },
-    Command { name: "drive", about: "drive jev-code's TUI over a real PTY and print the screen", run: drive::main },
-    Command { name: "acp-test", about: "drive the real jev-acp binary as an editor would", run: acp_test::main },
+    Command { name: "pty", about: "the terminal UX suite: Kael over a real pseudo-terminal", run: pty_ux::main },
+    Command { name: "drive", about: "drive Kael's TUI over a real PTY and print the screen", run: drive::main },
+    Command { name: "acp-test", about: "drive the real kael-acp binary as an editor would", run: acp_test::main },
     Command { name: "bench", about: "the audit log's quality metrics", run: bench::main },
     Command { name: "baseline", about: "run a fixed task set on fixed providers and record it", run: baseline::main },
     Command { name: "orch-report", about: "does orchestrate mode save money", run: orch_report::main },

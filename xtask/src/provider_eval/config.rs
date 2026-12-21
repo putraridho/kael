@@ -51,11 +51,11 @@ pub fn home() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
-    home().join(".local/state/jev-router/train-lunagraph")
+    crate::util::state_folder(&home().join(".local/state")).join("train-lunagraph")
 }
 
 pub fn out_root() -> PathBuf {
-    home().join(".local/state/jev-router/provider-eval")
+    crate::util::state_folder(&home().join(".local/state")).join("provider-eval")
 }
 
 pub fn ask_bin() -> PathBuf {

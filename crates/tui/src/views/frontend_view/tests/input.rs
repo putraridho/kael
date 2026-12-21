@@ -5,7 +5,7 @@ use crate::render::look_tests::sgr::*;
 fn the_idle_screen_is_the_header_the_prompt_on_its_underline_and_the_status_line() {
     let a = app();
     let f = render(&a, 70, Instant::now(), OFF);
-    assert!(f.rows[0].starts_with("JEV ── /nonexistent ─") && f.rows[0].ends_with("─ auto · no provider ready · /doctor"), "the header: {}", f.rows[0]);
+    assert!(f.rows[0].starts_with("KAEL ── /nonexistent ─") && f.rows[0].ends_with("─ auto · no provider ready · /doctor"), "the header: {}", f.rows[0]);
     assert_eq!(f.rows[1], "› ask anything · / commands · @ files · ! shell");
     assert_eq!(f.rows[2], "─".repeat(69), "the underline, not a box");
     assert!(f.rows[3].starts_with("EDIT   auto ") && f.rows[3].ends_with("[⇧⇥] mode   [ctrl p] commands   [?] keys"), "the mode word, what's happening, the keycaps: {}", f.rows[3]);
@@ -38,7 +38,7 @@ fn a_suggestion_takes_the_placeholders_place_and_ghost_text_follows_the_typed_te
     assert!(f.rows[1].trim_end() == "› commit this and tag v1.1.0    → to accept", "{}", f.rows[1]);
     assert_eq!(f.cursor, Some((1, 2)), "the cursor sits before the suggestion");
 
-    let mut typing = App::new(Path::new("/nonexistent").into(), History::from_entries(&["fix the parser"]), jev_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+    let mut typing = App::new(Path::new("/nonexistent").into(), History::from_entries(&["fix the parser"]), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
     typed(&mut typing, "fix t");
     let f = render(&typing, 70, Instant::now(), OFF);
     assert_eq!(f.rows[1], "› fix the parser");
@@ -99,7 +99,7 @@ fn a_notice_takes_the_place_of_the_keys_and_the_mode_is_named_not_only_coloured(
     a.notice = Some(("Press Ctrl-C again to exit".into(), Instant::now()));
     let s = screen(&a, 80);
     assert_eq!(s.lines().last(), Some("EDIT   Press Ctrl-C again to exit"), "{s}");
-    a.mode = jev_approval::domain::mode::Mode::Plan;
+    a.mode = kael_approval::domain::mode::Mode::Plan;
     assert!(screen(&a, 80).lines().last().is_some_and(|l| l.starts_with("PLAN   ")));
 }
 

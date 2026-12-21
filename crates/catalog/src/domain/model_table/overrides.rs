@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::models::find;
 use super::{ModelSpec, TaskType};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// User-supplied chains that replace the defaults for the task types they list.
 #[derive(Debug, Default)]

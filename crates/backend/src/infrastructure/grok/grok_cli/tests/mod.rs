@@ -3,7 +3,7 @@
 use tokio::process::Command;
 
 use super::*;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 use crate::{Event, Usage};
 
 mod auth;

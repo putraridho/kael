@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in jev-code or jev-claude is broken
+description: Something in Kael or kael-claude is broken
 labels: [bug]
 body:
   - type: markdown
@@ -10,8 +10,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `jev-code --version` (or `jev-code doctor` if the setup check matters here).
-      placeholder: jev-code 1.4.0
+      description: Output of `kael --version` (or `kael doctor` if the setup check matters here).
+      placeholder: kael 1.62.0
     validations:
       required: true
   - type: textarea
@@ -43,4 +43,4 @@ body:
       label: Confirmations
       options:
         - label: I checked the guide and CHANGELOG for a known issue
-        - label: I ran `jev-code doctor` and included anything it flags
+        - label: I ran `kael doctor` and included anything it flags

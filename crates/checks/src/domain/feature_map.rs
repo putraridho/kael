@@ -1,6 +1,6 @@
 //! The feature map: a table of the project's features (`docs/features.md`) kept in sync with
 //! the file that lists them. The source file and the pattern that reads feature names out of
-//! it come from `docs/features.toml`; without it, jev-code's own layout.
+//! it come from `docs/features.toml`; without it, Kael's own layout.
 
 use regex::Regex;
 use std::collections::BTreeSet;

@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use jev_backend::idle_timeout_from_env;
+use kael_backend::idle_timeout_from_env;
 use crate::application::ports::{Adapters, WorkerPolicy};
-use jev_providers::infrastructure::backend_factory::worker_backend_for;
-use jev_shared::application::host::Host;
-use jev_shared::infrastructure::system_host::SystemHost;
+use kael_providers::infrastructure::backend_factory::worker_backend_for;
+use kael_shared::application::host::Host;
+use kael_shared::infrastructure::system_host::SystemHost;
 
 use super::delegation_log::JsonlLog;
 use super::process_liveness::ProcLiveness;

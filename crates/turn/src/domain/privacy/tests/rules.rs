@@ -8,7 +8,7 @@ fn a_blocked_path_in_the_prompt_refuses_those_providers_only() {
     assert!(v.permits(ProviderId::Claude) && v.permits(ProviderId::Codex));
     assert_eq!(v.denial(ProviderId::Grok).as_deref(), Some("secrets/db.yml is covered by `block secrets/** from deepseek,grok`"));
     let v = check(&p, "rotate \"deploy/a.pem\".");
-    assert!(jev_shared::ALL_PROVIDERS.iter().all(|p| !v.permits(*p)));
+    assert!(kael_shared::ALL_PROVIDERS.iter().all(|p| !v.permits(*p)));
     assert!(v.refusal_line().starts_with("privacy policy: deploy/a.pem"));
     assert!(!check(&p, "see /work/app/secrets/x.rs:12").permits(ProviderId::Grok));
     assert!(!check(&p, "see ./secrets/x.rs").permits(ProviderId::Grok));
@@ -34,7 +34,7 @@ fn attached_files_count() {
 fn local_only_refuses_every_cloud_provider() {
     let p = policy("local-only on");
     let v = check(&p, "hello");
-    assert!(jev_shared::ALL_PROVIDERS.iter().all(|p| !v.permits(*p)));
+    assert!(kael_shared::ALL_PROVIDERS.iter().all(|p| !v.permits(*p)));
     assert!(v.refusal_line().contains("local-only"));
     assert!(Policy::default().with_local_only(true).local_only());
 }

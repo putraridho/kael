@@ -199,7 +199,7 @@ impl Inner {
         for _ in self.run.iter().filter(|h| h.resolved && h.failed && h.folded.is_some()) {
             group.failed();
         }
-        let waiting: Vec<uifmt::ToolKind> = self.run.iter().filter(|h| !h.resolved).filter_map(|h| h.folded).collect();
+        let waiting: Vec<uifmt::ToolKind> = self.run.iter().filter(|h| !h.resolved).filter_map(|h| h.folded.or_else(|| uifmt::roles::shell::command_of(&h.summary).map(|_| uifmt::ToolKind::Command))).collect();
         let running = waiting.first().map(|k| (*k, waiting.len()));
         let mut rows = vec![uifmt::tool_group_live_row(&group, running, style, width)];
         rows.extend(self.run.iter().filter(|h| h.resolved).flat_map(|h| h.rows.iter().cloned()));
@@ -224,7 +224,7 @@ impl Inner {
         } else {
             if self.front.is_some() || attribution_gutter_enabled() {
                 let speaker = self.last_route.as_ref().map_or(String::new(), |r| uifmt::roles::prose::speaker_name(&r.provider, &r.model));
-                uifmt::answer_panel(&uifmt::answer_text(&text, style, uifmt::look::turn_width(width).saturating_sub(uifmt::look::GUTTER)), &speaker, style, width)
+                uifmt::answer_panel(&uifmt::answer_text(&text, style, uifmt::look::prose_width(width).saturating_sub(uifmt::look::GUTTER)), &speaker, style, width)
             } else {
                 uifmt::answer_block(&uifmt::answer_text(&text, style, width), 0)
             }

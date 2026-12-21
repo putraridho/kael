@@ -7,3 +7,5 @@ pub mod thresholds;
 pub mod want;
 pub mod local_judge;
 pub mod word_hash;
+pub mod routing_image;
+pub mod uncensored_cue;

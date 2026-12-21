@@ -10,6 +10,7 @@ mod compose;
 mod context;
 pub(super) mod pickers;
 mod setup;
+pub(crate) mod uncensored;
 
 
 /// `/init`: what the agent is asked to do.
@@ -21,15 +22,16 @@ make each one point at AGENTS.md: if CLAUDE.md does not exist, create it with th
 does not exist, create it with the single line `@AGENTS.md`. Do not change any existing CLAUDE.md or GEMINI.md beyond \
 adding that line when it is missing. Finish with a two-line summary of what you wrote.";
 
-/// `/init` turns on the deterministic checks jev-code ships (`jev-code check comments`,
-/// `jev-code check feature-map`) by listing them in the project's `.jev/checks`; a list the
-/// project already has is kept. Returns a summary of what happened.
+/// `/init` turns on the deterministic checks Kael ships (`kael check comments`,
+/// `kael check feature-map`) by listing them in the project's `.kael/checks` (or the
+/// `.jev/checks` an older project has); a list the project already has is kept. Returns a
+/// summary of what happened.
 pub(super) fn scaffold_checks(dir: &Path) -> String {
-    use jev_checks::domain::opt_in::FILE;
-    match jev_checks::infrastructure::project_files::write_opt_in(dir) {
+    let file = kael_checks::infrastructure::project_files::opt_in_file(dir);
+    match kael_checks::infrastructure::project_files::write_opt_in(dir) {
         Ok(Some(file)) => format!("wrote {file}"),
-        Ok(None) => format!("kept {FILE}"),
-        Err(e) => format!("could not write {FILE}: {e}"),
+        Ok(None) => format!("kept {file}"),
+        Err(e) => format!("could not write {file}: {e}"),
     }
 }
 
@@ -94,11 +96,11 @@ mod tests {
     fn scaffold_turns_on_the_shipped_checks_once() {
         let dir = std::env::temp_dir().join(format!("jev-scaffold-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(scaffold_checks(&dir), "wrote .jev/checks");
-        let list = std::fs::read_to_string(dir.join(".jev").join("checks")).unwrap();
+        assert_eq!(scaffold_checks(&dir), "wrote .kael/checks");
+        let list = std::fs::read_to_string(dir.join(".kael").join("checks")).unwrap();
         assert!(list.contains("\ncomments\n") && list.contains("\nfeature-map\n"), "{list}");
         assert!(!dir.join("scripts").exists(), "no scripts are copied any more");
-        assert_eq!(scaffold_checks(&dir), "kept .jev/checks");
+        assert_eq!(scaffold_checks(&dir), "kept .kael/checks");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use jev_changes::domain::turn_activity::{reads_only, TOOL_FIELD_LIMIT};
+use kael_changes::domain::turn_activity::{reads_only, TOOL_FIELD_LIMIT};
 
 /// One thing a turn's tool calls showed, in the order the backend reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]

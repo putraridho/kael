@@ -6,7 +6,7 @@ use tokio::process::Command;
 
 use super::CodexBackend;
 use crate::TurnRequest;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 
 /// The only sandboxes this backend will ever pass on. Anything else, in particular
 /// `danger-full-access`, silently becomes [`DEFAULT_SANDBOX`]: a stray env value must
@@ -27,13 +27,6 @@ const PERSISTENT_EFFORT: &str = "persistent";
 /// the first request's tools go from about 2.5k to 1.6k tokens. VERIFIED `goals` is a known
 /// feature in 0.150.0, 0.160.0, 0.167.0, 0.175.0 and 0.177.1: an unknown name fails the run.
 const DISABLED_FEATURES: [&str; 1] = ["goals"];
-
-/// The feature that offers the model its `request_user_input` tool outside plan mode, set in
-/// the thread's `config` (`features.<name>`) when someone can answer. UNVERIFIED against a
-/// running codex: the name is the one people set under `[features]` in `config.toml`, and an
-/// unknown name in that table is warned about rather than failing the run as `--enable`
-/// would. Plan mode offers the tool without it.
-const QUESTIONS_FEATURE: &str = "default_mode_request_user_input";
 
 impl CodexBackend {
     /// `--disable <feature>` for each of [`DISABLED_FEATURES`].
@@ -85,9 +78,6 @@ impl CodexBackend {
         }
         if let Some(server) = self.mcp_config(req.mode) {
             config.insert("mcp_servers".into(), server);
-        }
-        if self.questions {
-            config.insert("features".into(), json!({QUESTIONS_FEATURE: true}));
         }
         (!config.is_empty()).then_some(Value::Object(config))
     }

@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use crate::application::session_state::Sessions;
 use crate::domain::auxiliary_cooldown::AuxiliaryCooldown;
-use jev_judgment::application::judge::Router;
+use kael_judgment::application::judge::Router;
 
 pub struct App {
     pub router: Router,

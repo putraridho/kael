@@ -287,7 +287,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jev-clipboard-test-{}", std::process::id()));
         let png = b"\x89PNG\r\n\x1a\nfixture";
         let text = save_image(png, ImageKind::Png, Some(&dir)).unwrap();
-        let attached = jev_turn::application::attach::extract(&text, &dir);
+        let attached = kael_turn::application::attach::extract(&text, &dir);
         assert_eq!(attached.images.len(), 1);
         assert_eq!(std::fs::read(&attached.images[0]).unwrap(), png);
         #[cfg(unix)]
@@ -304,17 +304,17 @@ mod tests {
         }
         let jpg = b"\xff\xd8\xff\xe0jpegfixture";
         let jpg_text = save_image(jpg, ImageKind::Jpeg, Some(&dir)).unwrap();
-        let jpg_attached = jev_turn::application::attach::extract(&jpg_text, &dir);
+        let jpg_attached = kael_turn::application::attach::extract(&jpg_text, &dir);
         assert_eq!(jpg_attached.images.len(), 1);
         assert_eq!(std::fs::read(&jpg_attached.images[0]).unwrap(), jpg);
 
         let webp = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
         let webp_text = save_image(webp, ImageKind::Webp, Some(&dir)).unwrap();
-        assert_eq!(jev_turn::application::attach::extract(&webp_text, &dir).images.len(), 1);
+        assert_eq!(kael_turn::application::attach::extract(&webp_text, &dir).images.len(), 1);
 
         let gif = b"GIF89afixture";
         let gif_text = save_image(gif, ImageKind::Gif, Some(&dir)).unwrap();
-        assert_eq!(jev_turn::application::attach::extract(&gif_text, &dir).images.len(), 1);
+        assert_eq!(kael_turn::application::attach::extract(&gif_text, &dir).images.len(), 1);
 
         assert!(save_image(b"not png", ImageKind::Png, Some(&dir)).is_err());
         assert!(save_image(b"not jpg", ImageKind::Jpeg, Some(&dir)).is_err());

@@ -1,6 +1,6 @@
 //! Readiness checks: how far up the ladder each provider is, and how to fix the rung that failed.
 
-use jev_providers::domain::readiness_view::ReadinessView;
+use kael_providers::domain::readiness_view::ReadinessView;
 
 use super::{check, Check, Severity};
 
@@ -31,11 +31,11 @@ pub(super) fn handshake_check(lines: &[String]) -> Option<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_providers::domain::availability::{Availability, State};
-    use jev_providers::domain::breaker::Admission;
-    use jev_providers::domain::readiness::{FailureClass, Ladder, Readiness, ReadinessKey, RetryPolicy, Rung, Scope};
-    use jev_providers::domain::readiness_view::describe;
-    use jev_shared::ProviderId;
+    use kael_providers::domain::availability::{Availability, State};
+    use kael_providers::domain::breaker::Admission;
+    use kael_providers::domain::readiness::{FailureClass, Ladder, Readiness, ReadinessKey, RetryPolicy, Rung, Scope};
+    use kael_providers::domain::readiness_view::describe;
+    use kael_shared::ProviderId;
 
     const NOW: u64 = 1_760_000_000_000;
 

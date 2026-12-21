@@ -1,7 +1,7 @@
 //! A worker watched in the chat pane's place: who it is and how long it has run, then every
 //! step it has logged (tool calls, what they returned, its reasoning and what it wrote).
 
-use jev_orchestration::domain::worker_step::WorkerStep;
+use kael_orchestration::domain::worker_step::WorkerStep;
 
 use crate::app::screen_state::{App, WorkerView};
 use crate::render::look::{gutter, keys, titled, Line, Look, GUTTER};
@@ -13,8 +13,8 @@ use super::layout::spread;
 
 /// Rows of a tool's output shown under its call.
 const RESULT_ROWS: usize = 6;
-/// Rows of reasoning shown for one thought.
-const THOUGHT_ROWS: usize = 3;
+/// The most rows one line of reasoning wraps to; the last row shown ends with `…`.
+const THOUGHT_LINE_ROWS: usize = crate::render::THOUGHT_LINE_ROWS;
 /// Where a step's argument (and what the tool returned) starts: the arrow, then the
 /// seven-column tool word of [`step_row`].
 const ARG: usize = 9;
@@ -28,13 +28,15 @@ pub(super) fn worker_rows(app: &App, view: &WorkerView, width: usize, height: us
     let chip = at.map(|i| &app.workers[i]);
     let who = chip.map_or(String::new(), |c| if c.model.is_empty() { format!(" · {}", c.provider) } else { format!(" · {} {}", c.provider, c.model) });
     let calls = view.steps.iter().filter(|s| matches!(s, WorkerStep::Tool(_))).count();
-    let status = lk.secondary(&status_line(chip, calls));
-    let back = keys(&worker_keys(app, at), width, &lk);
+    let status = status_line(chip, calls);
+    let back = keys(&worker_keys(app, at), width.saturating_sub(display_width(&status) + 2), &lk);
+    let status = lk.secondary(&status);
     let short = crate::app::screen_state::short_worker_id(&view.id);
     let mut out = vec![title_row(&format!("{short}{who}"), &neighbours(app, at), width, &lk), spread(&status, &back, width), String::new()];
 
     let body = step_lines(&view.id, &view.steps, width, &lk);
-    let room = height.saturating_sub(out.len());
+    let card = view.question.as_ref().map(|q| question_rows(&short, q, !app.editor.is_empty(), width, &lk)).unwrap_or_default();
+    let room = height.saturating_sub(out.len() + card.len());
     let scrolled = view.scroll.min(body.len().saturating_sub(room));
     let end = body.len() - scrolled;
     let start = end.saturating_sub(room);
@@ -42,6 +44,10 @@ pub(super) fn worker_rows(app: &App, view: &WorkerView, width: usize, height: us
         out.extend(crate::render::wrap_to_width("No steps logged yet. A worker started before this version logs none.", width.max(1)).iter().map(|l| lk.faint(l)));
     }
     out.extend(body[start..end].iter().cloned());
+    while out.len() + card.len() < height && !card.is_empty() {
+        out.push(String::new());
+    }
+    out.extend(card);
     out.truncate(height);
     while out.len() < height {
         out.push(String::new());
@@ -70,7 +76,7 @@ fn neighbours(app: &App, at: Option<usize>) -> String {
 
 /// `running 0:51 · tests · 4 calls`: the worker's state, its part and the calls it made.
 fn status_line(chip: Option<&crate::app::screen_state::WorkerChip>, calls: usize) -> String {
-    use jev_orchestration::domain::worker_part::WorkerState;
+    use kael_orchestration::domain::worker_part::WorkerState;
     let calls = format!("{calls} {}", if calls == 1 { "call" } else { "calls" });
     let Some(c) = chip else { return format!("finished · {calls}") };
     let state = match c.status() {
@@ -97,7 +103,26 @@ fn worker_keys(app: &App, at: Option<usize>) -> Vec<(&'static str, &'static str)
         k.push(("←→", "other worker"));
     }
     k.push(("esc", "back"));
+    if at.is_some_and(|i| app.workers[i].running) {
+        k.push(("enter", "message it"));
+    }
     k
+}
+
+/// The tool call a running worker asks the person about, above the input box: what it wants
+/// to run and the two answers. While something is typed in the box, y and n type, so the card
+/// says to empty it first.
+fn question_rows(short: &str, q: &kael_orchestration::domain::worker_pilot::PilotQuestion, typing: bool, width: usize, lk: &Look) -> Vec<String> {
+    let mut out = vec![titled(&lk.decide(&format!("{short} asks to run")), "", Line::SECTION, width, lk)];
+    for l in wrap_to_width(&clean(&q.summary()), width.saturating_sub(2).max(10)).into_iter().take(4) {
+        out.push(format!("  {}", lk.ink(&l)));
+    }
+    if typing {
+        out.push(format!("  {}", lk.faint("empty the box to answer with y or n; its rules would refuse it")));
+    } else {
+        out.push(format!("  {} allow   {} refuse   {}", lk.keycap("y"), lk.keycap("n"), lk.faint("its rules would refuse it")));
+    }
+    out
 }
 
 /// A worker's steps as printed text (`/worker` outside the full screen).
@@ -136,8 +161,17 @@ fn step_lines(id: &str, steps: &[WorkerStep], width: usize, lk: &Look) -> Vec<St
                 }
             }
             WorkerStep::Thought(t) => {
-                for l in wrap_to_width(clean(t).trim(), thought_w).into_iter().take(THOUGHT_ROWS) {
-                    out.push(truncate_to_width(&format!("  {}", lk.faint(&lk.style.italic(&l))), width));
+                for l in clean(t).trim().lines().filter(|l| !l.trim().is_empty()) {
+                    let mut rows = wrap_to_width(l.trim(), thought_w);
+                    if rows.len() > THOUGHT_LINE_ROWS {
+                        rows.truncate(THOUGHT_LINE_ROWS);
+                        if let Some(last) = rows.last_mut() {
+                            *last = truncate_to_width(&format!("{last}…"), thought_w);
+                        }
+                    }
+                    for l in rows {
+                        out.push(truncate_to_width(&format!("  {}", lk.faint(&lk.style.italic(&l))), width));
+                    }
                 }
             }
             WorkerStep::Said(t) => {
@@ -145,6 +179,17 @@ fn step_lines(id: &str, steps: &[WorkerStep], width: usize, lk: &Look) -> Vec<St
                 out.push(String::new());
                 out.extend(gutter(id, &lines, width, lk));
                 out.push(String::new());
+            }
+            WorkerStep::You(t) => {
+                let lines: Vec<String> = clean(t).trim().lines().flat_map(|l| wrap_to_width(l, said_w)).map(|l| lk.strong(&l)).collect();
+                out.push(String::new());
+                out.extend(gutter("you", &lines, width, lk));
+                out.push(String::new());
+            }
+            WorkerStep::Note(t) => {
+                for l in wrap_to_width(clean(t).trim(), thought_w) {
+                    out.push(truncate_to_width(&format!("  {}", lk.secondary(&format!("· {l}"))), width));
+                }
             }
         }
     }
@@ -163,6 +208,25 @@ mod tests {
     }
 
     #[test]
+    fn what_the_person_sent_and_a_waiting_question_show_in_the_view() {
+        let mut app = app_for_view();
+        app.workers = vec![chip("w1")];
+        let steps = vec![WorkerStep::You("use the old parser".into()), WorkerStep::Note("it has your message".into())];
+        let question = Some(kael_orchestration::domain::worker_pilot::PilotQuestion { number: 1, tool: "Bash".into(), detail: "rm -rf target".into() });
+        let view = WorkerView { id: "w1".into(), steps, scroll: 0, question, answered: None, stop_asked: None };
+        let rows = worker_rows(&app, &view, 70, 14, Style::off());
+        assert_eq!(rows.len(), 14);
+        assert!(rows.iter().any(|r| r.starts_with("you") && r.contains("use the old parser")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r == "  · it has your message"), "{rows:#?}");
+        assert!(rows[11].starts_with("w1 asks to run") && rows[12] == "  Bash rm -rf target" && rows[13].contains("allow") && rows[13].contains("refuse"), "{rows:#?}");
+        assert!(rows[1].ends_with("[enter] message it"), "{}", rows[1]);
+
+        app.editor.set("y");
+        let rows = worker_rows(&app, &view, 70, 14, Style::off());
+        assert!(rows[13].contains("empty the box to answer"), "y and n type while the box has text: {rows:#?}");
+    }
+
+    #[test]
     fn the_title_names_the_worker_and_its_neighbours_and_steps_read_as_arrows() {
         let mut app = app_for_view();
         app.workers = vec![chip("w1"), chip("w2")];
@@ -174,14 +238,14 @@ mod tests {
             WorkerStep::Result { ok: true, text: "14 passed".into() },
             WorkerStep::Said("Tests pass.".into()),
         ];
-        let view = WorkerView { id: "w1".into(), steps, scroll: 0 };
+        let view = WorkerView { id: "w1".into(), steps, scroll: 0, question: None, answered: None, stop_asked: None };
         let rows = worker_rows(&app, &view, 60, 14, Style::off());
         assert!(rows[0].starts_with("w1 · codex gpt-6.1-terra ─") && rows[0].ends_with("─ ‹ chat   w2 ›"), "{}", rows[0]);
         assert_eq!(crate::render::display_width(&rows[0]), 60);
         assert!(rows[1].starts_with("running 0:44 · 2 calls") && rows[1].ends_with("[←→] other worker   [esc] back"), "{}", rows[1]);
         assert_eq!(&rows[3..9], ["→ read   src/importer.rs", "  empty input should return Ok", "→ bash   cargo test importer", "         importer::empty FAILED", "         14 passed", ""]);
         assert_eq!(rows[9], "w1     Tests pass.");
-        let last = WorkerView { id: "w2".into(), steps: vec![], scroll: 0 };
+        let last = WorkerView { id: "w2".into(), steps: vec![], scroll: 0, question: None, answered: None, stop_asked: None };
         assert!(worker_rows(&app, &last, 60, 5, Style::off())[0].ends_with("─ ‹ w1"));
     }
 
@@ -194,12 +258,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_line_of_thought_is_cut_at_its_fifth_row_and_shorter_ones_are_not() {
+        let steps = vec![WorkerStep::Thought(format!("{}\nstill shows", "word ".repeat(100)))];
+        let text = worker_log_text("w1", &steps, 60, Style::off());
+        let rows: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(rows.len(), THOUGHT_LINE_ROWS + 1, "{text}");
+        assert!(rows[THOUGHT_LINE_ROWS - 1].ends_with('…'), "{text}");
+        assert!(rows.last().is_some_and(|l| l.ends_with("still shows")), "the next line is untouched: {text}");
+    }
+
+    #[test]
     fn the_view_shows_the_newest_steps_and_scrolls_back() {
         let app = app_for_view();
         let mut steps = vec![WorkerStep::Tool("Read src/lib.rs".into()), WorkerStep::Result { ok: false, text: "error: nope".into() }];
         steps.extend((0..30).map(|i| WorkerStep::Tool(format!("Bash step {i}"))));
         steps.push(WorkerStep::Said("All done.".into()));
-        let mut view = WorkerView { id: "w1-1".into(), steps, scroll: 0 };
+        let mut view = WorkerView { id: "w1-1".into(), steps, scroll: 0, question: None, answered: None, stop_asked: None };
         let rows = worker_rows(&app, &view, 80, 10, Style::off());
         assert_eq!(rows.len(), 10);
         assert!(rows[0].starts_with("w1 ─"), "{}", rows[0]);

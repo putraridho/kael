@@ -1,11 +1,11 @@
 //! Owns the facts of a finished turn: the changed files, the one-line summary and the exit code.
 //! Must not print.
 
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::file_change::ChangeStatus;
-use jev_providers::application::provider_registry::Runtime;
-use jev_turn::application::turn_report::TurnReport;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::file_change::ChangeStatus;
+use kael_providers::application::provider_registry::Runtime;
+use kael_turn::application::turn_report::TurnReport;
+use kael_session::domain::turn_status::TurnStatus;
 use crate::render::summary::window_name;
 use crate::render::{FileChange, SummaryFacts};
 
@@ -53,13 +53,13 @@ pub fn summary_facts(report: &TurnReport, elapsed_ms: u64, rt: &Runtime) -> Summ
 }
 
 /// Every provider's plan window as read now: what a turn's share is measured from.
-pub fn plan_readings(rt: &Runtime) -> Vec<(jev_backend::ProviderId, f64)> {
-    jev_shared::ALL_PROVIDERS.iter().filter_map(|p| Some((*p, rt.plan_utilization(*p)?))).collect()
+pub fn plan_readings(rt: &Runtime) -> Vec<(kael_backend::ProviderId, f64)> {
+    kael_shared::ALL_PROVIDERS.iter().filter_map(|p| Some((*p, rt.plan_utilization(*p)?))).collect()
 }
 
 /// How much of the answering provider's plan window the turn used, from the reading
 /// `before` it, and the window's short name; `None` when either reading is missing.
-pub fn plan_added(report: &TurnReport, rt: &Runtime, before: &[(jev_backend::ProviderId, f64)]) -> Option<(f64, String)> {
+pub fn plan_added(report: &TurnReport, rt: &Runtime, before: &[(kael_backend::ProviderId, f64)]) -> Option<(f64, String)> {
     let p = report.provider?;
     let was = before.iter().find(|(q, _)| *q == p)?.1;
     let now = rt.plan_usage(p)?;

@@ -2,19 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 use crate::domain::privacy::{Policy, PolicyError, Source};
 
 const RULES_FILE: &str = "privacy.rules";
 
-/// The policy files, user's first: `<state>/privacy.rules`, then `<project>/.jev/privacy.rules`.
+/// The policy files, user's first: `<state>/privacy.rules`, then `<project>/.kael/privacy.rules`
+/// (or the `.jev/privacy.rules` of a project from before the rename).
 /// A missing file is an empty policy; an unreadable file forces local-only mode.
 pub fn load(host: &dyn Host, state_dir: Option<&Path>, project: &Path) -> (Policy, Vec<(PathBuf, PolicyError)>) {
     let mut policy = Policy::default();
     let mut errors = Vec::new();
     let files = [
         (state_dir.map(|d| d.join(RULES_FILE)), Source::User),
-        (Some(project.join(".jev").join(RULES_FILE)), Source::Project),
+        (Some(kael_shared::domain::kael_names::project_file_with(project, RULES_FILE, &|p| host.exists(p))), Source::Project),
     ];
     for (path, source) in files {
         let Some(path) = path else { continue };
@@ -37,7 +38,7 @@ pub fn load(host: &dyn Host, state_dir: Option<&Path>, project: &Path) -> (Polic
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_shared::infrastructure::system_host::SystemHost;
+    use kael_shared::infrastructure::system_host::SystemHost;
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("jev-privacy-{name}-{}", std::process::id()));
@@ -72,7 +73,7 @@ mod tests {
         let (mut p, errors) = load(&SystemHost, Some(&state), &project);
         assert!(p.local_only());
         assert!(p.set_local_only(false).is_err());
-        assert!(jev_shared::ALL_PROVIDERS.iter().all(|provider| !p.check(Path::new("/work/app"), "hello", &[], None).permits(*provider)));
+        assert!(kael_shared::ALL_PROVIDERS.iter().all(|provider| !p.check(Path::new("/work/app"), "hello", &[], None).permits(*provider)));
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].0, file);
         assert!(errors[0].1.to_string().contains("could not read privacy rules"));

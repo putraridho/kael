@@ -141,7 +141,7 @@ pub fn running_word(kind: ToolKind) -> &'static str {
 
 /// A run of tool calls as one step, the way it reads in a sentence:
 /// `       → read   9 files · searched 1 · ran 1 command          ✓ all exit 0`. A faint
-/// arrow, the leading verb in bold ink in the verb column, what it did in ink, lines added in
+/// arrow, the leading verb in bold ink in the verb column, what it did in secondary ink, lines added in
 /// green and taken out in rust. Flush right where a turn's rows end: `✓ all exit 0` (added)
 /// once commands ran and none failed, `· 1 failed` (alert) when a call failed.
 pub fn tool_group_row(group: &ToolGroup, style: Style, width: usize) -> String {
@@ -161,7 +161,7 @@ pub(crate) fn tool_group_row_in(group: &ToolGroup, running: Option<(ToolKind, us
     };
     let mut detail = vec![first.clone()];
     detail.extend(rest.iter().map(|(_, past, what)| format!("{past} {what}")));
-    let mut body = format!("{}{}", lk.strong(verb), lk.ink(&format!("{}{}", &verb_cell(verb)[verb.len()..], detail.join(" · "))));
+    let mut body = format!("{}{}", lk.strong(verb), lk.secondary(&format!("{}{}", &verb_cell(verb)[verb.len()..], detail.join(" · "))));
     let mut counts = Vec::new();
     if group.added > 0 {
         counts.push(lk.added(&format!("+{}", group.added)));

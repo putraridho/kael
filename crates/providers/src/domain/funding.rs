@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use jev_backend::ProviderId;
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::Billing;
+use kael_backend::ProviderId;
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::Billing;
 
 pub mod codex;
 
@@ -62,7 +62,7 @@ impl Funding {
             (Self::Login, ProviderId::Claude) => "Claude login",
             (Self::Login, ProviderId::Gemini) => "Google login",
             (Self::Login, ProviderId::Grok) => "Grok login",
-            (Self::Login, ProviderId::DeepSeek) => "login",
+            (Self::Login, ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored) => "login",
             (Self::ApiKey, _) => "API key (per token)",
             (Self::Custom, _) => "custom endpoint (billing unknown)",
             (Self::Unknown, _) => "billing unknown",

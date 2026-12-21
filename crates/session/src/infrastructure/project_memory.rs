@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::infrastructure::session_file::project_hash;
 
-use jev_shared::infrastructure::private_file::write_atomic;
+use kael_shared::infrastructure::private_file::write_atomic;
 
 /// Longest note kept, in characters; a note is a reminder, not a document.
 pub const MAX_NOTE_CHARS: usize = 300;
@@ -108,7 +108,7 @@ fn parse(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_testkit::temp_folder::Dir;
+    use kael_testkit::temp_folder::Dir;
 
     #[test]
     fn notes_survive_a_reload_and_are_per_project() {

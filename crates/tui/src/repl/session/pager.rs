@@ -7,7 +7,7 @@ use crate::views::status_facts as views;
 pub fn page(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command as Process, Stdio};
-    let (program, args) = views::pager::pager_command(jev_shared::infrastructure::env_file::lookup("PAGER").as_deref());
+    let (program, args) = views::pager::pager_command(kael_shared::infrastructure::env_file::lookup("PAGER").as_deref());
     let Ok(mut child) = Process::new(program).args(args).stdin(Stdio::piped()).spawn() else { return false };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(text.as_bytes());

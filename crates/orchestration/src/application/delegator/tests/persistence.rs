@@ -276,3 +276,43 @@ fn what_recovery_does_with_a_record() {
 pub(super) fn running_on(d: &Delegator, p: ProviderId) -> usize {
     lock(&d.live).values().filter(|w| w.running && w.provider == p).count()
 }
+
+fn number(id: &str) -> u64 {
+    id.rsplit_once('-').unwrap().1.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_conversations_worker_numbers_carry_on_across_servers_and_other_conversations_keep_their_own() {
+    let (wt, state, clock, procs) = (FakeWorktrees::new(), temp_dir("state"), real_now(), Arc::<Procs>::default());
+    let first = server(&wt, &state, &clock, &procs).with_session(Some("conv-a".into()));
+    let (one, two) = (first.delegate(brief("one")).await.worker_id, first.delegate(brief("two")).await.worker_id);
+    assert_eq!((number(&one), number(&two)), (1, 2));
+    assert!(first.merge(&one, None).await.unwrap().contains("merged worker"));
+    assert!(first.discard(&two).await.unwrap().contains("discarded"));
+    std::mem::drop(first);
+
+    let next = server(&wt, &state, &clock, &procs).with_session(Some("conv-a".into()));
+    let three = next.delegate(brief("three")).await.worker_id;
+    assert_ne!(three.rsplit_once('-').unwrap().0, one.rsplit_once('-').unwrap().0, "a new server has its own tag");
+    assert_eq!(number(&three), 3, "but its first worker is the conversation's third, so w3 names it alone even with w1 and w2 gone");
+    let other = server(&wt, &state, &clock, &procs).with_session(Some("conv/../b".into()));
+    assert_eq!(number(&other.delegate(brief("b")).await.worker_id), 1, "another conversation counts its own");
+    assert_eq!(number(&next.delegate(brief("four")).await.worker_id), 4);
+    let names: Vec<String> = std::fs::read_dir(state.join("workers").join("numbers")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.contains('/') && !n.contains("..")) && names.len() == 2, "a key never reaches outside the folder: {names:?}");
+    let plain = server(&wt, &state, &clock, &procs);
+    assert_eq!(number(&plain.delegate(brief("p")).await.worker_id), 1, "a server with no conversation keeps no count");
+}
+
+#[tokio::test]
+async fn a_record_left_by_a_server_that_kept_no_count_still_moves_the_count_past_it() {
+    let (wt, state, clock, procs) = (FakeWorktrees::new(), temp_dir("state"), real_now(), Arc::<Procs>::default());
+    let first = server(&wt, &state, &clock, &procs).with_session(Some("conv-a".into()));
+    let all = tokio::join!(first.delegate(brief("a")), first.delegate(brief("b")), first.delegate(brief("c")), first.delegate(brief("d")), first.delegate(brief("e")));
+    let mut numbers: Vec<u64> = [all.0, all.1, all.2, all.3, all.4].iter().map(|r| number(&r.worker_id)).collect();
+    numbers.sort();
+    assert_eq!(numbers, vec![1, 2, 3, 4, 5], "workers started together never share a number");
+    std::fs::remove_dir_all(state.join("workers").join("numbers")).unwrap();
+    let next = server(&wt, &state, &clock, &procs).with_session(Some("conv-a".into()));
+    assert_eq!(number(&next.delegate(brief("six")).await.worker_id), 6, "the open records still say what was used");
+}

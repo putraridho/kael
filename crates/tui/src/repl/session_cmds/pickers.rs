@@ -8,13 +8,13 @@
 use crate::render::look::{self, Look, Role};
 use crate::render::display_width;
 use crate::repl::session::Repl;
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::{Billing, Tier};
-use jev_orchestration::domain::orchestration_gate::GateSettings;
-use jev_routing::domain::decide::Pin;
-use jev_shared::domain::wording::human_count;
-use jev_shared::ProviderId;
-use jev_turn::domain::effort::EffortSetting;
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::{Billing, Tier};
+use kael_orchestration::domain::orchestration_gate::GateSettings;
+use kael_routing::domain::decide::Pin;
+use kael_shared::domain::wording::human_count;
+use kael_shared::ProviderId;
+use kael_turn::domain::effort::EffortSetting;
 
 pub(in crate::repl) use crate::render::picker::{Choice, Picker};
 pub(in crate::repl) use crate::render::sheet::{sheet_width, Group, Sheet, SheetRow as Row, Tone};
@@ -31,13 +31,6 @@ fn plan_meter(pct: u8, window: Option<&str>, lk: &Look) -> String {
     format!("{}  {}{}", look::meter(pct, lk), lk.secondary(&format!("{pct:>3}%")), lk.secondary(&window))
 }
 
-fn tier_word(t: Tier) -> &'static str {
-    match t {
-        Tier::Top => "top",
-        Tier::Everyday => "everyday",
-        Tier::Light => "light",
-    }
-}
 
 
 /// One model as `/model` lists it.
@@ -58,7 +51,7 @@ pub(in crate::repl) struct ProviderFacts {
 }
 
 fn model_about(spec: &catalog::ModelSpec) -> String {
-    let mut about = format!("{} · {}", tier_word(spec.tier), human_count(spec.context_tokens));
+    let mut about = format!("{} · {}", spec.tier.word(), human_count(spec.context_tokens));
     if spec.very_hard_only {
         about.push_str(" · very hard only");
     }
@@ -144,7 +137,7 @@ fn on_off(command: &str, on: bool, on_about: String, off_about: &str) -> Vec<Cho
 /// `/effort`: the five settings, the levels as three-dot meters, and what the setting does
 /// per provider (`detail`, the effort screen's own lines) below the dashed rule.
 pub(in crate::repl) fn effort_picker(setting: EffortSetting, detail: &str, lk: &Look) -> Picker {
-    use jev_backend::Effort;
+    use kael_backend::Effort;
     let level = |n: usize, about: &str| format!("{}  {about}", look::dots(n, 3, Role::Ink, lk));
     let choice = |name: &str, about: String, to: EffortSetting| Choice::new(name, about, setting == to).runs(format!("/effort {name}"));
     let choices = vec![
@@ -269,7 +262,7 @@ impl Repl {
     /// `/model` with no argument.
     pub(in crate::repl) fn show_model(&self) {
         let usable = self.engine.runtime.usable(self.now());
-        let providers: Vec<ProviderFacts> = jev_shared::ALL_PROVIDERS
+        let providers: Vec<ProviderFacts> = kael_shared::ALL_PROVIDERS
             .into_iter()
             .map(|p| ProviderFacts {
                 provider: p,

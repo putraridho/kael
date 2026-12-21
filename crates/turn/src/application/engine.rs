@@ -2,10 +2,10 @@
 //! usable, bring that model up to date on what the others did, run it, and if it
 //! fails in a way another provider can fix, try the next one.
 //!
-//! The policy lives elsewhere ([`jev_routing::domain::decide`] picks, [`jev_catalog::domain::model_table`] knows the
-//! models, [`jev_session::domain::catch_up`] writes the catch-up, [`jev_providers::application::provider_registry`] knows who is
+//! The policy lives elsewhere ([`kael_routing::domain::decide`] picks, [`kael_catalog::domain::model_table`] knows the
+//! models, [`kael_session::domain::catch_up`] writes the catch-up, [`kael_providers::application::provider_registry`] knows who is
 //! usable). This module only sequences them, so each step stays testable on its own
-//! and the `jev-code` binary is a thin shell that prints what a [`Ui`] is handed.
+//! and the `kael` binary is a thin shell that prints what a [`Ui`] is handed.
 //!
 //! Two hard rules hold on every path:
 //! - a provider that is not usable is never started (the choice always goes through
@@ -17,28 +17,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::domain::effort::EffortSetting;
-use jev_changes::application::ports::WorkingTree;
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::turn_activity::TurnActivity;
+use kael_changes::application::ports::WorkingTree;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::turn_activity::TurnActivity;
 use crate::application::guards::Guards;
-use jev_approval::application::extension_hooks::Hooks;
-use jev_session::domain::session::Sessions;
-use jev_approval::domain::mode::Mode;
-use jev_orchestration::domain::orchestration_gate::Setup;
-use jev_providers::application::provider_registry::Runtime;
-use jev_judgment::application::judge::Router;
-use jev_routing::domain::decide::{Pin, PinOrigin, RoutingState};
-use jev_routing::domain::sticky::Sticky;
+use kael_approval::application::extension_hooks::Hooks;
+use kael_session::domain::session::Sessions;
+use kael_approval::domain::mode::Mode;
+use kael_orchestration::domain::orchestration_gate::Setup;
+use kael_providers::application::provider_registry::Runtime;
+use kael_judgment::application::judge::Router;
+use kael_routing::domain::decide::{Pin, PinOrigin, RoutingState};
+use kael_routing::domain::sticky::Sticky;
 
-use jev_backend::BackendFactory;
-use jev_session::application::ports::SessionStore;
-use jev_shared::application::host::Host;
+use kael_backend::BackendFactory;
+use kael_session::application::ports::SessionStore;
+use kael_shared::application::host::Host;
 use super::ports::{GitStatus, McpWriter, TurnLog};
 
 mod accessors;
 mod attempt;
 mod builder;
 mod change_commands;
+mod claims;
 mod rewind_commands;
 mod choose_model;
 mod finish_turn;
@@ -50,7 +51,11 @@ mod quality;
 mod quality_retry;
 mod session_commands;
 mod session_naming;
+mod trial;
+mod uncensored;
+pub use uncensored::uncensored_blocker;
 pub use session_naming::Naming;
+pub use trial::{fresh_draw, Coin};
 #[cfg(test)]
 mod tests;
 
@@ -72,9 +77,9 @@ pub struct Engine {
     pin: Pin,
     pin_origin: PinOrigin,
     /// What routing obeys on the next turn: its message's asks over the session's.
-    asked: jev_routing::domain::route_intent::RouteIntent,
+    asked: kael_routing::domain::route_intent::RouteIntent,
     /// What the person asked for the rest of the session ("never use claude"); in memory only.
-    session_asks: jev_routing::domain::route_intent::SessionAsks,
+    session_asks: kael_routing::domain::route_intent::SessionAsks,
     dir: PathBuf,
     enabled: bool,
     backend_factory: BackendFactory,
@@ -83,14 +88,14 @@ pub struct Engine {
     /// Settings, the state directory and private file writes.
     host: Arc<dyn Host>,
     /// What grant checks ask about the disk.
-    path_facts: Arc<dyn jev_approval::domain::grantable::PathFacts>,
+    path_facts: Arc<dyn kael_approval::domain::grantable::PathFacts>,
     /// The rules the person already saved, and where an "always" answer is saved.
-    remembered_rules: Arc<dyn jev_approval::application::ports::RememberedRules>,
+    remembered_rules: Arc<dyn kael_approval::application::ports::RememberedRules>,
     /// Where the privacy audit log is written.
     privacy_audit: Arc<dyn crate::application::ports::PrivacyAudit>,
     /// Where this session's spend is shared with its workers' processes.
     usage_ledger: Arc<dyn crate::application::ports::UsageLedger>,
-    liveness: Arc<dyn jev_orchestration::application::ports::Liveness>,
+    liveness: Arc<dyn kael_orchestration::application::ports::Liveness>,
     /// Where saved sessions are kept.
     session_store: Arc<dyn SessionStore>,
     idle_timeout: Duration,
@@ -107,7 +112,7 @@ pub struct Engine {
     last_context_tokens: u64,
     /// What counted turns showed about each prompt cache (per provider, model and backend),
     /// kept between sessions in the state folder; advisory only.
-    cache_book: jev_routing::domain::cache_facts::CacheBook,
+    cache_book: kael_routing::domain::cache_facts::CacheBook,
     /// Each provider's measured characters per token (the prior until a turn measures it).
     ratios: crate::domain::delivered_context::Ratios,
     /// When the attempt in progress started, in ms since 1970 (the gap a cache survived).
@@ -121,9 +126,12 @@ pub struct Engine {
     /// `/orchestrate`: off until asked for, because a planner plus workers costs more
     /// than one model on a small task.
     orchestrate: bool,
+    /// The uncensored model picked in `/settings`, for turns that ask for uncensored (see
+    /// [`uncensored`]); `None` takes the first one on a host whose key is set.
+    uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     /// Where the delegate tool is; `None` means orchestration cannot attach it.
     orch_setup: Option<Setup>,
-    /// Snapshot the working tree around every turn (see [`jev_changes::application::track_turn`]).
+    /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).
     track_changes: bool,
     /// The working tree those snapshots and diffs read; `None` tracks nothing. Set with [`Engine::with_working_tree`].
     working_tree: Option<Arc<dyn WorkingTree>>,
@@ -145,6 +153,9 @@ pub struct Engine {
     /// What the tools of the turn in progress did (all attempts), to tell its changes from
     /// other processes'.
     turn_activity: TurnActivity,
+    /// When the turn in progress started, in ms since 1970: claims other conversations
+    /// made since then are left out of its changes.
+    turn_started_ms: u64,
     /// Where saved sessions live (the state directory); `None` means nothing is saved.
     persist: Option<PathBuf>,
     /// Where `/budget`, `/privacy` and `/failover` read and save their settings; the state
@@ -167,16 +178,24 @@ pub struct Engine {
     /// `/effort`: the reasoning effort passed to CLIs that have the control.
     effort: EffortSetting,
     /// The level the last attempt ran at, which a plain follow-up keeps under `/effort auto`.
-    last_effort: Option<jev_backend::Effort>,
+    last_effort: Option<kael_backend::Effort>,
     /// `/persistent`: Codex's persistent mode for this session, or `None` to keep what the
     /// backend starts with (`CODEX_PERSISTENT`).
     persistent: Option<bool>,
-    /// Shell commands run on tool calls and turn events ([`jev_approval::application::extension_hooks`]).
+    /// Shell commands run on tool calls and turn events ([`kael_approval::application::extension_hooks`]).
     hooks: Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`, split into rules: what a turn may do without asking, on every CLI.
     allowed_tools: Vec<String>,
     /// Checking turns, judging their work and learning from it (see [`quality`]).
     quality: quality::QualityState,
+    /// The routing trial (`JEV_TRIAL`), if one is running (see [`trial`]).
+    trial: crate::domain::trial::TrialState,
+    /// Where the trial's draws come from.
+    trial_coin: trial::Coin,
+    /// The trial facts of the turn in progress, as it started.
+    turn_trial: kael_shared::domain::trial::TrialFacts,
+    /// The front end running this engine, for the turn log.
+    surface: kael_shared::domain::audit::Surface,
 }
 
 pub struct SummaryContext<'a> {

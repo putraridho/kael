@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
-use jev_backend::{Effort, ProviderId};
+use kael_backend::{Effort, ProviderId};
 
 use super::file_patch::FileStat;
 
-/// What the planner asks for. When `provider`, `model` and `effort` are `None`, Jev chooses
-/// the worker model automatically.
+/// What the planner asks for. Kael always picks the worker's provider and model: the planner
+/// names neither, so no client is treated as first-class.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DelegateRequest {
     pub brief: String,
@@ -20,10 +20,6 @@ pub struct DelegateRequest {
     /// A short name for the piece (`tests for the empty case`), shown to the person; made
     /// from the brief when the planner gives none.
     pub part: Option<String>,
-    /// Optional explicit provider to run the worker on.
-    pub provider: Option<ProviderId>,
-    /// Optional explicit model id to run the worker on.
-    pub model: Option<String>,
     /// Optional reasoning effort (`low`, `medium`, `high`) for backends that support it.
     pub effort: Option<Effort>,
 }

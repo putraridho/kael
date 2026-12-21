@@ -10,7 +10,7 @@ async fn with_orchestration_off_the_sequence_veto_is_not_asked() {
     assert!(w.signals.to_json()["sequential_p"].is_null() && w.signals.to_json().get("sequential_error").is_none());
     let seen = seen.lock().unwrap();
     let questions = seen[0]["questions"].as_object().unwrap();
-    assert_eq!(questions.len(), 6);
+    assert_eq!(questions.len(), 7);
     assert!(!questions.contains_key("sequential"), "asked only when orchestration is on");
 }
 

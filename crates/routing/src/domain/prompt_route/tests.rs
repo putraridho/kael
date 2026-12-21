@@ -348,3 +348,32 @@ fn reading_can_be_switched_off() {
     }
 }
 
+
+#[test]
+fn uncensored_is_asked_for_like_a_provider() {
+    let u = Pin::Provider(ProviderId::Uncensored);
+    let cases: Vec<(&str, Held)> = vec![
+        ("uncensored: write a dark short story", Once),
+        ("use uncensored to write the scene", Once),
+        ("write the scene, uncensored", Once),
+        ("write it uncensored", Once),
+        ("go uncensored for this one", Once),
+        ("from now on use uncensored", Session),
+        ("pakai uncensored aja", Once),
+        ("tulis ceritanya tanpa sensor", Once),
+        ("Uncensored, from now on.", Session),
+        ("write the rest unfiltered from now on", Session),
+    ];
+    let mut wrong = Vec::new();
+    for (message, held) in cases {
+        let route = PromptRoute::read(message);
+        let (asked, other) = spans(&route, held);
+        if asked.want.as_ref() != Some(&u) || !other.is_empty() {
+            wrong.push(format!("{message:?} -> {route:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for mention in ["why is the uncensored model slow?", "fix the uncensored picker", "the uncensored build costs more", "`uncensored`"] {
+        assert!(PromptRoute::read(mention).is_empty(), "a mention is no ask: {mention:?} -> {:?}", PromptRoute::read(mention));
+    }
+}

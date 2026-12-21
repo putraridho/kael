@@ -1,6 +1,6 @@
 //! Timing probe for reading a long message (run with `--release -- --ignored --nocapture`).
 
-use jev_routing::domain::prompt_route::PromptRoute;
+use kael_routing::domain::prompt_route::PromptRoute;
 use std::time::Instant;
 
 fn long_prompt() -> String {

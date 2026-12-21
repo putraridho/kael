@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use crate::cli_args::Args;
 use crate::console::terminal_ui::{Console, CLEAR_SCREEN};
 use crate::console::front::FrontMsg;
-use jev_session::infrastructure::session_file;
+use kael_session::infrastructure::session_file;
 use crate::input::line_editor as lineedit;
-use jev_shared::infrastructure::jsonl_log as log;
+use kael_shared::infrastructure::jsonl_log as log;
 use crate::app::preferences::Saved;
 use crate::app::startup_timeline::{Phase, Timeline};
 use crate::repl::session::turn_race::SigInt;
@@ -58,7 +58,7 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     let mut sigint = match SigInt::install() {
         Ok(s) => s,
         Err(e) => {
-            console.err(&format!("jev-code: cannot listen for Ctrl-C: {e}"));
+            console.err(&format!("kael: cannot listen for Ctrl-C: {e}"));
             return 1;
         }
     };
@@ -98,7 +98,7 @@ pub(super) fn startup(repl: &mut Repl, args: &Args, term: &Term, console: &Conso
     let (style, width, now) = (term.out_style, term.width, log::now_ms());
     let rows = views::providers::avail_rows(&repl.engine.runtime, now);
     console.out(&views::startup::banner(repl.engine.dir(), home, repl.engine.enabled(), &rows, style, width));
-    if let Some(notice) = state_dir.and_then(|d| jev_turn::infrastructure::inflight::recovery_notice(d, repl.engine.dir())) {
+    if let Some(notice) = state_dir.and_then(|d| kael_turn::infrastructure::inflight::recovery_notice(d, repl.engine.dir())) {
         console.out(&format!("  {}", crate::render::notice(crate::render::Notice::NeedsYou, notice.trim_start(), style)));
     }
     if repl.engine.hooks().settings_changed {
@@ -120,13 +120,16 @@ pub(super) fn startup(repl: &mut Repl, args: &Args, term: &Term, console: &Conso
     }
     if term.interactive() {
         if repl.console.front().is_none() {
-            console.out(&uifmt::truncate_to_width(&style.dim("/help commands  ·  Shift+Tab mode"), width));
+            console.out(&uifmt::truncate_to_width(&style.dim("Type what you want done  ·  /help commands  ·  Shift+Tab mode"), width));
         }
         if let Some(hint) = views::startup::first_run_hint_once(&repl.engine.runtime.avail, state_dir) {
             for line in hint.lines() {
                 console.out(&style.dim(line));
             }
             console.out(&style.dim("Run /doctor for the full check and the exact commands."));
+        }
+        for row in crate::app::key_setup::startup_note(width, &crate::render::look::Look::new(style)) {
+            console.out(&row);
         }
     }
 }

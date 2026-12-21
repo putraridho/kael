@@ -70,7 +70,7 @@ pub(in crate) fn parse_untracked_list(raw: &str) -> Vec<&str> {
     raw.split('\0').filter(|p| !p.is_empty() && !p.ends_with('/') && !p.contains('\u{FFFD}')).collect()
 }
 
-/// How to run git in one repository: the guard arguments ([`jev_shared::infrastructure::git_guard::no_repo_programs`])
+/// How to run git in one repository: the guard arguments ([`kael_shared::infrastructure::git_guard::no_repo_programs`])
 /// come from reading the repository's config, which costs a git run of its own, so one
 /// operation builds a `Git` once and every call it makes reuses it. Never keep one across
 /// operations: the config may have been edited in between, and the guard must see that.
@@ -81,7 +81,7 @@ pub(in crate) struct Git {
 impl Git {
     /// The guard for the repository `dir` belongs to, read now.
     pub(in crate) fn guarding(dir: &Path) -> Self {
-        Self { guard: jev_shared::infrastructure::git_guard::no_repo_programs(dir) }
+        Self { guard: kael_shared::infrastructure::git_guard::no_repo_programs(dir) }
     }
 
     /// No guard arguments, for read-only plumbing that runs no program (`rev-parse`).

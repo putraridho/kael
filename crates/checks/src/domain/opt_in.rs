@@ -1,15 +1,18 @@
-//! Which shipped checks a project keeps: the names listed in its `.jev/checks` file (one per
-//! line, `#` starts a comment), which `/init` writes.
+//! Which shipped checks a project keeps: the names listed in its `.kael/checks` file (one per
+//! line, `#` starts a comment), which `/init` writes. A project from before the rename keeps
+//! its `.jev/checks`.
 
 use crate::domain::builtin::Builtin;
 
 /// The file, relative to the project, that lists the checks it keeps.
-pub const FILE: &str = ".jev/checks";
+pub const FILE: &str = ".kael/checks";
+/// The same file in a project from before the rename to Kael, still read there.
+pub const OLD_FILE: &str = ".jev/checks";
 
 /// The file's text when `/init` writes it: every shipped check.
 pub fn initial_text() -> String {
     let names: String = Builtin::ALL.iter().map(|c| format!("{}\n", c.name())).collect();
-    format!("# The checks jev-code ships that this project keeps: `jev-code check <name>`, run by workers and /project check.\n{names}")
+    format!("# The checks Kael ships that this project keeps: `kael check <name>`, run by workers and /project check.\n{names}")
 }
 
 /// The checks `text` lists; unknown names are skipped.

@@ -1,8 +1,9 @@
 # Next actions
 
-> **Current plan: section 0 (2026-12-08).** It supersedes the 2026-11-17 handoff in
-> sections 1–6; those are kept for history. The workspace is now on `crates/` and
-> Flashboard 0.2.1 has shipped, so the old “state” table is stale.
+> **Current plan: section 0 (2026-12-08), brought up to date on 2026-12-18 at jev-code
+> 1.58.1.** Flashboard was removed in 1.53.1; Turnout, a new desktop app, takes its place. Start with 0.0, which records what shipped since the plan and what is still open.
+> Section 0 supersedes the 2026-11-17 handoff in sections 1–3, which are kept for history
+> (their Flashboard plans no longer apply).
 
 ## Orchestration items deferred (2026-12-15, requires a persistent local daemon)
 
@@ -26,6 +27,56 @@ deferred until `jev-code` and `turnout` share a long-lived local session daemon 
 
 ## 0. Current plan (2026-12-08): prove routing value, then choose the surface
 
+### 0.0 Where things stand (2026-12-18, jev-code 1.58.1)
+
+**Decision recorded:** on 2026-12-18 the user chose to build steerable background workers in
+`jev-code` ahead of the 30-day gate, because background workers should be fully usable: seen,
+steered and kept running. That work shipped:
+
+- **1.55.0:** Jev 1.16 as the default classifier, cleaner one-shot answers, Codex mid-turn
+  messages.
+- **1.56.0:** workers you can watch and steer while they run.
+- **1.57.0:** a background process (`JEV_DELEGATE_DAEMON`, on by default) keeps a planner's
+  workers running after jev-code or its terminal closes; `/agents` and `jev-code agents`;
+  each conversation sees only its own workers and its own file changes.
+- **1.58.0:** `/agentview` lists every agent and saved session on one screen; the settings
+  example holds only keys, every other setting is in `docs/configuration.md`, and five
+  switches (`JEV_PROVIDERS`, `JEV_ORCHESTRATE`, `JEV_VERIFY`, `CODE_PERMISSION_MODE`,
+  `JEV_ALLOW_CREDITS`) were removed in favour of the defaults and the in-session commands.
+- **1.58.1:** a calmer full screen: passed checks and shell runs fold, quieter route lines
+  and notices, plan usage in one place.
+
+**Desktop app: Flashboard is gone, Turnout replaces it.** Flashboard (`jev-dashboard`) was
+removed from the repository in 1.53.1 and is no longer released. Turnout is the new desktop
+app, built on the `turnout` branch (last commit 2026-12-17) and not merged or released yet.
+Its v1 acceptance criteria, agreed 2026-12-13, are in short:
+
+- It shares jev-code's session store, settings, mode and "always allow" rules, and runs every
+  turn on jev-code's own engine (`jev-embed`), with no routing or chat code of its own. A
+  session open in both follows new turns live, and only one can send at a time.
+- Folder picker, session list, send, queue, Stop; each turn shows the route and why, tool
+  steps with lines added and removed, the streamed answer and how it ended.
+- Approvals as in jev-code, the mode picker, a model picker, a Changes view with Undo, Commit
+  and Open PR, a side panel for plan use and context, and question cards when the AI asks.
+- Mac, Windows and Linux installers, window ready under 1 s, almost no idle CPU, and under
+  15,000 lines of its own code (Flashboard was about 134,000).
+- Done when a full day of real work needs no terminal. Out of v1: panes, phone page,
+  scheduled runs, worktrees, agents board, 3D backdrop.
+
+> **To confirm (Ridho):** where Turnout sits against the 30-day gate below. This draft treats
+> it as the desktop surface that replaces Flashboard's role, built now by user decision, and
+> leaves the gate's A–D branches otherwise as they were.
+
+The background process is local to one machine: it hosts `jev-code`'s own workers on a
+loopback port behind an owner-only secret. It is **not** the gated native control plane in
+0.8 (headless server, shared live thread, web or remote client), which stays gated.
+
+**Still open, in order:** P0.7 recruit 5 outside users; P1.2 run `jev-acp` in two real
+editors (T3 plus Zed, Neovim or JetBrains), including a real T3 rollback; P2.0 trial
+instrumentation. Those three open the Phase 2 gate (target about 2027-01-05). Phases 2 and 3
+have not started. The "days" in 0.4 to 0.7 and 0.12 count from 2026-12-08 and have passed;
+read them as order, not dates.
+
 > Three independent reviews — DeepSeek, two OpenAI models (GPT-6.1 Sol, GPT-6 Astra), and
 > Gemini 4 Neon — agree on the big calls: **do not fork T3**, **do not build the Rust
 > daemon/shared-thread/web control plane in parallel with ACP**, and **prove routing before
@@ -42,7 +93,7 @@ deferred until `jev-code` and `turnout` share a long-lived local session daemon 
 | Build Rust daemon + shared threads + web client in parallel? | Yes                             | **No — pause**      | **No — pause**                          | **Paused**                              |
 | No-key strategy                                              | Claude-only fallback            | Claude-only         | **Zero-key routing value first**        | **Quota-spillover + local rules first** |
 | TypeSafe Jev                                                 | The moat                        | Optional            | **Optional pluggable classifier**       | **Optional precision upgrade**          |
-| Flashboard path                                              | Headless server + shared thread | Narrow              | Diff/PR on the existing embedded engine | **Narrow fallback first**               |
+| Flashboard path                                              | Headless server + shared thread | Narrow              | Diff/PR on the existing embedded engine | **Flashboard removed; see Turnout (0.0)** |
 
 Consensus: **T3 is a compatibility target, not our codebase.** `jev-claude` is the template —
 it routes inside stock Claude Code without rebuilding Claude Code. `jev-acp` is the
@@ -65,7 +116,7 @@ Gemini’s is in `.jev/handoff/deepseek.md`.
 
 ### 0.2b Surface roles (explicit)
 
-**One sentence:** `jev-code` proves routing, Flashboard reports it, `jev-acp` exports it,
+**One sentence:** `jev-code` proves routing, Turnout puts it in a desktop window, `jev-acp` exports it,
 `jev-claude` embeds it, T3 borrows it, and the daemon/web client wait.
 
 No surface is abandoned. Each has a job, and the 30-day gate decides which one grows.
@@ -76,20 +127,19 @@ No surface is abandoned. Each has a job, and the 30-day gate decides which one g
 
 | Surface                          | Role                                                                                                                               | During the 30-day gate                                                                                             | After the gate                                                                                                                                                                                                                 |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **`jev-code`** (TUI)             | Primary terminal agent, reference client, product identity. Keeps `/diff`, `/commit`, `/pr`, `/undo`, approvals and orchestration. | Gets P0.4 zero-key routing and P0.5 provider truth. Runs the Phase 2 baseline/trials. Keep stable; no new surface. | **A:** flagship. **B:** flagship; Flashboard gets the narrow last mile. **C:** keep stable and fix routing before any UI. **D:** client of the shared engine. **F:** remains the main product, not the fork.                   |
-| **Flashboard** (`jev-dashboard`) | Usage/routing companion and desktop instrument; keeps its chat. Not a T3 clone.                                                    | Bug fixes and usage accuracy only. **No** daemon, shared live thread, PR clone, remote/mobile expansion.           | **A:** narrow usage/routing companion. **B:** add diff review + commit/PR on the **existing embedded engine** (`engine_bridge.rs`); no daemon. **C:** no expansion. **D:** client of the headless engine. **F:** not the fork. |
+| **`jev-code`** (TUI)             | Primary terminal agent, reference client, product identity. Keeps `/diff`, `/commit`, `/pr`, `/undo`, approvals and orchestration. | Gets P0.4 zero-key routing and P0.5 provider truth. Runs the Phase 2 baseline/trials. Keep stable; no new surface. Steerable background workers were added by user decision (0.0). | **A:** flagship. **B:** flagship. **C:** keep stable and fix routing before any UI. **D:** client of the shared engine. **F:** remains the main product, not the fork.                   |
+| **Turnout** (desktop, replaces Flashboard) | Desktop app on jev-code's own engine and session store; no routing code of its own (0.0). | Built on the `turnout` branch by user decision; v1 scope per its acceptance criteria. | To confirm. |
 | **`jev-acp`** (new)              | Protocol-standard ACP meta-agent; exports Jev routing to T3, Zed, Neovim, JetBrains.                                               | 10-day stdio spike only. Two hosts. Five acceptance tests. No HTTP/WS, no daemon.                                  | **A:** harden as the universal adapter. **B:** freeze as best-effort and document ceilings. **C:** stop. **D:** one transport for the shared engine.                                                                           |
 | **`jev-claude`** (gateway)       | Routes inside stock Claude Code without rebuilding its UI; the template for `jev-acp`.                                             | Maintain only; no scope expansion. Reuse zero-key routing/continuity improvements.                                 | All branches: supported gateway. **D:** client of the shared engine.                                                                                                                                                           |
-| **Engine / `jev-router` crates** | Routing, judgment, continuity, failover, orchestration core. Not a user surface.                                                   | P0.4 zero-key routing, P0.5 provider truth, ACP wrapper. No headless daemon.                                       | **A/B/C:** shared core for every client. **D:** add the headless server/daemon.                                                                                                                                                |
+| **Engine / `jev-router` crates** | Routing, judgment, continuity, failover, orchestration core. Not a user surface.                                                   | P0.4 zero-key routing, P0.5 provider truth, ACP wrapper. No headless daemon (the local worker process in 0.0 is not one).                                       | **A/B/C:** shared core for every client. **D:** add the headless server/daemon.                                                                                                                                                |
 | **T3 Code**                      | Guest/compatibility client, not our codebase.                                                                                      | Test host only. No fork, no T3 code import, no T3 branding.                                                        | **A:** supported compatibility target. **B:** document the ceilings; do not fork yet. **C:** no claim. **D:** one client among several.                                                                                        |
 | **Native web/remote client**     | Future control-plane surface.                                                                                                      | **Not built.**                                                                                                     | **D only**, after evidence.                                                                                                                                                                                                    |
 | **T3 fork**                      | Separate product, not an adaptation of `jev-code`.                                                                                 | **No.**                                                                                                            | **F only**, with proven demand, a concrete blocker, and dedicated TS/Electron/Expo maintenance.                                                                                                                                |
 
 **Explicit non-roles:**
 
-- `jev-code` is **not** being replaced by T3 or Flashboard.
-- Flashboard is **not** the primary agent and **not** getting a T3-style daemon/PR/remote
-  clone during the gate.
+- `jev-code` is **not** being replaced by T3 or Turnout.
+- Turnout is **not** a second engine: every turn runs on jev-code's engine.
 - `jev-acp` is **not** a T3-only plugin; it must work in at least two ACP hosts.
 - T3 is **not** the product, the codebase, or the brand; it is one compatibility target.
 - The native daemon/web client is **not** current work; it is gated backlog.
@@ -117,7 +167,7 @@ upgrade.
 ### 0.4 Phase 0 — days 1–6: front door + zero-key routing (no new surfaces)
 
 - [x] **P0.1 Add a license.** Done: Apache-2.0 (`LICENSE` + `NOTICE` at the repo root,
-      `license = "Apache-2.0"` on every workspace crate and the Flashboard bundle).
+      `license = "Apache-2.0"` on every workspace crate and the Flashboard bundle, since removed).
 - [x] **P0.2 Add contributor files.** Done (2026-12-08, 718b2699): `CONTRIBUTING.md`
       (bug fixes welcome, features gated, no T3 fork), `SECURITY.md` (private advisory flow),
       bug/feature issue templates, PR template.
@@ -267,12 +317,12 @@ stated — not a demo.
 ### 0.7 Phase 3 — days 26–30: kill the losing track
 
 - [ ] **P3.1 If ACP + TUI wins:** make `jev` the universal routing/failover/orchestration
-      meta-agent (`jev-acp` + `jev-code` + `jev-claude`); keep Flashboard narrowly as a
-      usage/routing companion. Cut the daemon/web/PR-clone roadmap permanently.
+      meta-agent (`jev-acp` + `jev-code` + `jev-claude`), with Turnout as its desktop window.
+      Cut the daemon/web/PR-clone roadmap permanently.
 - [ ] **P3.2 If routing wins but ACP hits hard ceilings:** freeze ACP as best-effort and add
-      **only** diff review + commit/PR to Flashboard’s **existing embedded engine**
-      (`dashboard/crates/chat-io/src/engine_bridge.rs`). Defer the HTTP/WS daemon and remote
-      mobile until retention proves it.
+      lean on Turnout's Changes view (Undo, Commit, Open PR) on jev-code's engine. Defer the
+      HTTP/WS daemon and remote mobile until retention proves it. (Rewritten from
+      Flashboard's embedded engine; to confirm.)
 - [ ] **P3.3 If users turn auto-routing off:** stop UI expansion altogether and fix the
       routing/failover proposition first.
 - [ ] **P3.4 Fork only as a last resort.** Required together: proven pull for a Jev-branded
@@ -286,11 +336,12 @@ stated — not a demo.
 These are real, valuable directions. They are **not** the current plan; they are the backlog
 if the gate says the native surface is the bottleneck.
 
-- **Native control plane:** headless Rust server, shared live TUI/Flashboard thread,
+- **Native control plane:** headless Rust server, shared live TUI/desktop thread,
   per-thread worktrees, web client, remote approvals, PR watch/merge. This is several product
-  programs, not “copy the loop.”
-- **Flashboard escalation:** if ACP fails but users want routing, add diff + commit/PR to the
-  existing embedded engine first; no daemon required.
+  programs, not “copy the loop.” (`jev-code`'s local background worker process from 1.57.0
+  is not this; see 0.0.)
+- **Turnout after v1:** panes, phone page, scheduled runs, worktrees, agents board (out of
+  its v1 on purpose).
 - **T3 surface (deferred):** browser tabs/devices, voice, read-aloud, SnapShots, guest links,
   scheduled tasks/workflows, issue-tracker integrations, PR review guides/stacks, multi-repo,
   linked environments, themes/i18n/managed policy.
@@ -314,8 +365,7 @@ if the gate says the native surface is the bottleneck.
 2. **Zero-key routing policy:** quota-spillover + local rules (recommended); how much
    heuristic work before the ACP spike?
 3. **Second ACP host:** Zed, Neovim, or JetBrains for the protocol-standard test?
-4. **Flashboard fallback:** allow the narrow diff/commit/PR panel on the existing embedded
-   engine if ACP ceilings appear? (Recommended yes.)
+4. ~~**Flashboard fallback.**~~ Moot: Flashboard was removed; Turnout has a Changes view.
 5. **TypeSafe Jev:** optional precision upgrade (recommended) vs required.
 6. **Fork gate:** what evidence and maintenance capacity would justify it?
 7. **T3 relationship:** compatibility target (recommended), not codebase.
@@ -334,6 +384,9 @@ if the gate says the native surface is the bottleneck.
   quota/heuristic routing enough that users willingly configure and pay for a separate key.
 
 ### 0.12 Sequencing
+
+Status on 2026-12-18: days 1–6 done except P0.7's users; days 7–16 done except P1.2 and a
+real-host P1.3; gate and P2 not started.
 
 | Days  | Work                                                                               | Exit                                                                   |
 | ----- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -441,13 +494,17 @@ A full `jev-code` turn routed to Antigravity has NOT been run yet.
 ## 5. How to verify
 
 ```sh
-cargo build --all-targets            # must be warning-free
-cargo test                           # 798 tests at master 98df79a
-cargo build --bin code && python3 -I scripts/test_pty_ux.py   # 38/38
-python3 -I scripts/test_orch_report.py
-bash scripts/install.sh              # installs jev-* into ~/.local/bin, restarts a running gateway
+scripts/check.sh                     # every gate CI runs; --fast for a quick pass
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --bin code && JEV_PTY_FRESH=1 cargo xtask pty     # terminal UX scenarios
+cargo build --bin jev-acp && cargo xtask acp-test             # jev-acp against fake CLIs
+cargo xtask feature-map
+cargo xtask comment-policy --max "$(cat scripts/comment_baseline.txt)"
 jev-code doctor
 ```
+
+`status_bar_does_not_run_repo_fsmonitor` fails in some containers only; it passes in CI.
 
 ## 6. Pointers
 

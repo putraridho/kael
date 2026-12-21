@@ -13,3 +13,36 @@ pub fn lines(program: &str, args: &[&str]) -> Option<Vec<String>> {
     let out = Command::new(program).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
 }
+
+/// Kael's state folder under `base` (`~/.local/state` or `$XDG_STATE_HOME`): `kael`, or the
+/// older `jev-router` while only that one exists (Kael moves it on its next start).
+pub fn state_folder(base: &std::path::Path) -> PathBuf {
+    let (kael, old) = (base.join("kael"), base.join("jev-router"));
+    if !kael.exists() && old.exists() {
+        old
+    } else {
+        kael
+    }
+}
+
+/// The Kael program a benchmark runs: `KAEL_BIN`, else the older `JEV_CODE_BIN`, else `kael` on
+/// PATH.
+pub fn kael_binary() -> String {
+    binary_from(std::env::var("KAEL_BIN").ok(), std::env::var("JEV_CODE_BIN").ok())
+}
+
+fn binary_from(kael: Option<String>, old: Option<String>) -> String {
+    kael.or(old).filter(|b| !b.is_empty()).unwrap_or_else(|| "kael".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::binary_from;
+
+    #[test]
+    fn a_benchmark_runs_kael_unless_told_otherwise() {
+        assert_eq!(binary_from(None, None), "kael");
+        assert_eq!(binary_from(None, Some("/opt/jev-code".into())), "/opt/jev-code", "the older setting still works");
+        assert_eq!(binary_from(Some("/opt/kael".into()), Some("/opt/jev-code".into())), "/opt/kael");
+    }
+}

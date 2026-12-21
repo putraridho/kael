@@ -1,4 +1,4 @@
-# cargo-deny policy for the whole workspace (docs/dashboard/DESIGN.md 8.9).
+# cargo-deny policy for the whole workspace.
 # Run: cargo deny check        (scripts/ci.sh stage 5)
 
 [graph]

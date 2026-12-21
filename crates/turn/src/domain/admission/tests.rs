@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::budget::{Allowance, PriceTable};
 use crate::domain::usage_ledger::{Held, Reserved};
-use jev_shared::Measurement;
+use kael_shared::Measurement;
 
 fn paid(tokens: u64) -> Attempt<'static> {
     static CAPPED: Budget = Budget { cap: Some(Cap::Tokens(1_000)), daily: None, allowance: None };

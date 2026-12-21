@@ -16,7 +16,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(terminal_setup_names_the_terminal_and_the_snippet),
 ];
 
-/// Start jev-code, run one turn, hand the live Pty to `then`, quit.
+/// Start Kael, run one turn, hand the live Pty to `then`, quit.
 fn one_turn(w: &World, name: &str, then: impl FnOnce(&mut Pty) -> R) -> R {
     let mut p = Pty::new(w, &[&w.repo], name)?;
     prompt_ready(&mut p, 15)?;
@@ -25,9 +25,9 @@ fn one_turn(w: &World, name: &str, then: impl FnOnce(&mut Pty) -> R) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-/// The header rows (`JEV ──`) printed since `mark`; the last must be the new session's, with no title.
+/// The header rows (`KAEL ──`) printed since `mark`; the last must be the new session's, with no title.
 fn expect_untitled_header(p: &Pty, mark: usize, command: &str) -> R {
-    let headers: Vec<String> = splitlines(&p.printed_since(mark)).into_iter().filter(|l| l.starts_with("JEV ──")).collect();
+    let headers: Vec<String> = splitlines(&p.printed_since(mark)).into_iter().filter(|l| l.starts_with("KAEL ──")).collect();
     if headers.last().is_none_or(|h| h.contains("Explain quick")) {
         fail!("the header after {command} should be the new session's, with no title: {headers:?}");
     }
@@ -122,7 +122,7 @@ fn export_saves_the_session_as_markdown_with_the_answer(w: &World) -> R {
     let files: Vec<String> = std::fs::read_dir(&w.repo)?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("jev-session-") && n.ends_with(".md"))
+        .filter(|n| n.starts_with("kael-session-") && n.ends_with(".md"))
         .collect();
     if files.len() != 1 {
         fail!("/export should write one Markdown file in the project: {files:?}");

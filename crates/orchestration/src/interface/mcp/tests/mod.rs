@@ -1,6 +1,7 @@
 //! Tests of the MCP server, with a fake delegation API that records every call.
 
 mod compose;
+mod daemon;
 mod json_rpc;
 mod tool_calls;
 mod tools_list;
@@ -28,13 +29,27 @@ pub(super) struct FakeApi {
     pub(super) shown: Mutex<Vec<(String, Option<String>, usize)>>,
     pub(super) discarded: Mutex<Vec<String>>,
     pub(super) undone: Mutex<Vec<String>>,
+    /// What the daemon is told this delegator still holds.
+    pub(super) counts: Mutex<crate::application::delegator::TaskCounts>,
+    /// The planner of every later connection that took this delegator over.
+    pub(super) renewed: Mutex<Vec<String>>,
+}
+
+impl super::daemon::Hosted for FakeApi {
+    fn counts(&self) -> crate::application::delegator::TaskCounts {
+        *self.counts.lock().unwrap()
+    }
+
+    fn renew(&self, hello: &super::daemon::Hello) {
+        self.renewed.lock().unwrap().push(hello.planner.clone());
+    }
 }
 
 /// The canned result of task t1: a worker waiting for review.
 fn canned_result() -> DelegateResult {
     DelegateResult {
         worker_id: "w1".into(),
-        provider: Some(jev_backend::ProviderId::Codex),
+        provider: Some(kael_backend::ProviderId::Codex),
         model: Some("gpt-6.1-terra".into()),
         summary: "added the retry".into(),
         stats: vec![
@@ -62,8 +77,14 @@ impl DelegateApi for FakeApi {
         Box::pin(async move { if unavailable { Err("delegation is not available: no Jev key".into()) } else { Ok("t1".into()) } })
     }
     fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
+        let slow = ids.as_ref().is_some_and(|ids| ids.iter().any(|i| i == "slow"));
         self.waited.lock().unwrap().push((ids, timeout, any));
-        Box::pin(async { Ok(format!("task t1: {}", canned_result().render())) })
+        Box::pin(async move {
+            if slow {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            Ok(format!("task t1: {}", canned_result().render()))
+        })
     }
     fn show_diff(&self, id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {
         self.shown.lock().unwrap().push((id.clone(), file, offset));

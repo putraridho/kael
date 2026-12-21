@@ -1,5 +1,5 @@
 use super::word_diff::{word_diff, Piece};
-use jev_changes::domain::diff_parse::LineKind;
+use kael_changes::domain::diff_parse::LineKind;
 use crate::render::look::Look;
 use crate::render::style::Style;
 

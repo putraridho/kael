@@ -37,7 +37,7 @@ fn places_with(home: Option<&str>) -> Places {
 }
 
 fn tmp(name: &str) -> PathBuf {
-    jev_testkit::scratch_dir::scratch_dir("perm", name)
+    kael_testkit::scratch_dir::scratch_dir("perm", name)
 }
 
 fn bash(command: &str) -> Value {

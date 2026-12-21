@@ -34,18 +34,17 @@ async fn tools_list_has_seven_tools_with_expected_schemas() {
     let props = delegate["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(
         props.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["brief", "effort", "files", "model", "part", "provider", "read_only", "review"]
+        ["brief", "effort", "files", "part", "read_only", "review"]
     );
     assert_eq!(props["review"]["type"], "boolean");
-    assert_eq!(props["provider"]["type"], "string");
-    assert_eq!(props["model"]["type"], "string");
     assert_eq!(props["effort"]["type"], "string");
     assert_eq!(delegate["inputSchema"]["required"], json!(["brief"]));
     let d = delegate["description"].as_str().unwrap();
     assert!(d.contains("independent") && d.contains("self-contained") && d.contains("review the diff yourself") && d.contains("merge only what you verified"));
     assert!(d.contains("EVERY file") && d.contains("show_diff"));
     assert!(d.contains("AUTO-MERGED") && d.contains("undo(worker_id)") && d.contains("plan mode") && d.contains("uncommitted edits"));
-    assert!(d.contains("task id AT ONCE") && d.contains("background") && d.contains("call wait") && d.contains("list_models"));
+    assert!(d.contains("task id AT ONCE") && d.contains("background") && d.contains("call wait"));
+    assert!(d.contains("you cannot choose them") && d.contains("the same for every planner"), "{d}");
     let show = &tools[3];
     assert_eq!(show["inputSchema"]["required"], json!(["worker_id"]));
     let props = show["inputSchema"]["properties"].as_object().unwrap();

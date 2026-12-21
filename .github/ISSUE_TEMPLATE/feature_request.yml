@@ -1,13 +1,7 @@
 name: Feature request
-description: Propose a feature (note: features are gated behind the 30-day routing-value gate)
+description: Propose a new feature or improvement for Kael
 labels: [enhancement]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Feature requests are welcome, but they are **gated behind the 30-day routing-value gate**.
-        Read [`NEXT.md`](NEXT.md) section 0 and [`CONTRIBUTING.md`](CONTRIBUTING.md)
-        before filing: we read every request, but we may not act on it until the gate closes.
   - type: textarea
     id: problem
     attributes:
@@ -19,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: What would you like jev-router to do?
+      description: What would you like Kael to do?
     validations:
       required: true
   - type: textarea
@@ -28,7 +22,7 @@ body:
       label: Alternatives considered
       description: Workarounds you use today, or other approaches.
   - type: textarea
-    id: value
+    id: impact
     attributes:
       label: Why it matters
-      description: Who this helps and how it advances routing value — the thing the 30-day gate is measuring.
+      description: Who this helps and what concrete workflow it improves.

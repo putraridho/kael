@@ -1,7 +1,7 @@
 # Feature map
 
-Every user-facing slash command in jev-code, in one place. The command table
-`crates/tui/src/command_table.rs` is the source of truth; `jev-code check feature-map`
+Every user-facing slash command in Kael, in one place. The command table
+`crates/tui/src/command_table.rs` is the source of truth; `kael check feature-map`
 (`cargo xtask feature-map` in the gate) fails the build when a command is missing here or a name here is absent from the
 table, so this map cannot go stale unnoticed.
 
@@ -38,6 +38,7 @@ not-yet-asserted proof).
 | `/undo` | Undo the last turn's file changes | `diff_and_undo_review_what_a_turn_changed` |
 | `/rewind` | Go back to before an earlier turn | `rewind_asks_before_putting_files_back` |
 | `/mode` | How much the agent may do unasked | `the_permission_mode_carries_over_to_the_next_session` |
+| `/panel` | Pick the side panel: the built-in one or a program of yours | `panel_lists_picks_draws_and_sets_aside_a_panel_of_your_own` |
 | `/permissions` | Tool calls allowed without asking | `permissions_command_lists_adds_and_removes_rules` |
 | `/quit` | Quit | `piped_stdin_still_works_line_by_line` |
 | `/profile` | Set a permission profile | `profile_switches_the_mode_and_the_choice_is_shown` |
@@ -82,6 +83,7 @@ not-yet-asserted proof).
 | `/cache` | Cache hit rate per provider | `cache_reports_the_hit_rate_and_what_is_warm` |
 | `/worker` | Watch a worker | `agents_and_orchestration_views_show_recorded_workers` |
 | `/agents` | The workers and their state | `agents_and_orchestration_views_show_recorded_workers` |
+| `/agentview` | Every agent and saved session on one screen, grouped by what needs you | `slash_agentview_opens_the_list_on_the_first_row_and_needs_the_full_screen`, `one_and_two_answer_the_selected_workers_question_once` |
 | `/orchestration` | Orchestration state and flow | `workflows_shows_orchestration_and_is_in_the_menu` |
 | `/budget` | Spend, quota and caps | `budget_sets_a_cap_that_the_sheet_and_the_next_start_show` |
 | `/privacy` | Privacy rules and audit trail | `privacy_local_only_switches_on_and_the_sheet_says_so` |
@@ -94,6 +96,6 @@ not-yet-asserted proof).
 | `/keys` | Key cheat sheet | `help_lists_every_command_and_the_keys` |
 | `/whatsnew` | What changed in this version | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
 | `/doctor` | Check the setup | `doctor_exit_codes` |
-| `/update` | Update jev-code | `update_shows_the_new_commits_asks_then_pulls_and_reinstalls` |
-| `/uninstall` | Uninstall jev-code; settings, API key, sessions and audit log stay | `applying_removes_only_the_planned_files_and_the_mod` |
+| `/update` | Update Kael | `update_shows_the_new_commits_asks_then_pulls_and_reinstalls` |
+| `/uninstall` | Uninstall Kael; settings, API key, sessions and audit log stay | `applying_removes_only_the_planned_files_and_the_mod` |
 | `/terminal-setup` | Make Shift-Enter add a new line | `terminal_setup_names_the_terminal_and_the_snippet` |

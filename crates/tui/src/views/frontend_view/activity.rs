@@ -61,16 +61,31 @@ fn lower_first(s: &str) -> String {
     }
 }
 
+/// `work.label` when it names a shell job running outside any model (`!command`, `/check`):
+/// set as `running <command>` ([`crate::repl::session::turn_race::run_job`]), unlike a route
+/// label (`claude`, `claude · sonnet-5-5`), which never starts with it.
+fn running_job(label: &str) -> Option<&str> {
+    label.strip_prefix("running ").filter(|c| !c.is_empty())
+}
+
 /// The working row: `● running cargo test  ●●●○○  1m 12s`. The mark and the verb in ink, what
 /// it acts on in secondary (the latest thought faint italic: `● thinking · …`), then the loop meter (a steady one when the screen keeps still) and
-/// how long, faint.
+/// how long, faint. Before a shell job ([`running_job`]) has printed anything, this names what
+/// it runs instead of falling back to "thinking": a quiet command (`sleep`, a silent build)
+/// otherwise reads as the model still reasoning, with no sign it is a running, stoppable
+/// command. Once it has output, its latest line takes over as before.
 pub fn working_line(work: &Working, elapsed: Duration, width: usize, style: Style) -> String {
     let lk = Look::new(style);
-    let (verb, rest) = doing_parts(work.activity.as_deref());
-    let what = match thought_of(work.activity.as_deref()) {
-        Some(thought) => format!("{} {}", lk.ink("thinking"), lk.faint(&format!("· {}", style.italic(thought)))),
-        None if rest.is_empty() => lk.ink(&lower_first(&verb)),
-        None => format!("{} {}", lk.ink(&lower_first(&verb)), lk.secondary(&rest)),
+    let what = match (work.activity.as_deref(), running_job(&work.label)) {
+        (None, Some(command)) => format!("{} {}", lk.ink("running"), lk.secondary(command)),
+        _ => {
+            let (verb, rest) = doing_parts(work.activity.as_deref());
+            match thought_of(work.activity.as_deref()) {
+                Some(thought) => format!("{} {}", lk.ink("thinking"), lk.faint(&format!("· {}", style.italic(thought)))),
+                None if rest.is_empty() => lk.ink(&lower_first(&verb)),
+                None => format!("{} {}", lk.ink(&lower_first(&verb)), lk.secondary(&rest)),
+            }
+        }
     };
     let tail = format!("  {}  {}", working_meter(elapsed, &lk), lk.faint(&working_time(elapsed)));
     let room = width.saturating_sub(2 + display_width(&tail));
@@ -86,11 +101,12 @@ fn stop_hint(watching: bool, lk: &Look) -> String {
 
 /// The working row across the live area: [`working_line`] on the left; who is working and the
 /// stop keycap on the right. Who goes first when the row is short: what runs and how to stop it
-/// stay.
+/// stay. A running job's command is left out here when [`working_line`] already shows it as
+/// the row's main text, so it is not named twice.
 pub(super) fn working_row(work: &Working, elapsed: Duration, watching: bool, w: usize, style: Style) -> String {
     let lk = Look::new(style);
     let hint = stop_hint(watching, &lk);
-    let who = if work.label == "thinking" { String::new() } else { format!("{}   ", lk.faint(&work.label)) };
+    let who = if work.label == "thinking" || running_job(&work.label).is_some() { String::new() } else { format!("{}   ", lk.faint(&work.label)) };
     let full = display_width(&working_line(work, elapsed, usize::MAX, style)) + 2;
     let right = if full + display_width(&who) + display_width(&hint) + 2 <= w { format!("{who}{hint}") } else { hint };
     let line = working_line(work, elapsed, w.saturating_sub(display_width(&right) + 4), style);
@@ -117,7 +133,7 @@ enum WorkerMark {
 
 impl WorkerMark {
     fn of(chip: &WorkerChip) -> Self {
-        use jev_orchestration::domain::worker_part::WorkerState;
+        use kael_orchestration::domain::worker_part::WorkerState;
         match chip.status() {
             WorkerState::Running => WorkerMark::Running,
             WorkerState::Done => WorkerMark::Review,
@@ -240,6 +256,26 @@ pub(super) fn workers_rows(app: &App, w: usize, now: Instant, style: Style) -> V
     rows
 }
 
+/// One line per agent a CLI's own native multi-agent feature has spawned this turn: a faint
+/// `»` (not jev's worker marks: these are not jev's tracked workers), its name, its state
+/// word, and its brief or final reply when it has one. Nothing when none has spawned.
+pub(super) fn sub_agents_rows(app: &App, w: usize, style: Style) -> Vec<String> {
+    if app.sub_agents.is_empty() {
+        return Vec::new();
+    }
+    let lk = Look::new(style);
+    let title = section("agents", &format!("{} not tracked by Kael", app.sub_agents.len()), w.saturating_sub(2), &lk);
+    let mut rows = vec![truncate_to_width(&format!("  {title}"), w)];
+    rows.extend(app.sub_agents.iter().take(WORKER_ROWS).map(|c| {
+        let step = kael_backend::SubAgentStep { agent_id: c.agent_id.clone(), nickname: c.nickname.clone(), model: c.model.clone(), prompt: c.prompt.clone(), kind: c.kind.clone() };
+        truncate_to_width(&format!("  {}", crate::render::sub_agent_row(&step, style, w.saturating_sub(2)).trim_start()), w)
+    }));
+    if app.sub_agents.len() > WORKER_ROWS {
+        rows.push(truncate_to_width(&format!("    {}", lk.faint(&format!("… and {} more", app.sub_agents.len() - WORKER_ROWS))), w));
+    }
+    rows
+}
+
 use crate::render::text::elapsed_clock as clock;
 
 #[cfg(test)]
@@ -290,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_worker_blinks_once_when_it_becomes_ready_not_on_every_frame() {
-        let mut app = App::new(std::path::PathBuf::from("/p"), crate::input::history::History::from_entries(&[]), jev_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+        let mut app = App::new(std::path::PathBuf::from("/p"), crate::input::history::History::from_entries(&[]), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
         let t0 = Instant::now();
         app.set_workers(vec![chip("w1", false, 0), chip("w2", true, 0)], t0);
         assert_eq!(app.ready_since.get("w1"), Some(&t0));
@@ -300,5 +336,30 @@ mod tests {
         app.set_workers(vec![chip("w1", true, 0)], t0 + Duration::from_secs(2));
         app.set_workers(vec![chip("w1", false, 0)], t0 + Duration::from_secs(3));
         assert_eq!(app.ready_since.get("w1"), Some(&(t0 + Duration::from_secs(3))), "running again, then ready: it blinks again");
+    }
+
+    fn sub_chip(agent_id: &str, nickname: Option<&str>, kind: kael_backend::SubAgentKind) -> crate::app::screen_state::SubAgentChip {
+        crate::app::screen_state::SubAgentChip { agent_id: agent_id.into(), nickname: nickname.map(String::from), model: None, prompt: None, kind }
+    }
+
+    #[test]
+    fn sub_agents_rows_are_apart_from_the_team_and_say_they_are_not_jev_tracked() {
+        let mut app = App::new(std::path::PathBuf::from("/p"), crate::input::history::History::from_entries(&[]), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+        assert!(sub_agents_rows(&app, 80, Style::off()).is_empty(), "nothing spawned, nothing shown");
+        app.sub_agents.push(sub_chip("sub1", Some("Jason"), kael_backend::SubAgentKind::Running));
+        let rows = sub_agents_rows(&app, 80, Style::off());
+        assert!(strip_ansi(&rows[0]).contains("AGENTS") && strip_ansi(&rows[0]).contains("NOT TRACKED BY KAEL"), "{:?}", rows[0]);
+        assert!(rows[1].contains('»') && rows[1].contains("Jason") && rows[1].contains("running"), "{:?}", rows[1]);
+    }
+
+    #[test]
+    fn a_second_step_of_the_same_agent_updates_its_row_instead_of_adding_one() {
+        let mut app = App::new(std::path::PathBuf::from("/p"), crate::input::history::History::from_entries(&[]), kael_approval::domain::mode::Mode::Edit, "auto".into(), Vec::new());
+        app.on_front(crate::console::front::FrontMsg::SubAgent(sub_chip("sub1", None, kael_backend::SubAgentKind::Spawned)));
+        app.on_front(crate::console::front::FrontMsg::SubAgent(sub_chip("sub1", Some("Jason"), kael_backend::SubAgentKind::Running)));
+        assert_eq!(app.sub_agents.len(), 1, "one row per agent, not per call");
+        assert_eq!(app.sub_agents[0].nickname.as_deref(), Some("Jason"));
+        app.on_front(crate::console::front::FrontMsg::TurnEnded);
+        assert!(app.sub_agents.is_empty(), "a finished turn's own agents do not leak into the next");
     }
 }

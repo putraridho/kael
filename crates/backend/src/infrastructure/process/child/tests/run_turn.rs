@@ -46,7 +46,7 @@ async fn failure_logging_uses_the_command_override_and_can_be_disabled() {
             self.backend.classify_error(message)
         }
     }
-    let dir = jev_testkit::temp_folder::Dir::new();
+    let dir = kael_testkit::temp_folder::Dir::new();
     let path = dir.path().join("failures.jsonl");
     let mut backend = LoggedCli { backend: fake_cli("echo FAIL:boom"), log: String::new() };
     let result = run_turn(&backend, &req(), Duration::from_secs(1), &mut |_| {}).await;

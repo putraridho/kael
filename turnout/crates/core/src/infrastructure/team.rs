@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use jev_embed::team::{self as jev, Delegation, OpenWorker};
+use kael_embed::team::{self as jev, Delegation, OpenWorker};
 
 use crate::domain::team::{activity_words, with_failures, Worker, WorkerState};
 

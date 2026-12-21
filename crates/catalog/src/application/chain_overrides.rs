@@ -2,7 +2,7 @@
 //! hands what it says to the catalog.
 
 use crate::domain::model_table::{Overrides, RawChain, RawEntry};
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 
 /// [`from_setting`] for the file named by `JEV_CHAINS`.
 pub fn from_host(host: &dyn Host) -> Overrides {

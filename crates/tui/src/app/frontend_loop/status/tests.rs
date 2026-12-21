@@ -8,7 +8,7 @@ fn status_bar_git_commands_disable_repo_programs() {
     for args in [&["rev-parse", "--abbrev-ref", "HEAD"][..], &["status", "--porcelain"][..]] {
         let command = git_command(dir, args);
         let actual: Vec<_> = command.get_args().collect();
-        let hardening = jev_shared::infrastructure::git_guard::no_repo_programs(dir);
+        let hardening = kael_shared::infrastructure::git_guard::no_repo_programs(dir);
         let expected: Vec<_> = hardening.iter().map(String::as_str).chain(args.iter().copied()).map(std::ffi::OsStr::new).collect();
         assert_eq!(actual, expected);
     }
@@ -19,7 +19,7 @@ fn status_bar_git_commands_disable_repo_programs() {
 fn status_bar_does_not_run_repo_fsmonitor() {
     use std::os::unix::fs::PermissionsExt;
 
-    let repo = jev_shared::infrastructure::git_guard::scratch::Repo::new("fsmonitor");
+    let repo = kael_shared::infrastructure::git_guard::scratch::Repo::new("fsmonitor");
     repo.git(&["commit", "--allow-empty", "-qm", "init"]);
     let (script, marker) = (repo.path.join(".git/fsmonitor-test.sh"), repo.marker());
     std::fs::write(&script, format!("#!/bin/sh\nprintf x > {}\n", marker.display())).unwrap();
@@ -32,7 +32,7 @@ fn status_bar_does_not_run_repo_fsmonitor() {
     assert!(marker.exists(), "without the override the fsmonitor runs (the test is real)");
 }
 
-fn attempt(id: &str, provider: &str, part: &str, ok: bool, attempt: u32, wall_ms: u64) -> jev_orchestration::infrastructure::delegation_log::Delegation {
+fn attempt(id: &str, provider: &str, part: &str, ok: bool, attempt: u32, wall_ms: u64) -> kael_orchestration::infrastructure::delegation_log::Delegation {
     let row = serde_json::json!({
         "ts_ms": 10, "provider": provider, "model": "m", "ok": ok, "error_kind": if ok { None } else { Some("quota") },
         "error": if ok { None } else { Some("agy hit its limit\nmore") }, "wall_ms": wall_ms, "kind": "delegate",
@@ -43,7 +43,7 @@ fn attempt(id: &str, provider: &str, part: &str, ok: bool, attempt: u32, wall_ms
 
 #[test]
 fn a_failed_attempt_becomes_a_struck_chip_with_its_reason() {
-    use jev_orchestration::domain::worker_part::WorkerState;
+    use kael_orchestration::domain::worker_part::WorkerState;
     let chips = super::failed_chips(vec![attempt("w7-2", "gemini", "docs", false, 1, 41_000), attempt("w7-1", "codex", "tests", true, 1, 9)]);
     assert_eq!(chips.len(), 1);
     let c = &chips[0];
@@ -76,9 +76,41 @@ fn the_worker_rows_show_only_this_conversations_workers() {
     record("w1-1", Some("conv-a"));
     record("w2-1", Some("conv-b"));
     record("w3-1", None);
-    let ids = |conversation: Option<&str>| super::worker_chips(Some(&state), &project, conversation, Some(u64::MAX)).into_iter().map(|c| c.id).collect::<Vec<_>>();
+    let ids = |conversation: Option<&str>| super::worker_chips(Some(&state), &project, conversation, Some(u64::MAX), None).0.into_iter().map(|c| c.id).collect::<Vec<_>>();
     assert_eq!(ids(Some("conv-a")), ["w1-1"], "another terminal's workers are not shown");
     assert_eq!(ids(Some("conv-b")), ["w2-1"]);
     assert!(ids(None).is_empty(), "a conversation that has not started has no workers");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_worker_is_marked_only_for_what_it_did_while_its_conversation_was_away() {
+    use crate::app::screen_state::{Away, TakenUp};
+    let taken = TakenUp { key: "100-1".into(), at_ms: 10_000, left_ms: Some(5_000) };
+    assert_eq!(super::away(true, 4_000, Some(9_000), &taken), Some(Away::KeptRunning), "started before, still runs");
+    assert_eq!(super::away(false, 4_000, Some(7_000), &taken), Some(Away::Finished), "finished after the person left");
+    assert_eq!(super::away(false, 1_000, Some(3_000), &taken), None, "finished while they were still here");
+    assert_eq!(super::away(false, 4_000, None, &taken), None, "no step logged: nothing to say when it ended");
+    assert_eq!(super::away(true, 10_000, None, &taken), None, "started after it was taken up");
+    assert_eq!(super::away(false, 4_000, Some(11_000), &taken), None, "finished after the person came back");
+    let unknown = TakenUp { left_ms: None, ..taken };
+    assert_eq!(super::away(false, 1_000, Some(3_000), &unknown), Some(Away::Finished), "no save to go by: before coming back is enough");
+}
+
+#[test]
+fn a_running_workers_question_is_read_with_how_long_until_its_rules_answer() {
+    use kael_orchestration::application::ports::Pilot;
+    use kael_orchestration::domain::worker_pilot::{PilotQuestion, UNWATCHED_GRACE};
+    use kael_orchestration::infrastructure::worker_pilot_file::{watching, FilePilot, WATCH_FRESH};
+    let state = std::env::temp_dir().join(format!("jev-asked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    assert_eq!(super::asked(&state, "w1-1"), None, "no question, nothing read");
+    watching(&state, "w1-1");
+    FilePilot::new(&state).ask("w1-1", &PilotQuestion { number: 1, tool: "Bash".into(), detail: "rm -rf target".into() });
+    let q = super::asked(&state, "w1-1").expect("the question");
+    assert_eq!((q.tool.as_str(), q.detail.as_str()), ("Bash", "rm -rf target"));
+    let left = q.answers_in_ms.expect("watched just now");
+    let most = u64::try_from((WATCH_FRESH + UNWATCHED_GRACE).as_millis()).unwrap();
+    assert!(left <= most && left > most - 5_000, "{left}");
     let _ = std::fs::remove_dir_all(&state);
 }

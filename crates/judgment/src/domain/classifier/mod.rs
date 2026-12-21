@@ -1,6 +1,6 @@
 //! Deterministic, bounded hashed word n-gram classifier. Scores are not calibrated probabilities.
 
-use jev_catalog::domain::model_table::TaskType;
+use kael_catalog::domain::model_table::TaskType;
 
 mod weights;
 pub use weights::DecodeError;

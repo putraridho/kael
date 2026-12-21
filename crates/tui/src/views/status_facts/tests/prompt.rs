@@ -1,12 +1,12 @@
 use super::*;
-use jev_routing::domain::decide::Pin;
+use kael_routing::domain::decide::Pin;
 use crate::render as uifmt;
 use crate::render::Style;
 use super::super::prompt::{plain_prompt, prompt_label, styled_prompt};
 
 #[test]
 fn the_prompt_shows_the_pin_or_routing_off() {
-    use jev_backend::ProviderId::Codex;
+    use kael_backend::ProviderId::Codex;
     assert_eq!(prompt_label(&Pin::Auto, true), None);
     assert_eq!(prompt_label(&Pin::Auto, false).as_deref(), Some("by tier"));
     assert_eq!(prompt_label(&Pin::Provider(Codex), true).as_deref(), Some("codex"));

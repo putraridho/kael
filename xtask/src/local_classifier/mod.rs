@@ -4,7 +4,7 @@ mod report;
 mod security;
 
 use anyhow::{bail, Result};
-use jev_judgment::domain::classifier::Model;
+use kael_judgment::domain::classifier::Model;
 
 pub fn main(args: &[String]) -> Result<i32> {
     if let [mode, root, output] = args {

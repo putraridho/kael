@@ -113,7 +113,7 @@ fn approval_rows(a: &crate::app::screen_state::Approval, w: usize, t: Tight, lk:
         .map(|(i, (key, _))| {
             let (k, label) = match key {
                 AnswerKey::Yes => ("y", "Allow once".to_string()),
-                AnswerKey::Always => ("a", format!("Always for {}", jev_shared::domain::text::one_line(a.always.as_deref().unwrap_or_default()))),
+                AnswerKey::Always => ("a", format!("Always for {}", kael_shared::domain::text::one_line(a.always.as_deref().unwrap_or_default()))),
                 AnswerKey::No | AnswerKey::Interrupt => ("n", "No, and say why".to_string()),
             };
             Choice { key: k, label, selected: i == a.selected }

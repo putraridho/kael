@@ -27,7 +27,7 @@ pub(super) fn welcome_rows(width: usize, last: Option<&(String, String)>, style:
     rows.push(String::new());
     rows.push(look::section("try", "", text_w, &lk));
     for (what, note) in TRY {
-        let last = last.filter(|_| what == RESUME).map(|(title, ago)| format!("{} · {ago}", jev_shared::domain::text::one_line(&crate::render::clean(title))));
+        let last = last.filter(|_| what == RESUME).map(|(title, ago)| format!("{} · {ago}", kael_shared::domain::text::one_line(&crate::render::clean(title))));
         let note = last.as_deref().unwrap_or(note);
         let note = if note.is_empty() { String::new() } else { format!("   {}", lk.faint(note)) };
         rows.push(format!("{} {}{note}", lk.faint("›"), lk.ink(what)));

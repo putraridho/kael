@@ -16,7 +16,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::app::screen_state::{Action, App};
 use crate::input::history::History;
 use crate::tty::frontend_screen::Screen;
-use crate::tty::title::{title_sequence, Activity};
+use crate::tty::title::{status_clear, status_sequence, title_sequence, Activity};
 use crate::views::frontend_view as view;
 
 use crate::console::front::FrontMsg;
@@ -25,6 +25,8 @@ use crate::repl::session::{Flow, Repl};
 use crate::render::Style;
 
 mod actions;
+mod agents;
+mod signal;
 mod status;
 mod tty_io;
 mod turn;
@@ -32,6 +34,7 @@ mod turn;
 mod tests;
 
 use actions::carry_out;
+use agents::read_agent_view;
 use status::{provider_chips, refresh, route_label, team_done_text, worker_chips};
 use tty_io::{draw, fullscreen_wanted, keys_off, keys_on, term_env, width, KeyModes, FULLSCREEN};
 use turn::{start, Done, Stops};
@@ -40,6 +43,8 @@ use turn::{start, Done, Stops};
 const SLOW_TICK: Duration = Duration::from_millis(250);
 /// How often the registry is read between turns, whatever wakes the loop (a key, a tick).
 const WORKERS_IDLE_EVERY: Duration = Duration::from_millis(500);
+/// How often the saved plan readings are read while a turn runs, so PLANS moves with the turn.
+const PLANS_LIVE_EVERY: Duration = Duration::from_millis(1000);
 
 /// What the loop needs besides the session.
 pub struct Options {
@@ -86,6 +91,25 @@ async fn finished(task: &mut Option<JoinHandle<Done>>) -> Option<Done> {
 }
 
 /// Apply already-reported queue changes before a key can take a message back for editing.
+/// Read the workers again, and the one being watched: its steps, and while it runs, that the
+/// person is watching it and what it asks them. Both the idle loop and the timer call this, so
+/// whichever reads the workers also reads the view.
+fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &std::path::Path) {
+    let (workers, collected) = worker_chips(state_dir, project, app.conversation.as_deref(), app.team_since_ms(), app.taken_up.as_ref());
+    app.set_workers(workers, Instant::now());
+    app.collected = collected;
+    let running = app.worker_view.as_ref().is_some_and(|v| app.workers.iter().any(|w| w.id == v.id && w.running));
+    if let (Some(view), Some(state)) = (app.worker_view.as_mut(), state_dir) {
+        view.steps = kael_orchestration::infrastructure::worker_file::worker_steps(state, &view.id);
+        view.question = None;
+        if running {
+            kael_orchestration::infrastructure::worker_pilot_file::watching(state, &view.id);
+            view.question = kael_orchestration::infrastructure::worker_pilot_file::question(state, &view.id).filter(|q| Some(q.number) != view.answered);
+        }
+    }
+    read_agent_view(app, state_dir);
+}
+
 fn key_after_updates(app: &mut App, rx: &mut mpsc::UnboundedReceiver<FrontMsg>, key: crossterm::event::KeyEvent, now: Instant) -> Vec<Action> {
     let mut actions = Vec::new();
     while let Ok(msg) = rx.try_recv() {
@@ -98,7 +122,7 @@ fn key_after_updates(app: &mut App, rx: &mut mpsc::UnboundedReceiver<FrontMsg>, 
 /// The folder's last saved session, for the welcome: its title and how long ago it was used.
 fn last_session(repl: &Repl) -> Option<(String, String)> {
     let last = repl.engine.resumable().ok()?.into_iter().next()?;
-    let ago = crate::views::status_facts::startup::human_ago(jev_shared::infrastructure::jsonl_log::now_ms().saturating_sub(last.info.last_used_ms));
+    let ago = crate::views::status_facts::startup::human_ago(kael_shared::infrastructure::jsonl_log::now_ms().saturating_sub(last.info.last_used_ms));
     Some((last.title, ago))
 }
 
@@ -109,7 +133,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let _modes = match keys_on() {
         Ok(()) => KeyModes,
         Err(e) => {
-            repl.console.err(&format!("jev-code: cannot read keys from this terminal: {e}"));
+            repl.console.err(&format!("kael: cannot read keys from this terminal: {e}"));
             return 1;
         }
     };
@@ -117,9 +141,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let project = repl.engine.dir().to_path_buf();
     let state_dir = repl.state_dir().map(std::path::Path::to_path_buf);
     let mut workers_read: Option<Instant> = None;
+    let mut plans_read: Option<Instant> = None;
     let tracked = lineedit::completion::tracked_files(&project);
     let mut app = App::new(project.clone(), History::load(opts.history.as_deref()), repl.engine.mode(), route_label(&repl), tracked);
     app.fullscreen = FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst);
+    app.opened_ms = kael_shared::infrastructure::jsonl_log::now_ms();
     app.motion = crate::render::motion::Motion::for_style(style);
     refresh(&mut app, &repl);
     app.last_session = last_session(&repl);
@@ -139,32 +165,60 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
     let mut answer_seen: Option<String> = idle.as_ref().and_then(|(r, _)| r.engine.last_answer()).map(String::from);
+    app.last_answer.clone_from(&answer_seen);
 
     let mut title: Option<String> = None;
+    let mut status: Option<String> = None;
+    let mut seen_waits = signal::Seen::default();
+    let mut last_input = Instant::now();
+    let mut hooks = idle.as_ref().map(|(r, _)| r.engine.hooks().clone());
     let mut was_working = false;
     let code = loop {
         if let Some((repl, _)) = idle.as_mut() {
             repl.engine.runtime.absorb_late();
             repl.console.flush_notices();
+            hooks = Some(repl.engine.hooks().clone());
             app.providers = provider_chips(repl);
             app.conversation = repl.engine.conversation_key();
-            if app.orchestrate && workers_read.is_none_or(|at| at.elapsed() >= WORKERS_IDLE_EVERY) {
+            if let Some(key) = app.conversation.clone().filter(|k| !app.has_taken_up(k)) {
+                let left = repl.engine.session_path().and_then(status::modified_ms);
+                app.take_up(&key, kael_shared::infrastructure::jsonl_log::now_ms(), left);
+            }
+            if workers_read.is_none_or(|at| at.elapsed() >= WORKERS_IDLE_EVERY) {
                 workers_read = Some(Instant::now());
-                app.set_workers(worker_chips(state_dir.as_deref(), &project, app.conversation.as_deref(), app.team_since_ms()), Instant::now());
+                read_workers(&mut app, state_dir.as_deref(), &project);
             }
             if app.mode != repl.engine.mode() {
                 app.mode = repl.adopt_mode(app.mode);
             }
+        } else if plans_read.is_none_or(|at| at.elapsed() >= PLANS_LIVE_EVERY) {
+            plans_read = Some(Instant::now());
+            status::live_plans(&mut app);
         }
         if task.is_none() && !app.suspended {
-            if let Some(line) = app.queue.pop_front() {
-                if let Some(started) = start(&mut idle, &line, style, &mut screen, &mut app) {
+            let next = match app.after_turn.pop_front() {
+                Some(setting) => Some((setting, false)),
+                None if app.quit_after_turn => None,
+                None => app.queue.pop_front().map(|line| (line, true)),
+            };
+            if let Some((line, echo)) = next {
+                if let Some(started) = start(&mut idle, &line, echo, style, &mut screen, &mut app) {
                     task = Some(started);
                 }
             }
         }
         if !app.suspended {
-            let activity = if app.approval.is_some() || app.confirm.is_some() || app.elicitation.is_some() || app.asking.is_some() {
+            let waits = signal::waits(&app);
+            let news = seen_waits.news(&waits);
+            if !news.is_empty() && signal::rings(last_input.elapsed(), kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
+                screen.raw("\x07");
+            }
+            if let Some(hooks) = &hooks {
+                for wait in news {
+                    kael_approval::application::extension_hooks::runner::fire(hooks, kael_approval::application::extension_hooks::Event::NeedsYou, wait.tool.as_deref(), Some(&wait.summary));
+                }
+            }
+            let activity = if !waits.is_empty() {
                 Activity::Waiting
             } else if app.working.is_some() {
                 Activity::Running
@@ -180,6 +234,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 screen.raw(&sequence);
                 title = Some(sequence);
             }
+            let report = status_sequence(activity, waits.first().map(|w| w.kind), &name);
+            if status.as_deref() != Some(report.as_str()) {
+                screen.raw(&report);
+                status = Some(report);
+            }
             draw(&mut screen, &mut app, style);
         }
 
@@ -190,13 +249,18 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     && k.kind != KeyEventKind::Release
                     && app.approval.is_none() && app.confirm.is_none()
                     && app.keymap.action(&k).is_none() => {
+                    last_input = Instant::now();
                     match crate::app::host::clipboard::paste_from_clipboard(state_dir.as_deref()).await {
                         Ok(text) => { app.on_paste(&text); Vec::new() }
                         Err(error) => vec![problem_action(&mut app, &error, style)],
                     }
                 }
-                Some(Ok(Event::Key(k))) => key_after_updates(&mut app, &mut rx, k, Instant::now()),
+                Some(Ok(Event::Key(k))) => {
+                    last_input = Instant::now();
+                    key_after_updates(&mut app, &mut rx, k, Instant::now())
+                }
                 Some(Ok(Event::Paste(text))) => {
+                    last_input = Instant::now();
                     let pasted = crate::tty::terminal_environment::sanitize_paste(&text);
                     app.on_paste(&pasted.text);
                     if pasted.truncated {
@@ -216,7 +280,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     last_width = w;
                     Vec::new()
                 }
-                Some(Ok(Event::Mouse(m))) => app.on_mouse(m, Instant::now()),
+                Some(Ok(Event::Mouse(m))) => {
+                    last_input = Instant::now();
+                    app.on_mouse(m, Instant::now())
+                }
                 Some(Ok(_)) => Vec::new(),
                 Some(Err(_)) | None => vec![Action::Quit],
             },
@@ -229,10 +296,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 app.step_scroll();
                 if workers_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                     workers_read = Some(Instant::now());
-                    app.set_workers(worker_chips(state_dir.as_deref(), &project, app.conversation.as_deref(), app.team_since_ms()), Instant::now());
-                    if let (Some(view), Some(state)) = (app.worker_view.as_mut(), state_dir.as_deref()) {
-                        view.steps = jev_orchestration::infrastructure::worker_file::worker_steps(state, &view.id);
-                    }
+                    read_workers(&mut app, state_dir.as_deref(), &project);
                 }
                 Vec::new()
             }
@@ -262,9 +326,13 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                             app.suggestion = answer.and_then(crate::input::suggest::next_prompt);
                             answer_seen = answer.map(String::from);
                         }
+                        app.last_answer.clone_from(&answer_seen);
                         idle = Some((repl, stops));
                         if let Some(c) = flow_code {
                             break c;
+                        }
+                        if app.quit_after_turn && app.after_turn.is_empty() {
+                            break 0;
                         }
                     }
                     None => break 1,
@@ -275,7 +343,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         while let Ok(msg) = rx.try_recv() {
             actions.extend(app.on_front(msg));
         }
-        let next = carry_out(actions, &mut app, &mut screen, &mut events, &stop_tx, &mut idle, &mut mode_picked_during_turn, style, &console);
+        let next = carry_out(actions, &mut app, &mut screen, &mut events, &stop_tx, &mut idle, &mut mode_picked_during_turn, style, &console, state_dir.as_deref());
         if let Some(started) = next.start {
             task = Some(started);
         }
@@ -283,6 +351,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             break c;
         }
     };
+
+    if status.is_some() {
+        screen.raw(&status_clear());
+    }
 
     let mut late = Vec::new();
     while let Ok(FrontMsg::Print(text)) = rx.try_recv() {

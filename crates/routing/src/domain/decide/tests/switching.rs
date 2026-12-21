@@ -210,7 +210,7 @@ fn current_model_too_big_for_the_session_is_left() {
 fn short_follow_up_limit_matches_the_router() {
     let words = |n: usize| vec!["w"; n].join(" ");
     for n in 0..20 {
-        assert_eq!(n <= SHORT_FOLLOW_UP_WORDS, jev_judgment::domain::security::is_short_follow_up(&words(n)), "{n}");
+        assert_eq!(n <= SHORT_FOLLOW_UP_WORDS, kael_judgment::domain::security::is_short_follow_up(&words(n)), "{n}");
     }
 }
 
@@ -225,7 +225,7 @@ fn a_warm_cache_never_overrides_the_floor_hard_rules_quota_steering_or_a_pin() {
         let key = CacheKey::new(provider, model, "b");
         let mut facts = CacheFacts::default();
         for _ in 0..5 {
-            let usage = jev_shared::Usage {
+            let usage = kael_shared::Usage {
                 input_tokens: 100,
                 cached_input_tokens: hit_percent,
                 output_tokens: 1,
@@ -233,7 +233,7 @@ fn a_warm_cache_never_overrides_the_floor_hard_rules_quota_steering_or_a_pin() {
             };
             facts.observe(&usage, None, 0);
         }
-        let usage = jev_shared::Usage {
+        let usage = kael_shared::Usage {
             input_tokens: 90_000,
             cached_input_tokens: 80_000,
             output_tokens: 1,
@@ -323,7 +323,7 @@ fn a_cache_of_another_model_or_one_that_rarely_hits_does_not_hold_the_provider()
     let mut f = Fixture::new(&PROVIDERS);
     f.now_ms = 60_000;
     let sure = Signals { task_confidence: 0.8, ..sig(TaskType::SimpleEdit) };
-    let usage = jev_shared::Usage {
+    let usage = kael_shared::Usage {
         input_tokens: 90_000,
         cached_input_tokens: 80_000,
         output_tokens: 1,
@@ -337,7 +337,7 @@ fn a_cache_of_another_model_or_one_that_rarely_hits_does_not_hold_the_provider()
     let mut poor = CacheFacts::default();
     for _ in 0..4 {
         poor.observe(
-            &(jev_shared::Usage {
+            &(kael_shared::Usage {
                 input_tokens: 1_000,
                 cached_input_tokens: 50,
                 output_tokens: 1,
@@ -382,7 +382,7 @@ fn a_provider_that_served_the_wrong_model_is_steered_away_from() {
 #[test]
 fn a_provider_with_no_documented_window_is_not_held_for_ever() {
     use crate::domain::cache_facts::CacheKey;
-    let usage = jev_shared::Usage {
+    let usage = kael_shared::Usage {
         input_tokens: 90_000,
         cached_input_tokens: 80_000,
         output_tokens: 1,

@@ -1,9 +1,9 @@
 //! The task type that picks the chain: Jev's label, or the hard security rule over it.
 
 use super::{SignalSource, Signals};
-use jev_catalog::domain::model_table::TaskType;
-use jev_judgment::domain::security::Security;
-use jev_judgment::domain::thresholds::{CODE_EDIT_P, CODE_SECURITY_P, WEAK_SECURITY_P};
+use kael_catalog::domain::model_table::TaskType;
+use kael_judgment::domain::security::Security;
+use kael_judgment::domain::thresholds::{CODE_EDIT_P, CODE_SECURITY_P, WEAK_SECURITY_P};
 
 /// Where the task type came from, which decides how it is described and how much
 /// weight it carries when deciding to switch provider.

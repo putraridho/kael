@@ -14,13 +14,13 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use jev_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
+use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
 use crate::domain::request::judged_text;
 use crate::domain::security::{is_security_sensitive, is_short_follow_up};
 use crate::domain::thresholds::JEV_TIMEOUT_MS;
 use crate::domain::want::Decision;
 use crate::application::ports::JevTransport;
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 use crate::application::wire::{decode_choice, decode_noul, noul_question, ChoiceAnswer};
 
 /// The key a single-question call files its question under.

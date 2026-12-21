@@ -41,22 +41,22 @@ struct Bucket {
     reset_time: Option<String>,
 }
 
-/// The busiest Gemini window of one `/usage` answer read at `now_s`.
-///
-/// `None` for any other shape, and for the blank answer `agy` gives when it is signed out
-/// (and has been seen to give while signed in): every window full with its reset exactly one
-/// window ahead. Showing that as "0% used" would be a guess.
-pub fn plan_from_usage(output: &str, now_s: u64) -> Option<PlanUsage> {
+/// The busiest Gemini window of one `/usage` answer read at `now_s`, and whether any
+/// third-party (`3p-*`) bucket is exhausted (`remaining_fraction <= 0.0`).
+pub fn usage_from_output(output: &str, now_s: u64) -> Option<(PlanUsage, bool)> {
     let output: Output = serde_json::from_str(output).ok()?;
     if output.status.as_deref() != Some("SUCCESS") {
         return None;
     }
     let buckets: Vec<Bucket> = output.command?.data?.groups.into_iter().flat_map(|g| g.buckets).collect();
+    let third_party_exhausted = buckets
+        .iter()
+        .any(|b| b.id.starts_with("3p-") && (0.0..=1.0).contains(&b.remaining_fraction) && b.remaining_fraction <= 0.0);
     let mut evidence = false;
     let mut windows: Vec<PlanWindow> = Vec::new();
     for (id, window, length) in WINDOWS {
         let Some(bucket) = buckets.iter().find(|b| b.id == id && (0.0..=1.0).contains(&b.remaining_fraction)) else { continue };
-        let resets_at = bucket.reset_time.as_deref().and_then(parse_utc).filter(|at| *at > 0);
+        let resets_at = bucket.reset_time.as_deref().and_then(crate::infrastructure::utc_time::parse_utc).filter(|at| *at > 0);
         let untouched = bucket.remaining_fraction >= 1.0 && resets_at.is_none_or(|at| at.abs_diff(now_s.saturating_add(length)) <= BLANK_TOLERANCE_S);
         evidence |= !untouched;
         windows.push(PlanWindow { window: window.to_owned(), utilization: 1.0 - bucket.remaining_fraction, resets_at });
@@ -67,11 +67,20 @@ pub fn plan_from_usage(output: &str, now_s: u64) -> Option<PlanUsage> {
     windows.sort_by(|a, b| b.utilization.total_cmp(&a.utilization));
     let mut it = windows.into_iter();
     let busy = it.next()?;
-    Some(PlanUsage { window: busy.window, utilization: busy.utilization, resets_at: busy.resets_at, other: it.next() })
+    Some((PlanUsage { window: busy.window, utilization: busy.utilization, resets_at: busy.resets_at, other: it.next() }, third_party_exhausted))
 }
 
-/// Ask `agy` (the binary at `bin`) for its usage. `None` on any failure.
-pub async fn fetch(bin: &str) -> Option<PlanUsage> {
+/// The busiest Gemini window of one `/usage` answer read at `now_s`.
+///
+/// `None` for any other shape, and for the blank answer `agy` gives when it is signed out
+/// (and has been seen to give while signed in): every window full with its reset exactly one
+/// window ahead. Showing that as "0% used" would be a guess.
+pub fn plan_from_usage(output: &str, now_s: u64) -> Option<PlanUsage> {
+    usage_from_output(output, now_s).map(|(plan, _)| plan)
+}
+
+/// Ask `agy` (the binary at `bin`) for its usage and whether third-party quota is exhausted.
+pub async fn fetch_usage(bin: &str) -> Option<(PlanUsage, bool)> {
     let mut command = Command::new(bin);
     command
         .args(["-p", "/usage", "--output-format", "json"])
@@ -85,27 +94,12 @@ pub async fn fetch(bin: &str) -> Option<PlanUsage> {
         return None;
     }
     let now_s = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    plan_from_usage(std::str::from_utf8(&output.stdout).ok()?, now_s)
+    usage_from_output(std::str::from_utf8(&output.stdout).ok()?, now_s)
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.fraction]Z` as seconds since the epoch.
-fn parse_utc(text: &str) -> Option<u64> {
-    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
-    let time = time.split_once('.').map_or(time, |(whole, _)| whole);
-    let numbers = |s: &str, sep: char| -> Option<[u64; 3]> {
-        let parts: Vec<u64> = s.split(sep).map(|p| p.parse().ok().filter(|_| p.len() <= 4)).collect::<Option<_>>()?;
-        parts.try_into().ok()
-    };
-    let [year, month, day] = numbers(date, '-')?;
-    let [hour, minute, second] = numbers(time, ':')?;
-    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-    let y = if month <= 2 { year - 1 } else { year };
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = (y % 400) * 365 + (y % 400) / 4 - (y % 400) / 100 + day_of_year;
-    let days = ((y / 400) * 146_097 + day_of_era).checked_sub(719_468)?;
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+/// Ask `agy` (the binary at `bin`) for its usage. `None` on any failure.
+pub async fn fetch(bin: &str) -> Option<PlanUsage> {
+    fetch_usage(bin).await.map(|(plan, _)| plan)
 }
 
 #[cfg(test)]
@@ -123,7 +117,8 @@ mod tests {
     #[test]
     fn the_busiest_gemini_window_wins_and_other_vendors_are_ignored() {
         let output = answer(&[("gemini-weekly", 0.75, "2026-12-01T05:44:11Z"), ("gemini-5h", 0.5, "2026-11-26T07:05:23.5Z"), ("3p-5h", 0.0, "2026-11-26T07:05:23Z")]);
-        let plan = plan_from_usage(&output, NOW).unwrap();
+        let (plan, exhausted) = usage_from_output(&output, NOW).unwrap();
+        assert!(exhausted);
         assert_eq!(plan.window, "five_hour");
         assert_eq!(plan.utilization, 0.5);
         assert_eq!(plan.resets_at, Some(1_795_676_723));

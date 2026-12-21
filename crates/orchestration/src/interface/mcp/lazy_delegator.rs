@@ -1,59 +1,89 @@
 //! The real delegator, built on first use: probing providers takes seconds and the MCP
 //! handshake must not wait for it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::sync::OnceCell;
 
-use jev_judgment::application::judge::Router;
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
+use kael_judgment::application::judge::Router;
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 use crate::application::delegator::Delegator;
 use crate::application::ports::{router_judge, BoxFut, DelegateApi, WorkerPolicy};
 use crate::domain::delegation::DelegateRequest;
 use crate::infrastructure::adapters;
 use crate::infrastructure::git_worktrees::GitWorktrees;
 use crate::infrastructure::worker_file::Store;
-use jev_providers::application::provider_registry::Runtime;
-use jev_shared::infrastructure::jsonl_log as log;
+use crate::infrastructure::worker_pilot_file::FilePilot;
+use kael_providers::application::provider_registry::Runtime;
+use kael_shared::infrastructure::jsonl_log as log;
 
 /// The privacy policy and permission mode workers run under, built from the state directory
 /// and the project: the binary supplies it (it lives outside this context).
 pub type PolicyFor = Box<dyn Fn(&Path, &Path) -> Arc<dyn WorkerPolicy> + Send + Sync>;
 
+/// A planner's `provider:model` and the models its workers may not use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Plan {
+    pub(super) planner: String,
+    pub(super) avoid: HashSet<(kael_shared::ProviderId, String)>,
+    /// A later planner took over: look at the saved records again before its first call,
+    /// so finished work of a daemon that has exited since (an older build's) is adopted.
+    pub(super) look_again: bool,
+}
+
 /// Builds the real [`Delegator`] on first use: probing providers takes seconds and the
 /// MCP handshake must not wait for it.
 pub(super) struct Lazy {
     pub(super) dir: PathBuf,
-    pub(super) planner: String,
-    pub(super) avoid: std::collections::HashSet<(jev_shared::ProviderId, String)>,
+    /// The latest planner and the models it rules out: a daemon's delegator serves the
+    /// conversation's next planner too, which may rule out others ([`Lazy::replan`]).
+    pub(super) plan: Mutex<Plan>,
     pub(super) conversation: Option<String>,
     pub(super) cell: OnceCell<Arc<Delegator>>,
-    pub(super) policy_for: PolicyFor,
+    pub(super) policy_for: Arc<PolicyFor>,
 }
 
 impl Lazy {
     async fn build(&self) -> Result<Arc<Delegator>> {
-        let router = Arc::new(Router::new(TypeSafe::from_env().unwrap_or_else(|_| TypeSafe::unconfigured()), 1.0).with_jev_timeout_from(&jev_shared::infrastructure::system_host::SystemHost));
+        let router = Arc::new(Router::new(TypeSafe::from_env().unwrap_or_else(|_| TypeSafe::unconfigured()), 1.0).with_jev_timeout_from(&kael_shared::infrastructure::system_host::SystemHost));
         let state = log::state_dir().context("no state directory (is HOME set?)")?;
         let worktrees = GitWorktrees::new(&self.dir, state.join("worktrees"))?;
-        let mut runtime = Runtime::start(std::sync::Arc::new(jev_providers::infrastructure::probe_facts::SystemProbes)).await;
+        let mut runtime = Runtime::start(std::sync::Arc::new(kael_providers::infrastructure::probe_facts::SystemProbes)).await;
         runtime.attach_project(&self.dir);
         let delegator = Delegator::new(runtime, router_judge(router), Box::new(worktrees), adapters::real((self.policy_for)(&state, &self.dir)))
             .with_log(log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl"))
-            .with_planner(self.planner.clone())
-            .with_avoided(self.avoid.clone())
+            .with_claims(Some(state.join(kael_shared::application::claimed_changes::FILE)))
             .with_session(self.conversation.clone())
-            .with_auto_merge(auto_merge_on(jev_shared::infrastructure::env_file::lookup("JEV_AUTO_MERGE").as_deref()))
-            .with_records(Arc::new(Store { dir: state.join("workers") }));
+            .with_auto_merge(auto_merge_on(kael_shared::infrastructure::env_file::lookup("JEV_AUTO_MERGE").as_deref()))
+            .with_records(Arc::new(Store { dir: state.join("workers") }))
+            .with_pilot(Arc::new(FilePilot::new(&state)));
         delegator.recover().await;
         Ok(Arc::new(delegator))
     }
 
+    /// The delegator, built on first use, under the latest planner's plan.
     pub(super) async fn delegator(&self) -> Result<&Arc<Delegator>> {
-        self.cell.get_or_try_init(|| self.build()).await
+        let d = self.cell.get_or_try_init(|| self.build()).await?;
+        let Plan { planner, avoid, look_again } = {
+            let mut plan = self.plan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = plan.clone();
+            plan.look_again = false;
+            now
+        };
+        d.replan(planner, avoid);
+        if look_again {
+            d.recover().await;
+        }
+        Ok(d)
+    }
+
+    /// The conversation's next planner took over: its plan holds from the next call on.
+    pub(super) fn replan(&self, plan: Plan) {
+        *self.plan.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = plan;
     }
 
     /// The delegator, built on demand (after a restart a worker lives only in the saved
@@ -79,7 +109,7 @@ impl DelegateApi for Lazy {
     }
 
     fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
-        Box::pin(async move { DelegateApi::wait(self.known().await?, task_ids, timeout, any).await })
+        Box::pin(async move { Arc::clone(self.known().await?).wait_detached(task_ids, timeout, any).await })
     }
 
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

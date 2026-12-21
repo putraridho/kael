@@ -5,12 +5,12 @@ use super::*;
 use crate::application::usage_account::UsageAccount;
 use crate::domain::budget::{Budget, Cap, PriceTable};
 use crate::infrastructure::memory_usage_ledger::KnownProcesses;
-use jev_providers::domain::funding::Fundings;
+use kael_providers::domain::funding::Fundings;
 
 use crate::domain::admission::Estimate;
 
 fn scratch(name: &str) -> PathBuf {
-    jev_testkit::scratch_dir::scratch_dir("usage-ledger", name).join(FILE)
+    kael_testkit::scratch_dir::scratch_dir("usage-ledger", name).join(FILE)
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn account(path: &Path, role_planner: bool, pid: u32) -> UsageAccount {
     }
 }
 
-fn hold_of(account: &UsageAccount, budget: &Budget, tokens: u64) -> Result<jev_orchestration::application::ports::BudgetHold, String> {
+fn hold_of(account: &UsageAccount, budget: &Budget, tokens: u64) -> Result<kael_orchestration::application::ports::BudgetHold, String> {
     let estimate = Estimate { tokens, usd: None };
     account.hold(budget, &PriceTable::default(), &Fundings::default(), ProviderId::DeepSeek, "deepseek-flash", estimate)
 }

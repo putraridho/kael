@@ -25,7 +25,7 @@ classes are too small in this dataset to claim useful learned accuracy.
 Reproduce locally, without provider calls or printing prompts:
 
 ```bash
-cargo xtask local-classifier <directory-of-labeled-jsonl> /tmp/jev-classifier.bin
+cargo xtask local-classifier <directory-of-labeled-jsonl> /tmp/kael-classifier.bin
 cargo xtask local-classifier security-report <lunagraph-data-root> /tmp/security-report.md
 ```
 
@@ -33,7 +33,7 @@ The training command writes a candidate artifact for review; it does not replace
 embedded weights automatically. Simple-edit network bypass additionally requires a score
 >= 0.98, margin >= 0.95, a matching structural edit cue and no security or correction cue.
 The Sonnet-at-high-effort cache deferral remains an experiment, not a graded replacement
-for Opus. `JEV_UPGRADE_WAITS=off` restores immediate upgrades.
+for Opus. `KAEL_UPGRADE_WAITS=off` restores immediate upgrades.
 
 The interrupted session also left a small successful Claude cache experiment: the resumed
 Sonnet session read 63,853 cached tokens at low, high and medium effort; the high and medium

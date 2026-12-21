@@ -6,7 +6,7 @@
 //!
 //!   cargo run --bin orch_tune [gateway.jsonl] > scores.tsv
 //!
-//! Input: the gateway's decision log (default `~/.local/state/jev-router/gateway.jsonl`).
+//! Input: the gateway's decision log (default `~/.local/state/kael/gateway.jsonl`).
 //! It keeps only the first 200 characters of each prompt and no conversation context,
 //! so long prompts are scored on their start. Output, highest trigger score first:
 //! `multi_part<TAB>sequential<TAB>veto<TAB>prompt` on stdout (see [`columns`]; `veto` is
@@ -20,10 +20,10 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use jev_router::shared::infrastructure::jsonl_log as log;
-use jev_router::judgment::application::judge::Router;
-use jev_router::judgment::domain::orchestration::Orchestration;
-use jev_router::judgment::infrastructure::typesafe_http::TypeSafe;
+use kael::shared::infrastructure::jsonl_log as log;
+use kael::judgment::application::judge::Router;
+use kael::judgment::domain::orchestration::Orchestration;
+use kael::judgment::infrastructure::typesafe_http::TypeSafe;
 
 const CONCURRENCY: usize = 8;
 const EXAMPLES_PER_BAND: usize = 6;
@@ -70,7 +70,7 @@ async fn main() -> Result<()> {
         .collect();
     eprintln!("scoring {} distinct prompts from {path}", prompts.len());
 
-    let router = Arc::new(Router::new(TypeSafe::from_env()?, 1.0).with_jev_timeout_from(&jev_router::shared::infrastructure::system_host::SystemHost));
+    let router = Arc::new(Router::new(TypeSafe::from_env()?, 1.0).with_jev_timeout_from(&kael::shared::infrastructure::system_host::SystemHost));
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let mut tasks = JoinSet::new();
     for prompt in prompts {

@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use jev_shared::infrastructure::{env_file, jsonl_log};
+use kael_shared::infrastructure::{env_file, jsonl_log};
 
 fn best_of<F: FnMut()>(n: usize, mut f: F) -> std::time::Duration {
     (0..n).map(|_| { let t = Instant::now(); f(); t.elapsed() }).min().unwrap()

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 use super::outgoing::Outgoing;
 
 /// What the audit log records about one thing that happened to a prompt.

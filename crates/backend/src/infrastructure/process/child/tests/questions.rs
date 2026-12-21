@@ -4,7 +4,7 @@ use super::*;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
-use jev_approval::domain::question::{Answer, QuestionRequest};
+use kael_approval::domain::question::{Answer, QuestionRequest};
 use crate::infrastructure::claude::claude_cli::ClaudeBackend;
 
 struct Asking(String);

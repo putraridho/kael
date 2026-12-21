@@ -431,13 +431,17 @@ pub(super) const LIST: &[&str] = &["or", "nor", "and", ",", "atau", "dan", "maup
 pub(crate) const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 /// Names of providers that are not their id: `gpt` is Codex.
-pub(super) const ALIASES: &[(&str, jev_shared::ProviderId)] = &[
-    ("gpt", jev_shared::ProviderId::Codex),
-    ("openai", jev_shared::ProviderId::Codex),
-    ("chatgpt", jev_shared::ProviderId::Codex),
-    ("anthropic", jev_shared::ProviderId::Claude),
-    ("xai", jev_shared::ProviderId::Grok),
+pub(super) const ALIASES: &[(&str, kael_shared::ProviderId)] = &[
+    ("gpt", kael_shared::ProviderId::Codex),
+    ("openai", kael_shared::ProviderId::Codex),
+    ("chatgpt", kael_shared::ProviderId::Codex),
+    ("anthropic", kael_shared::ProviderId::Claude),
+    ("xai", kael_shared::ProviderId::Grok),
 ];
+
+/// Words that ask for uncensored turns' model on their own, as an adverb ("write it
+/// uncensored") or a heading ("uncensored: …"), besides "use uncensored".
+pub(super) const UNCENSORED_WORDS: &[&str] = &["uncensored", "unfiltered", "tanpa sensor"];
 
 /// Words after a provider that name its tool, not a model: "claude code", "codex cli".
 pub(super) const TOOL_WORDS: &[&str] = &["code", "cli"];

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::application::engine::Naming;
-use jev_session::domain::session_name::NameSource;
+use kael_session::domain::session_name::NameSource;
 
 /// A CLI that answers the naming request with a title and every other prompt as usual.
 const NAMES_IT: &str = "case \"$FAKE_PROMPT\" in *'You name coding sessions'*) printf 'FIN:Title: **Parser fix.**\\n';; *) printf 'FIN:done\\n';; esac";

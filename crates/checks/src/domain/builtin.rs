@@ -1,6 +1,6 @@
-//! The checks jev-code ships, by name.
+//! The checks Kael ships, by name.
 
-/// A check jev-code ships: `jev-code check <name> [args]`.
+/// A check Kael ships: `kael check <name> [args]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     /// `comments [--count|--max N|--dry-run|--fix] [root]`: no non-doc `//` comments.

@@ -1,7 +1,7 @@
 //! The Grok probe, decided from the filesystem alone (see the module docs).
 
 use super::{avail, Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// Grok is decided from the filesystem alone (see the module docs).
 #[derive(Debug, Clone, Copy, Default)]
@@ -10,7 +10,7 @@ pub struct GrokFacts {
     pub real_binary: bool,
     /// A saved login exists. Merely having a settings directory proves no authentication.
     pub home_dir: bool,
-    /// `XAI_API_KEY` is set in the environment or `~/.jev-router.env`.
+    /// `XAI_API_KEY` is set in the environment or `~/.kael.env`.
     pub api_key: bool,
 }
 
@@ -22,6 +22,23 @@ pub fn decide_grok(f: GrokFacts) -> Availability {
         (true, false, true) => avail(id, State::Ready, "installed, saved Grok login present"),
         (true, false, false) => avail(id, State::NotLoggedIn, "installed, but no saved Grok login or XAI_API_KEY: sign in or set the key"),
     }
+}
+
+/// The plan a Grok login's `tier` claim names (grok-build's own tier numbers). `None` for a
+/// number this build does not know, so an unknown plan is never guessed. A free login is still
+/// usable: it gets a free allowance per model, and Kael leaves a model out when it is spent.
+pub fn grok_plan_of_tier(tier: u64) -> Option<&'static str> {
+    Some(match tier {
+        0 => "free",
+        1 => "supergrok",
+        2 => "x_basic",
+        3 => "x_premium",
+        4 => "x_premium_plus",
+        5 => "supergrok_heavy",
+        6 => "supergrok_lite",
+        7 => "supergrok_plus",
+        _ => return None,
+    })
 }
 
 /// What `grok models` said, asked only of an installed CLI.

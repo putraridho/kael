@@ -11,7 +11,7 @@ use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
 use crate::domain::turn_record::{ShownEdit, ShownStep, TurnRecord, TurnShown};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// One turn as saved. Fields in name order: the order the format has always had (it was
 /// written through a sorted JSON map), so the bytes stay the same.

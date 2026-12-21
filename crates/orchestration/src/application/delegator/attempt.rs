@@ -1,30 +1,60 @@
 //! One worker attempt: pick and claim a model, make the worktree, run the CLI, read what it
 //! changed and have its tests run.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use tokio::sync::mpsc;
+
 use serde_json::Value;
 
-use jev_backend::{self as backend, Effort, Event, Measurement, ProviderId, TurnError, TurnOutcome, Usage};
-use jev_catalog::domain::model_table::ModelSpec;
+use kael_backend::{self as backend, Approver, Effort, Event, Measurement, ProviderId, Steering, TurnError, TurnOutcome, Usage};
+use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::file_patch::{split_patch, truncate_with_note, FileDiff, FileStat, MAX_SUMMARY_CHARS};
 use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt};
 use crate::domain::worker_part::Part;
+use crate::domain::worker_pilot::{continue_prompt, restart_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
 
 use crate::application::ports::{AttemptLog, CheckRun};
 use super::outcome::{AttemptFailure, AttemptOutcome, Finished, Pending, Verdict};
 use super::held::Held;
+use super::piloted::{Answers, PilotedApprover, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
 use super::{lock, Delegator};
 
+/// How one worker's run ended.
+pub(super) enum Ran {
+    /// Its turn ended on its own: an answer or an error.
+    Turn(Box<Result<TurnOutcome, TurnError>>),
+    /// The person stopped it from Kael.
+    Stopped,
+}
+
+/// How one leg of a worker's run (one CLI turn) ended.
+pub(super) enum Leg {
+    Ended(Result<TurnOutcome, TurnError>),
+    Stop,
+    /// Run it again from its brief, with this message when there is one.
+    Restart(Option<String>),
+    /// It finished, but the person's message came too late for it to read: run it again
+    /// to carry on with the message.
+    Continue(String),
+}
+
 impl Delegator {
     /// Run the worker CLI in its worktree. Plan usage it reports feeds the spreading.
+    ///
+    /// With a [`crate::application::ports::Pilot`] the person can steer the run from
+    /// Kael meanwhile: a message goes into the running turn where the CLI takes one, and
+    /// elsewhere the turn is cut and run again from the brief with the message (the
+    /// worktree keeps what it changed); a restart does the same without one, and a stop ends
+    /// the run.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_worker(
         &self,
@@ -35,51 +65,209 @@ impl Delegator {
         read_only: bool,
         effort: Option<Effort>,
         hold: Held<'_>,
-    ) -> (Result<TurnOutcome, TurnError>, Vec<String>) {
+    ) -> (Ran, Vec<String>) {
         let mut backend = (self.backend_factory)(spec.provider);
         if let Some(level) = effort {
             backend.set_effort(level);
         }
-        let req = self.policy.request(dir, spec.id, prompt, read_only);
         let mut tools: Vec<String> = Vec::new();
+        let history: Mutex<Vec<WorkerStep>> = Mutex::new(Vec::new());
         let step = |s: WorkerStep| {
+            let s = s.capped();
             if let Some(records) = &self.records {
-                records.note_step(id, &s.capped());
+                records.note_step(id, &s);
+            }
+            let mut kept = lock(&history);
+            kept.push(s);
+            if kept.len() > 64 {
+                kept.drain(..32);
             }
         };
-        let mut on_event = |e: &Event| match e {
-            Event::Tool(summary) => {
-                tools.push(summary.clone());
-                if let Some(records) = &self.records {
-                    records.note_activity(id, tools.len(), summary);
+        let rules = self.policy.approver(dir, read_only);
+        let answers = Answers::default();
+        let approver: Arc<dyn Approver> = match &self.pilot {
+            Some(pilot) => Arc::new(PilotedApprover { rules, pilot: pilot.clone(), records: self.records.clone(), id: id.to_string(), answers: answers.clone(), asked: AtomicU64::new(0), grace: self.pilot_grace }),
+            None => rules,
+        };
+        let steerable = backend.steerable();
+        let repo = self.worktrees.repo();
+        let prepare = |text: &str| Some(self.policy.outgoing(text, spec.provider, spec.id, (self.now)()));
+        let brief_prompt = prompt.clone();
+        let mut prompt = prompt;
+        if let Some(pilot) = &self.pilot {
+            pilot.open(id);
+        }
+        let mut cut = false;
+        let unsteered: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+        let ran = loop {
+            let req = self.policy.request(dir, spec.id, prompt.clone(), read_only);
+            let (tx, rx) = mpsc::unbounded_channel();
+            let steering = steerable.then_some(Steering { rx, prepare: &prepare });
+            let mut on_event = |e: &Event| match e {
+                Event::Tool(summary) => {
+                    tools.push(summary.clone());
+                    if let Some(records) = &self.records {
+                        records.note_activity(id, tools.len(), summary);
+                    }
+                    step(WorkerStep::Tool(summary.clone()));
                 }
-                step(WorkerStep::Tool(summary.clone()));
+                Event::ToolResult { ok, text, .. } => step(WorkerStep::Result { ok: *ok, text: text.clone() }),
+                Event::Text(text) if !text.trim().is_empty() => step(WorkerStep::Said(text.clone())),
+                Event::Thinking(text) if !text.trim().is_empty() => step(WorkerStep::Thought(text.clone())),
+                Event::Steered(text) => {
+                    let mut waiting = lock(&unsteered);
+                    if let Some(at) = waiting.iter().position(|t| t == text) {
+                        waiting.remove(at);
+                    }
+                    drop(waiting);
+                    step(WorkerStep::Note("it has your message".into()));
+                }
+                Event::Plan(plan) => lock(&self.runtime).note_plan(spec.provider, plan.clone()),
+                _ => {}
+            };
+            let turn = backend::run_turn_steered(&*backend, &req, self.idle_timeout, &mut on_event, &*approver, steering);
+            let leg = match &self.pilot {
+                None => Leg::Ended(turn.await),
+                Some(pilot) => {
+                    tokio::pin!(turn);
+                    let mut held: Vec<String> = Vec::new();
+                    let mut last_said = Instant::now();
+                    let look = || {
+                        let (inbox, worker) = (pilot.clone(), id.to_string());
+                        async move { Self::off_thread(move || inbox.take(&worker)).await.unwrap_or_default() }
+                    };
+                    loop {
+                        tokio::select! {
+                            result = &mut turn => {
+                                let asked = self.steer(look().await, &repo, spec, &answers, &step, &mut held);
+                                let mut left: Vec<String> = lock(&unsteered).drain(..).collect();
+                                left.append(&mut held);
+                                break match asked {
+                                    Some(Leg::Restart(_)) => Leg::Restart((!left.is_empty()).then(|| left.join("\n\n"))),
+                                    Some(_) => Leg::Ended(result),
+                                    None if left.is_empty() => Leg::Ended(result),
+                                    None if result.is_ok() => Leg::Continue(left.join("\n\n")),
+                                    None => {
+                                        step(WorkerStep::Note("it ended before it could read your message".into()));
+                                        Leg::Ended(result)
+                                    }
+                                };
+                            }
+                            () = tokio::time::sleep(LOOK_EVERY) => {
+                                let before = held.len();
+                                let asked = self.steer(look().await, &repo, spec, &answers, &step, &mut held);
+                                if held.len() > before {
+                                    last_said = Instant::now();
+                                }
+                                match asked {
+                                    Some(Leg::Stop) => break Leg::Stop,
+                                    Some(_) => {
+                                        let mut left: Vec<String> = lock(&unsteered).drain(..).collect();
+                                        left.append(&mut held);
+                                        break Leg::Restart((!left.is_empty()).then(|| left.join("\n\n")));
+                                    }
+                                    None if steerable => {
+                                        for text in held.drain(..) {
+                                            lock(&unsteered).push_back(text.clone());
+                                            let _ = tx.send(text);
+                                        }
+                                    }
+                                    None if !held.is_empty() && last_said.elapsed() >= self.pilot_quiet => break Leg::Restart(Some(held.join("\n\n"))),
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
+                pilot.clear_question(id);
             }
-            Event::ToolResult { ok, text, .. } => step(WorkerStep::Result { ok: *ok, text: text.clone() }),
-            Event::Text(text) if !text.trim().is_empty() => step(WorkerStep::Said(text.clone())),
-            Event::Thinking(text) if !text.trim().is_empty() => step(WorkerStep::Thought(text.clone())),
-            Event::Plan(plan) => lock(&self.runtime).note_plan(spec.provider, plan.clone()),
-            _ => {}
+            match leg {
+                Leg::Ended(result) => break Ran::Turn(Box::new(result)),
+                Leg::Stop => {
+                    step(WorkerStep::Note("you stopped it".into()));
+                    cut = true;
+                    break Ran::Stopped;
+                }
+                Leg::Restart(message) => {
+                    step(WorkerStep::Note(if message.is_some() { "stopped to restart with your message".into() } else { "you restarted it".into() }));
+                    cut = true;
+                    let recap = restart_prompt(&brief_prompt, &lock(&history), message.as_deref());
+                    prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
+                }
+                Leg::Continue(message) => {
+                    step(WorkerStep::Note("it had finished, so it goes on with your message".into()));
+                    cut = true;
+                    let recap = continue_prompt(&brief_prompt, &lock(&history), &message);
+                    prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
+                }
+            }
         };
-        let approver = self.policy.approver(dir, read_only);
-        let result = backend::run_turn_with(&*backend, &req, self.idle_timeout, &mut on_event, &*approver).await;
-        let usage = match &result {
-            Ok(outcome) => outcome.usage,
-            Err(error) => error.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
+        if let Some(pilot) = &self.pilot {
+            pilot.finish(id);
+        }
+        let usage = match &ran {
+            _ if cut => Usage { measurement: Measurement::Unavailable, ..Usage::default() },
+            Ran::Turn(result) => match result.as_ref() {
+                Ok(outcome) => outcome.usage,
+                Err(error) => error.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
+            },
+            Ran::Stopped => Usage { measurement: Measurement::Unavailable, ..Usage::default() },
         };
         hold.settle(&usage);
-        (result, tools)
+        (ran, tools)
+    }
+
+    /// What the person sent the worker since the last look, acted on: answers handed to the
+    /// question that waits, messages screened and added to `held` (the run loop passes them
+    /// into a steerable run, or restarts with them), and a stop or a restart returned. A stop
+    /// wins over a restart sent with it.
+    fn steer(
+        &self,
+        sent: Vec<PilotMessage>,
+        repo: &Path,
+        spec: &'static ModelSpec,
+        answers: &Answers,
+        step: &dyn Fn(WorkerStep),
+        held: &mut Vec<String>,
+    ) -> Option<Leg> {
+        let mut end = None;
+        for message in sent {
+            match message {
+                PilotMessage::Answer { question, allow } => {
+                    answers.give(question, allow);
+                }
+                PilotMessage::Say(text) => {
+                    step(WorkerStep::You(text.clone()));
+                    let screen = self.policy.screen(repo, &text, &text);
+                    if screen.permitted.contains(&spec.provider) {
+                        held.push(text);
+                    } else {
+                        let why = if screen.refusal.is_empty() { format!("{} may not have it", spec.provider) } else { screen.refusal };
+                        step(WorkerStep::Note(format!("not sent: {why}")));
+                    }
+                }
+                PilotMessage::Stop => end = Some(Leg::Stop),
+                PilotMessage::Restart => {
+                    if end.is_none() {
+                        end = Some(Leg::Restart(None));
+                    }
+                }
+            }
+        }
+        end
     }
 
     pub(super) fn log_attempt(&self, a: &AttemptLog) {
         let Some(path) = &self.log_path else { return };
-        self.log.append(path, &self.planner, &self.worktrees.repo(), a);
+        let planner = lock(&self.planner).clone();
+        self.log.append(path, &planner, &self.worktrees.repo(), a);
     }
 
     /// One attempt: pick and claim, create the worktree, run. `Err` is the failure to react
     /// to. If the future is dropped on the way (the planner cancelled the call) the
     /// [`Reservation`] removes the placeholder, its record and any worktree already made.
-    #[allow(clippy::result_large_err)]
     pub(super) async fn attempt(
         &self,
         req: &DelegateRequest,
@@ -91,7 +279,7 @@ impl Delegator {
     ) -> Result<Finished, AttemptOutcome> {
         let id = self.next_id();
         let spec = self
-            .reserve(req.provider, req.model.as_deref(), signals, excluded, req.brief.len(), &id, attempt - 1, part)
+            .reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         let reservation = Reservation::new(self, &id);
         let hold = match self.policy.hold(spec.provider, spec.id, req.brief.len()) {
@@ -103,7 +291,7 @@ impl Delegator {
         out
     }
 
-    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_attempt(
         &self,
         req: &DelegateRequest,
@@ -142,8 +330,22 @@ impl Delegator {
             Some(note) => self.policy.outgoing(&format!("{note}\n\n{base}"), spec.provider, spec.id, (self.now)()),
             None => self.policy.outgoing(&base, spec.provider, spec.id, (self.now)()),
         };
-        let (result, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, hold).await;
+        let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, hold).await;
         self.update(&id, |w| w.running = false).await;
+        let result = match ran {
+            Ran::Turn(result) => *result,
+            Ran::Stopped => {
+                if in_place {
+                    self.take(&id).await;
+                } else {
+                    let _ = self.forget(&id).await;
+                }
+                return Err(AttemptOutcome::Stop(format!(
+                    "the person stopped worker {id} ({} {}) from Kael; nothing of its work was kept. Ask them what they want before delegating this again.",
+                    spec.provider, spec.id
+                )));
+            }
+        };
         let wall_ms = started.elapsed().as_millis() as u64;
         let task = worker_task(signals);
         let log = |result: &Result<TurnOutcome, TurnError>, files: &[String], landing: Option<&'static str>| {

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use super::cost;
 use super::row::Row;
 use super::stats::{median, sign_test, wilson};
 
@@ -28,15 +29,23 @@ fn tokens(value: Option<f64>) -> String {
     value.map_or_else(|| "-".into(), |v| format!("{:.1}k", v / 1000.0))
 }
 
+fn usd(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".into(), |v| format!("${v:.2}"))
+}
+
 fn arm_line(arm: &str, rows: &[&Row]) -> String {
     let passed = rows.iter().filter(|r| r.passed).count();
     let (lo, hi) = wilson(passed, rows.len());
     let mut secs: Vec<f64> = rows.iter().map(|r| r.elapsed_s).collect();
     let fresh_in = mean(rows.iter().filter_map(|r| Some(r.input_tokens? - r.cached_input_tokens.unwrap_or(0).min(r.input_tokens?))));
     let out = mean(rows.iter().filter_map(|r| r.output_tokens));
+    let attempts: Vec<_> = rows.iter().flat_map(|r| r.attempts_spent()).collect();
+    let priced = attempts.iter().any(|s| cost::usd(s).is_some());
+    let cost = priced.then(|| cost::total(&attempts).0 / rows.len().max(1) as f64);
+    let partial = rows.iter().filter(|r| r.missing_usage() || cost::total(&r.attempts_spent()).1 > 0).count();
     let no_answer = rows.iter().filter(|r| r.status != "answered").count();
     format!(
-        "| {arm} | {passed}/{} ({:.0}%) | {:.0}–{:.0}% | {:.1} | {} | {} | {no_answer} |\n",
+        "| {arm} | {passed}/{} ({:.0}%) | {:.0}–{:.0}% | {:.1} | {} | {} | {} | {partial} | {no_answer} |\n",
         rows.len(),
         100.0 * passed as f64 / rows.len().max(1) as f64,
         100.0 * lo,
@@ -44,7 +53,30 @@ fn arm_line(arm: &str, rows: &[&Row]) -> String {
         median(&mut secs) / 60.0,
         tokens(fresh_in),
         tokens(out),
+        usd(cost),
     )
+}
+
+/// Each arm's attempts by provider: how many, their tokens and their list-price cost, so a
+/// router's mix shows where its spend went.
+fn by_provider(arm: &str, rows: &[&Row]) -> String {
+    let mut seen: BTreeMap<String, (usize, u64, u64, f64, usize)> = BTreeMap::new();
+    for spent in rows.iter().flat_map(|r| r.attempts_spent()) {
+        let entry = seen.entry(spent.provider.clone()).or_default();
+        entry.0 += 1;
+        entry.1 += spent.fresh_input().unwrap_or(0);
+        entry.2 += spent.output_tokens.unwrap_or(0);
+        match cost::usd(&spent) {
+            Some(d) => entry.3 += d,
+            None => entry.4 += 1,
+        }
+    }
+    let runs = rows.len().max(1) as f64;
+    seen.into_iter()
+        .map(|(provider, (attempts, fresh, output, dollars, unpriced))| {
+            format!("| {arm} | {provider} | {attempts} | {} | {} | {} | {unpriced} |\n", tokens(Some(fresh as f64 / runs)), tokens(Some(output as f64 / runs)), usd(Some(dollars / runs)))
+        })
+        .collect()
 }
 
 /// Paired outcomes of `arm` against `base` on the same task and repetition.
@@ -91,12 +123,17 @@ pub fn render(rows: &[Row], baseline: Option<&str>) -> String {
         return "no runs recorded yet\n".into();
     }
     let base = baseline.map(String::from).or_else(|| arms.iter().find(|a| *a != "auto").cloned()).unwrap_or_else(|| arms[0].clone());
-    let mut out = String::from("## Per arm\n\n| arm | passed | 95% interval | median min | fresh input/run | output/run | no answer |\n|---|---|---|---|---|---|---|\n");
+    let mut out = String::from("## Per arm\n\n| arm | passed | 95% interval | median min | fresh input/run | output/run | list price/run | runs not fully counted | no answer |\n|---|---|---|---|---|---|---|---|---|\n");
     for arm in &arms {
         let mine: Vec<&Row> = rows.iter().filter(|r| &r.arm == arm).collect();
         out.push_str(&arm_line(arm, &mine));
     }
-    out.push_str("\nTokens are per run and not comparable across providers' prices; fresh input leaves cached input out.\n\n## Against the baseline\n\n");
+    out.push_str("\nTokens are per run, over every attempt of every turn, failed ones included; fresh input leaves cached input out. Providers count tokens their own way, so compare arms that mix providers by list price: fresh input and output at each model's listed API price (cached input unpriced). A run not fully counted has an attempt that reported no tokens, or a model with no listed price, so its figures are a floor.\n\n## By provider\n\n| arm | provider | attempts | fresh input/run | output/run | list price/run | unpriced attempts |\n|---|---|---|---|---|---|---|\n");
+    for arm in &arms {
+        let mine: Vec<&Row> = rows.iter().filter(|r| &r.arm == arm).collect();
+        out.push_str(&by_provider(arm, &mine));
+    }
+    out.push_str("\n## Against the baseline\n\n");
     for arm in arms.iter().filter(|a| **a != base) {
         let (both, only_base, only_arm, neither) = pairs(rows, &base, arm);
         let paired = both + only_base + only_arm + neither;

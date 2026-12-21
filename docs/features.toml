@@ -1,5 +1,5 @@
 # The feature map's source of truth, and how feature names are read from it.
-# `jev-code check feature-map` (and `cargo xtask feature-map`) reads this and fails when docs/features.md drifts from `source`.
+# `kael check feature-map` (and `cargo xtask feature-map`) reads this and fails when docs/features.md drifts from `source`.
 source = crates/tui/src/command_table.rs
 pattern = name:\s*"/([a-z0-9-]+)"
 map = docs/features.md

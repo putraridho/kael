@@ -26,7 +26,7 @@ fn the_run_tag_separates_processes_instants_and_instances_and_is_filename_safe()
 #[test]
 fn remove_never_deletes_outside_its_root_whatever_the_record_says() {
     let repo = temp_dir("repo");
-    jev_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "a\nb\nc\nd\ne\n")]);
+    kael_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "a\nb\nc\nd\ne\n")]);
     let base = temp_dir("jail");
     let root = base.join("root");
     std::fs::create_dir_all(&root).unwrap();
@@ -96,7 +96,7 @@ fn golden_delegate_log_row() {
     let log_path = temp_dir("golden-log").join("orchestration.jsonl");
     let r = rig(&[Claude], TaskType::Feature);
     let d = r.d.with_log(Some(log_path.to_string_lossy().into_owned()));
-    let spec = |p, id| jev_catalog::domain::model_table::find(p, id).unwrap();
+    let spec = |p, id| kael_catalog::domain::model_table::find(p, id).unwrap();
     let ok = Ok(TurnOutcome {
         text: "did the piece".into(),
         session_id: None,

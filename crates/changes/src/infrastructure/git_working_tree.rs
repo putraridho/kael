@@ -196,7 +196,9 @@ fn relative_to_root(root: &Path, dir: &Path, raw: &str) -> Option<String> {
     })
 }
 
-/// [`summarize`], then drop what other processes changed during the turn (see [`attribute`]).
+/// [`summarize`], then drop what other processes changed during the turn (see [`attribute`])
+/// and what other conversations claimed meanwhile ([`TurnActivity::others`]), unless this
+/// turn's own edit tools named the file too.
 pub fn summarize_turn(dir: &Path, before: &Snapshot, after: &Snapshot, activity: &TurnActivity) -> Option<ChangeSummary> {
     let repo = open_repo(dir)?;
     let mut summary = summarize_in(&repo, before, after)?;
@@ -206,7 +208,14 @@ pub fn summarize_turn(dir: &Path, before: &Snapshot, after: &Snapshot, activity:
     let written: HashSet<String> = activity.written.iter().filter_map(|w| relative_to_root(root, dir, w)).collect();
     let moved = (before.repo != after.repo).then(|| RepoMove { from: before.repo.clone(), to: after.repo.clone() });
     let opaque = activity.opaque || !activity.reported;
-    let (files, outside) = attribute(std::mem::take(&mut summary.files), &written, opaque, moved);
+    let others: HashSet<String> = activity.others.iter().filter_map(|w| relative_to_root(root, dir, w)).collect();
+    let theirs = |f: &crate::domain::file_change::FileChange| {
+        !written.contains(&f.path) && (others.contains(&f.path) || f.old_path.as_ref().is_some_and(|o| others.contains(o)))
+    };
+    let (claimed, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut summary.files).into_iter().partition(theirs);
+    let (files, mut outside) = attribute(rest, &written, opaque, moved);
+    outside.by_conversations = claimed.len();
+    outside.files.extend(claimed);
     summary.added_stamps.retain(|p, _| files.iter().any(|f| &f.path == p));
     summary.files = files;
     summary.outside = outside;

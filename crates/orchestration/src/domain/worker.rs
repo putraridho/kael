@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use jev_backend::ProviderId;
-use jev_catalog::domain::model_table::ModelSpec;
+use kael_backend::ProviderId;
+use kael_catalog::domain::model_table::ModelSpec;
 
 use super::worker_part::Part;
 

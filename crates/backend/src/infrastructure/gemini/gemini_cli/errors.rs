@@ -28,7 +28,7 @@ pub(super) fn is_third_party_quota(message: &str) -> bool {
 /// Antigravity ACP reports third-party quota exhaustion as plain warning text with
 /// `stopReason: "end_turn"` and no usage or tool calls. Detect that banner so the
 /// turn fails over instead of finishing as a green answer.
-pub(in crate::infrastructure::gemini) fn inline_quota_notice(text: &str) -> bool {
+pub(in crate::infrastructure) fn inline_quota_notice(text: &str) -> bool {
     let trimmed = text.trim();
     if !trimmed.starts_with('⚠') {
         return false;

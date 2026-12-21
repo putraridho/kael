@@ -1,10 +1,10 @@
 //! Circuit breakers: providers that keep failing are paused for a while, across runs.
 
-use jev_backend::{ErrorKind, ProviderId};
+use kael_backend::{ErrorKind, ProviderId};
 use crate::domain::breaker::Admission;
 use crate::domain::readiness::{classify, RetryPolicy};
-use jev_shared::domain::duration_text::format_left;
-use jev_shared::ALL_PROVIDERS;
+use kael_shared::domain::duration_text::format_left;
+use kael_shared::ALL_PROVIDERS;
 
 use super::Runtime;
 

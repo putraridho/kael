@@ -1,19 +1,19 @@
 //! Crash recovery of the turn that was running: while a turn runs, a small marker file in
 //! the state folder names it (`inflight-<pid>.json`); a turn that ends, however it ends,
 //! removes it. A marker whose process is gone is a turn that never got to finish (a crash,
-//! a power cut, `kill -9`), and the next `jev-code` in that folder says so and shows the
+//! a power cut, `kill -9`), and the next `kael` in that folder says so and shows the
 //! prompt, so it is not lost.
 //!
-//! The marker keeps only the redacted first line of the prompt (see [`jev_shared::domain::audit::preview`]).
+//! The marker keeps only the redacted first line of the prompt (see [`kael_shared::domain::audit::preview`]).
 //!
-//! The same marker tells another jev-code or Turnout with the session open that a turn is
+//! The same marker tells another kael or Turnout with the session open that a turn is
 //! running in it, where, and what it is doing now, so only one of them sends at a time.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use jev_shared::domain::utc::utc_stamp;
+use kael_shared::domain::utc::utc_stamp;
 
 const PREFIX: &str = "inflight-";
 
@@ -59,7 +59,7 @@ pub fn begin_in(state_dir: &Path, project: &Path, session: Option<&Path>, surfac
         pid: std::process::id(),
         started_ms: now_ms,
         project: project.to_string_lossy().into_owned(),
-        prompt: jev_shared::domain::audit::preview(prompt),
+        prompt: kael_shared::domain::audit::preview(prompt),
         session: session.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         surface: surface.to_string(),
         doing: String::new(),
@@ -70,7 +70,7 @@ pub fn begin_in(state_dir: &Path, project: &Path, session: Option<&Path>, surfac
 
 fn write(state_dir: &Path, marker: &Marker) {
     if let Ok(text) = serde_json::to_string(marker) {
-        let _ = jev_shared::infrastructure::private_file::write_atomic(&marker_path(state_dir, marker.pid), &text);
+        let _ = kael_shared::infrastructure::private_file::write_atomic(&marker_path(state_dir, marker.pid), &text);
     }
 }
 
@@ -83,7 +83,7 @@ fn read(path: &Path) -> Option<Marker> {
 pub fn doing(state_dir: &Path, step: &str) {
     let path = marker_path(state_dir, std::process::id());
     if let Some(mut marker) = read(&path) {
-        let step = jev_shared::domain::audit::preview(step);
+        let step = kael_shared::domain::audit::preview(step);
         if marker.doing != step {
             marker.doing = step;
             write(state_dir, &marker);
@@ -182,7 +182,7 @@ pub fn written_by_live(pid: u32, written_ms: u64) -> bool {
     {
         let out = std::process::Command::new("ps").args(["-o", "etime=", "-p", &pid.to_string()]).output();
         if let Some(elapsed) = out.ok().and_then(|o| parse_etime(&String::from_utf8_lossy(&o.stdout))) {
-            return !started_after(elapsed, jev_shared::infrastructure::jsonl_log::now_ms(), written_ms);
+            return !started_after(elapsed, kael_shared::infrastructure::jsonl_log::now_ms(), written_ms);
         }
     }
     true
@@ -287,7 +287,7 @@ mod tests {
         assert!(!started_after(995, 1_000_000, 10_000));
         #[cfg(unix)]
         {
-            let now = jev_shared::infrastructure::jsonl_log::now_ms();
+            let now = kael_shared::infrastructure::jsonl_log::now_ms();
             let own = |started_ms| Marker { pid: std::process::id(), started_ms, project: "/p".into(), ..Marker::default() };
             assert!(marker_alive(&own(now)), "a marker this process wrote is alive");
             assert!(!marker_alive(&own(0)), "a marker from long before this process started is not");

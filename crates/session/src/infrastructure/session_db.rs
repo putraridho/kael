@@ -599,7 +599,7 @@ mod tests {
     use super::*;
     use crate::domain::session::Sessions;
     use crate::domain::turn_record::TurnRecord;
-    use jev_shared::ProviderId;
+    use kael_shared::ProviderId;
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("jev-sessdb-{name}-{}", std::process::id()));

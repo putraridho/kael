@@ -11,13 +11,15 @@ impl App {
             FrontMsg::Pick { picker, text } => return self.open_picker(*picker, text),
             FrontMsg::TurnStarted => {
                 self.live_answer = None;
-                self.turn_started_ms = Some(jev_shared::infrastructure::jsonl_log::now_ms());
+                self.turn_started_ms = Some(kael_shared::infrastructure::jsonl_log::now_ms());
                 self.run_rows.clear();
+                self.sub_agents.clear();
                 self.working = Some(Working { label: "thinking".into(), activity: None, started: Instant::now() });
             }
             FrontMsg::TurnEnded => {
                 self.live_answer = None;
                 self.run_rows.clear();
+                self.sub_agents.clear();
                 self.working = None;
                 self.stop_menu = None;
                 self.approval = None;
@@ -31,6 +33,12 @@ impl App {
                 }
             }
             FrontMsg::Run(rows) => self.run_rows = rows,
+            FrontMsg::SubAgent(chip) => {
+                match self.sub_agents.iter_mut().find(|c| c.agent_id == chip.agent_id) {
+                    Some(existing) => *existing = chip,
+                    None => self.sub_agents.push(chip),
+                }
+            }
             FrontMsg::Activity(text) => {
                 if let Some(w) = self.working.as_mut() {
                     w.activity = Some(text);

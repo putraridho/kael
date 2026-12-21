@@ -396,7 +396,7 @@ pub fn decide_rule(title: &str, right: &str, width: usize, lk: &Look) -> String 
     titled(&lk.decide(&caps(title)), &lk.faint(right), Line::DECIDE, width, lk)
 }
 
-/// The header threaded with rules: `JEV ── folder ── branch ───────────── 14:02`. `parts` go
+/// The header threaded with rules: `KAEL ── folder ── branch ───────────── 14:02`. `parts` go
 /// left to right after the brand, each separated by a short rule; `right` sits flush right
 /// after a rule that fills the row.
 pub fn header(brand: &str, parts: &[&str], right: &str, width: usize, lk: &Look) -> String {
@@ -428,15 +428,21 @@ pub fn header(brand: &str, parts: &[&str], right: &str, width: usize, lk: &Look)
 /// The speaker column's width: wide enough for `codex`, `sonnet`, `w12`.
 pub const GUTTER: usize = 7;
 
-/// The widest a run of prose gets, in columns: answers, thoughts and your messages wrap here
-/// on a wide screen, so a line stays readable (the chat column keeps its width).
+/// The widest a block of prose (the answer, narration, reasoning) is laid out, speaker column
+/// included: past about a hundred columns a line is hard to read. Tool rows, the status
+/// flush right and everything else that is not prose keep the full width.
 pub const PROSE_MAX: usize = 100;
 
-/// The width a turn's rows are laid out to on a screen `width` columns wide: the speaker
-/// column and at most [`PROSE_MAX`] columns of text. A step row's status sits flush right
-/// here, under the end of the prose.
+/// The width the prose of a screen `width` columns wide is laid out to: the turn's width, no
+/// wider than [`PROSE_MAX`].
+pub fn prose_width(width: usize) -> usize {
+    turn_width(width).min(PROSE_MAX)
+}
+
+/// The width a turn's rows are laid out to on a screen `width` columns wide. Conversation
+/// text uses the full available width; the speaker gutter is part of that width.
 pub fn turn_width(width: usize) -> usize {
-    width.min(GUTTER + PROSE_MAX)
+    width
 }
 
 /// A block with its speaker in the left column: `you    add retries…`. The speaker is bold ink;
@@ -575,8 +581,8 @@ mod tests {
 
     #[test]
     fn header_threads_parts() {
-        let h = header("jev", &["~/p/jev", "main ±3"], "14:02", 60, &plain());
-        assert!(h.starts_with("JEV ── ~/p/jev ── main ±3 ─"));
+        let h = header("kael", &["~/p/jev", "main ±3"], "14:02", 60, &plain());
+        assert!(h.starts_with("KAEL ── ~/p/jev ── main ±3 ─"));
         assert!(h.ends_with(" 14:02"));
         assert_eq!(display_width(&h), 60);
     }
@@ -586,6 +592,14 @@ mod tests {
         let rows = gutter("codex", &["one".into(), "two".into()], 40, &plain());
         assert_eq!(rows[0], "codex  one");
         assert_eq!(rows[1], "       two");
+    }
+
+    #[test]
+    fn turn_rows_use_the_full_terminal_width() {
+        assert_eq!(turn_width(80), 80);
+        assert_eq!(turn_width(200), 200);
+        assert_eq!(prose_width(80), 80, "a narrow screen keeps its width");
+        assert_eq!(prose_width(200), PROSE_MAX, "prose stops at a readable width while the screen does not");
     }
 
     #[test]

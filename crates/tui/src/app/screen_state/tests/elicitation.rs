@@ -1,5 +1,5 @@
 use super::*;
-use jev_backend::{ElicitationRequest, ElicitationKind, ElicitationField, ElicitationAnswer, ElicitationValue, FieldKind};
+use kael_backend::{ElicitationRequest, ElicitationKind, ElicitationField, ElicitationAnswer, ElicitationValue, FieldKind};
 
 fn question(a: &mut App, fields: bool) -> (oneshot::Receiver<ElicitationAnswer>, Instant) {
     let (reply, rx) = oneshot::channel();
@@ -64,4 +64,29 @@ fn typing_ahead_cannot_answer_and_back_allows_editing() {
     assert!(a.elicitation.as_ref().unwrap().editing());
     assert_eq!(a.elicitation.as_ref().unwrap().editor.text(), "false");
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn multiple_choices_review_edit_and_submit_structured_values() {
+    let mut a = app();
+    let (mut rx, now) = question(&mut a, true);
+    let e = a.elicitation.as_mut().unwrap();
+    let ElicitationKind::Form(fields) = &mut e.request.kind else { panic!() };
+    fields[0].kind = FieldKind::MultiChoice { choices: vec![
+        kael_backend::ElicitationChoice { value: "a,b".into(), label: "First".into() },
+        kael_backend::ElicitationChoice { value: "c".into(), label: "Second".into() },
+    ], min: Some(1), max: Some(2) };
+    e.editor.set("1 1");
+    a.on_key(key(KeyCode::Enter), now);
+    assert!(a.elicitation.as_ref().unwrap().error.is_some());
+    a.elicitation.as_mut().unwrap().editor.set("1 2");
+    a.on_key(key(KeyCode::Enter), now);
+    assert!(rx.try_recv().is_err());
+    a.on_key(key(KeyCode::BackTab), now);
+    assert_eq!(a.elicitation.as_ref().unwrap().editor.text(), "1 2");
+    a.on_key(key(KeyCode::Enter), now);
+    a.on_key(key(KeyCode::Up), now);
+    a.on_key(key(KeyCode::Enter), now);
+    assert_eq!(rx.try_recv().unwrap(), ElicitationAnswer::Accept(vec![("approve".into(),
+        ElicitationValue::Texts(vec!["a,b".into(), "c".into()]))]));
 }

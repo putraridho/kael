@@ -1,9 +1,9 @@
 use super::*;
-use jev_approval::domain::question::{Answer, Question, QuestionOption, QuestionRequest};
+use kael_approval::domain::question::{Answer, Question, QuestionOption, QuestionRequest};
 
 fn question(text: &str, multi: bool) -> Question {
-    let option = |l: &str| QuestionOption { label: l.into(), description: format!("about {l}") };
-    Question { header: "Pick".into(), text: text.into(), options: vec![option("A"), option("B"), option("C")], multi_select: multi }
+    let option = |l: &str| QuestionOption { value: l.into(), label: l.into(), description: format!("about {l}") };
+    Question { id: text.into(), allow_other: true, header: "Pick".into(), text: text.into(), options: vec![option("A"), option("B"), option("C")], multi_select: multi }
 }
 
 /// Opens the card for `questions`; the returned time is past the grace period.
@@ -132,18 +132,31 @@ fn questions_are_asked_in_order_and_answered_together() {
 }
 
 #[test]
-fn ctrl_c_declines_and_stops_the_turn_and_a_withdrawal_leaves_no_answer() {
+fn ctrl_c_cancels_and_stops_the_turn_and_a_withdrawal_leaves_no_answer() {
     let mut a = app();
     let (mut rx, now) = ask(&mut a, vec![question("Which?", false)]);
     let actions = a.on_key(with(KeyCode::Char('c'), KeyModifiers::CONTROL), now);
     assert!(actions.iter().any(|x| matches!(x, Action::Stop)));
-    assert_eq!(rx.try_recv().unwrap(), vec![Answer::Declined]);
+    assert_eq!(rx.try_recv().unwrap(), vec![Answer::Cancelled]);
     assert!(a.asking.is_none());
 
     let (mut rx, _) = ask(&mut a, vec![question("Which?", false)]);
     a.on_front(FrontMsg::QuestionsGone);
     assert!(a.asking.is_none());
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_choice_sends_its_value_and_other_is_absent_when_forbidden() {
+    let mut a = app();
+    let mut q = question("Which?", false);
+    q.allow_other = false;
+    q.options[0].value = "stable-value".into();
+    let (mut rx, now) = ask(&mut a, vec![q]);
+    press(&mut a, now, KeyCode::Char('4'));
+    assert!(!a.asking.as_ref().unwrap().typing);
+    press(&mut a, now, KeyCode::Char('1'));
+    assert_eq!(rx.try_recv().unwrap(), vec![Answer::label("stable-value")]);
 }
 
 #[test]

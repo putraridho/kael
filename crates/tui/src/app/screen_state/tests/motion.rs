@@ -60,7 +60,7 @@ fn each_motion_ends_within_its_time() {
         ("review blink", Box::new(|a: &mut App| a.set_workers(vec![chip("w1", false)], a_now())), motion::blink_time(motion::REVIEW_BLINKS)),
         (
             "limit blink",
-            Box::new(|a: &mut App| a.providers = vec![ProviderChip { name: "claude".into(), used: None, window: None, other: None, cooling: Some("1h".into()), via: None, credit: None }]),
+            Box::new(|a: &mut App| a.providers = vec![ProviderChip { shared: None, name: "claude".into(), used: None, window: None, other: None, cooling: Some("1h".into()), via: None, credit: None }]),
             motion::blink_time(motion::LIMIT_BLINKS),
         ),
         ("mode", Box::new(|a: &mut App| a.mode = Mode::Plan), motion::swap_time(4, 4)),
@@ -119,7 +119,7 @@ fn a_still_screen_never_asks_for_frames() {
 #[test]
 fn an_idle_screen_stays_idle() {
     let mut a = moving();
-    a.providers = vec![ProviderChip { name: "codex".into(), used: Some(40), window: None, other: None, cooling: None, via: None, credit: None }];
+    a.providers = vec![ProviderChip { shared: None, name: "codex".into(), used: Some(40), window: None, other: None, cooling: None, via: None, credit: None }];
     a.set_workers(vec![chip("w1", false)], Instant::now() - Duration::from_secs(10));
     let t0 = Instant::now();
     frames_until_idle(&mut a, t0).expect("settles");

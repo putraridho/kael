@@ -3,7 +3,7 @@ use std::time::Instant;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use jev_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
+use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
 use crate::domain::auxiliary_cooldown::AUXILIARY_COOLDOWN;
 
 use super::golden_rig::{anthropic_answers, jev_answers, Rig};

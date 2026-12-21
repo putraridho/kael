@@ -2,7 +2,7 @@
 //!
 //! Claude Code (and DeepSeek through it) takes a thinking budget from `MAX_THINKING_TOKENS`;
 //! Codex takes `model_reasoning_effort`. Which level a turn gets is decided in
-//! [`jev_turn::domain::effort`]; this file only says what a level means to a CLI.
+//! [`kael_turn::domain::effort`]; this file only says what a level means to a CLI.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effort {

@@ -1,8 +1,8 @@
 //! Small text helpers shared by the formatters: one-line cleaning, plurals, and the
 //! way counts and durations read.
 
-pub use jev_shared::domain::text::one_line;
-pub use jev_shared::domain::wording::{human_count, human_duration};
+pub use kael_shared::domain::text::one_line;
+pub use kael_shared::domain::wording::{human_count, human_duration};
 
 /// A time of day the way a clock on the wall says it: `6:27 PM`, `12:05 AM`.
 pub fn clock_12h(hour: u32, minute: u32) -> String {
@@ -65,7 +65,7 @@ fn local_hour_minute(unix_seconds: u64) -> Option<(u32, u32)> {
     Some((u32::try_from(tm.hour).ok()?, u32::try_from(tm.min).ok()?))
 }
 
-pub use jev_shared::domain::wording::{count, plural};
+pub use kael_shared::domain::wording::{count, plural};
 
 /// `0:42`, `12:05`: how long something has run, from milliseconds.
 pub fn elapsed_clock(ms: u64) -> String {
@@ -85,6 +85,13 @@ pub fn short_worker_id(id: &str) -> String {
         Some((tag, n)) if !tag.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("w{n}"),
         _ => id.to_string(),
     }
+}
+
+/// What to call each of these workers side by side: its short id, or its whole id where
+/// another of them has the same short id (two servers each made a `w1`).
+pub fn worker_names<'a>(ids: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
+    let shorts: Vec<String> = ids.clone().map(short_worker_id).collect();
+    ids.zip(&shorts).map(|(id, short)| if shorts.iter().filter(|s| *s == short).count() > 1 { id.to_string() } else { short.clone() }).collect()
 }
 
 /// A count with thousands set apart: `41203` → `41,203`.
@@ -147,6 +154,13 @@ pub fn looks_like_url(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workers_go_by_short_ids_unless_two_share_one() {
+        let ids = ["wa1_b2_0-1", "wc3_d4_0-1", "wc3_d4_0-2", "odd"];
+        assert_eq!(worker_names(ids.iter().copied()), vec!["wa1_b2_0-1", "wc3_d4_0-1", "w2", "odd"]);
+        assert_eq!(worker_names(["wa1_b2_0-1", "wa1_b2_0-2"].iter().copied()), vec!["w1", "w2"]);
+    }
 
     #[test]
     fn a_clock_reads_like_a_wall_clock() {

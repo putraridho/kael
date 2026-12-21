@@ -88,3 +88,34 @@ async fn a_task_that_dies_is_reported_as_failed() {
     let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t7: ") && text.contains("(no worker): FAILED") && text.contains("stopped unexpectedly"), "{text}");
 }
+
+#[tokio::test]
+async fn a_detached_wait_dropped_while_it_waits_takes_nothing() {
+    let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
+    r.scripts.lock().unwrap().insert(Claude, SLOW);
+    let (d, wt) = (Arc::new(r.d), r.wt);
+    let id = d.start(brief("add a retry"));
+    let waiting = tokio::spawn(Arc::clone(&d).wait_detached(None, None, false));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    waiting.abort();
+    ended(&d, &id).await;
+    assert!(wt.applied.lock().unwrap().is_empty(), "the dropped wait landed nothing");
+    let text = d.wait(None, None, false).await.unwrap();
+    assert!(text.starts_with("task t1: worker ") && text.contains("done, auto-merged"), "the next wait collects it: {text}");
+}
+
+#[tokio::test]
+async fn a_detached_wait_dropped_while_it_lands_finishes_landing() {
+    let (r, _) = tested(rig_on(FakeWorktrees::slow(Duration::from_millis(300)), &[Claude], TaskType::Feature), CheckRun::Passed);
+    let (d, wt) = (Arc::new(r.d), r.wt);
+    let id = d.start(brief("add a retry"));
+    ended(&d, &id).await;
+    let landing = tokio::spawn(Arc::clone(&d).wait_detached(None, None, false));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!landing.is_finished(), "still applying");
+    landing.abort();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(wt.applied.lock().unwrap().len(), 1);
+    assert!(!wt.removed.lock().unwrap().is_empty(), "the landed worker was cleaned up as after any auto-merge");
+    assert!(d.wait(None, None, false).await.unwrap().contains("every task has been collected"));
+}

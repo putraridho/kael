@@ -17,7 +17,7 @@
 //! ```
 
 use crossterm::event::{KeyCode, KeyEvent};
-use jev_backend::infrastructure::skills_registry::Skill;
+use kael_backend::infrastructure::skills_registry::Skill;
 
 use crate::input::editor::Editor;
 use crate::render::extension_view::compact;

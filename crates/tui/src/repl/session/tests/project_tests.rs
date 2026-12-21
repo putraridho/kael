@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::repl::project_cmds;
-use jev_session::domain::context_intelligence::AutoCompact;
-use jev_orchestration::infrastructure::project_kind::Check;
+use kael_session::domain::context_intelligence::AutoCompact;
+use kael_orchestration::infrastructure::project_kind::Check;
 
 /// A rig whose engine saves under a state folder of its own, so notes have somewhere to live.
 fn rig_with_state(name: &str, script: &str) -> Rig {
@@ -16,8 +16,8 @@ fn rig_with_state(name: &str, script: &str) -> Rig {
 
 /// The session as saved under `key`, in the saved-session format.
 fn stored(r: &Rig, key: &std::path::Path) -> String {
-    let saved = jev_session::infrastructure::session_file::load_path(r.repl.engine.dir(), key).unwrap();
-    jev_session::infrastructure::saved_session_wire::render_full(&saved)
+    let saved = kael_session::infrastructure::session_file::load_path(r.repl.engine.dir(), key).unwrap();
+    kael_session::infrastructure::saved_session_wire::render_full(&saved)
 }
 
 #[tokio::test]
@@ -178,7 +178,7 @@ async fn a_full_window_compacts_before_the_next_message_unless_switched_off() {
     send(&mut r, "one").await;
     send(&mut r, "two").await;
     assert!(!r.repl.auto_compact().due(r.repl.context_percent(), 2), "2000 tokens of a large window: not due");
-    let spec = jev_catalog::domain::model_table::models().iter().find(|m| m.provider == ProviderId::Claude).unwrap();
+    let spec = kael_catalog::domain::model_table::models().iter().find(|m| m.provider == ProviderId::Claude).unwrap();
     let mut full = r.repl.log().turns()[1].clone();
     full.route = Some((ProviderId::Claude, spec.id.to_string()));
     full.usage = Some(Usage { input_tokens: 2_400_000, cached_input_tokens: 2_000_000, output_tokens: 10, context_tokens: Some(spec.context_tokens * 95 / 100), ..Usage::default() });
@@ -197,7 +197,7 @@ async fn unknown_context_does_not_display_cumulative_usage_or_auto_compact() {
     let mut fixture = rig("proj-unknown-context", "printf 'FIN:the answer\\n'");
     send(&mut fixture, "one").await;
     send(&mut fixture, "two").await;
-    let spec = jev_catalog::domain::model_table::models().iter().find(|model| model.provider == ProviderId::Claude).unwrap();
+    let spec = kael_catalog::domain::model_table::models().iter().find(|model| model.provider == ProviderId::Claude).unwrap();
     let mut turn = fixture.repl.log().turns()[1].clone();
     turn.route = Some((ProviderId::Claude, spec.id.to_string()));
     turn.usage = Some(Usage { input_tokens: 2_400_000, cached_input_tokens: 2_000_000, output_tokens: 10, context_tokens: Some(spec.context_tokens * 95 / 100), ..Usage::default() });

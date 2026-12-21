@@ -2,7 +2,7 @@
 //! ran (what you sent, which model answered, the tools it used, the answer), so `/resume` and
 //! `-c` bring the conversation back and not only a count of it.
 
-use jev_session::domain::turn_record::TurnRecord;
+use kael_session::domain::turn_record::TurnRecord;
 
 use crate::render::look::{gutter, Look, GUTTER};
 use crate::render::{answer_text, wrap_to_width, Style};
@@ -17,7 +17,7 @@ const TOOL_ROWS: usize = 6;
 /// provider with its model (faint), its steps (`→ Read src/a.rs`) and its answer.
 pub fn history_block(turns: &[TurnRecord], style: Style, width: usize) -> String {
     let lk = Look::new(style);
-    let body = width.saturating_sub(GUTTER).max(1);
+    let body = width.min(crate::render::look::PROSE_MAX).saturating_sub(GUTTER).max(1);
     let skipped = turns.len().saturating_sub(SHOWN_TURNS);
     let mut out: Vec<String> = Vec::new();
     if skipped > 0 {
@@ -43,7 +43,7 @@ pub fn history_block(turns: &[TurnRecord], style: Style, width: usize) -> String
         if !t.ok {
             said.push(lk.alert("✗ did not finish"));
         }
-        out.extend(gutter(&t.provider.to_string(), &said, width, &lk));
+        out.extend(gutter(&crate::render::roles::prose::speaker_name(&t.provider.to_string(), &t.model), &said, width, &lk));
         out.push(String::new());
     }
     while out.last().is_some_and(String::is_empty) {
@@ -61,7 +61,7 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::render::strip_ansi;
-    use jev_shared::ProviderId;
+    use kael_shared::ProviderId;
 
     fn turn(prompt: &str, reply: &str) -> TurnRecord {
         TurnRecord { prompt: prompt.into(), provider: ProviderId::Claude, model: "claude-sonnet-5-5".into(), reply: reply.into(), tools: vec!["Read src/a.rs".into()], ok: true, shown: Default::default() }
@@ -76,13 +76,13 @@ mod tests {
             [
                 "you    fix the bug",
                 "",
-                "claude claude-sonnet-5-5",
+                "sonnet claude-sonnet-5-5",
                 "       → Read src/a.rs",
                 "       Done, it was the cache.",
                 "",
                 "you    and the test",
                 "",
-                "claude claude-sonnet-5-5",
+                "sonnet claude-sonnet-5-5",
                 "       → Read src/a.rs",
                 "       Added.",
             ]

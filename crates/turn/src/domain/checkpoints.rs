@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::snapshot::Stamp;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::snapshot::Stamp;
 
 /// What one turn changed, and the logged turn (counted from 0) it started at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +110,7 @@ impl Checkpoints {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_changes::domain::file_change::{ChangeStatus, FileChange};
+    use kael_changes::domain::file_change::{ChangeStatus, FileChange};
 
     fn changed(paths: &[&str]) -> ChangeSummary {
         ChangeSummary {

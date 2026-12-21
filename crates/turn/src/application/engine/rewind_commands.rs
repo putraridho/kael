@@ -1,11 +1,11 @@
 //! Rewind, restore, redo and fork: going back to just before one of the person's turns, in
 //! this conversation or in a new one, with the files the turns changed.
 
-use jev_changes::application::ports::WorkingTree;
-use jev_changes::application::undo_turn::{undo, undo_keeping};
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::undo_report::{UndoError, UndoReport};
-use jev_session::domain::session::Sessions;
+use kael_changes::application::ports::WorkingTree;
+use kael_changes::application::undo_turn::{undo, undo_keeping};
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::undo_report::{UndoError, UndoReport};
+use kael_session::domain::session::Sessions;
 
 use crate::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 use crate::domain::checkpoints::Checkpoint;
@@ -85,6 +85,7 @@ impl Engine {
                 }
             }
         }
+        self.claim_summaries(taken.iter().map(|t| &t.checkpoint.changes));
         let sessions = self.sessions.clone();
         self.sessions.rewind_to(turn);
         let previous = std::mem::replace(&mut self.previous, self.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string())));
@@ -119,6 +120,7 @@ impl Engine {
             }
             redone.push(one);
         }
+        self.claim_summaries(taken.iter().map(|t| &t.redo));
         let count = taken.len();
         for one in taken.into_iter().rev() {
             self.checkpoints.push(one.checkpoint);
@@ -147,6 +149,7 @@ impl Engine {
                 Err(RewindRefused::Files(e))
             }
             Ok(report) => {
+                self.claim_summaries([&undone.redo]);
                 self.sessions.take_back_undo();
                 if let (Some(prior), Some(reverted)) = (&mut self.quality.prior, undone.reverted) {
                     prior.reverted = reverted;

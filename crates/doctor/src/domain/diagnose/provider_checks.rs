@@ -1,9 +1,9 @@
 //! One check per provider, and the exact steps to get a provider from its state to ready.
 
-use jev_providers::domain::availability::{Availability, State};
-use jev_providers::domain::funding::Funding;
-use jev_providers::domain::login_hints::{install_hint, login_command};
-use jev_shared::ProviderId;
+use kael_providers::domain::availability::{Availability, State};
+use kael_providers::domain::funding::Funding;
+use kael_providers::domain::login_hints::{install_hint, login_command};
+use kael_shared::ProviderId;
 
 use super::{check, steps, Check, Severity};
 
@@ -29,6 +29,7 @@ pub(super) fn provider_check(a: &Availability, env_path: &str, funding: Option<F
         State::NotInstalled => (Severity::Info, format!("{name} is not installed"), fix_steps(a.provider, a.state, env_path)),
         State::NotLoggedIn => (Severity::Warn, format!("{name} is installed but not logged in"), fix_steps(a.provider, a.state, env_path)),
         State::NoKey => (Severity::Warn, format!("{name} has no API key"), fix_steps(a.provider, a.state, env_path)),
+        State::NoPlan => (Severity::Warn, format!("{name} is logged in, but its plan cannot use it"), fix_steps(a.provider, a.state, env_path)),
         State::Unknown => (Severity::Warn, format!("{name}: could not tell if it is usable"), fix_steps(a.provider, a.state, env_path)),
     };
     fix.dedup();
@@ -43,6 +44,9 @@ pub(super) fn provider_id(p: ProviderId) -> &'static str {
         ProviderId::Codex => "provider-codex",
         ProviderId::Gemini => "provider-gemini",
         ProviderId::Grok => "provider-grok",
+        ProviderId::Oathbreaker => "provider-oathbreaker",
+        ProviderId::NanoGpt => "provider-nanogpt",
+        ProviderId::Uncensored => "provider-uncensored",
     }
 }
 
@@ -84,6 +88,7 @@ pub(super) fn fix_steps(provider: ProviderId, state: State, env_path: &str) -> V
         State::Ready => Vec::new(),
         State::NotInstalled => [install_steps(provider), login_steps(provider, env_path)].concat(),
         State::NotLoggedIn | State::NoKey => login_steps(provider, env_path),
+        State::NoPlan => [vec![format!("Upgrade the {provider} plan, or log in with an account whose plan includes it")], login_steps(provider, env_path)].concat(),
         State::Unknown => unknown_steps(provider),
     }
 }
@@ -108,6 +113,11 @@ pub fn login_steps(provider: ProviderId, env_path: &str) -> Vec<String> {
             format!("or set XAI_API_KEY=<key> in {env_path} (billed per token by xAI)"),
         ],
         ProviderId::DeepSeek => vec![format!("Add DEEPSEEK_API_KEY=<key> to {env_path} (billed per token)")],
+        ProviderId::Oathbreaker | ProviderId::NanoGpt => kael_providers::domain::login_hints::uncensored_key_steps(env_path)
+            .into_iter()
+            .filter(|step| kael_providers::domain::login_hints::host_key(provider).is_some_and(|key| step.contains(key)))
+            .collect(),
+        ProviderId::Uncensored => kael_providers::domain::login_hints::uncensored_key_steps(env_path),
     }
 }
 

@@ -98,6 +98,7 @@ fn frame(app: &mut App, style: Style) -> view::Frame {
     let now = Instant::now();
     app.cols = cols;
     app.observe(now);
+    crate::app::panel_mod::feed(app, cols, rows, style);
     if app.fullscreen {
         crate::tty::terminal_guard::set_width_cap(Some(text_width(app).min(view::sheet_room(cols))));
         let (mut frame, pane) = view::render_full(app, cols, rows, now, style);

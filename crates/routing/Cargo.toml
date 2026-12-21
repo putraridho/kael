@@ -1,5 +1,5 @@
 [package]
-name = "jev-routing"
+name = "kael-routing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,16 +10,16 @@ doctest = false
 
 [features]
 # Test helpers other crates' tests use.
-testing = ["jev-catalog/testing", "jev-judgment/testing", "jev-shared/testing"]
+testing = ["kael-catalog/testing", "kael-judgment/testing", "kael-shared/testing"]
 
 [dependencies]
-jev-catalog = { path = "../catalog" }
-jev-judgment = { path = "../judgment" }
-jev-shared = { path = "../shared" }
+kael-catalog = { path = "../catalog" }
+kael-judgment = { path = "../judgment" }
+kael-shared = { path = "../shared" }
 
 [dev-dependencies]
-jev-testkit = { path = "../testkit" }
+kael-testkit = { path = "../testkit" }
 tokio = { workspace = true, features = ["net"] }
-jev-catalog = { path = "../catalog", features = ["testing"] }
-jev-judgment = { path = "../judgment", features = ["testing"] }
-jev-shared = { path = "../shared", features = ["testing"] }
+kael-catalog = { path = "../catalog", features = ["testing"] }
+kael-judgment = { path = "../judgment", features = ["testing"] }
+kael-shared = { path = "../shared", features = ["testing"] }

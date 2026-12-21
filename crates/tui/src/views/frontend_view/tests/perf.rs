@@ -1,5 +1,5 @@
 //! Frame timing for the full screen, as `tests/perf_budget.rs` (`render_cost`) measures it:
-//! `cargo test --release -p jev-tui frontend_view::tests::perf -- --ignored --nocapture`.
+//! `cargo test --release -p kael-tui frontend_view::tests::perf -- --ignored --nocapture`.
 
 use super::*;
 use crate::app::screen_state::{ProviderChip, WorkerChip};
@@ -14,7 +14,7 @@ fn session() -> App {
     a.fullscreen = true;
     a.context = Some(42);
     a.sent = 3;
-    a.providers = ["claude", "codex", "gemini", "grok"].iter().map(|n| ProviderChip { name: (*n).into(), used: Some(40), window: None, other: None, cooling: None, via: None, credit: None }).collect();
+    a.providers = ["claude", "codex", "gemini", "grok"].iter().map(|n| ProviderChip { shared: None, name: (*n).into(), used: Some(40), window: None, other: None, cooling: None, via: None, credit: None }).collect();
     let line = format!("\x1b[38;2;242;239;232m{}\x1b[0m", "words in the conversation ".repeat(10));
     a.show(&vec![line.as_str(); 2_000].join("\n"));
     a.workers = (0..5).map(|i| WorkerChip { id: format!("w{i}"), provider: "codex".into(), model: "gpt-6".into(), running: i % 2 == 0, age_ms: 42_000, tools: 3, activity: Some("cargo test".into()), ..Default::default() }).collect();

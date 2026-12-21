@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 use crate::domain::request_signals::{project_of, similarity};
 use crate::domain::stop_source::StopSource;
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 
 /// Token fields summed into turn records.
 const TOKEN_FIELDS: [&str; 4] =
@@ -64,7 +64,7 @@ struct TurnAgg {
     tools: BTreeMap<String, u32>,
     errors: u32,
     aborted: bool,
-    /// Who stopped the turn, when the jev-orchestrate mod reported a Stop.
+    /// Who stopped the turn, when the kael-orchestrate mod reported a Stop.
     stopped_by: Option<StopSource>,
     last_end_ms: u64,
     /// Background outcome checks still running; the turn is written once they land.
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn cwd_learned_mid_turn_reaches_the_open_turn() {
-        let turns = Turns::new(None, Arc::new(jev_shared::infrastructure::system_host::SystemHost));
+        let turns = Turns::new(None, Arc::new(kael_shared::infrastructure::system_host::SystemHost));
         let usage = Map::new();
         turns.observe("s", Some("p1"), "main", || None, "m", Some("hi"), 1);
         turns.observe("s", Some("p1"), "subagent", || Some("/home/u/app".to_string()), "m", None, 2);
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn one_hour_cache_writes_are_summed_beside_all_writes() {
-        let turns = Turns::new(None, Arc::new(jev_shared::infrastructure::system_host::SystemHost));
+        let turns = Turns::new(None, Arc::new(kael_shared::infrastructure::system_host::SystemHost));
         let usage = json!({"cache_creation_input_tokens": 300, "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 200}});
         let usage = usage.as_object().unwrap();
         turns.observe("s", Some("p1"), "main", || None, "m", Some("hi"), 1);
@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_stop_names_who_sent_it_on_the_sessions_open_turn_only() {
-        let turns = Turns::new(None, Arc::new(jev_shared::infrastructure::system_host::SystemHost));
+        let turns = Turns::new(None, Arc::new(kael_shared::infrastructure::system_host::SystemHost));
         turns.observe("s", Some("p1"), "main", || None, "m", Some("hi"), 1);
         turns.observe("other", Some("p9"), "main", || None, "m", Some("hi"), 1);
         turns.mark_stopped("s", StopSource::Session);
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn turn_stays_open_across_tool_calls_and_closes_on_end_turn() {
-        let turns = Turns::new(None, Arc::new(jev_shared::infrastructure::system_host::SystemHost));
+        let turns = Turns::new(None, Arc::new(kael_shared::infrastructure::system_host::SystemHost));
         let usage = Map::new();
         assert!(turns.observe("s", Some("p1"), "main", || None, "m", Some("hi"), 1).is_some());
         assert!(turns.observe("s", Some("p1"), "main", || None, "m", None, 2).is_none());
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn closed_turn_waits_for_pending_check_and_new_turn_sweeps_the_old() {
-        let turns = Turns::new(None, Arc::new(jev_shared::infrastructure::system_host::SystemHost));
+        let turns = Turns::new(None, Arc::new(kael_shared::infrastructure::system_host::SystemHost));
         let usage = Map::new();
         turns.observe("s", Some("p1"), "main", || None, "m", Some("hi"), 1);
         turns.observe("s", Some("p2"), "main", || None, "m", Some("again"), 2);

@@ -1,6 +1,6 @@
 #[cfg(test)]
 #[macro_use]
-extern crate jev_testkit;
+extern crate kael_testkit;
 
 pub mod application;
 pub mod domain;

@@ -1,6 +1,6 @@
 use super::blocks::{blocks_of, Block, Cell};
 use super::paint::{marker, num, paint_text, tinted};
-use jev_changes::domain::diff_parse::{Hunk, LineKind};
+use kael_changes::domain::diff_parse::{Hunk, LineKind};
 use crate::render::highlight::{Lang, LineState};
 use crate::render::look::Look;
 use crate::render::width::{display_width, pad_to_width, truncate_to_width};

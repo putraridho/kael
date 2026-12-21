@@ -10,14 +10,14 @@
 
 use std::time::Duration;
 
-use jev_approval::domain::mode::Mode;
-use jev_backend::{self as backend, Event, TurnRequest};
-use jev_catalog::domain::model_table::ModelSpec;
-use jev_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource};
-use jev_shared::{Measurement, Usage};
+use kael_approval::domain::mode::Mode;
+use kael_backend::{self as backend, Event, TurnRequest};
+use kael_catalog::domain::model_table::ModelSpec;
+use kael_session::domain::session_name::{clean_generated_name, naming_request, provisional_name, NameSource};
+use kael_shared::{Measurement, Usage};
 
 use crate::application::guards::TurnFacts;
-use crate::domain::naming_model::naming_candidates;
+use crate::domain::naming_model::{naming_candidates, NAMING_REASON};
 use super::Engine;
 
 /// A naming attempt that has not answered by then is dropped and the next model is tried.
@@ -74,7 +74,7 @@ impl Engine {
             }
         }
         let request = naming_request(&first_message, &first_answer);
-        let candidates = self.naming_candidates(&request);
+        let candidates = if self.sessions.providers_used().iter().any(|p| p.is_uncensored_host()) { Vec::new() } else { self.naming_candidates(&request) };
         if candidates.is_empty() {
             self.save_quietly();
             return Naming::NoModel;
@@ -114,7 +114,7 @@ impl Engine {
         let now = (self.now)();
         let sent = self.guards.outgoing(request, spec.provider, spec.id, now).prompt;
         let mut cli = (self.backend_factory)(spec.provider);
-        cli.set_effort(jev_backend::Effort::Low);
+        cli.set_effort(kael_backend::Effort::Low);
         let req = TurnRequest {
             dir: self.host.temp_dir(),
             model: spec.id.to_string(),
@@ -155,7 +155,7 @@ impl Engine {
 
     /// A naming request is an attempt like any other in the turn log, so its cost and its
     /// failures are seen; its reason says what it was.
-    fn log_naming(&self, spec: &ModelSpec, result: &Result<jev_backend::TurnOutcome, jev_backend::TurnError>, wall_ms: u64) {
+    fn log_naming(&self, spec: &ModelSpec, result: &Result<kael_backend::TurnOutcome, kael_backend::TurnError>, wall_ms: u64) {
         let Some(path) = &self.turn_log else { return };
         let row = crate::application::ports::AttemptRow {
             provider: spec.provider,
@@ -170,10 +170,9 @@ impl Engine {
             orchestrated: false,
             cancelled: false,
             notes: &[],
+            surface: self.surface,
+            trial: Default::default(),
         };
         self.turn_log_writer.append(path, &row);
     }
 }
-
-/// The reason a naming request is logged under.
-pub const NAMING_REASON: &str = "naming the session";

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::availability::{Availability, State};
-use jev_backend::ProviderId;
-use jev_shared::ALL_PROVIDERS;
+use kael_backend::ProviderId;
+use kael_shared::ALL_PROVIDERS;
 
 /// How long a probe answer may be reused.
 pub const TTL_MS: u64 = 10 * 60 * 1000;
@@ -33,6 +33,7 @@ enum StateWire {
     NotInstalled,
     NotLoggedIn,
     NoKey,
+    NoPlan,
     Unknown,
 }
 
@@ -43,6 +44,7 @@ impl From<State> for StateWire {
             State::NotInstalled => Self::NotInstalled,
             State::NotLoggedIn => Self::NotLoggedIn,
             State::NoKey => Self::NoKey,
+            State::NoPlan => Self::NoPlan,
             State::Unknown => Self::Unknown,
         }
     }
@@ -55,6 +57,7 @@ impl From<StateWire> for State {
             StateWire::NotInstalled => Self::NotInstalled,
             StateWire::NotLoggedIn => Self::NotLoggedIn,
             StateWire::NoKey => Self::NoKey,
+            StateWire::NoPlan => Self::NoPlan,
             StateWire::Unknown => Self::Unknown,
         }
     }
@@ -79,7 +82,7 @@ struct CacheFile {
 
 /// Where the cache lives, when there is a state directory.
 pub fn default_path() -> Option<PathBuf> {
-    jev_shared::infrastructure::jsonl_log::state_dir().map(|d| d.join(FILE_NAME))
+    kael_shared::infrastructure::jsonl_log::state_dir().map(|d| d.join(FILE_NAME))
 }
 
 /// Whether the user turned the cache off with `JEV_PROBE_CACHE=off`.
@@ -99,6 +102,9 @@ pub fn fingerprint(lookup: &dyn Fn(&str) -> Option<String>) -> u64 {
     }
     lookup("DEEPSEEK_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
     lookup("XAI_API_KEY").is_some_and(|k| !k.trim().is_empty()).hash(&mut h);
+    for host in kael_catalog::domain::uncensored::HOSTS {
+        kael_catalog::domain::uncensored::key_of(*host, lookup).is_some().hash(&mut h);
+    }
     h.finish()
 }
 
@@ -132,7 +138,7 @@ pub fn save(path: &Path, now_ms: u64, fingerprint: u64, avail: &[Availability]) 
         .map(|a| Entry { provider: a.provider.as_str().to_string(), state: a.state.into(), plan: a.plan.clone(), models: a.models.clone(), detail: a.detail.clone(), verified: a.verified })
         .collect();
     let Ok(text) = serde_json::to_string(&CacheFile { saved_ms: now_ms, fingerprint, entries }) else { return };
-    let _ = jev_shared::infrastructure::private_file::write_atomic(path, &text);
+    let _ = kael_shared::infrastructure::private_file::write_atomic(path, &text);
 }
 
 #[cfg(test)]

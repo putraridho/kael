@@ -91,7 +91,7 @@ impl History {
             let fresh = std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true);
             if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
                 let header = if fresh { format!("{V2}\n") } else { String::new() };
-                let _ = f.write_all(format!("{header}{}\n", escape(&jev_shared::domain::redact::redact(line))).as_bytes());
+                let _ = f.write_all(format!("{header}{}\n", escape(&kael_shared::domain::redact::redact(line))).as_bytes());
             }
         }
     }
@@ -203,7 +203,7 @@ mod tests {
         let typed = "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 and AKIAIOSFODNN7EXAMPLE";
         h.remember(typed);
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(!text.contains("ghp_abc") && !text.contains("AKIAIOSFODNN7EXAMPLE") && text.contains(jev_shared::domain::redact::MASK), "{text}");
+        assert!(!text.contains("ghp_abc") && !text.contains("AKIAIOSFODNN7EXAMPLE") && text.contains(kael_shared::domain::redact::MASK), "{text}");
         assert_eq!(h.older("").as_deref(), Some(typed), "recalled as typed in this session");
         let _ = std::fs::remove_dir_all(&dir);
     }

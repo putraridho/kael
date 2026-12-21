@@ -34,9 +34,39 @@ pub(super) fn exec_item(item: &Value) -> Value {
             "result": content_text(&item["contentItems"]),
         }),
         Some("webSearch") => json!({"type": "web_search", "query": item["query"], "status": status}),
-        Some("collabAgentToolCall") => json!({"type": "spawn_agent", "prompt": item["prompt"], "status": status}),
+        Some("collabAgentToolCall") => collab_agent_item(item, status),
         _ => Value::Null,
     }
+}
+
+/// Codex's own multi-agent tool calls (`spawnAgent`, `wait`, `closeAgent`, ...): kept as its
+/// own exec-shaped type so `stream_events` can tell one agent's steps apart and show what it
+/// actually reported, instead of collapsing every call to the same `spawn_agent <prompt>` row.
+///
+/// VERIFIED against installed codex-cli 0.177.4 app-server (2026-12-17), a real spawned agent:
+/// `item["tool"]` is `spawnAgent`/`wait`/`closeAgent` (camelCase, [`CollabAgentTool`] in the
+/// server's own schema); `item["receiverThreadIds"]` is empty on a spawn's own `item/started`
+/// (the new agent's id is assigned only once the spawn call itself completes) but already
+/// carries the known id when `wait` or `closeAgent` starts. `item["agentsStates"]` keys the
+/// agent's own status (`pendingInit`/`running`/`completed`/`errored`/`interrupted`/`shutdown`/
+/// `notFound`, [`CollabAgentStatus`]) and its own final `message` by that id; this is the
+/// agent's real reply (a `wait` call's completed item is where a sub-agent's full report
+/// first appears) and is read here instead of the (absent, for this item kind) `result`/
+/// `output` fields `stream_events` reads for other tool kinds.
+fn collab_agent_item(item: &Value, status: &'static str) -> Value {
+    let agent_id = item["receiverThreadIds"][0].as_str().map(String::from);
+    let states = item["agentsStates"].as_object();
+    let state = agent_id.as_deref().and_then(|id| states.and_then(|s| s.get(id)));
+    json!({
+        "type": "collab_agent_tool_call",
+        "tool": item["tool"],
+        "agent_id": agent_id,
+        "model": item["model"],
+        "prompt": item["prompt"],
+        "status": status,
+        "agent_status": state.and_then(|s| s["status"].as_str()),
+        "agent_message": state.and_then(|s| s["message"].as_str()),
+    })
 }
 
 /// The exec spelling of an item's status. A declined command or patch did not run, so it is

@@ -8,6 +8,9 @@ use super::outcome::Finished;
 use super::{lock, Delegator};
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
 
+/// What [`Delegator::wait`] says when nothing is left to collect.
+const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task has been collected";
+
 /// A delegation running in the background ([`Delegator::start`]).
 pub(super) struct Task {
     pub(super) started_ms: u64,
@@ -25,6 +28,14 @@ impl Task {
     pub(super) fn into_finished(self) -> Finished {
         lock(&self.outcome).take().unwrap_or_else(|| Finished::done(DelegateResult::failed("the delegated task stopped unexpectedly".into(), vec![])))
     }
+}
+
+/// Background tasks by state ([`Delegator::task_counts`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub running: usize,
+    /// Ended, and not yet collected by a `wait`.
+    pub uncollected: usize,
 }
 
 /// What `wait` found for one task it was asked about.
@@ -61,14 +72,39 @@ impl Delegator {
         task_id(n)
     }
 
+    /// How many background tasks are still running, and how many ended and wait to be
+    /// collected: what a host that outlives its planner needs to know before it exits.
+    pub fn task_counts(&self) -> TaskCounts {
+        let tasks = lock(&self.tasks);
+        let ended = tasks.values().filter(|t| t.ended()).count();
+        TaskCounts { running: tasks.len() - ended, uncollected: ended }
+    }
+
     /// Wait for background tasks (`ids`, or every one not yet collected) to end, at most
     /// `timeout` when given, then land and report each that ended. When `any` is true, returns
     /// as soon as at least one wanted task has ended. Each task is collected once; the ones
     /// still running are listed.
     pub async fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
+        match self.wait_for(ids, timeout, any).await? {
+            Some(wanted) => Ok(self.collect(wanted, timeout).await),
+            None => Ok(NOTHING_TO_WAIT_FOR.into()),
+        }
+    }
+
+    /// [`Self::wait`], with the collecting done apart from the caller: a caller dropped
+    /// while it waits (its planner left) takes nothing, and one dropped while the results
+    /// are collected cannot stop a worker's patch halfway onto the main tree.
+    pub async fn wait_detached(self: Arc<Self>, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
+        let Some(wanted) = self.wait_for(ids, timeout, any).await? else { return Ok(NOTHING_TO_WAIT_FOR.into()) };
+        tokio::spawn(async move { self.collect(wanted, timeout).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
+    }
+
+    /// Wait as [`Self::wait`] says and take nothing: the tasks to collect, or `None` when
+    /// every task has been collected already.
+    async fn wait_for(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<Option<Vec<u64>>, String> {
         let wanted = self.wanted_tasks(ids)?;
         if wanted.is_empty() {
-            return Ok("no delegated tasks to wait for: every task has been collected".into());
+            return Ok(None);
         }
         let receivers: Vec<_> = {
             let tasks = lock(&self.tasks);
@@ -110,6 +146,11 @@ impl Delegator {
                 }
             }
         }
+        Ok(Some(wanted))
+    }
+
+    /// Take every ended task of `wanted` and report it, and say which still run.
+    async fn collect(&self, wanted: Vec<u64>, timeout: Option<Duration>) -> String {
         let mut blocks: Vec<String> = Vec::new();
         let mut running: Vec<String> = Vec::new();
         for n in wanted {
@@ -127,17 +168,17 @@ impl Delegator {
                     blocks.push(format!("task {}: {}", task_id(n), result.render()));
                 }
                 Collected::Running { started_ms } => {
-                    let took = jev_shared::domain::wording::human_duration((self.now)().saturating_sub(started_ms));
+                    let took = kael_shared::domain::wording::human_duration((self.now)().saturating_sub(started_ms));
                     running.push(format!("{} (running for {took})", task_id(n)));
                 }
                 Collected::Gone => blocks.push(format!("task {}: already collected by another wait", task_id(n))),
             }
         }
         if !running.is_empty() {
-            let waited = timeout.map_or(String::new(), |t| format!(" after {}", jev_shared::domain::wording::human_duration(t.as_millis() as u64)));
+            let waited = timeout.map_or(String::new(), |t| format!(" after {}", kael_shared::domain::wording::human_duration(t.as_millis() as u64)));
             blocks.push(format!("Still running{waited}: {}. Call wait again to collect them.", running.join(", ")));
         }
-        Ok(blocks.join("\n\n"))
+        blocks.join("\n\n")
     }
 
     /// The task numbers `ids` names, each once, or every uncollected task when `None`.

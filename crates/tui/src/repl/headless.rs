@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::repl::session::turn_race::{run_turn, Interrupt, TurnEnd};
 use crate::repl::session::Repl;
 use crate::app::headless_output::{JsonResult, OutputFormat};
-use jev_turn::domain::schedule::Repeat;
+use kael_turn::domain::schedule::Repeat;
 use crate::views::status_facts as views;
 
 /// Waits for a delay; the real one sleeps, a test's returns at once.
@@ -34,7 +34,7 @@ impl Repl {
             if code == 130 || repeat.times.is_some_and(|t| run >= t) {
                 return code;
             }
-            let Some(delay) = repeat.schedule.delay_from(jev_shared::infrastructure::jsonl_log::now_ms() / 1000) else {
+            let Some(delay) = repeat.schedule.delay_from(kael_shared::infrastructure::jsonl_log::now_ms() / 1000) else {
                 self.console.err(&format!("  {} the schedule never fires again", Notice::NeedsYou.paint(style)));
                 return code;
             };

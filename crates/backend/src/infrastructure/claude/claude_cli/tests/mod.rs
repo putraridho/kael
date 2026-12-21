@@ -14,6 +14,7 @@ mod question_wire;
 mod stream_events;
 mod stream_input;
 mod perf;
+mod steered_run;
 
 
 const TURN1: &str = fixture!("claude/turn1.jsonl");
@@ -31,11 +32,13 @@ fn backend() -> ClaudeBackend {
         bin: "claude".into(),
         provider: ProviderId::Claude,
         env: vec![],
+        route: None,
         allowed_tools: None,
         builtin_tools: builtin_tools::BuiltinTools::All,
         mcp_config: None,
         mcp_name: None,
         interactive: false,
+        steering: false,
         questions: false,
         streaming: false,
         effort: None,
@@ -57,7 +60,7 @@ fn req(session: Option<&str>) -> TurnRequest {
 
 fn attachment() -> McpAttachment {
     McpAttachment {
-        name: "jev".into(),
+        name: "kael".into(),
         command: "/bin/delegate_mcp".into(),
         args: vec!["--dir".into(), "/repo".into()],
         config_path: "/state/mcp.json".into(),

@@ -1,19 +1,19 @@
 //! `/cache` and `/effort`: the cache dashboard and the reasoning-effort setting. Pure
-//! wording lives in [`jev_turn::domain::cache`], [`jev_routing::domain::warm_cache`] and [`jev_turn::domain::effort`]; this maps them onto the session.
+//! wording lives in [`kael_turn::domain::cache`], [`kael_routing::domain::warm_cache`] and [`kael_turn::domain::effort`]; this maps them onto the session.
 
 use crate::repl::session::Repl;
-use jev_backend::ProviderId;
-use jev_routing::domain::warm_cache::{self, WarmCache};
-use jev_shared::domain::wording::human_count;
+use kael_backend::ProviderId;
+use kael_routing::domain::warm_cache::{self, WarmCache};
+use kael_shared::domain::wording::human_count;
 use crate::render::look::{menu_top, section, Look};
 use crate::render::truncate_to_width;
 use crate::render::sheet;
 use crate::render::text::count;
-use jev_turn::domain::cache::{by_provider, per_turn, MissCause, TurnCache};
-use jev_session::domain::session_log::SessionLog;
-use jev_catalog::domain::model_table as catalog;
-use jev_turn::domain::effort;
-use jev_turn::domain::effort::EffortSetting;
+use kael_turn::domain::cache::{by_provider, per_turn, MissCause, TurnCache};
+use kael_session::domain::session_log::SessionLog;
+use kael_catalog::domain::model_table as catalog;
+use kael_turn::domain::effort;
+use kael_turn::domain::effort::EffortSetting;
 
 impl Repl {
     /// `/cache`.
@@ -25,7 +25,7 @@ impl Repl {
     /// Providers with at least one model that can run now.
     fn ready_providers(&self) -> Vec<ProviderId> {
         let usable = self.engine.runtime.usable(self.now());
-        jev_shared::ALL_PROVIDERS.into_iter().filter(|p| catalog::models().iter().any(|m| m.provider == *p && usable.contains(m))).collect()
+        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| catalog::models().iter().any(|m| m.provider == *p && usable.contains(m))).collect()
     }
 
     /// `/effort` with no argument shows the setting; with one, sets it.
@@ -88,10 +88,10 @@ fn dashboard(log: &SessionLog, warm: Option<&WarmCache>, now_ms: u64, lk: &Look,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_routing::domain::cache_facts::CacheKey;
-    use jev_shared::Usage;
-    use jev_session::domain::session_log::TurnRecord;
-    use jev_session::domain::turn_status::TurnStatus;
+    use kael_routing::domain::cache_facts::CacheKey;
+    use kael_shared::Usage;
+    use kael_session::domain::session_log::TurnRecord;
+    use kael_session::domain::turn_status::TurnStatus;
 
     fn usage(input: u64, cached: u64) -> Usage {
 Usage { input_tokens: input, cached_input_tokens: cached, output_tokens: 1, context_tokens: None, ..Usage::default() }

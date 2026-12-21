@@ -1,5 +1,5 @@
 use super::*;
-use jev_backend::Measurement;
+use kael_backend::Measurement;
 use crate::application::ports::BudgetHold;
 
 #[derive(Default)]
@@ -58,18 +58,18 @@ impl WorkerPolicy for MeteredPolicy {
         OpenPolicy.outgoing(prompt, provider, model, now_ms)
     }
 
-    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool) -> jev_backend::TurnRequest {
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool) -> kael_backend::TurnRequest {
         OpenPolicy.request(dir, model, prompt, read_only)
     }
 
-    fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn jev_backend::Approver> {
+    fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn kael_backend::Approver> {
         OpenPolicy.approver(dir, read_only)
     }
 }
 
 fn policy_rig(ready: &[ProviderId], policy: Arc<MeteredPolicy>) -> Rig {
     let mut rig = rig(ready, TaskType::Feature);
-    *lock(&rig.d.runtime) = Runtime::for_tests(jev_shared::ALL_PROVIDERS.iter().map(|provider| availability(*provider, ready.contains(provider))).collect());
+    *lock(&rig.d.runtime) = Runtime::for_tests(kael_shared::ALL_PROVIDERS.iter().map(|provider| availability(*provider, ready.contains(provider))).collect());
     rig.scripts.lock().unwrap().insert(DeepSeek, OK);
     rig.d.policy = policy;
     rig

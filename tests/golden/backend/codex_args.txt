@@ -1,31 +1,31 @@
 # masked: the jev version
 === fresh
 ["app-server","--disable","goals"]
-{"id":1,"method":"initialize","params":{"clientInfo":{"name":"jev-code","title":"jev-code","version":"<version>"}}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
 {"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}
 === fresh_with_images
 ["app-server","--disable","goals"]
-{"id":1,"method":"initialize","params":{"clientInfo":{"name":"jev-code","title":"jev-code","version":"<version>"}}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
 {"id":2,"method":"thread/start","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"},{"path":"/tmp/proj/shot.png","type":"localImage"},{"path":"/tmp/shot 10,30.png","type":"localImage"}],"threadId":"t"}}
 === resumed
 ["app-server","--disable","goals"]
-{"id":1,"method":"initialize","params":{"clientInfo":{"name":"jev-code","title":"jev-code","version":"<version>"}}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
 {"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}
 === resumed_plan
 ["app-server","--disable","goals"]
-{"id":1,"method":"initialize","params":{"clientInfo":{"name":"jev-code","title":"jev-code","version":"<version>"}}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
 {"id":2,"method":"thread/resume","params":{"approvalPolicy":"never","approvalsReviewer":"user","cwd":"/tmp/proj","model":"gpt-x","sandbox":"read-only","threadId":"thread-1"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}
 === resumed_with_mcp
 ["app-server","--disable","goals"]
-{"id":1,"method":"initialize","params":{"clientInfo":{"name":"jev-code","title":"jev-code","version":"<version>"}}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}
 {"method":"initialized"}
-{"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"mcp_servers":{"jev":{"args":["--dir","/repo"],"command":"/bin/delegate_mcp","default_tools_approval_mode":"approve","tool_timeout_sec":3600}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
+{"id":2,"method":"thread/resume","params":{"approvalPolicy":"on-request","approvalsReviewer":"user","config":{"mcp_servers":{"kael":{"args":["--dir","/repo"],"command":"/bin/delegate_mcp","default_tools_approval_mode":"approve","tool_timeout_sec":3600}}},"cwd":"/tmp/proj","model":"gpt-x","sandbox":"workspace-write","threadId":"thread-1"}}
 {"id":3,"method":"turn/start","params":{"input":[{"text":"hi","text_elements":[],"type":"text"}],"threadId":"t"}}

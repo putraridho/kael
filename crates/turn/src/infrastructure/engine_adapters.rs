@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use jev_backend::idle_timeout_from_env;
-use jev_backend::infrastructure::claude::claude_cli::mcp_config::write_mcp_config;
-use jev_providers::infrastructure::backend_factory::session_backend_for;
-use jev_session::infrastructure::session_file::DbSessions;
-use jev_shared::infrastructure::system_host::SystemHost;
+use kael_backend::idle_timeout_from_env;
+use kael_backend::infrastructure::claude::claude_cli::mcp_config::write_mcp_config;
+use kael_providers::infrastructure::backend_factory::session_backend_for;
+use kael_session::infrastructure::session_file::DbSessions;
+use kael_shared::infrastructure::system_host::SystemHost;
 use crate::application::ports::Adapters;
 
 use super::git_status::git_status_short;
@@ -24,10 +24,10 @@ pub fn real() -> Adapters {
         write_mcp: Box::new(write_mcp_config),
         host: Arc::new(SystemHost),
         sessions: Arc::new(DbSessions),
-        path_facts: Arc::new(jev_approval::infrastructure::path_facts::SystemPathFacts),
-        remembered_rules: Arc::new(jev_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { host: Arc::new(SystemHost) }),
+        path_facts: Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts),
+        remembered_rules: Arc::new(kael_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { host: Arc::new(SystemHost) }),
         privacy_audit: Arc::new(super::privacy_audit::FilePrivacyAudit),
         usage_ledger: Arc::new(super::usage_ledger_file::FileUsageLedger),
-        liveness: Arc::new(jev_orchestration::infrastructure::process_liveness::ProcLiveness),
+        liveness: Arc::new(kael_orchestration::infrastructure::process_liveness::ProcLiveness),
     }
 }

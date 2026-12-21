@@ -1,7 +1,7 @@
 # Linux development environment. See "Develop in Docker" in docs/guide.md.
 
 x-dev: &dev
-  image: jev-switch-dev
+  image: kael-dev
   # Only `dev` builds the image; the others reuse it rather than racing to build it too.
   pull_policy: never
   init: true
@@ -10,7 +10,7 @@ x-dev: &dev
     # Linux build output and packages stay out of the host's own directories.
     - target:/work/target
     - cargo-registry:/usr/local/cargo/registry
-    - ${HOME}/.jev-router.env:/home/dev/.jev-router.env:ro
+    - ${HOME}/.kael.env:/home/dev/.kael.env:ro
 
 services:
   # A shell with every toolchain: `docker compose run --rm dev`.

@@ -6,8 +6,8 @@
 //! never used while the ask holds, unless a stronger ask names it: "use opus" for one turn
 //! runs Opus even when the session said "never use claude", and Sonnet stays ruled out.
 
-use jev_catalog::domain::model_table::models;
-use jev_shared::ProviderId;
+use kael_catalog::domain::model_table::models;
+use kael_shared::ProviderId;
 
 use crate::domain::decide::Pin;
 use crate::domain::prompt_route::{named, runs, Asks, Avoided, PromptRoute};
@@ -97,7 +97,7 @@ impl RouteIntent {
         Self { session: session.asks().clone(), ..Self::default() }
     }
 
-    /// A message read on its own, with no session around it (jev-claude's gateway): what it
+    /// A message read on its own, with no session around it (kael-claude's gateway): what it
     /// asks for later turns holds for this one too.
     pub fn of_message(read: PromptRoute) -> Self {
         let mut session = SessionAsks::default();
@@ -148,7 +148,7 @@ impl RouteIntent {
         }
         let ruled_out = match standing {
             Pin::Auto => false,
-            Pin::Provider(p) => models().iter().filter(|m| m.provider == *p).all(|m| self.rules_out(m.provider, m.id)),
+            Pin::Provider(p) => crate::domain::prompt_route::every_model_of(*p).all(|id| self.rules_out(*p, id)),
             Pin::Model(p, id) => self.rules_out(*p, id),
         };
         ruled_out.then_some(Pin::Auto)

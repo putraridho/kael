@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use jev_shared::infrastructure::git_guard::no_repo_programs;
+use kael_shared::infrastructure::git_guard::no_repo_programs;
 
 /// The branches a pull request is never opened from.
 const TRUNKS: [&str; 3] = ["main", "master", "trunk"];
@@ -102,7 +102,7 @@ pub fn compact_excerpt(text: &str, budget: usize) -> String {
 }
 
 /// `/compact`: what the agent is asked to do, read-only.
-pub fn compact_prompt(focus: Option<&str>, sessions: &jev_session::domain::session::Sessions) -> String {
+pub fn compact_prompt(focus: Option<&str>, sessions: &kael_session::domain::session::Sessions) -> String {
     let mut prompt = "Summarise our conversation so far so it can continue in a fresh session that sees only your \
 summary. Keep: the goal, decisions made and why, what was changed (files and what in them), what was tried and failed, \
 open questions, and the next steps. Keep exact names, paths, commands and error messages. Be complete but dense. Do not \

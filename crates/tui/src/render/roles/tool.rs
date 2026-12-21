@@ -8,12 +8,13 @@ use crate::render::style::Style;
 use crate::render::text::one_line;
 use crate::render::width::{clamp_width, display_width, truncate_to_width};
 
-/// A tool's name as a person reads it: an MCP tool `mcp__jev__delegate` is the worker
-/// delegation, `Delegate`; another server's `mcp__srv__tool` is `srv·tool`.
+/// A tool's name as a person reads it: an MCP tool `mcp__kael__delegate` (`mcp__jev__delegate`
+/// in sessions from before the rename) is the worker delegation, `Delegate`; another server's
+/// `mcp__srv__tool` is `srv·tool`.
 pub fn display_tool(name: &str) -> String {
     let unadorned = name.strip_prefix("mcp__").unwrap_or(name);
     let (server, tool) = unadorned.split_once("__").unwrap_or(("", unadorned));
-    if server == "jev" || tool == "delegate" {
+    if server == "kael" || server == "jev" || tool == "delegate" {
         let mut c = tool.chars();
         return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default().replace('_', " ");
     }

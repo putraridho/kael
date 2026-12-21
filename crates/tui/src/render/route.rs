@@ -4,7 +4,7 @@
 use crate::render::look::Look;
 use crate::render::style::Style;
 
-pub use jev_turn::domain::route_facts::RouteFacts;
+pub use kael_turn::domain::route_facts::RouteFacts;
 
 struct ParsedReason {
     task: Option<String>,
@@ -138,6 +138,34 @@ pub fn short_reason(reason: &str) -> String {
     [p.task.unwrap_or_default(), p.why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
+/// Whether a turn's route is worth a row of its own in the conversation: the first one, a
+/// different model or provider than the turn before, a lower tier, or a reason that says
+/// something went out of the ordinary (steered off a plan, a model that could not serve,
+/// orchestration). A turn that simply stays on the same model says nothing; `/why` has the
+/// decision for it.
+pub fn worth_announcing(previous: Option<&RouteFacts>, f: &RouteFacts) -> bool {
+    let Some(before) = previous else { return true };
+    if before.provider != f.provider || before.model != f.model || f.switched_provider || f.dropped_tier {
+        return true;
+    }
+    let reason = f.reason.to_ascii_lowercase();
+    let asked_once = reason.contains("as you asked") && !reason.contains("(this session)");
+    asked_once || reason.contains("back to automatic") || ["steered off", "unavailable", "failed", "cannot serve", "orchestrat", "ignored"].iter().any(|word| reason.contains(word))
+}
+
+/// The most clauses of a route's reason one row shows; `/why` has the rest.
+pub const ROUTE_CLAUSES: usize = 2;
+
+/// A route's reason cut to its task and [`ROUTE_CLAUSES`] clauses (`explain · first turn`), the rest left to
+/// `/why`: `feature · switched from claude · /why`.
+pub fn brief_reason(reason: &str) -> String {
+    let parts: Vec<&str> = reason.split(" · ").collect();
+    if parts.len() <= ROUTE_CLAUSES + 1 {
+        return reason.to_string();
+    }
+    format!("{} · /why", parts[..=ROUTE_CLAUSES].join(" · "))
+}
+
 /// The one-line route announcement, a quiet faint line: `→ codex · gpt-6-luna   simple_edit ·
 /// pinned`. The provider is named in secondary, never coloured; the rest is faint.
 pub fn route_line(f: &RouteFacts, style: Style) -> String {
@@ -258,5 +286,38 @@ mod tests {
         assert!(s.contains(&lk.secondary("codex")), "named, not coloured: {s:?}");
         assert!(s.contains(&lk.faint("explain · first turn")), "{s:?}");
         assert_eq!(strip_ansi(&s), route_line(&f, OFF));
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::*;
+
+    fn facts(provider: &str, model: &str, reason: &str) -> RouteFacts {
+        RouteFacts { provider: provider.into(), model: model.into(), reason: reason.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn only_a_route_that_says_something_is_announced() {
+        let warm = facts("claude", "sonnet", "task: docs (0.9) → claude sonnet; same task, warm session (same provider)");
+        assert!(worth_announcing(None, &warm), "the first turn");
+        assert!(!worth_announcing(Some(&warm), &warm), "the same model again");
+        assert!(worth_announcing(Some(&warm), &facts("claude", "opus", "upgrade within claude")), "another model");
+        assert!(worth_announcing(Some(&warm), &facts("codex", "gpt", "x")), "another provider");
+        assert!(worth_announcing(Some(&warm), &facts("claude", "sonnet", "task: docs; steered off codex (plan 91% used)")), "steered off a plan");
+        assert!(worth_announcing(Some(&warm), &facts("claude", "sonnet", "task: docs; codex failed (hit its limit): continuing")), "a failure");
+        assert!(worth_announcing(Some(&warm), &facts("claude", "sonnet", "task: docs; back to automatic routing, as you asked")), "handing routing back answers the person");
+        assert!(worth_announcing(Some(&warm), &facts("claude", "sonnet", "task: docs; using claude as you asked")), "an ask for this turn only");
+        assert!(!worth_announcing(Some(&warm), &facts("claude", "sonnet", "task: docs; using claude as you asked (this session)")), "a session ask is not said every turn");
+        let mut lower = warm.clone();
+        lower.dropped_tier = true;
+        assert!(worth_announcing(Some(&warm), &lower), "a lower tier");
+    }
+
+    #[test]
+    fn a_long_reason_keeps_its_first_clauses_and_points_to_why() {
+        assert_eq!(brief_reason("explain · first turn"), "explain · first turn");
+        assert_eq!(brief_reason("a · b · c"), "a · b · c");
+        assert_eq!(brief_reason("unclear · warm session · steered off agy (plan 100%) · no evidence · best measured"), "unclear · warm session · steered off agy (plan 100%) · /why");
     }
 }

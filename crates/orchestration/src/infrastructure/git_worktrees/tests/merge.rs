@@ -86,7 +86,7 @@ fn a_conflicting_merge_leaves_the_tree_untouched() {
 }
 
 /// Timing harness: a merge and its undo, 20 times, against the git calls an apply used to make
-/// (ask for the index path, `--check`, then apply). `cargo test --release -p jev-orchestration
+/// (ask for the index path, `--check`, then apply). `cargo test --release -p kael-orchestration
 /// merge_timing -- --ignored --nocapture`
 #[test]
 #[ignore]

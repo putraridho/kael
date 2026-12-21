@@ -3,19 +3,15 @@
 
 use crate::render::width::display_width;
 
-fn is_url(word: &str) -> bool {
-    word.contains("://") || word.starts_with("www.")
-}
-
 /// How a run of words is drawn. Only answer text uses more than `Plain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Span {
     Plain,
     Bold,
     Code,
-    /// The target of a link: dimmed, and never broken across rows.
+    /// The target of a link: dimmed.
     Dim,
-    /// A link or a file path: italic and underlined in ink, never broken across rows.
+    /// A link or a file path: italic and underlined in ink.
     Link,
 }
 
@@ -64,13 +60,12 @@ fn split_word(word: &Word, avail: usize) -> Vec<Word> {
     out
 }
 
-/// Greedy word wrap into lines of at most `avail` columns. A URL is never cut (it may
-/// overflow); any other word longer than a line is split by column.
+/// Greedy word wrap into lines of at most `avail` columns. Words longer than a line are split by column.
 pub(super) fn wrap_words(words: &[Word], avail: usize) -> Vec<Vec<Word>> {
     let avail = avail.max(1);
     let (mut lines, mut cur, mut cw): (Vec<Vec<Word>>, Vec<Word>, usize) = (Vec::new(), Vec::new(), 0);
     for word in words {
-        let pieces = if word_width(word) > avail && !is_url(&word_text(word)) && !word.iter().all(|t| matches!(t.span, Span::Dim | Span::Link)) {
+        let pieces = if word_width(word) > avail {
             split_word(word, avail)
         } else {
             vec![word.clone()]
@@ -102,8 +97,7 @@ fn leading_indent(line: &str) -> &str {
 
 /// Plain `text` word-wrapped to `width` columns, one `String` per output line. Existing
 /// newlines are kept; a line that already fits is returned as it is; a wrapped line
-/// keeps its leading indentation on every row. URLs are never broken; other words wider
-/// than the line are split by column. Plain text only: escape sequences are not
+/// keeps its leading indentation on every row. Words wider than the line are split by column. Plain text only: escape sequences are not
 /// carried across rows.
 pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
@@ -144,10 +138,11 @@ mod tests {
     }
 
     #[test]
-    fn wrap_never_breaks_urls_but_splits_other_long_words() {
+    fn wrap_splits_long_urls_and_words() {
         let url = "https://example.com/a/very/long/path/that/does/not/fit";
         let out = wrap_to_width(&format!("see {url} now"), 20);
-        assert_eq!(out, vec!["see", url, "now"]);
+        assert_eq!(out.join("").replace("see", "").replace("now", "").replace(' ', ""), url);
+        assert!(out.iter().all(|line| display_width(line) <= 20));
         let out = wrap_to_width("abcdefghijklmnop", 5);
         assert_eq!(out, vec!["abcde", "fghij", "klmno", "p"]);
     }

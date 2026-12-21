@@ -1,13 +1,13 @@
-//! The wording of `/extensions`, `/skill`, `/recipe`, `/hooks` and `jev-code ext list`, in the
+//! The wording of `/extensions`, `/skill`, `/recipe`, `/hooks` and `kael ext list`, in the
 //! jev look: a sheet opens under one bright rule (`━━ SKILLS ──── 2 found`), kinds sit under
 //! spaced-capital sections, columns are named in faint above the rows, and what to type next
 //! sits below a dashed rule.
 
-use jev_approval::application::extension_hooks::{HookDef, Hooks};
-use jev_approval::application::extension_library::{Entry, Kind, Library};
-use jev_approval::application::extension_market::listing::{Listing, State};
-use jev_approval::domain::visible_text::visible;
-use jev_backend::infrastructure::skills_registry::Skill;
+use kael_approval::application::extension_hooks::{HookDef, Hooks};
+use kael_approval::application::extension_library::{Entry, Kind, Library};
+use kael_approval::application::extension_market::listing::{Listing, State};
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::skills_registry::Skill;
 use crate::render::look::{dashed, menu_top, section, Look};
 use crate::render::{display_width, fold_to_width, truncate_to_width, wrap_to_width, Style};
 
@@ -68,9 +68,9 @@ pub fn library_text(lib: &Library, style: Style, width: usize) -> String {
         lines.push(String::new());
         lines.push(section(&format!("{}s", kind.noun()), &entries.len().to_string(), width, &lk));
         if entries.is_empty() {
-            lines.push(truncate_to_width(&lk.faint(&format!("  none · .jev/{}/", kind.dir())), width));
+            lines.push(truncate_to_width(&lk.faint(&format!("  none · .kael/{}/", kind.dir())), width));
         } else {
-            lines.push(truncate_to_width(&lk.faint(&format!("  .jev/{}/", kind.dir())), width));
+            lines.push(truncate_to_width(&lk.faint(&format!("  .kael/{}/", kind.dir())), width));
             lines.extend(entry_table(&entries, width, &lk));
         }
     }
@@ -86,7 +86,7 @@ pub fn library_text(lib: &Library, style: Style, width: usize) -> String {
 pub fn installed_text(listing: &[Listing], style: Style) -> String {
     let lk = Look::new(style);
     if listing.is_empty() {
-        return format!("  {} {}", lk.faint("no extensions installed:"), lk.ink("jev-code ext install <folder>"));
+        return format!("  {} {}", lk.faint("no extensions installed:"), lk.ink("kael ext install <folder>"));
     }
     let name_w = listing.iter().map(|l| display_width(&l.name)).max().unwrap_or(0);
     let ver_w = listing.iter().map(|l| display_width(&l.version)).max().unwrap_or(0);
@@ -110,7 +110,7 @@ pub fn recipes_text(lib: &Library, style: Style, width: usize) -> String {
     let mut lines = vec![menu_top("recipes", &format!("{} found", recipes.len()), width, &lk)];
     if recipes.is_empty() {
         lines.push(lk.faint("  no recipes yet"));
-        lines.extend(next_steps(&[("write one in", ".jev/recipes/<name>.md"), ("with a heading per turn:", "## step")], width, &lk));
+        lines.extend(next_steps(&[("write one in", ".kael/recipes/<name>.md"), ("with a heading per turn:", "## step")], width, &lk));
     } else {
         lines.extend(entry_table(&recipes, width, &lk));
         lines.extend(next_steps(&[("run one", "/recipe <name> [arguments]")], width, &lk));
@@ -127,7 +127,7 @@ pub fn skills_text(lib: &Library, style: Style, width: usize) -> String {
         lines.push(lk.faint("  no skills yet"));
         lines.push(lk.faint("  a skill is a saved know-how the agent follows when you call it by name"));
         lines.extend(next_steps(&[("start one", "/skill new <name> [what it is for]")], width, &lk));
-        lines.push(truncate_to_width(&format!("{} {} {}", lk.faint("or add"), lk.ink(".jev/skills/<name>/SKILL.md"), lk.faint("(also read from ~/.config/jev-code/skills)")), width));
+        lines.push(truncate_to_width(&format!("{} {} {}", lk.faint("or add"), lk.ink(".kael/skills/<name>/SKILL.md"), lk.faint("(also read from ~/.config/kael/skills)")), width));
         return lines.iter().map(|l| truncate_to_width(l, width)).collect::<Vec<_>>().join("\n");
     }
     lines.extend(entry_table(&skills, width, &lk));
@@ -249,7 +249,7 @@ pub fn hooks_text(hooks: &Hooks, style: Style, width: usize) -> String {
     let mut lines = vec![menu_top("hooks", &format!("{on} on"), width, &lk)];
     lines.extend(hooks.defs().iter().flat_map(|d| hook_rows(d, false, width, &lk)));
     if on == 0 {
-        lines.push(fit(format!("  {} {} {}", lk.faint("no hooks:"), lk.ink(".jev/hooks.json"), lk.faint("or the config folder's hooks.json"))));
+        lines.push(fit(format!("  {} {} {}", lk.faint("no hooks:"), lk.ink(".kael/hooks.json"), lk.faint("or the config folder's hooks.json"))));
     }
     if hooks.skipped_untrusted > 0 {
         lines.push(String::new());
@@ -295,8 +295,8 @@ pub fn approved_settings_text(preview: &[(String, String)], style: Style, width:
 mod tests {
     use super::*;
     use crate::render::strip_ansi;
-    use jev_approval::application::extension_library::Origin;
-    use jev_approval::domain::extension_frontmatter::Meta;
+    use kael_approval::application::extension_library::Origin;
+    use kael_approval::domain::extension_frontmatter::Meta;
     use std::path::PathBuf;
 
     const W: usize = 60;
@@ -318,7 +318,7 @@ mod tests {
         let text = library_text(&lib, Style::off(), W);
         assert!(text.starts_with("━━ EXTENSIONS ─"), "{text}");
         assert!(text.lines().next().unwrap().ends_with(" 0 commands · 0 skills · 1 recipe"), "{text}");
-        assert!(text.contains("\nRECIPES ─") && text.contains("  none · .jev/skills/"), "{text}");
+        assert!(text.contains("\nRECIPES ─") && text.contains("  none · .kael/skills/"), "{text}");
         assert!(text.contains("  name          from             about\n  /ship [tag]   user · 0 steps   Ship"), "{text}");
         assert!(text.ends_with("✗ x.md: no body"), "{text}");
         fits(&text, W);
@@ -334,7 +334,7 @@ mod tests {
             kind: Kind::Skill,
             origin: Origin::Project,
             meta: Meta { description: description.into(), hint: hint.into(), mode: None },
-            steps: vec![jev_approval::application::extension_library::Step { title: name.into(), body: "Do it.\n\nThen $ARGUMENTS".into() }],
+            steps: vec![kael_approval::application::extension_library::Step { title: name.into(), body: "Do it.\n\nThen $ARGUMENTS".into() }],
             path: PathBuf::from("/p/.jev/skills/x/SKILL.md"),
         }
     }
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn untrusted_and_approved_commands_show_controls_visibly() {
-        use jev_approval::application::extensions::Places;
+        use kael_approval::application::extensions::Places;
         let dir = std::env::temp_dir().join(format!("jev-hooks-preview-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".jev")).unwrap();
@@ -409,7 +409,7 @@ mod tests {
         let text = hooks_text(&loaded, Style::off(), 100);
         assert!(text.contains("◆ 1 hook(s) in this project are off until you trust it"), "{text}");
         assert!(text.contains("turn_start") && text.contains("echo first␊␛second"), "{text}");
-        let (_, defs) = jev_approval::application::extension_hooks::trust::trust_project_with_preview(places.user.as_deref().unwrap(), &dir).unwrap();
+        let (_, defs) = kael_approval::application::extension_hooks::trust::trust_project_with_preview(places.user.as_deref().unwrap(), &dir).unwrap();
         let approved = approved_hooks_text(&defs, Style::off(), 100);
         assert!(approved.starts_with("PROJECT HOOKS APPROVED ─") && approved.lines().next().unwrap().ends_with(" 1"), "{approved}");
         assert!(approved.contains("turn_start") && approved.contains("echo first␊␛second"), "{approved}");
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn trust_review_shows_every_character_of_long_commands_at_a_narrow_width() {
-        use jev_approval::application::extensions::Places;
+        use kael_approval::application::extensions::Places;
         let dir = std::env::temp_dir().join(format!("jev-hooks-whole-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".jev")).unwrap();
@@ -439,7 +439,7 @@ mod tests {
             }
             assert!(squash(&text).contains(&squash("not the scripts they call")), "{text}");
         }
-        let (_, defs, preview) = jev_approval::application::extension_hooks::trust::trust_project_full(places.user.as_deref().unwrap(), &dir).unwrap();
+        let (_, defs, preview) = kael_approval::application::extension_hooks::trust::trust_project_full(places.user.as_deref().unwrap(), &dir).unwrap();
         for width in [24, 50] {
             let approved = approved_hooks_text(&defs, Style::off(), width) + "\n" + &approved_settings_text(&preview, Style::off(), width);
             fits(&approved, width);

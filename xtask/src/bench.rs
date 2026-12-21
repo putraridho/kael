@@ -1,7 +1,7 @@
 //! `cargo xtask bench`: the audit log's quality metrics, to test whether the trust-pyramid workflow
 //! helps.
 //!
-//! Reads the audit log (`~/.local/state/jev-router/audit.jsonl`, or `XDG_STATE_HOME`), one JSON event
+//! Reads the audit log (`~/.local/state/kael/audit.jsonl`, or `XDG_STATE_HOME`), one JSON event
 //! per line, and reports the metrics the workflow should move: verification coverage, turns a failed
 //! check caught, turns undone, rework, and tokens per turn.
 //!
@@ -38,7 +38,7 @@ fn audit_path() -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_default();
         PathBuf::from(home).join(".local/state")
     });
-    state.join("jev-router").join("audit.jsonl")
+    crate::util::state_folder(&state).join("audit.jsonl")
 }
 
 /// A JSON number as a float, `0` for anything else (`x or 0`).

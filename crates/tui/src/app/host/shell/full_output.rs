@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use jev_shared::infrastructure::private_file::{new_private_file, real_dir};
+use kael_shared::infrastructure::private_file::{new_private_file, real_dir};
 
 use super::{SHELL_KEEP_BYTES, SHELL_KEEP_LINES};
 
@@ -40,8 +40,10 @@ pub struct FullOutput {
 /// Collects a running output; writes it to a file once it is longer than the tail kept in the
 /// message (a short output stays as it is, with no file).
 pub struct Keeper {
-    /// `<project>/.jev/outputs`.
+    /// `<project>/.kael/outputs`, or `.jev/outputs` in a project from before the rename.
     dir: PathBuf,
+    /// The project folder's name: `.kael` or `.jev`.
+    folder: &'static str,
     project: PathBuf,
     /// Everything so far, while it is short enough to need no file.
     early: Vec<String>,
@@ -62,8 +64,10 @@ pub struct Keeper {
 
 impl Keeper {
     pub fn new(project: &Path) -> Self {
+        let folder = kael_shared::application::kael_paths::project_folder_name(project);
         Self {
-            dir: project.join(".jev").join("outputs"),
+            dir: project.join(folder).join("outputs"),
+            folder,
             project: project.to_path_buf(),
             early: Vec::new(),
             early_bytes: 0,
@@ -136,12 +140,12 @@ impl Keeper {
         self.written += piece.len() as u64;
     }
 
-    /// Make `<project>/.jev/outputs/<time>-<command>.log` (owner-only), with a `.gitignore`
+    /// Make `<project>/.kael/outputs/<time>-<command>.log` (owner-only), with a `.gitignore`
     /// that keeps the folder out of git, and remove week-old outputs. Nothing is written
-    /// through a symlink: a repository could commit `.jev` or `.jev/outputs` as one to make
+    /// through a symlink: a repository could commit `.kael` or `.kael/outputs` as one to make
     /// this write, or delete, somewhere else.
     fn open(&self, command: &str) -> Option<(std::io::BufWriter<std::fs::File>, PathBuf)> {
-        real_dir(&self.project, &[".jev", "outputs"]).ok()?;
+        real_dir(&self.project, &[self.folder, "outputs"]).ok()?;
         let _ = new_private_file(&self.dir.join(".gitignore")).and_then(|mut f| f.write_all(b"*\n"));
         prune(&self.dir);
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -182,13 +186,13 @@ fn slug(command: &str) -> String {
     if s.is_empty() { "output".to_string() } else { s.join("-").chars().take(40).collect() }
 }
 
-/// Whether `name` is one jev-code gives an output: `<millis>-<slug>.log`.
+/// Whether `name` is one Kael gives an output: `<millis>-<slug>.log`.
 fn our_output(name: &str) -> bool {
     let Some((ms, rest)) = name.strip_suffix(".log").and_then(|n| n.split_once('-')) else { return false };
     !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Remove week-old outputs jev-code wrote: plain files named as it names them, nothing else.
+/// Remove week-old outputs Kael wrote: plain files named as it names them, nothing else.
 fn prune(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let now = std::time::SystemTime::now();
@@ -236,7 +240,7 @@ mod tests {
         let mut k = Keeper::new(&dir);
         k.push("ok\n", "true");
         assert!(k.finish().is_none());
-        assert!(!dir.join(".jev").exists());
+        assert!(!dir.join(".kael").exists());
     }
 
     #[test]
@@ -251,11 +255,11 @@ mod tests {
         }
         let full = k.finish().unwrap();
         assert_eq!((full.lines, full.bytes), (1000, all.len() as u64));
-        assert!(full.path.starts_with(".jev/outputs/") && full.path.ends_with("-cargo-build-all.log"), "{}", full.path);
+        assert!(full.path.starts_with(".kael/outputs/") && full.path.ends_with("-cargo-build-all.log"), "{}", full.path);
         assert_eq!(std::fs::read_to_string(dir.join(&full.path)).unwrap(), all, "the file is the whole output");
         assert_eq!(full.notable, ["error[E0308]: mismatched types", "warning: unused variable"]);
         assert_eq!(full.head.len(), HEAD_LINES);
-        assert_eq!(std::fs::read_to_string(dir.join(".jev/outputs/.gitignore")).unwrap(), "*\n");
+        assert_eq!(std::fs::read_to_string(dir.join(".kael/outputs/.gitignore")).unwrap(), "*\n");
         let text = digest(&full);
         assert!(text.contains("It printed 1000 lines") && text.contains(&full.path) && text.contains("mismatched types") && text.contains("line 0"), "{text}");
         #[cfg(unix)]

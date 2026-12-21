@@ -1,6 +1,6 @@
 //! `/permissions` argument parsing: command-line syntax, not approval policy.
 
-use jev_approval::domain::permission_rule::validate_rule;
+use kael_approval::domain::permission_rule::validate_rule;
 
 /// What `/permissions` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -22,23 +22,22 @@ turn's process tree is stopped with `taskkill /T`, `HOME` falls back to `USERPRO
 CLIs are found as `name.exe` / `name.cmd`, and `/update` replaces a running program by renaming
 it aside.
 
-Install: `irm https://raw.githubusercontent.com/putraridho/jev-switch/main/scripts/install-release.ps1 | iex`.
-It runs the release's MSI for 64-bit or 32-bit Windows, which puts `jev-code.exe`, `jev-claude.cmd`
-and the rest (and the orchestrate mod) in `Program Files\jev-code` and adds it to `PATH`; with
+Install: `irm https://raw.githubusercontent.com/putraridho/kael/main/scripts/install-release.ps1 | iex`.
+It runs the release's MSI for 64-bit or 32-bit Windows, which puts `kael.exe`, `kael-claude.cmd`
+and the rest (and the orchestrate mod) in `Program Files\Kael` and adds it to `PATH`; with
 `-Portable` it unpacks the zip into `%USERPROFILE%\.local\bin` instead, without administrator
 rights. Settings and state use the same `.local` folders as on Unix, under `%USERPROFILE%`.
 Uninstall with `install-release.ps1 -Uninstall [-Portable] [-Dest <folder>]` (Portable removes the
-per-user copy only); Windows' Installed apps removes the MSI too, and `/uninstall` inside jev-code
+per-user copy only); Windows' Installed apps removes the MSI too, and `/uninstall` inside Kael
 removes a portable copy.
 
 Known gaps:
 
 - Commands you give to `!`, hooks and `/orchestrate` checks are `cmd` commands, not `sh`.
-- `jev-claude` is a PowerShell script (`jev-claude.cmd` starts it); `scripts/install.sh` and
+- `kael-claude` is a PowerShell script (`kael-claude.cmd` starts it); `scripts/install.sh` and
   updating a source checkout are Unix only.
 - Bracketed paste is not available in the console, so a multi-line paste while typing ahead
   arrives as separate keys (Enter inside it is kept as a new line when it arrives in one batch).
 - Whether each provider CLI (`claude`, `codex`, `grok`, `gemini`) behaves the same on Windows is
-  not verified. Run `jev-code doctor` first.
+  not verified. Run `kael doctor` first.
 - The PTY test suite does not run on Windows.
-- Flashboard (`dashboard/native`) is built and tested in CI for Linux, macOS and 64-bit Windows; there is no 32-bit Windows build.

@@ -1,6 +1,8 @@
 pub mod verification;
 pub mod checkpoints;
 pub mod verify_mode;
+pub mod trial;
+pub mod trial_export;
 pub mod turn_check;
 pub mod thrashing;
 pub mod outcomes;

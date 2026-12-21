@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// The smallest window taken as real (a window under this is a misreading, not a model).
 pub const MIN_WINDOW_TOKENS: u64 = 1_000;

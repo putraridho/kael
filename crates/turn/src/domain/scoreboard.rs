@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use jev_backend::{ErrorKind, ProviderId};
+use kael_backend::{ErrorKind, ProviderId};
 use super::verification::Verification;
 
 /// Latencies kept per provider; older ones fall off.
@@ -56,6 +56,7 @@ pub fn failure_label(kind: &ErrorKind) -> &'static str {
         ErrorKind::NotEntitled => "not on plan",
         ErrorKind::Auth => "login",
         ErrorKind::OutOfCredit => "no credit",
+        ErrorKind::PlanExcluded => "not on plan",
         ErrorKind::Empty => "empty answer",
         ErrorKind::Stalled => "stalled",
         ErrorKind::UnusableHere => "cannot run here",

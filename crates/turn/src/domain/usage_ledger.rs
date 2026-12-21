@@ -11,9 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use jev_backend::{ProviderId, Usage};
-use jev_providers::domain::funding::Fundings;
-use jev_shared::Measurement;
+use kael_backend::{ProviderId, Usage};
+use kael_providers::domain::funding::Fundings;
+use kael_shared::Measurement;
 
 use super::budget::{Meter, PriceTable};
 

@@ -1,7 +1,7 @@
-//! `/update` and `jev-code update`: bring the installed jev-code up to the newest commit of its
+//! `/update` and `kael update`: bring the installed Kael up to the newest commit of its
 //! source checkout's upstream branch (`origin/main`), and reinstall it.
 //!
-//! jev-code is installed from a git checkout (`scripts/install.sh`), so updating is: fetch the
+//! Kael is installed from a git checkout (`scripts/install.sh`), so updating is: fetch the
 //! branch's upstream, fast-forward to it, run the install script. The checkout is the one the
 //! running binary was built from (`JEV_SOURCE_DIR` overrides). Nothing is ever merged, rebased
 //! or thrown away: a checkout with changes to tracked files, a detached head, no upstream or a
@@ -25,14 +25,14 @@ pub fn running_version() -> &'static str {
 /// The checkout to update from: `JEV_SOURCE_DIR`, else the folder this binary was built in.
 /// It must hold the install script and be a git checkout.
 pub fn source_dir() -> Result<PathBuf, String> {
-    let (dir, named) = match jev_shared::infrastructure::env_file::lookup("JEV_SOURCE_DIR").filter(|d| !d.trim().is_empty()) {
+    let (dir, named) = match kael_shared::infrastructure::env_file::lookup("JEV_SOURCE_DIR").filter(|d| !d.trim().is_empty()) {
         Some(d) => (PathBuf::from(d), true),
         None => (std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::Path::to_path_buf), false),
     };
-    let how = if named { "JEV_SOURCE_DIR" } else { "the folder jev-code was built in" };
+    let how = if named { "JEV_SOURCE_DIR" } else { "the folder Kael was built in" };
     if !dir.join(INSTALL_SCRIPT).is_file() || !dir.join(".git").exists() {
         return Err(format!(
-            "{how} ({}) is not a jev-code checkout with {INSTALL_SCRIPT}; set JEV_SOURCE_DIR to your clone of the repository",
+            "{how} ({}) is not a Kael checkout with {INSTALL_SCRIPT}; set JEV_SOURCE_DIR to your clone of the repository",
             dir.display()
         ));
     }
@@ -117,7 +117,7 @@ pub fn plan(facts: &Facts, running: &str) -> Plan {
 
 /// `git -C dir args`, its stdout when it succeeded, else git's own words. Never asks for a
 /// password (the session owns the terminal) and never runs a program the checkout's config
-/// names ([`jev_shared::infrastructure::git_guard::no_repo_programs`]).
+/// names ([`kael_shared::infrastructure::git_guard::no_repo_programs`]).
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_env(dir, args, &[])
 }
@@ -127,7 +127,7 @@ fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, St
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(jev_shared::infrastructure::git_guard::no_repo_programs(dir))
+        .args(kael_shared::infrastructure::git_guard::no_repo_programs(dir))
         .args(args)
         .envs(env.iter().copied())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -198,14 +198,14 @@ pub fn apply(dir: &Path, pull: bool, on_line: &mut dyn FnMut(&str)) -> Result<St
     }
     if run.code != Some(0) {
         let code = run.code.map_or_else(|| "a signal".to_string(), |c| format!("code {c}"));
-        return Err(format!("{INSTALL_SCRIPT} failed with {code}; the checkout is updated, the installed jev-code is not (see the output above)"));
+        return Err(format!("{INSTALL_SCRIPT} failed with {code}; the checkout is updated, the installed Kael is not (see the output above)"));
     }
     Ok(std::fs::read_to_string(dir.join("Cargo.toml")).ok().as_deref().and_then(cargo_version).unwrap_or_else(|| "?".into()))
 }
 
 /// What installing does besides replacing the programs, said before the question.
 pub const INSTALL_NOTE: &str =
-    "the release build takes a minute and cannot be stopped halfway; installing stops a running jev-gateway, so an open jev-claude needs a restart";
+    "the release build takes a minute and cannot be stopped halfway; installing stops a running kael-gateway, so an open kael-claude needs a restart";
 
 /// The lines that present a plan before asking.
 pub fn plan_text(plan: &Plan) -> Vec<String> {
@@ -218,10 +218,10 @@ pub fn plan_text(plan: &Plan) -> Vec<String> {
 
 fn plan_lines(plan: &Plan) -> Vec<String> {
     match plan {
-        Plan::UpToDate { version } => vec![format!("jev-code {version} is the newest version")],
+        Plan::UpToDate { version } => vec![format!("Kael {version} is the newest version")],
         Plan::Refused(why) => vec![format!("cannot update: {why}")],
         Plan::Update { from, to, pull: true, incoming, behind, upstream } => {
-            let version = if from == to { format!("jev-code {from} (same version, newer commits)") } else { format!("jev-code {from} → {to}") };
+            let version = if from == to { format!("Kael {from} (same version, newer commits)") } else { format!("Kael {from} → {to}") };
             let mut lines = vec![format!("{version}: {behind} new commit{} on {upstream}", if *behind == 1 { "" } else { "s" })];
             lines.extend(incoming.iter().map(|c| format!("  {c}")));
             if *behind > incoming.len() {
@@ -229,11 +229,11 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
             }
             lines
         }
-        Plan::Update { from, to, pull: false, .. } => vec![format!("jev-code {from} → {to}: the checkout is newer than the installed program")],
+        Plan::Update { from, to, pull: false, .. } => vec![format!("Kael {from} → {to}: the checkout is newer than the installed program")],
     }
 }
 
-/// Where this jev-code gets its updates from.
+/// Where this copy of Kael gets its updates from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     /// The git checkout it was built from: fetch, fast-forward, `scripts/install.sh`.
@@ -245,7 +245,7 @@ pub enum Source {
 /// A downloaded release updates from releases; a build from a checkout updates the checkout.
 /// `JEV_SOURCE_DIR` names a checkout explicitly and so always wins.
 pub fn source() -> Result<Source, String> {
-    let named = jev_shared::infrastructure::env_file::lookup("JEV_SOURCE_DIR").is_some_and(|d| !d.trim().is_empty());
+    let named = kael_shared::infrastructure::env_file::lookup("JEV_SOURCE_DIR").is_some_and(|d| !d.trim().is_empty());
     if crate::app::release_update::is_release_build() && !named {
         Ok(Source::Release)
     } else {
@@ -267,9 +267,9 @@ impl Source {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Checkout { dir: PathBuf, pull: bool },
-    Release(crate::app::release_update::Release),
+    Release(Box<crate::app::release_update::Release>),
     /// Install the release's macOS `.pkg` over a copy an earlier `.pkg` installed.
-    Package(crate::app::release_update::Release),
+    Package(Box<crate::app::release_update::Release>),
 }
 
 impl Action {
@@ -295,7 +295,7 @@ pub enum Prepared {
 }
 
 /// What installing a release does besides replacing the programs, said before the question.
-pub const RELEASE_NOTE: &str = "no build is needed; installing stops a running jev-gateway, so an open jev-claude needs a restart";
+pub const RELEASE_NOTE: &str = "no build is needed; installing stops a running kael-gateway, so an open kael-claude needs a restart";
 
 /// Look at the source (the network, never a file of the install) and decide.
 pub fn prepare(source: &Source) -> Prepared {
@@ -311,7 +311,7 @@ pub fn prepare(source: &Source) -> Prepared {
                 Plan::Refused(_) => Prepared::Refused(lines),
                 Plan::Update { pull, .. } => Prepared::Offer {
                     lines,
-                    question: if pull { "Pull it and reinstall jev-code now? [y/N] " } else { "Reinstall jev-code from the checkout now? [y/N] " },
+                    question: if pull { "Pull it and reinstall Kael now? [y/N] " } else { "Reinstall Kael from the checkout now? [y/N] " },
                     action: Action::Checkout { dir: dir.clone(), pull },
                 },
             }
@@ -329,22 +329,22 @@ fn prepare_release(latest: Result<crate::app::release_update::Release, String>, 
         Err(why) => return Prepared::Refused(vec![format!("cannot update: {why}")]),
     };
     if !crate::app::update_notice::is_newer(&release.version, running) {
-        return Prepared::UpToDate(vec![format!("jev-code {running} is the newest version")]);
+        return Prepared::UpToDate(vec![format!("Kael {running} is the newest version")]);
     }
-    let mut lines = vec![format!("jev-code {running} → {}", release.version)];
+    let mut lines = vec![format!("Kael {running} → {}", release.version)];
     if !release.page.is_empty() {
         lines.push(format!("  {}", crate::render::clean(&release.page)));
     }
     if package == Some("pkg") && release.package.is_some() {
-        lines.push(format!("(this jev-code came from the .pkg, so the new .pkg is installed; macOS asks for your password; {RELEASE_NOTE})"));
-        return Prepared::Offer { lines, question: "Download the new .pkg and install it now? [y/N] ", action: Action::Package(release) };
+        lines.push(format!("(this copy of Kael came from the .pkg, so the new .pkg is installed; macOS asks for your password; {RELEASE_NOTE})"));
+        return Prepared::Offer { lines, question: "Download the new .pkg and install it now? [y/N] ", action: Action::Package(Box::new(release)) };
     }
     if let Some(kind) = package {
-        lines.push(format!("this jev-code was installed from the .{kind} package, so install the new .{kind} from the page above (or run the install script again, which picks it)"));
+        lines.push(format!("this copy of Kael was installed from the .{kind} package, so install the new .{kind} from the page above (or run the install script again, which picks it)"));
         return Prepared::Refused(lines);
     }
     lines.push(format!("({RELEASE_NOTE})"));
-    Prepared::Offer { lines, question: "Download it and replace jev-code now? [y/N] ", action: Action::Release(release) }
+    Prepared::Offer { lines, question: "Download it and replace Kael now? [y/N] ", action: Action::Release(Box::new(release)) }
 }
 
 #[cfg(test)]
@@ -356,6 +356,7 @@ mod tests {
         Release {
             version: version.into(),
             tag: format!("v{version}"),
+            name: format!("kael-v{version}-linux-x86_64"),
             page: "https://github.com/x/y/releases/tag/v1".into(),
             platform: Platform::LinuxX86_64,
             archive_url: "https://h/a".into(),
@@ -368,8 +369,8 @@ mod tests {
     #[test]
     fn a_newer_release_is_offered_and_the_same_or_older_is_not() {
         let Prepared::Offer { lines, question, action } = prepare_release(Ok(release("1.14.0")), "1.13.3", None) else { panic!() };
-        assert_eq!(lines[0], "jev-code 1.13.3 → 1.14.0");
-        assert!(lines.last().is_some_and(|l| l.contains("jev-gateway")) && question.contains("Download"), "{lines:?}");
+        assert_eq!(lines[0], "Kael 1.13.3 → 1.14.0");
+        assert!(lines.last().is_some_and(|l| l.contains("kael-gateway")) && question.contains("Download"), "{lines:?}");
         assert!(matches!(action, Action::Release(r) if r.version == "1.14.0"));
         assert!(matches!(prepare_release(Ok(release("1.13.3")), "1.13.3", None), Prepared::UpToDate(_)));
         assert!(matches!(prepare_release(Ok(release("1.12.0")), "1.13.3", None), Prepared::UpToDate(_)), "an older release is never an update");
@@ -380,7 +381,7 @@ mod tests {
     #[test]
     fn a_copy_a_native_package_installed_is_left_to_the_package() {
         let Prepared::Refused(lines) = prepare_release(Ok(release("1.14.0")), "1.13.3", Some("deb")) else { panic!() };
-        assert_eq!(lines[0], "jev-code 1.13.3 → 1.14.0");
+        assert_eq!(lines[0], "Kael 1.13.3 → 1.14.0");
         assert!(lines.last().is_some_and(|l| l.contains(".deb package")), "{lines:?}");
         assert!(matches!(prepare_release(Ok(release("1.13.3")), "1.13.3", Some("msi")), Prepared::UpToDate(_)));
     }
@@ -451,10 +452,10 @@ mod tests {
             Plan::Update { from: "1.2.0".into(), to: "1.3.0".into(), pull: true, incoming: vec!["abc feat".into(), "def fix".into()], behind: 3, upstream: "origin/main".into() }
         );
         let text = plan_text(&p).join("\n");
-        assert!(text.starts_with("jev-code 1.2.0 → 1.3.0: 3 new commits on origin/main"), "{text}");
+        assert!(text.starts_with("Kael 1.2.0 → 1.3.0: 3 new commits on origin/main"), "{text}");
         assert!(text.contains("  abc feat") && text.contains("… and 1 more"), "{text}");
         assert!(text.ends_with(&format!("({INSTALL_NOTE})")), "the gateway restart is said before asking: {text}");
-        assert!(!plan_text(&Plan::UpToDate { version: "1.2.0".into() }).join("\n").contains("jev-gateway"));
+        assert!(!plan_text(&Plan::UpToDate { version: "1.2.0".into() }).join("\n").contains("kael-gateway"));
     }
 
     #[test]

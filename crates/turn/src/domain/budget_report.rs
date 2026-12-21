@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use jev_shared::ALL_PROVIDERS;
+use kael_shared::ALL_PROVIDERS;
 
 use super::budget::{short_count, Budget, Cap, Meter, Standing};
 use super::usage_ledger::Reserved;

@@ -10,7 +10,7 @@ description = "Turnout's model of a session and its adapter onto jev-code's engi
 doctest = false
 
 [dependencies]
-jev-embed.workspace = true
+kael-embed.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

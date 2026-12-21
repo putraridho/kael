@@ -1,12 +1,6 @@
-//! The spelling helpers behind the parser: the routing switch and "did you mean" for a mistyped command.
+//! The spelling helper behind the parser: "did you mean" for a mistyped command.
 
 use crate::render as uifmt;
-
-/// Whether provider routing starts on: `JEV_PROVIDERS=off` (also `0`, `false`, `no`)
-/// starts it off, anything else, including unset, leaves the default (on).
-pub fn routing_enabled(env: Option<&str>) -> bool {
-    !env.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
-}
 
 /// Levenshtein distance between two short words, in characters.
 pub fn edit_distance(a: &str, b: &str) -> usize {
@@ -46,16 +40,6 @@ pub fn closest_command(typed: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn routing_is_on_unless_the_env_says_off() {
-        assert!(routing_enabled(None));
-        assert!(routing_enabled(Some("auto")));
-        assert!(routing_enabled(Some("")));
-        for off in ["off", "OFF", " 0 ", "false", "no"] {
-            assert!(!routing_enabled(Some(off)), "{off}");
-        }
-    }
 
     #[test]
     fn edit_distance_counts_single_character_edits() {

@@ -1,5 +1,5 @@
 use super::*;
-use jev_approval::domain::mode::SharedMode;
+use kael_approval::domain::mode::SharedMode;
 
 mod approval;
 mod completion;
@@ -9,5 +9,5 @@ mod interrupt;
 mod keys;
 
 pub(super) fn temp(name: &str) -> PathBuf {
-    jev_testkit::scratch_dir::scratch_dir("lineedit", name)
+    kael_testkit::scratch_dir::scratch_dir("lineedit", name)
 }

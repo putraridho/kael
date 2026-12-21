@@ -89,12 +89,12 @@ async fn a_shrunk_catch_up_points_at_the_missed_turns_in_full() {
     r.turn("second request", want(TaskType::Feature)).await;
     let on_b = r.started().last().unwrap().clone();
     assert_eq!(on_b.provider, b);
-    let path = format!(".jev/handoff/{a_name}.md", a_name = b);
+    let path = format!(".kael/handoff/{a_name}.md", a_name = b);
     assert!(on_b.prompt.contains(&format!("is in `{path}`")), "{}", &on_b.prompt[on_b.prompt.len().saturating_sub(800)..]);
     assert!(asked(&on_b.prompt).ends_with("Now the user says:\nsecond request"));
     let full = std::fs::read_to_string(dir.join(&path)).unwrap();
     assert!(full.contains("the end of it"), "the file has the whole prompt");
-    assert_eq!(std::fs::read_to_string(dir.join(".jev/handoff/.gitignore")).unwrap(), "*\n");
+    assert_eq!(std::fs::read_to_string(dir.join(".kael/handoff/.gitignore")).unwrap(), "*\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

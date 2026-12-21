@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::{capped, Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// A probe that ended [`State::Unknown`] is tried once more, in the background, with this
 /// longer cap. `codex` and `claude` are often lazy wrappers (mise) whose first run can take

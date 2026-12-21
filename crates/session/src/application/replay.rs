@@ -3,7 +3,7 @@
 //! because a replay is what people paste into a chat.
 
 use crate::domain::turn_record::TurnRecord;
-use jev_shared::domain::redact::redact;
+use kael_shared::domain::redact::redact;
 
 /// How many tool summaries one turn shows before "and N more".
 const TOOLS_SHOWN: usize = 8;
@@ -50,7 +50,7 @@ pub fn replay_text(title: &str, turns: &[TurnRecord]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::ProviderId;
+    use kael_backend::ProviderId;
 
     fn turn(prompt: &str, reply: &str, tools: usize, ok: bool) -> TurnRecord {
         TurnRecord {

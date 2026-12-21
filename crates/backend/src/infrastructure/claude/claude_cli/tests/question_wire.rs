@@ -1,7 +1,7 @@
 //! `AskUserQuestion`: the control request and the reply that answers it.
 
 use super::*;
-use jev_approval::domain::question::{self, Answer, QuestionRequest};
+use kael_approval::domain::question::{self, Answer, QuestionRequest};
 
 fn control_request(input: Value) -> String {
     json!({"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":input}}).to_string()
@@ -89,4 +89,22 @@ fn declining_and_nobody_there_deny_with_a_message() {
     assert_eq!(declined["response"]["response"], json!({"behavior":"deny","message":question::DECLINED}));
     let nobody = reply_of(&req, &[Answer::NobodyThere]);
     assert_eq!(nobody["response"]["response"], json!({"behavior":"deny","message":question::NOBODY_THERE}));
+}
+
+#[test]
+fn cancellation_is_explicit_and_duplicate_text_is_not_silently_overwritten() {
+    let mut req = asked(&control_request(two_questions()));
+    let cancelled = reply_of(&req, &[Answer::Cancelled]);
+    assert_eq!(cancelled["response"]["response"]["message"], question::CANCELLED);
+    req.questions[1].text = req.questions[0].text.clone();
+    let reply = reply_of(&req, &[Answer::label("serde"), Answer::label("test")]);
+    assert_eq!(reply["response"]["response"], json!({"behavior":"deny","message":question::MALFORMED}));
+}
+
+#[test]
+fn display_labels_are_joined_only_by_the_claude_adapter() {
+    let mut req = asked(&control_request(two_questions()));
+    req.questions[0].options[0].value = "stable-serde".into();
+    let reply = reply_of(&req, &[Answer::label("stable-serde"), Answer::label("test")]);
+    assert_eq!(reply["response"]["response"]["updatedInput"]["answers"]["Which library?"], "serde");
 }

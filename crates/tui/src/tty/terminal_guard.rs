@@ -310,7 +310,7 @@ pub fn install_panic_hook(log_path: Option<std::path::PathBuf>) {
         let (user, line) = panic_texts(&message, &location, log_path.as_deref());
         if let Some(path) = &log_path {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(f, "{} {line}", jev_shared::infrastructure::jsonl_log::now_ms());
+                let _ = writeln!(f, "{} {line}", kael_shared::infrastructure::jsonl_log::now_ms());
             }
         }
         let _ = std::io::stderr().write_all(user.as_bytes());

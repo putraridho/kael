@@ -1,17 +1,17 @@
 //! Building the backend of a provider: which CLI, with which environment. The only place that
 //! knows every concrete backend; the choices themselves are pure functions in
-//! [`jev_backend::infrastructure::select`].
+//! [`kael_backend::infrastructure::select`].
 
 use std::path::PathBuf;
 
-use jev_backend::infrastructure::claude::claude_cli::ClaudeBackend;
-use jev_backend::infrastructure::codex::codex_cli::CodexBackend;
-use jev_backend::infrastructure::deepseek::deepseek_cli::DeepSeekBackend;
-use jev_backend::infrastructure::gemini::gemini_cli::{Flavor, GeminiBackend};
-use jev_backend::infrastructure::grok::grok_cli::GrokBackend;
-use jev_backend::infrastructure::select::{choose_deepseek_flavor, choose_gemini_flavor, deepseek_env, gemini_env, DeepSeekFlavor};
-use jev_backend::{Backend, ProviderId};
-use jev_shared::infrastructure::env_file as envfile;
+use kael_backend::infrastructure::claude::claude_cli::ClaudeBackend;
+use kael_backend::infrastructure::codex::codex_cli::CodexBackend;
+use kael_backend::infrastructure::deepseek::deepseek_cli::DeepSeekBackend;
+use kael_backend::infrastructure::gemini::gemini_cli::{Flavor, GeminiBackend};
+use kael_backend::infrastructure::grok::grok_cli::GrokBackend;
+use kael_backend::infrastructure::select::{choose_deepseek_flavor, choose_gemini_flavor, deepseek_env, gemini_env, DeepSeekFlavor};
+use kael_backend::{Backend, ProviderId};
+use kael_shared::infrastructure::env_file as envfile;
 
 /// A fresh backend for one turn. Codex and Gemini keep per-turn parse state inside
 /// the instance, so sharing one across turns would mix their output: build a new one
@@ -20,7 +20,7 @@ pub fn backend_for(provider: ProviderId) -> Box<dyn Backend> {
     build_backend(provider, Run::Plain)
 }
 
-/// [`backend_for`] for the `jev-code` session: the Claude Code CLIs (Claude, DeepSeek)
+/// [`backend_for`] for the `kael` session: the Claude Code CLIs (Claude, DeepSeek)
 /// ask the host about tool approvals and know where they run. The other CLIs are the same
 /// as in [`backend_for`]: they have no host approval protocol, Codex's sandbox decides.
 pub fn session_backend_for(provider: ProviderId) -> Box<dyn Backend> {
@@ -33,28 +33,30 @@ pub fn questioning_backend_for(provider: ProviderId) -> Box<dyn Backend> {
     build_backend(provider, Run::Questioning)
 }
 
-/// [`backend_for`] for a delegated worker, which nobody watches: Grok runs over ACP so its
-/// shell commands and edits reach the worker's approver (headless Grok denies every shell
-/// command on its own). The other CLIs are the same as in [`backend_for`]: Antigravity is
-/// already ACP, Claude Code gets `--allowedTools`, Codex's sandbox decides.
+/// [`backend_for`] for a delegated worker: Grok runs over ACP so its shell commands and edits
+/// reach the worker's approver (headless Grok denies every shell command on its own), and the
+/// Claude Code CLIs (Claude, DeepSeek on Claude Code) keep stdin open so a message the person
+/// types to the worker reaches its running turn, while `--allowedTools` still decides its tool
+/// calls. The other CLIs are the same as in [`backend_for`]: Antigravity is already ACP and
+/// Codex's app-server already takes a message mid-turn.
 pub fn worker_backend_for(provider: ProviderId) -> Box<dyn Backend> {
     match provider {
         ProviderId::Grok => Box::new(grok_backend().over_acp()),
-        _ => backend_for(provider),
+        _ => build_backend(provider, Run::Worker),
     }
 }
 
-/// Grok with the key from the shell or `~/.jev-router.env`; when the user is also signed in,
+/// Grok with the key from the shell or `~/.kael.env`; when the user is also signed in,
 /// under a Grok home without the login so the key is the one used (see `key_home`).
 fn grok_backend() -> GrokBackend {
-    use jev_backend::infrastructure::grok::grok_cli::{auth_env, key_home};
+    use kael_backend::infrastructure::grok::grok_cli::{auth_env, key_home};
     GrokBackend::grok().with_env(key_home::with_key_home(auth_env(&envfile::lookup), &envfile::lookup))
 }
 
-/// The backends of a `jev-code` run: [`session_backend_for`] when someone can answer an
+/// The backends of a `kael` run: [`session_backend_for`] when someone can answer an
 /// approval question (`can_ask`: a session on a terminal), else [`backend_for`]. A run nobody
 /// can answer (`-p`, piped input) must not use the host prompt protocol: every question would
-/// be denied, and the model would be told "jev-code asks the user" when nobody will. Plain
+/// be denied, and the model would be told "Kael asks the user" when nobody will. Plain
 /// `claude -p` decides with the allowed tools and the permission mode instead.
 pub fn run_backends(can_ask: bool) -> fn(ProviderId) -> Box<dyn Backend> {
     if can_ask {
@@ -73,6 +75,8 @@ enum Run {
     Session,
     /// Someone answers tool approvals and the model's questions.
     Questioning,
+    /// A delegated worker: the CLI decides alone, and the person may add a message mid-turn.
+    Worker,
 }
 
 /// [`run_backends`] for a screen that can also show the model's questions (`can_question`):
@@ -91,11 +95,12 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
             Run::Plain => backend,
             Run::Session => backend.in_session(),
             Run::Questioning => backend.asking_questions(),
+            Run::Worker => backend.steering_only(),
         })
     };
     match provider {
         ProviderId::Claude => claude_code(ClaudeBackend::claude()),
-        ProviderId::Codex => Box::new(CodexBackend::codex().with_questions(matches!(run, Run::Questioning))),
+        ProviderId::Codex => Box::new(CodexBackend::codex()),
         ProviderId::Grok => Box::new(grok_backend()),
         ProviderId::Gemini => Box::new(match detect_gemini_flavor() {
             Flavor::GeminiCli => GeminiBackend::gemini_cli().with_env(gemini_env(&envfile::lookup)),
@@ -108,6 +113,7 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
                 claude_code(ClaudeBackend::with_profile(ProviderId::DeepSeek, deepseek_env(&key)))
             }
         },
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => claude_code(ClaudeBackend::with_route(provider, super::uncensored_route::route)),
     }
 }
 
@@ -128,7 +134,7 @@ pub(super) fn agy_bin_in_use() -> Option<String> {
 fn detect_gemini_flavor() -> Flavor {
     let settings = std::env::var_os("HOME")
         .and_then(|h| std::fs::read_to_string(PathBuf::from(h).join(".gemini/settings.json")).ok());
-    let configured = jev_backend::infrastructure::gemini::gemini_cli::auth::is_configured(settings.as_deref(), |n| envfile::lookup(n).is_some());
+    let configured = kael_backend::infrastructure::gemini::gemini_cli::auth::is_configured(settings.as_deref(), |n| envfile::lookup(n).is_some());
     let installed = crate::infrastructure::probe_host::installed_for_real;
     choose_gemini_flavor(installed(&GeminiBackend::antigravity().bin), installed(&GeminiBackend::gemini_cli().bin), configured)
 }
@@ -138,9 +144,9 @@ fn detect_deepseek_flavor() -> DeepSeekFlavor {
     choose_deepseek_flavor(installed(&DeepSeekBackend::dsh().bin))
 }
 
-/// The `DEEPSEEK_API_KEY` from the environment or `~/.jev-router.env`, for `dsh`.
+/// The `DEEPSEEK_API_KEY` from the environment or `~/.kael.env`, for `dsh`.
 fn deepseek_auth_env() -> Vec<(String, String)> {
-    jev_backend::infrastructure::deepseek::deepseek_cli::auth_env(&envfile::lookup)
+    kael_backend::infrastructure::deepseek::deepseek_cli::auth_env(&envfile::lookup)
 }
 
 /// The CLI behind `deepseek` right now, for display: `dsh` or `claude`.
@@ -158,22 +164,22 @@ mod tests {
 
     #[test]
     fn a_run_nobody_can_answer_never_uses_the_host_prompt_protocol() {
-        let req = jev_backend::TurnRequest { dir: "/tmp".into(), model: "m".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
+        let req = kael_backend::TurnRequest { dir: "/tmp".into(), model: "m".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
         let args = |b: &dyn Backend| -> Vec<String> { b.command(&req).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
         let plain = run_backends(false)(Claude);
         let a = args(&*plain);
         assert!(!plain.interactive(), "{Claude}");
-        assert!(!a.iter().any(|x| x == "--permission-prompt-tool" || x == jev_backend::infrastructure::claude::claude_cli::SESSION_NOTE), "{Claude}: {a:?}");
+        assert!(!a.iter().any(|x| x == "--permission-prompt-tool" || x == kael_backend::infrastructure::claude::claude_cli::SESSION_NOTE), "{Claude}: {a:?}");
         assert!(a.iter().any(|x| x == "--permission-mode"), "{Claude}: {a:?}");
         let asking = run_backends(true)(Claude);
         let a = args(&*asking);
         assert!(asking.interactive(), "{Claude}");
-        assert!(a.iter().any(|x| x == "--permission-prompt-tool") && a.iter().any(|x| x == jev_backend::infrastructure::claude::claude_cli::SESSION_NOTE), "{Claude}: {a:?}");
+        assert!(a.iter().any(|x| x == "--permission-prompt-tool") && a.iter().any(|x| x == kael_backend::infrastructure::claude::claude_cli::SESSION_NOTE), "{Claude}: {a:?}");
     }
 
     #[test]
     fn ask_user_question_stays_off_unless_the_screen_can_show_it() {
-        let req = jev_backend::TurnRequest { dir: "/tmp".into(), model: "m".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
+        let req = kael_backend::TurnRequest { dir: "/tmp".into(), model: "m".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
         let off = |b: Box<dyn Backend>| -> bool {
             let a: Vec<String> = b.command(&req).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             a.windows(2).any(|w| w == ["--disallowedTools", "AskUserQuestion"])
@@ -189,7 +195,7 @@ mod tests {
     fn deepseek_prefers_dsh_and_dsh_is_acp() {
         assert_eq!(choose_deepseek_flavor(true), DeepSeekFlavor::Dsh);
         assert_eq!(choose_deepseek_flavor(false), DeepSeekFlavor::Claude);
-        let req = jev_backend::TurnRequest { dir: "/tmp".into(), model: "deepseek-v4-pro".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
+        let req = kael_backend::TurnRequest { dir: "/tmp".into(), model: "deepseek-v4-pro".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
         let backend = DeepSeekBackend::dsh();
         let args: Vec<String> = backend.command(&req).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(backend.interactive());
@@ -199,7 +205,7 @@ mod tests {
 
     #[test]
     fn only_a_worker_runs_grok_over_acp() {
-        let req = jev_backend::TurnRequest { dir: "/tmp".into(), model: "grok-4.7".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
+        let req = kael_backend::TurnRequest { dir: "/tmp".into(), model: "grok-4.7".into(), prompt: "hi".into(), images: vec![], session_id: None, mode: Default::default(), trust_project_settings: false, extra_dirs: vec![] };
         let args = |b: &dyn Backend| -> Vec<String> { b.command(&req).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
         let worker = worker_backend_for(ProviderId::Grok);
         assert!(worker.interactive());

@@ -1,8 +1,8 @@
 //! Owns the prompt text: the routing label, the plain and the coloured prompt, the mode line.
 //! Must not read the line editor.
 
-use jev_routing::domain::decide::Pin;
-use jev_backend::ProviderId;
+use kael_routing::domain::decide::Pin;
+use kael_backend::ProviderId;
 use crate::render::look::Look;
 use crate::render::Style;
 
@@ -16,7 +16,7 @@ pub fn prompt_label(pin: &Pin, routing_on: bool) -> Option<String> {
 }
 
 /// `auto (accepts edits and safe commands, asks about the rest)`.
-pub fn mode_line(mode: jev_approval::domain::mode::Mode) -> String {
+pub fn mode_line(mode: kael_approval::domain::mode::Mode) -> String {
     format!("{mode} ({})", mode.about())
 }
 

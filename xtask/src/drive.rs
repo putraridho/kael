@@ -1,4 +1,4 @@
-//! Drive jev-code's TUI over a real PTY and print the screen.
+//! Drive Kael's TUI over a real PTY and print the screen.
 //!
 //! A one-off command to show a UI change works without writing a PTY scenario first. It runs the
 //! real binary against the hermetic fakes (no quota, no network), sends keystrokes, waits for

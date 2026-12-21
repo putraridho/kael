@@ -1,6 +1,9 @@
 //! Which models may write a session's name: the cheapest that can, never a top model.
 
-use jev_catalog::domain::model_table::{tier_ladder, ModelSpec, Tier, Usable};
+use kael_catalog::domain::model_table::{tier_ladder, ModelSpec, Tier, Usable};
+
+/// The reason a naming request is logged under in the turn log.
+pub const NAMING_REASON: &str = "naming the session";
 
 /// The tiers a name may come from, cheapest first. Naming is a few words; a top model is never
 /// spent on it.
@@ -16,7 +19,7 @@ pub fn naming_candidates(usable: &Usable, admitted: impl Fn(&ModelSpec) -> bool)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
+    use kael_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 
     #[test]
     fn the_cheapest_usable_tier_comes_first_and_top_models_never_name() {

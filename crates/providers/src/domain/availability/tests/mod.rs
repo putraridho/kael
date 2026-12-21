@@ -5,7 +5,7 @@ mod merging;
 mod mise;
 mod view;
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 use crate::domain::availability::{avail, Availability, State};
 
 pub(super) fn ready(p: ProviderId, models: Option<Vec<&str>>) -> Availability {

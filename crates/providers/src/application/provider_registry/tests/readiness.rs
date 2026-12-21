@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use super::*;
 use crate::domain::handshake::{Check, Handshake};
 use crate::domain::readiness::{ReadinessKey, Rung, HOLD_MS};
-use jev_backend::{ErrorKind, TurnError};
+use kael_backend::{ErrorKind, TurnError};
 
 fn ready(p: ProviderId) -> Availability {
     Availability { provider: p, state: State::Ready, plan: None, models: None, detail: "agy login".into(), verified: false }
@@ -46,7 +46,7 @@ fn each_lasting_failure_holds_the_provider_at_its_rung() {
 
 #[test]
 fn the_hold_outlives_the_session_but_not_a_changed_fact_or_its_expiry() {
-    let dir = jev_testkit::scratch_dir::scratch_dir("readiness-runtime", "next-run");
+    let dir = kael_testkit::scratch_dir::scratch_dir("readiness-runtime", "next-run");
     let path = dir.join("provider-readiness.json");
     let mut first = runtime();
     first.readiness_path = Some(path.clone());
@@ -100,7 +100,7 @@ fn a_model_the_plan_lacks_is_remembered_for_the_project_not_the_provider() {
 
 #[test]
 fn a_model_the_provider_does_not_know_is_skipped_by_the_next_session_too() {
-    let dir = jev_testkit::scratch_dir::scratch_dir("readiness-runtime", "unknown-model");
+    let dir = kael_testkit::scratch_dir::scratch_dir("readiness-runtime", "unknown-model");
     let path = dir.join("provider-readiness.json");
     let mut first = runtime();
     first.readiness_path = Some(path.clone());

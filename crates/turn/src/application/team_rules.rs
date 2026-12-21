@@ -1,4 +1,4 @@
-//! Shared repo rules: `.jev/team.json` in the project, committed so the whole team routes and
+//! Shared repo rules: `.kael/team.json` in the project, committed so the whole team routes and
 //! works the same way. Two things live there today:
 //!
 //! - `routing`: rules that send a prompt to a provider or model when it mentions something
@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use jev_approval::domain::profile::Profile;
-use jev_routing::domain::decide::Pin;
+use kael_approval::domain::profile::Profile;
+use kael_routing::domain::decide::Pin;
 
-/// Where the file is, relative to the project.
-pub const FILE: &str = ".jev/team.json";
+/// Where the file is, relative to the project. A project from before the rename keeps its
+/// `.jev/team.json` ([`path_in`]).
+pub const FILE: &str = ".kael/team.json";
 
 #[derive(Debug, Deserialize)]
 struct RawRule {
@@ -68,34 +69,51 @@ pub struct Team {
     pub max_profile: Option<Profile>,
 }
 
-/// Why a team file could not be used.
+/// Why a team file could not be used, and the file's name as the message shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TeamError(pub String);
+pub struct TeamError(pub String, pub String);
 
-impl std::fmt::Display for TeamError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{FILE}: {}", self.0)
+impl TeamError {
+    fn new(why: impl Into<String>) -> Self {
+        Self(why.into(), FILE.to_string())
+    }
+
+    fn in_project(self, project: &Path) -> Self {
+        Self(self.0, file_in(kael_shared::application::kael_paths::project_folder_name(project)))
     }
 }
 
+impl std::fmt::Display for TeamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.1, self.0)
+    }
+}
+
+/// The team file of `project`: `.kael/team.json`, or the `.jev/team.json` a project from
+/// before the rename committed.
 pub fn path_in(project: &Path) -> PathBuf {
-    project.join(FILE)
+    kael_shared::application::kael_paths::project_file(project, "team.json")
+}
+
+/// The team file's name relative to a project whose settings folder is `folder`, for messages.
+pub fn file_in(folder: &str) -> String {
+    format!("{folder}/team.json")
 }
 
 impl Team {
     /// Read rules from the text of a team file.
     pub fn parse(text: &str) -> Result<Self, TeamError> {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| TeamError(e.to_string()))?;
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| TeamError::new(e.to_string()))?;
         if !value.is_object() {
-            return Err(TeamError("expected a JSON object".into()));
+            return Err(TeamError::new("expected a JSON object"));
         }
-        let raw: RawTeam = serde_json::from_value(value).map_err(|e| TeamError(e.to_string()))?;
+        let raw: RawTeam = serde_json::from_value(value).map_err(|e| TeamError::new(e.to_string()))?;
         let mut routing = Vec::new();
         for (i, r) in raw.routing.into_iter().enumerate() {
             if r.contains.trim().is_empty() {
-                return Err(TeamError(format!("routing rule {} has an empty \"contains\"", i + 1)));
+                return Err(TeamError::new(format!("routing rule {} has an empty \"contains\"", i + 1)));
             }
-            let pin = Pin::parse(&r.pin).map_err(|e| TeamError(format!("routing rule {}: {e}", i + 1)))?;
+            let pin = Pin::parse(&r.pin).map_err(|e| TeamError::new(format!("routing rule {}: {e}", i + 1)))?;
             routing.push(Rule { contains: r.contains.trim().to_ascii_lowercase(), pin });
         }
         Ok(Team { routing, max_profile: raw.max_profile.map(Profile::from) })
@@ -104,15 +122,15 @@ impl Team {
     /// Only the profile limit of a team file, read apart from the routing rules so that a rule
     /// this version does not understand cannot cost the limit (or lock a session out).
     pub fn parse_cap(text: &str) -> Result<Option<Profile>, TeamError> {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| TeamError(e.to_string()))?;
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| TeamError::new(e.to_string()))?;
         let Some(fields) = value.as_object() else {
-            return Err(TeamError("expected a JSON object".into()));
+            return Err(TeamError::new("expected a JSON object"));
         };
         match fields.get("max_profile") {
             None | Some(serde_json::Value::Null) => Ok(None),
             Some(v) => serde_json::from_value::<RawProfile>(v.clone())
                 .map(|profile| Some(profile.into()))
-                .map_err(|e| TeamError(format!("max_profile: {e}"))),
+                .map_err(|e| TeamError::new(format!("max_profile: {e}"))),
         }
     }
 
@@ -121,8 +139,9 @@ impl Team {
         match std::fs::read_to_string(path_in(project)) {
             Ok(text) => Self::parse_cap(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(TeamError(e.to_string())),
+            Err(e) => Err(TeamError::new(e.to_string())),
         }
+        .map_err(|e| e.in_project(project))
     }
 
     /// The project's rules; none when the file does not exist.
@@ -130,8 +149,9 @@ impl Team {
         match std::fs::read_to_string(path_in(project)) {
             Ok(text) => Self::parse(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Team::default()),
-            Err(e) => Err(TeamError(e.to_string())),
+            Err(e) => Err(TeamError::new(e.to_string())),
         }
+        .map_err(|e| e.in_project(project))
     }
 
     /// The pin of the first rule the prompt matches.
@@ -211,17 +231,28 @@ mod tests {
     #[test]
     fn a_missing_file_is_no_rules_and_a_present_one_loads() {
         let dir = std::env::temp_dir().join(format!("jev-team-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join(".jev")).unwrap();
+        std::fs::create_dir_all(dir.join(".kael")).unwrap();
         assert_eq!(Team::load(&dir.join("nowhere")), Ok(Team::default()));
         std::fs::write(path_in(&dir), r#"{"max_profile":"careful"}"#).unwrap();
         assert_eq!(Team::load(&dir).unwrap().max_profile, Some(Profile::Careful));
         std::fs::write(path_in(&dir), "{").unwrap();
-        assert!(Team::load(&dir).unwrap_err().to_string().starts_with(".jev/team.json: "));
+        assert!(Team::load(&dir).unwrap_err().to_string().starts_with(".kael/team.json: "));
+    }
+
+    #[test]
+    fn a_project_that_committed_the_older_jev_file_keeps_its_rules() {
+        let dir = std::env::temp_dir().join(format!("jev-team-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".jev")).unwrap();
+        std::fs::write(dir.join(".jev/team.json"), r#"{"max_profile":"careful"}"#).unwrap();
+        assert_eq!(path_in(&dir), dir.join(".jev/team.json"));
+        assert_eq!(Team::load_cap(&dir), Ok(Some(Profile::Careful)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_text_lists_limit_and_rules_or_says_how_to_start() {
-        assert!(Team::default().text().contains("create .jev/team.json"));
+        assert!(Team::default().text().contains("create .kael/team.json"));
         let t = Team::parse(r#"{"routing":[{"contains":"docs","pin":"codex"}],"max_profile":"careful"}"#).unwrap();
         let text = t.text();
         assert!(text.contains("max profile: careful") && text.contains("\"docs\" go to codex"), "{text}");

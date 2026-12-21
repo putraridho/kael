@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use super::{fail, Manifest, MarketError, ALLOWED_DIRS, MANIFEST};
+use super::{fail, Manifest, MarketError, ALLOWED_DIRS, MANIFEST, OLD_MANIFEST};
 use crate::application::extension_library::valid_name;
-use jev_shared::domain::sha256;
+use kael_shared::domain::sha256;
 
 /// A manifest path that stays inside the extension and in a folder extensions may use.
 pub(super) fn checked_path(rel: &str) -> Result<PathBuf, MarketError> {
@@ -31,8 +31,18 @@ pub(super) fn reject_links(source: &Path, rel: &Path, shown: &str) -> Result<(),
     Ok(())
 }
 
-pub(super) fn read_manifest(dir: &Path) -> Result<Manifest, MarketError> {
+/// The manifest of `dir`: [`MANIFEST`], or [`OLD_MANIFEST`] when only that one is there.
+pub(super) fn manifest_file(dir: &Path) -> std::path::PathBuf {
     let file = dir.join(MANIFEST);
+    let old = dir.join(OLD_MANIFEST);
+    if std::fs::symlink_metadata(&file).is_err() && std::fs::symlink_metadata(&old).is_ok() {
+        return old;
+    }
+    file
+}
+
+pub(super) fn read_manifest(dir: &Path) -> Result<Manifest, MarketError> {
+    let file = manifest_file(dir);
     if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
         return fail(format!("{} is a symbolic link; it must be a file of the package", file.display()));
     }
@@ -67,7 +77,7 @@ pub(super) fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Write `<dir>/jev-extension.json` for the files in the allowed folders of `dir`. The name
+/// Write `<dir>/kael-extension.json` for the files in the allowed folders of `dir`. The name
 /// and version are the ones given, or the existing manifest's.
 pub fn pack(dir: &Path, name: &str, version: &str) -> Result<Manifest, MarketError> {
     if !valid_name(name) {

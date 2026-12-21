@@ -12,9 +12,13 @@ pub struct TurnActivity {
     /// At least one tool line was reported. A turn that reported none may still have changed
     /// files (some CLIs report no tool events), so nothing can be told apart then.
     pub reported: bool,
-    /// Files jev-code itself wrote during the turn (the rule an "always" answer saves), as
+    /// Files Kael itself wrote during the turn (the rule an "always" answer saves), as
     /// paths absolute or relative to the turn's folder: never the turn's change, never undone.
     pub own: Vec<String>,
+    /// Files another conversation changed while this turn ran (its edits, its workers'
+    /// merges, its undo), as absolute paths: never this turn's change, listed as changed
+    /// outside it, never undone by it.
+    pub others: Vec<String>,
 }
 
 /// Tools that write the one file their line names.
@@ -68,7 +72,7 @@ mod tests {
         let a = tools(&["Edit /r/a.rs", "edit /r/b c.rs", "MultiEdit src/x.rs"]);
         assert_eq!(a.written, ["/r/a.rs", "/r/b c.rs", "src/x.rs"]);
         assert!(!a.opaque);
-        for opaque in ["Bash cargo test", "shell ls", "Task", "NotebookEdit", "Edit", "mcp__jev__delegate x"] {
+        for opaque in ["Bash cargo test", "shell ls", "Task", "NotebookEdit", "Edit", "mcp__kael__delegate x"] {
             assert!(tools(&[opaque]).opaque, "{opaque}");
         }
         assert!(tools(&[&format!("Edit /{}", "x".repeat(150))]).opaque, "a cut-off path cannot be matched");

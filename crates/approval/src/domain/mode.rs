@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub enum Mode {
     /// Ask before every edit and command (`default`).
     Ask,
-    /// Edits are accepted, commands are asked (`acceptEdits`): what jev-code always did.
+    /// Edits are accepted, commands are asked (`acceptEdits`): what Kael always did.
     #[default]
     Edit,
     /// Read and plan only; the model proposes a plan and changes nothing (`plan`).
@@ -46,7 +46,7 @@ impl Mode {
     }
 
     /// The Claude Code `--permission-mode` for this mode. `Auto` runs as `acceptEdits`: the
-    /// extra answers come from jev-code, not from a looser Claude Code mode.
+    /// extra answers come from Kael, not from a looser Claude Code mode.
     pub fn claude_flag(self) -> &'static str {
         match self {
             Mode::Ask => "default",
@@ -93,7 +93,7 @@ impl fmt::Display for UnknownMode {
 impl FromStr for Mode {
     type Err = UnknownMode;
 
-    /// Accepts jev-code's names and Claude Code's (`default`, `acceptEdits`).
+    /// Accepts Kael's names and Claude Code's (`default`, `acceptEdits`).
     fn from_str(s: &str) -> Result<Self, UnknownMode> {
         match s.trim().to_ascii_lowercase().as_str() {
             "ask" | "default" => Ok(Mode::Ask),
@@ -130,11 +130,6 @@ impl SharedMode {
     }
 }
 
-/// The mode a session starts in: `CODE_PERMISSION_MODE` when it names one (Claude Code's
-/// names work), else [`Mode::Edit`]. `bypassPermissions` and the like are not modes here.
-pub fn initial(env: Option<&str>) -> Mode {
-    env.and_then(|v| v.parse().ok()).unwrap_or_default()
-}
 
 /// The file in the state folder that keeps the mode between sessions.
 pub fn saved_path(state_dir: &Path) -> PathBuf {
@@ -142,9 +137,9 @@ pub fn saved_path(state_dir: &Path) -> PathBuf {
 }
 
 /// The mode an interactive session starts in: what was asked on the command line, else what
-/// the last session left (`/mode`, Shift-Tab), else [`initial`].
-pub fn start(flag: Option<Mode>, saved: Option<Mode>, env: Option<&str>) -> Mode {
-    flag.or(saved).unwrap_or_else(|| initial(env))
+/// the last session left (`/mode`, Shift-Tab), else [`Mode::Edit`].
+pub fn start(flag: Option<Mode>, saved: Option<Mode>) -> Mode {
+    flag.or(saved).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -179,18 +174,10 @@ mod tests {
     }
 
     #[test]
-    fn the_start_mode_comes_from_the_environment_or_is_edit() {
-        assert_eq!(initial(None), Mode::Edit);
-        assert_eq!(initial(Some("plan")), Mode::Plan);
-        assert_eq!(initial(Some("bypassPermissions")), Mode::Edit);
-    }
-
-    #[test]
-    fn the_flag_beats_the_kept_mode_which_beats_the_environment() {
-        assert_eq!(start(Some(Mode::Plan), Some(Mode::Auto), Some("ask")), Mode::Plan);
-        assert_eq!(start(None, Some(Mode::Auto), Some("ask")), Mode::Auto);
-        assert_eq!(start(None, Some(Mode::Plan), Some("ask")), Mode::Plan);
-        assert_eq!(start(None, None, Some("ask")), Mode::Ask);
-        assert_eq!(start(None, None, None), Mode::Edit);
+    fn the_flag_beats_the_kept_mode_which_beats_edit() {
+        assert_eq!(start(Some(Mode::Plan), Some(Mode::Auto)), Mode::Plan);
+        assert_eq!(start(None, Some(Mode::Auto)), Mode::Auto);
+        assert_eq!(start(None, Some(Mode::Plan)), Mode::Plan);
+        assert_eq!(start(None, None), Mode::Edit);
     }
 }

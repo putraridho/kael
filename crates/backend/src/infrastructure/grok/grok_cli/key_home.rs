@@ -3,7 +3,7 @@
 //! The Grok CLI prefers a saved login (`<grok home>/auth.json`) over `XAI_API_KEY`: its own
 //! rule is "cached_token overrides xai.api_key", and a harness cannot change that. The
 //! `GROK_CONFIG` overlay refuses auth settings, and `auth.preferred_method` exists only in the
-//! user's `config.toml`. A user who set the key for jev-code would otherwise be billed to
+//! user's `config.toml`. A user who set the key for Kael would otherwise be billed to
 //! the free or SuperGrok plan of the login and hit its limit.
 //!
 //! So a turn with a key runs under `GROK_HOME=<state>/grok-key-home`. That folder holds one
@@ -18,7 +18,7 @@ use super::API_KEY_ENV;
 
 /// The variable that moves Grok's home folder.
 pub const HOME_ENV: &str = "GROK_HOME";
-/// The mirror's folder name, under jev-code's state folder.
+/// The mirror's folder name, under Kael's state folder.
 const MIRROR_DIR: &str = "grok-key-home";
 
 /// Whether `name` is part of the saved login (`auth.json`, its locks and temp files).
@@ -98,7 +98,7 @@ pub fn with_key_home(mut env: Vec<(String, String)>, lookup: &dyn Fn(&str) -> Op
     if !needs_mirror(&env, &real) {
         return env;
     }
-    let Some(mirror) = jev_shared::infrastructure::jsonl_log::state_dir().map(|d| d.join(MIRROR_DIR)) else { return env };
+    let Some(mirror) = kael_shared::infrastructure::jsonl_log::state_dir().map(|d| d.join(MIRROR_DIR)) else { return env };
     if sync_mirror(&real, &mirror).is_ok() {
         env.push((HOME_ENV.to_string(), mirror.to_string_lossy().into_owned()));
     }

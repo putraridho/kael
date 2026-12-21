@@ -1,34 +1,48 @@
-//! The session side of [`jev_approval::application::extensions`]: `/extensions`, `/recipe`, `/hooks`, and the custom
+//! The session side of [`kael_approval::application::extensions`]: `/extensions`, `/recipe`, `/hooks`, and the custom
 //! commands, skills and recipes typed as `/<name> [arguments]`.
 
 use std::sync::Arc;
 
 use crate::repl::session::{Flow, Io, Repl};
-use jev_approval::application::extension_hooks as hooks;
-use jev_approval::application::extension_hooks::Hooks;
-use jev_approval::application::extension_library as library;
-use jev_approval::application::extension_library::{Invocation, Kind, Library};
-use jev_approval::application::extension_market as market;
+use kael_approval::application::extension_hooks as hooks;
+use kael_approval::application::extension_hooks::Hooks;
+use kael_approval::application::extension_library as library;
+use kael_approval::application::extension_library::{Invocation, Kind, Library};
+use kael_approval::application::extension_market as market;
 use crate::render::extension_view as view;
 use crate::views::skill_library::{Chosen, SkillItem, SkillLibrary};
 use crate::views::skill_registry::SkillRegistry;
 use crate::render::look::{menu_top, Look};
-use jev_backend::infrastructure::skills_registry;
-use jev_approval::application::extensions::{ExtCmd, Places};
+use kael_backend::infrastructure::skills_registry;
+use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
-use jev_approval::domain::profile::Profile;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_approval::domain::profile::Profile;
+use kael_session::domain::turn_status::TurnStatus;
 use crate::render::picker::{Choice, Picker};
 
-fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool) -> Picker {
+/// One provider's row under Providers in `/settings`: its name, whether it is turned off, and
+/// whether its login or key was found.
+pub(crate) struct ProviderSwitch {
+    pub name: String,
+    pub off: bool,
+    pub set_up: bool,
+}
+
+fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, uncensored: &str, providers: &[ProviderSwitch]) -> Picker {
     let state = |on| if on { "on" } else { "off" };
+    let switch_rows = providers.iter().map(|p| {
+        let found = if p.set_up { "" } else { " (not set up)" };
+        let about = format!("{}{found} · select to turn {}", state(!p.off), state(p.off));
+        let run = format!("/providers {} {}", p.name, state(p.off));
+        Choice::new(p.name.clone(), about, false).group("Providers").runs(run)
+    });
     let entries = [
         ("Model and routing", "Model", model.to_string(), "/model"),
         ("Model and routing", "Effort", "Set reasoning effort".into(), "/effort"),
         ("Model and routing", "Persistent", "Let Codex work for hours".into(), "/persistent"),
         ("Model and routing", "Routing", format!("{} · select to turn {}", state(routing), state(!routing)), if routing { "/provider off" } else { "/provider auto" }),
-        ("Model and routing", "Providers", "Provider availability".into(), "/providers"),
         ("Model and routing", "Orchestration", format!("Workers {}", state(orchestrate)), "/orchestrate"),
+        ("Model and routing", "Uncensored model", format!("{uncensored} · for uncensored tasks"), "/settings uncensored"),
         ("Model and routing", "Verification", "Checks after a turn".into(), "/verify"),
         ("Permissions and privacy", "Permission mode", mode.to_string(), "/mode"),
         ("Permissions and privacy", "Permission profiles", "Choose a permission profile".into(), "/profile"),
@@ -40,14 +54,24 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool) ->
         ("Project and connections", "MCP servers", "Manage connections".into(), "/mcp"),
         ("Project and connections", "Skills", "Browse and manage skills".into(), "/skill"),
         ("Display and files", "Thinking", "Show or hide reasoning".into(), "/thinking"),
+        ("Display and files", "Side panel", "Pick the side panel".into(), "/panel"),
         ("Display and files", "Terminal setup", "Configure Shift-Enter".into(), "/terminal-setup"),
         ("Display and files", "Current configuration", "Session values and file paths".into(), "/config"),
         ("Display and files", "Settings files", "File values and profiles".into(), "/settings files"),
     ];
+    let mut choices: Vec<Choice> = Vec::new();
+    for (group, name, about, command) in entries {
+        choices.push(Choice::new(name, about, false).group(group).runs(command));
+        if name == "Routing" {
+            choices.push(Choice::new("Provider status", "What was detected for each provider", false).group(group).runs("/providers"));
+        }
+    }
+    let at = choices.iter().position(|c| c.group.as_deref() != Some("Model and routing")).unwrap_or(choices.len());
+    choices.splice(at..at, switch_rows);
     Picker {
         title: "settings".into(),
         placeholder: Some("type to filter settings".into()),
-        choices: entries.into_iter().map(|(group, name, about, command)| Choice::new(name, about, false).group(group).runs(command)).collect(),
+        choices,
         empty: "no settings match".into(),
         enter: "open".into(),
         esc: "close".into(),
@@ -99,6 +123,20 @@ fn no_skill(lib: &Library, name: &str, style: crate::render::Style) -> String {
 }
 
 impl Repl {
+    /// Every provider with its switch, for the Providers rows of `/settings`.
+    fn provider_switches(&self) -> Vec<ProviderSwitch> {
+        let rt = &self.engine.runtime;
+        let switches = rt.switches();
+        rt.avail
+            .iter()
+            .map(|a| ProviderSwitch {
+                name: a.provider.to_string(),
+                off: switches.is_off(a.provider),
+                set_up: a.state == kael_providers::domain::availability::State::Ready,
+            })
+            .collect()
+    }
+
     fn ext_places(&self) -> Places {
         Places::from_env(self.engine.dir())
     }
@@ -118,7 +156,7 @@ impl Repl {
             ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::command_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
                 let lib = Library::discover(&places, &crate::render::command_names());
-                match lib.find(&name).filter(|e| e.kind == jev_approval::application::extension_library::Kind::Recipe) {
+                match lib.find(&name).filter(|e| e.kind == kael_approval::application::extension_library::Kind::Recipe) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
                     None => self.console.out(&failed(&format!("no recipe named {name}. {}", lk.faint("/recipe lists them")), &lk)),
                 }
@@ -153,7 +191,9 @@ impl Repl {
                 if matches!(cmd, ExtCmd::SettingsFiles) {
                     self.page_out(&text);
                 } else {
-                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate());
+                    let providers = self.provider_switches();
+                    let uncensored = crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model());
+                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate(), &uncensored, &providers);
                     self.pick_out(picker, &text);
                 }
             }
@@ -286,7 +326,7 @@ impl Repl {
         };
         match hooks::trust::trust_project_full(user, &places.project) {
             Ok((newly, approved, settings_lines)) => {
-                let loaded = jev_approval::infrastructure::hook_runner::load_hooks(places);
+                let loaded = Hooks::load(places);
                 self.page_out(&view::approved_hooks_text(&approved, style, width));
                 let settings = view::approved_settings_text(&settings_lines, style, width);
                 if !settings.is_empty() {
@@ -352,18 +392,41 @@ impl Repl {
 
 #[cfg(test)]
 mod settings_tests {
-    use super::settings_picker;
+    use super::{settings_picker, ProviderSwitch};
     use crate::render::picker::{PickAction, PickKey};
+
+    fn switch(name: &str, off: bool, set_up: bool) -> ProviderSwitch {
+        ProviderSwitch { name: name.into(), off, set_up }
+    }
+
+    #[test]
+    fn each_provider_has_a_row_that_turns_it_off_or_back_on() {
+        let picker = settings_picker("ask", "auto", true, false, "auto (by tier)", &[switch("claude", false, true), switch("codex", true, true), switch("grok", false, false)]);
+        let row = |name: &str| picker.choices.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(row("claude").action(PickKey::Enter), Some(&PickAction::Run("/providers claude off".into())));
+        assert_eq!(row("codex").action(PickKey::Enter), Some(&PickAction::Run("/providers codex on".into())));
+        assert_eq!(row("codex").about, "off · select to turn on");
+        assert_eq!(row("grok").about, "on (not set up) · select to turn off");
+        assert!(["claude", "codex", "grok"].iter().all(|n| row(n).group.as_deref() == Some("Providers")));
+        let groups: Vec<&str> = picker.choices.iter().filter_map(|c| c.group.as_deref()).collect();
+        let first_provider = groups.iter().position(|g| *g == "Providers").unwrap();
+        assert_eq!(groups[first_provider - 1], "Model and routing", "the switches follow Model and routing");
+        assert_eq!(row("Provider status").action(PickKey::Enter), Some(&PickAction::Run("/providers".into())));
+    }
 
     #[test]
     fn settings_open_controls_and_routing_toggles_from_its_current_state() {
         for (on, expected) in [(true, "/provider off"), (false, "/provider auto")] {
-            let picker = settings_picker("ask", "auto", on, false);
+            let picker = settings_picker("ask", "auto", on, false, "glm-5.3-uncensored (NanoGPT)", &[]);
             let routing = picker.choices.iter().find(|choice| choice.name == "Routing").unwrap();
             assert_eq!(routing.action(PickKey::Enter), Some(&PickAction::Run(expected.into())));
             let files = picker.choices.iter().find(|choice| choice.name == "Settings files").unwrap();
             assert_eq!(files.action(PickKey::Enter), Some(&PickAction::Run("/settings files".into())));
             assert!(picker.choices.iter().any(|choice| choice.matches("permission mode")));
         }
+        let picker = settings_picker("ask", "auto", true, false, "glm-5.3-uncensored (NanoGPT)", &[]);
+        let row = picker.choices.iter().find(|choice| choice.name == "Uncensored model").unwrap();
+        assert_eq!(row.action(PickKey::Enter), Some(&PickAction::Run("/settings uncensored".into())));
+        assert_eq!(row.about, "glm-5.3-uncensored (NanoGPT) · for uncensored tasks");
     }
 }

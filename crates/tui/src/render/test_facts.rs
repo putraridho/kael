@@ -1,6 +1,6 @@
 //! Fixtures shared by the tests of several formatters.
 
-use jev_backend::ErrorKind;
+use kael_backend::ErrorKind;
 
 use crate::render::*;
 

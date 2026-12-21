@@ -1,10 +1,10 @@
 //! Timing harness for the session store and the history import (ignored; run with
-//! `cargo test --release -p jev-session perf:: -- --ignored --nocapture`).
+//! `cargo test --release -p kael-session perf:: -- --ignored --nocapture`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 use crate::domain::saved_session::SavedSession;
 use crate::domain::session::Sessions;
 use crate::domain::turn_record::TurnRecord;

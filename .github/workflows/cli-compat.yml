@@ -1,8 +1,8 @@
 name: cli-compat
 
-# Once a week, install the newest Claude Code and Codex CLIs and run jev-code's capability
+# Once a week, install the newest Claude Code and Codex CLIs and run Kael's capability
 # handshake against them (`--version`, and `--help` still listing the flags the adapters pass).
-# A CLI release that drops a flag jev-code relies on fails here before users hit it. No login
+# A CLI release that drops a flag Kael relies on fails here before users hit it. No login
 # and no prompt are needed: the handshake spends no quota.
 on:
   schedule:
@@ -39,4 +39,4 @@ jobs:
       - name: Handshake
         env:
           JEV_LIVE_CLIS: claude,codex
-        run: cargo test -p jev-providers --lib the_newest_provider_clis -- --ignored --nocapture
+        run: cargo test -p kael-providers --lib the_newest_provider_clis -- --ignored --nocapture

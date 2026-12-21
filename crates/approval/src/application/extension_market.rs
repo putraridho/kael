@@ -1,7 +1,8 @@
 //! Installing, updating and removing extensions (commands, skills, recipes, themes, mods),
 //! with a checksum for every file.
 //!
-//! An extension is a folder with a `jev-extension.json` manifest next to the files it ships:
+//! An extension is a folder with a `kael-extension.json` manifest next to the files it ships
+//! (`jev-extension.json` in folders packed before the rename, which are read too):
 //!
 //! ```json
 //! { "name": "review-kit", "version": "1.2.0", "description": "...",
@@ -19,10 +20,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 
 
-pub const MANIFEST: &str = "jev-extension.json";
+pub const MANIFEST: &str = "kael-extension.json";
+/// The manifest's name before the rename: read when a folder has no [`MANIFEST`].
+pub const OLD_MANIFEST: &str = "jev-extension.json";
 const REGISTRY: &str = "extensions.json";
 /// The folders an extension may put files in.
 const ALLOWED_DIRS: [&str; 5] = ["commands", "skills", "recipes", "themes", "mods"];

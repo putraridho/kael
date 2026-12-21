@@ -1,9 +1,9 @@
 //! How `/sessions` reads its words. Pure, so every spelling is a unit test.
 
-use jev_session::infrastructure::session_import::Source;
-use jev_session::application::session_library::marks::Mark;
-use jev_session::application::session_library::query::Query;
-use jev_session::domain::session_meta::clean_tag;
+use kael_session::infrastructure::session_import::Source;
+use kael_session::application::session_library::marks::Mark;
+use kael_session::application::session_library::query::Query;
+use kael_session::domain::session_meta::clean_tag;
 
 /// Days `/sessions clean` keeps when none is given.
 pub const DEFAULT_CLEAN_DAYS: u64 = 30;

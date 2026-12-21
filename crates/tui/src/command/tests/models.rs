@@ -1,7 +1,7 @@
 //! Model pins, routing, orchestration and thinking toggles.
 
 use super::*;
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 #[test]
 fn model_pins() {
@@ -41,7 +41,7 @@ fn routing_toggle() {
 
 #[test]
 fn verify_takes_off_auto_or_a_command() {
-    use jev_turn::domain::verify_mode::VerifyMode;
+    use kael_turn::domain::verify_mode::VerifyMode;
     assert_eq!(parse("/verify"), Command::Verify(None));
     assert_eq!(parse("/verify off"), Command::Verify(Some(VerifyMode::Off)));
     assert_eq!(parse("/verify auto"), Command::Verify(Some(VerifyMode::Auto)));
@@ -60,6 +60,23 @@ fn orchestrate_toggle() {
     assert!(matches!(parse("/mode auto plan"), Command::Invalid(_)));
     assert!(matches!(parse("/orchestrate maybe"), Command::Invalid(m) if m.contains("on|off")));
     assert!(matches!(parse("/orchestrate on now"), Command::Invalid(_)));
+}
+
+#[test]
+fn the_uncensored_model_is_picked_under_settings() {
+    assert_eq!(parse("/settings uncensored"), Command::UncensoredModel(None));
+    assert_eq!(parse("/settings uncensored nanogpt/z-ai/glm-5.3-uncensored"), Command::UncensoredModel(Some("nanogpt/z-ai/glm-5.3-uncensored".into())));
+    assert!(matches!(parse("/settings uncensored a b"), Command::Invalid(m) if m.contains("/settings uncensored")));
+    assert!(matches!(parse("/settings files"), Command::Ext(_)), "other /settings words stay as they were");
+    assert!(matches!(parse("/uncensored on"), Command::Unknown { .. }), "there is no /uncensored command");
+}
+
+#[test]
+fn panel_takes_one_name() {
+    assert_eq!(parse("/panel"), Command::Panel(None));
+    assert_eq!(parse("/panel team"), Command::Panel(Some("team".into())));
+    assert_eq!(parse("/panel default"), Command::Panel(Some("default".into())));
+    assert!(matches!(parse("/panel team extra"), Command::Invalid(m) if m.contains("/panel")));
 }
 
 #[test]

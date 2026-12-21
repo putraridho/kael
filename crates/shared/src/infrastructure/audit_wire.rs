@@ -6,6 +6,7 @@ use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::domain::acceptance::{Acceptance, Quality, Rejection, Rework};
 use crate::domain::audit::{Entry, Event, Outcome, Surface, Verdict};
+use crate::domain::trial::{Arm, Judge, Override, TrialFacts};
 use crate::Measurement;
 use super::token_usage_wire::MeasurementWire;
 
@@ -211,10 +212,114 @@ impl From<QualityWire> for Quality {
     }
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ArmWire {
+    #[default]
+    Off,
+    Control,
+    Treatment,
+}
+
+impl ArmWire {
+    /// A line outside a trial says nothing about arms.
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum JudgeWire {
+    Jev,
+    Local,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum OverrideWire {
+    Command,
+    Message,
+}
+
+/// The trial fields of a turn line, written flat beside the others; each reads as empty
+/// when missing, so older lines are lines outside a trial.
+#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+struct TrialWire {
+    #[serde(default, skip_serializing_if = "ArmWire::is_off")]
+    arm: ArmWire,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    trial_session: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    judge: Option<JudgeWire>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    switched_provider: bool,
+    #[serde(default, rename = "override", skip_serializing_if = "Option::is_none")]
+    overridden: Option<OverrideWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    measured: Option<bool>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl From<TrialFacts> for TrialWire {
+    fn from(t: TrialFacts) -> Self {
+        Self {
+            arm: match t.arm {
+                Arm::Off => ArmWire::Off,
+                Arm::Control => ArmWire::Control,
+                Arm::Treatment => ArmWire::Treatment,
+            },
+            trial_session: t.session,
+            judge: t.judge.map(|j| match j {
+                Judge::Jev => JudgeWire::Jev,
+                Judge::Local => JudgeWire::Local,
+            }),
+            switched_provider: t.switched_provider,
+            overridden: t.overridden.map(|o| match o {
+                Override::Command => OverrideWire::Command,
+                Override::Message => OverrideWire::Message,
+            }),
+            measured: t.measured,
+        }
+    }
+}
+
+impl From<TrialWire> for TrialFacts {
+    fn from(t: TrialWire) -> Self {
+        Self {
+            arm: match t.arm {
+                ArmWire::Off => Arm::Off,
+                ArmWire::Control => Arm::Control,
+                ArmWire::Treatment => Arm::Treatment,
+            },
+            session: t.trial_session,
+            judge: t.judge.map(|j| match j {
+                JudgeWire::Jev => Judge::Jev,
+                JudgeWire::Local => Judge::Local,
+            }),
+            switched_provider: t.switched_provider,
+            overridden: t.overridden.map(|o| match o {
+                OverrideWire::Command => Override::Command,
+                OverrideWire::Message => Override::Message,
+            }),
+            measured: t.measured,
+        }
+    }
+}
+
 /// Written as an internally tagged enum flattened into [`EntryWire`]; read through the flat
-/// [`LineWire`] instead (see there).
+/// [`LineWire`] instead (see there). Built for one line and dropped, so the turn's size beside
+/// the small variants costs nothing worth a box.
 #[derive(Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 enum EventWire {
     Turn {
         model: String,
@@ -239,6 +344,8 @@ enum EventWire {
         why: Option<String>,
         #[serde(default, skip_serializing_if = "SurfaceWire::is_tui")]
         surface: SurfaceWire,
+        #[serde(flatten)]
+        trial: TrialWire,
     },
     Export { path: String },
     Profile { name: String },
@@ -247,7 +354,7 @@ enum EventWire {
 impl From<Event> for EventWire {
     fn from(value: Event) -> Self {
         match value {
-            Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface } => {
+            Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface, trial } => {
                 let reported = measurement == Measurement::Reported;
                 Self::Turn {
                     model,
@@ -264,6 +371,7 @@ impl From<Event> for EventWire {
                     quality: quality.into(),
                     why,
                     surface: surface.into(),
+                    trial: trial.into(),
                 }
             }
             Event::Export { path } => Self::Export { path },
@@ -275,8 +383,8 @@ impl From<Event> for EventWire {
 impl From<EventWire> for Event {
     fn from(value: EventWire) -> Self {
         match value {
-            EventWire::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface } =>
-                Self::Turn { model, outcome: outcome.into(), measurement: measurement.into(), elapsed_ms, in_tokens: in_tokens.unwrap_or_default(), out_tokens: out_tokens.unwrap_or_default(), prompt, cached_tokens: cached_tokens.unwrap_or_default(), context_tokens, tool_calls, verdict: verdict.map(Into::into), quality: quality.into(), why, surface: surface.into() },
+            EventWire::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface, trial } =>
+                Self::Turn { model, outcome: outcome.into(), measurement: measurement.into(), elapsed_ms, in_tokens: in_tokens.unwrap_or_default(), out_tokens: out_tokens.unwrap_or_default(), prompt, cached_tokens: cached_tokens.unwrap_or_default(), context_tokens, tool_calls, verdict: verdict.map(Into::into), quality: quality.into(), why, surface: surface.into(), trial: trial.into() },
             EventWire::Export { path } => Self::Export { path },
             EventWire::Profile { name } => Self::Profile { name },
         }
@@ -307,7 +415,7 @@ impl From<EntryWire> for Entry {
 /// the line when they hold no escapes.
 ///
 /// `#[serde(flatten)]` over an internally tagged enum makes serde buffer each line into an
-/// intermediate tree and walk it twice; on a long audit log that was most of jev-code's
+/// intermediate tree and walk it twice; on a long audit log that was most of Kael's
 /// start-up. One flat pass reads the same lines into the same entries: a missing field a
 /// variant needs, an unknown event or a value of the wrong type still rejects the line.
 #[derive(Deserialize)]
@@ -345,6 +453,18 @@ struct LineWire<'a> {
     why: Option<Cow<'a, str>>,
     #[serde(default)]
     surface: SurfaceWire,
+    #[serde(default)]
+    arm: ArmWire,
+    #[serde(default)]
+    trial_session: u64,
+    #[serde(default)]
+    judge: Option<JudgeWire>,
+    #[serde(default)]
+    switched_provider: bool,
+    #[serde(default, rename = "override")]
+    overridden: Option<OverrideWire>,
+    #[serde(default)]
+    measured: Option<bool>,
     #[serde(borrow, default)]
     path: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
@@ -374,6 +494,14 @@ impl<'a> LineWire<'a> {
                 quality: self.quality,
                 why: self.why.map(Cow::into_owned),
                 surface: self.surface,
+                trial: TrialWire {
+                    arm: self.arm,
+                    trial_session: self.trial_session,
+                    judge: self.judge,
+                    switched_provider: self.switched_provider,
+                    overridden: self.overridden,
+                    measured: self.measured,
+                },
             },
             "export" => EventWire::Export { path: need(self.path, "path")?.into_owned() },
             "profile" => EventWire::Profile { name: need(self.name, "name")?.into_owned() },
@@ -398,7 +526,7 @@ mod tests {
         Entry {
             ts_ms: 1,
             project: "/p".into(),
-            event: Event::Turn { model: "m".into(), outcome: Outcome::Answered, measurement: Measurement::Reported, elapsed_ms: 5, in_tokens: 1, out_tokens: 1, prompt: "x".into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality, why: None, surface: Surface::Tui },
+            event: Event::Turn { model: "m".into(), outcome: Outcome::Answered, measurement: Measurement::Reported, elapsed_ms: 5, in_tokens: 1, out_tokens: 1, prompt: "x".into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality, why: None, surface: Surface::Tui, trial: TrialFacts::default() },
         }
     }
 
@@ -430,9 +558,52 @@ mod tests {
         let Event::Turn { surface, .. } = Entry::from(serde_json::from_str::<EntryWire>(old).unwrap()).event else { panic!() };
         assert_eq!(surface, Surface::Tui);
         let Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, .. } = turn(Quality::default()).event else { panic!() };
-        let acp = Entry { ts_ms: 1, project: "/p".into(), event: Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface: Surface::Acp } };
+        let acp = Entry { ts_ms: 1, project: "/p".into(), event: Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface: Surface::Acp, trial: TrialFacts::default() } };
         let line = serde_json::to_string(&EntryWire::from(&acp)).unwrap();
         assert!(line.contains(r#""surface":"acp""#), "{line}");
         assert_eq!(Entry::from(serde_json::from_str::<EntryWire>(&line).unwrap()), acp);
+    }
+
+    fn with_trial(trial: TrialFacts) -> Entry {
+        let mut e = turn(Quality::default());
+        if let Event::Turn { trial: t, .. } = &mut e.event {
+            *t = trial;
+        }
+        e
+    }
+
+    #[test]
+    fn a_line_without_trial_fields_is_outside_a_trial_and_an_empty_record_adds_nothing() {
+        let old = r#"{"ts_ms":1,"project":"/p","event":"turn","model":"m","outcome":"answered","elapsed_ms":5,"in_tokens":1,"out_tokens":1,"prompt":"x"}"#;
+        let Event::Turn { trial, .. } = Entry::from(serde_json::from_str::<EntryWire>(old).unwrap()).event else { panic!() };
+        assert_eq!(trial, TrialFacts::default());
+        let line = serde_json::to_string(&EntryWire::from(&with_trial(TrialFacts::default()))).unwrap();
+        for field in ["arm", "trial_session", "judge", "switched_provider", "override", "measured"] {
+            assert!(!line.contains(&format!("\"{field}\"")), "{field} in {line}");
+        }
+    }
+
+    #[test]
+    fn every_trial_fact_survives_a_round_trip() {
+        let all = [
+            TrialFacts { arm: Arm::Control, session: 77, judge: Some(Judge::Jev), switched_provider: true, overridden: Some(Override::Command), measured: Some(true) },
+            TrialFacts { arm: Arm::Treatment, session: u64::MAX, judge: Some(Judge::Local), switched_provider: false, overridden: Some(Override::Message), measured: Some(false) },
+            TrialFacts { arm: Arm::Off, session: 0, judge: Some(Judge::Local), switched_provider: true, overridden: None, measured: None },
+        ];
+        for facts in all {
+            let entry = with_trial(facts);
+            let line = serde_json::to_string(&EntryWire::from(&entry)).unwrap();
+            assert_eq!(Entry::from(serde_json::from_str::<EntryWire>(&line).unwrap()), entry, "{line}");
+        }
+        let line = serde_json::to_string(&EntryWire::from(&with_trial(all[0]))).unwrap();
+        for field in [r#""arm":"control""#, r#""trial_session":77"#, r#""judge":"jev""#, r#""switched_provider":true"#, r#""override":"command""#, r#""measured":true"#] {
+            assert!(line.contains(field), "{field} missing from {line}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_arm_rejects_the_line_rather_than_guessing() {
+        let odd = r#"{"ts_ms":1,"project":"/p","event":"turn","model":"m","outcome":"answered","elapsed_ms":5,"prompt":"x","arm":"placebo"}"#;
+        assert!(serde_json::from_str::<EntryWire>(odd).is_err());
     }
 }

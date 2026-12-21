@@ -1,10 +1,10 @@
 //! Regression: Codex's approval questions reach jev's approver and the answers go back.
 //! `codex exec` rejected them all (an MCP tool approval was cancelled), so a turn that needed
-//! one never showed a prompt in jev-code or Flashboard.
+//! one never showed a prompt in Kael or Flashboard.
 
 use super::*;
 use crate::{Decision, ElicitationAnswer, ElicitationKind, ElicitationValue};
-use jev_approval::domain::question::Answer;
+use kael_approval::domain::question::Answer;
 
 /// A server request on thread `t`.
 fn ask(b: &CodexBackend, id: serde_json::Value, method: &str, params: serde_json::Value) -> Vec<Event> {
@@ -144,7 +144,7 @@ fn skipped_questions_tell_the_model_why_under_every_question() {
     let events = ask(&b, json!(22), "item/tool/requestUserInput", user_input());
     let [Event::QuestionRequest(q)] = events.as_slice() else { panic!("{events:?}") };
     let line = answer(&b.question_response(q, &[Answer::Declined, Answer::Declined]).unwrap());
-    assert_eq!(line["result"]["answers"]["tests"]["answers"][0], jev_approval::domain::question::DECLINED);
+    assert_eq!(line["result"]["answers"]["tests"]["answers"][0], kael_approval::domain::question::DECLINED);
 }
 
 #[test]
@@ -159,9 +159,81 @@ fn questions_turn_the_tool_on_only_when_someone_can_answer() {
 fn a_question_jev_cannot_answer_is_refused_at_once_rather_than_left_hanging() {
     let b = backend();
     open_thread(&b, &req(None));
-    assert!(ask(&b, json!(12), "item/tool/requestUserInput", json!({"itemId": "q", "questions": [], "isBlocking": true})).is_empty());
+    assert!(ask(&b, json!(12), "item/tool/unknown", json!({"itemId": "q"})).is_empty());
     let sent = b.take_responses();
     assert_eq!(sent.len(), 1, "{sent:?}");
     let refusal = answer(sent[0].trim_end());
     assert_eq!((refusal["id"].as_i64(), refusal["error"]["code"].as_i64()), (Some(12), Some(-32601)));
+}
+
+fn agent_questions(b: &CodexBackend, id: serde_json::Value) -> crate::Event {
+    ask(b, id, "item/tool/requestUserInput", json!({"questions": [
+        {"id": "strategy", "header": "Pick", "question": "Which?", "isOther": true,
+         "isSecret": false, "options": [{"label": "A, B", "description": "One option"}]},
+        {"id": "details", "header": "Details", "question": "Which?", "isOther": true,
+         "isSecret": false, "options": null}
+    ]})).remove(0)
+}
+
+#[test]
+fn agent_answers_use_ids_and_arrays_even_when_question_text_is_identical() {
+    use kael_approval::domain::question::Answer;
+    let b = backend();
+    open_thread(&b, &req(None));
+    let Event::QuestionRequest(req) = agent_questions(&b, json!("ask-1")) else { panic!() };
+    let line = b.question_response(&req, &[Answer::label("A, B"), Answer::other("some, text")]).unwrap();
+    assert_eq!(answer(&line), json!({"id":"ask-1", "result":{"answers":{
+        "strategy":{"answers":["A, B"]}, "details":{"answers":["some, text"]}
+    }}}));
+    assert!(b.question_response(&req, &[Answer::label("A")]).is_none());
+}
+
+#[test]
+fn skipped_headless_and_incomplete_agent_answers_are_empty_maps() {
+    use kael_approval::domain::question::Answer;
+    for answers in [vec![Answer::NobodyThere], vec![Answer::Declined], vec![Answer::label("A")]] {
+        let b = backend();
+        open_thread(&b, &req(None));
+        let Event::QuestionRequest(req) = agent_questions(&b, json!(21)) else { panic!() };
+        assert_eq!(answer(&b.question_response(&req, &answers).unwrap()), json!({"id":21,"result":{"answers":{}}}));
+    }
+}
+
+#[test]
+fn resolved_agent_questions_cannot_send_a_late_answer() {
+    let b = backend();
+    open_thread(&b, &req(None));
+    let Event::QuestionRequest(req) = agent_questions(&b, json!(22)) else { panic!() };
+    assert_eq!(b.parse_line(&note("serverRequest/resolved", json!({"requestId":22}))),
+        vec![Event::PermissionWithdrawn { id:"22".into() }]);
+    assert!(b.question_response(&req, &[]).is_none());
+}
+
+#[test]
+fn malformed_duplicate_and_secret_questions_fail_without_opening_a_prompt() {
+    for questions in [json!([]), json!([{"id":"q","question":"Secret?","isSecret":true}]),
+        json!([{"id":"q","question":"One?"},{"id":"q","question":"Two?"}])] {
+        let b = backend();
+        open_thread(&b, &req(None));
+        assert!(ask(&b, json!(23), "item/tool/requestUserInput", json!({"questions":questions})).is_empty());
+        assert_eq!(answer(b.take_responses()[0].trim())["error"]["code"], -32602);
+    }
+}
+
+#[test]
+fn native_question_ids_and_free_text_constraints_enter_the_domain() {
+    use kael_approval::domain::question::Answer;
+    let b = backend();
+    open_thread(&b, &req(None));
+    let events = ask(&b, json!(24), "item/tool/requestUserInput", json!({"questions":[
+        {"id":"q-id","header":"Pick","question":"Which?","isOther":false,
+         "isSecret":false,"options":[{"label":"A","description":"First"}]}
+    ]}));
+    let [Event::QuestionRequest(req)] = events.as_slice() else { panic!() };
+    assert_eq!(req.questions[0].id, "q-id");
+    assert!(!req.questions[0].allow_other);
+    assert_eq!(req.questions[0].options[0].value, "A");
+    assert_eq!(answer(&b.question_response(req, &[Answer::other("unsupported")]).unwrap())["result"], json!({"answers":{}}));
+    let Event::QuestionRequest(req) = agent_questions(&b, json!(25)) else { panic!() };
+    assert_eq!(answer(&b.question_response(&req, &[Answer::Cancelled]).unwrap())["result"], json!({"answers":{}}));
 }

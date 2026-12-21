@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use anyhow::{bail, Context, Result};
-use jev_catalog::domain::model_table::TaskType;
-use jev_judgment::domain::classifier::stable_hash;
+use kael_catalog::domain::model_table::TaskType;
+use kael_judgment::domain::classifier::stable_hash;
 
 #[derive(Clone, Debug)]
 pub struct Row { pub id: String, pub prompt: String, pub task: TaskType }

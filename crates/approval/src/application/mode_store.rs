@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::domain::mode::{saved_path, Mode};
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 
 /// Keep `mode` for the next session. Whole-file replace, so a crash never leaves half a word.
 pub fn save(host: &dyn Host, state_dir: &Path, mode: Mode) -> std::io::Result<()> {

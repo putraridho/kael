@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use jev_backend::{ProviderId, Usage};
-use jev_shared::Measurement;
-use jev_providers::domain::funding::{Fundings, Funding};
+use kael_backend::{ProviderId, Usage};
+use kael_shared::Measurement;
+use kael_providers::domain::funding::{Fundings, Funding};
 
 const PRICE_FILE: &str = "prices.txt";
 const BUDGET_FILE: &str = "budget";
@@ -437,7 +437,7 @@ pub fn meter_text(meter: &Meter, budget: &Budget, plans: &[(String, f64)]) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_catalog::domain::model_table as catalog;
+    use kael_catalog::domain::model_table as catalog;
 
     fn usage(input: u64, cached: u64, output: u64) -> Usage {
         Usage { input_tokens: input, cached_input_tokens: cached, output_tokens: output, context_tokens: None, ..Usage::default() }

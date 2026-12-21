@@ -1,10 +1,10 @@
 //! What to tell the user about installing a provider's CLI and logging in to it: the
 //! one source of install hints, login commands and the "log in again" wording.
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// Where keys live when `$JEV_ROUTER_ENV` does not say otherwise; shown in fixes.
-pub const DEFAULT_ENV_PATH: &str = "~/.jev-router.env";
+pub const DEFAULT_ENV_PATH: &str = "~/.kael.env";
 
 /// How to install the CLI behind `provider`: the one source of install hints.
 pub fn install_hint(provider: ProviderId) -> &'static str {
@@ -16,6 +16,7 @@ pub fn install_hint(provider: ProviderId) -> &'static str {
         ProviderId::Grok => {
             "Install the Grok CLI: see the vendor's install page (if `grok` is a lazy mise wrapper, running `grok` once installs it)"
         }
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "Uncensored hosts run the `claude` CLI: https://code.claude.com/docs/en/quickstart (no Claude login needed)",
     }
 }
 
@@ -29,7 +30,7 @@ pub fn login_command(provider: ProviderId) -> Option<&'static str> {
         ProviderId::Codex => Some("codex login"),
         ProviderId::Gemini => Some("agy"),
         ProviderId::Grok => Some("grok"),
-        ProviderId::DeepSeek => None,
+        ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => None,
     }
 }
 
@@ -43,6 +44,11 @@ pub fn login_instruction(provider: ProviderId) -> String {
     match (provider, login_command(provider)) {
         (ProviderId::Gemini | ProviderId::Grok, Some(cmd)) => format!("run `{cmd}` and sign in"),
         (_, Some(cmd)) => format!("run `{cmd}`"),
+        (ProviderId::Oathbreaker | ProviderId::NanoGpt, None) => match host_key(provider) {
+            Some(key) => format!("add `{key}` to {DEFAULT_ENV_PATH}"),
+            None => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
+        },
+        (ProviderId::Uncensored, None) => format!("add {} to {DEFAULT_ENV_PATH}", uncensored_keys()),
         (_, None) => format!("add `DEEPSEEK_API_KEY` to {DEFAULT_ENV_PATH}"),
     }
 }
@@ -50,8 +56,8 @@ pub fn login_instruction(provider: ProviderId) -> String {
 /// What the user can do about a provider blocked as unsupported (`BlockReason::Unsupported`) for `provider`.
 pub fn unsupported_hint(provider: ProviderId) -> &'static str {
     match provider {
-        ProviderId::Gemini => "is retired by Google: install Antigravity (agy) and log in there, then restart jev-code",
-        _ => "is no longer accepted by its service: update or replace the CLI, then restart jev-code",
+        ProviderId::Gemini => "is retired by Google: install Antigravity (agy) and log in there, then restart Kael",
+        _ => "is no longer accepted by its service: update or replace the CLI, then restart Kael",
     }
 }
 
@@ -72,5 +78,26 @@ pub fn login_target(provider: ProviderId) -> &'static str {
         ProviderId::Gemini => "agy",
         ProviderId::Grok => "grok",
         ProviderId::DeepSeek => "DeepSeek: check DEEPSEEK_API_KEY",
+        ProviderId::Oathbreaker => "Oathbreaker: check OATHBREAKER_API_KEY",
+        ProviderId::NanoGpt => "NanoGPT: check NANOGPT_API_KEY",
+        ProviderId::Uncensored => "uncensored turns: check the host's key",
     }
+}
+
+/// The setting that holds `provider`'s key when it is one of the uncensored hosts.
+pub fn host_key(provider: ProviderId) -> Option<&'static str> {
+    kael_catalog::domain::uncensored::HOSTS.iter().find(|h| h.provider == provider).map(|h| h.key_setting)
+}
+
+/// The keys uncensored turns' hosts take, as a message names them: `` `OATHBREAKER_API_KEY` or `NANOGPT_API_KEY` ``.
+pub fn uncensored_keys() -> String {
+    kael_catalog::domain::uncensored::HOSTS.iter().map(|h| format!("`{}`", h.key_setting)).collect::<Vec<_>>().join(" or ")
+}
+
+/// What to add to the key file for each of uncensored turns' hosts, one step a host.
+pub fn uncensored_key_steps(env_path: &str) -> Vec<String> {
+    kael_catalog::domain::uncensored::HOSTS
+        .iter()
+        .map(|h| format!("Add {}=<key> to {env_path} to use {} (billed per token by {})", h.key_setting, h.label, h.label))
+        .collect()
 }

@@ -7,7 +7,7 @@ use crate::infrastructure::claude::claude_cli::command::{setting_sources, NO_BAC
 fn plan_mode_is_read_only_even_when_nobody_can_be_asked() {
     let headless = backend();
     let mut r = req(None);
-    r.mode = jev_approval::domain::mode::Mode::Plan;
+    r.mode = kael_approval::domain::mode::Mode::Plan;
     let args: Vec<String> = headless.command(&r).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
     assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]), "{args:?}");
 }
@@ -38,7 +38,7 @@ fn command_matches_the_old_inline_invocation() {
 
 #[test]
 fn every_run_follows_the_requested_mode() {
-    use jev_approval::domain::mode::Mode;
+    use kael_approval::domain::mode::Mode;
     let session = backend().in_session();
     for (mode, flag) in [(Mode::Ask, "default"), (Mode::Edit, "acceptEdits"), (Mode::Plan, "plan"), (Mode::Auto, "acceptEdits")] {
         for b in [&session, &backend()] {
@@ -77,18 +77,18 @@ fn attached_mcp_config_is_passed_and_its_tools_allowed() {
     let i = a.iter().position(|x| x == "--mcp-config").expect("flag");
     assert_eq!(a[i + 1], "/state/mcp.json");
     let j = a.iter().position(|x| x == "--allowedTools").expect("server allowed");
-    assert_eq!(a[j + 1], "mcp__jev");
+    assert_eq!(a[j + 1], "mcp__kael");
     let mut b = ClaudeBackend { allowed_tools: Some("Bash(cargo *)".into()), ..backend() };
     b.attach_mcp(&attachment());
     let a = args(&b.command(&req(None)));
-    assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__jev");
-    for mode in [jev_approval::domain::mode::Mode::Ask, jev_approval::domain::mode::Mode::Plan] {
+    assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__kael");
+    for mode in [kael_approval::domain::mode::Mode::Ask, kael_approval::domain::mode::Mode::Plan] {
         let a = args(&b.command(&TurnRequest { mode, ..req(None) }));
         assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *)");
-        assert_eq!(a.iter().any(|x| x == "--mcp-config"), mode == jev_approval::domain::mode::Mode::Ask);
+        assert_eq!(a.iter().any(|x| x == "--mcp-config"), mode == kael_approval::domain::mode::Mode::Ask);
     }
-    let a = args(&b.command(&TurnRequest { mode: jev_approval::domain::mode::Mode::Auto, ..req(None) }));
-    assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__jev");
+    let a = args(&b.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Auto, ..req(None) }));
+    assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__kael");
     assert!(!args(&backend().command(&req(None))).iter().any(|x| x.contains("mcp")));
 }
 
@@ -135,6 +135,21 @@ fn profile_env_reaches_the_command() {
     let envs: Vec<_> = cmd.as_std().get_envs().collect();
     assert!(envs.iter().any(|(k, v)| *k == "ANTHROPIC_BASE_URL" && v.is_some_and(|v| v == "https://x")));
     assert_eq!(b.provider(), ProviderId::DeepSeek);
+}
+
+#[test]
+fn a_route_picks_the_model_id_and_the_environment_from_the_turns_model() {
+    fn route(model: &str) -> (String, Vec<(String, String)>) {
+        (model.trim_start_matches("host/").to_string(), vec![("ANTHROPIC_BASE_URL".into(), format!("https://{model}"))])
+    }
+    let b = ClaudeBackend { env: vec![("ANTHROPIC_BASE_URL".into(), "https://profile".into())], ..ClaudeBackend::with_route(ProviderId::Uncensored, route) };
+    let mut r = req(None);
+    r.model = "host/m-1".into();
+    let cmd = b.command(&r);
+    assert!(args(&cmd).windows(2).any(|w| w == ["--model", "m-1"]), "{:?}", args(&cmd));
+    let urls: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "ANTHROPIC_BASE_URL").map(|(_, v)| v.and_then(|v| v.to_str()).unwrap_or_default().to_string()).collect();
+    assert_eq!(urls, ["https://host/m-1"], "the route's address replaces the profile's");
+    assert_eq!(b.provider(), ProviderId::Uncensored);
 }
 
 #[test]
@@ -211,7 +226,7 @@ fn a_session_runs_with_stream_json_input_a_host_prompt_tool_and_the_note() {
 #[test]
 fn the_note_is_short_stable_and_steers_away_from_claude_code_ui() {
     assert!(SESSION_NOTE.len() < 900, "{}", SESSION_NOTE.len());
-    assert!(SESSION_NOTE.contains("jev-code") && SESSION_NOTE.contains("/permissions") && SESSION_NOTE.contains("Shift+Tab"));
+    assert!(SESSION_NOTE.contains("Kael") && SESSION_NOTE.contains("/permissions") && SESSION_NOTE.contains("Shift+Tab"));
     assert!(!SESSION_NOTE.contains('\n'), "no stray line breaks from the source layout");
     let a = args(&session().command(&req(Some("abc"))));
     let b = args(&session().command(&req(None)));
@@ -221,7 +236,7 @@ fn the_note_is_short_stable_and_steers_away_from_claude_code_ui() {
 
 #[test]
 fn the_lean_tool_set_is_offered_with_what_the_mode_and_screen_need() {
-    use jev_approval::domain::mode::Mode;
+    use kael_approval::domain::mode::Mode;
     let lean = |b: ClaudeBackend| ClaudeBackend { builtin_tools: builtin_tools::BuiltinTools::Lean, ..b };
     let tools_of = |b: &ClaudeBackend, mode: Mode| {
         let a = args(&b.command(&TurnRequest { mode, ..req(None) }));
@@ -241,7 +256,7 @@ fn mcp_tools_stay_allowed_beside_the_lean_set() {
     b.attach_mcp(&attachment());
     let a = args(&b.command(&req(None)));
     assert!(a.windows(2).any(|w| w[0] == "--tools" && !w[1].contains("mcp__")), "{a:?}");
-    assert!(a.windows(2).any(|w| w == ["--allowedTools", "mcp__jev"]), "{a:?}");
+    assert!(a.windows(2).any(|w| w == ["--allowedTools", "mcp__kael"]), "{a:?}");
 }
 
 #[test]
@@ -250,4 +265,17 @@ fn every_extra_folder_is_an_add_dir() {
     let dirs: Vec<&[String]> = a.windows(2).filter(|w| w[0] == "--add-dir").collect();
     assert_eq!(dirs.iter().map(|w| w[1].as_str()).collect::<Vec<_>>(), ["/src/jev-sync", "/src/jev-docs"]);
     assert!(!args(&backend().command(&req(None))).iter().any(|x| x == "--add-dir"));
+}
+
+#[test]
+fn a_steered_worker_takes_messages_on_stdin_but_never_asks_the_host() {
+    let worker = backend().steering_only();
+    let a = args(&worker.command(&req(None)));
+    assert!(a.windows(2).any(|w| w == ["--input-format", "stream-json"]), "{a:?}");
+    assert!(a.contains(&"--replay-user-messages".to_string()), "the CLI says when it has the message: {a:?}");
+    assert!(!a.iter().any(|x| x == "--permission-prompt-tool" || x == "--append-system-prompt"), "Claude Code still decides its tool calls: {a:?}");
+    assert!(worker.steerable() && !worker.interactive());
+    let line = worker.steer_line("use the old parser").unwrap();
+    assert_eq!(json_of(&line)["message"]["content"], "use the old parser");
+    assert_eq!(json_of(&worker.stdin_payload(&req(None)).unwrap())["type"], "user", "the prompt goes as a stream-json message");
 }

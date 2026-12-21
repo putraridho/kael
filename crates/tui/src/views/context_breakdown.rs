@@ -1,8 +1,8 @@
 //! The `/context` sheet's "what fills it" part, from a [`Breakdown`]: the sources that
 //! shade the window bar and the notes under it.
 
-use jev_session::domain::context_intelligence::{AutoCompact, Breakdown};
-use jev_shared::domain::wording::human_count;
+use kael_session::domain::context_intelligence::{AutoCompact, Breakdown};
+use kael_shared::domain::wording::human_count;
 use crate::render::look::Look;
 use crate::render::session::{context_text, ContextFacts, Fill};
 use crate::render::Style;
@@ -42,9 +42,9 @@ pub fn breakdown_text(facts: Option<&ContextFacts>, b: &Breakdown, auto: AutoCom
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_session::domain::context_intelligence::breakdown;
-    use jev_session::domain::session_log::TurnRecord;
-    use jev_session::domain::turn_status::TurnStatus;
+    use kael_session::domain::context_intelligence::breakdown;
+    use kael_session::domain::session_log::TurnRecord;
+    use kael_session::domain::turn_status::TurnStatus;
 
     fn turn(prompt: &str, answer: &str) -> TurnRecord {
         TurnRecord { prompt: prompt.into(), answer: answer.into(), status: TurnStatus::Answered, model: String::new(), route: None, usage: None, elapsed_ms: 0, ended_ms: 0, tool_calls: 0, verdict: None }

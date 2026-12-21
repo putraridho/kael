@@ -1,5 +1,5 @@
 //! Timing of the git work one turn costs, on a repository with 5,000 tracked files.
-//! Run: `cargo test --release -p jev-changes turn_overhead -- --ignored --nocapture`.
+//! Run: `cargo test --release -p kael-changes turn_overhead -- --ignored --nocapture`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::domain::turn_activity::TurnActivity;
 use crate::infrastructure::git_working_tree::{snapshot, summarize_turn};
 use crate::test_support::Scratch;
-use jev_testkit::git_repo::{git as run_git, init_with_commit};
+use kael_testkit::git_repo::{git as run_git, init_with_commit};
 
 fn big_repo() -> Scratch {
     let s = Scratch::new("perf");

@@ -6,9 +6,12 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use super::*;
 use crate::views::screen_selection::{self as sel, Selection};
+use kael_orchestration::domain::worker_pilot::{PilotMessage, MAX_MESSAGE_BYTES};
 
 /// Rows one wheel notch scrolls.
 pub const WHEEL_LINES: isize = 4;
+/// A second `/stop` this soon after the first stops the worker.
+const STOP_AGAIN_WITHIN: Duration = Duration::from_secs(10);
 /// Two presses on one cell this close together are a double-click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -87,7 +90,8 @@ impl App {
     fn click(&mut self, (r, c): (usize, usize)) -> Vec<Action> {
         let Some(row) = self.screen_rows.get(r) else { return Vec::new() };
         let word = sel::word_text(row, c);
-        if let Some(id) = word.and_then(|w| self.workers.iter().find(|x| x.id == w || x.short_id() == w).map(|x| x.id.clone())) {
+        let named = word.and_then(|w| self.worker_named(&w)).or_else(|| self.worker_row_at((r, c)));
+        if let Some(id) = named {
             self.open_worker(&id);
             return Vec::new();
         }
@@ -115,7 +119,7 @@ impl App {
                     let id = self.workers[before].id.clone();
                     self.open_worker(&id);
                 }
-                None => self.worker_view = None,
+                None => self.leave_worker_view(),
             },
             (KeyCode::Right, Some(i)) if switch && i + 1 < self.workers.len() => {
                 let id = self.workers[i + 1].id.clone();
@@ -123,8 +127,18 @@ impl App {
             }
             _ => {
                 let view = self.worker_view.as_mut()?;
+                if let (Some(q), KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N'))) = (&view.question, k.code) {
+                    if self.editor.is_empty() && (k.modifiers - KeyModifiers::SHIFT).is_empty() {
+                        let number = q.number;
+                        let message = PilotMessage::Answer { question: number, allow: c.eq_ignore_ascii_case(&'y') };
+                        let worker = view.id.clone();
+                        view.question = None;
+                        view.answered = Some(number);
+                        return Some(vec![Action::Pilot { worker, message }]);
+                    }
+                }
                 match k.code {
-                    KeyCode::Esc => self.worker_view = None,
+                    KeyCode::Esc => self.leave_worker_view(),
                     KeyCode::Up => view.scroll += 1,
                     KeyCode::Down => view.scroll = view.scroll.saturating_sub(1),
                     KeyCode::PageUp => view.scroll += page,
@@ -137,8 +151,9 @@ impl App {
         Some(Vec::new())
     }
 
-    /// `/worker [id]` on the full screen: watch that worker, or the newest running one (else
-    /// the newest). The text is the whole line typed; `None` when it is not this command.
+    /// `/worker [id]` on the full screen: watch that worker, or the first one waiting on the
+    /// person ([`App::needs_you`]), else the newest running one, else the newest. The text is the whole line typed;
+    /// `None` when it is not this command.
     pub(super) fn worker_command(&mut self, line: &str) -> Option<Vec<Action>> {
         let mut words = line.split_whitespace();
         if words.next() != Some("/worker") || !self.fullscreen {
@@ -146,19 +161,108 @@ impl App {
         }
         let wanted = words.next();
         let id = match wanted {
-            Some(w) => self.workers.iter().find(|x| x.id == w || x.short_id() == w || x.id.ends_with(&format!("-{w}"))).map(|x| x.id.clone()).or_else(|| Some(w.to_string())),
-            None => self.workers.iter().rev().find(|x| x.running).or_else(|| self.workers.last()).map(|x| x.id.clone()),
+            Some(w) => match self.workers_named(w).as_slice() {
+                [one] => Some(one.clone()),
+                [] => None,
+                many => {
+                    self.notice = Some((format!("{w} names {} workers here: /agents tells them apart", many.len()), Instant::now()));
+                    return Some(Vec::new());
+                }
+            },
+            None => self.needs_you().first().map(|n| n.worker()).or_else(|| self.workers.iter().rev().find(|x| x.running)).or_else(|| self.workers.last()).map(|x| x.id.clone()),
         };
-        match id {
-            Some(id) => self.open_worker(&id),
-            None => self.notice = Some(("no worker to watch: none is open in this project".to_string(), Instant::now())),
+        match (id, wanted) {
+            (Some(id), _) => self.open_worker(&id),
+            (None, Some(w)) => self.notice = Some((format!("no worker {w} in this conversation: /agents lists its workers"), Instant::now())),
+            (None, None) => self.notice = Some(("no worker to watch: this conversation has none open".to_string(), Instant::now())),
         }
         Some(Vec::new())
+    }
+
+    /// This conversation's workers that `w` names: the one whose whole id it is, else every
+    /// one whose short id (`w3`) or number (`3`) it is.
+    fn workers_named(&self, w: &str) -> Vec<String> {
+        let known = self.workers.iter().map(|x| x.id.as_str()).chain(self.collected.iter().map(String::as_str));
+        if let Some(whole) = known.clone().find(|x| *x == w) {
+            return vec![whole.to_string()];
+        }
+        let mut found: Vec<String> = Vec::new();
+        for id in known.filter(|x| short_worker_id(x) == w || x.ends_with(&format!("-{w}"))) {
+            if !found.iter().any(|f| f == id) {
+                found.push(id.to_string());
+            }
+        }
+        found
+    }
+
+    /// What the person types in a worker's view goes to that worker: a message, or `/stop` and
+    /// `/restart` (any case; words after `/restart` go with it as a message). A chat command
+    /// closes the view and runs where its answer shows; `None` when this is not for the worker.
+    pub(super) fn pilot_command(&mut self, text: &str) -> Option<Vec<Action>> {
+        let view = self.worker_view.as_ref()?;
+        let short = short_worker_id(&view.id);
+        let (head, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(h, r)| (h, r.trim()));
+        if text.len() > MAX_MESSAGE_BYTES {
+            self.editor.set(text);
+            self.notice = Some((format!("too long for {short}: {} KB, and a message to a worker can be {} KB at most", text.len().div_ceil(1024), MAX_MESSAGE_BYTES / 1024), Instant::now()));
+            return Some(Vec::new());
+        }
+        let mut messages = Vec::new();
+        match head.to_ascii_lowercase().as_str() {
+            "/stop" => messages.push(PilotMessage::Stop),
+            "/restart" => {
+                if !rest.is_empty() {
+                    messages.push(PilotMessage::Say(rest.to_string()));
+                }
+                messages.push(PilotMessage::Restart);
+            }
+            _ => match crate::command::parse(text) {
+                crate::command::Command::Prompt(_) => messages.push(PilotMessage::Say(text.to_string())),
+                crate::command::Command::Unknown { typed, .. } => {
+                    self.editor.set(text);
+                    self.notice = Some((format!("unknown command {typed}: here /stop and /restart reach {short}, and esc goes back to the chat"), Instant::now()));
+                    return Some(Vec::new());
+                }
+                _ => {
+                    self.worker_view = None;
+                    return None;
+                }
+            },
+        }
+        if !self.workers.iter().any(|w| w.id == view.id && w.running) {
+            if messages.iter().any(|m| matches!(m, PilotMessage::Say(_))) {
+                self.editor.set(text);
+            }
+            self.notice = Some((format!("{short} is not running, so nothing can reach it; esc goes back to the chat"), Instant::now()));
+            return Some(Vec::new());
+        }
+        if messages.last() == Some(&PilotMessage::Stop) {
+            let view = self.worker_view.as_mut()?;
+            if view.stop_asked.take().is_none_or(|at| at.elapsed() > STOP_AGAIN_WITHIN) {
+                view.stop_asked = Some(Instant::now());
+                self.notice = Some((format!("stopping {short} throws its work away: send /stop again to stop it"), Instant::now()));
+                return Some(Vec::new());
+            }
+        }
+        let view = self.worker_view.as_ref()?;
+        let said = match messages.last() {
+            Some(PilotMessage::Stop) => format!("stopping {short}: its work will not be kept"),
+            Some(PilotMessage::Restart) if messages.len() > 1 => format!("restarting {short} with your message; its changes stay"),
+            Some(PilotMessage::Restart) => format!("restarting {short} from its brief; its changes stay"),
+            _ => format!("sent to {short}"),
+        };
+        self.notice = Some((said, Instant::now()));
+        let worker = view.id.clone();
+        Some(messages.into_iter().map(|message| Action::Pilot { worker: worker.clone(), message }).collect())
     }
 
     /// Watch worker `id` in the chat pane's place.
     pub fn open_worker(&mut self, id: &str) {
         self.selection = None;
-        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0 });
+        self.away_seen.insert(id.to_string());
+        if let Some(w) = self.workers.iter_mut().find(|w| w.id == id) {
+            w.away = None;
+        }
+        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, answered: None, stop_asked: None });
     }
 }

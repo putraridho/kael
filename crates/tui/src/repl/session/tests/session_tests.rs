@@ -164,7 +164,7 @@ async fn review_runs_read_only_and_puts_the_mode_back() {
     run(&mut r, "/mode auto").await;
     send(&mut r, "/review").await;
     assert!(r.err.text().contains("/review runs in plan mode"), "{}", r.err.text());
-    assert_eq!(r.repl.engine.mode(), jev_approval::domain::mode::Mode::Auto);
+    assert_eq!(r.repl.engine.mode(), kael_approval::domain::mode::Mode::Auto);
     assert_eq!(r.repl.log().turns()[0].prompt, "/review");
 }
 
@@ -226,18 +226,21 @@ async fn session_configs_persist_across_commands() {
     run(&mut r, "/orchestrate off").await;
     run(&mut r, "/provider off").await;
     run(&mut r, "/thinking on").await;
+    run(&mut r, "/settings uncensored nanogpt/z-ai/glm-5.3-uncensored").await;
+    assert_eq!(r.repl.engine.uncensored_model().map(|m| m.id), Some("nanogpt/z-ai/glm-5.3-uncensored"));
 
     let saved = crate::app::preferences::Saved::load(&state);
     assert_eq!(
         saved,
         crate::app::preferences::Saved {
-            mode: Some(jev_approval::domain::mode::Mode::Auto),
+            mode: Some(kael_approval::domain::mode::Mode::Auto),
             orchestrate: Some(false),
             routing: Some(false),
             thinking: Some(true),
-            pin: Some(jev_routing::domain::decide::Pin::Provider(jev_shared::ProviderId::Codex)),
-            effort: Some(jev_turn::domain::effort::EffortSetting::Fixed(jev_backend::Effort::High)),
-            verify: Some(jev_turn::domain::verify_mode::VerifyMode::Command("cargo check".into())),
+            uncensored_model: kael_catalog::domain::uncensored::find("nanogpt/z-ai/glm-5.3-uncensored"),
+            pin: Some(kael_routing::domain::decide::Pin::Provider(kael_shared::ProviderId::Codex)),
+            effort: Some(kael_turn::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High)),
+            verify: Some(kael_turn::domain::verify_mode::VerifyMode::Command("cargo check".into())),
         }
     );
     let _ = std::fs::remove_dir_all(&state);
@@ -258,4 +261,19 @@ async fn model_asks_shows_and_drops_what_messages_asked_for_the_session() {
     assert!(r.out.text().contains("session asks dropped") && r.repl.engine.session_asks().is_empty(), "{}", r.out.text());
     run(&mut r, "/model asks clear").await;
     assert!(r.out.text().contains("session: no asks to drop"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn every_view_for_a_turn_is_laid_out_at_once_and_nothing_is_printed() {
+    let mut r = rig("turn-views", ANSWER);
+    let mut int = Presses { pending: vec![] };
+    let mut io = Io { interrupt: &mut int, confirm: None };
+    r.repl.keep_turn_views(&mut io);
+    assert_eq!(r.out.text() + &r.err.text(), "", "nothing reached the terminal");
+    for cmd in crate::command::while_working::TURN_VIEWS {
+        let shown = r.repl.console.turn_view(&cmd).unwrap_or_else(|| panic!("{cmd:?} was not laid out"));
+        assert!(!shown.is_empty(), "{cmd:?} showed nothing: its view needs the session to wait");
+    }
+    r.repl.console.drop_turn_views();
+    assert!(r.repl.console.turn_view(&crate::command::Command::Status).is_none());
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::session::Sessions;
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// Longest reply kept in a saved session; the catch-up shrinks replies far below this anyway.
 pub const SAVED_REPLY_CHARS: usize = 4_000;

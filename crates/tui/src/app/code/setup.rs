@@ -3,24 +3,22 @@
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use crate::cli_args::Args;
-use crate::command as commands;
 use crate::console::terminal_ui::Console;
-use jev_shared::infrastructure::env_file as envfile;
-use jev_shared::infrastructure::jsonl_log as log;
-use jev_approval::domain::mode;
-use jev_orchestration::domain::orchestration_gate as orchestrate;
-use jev_orchestration::domain::orchestration_gate::Setup;
+use kael_shared::infrastructure::env_file as envfile;
+use kael_shared::infrastructure::jsonl_log as log;
+use kael_approval::domain::mode;
+use kael_orchestration::domain::orchestration_gate as orchestrate;
+use kael_orchestration::domain::orchestration_gate::Setup;
 use crate::app::preferences::Saved;
-use jev_providers::domain::probe_source::ProbeSource;
-use jev_providers::infrastructure::probe_cache as probecache;
-use jev_providers::application::provider_registry::{ProbeCache, Runtime};
-use jev_judgment::application::judge::Router;
-use jev_judgment::domain::thresholds::CODE_STRONG_THRESHOLD;
-use jev_turn::application::engine::Engine;
-use jev_turn::domain::outcomes::Outcomes;
-use jev_turn::infrastructure::audit;
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
-use crate::render as uifmt;
+use kael_providers::domain::probe_source::ProbeSource;
+use kael_providers::infrastructure::probe_cache as probecache;
+use kael_providers::application::provider_registry::{ProbeCache, Runtime};
+use kael_judgment::application::judge::Router;
+use kael_judgment::domain::thresholds::CODE_STRONG_THRESHOLD;
+use kael_turn::application::engine::Engine;
+use kael_turn::domain::outcomes::Outcomes;
+use kael_turn::infrastructure::audit;
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 
 /// How long the check after a turn may run before it counts as not checked.
 const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -28,7 +26,7 @@ const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The Jev client, or the unconfigured placeholder when no key is set. A missing key is not an
 /// error: Jev is simply not asked, and each turn is judged by the local keyword rules
-/// (`jev_judgment::domain::local_judge`), so the key stays an optional precision upgrade.
+/// (`kael_judgment::domain::local_judge`), so the key stays an optional precision upgrade.
 pub(super) fn jev_client() -> TypeSafe {
     TypeSafe::from_env().unwrap_or_else(|_| TypeSafe::unconfigured())
 }
@@ -51,20 +49,62 @@ pub(super) fn probe_cache() -> Option<ProbeCache> {
     Some(ProbeCache { path: probecache::default_path()?, fingerprint: probecache::fingerprint(&|name| envfile::lookup(name)) })
 }
 
-/// Probe the providers, with a one-line notice on a terminal when it has to ask the CLIs
-/// (that can take seconds); a cached answer needs no notice.
+/// Probe the providers. On a terminal, when it has to ask the CLIs (that can take seconds),
+/// the boot screen ([`crate::render::boot`]) shows meanwhile and is erased once they have
+/// answered; a cached answer needs none.
 pub(super) async fn start_runtime(console: &Console, mode: ProbeMode) -> (Runtime, ProbeSource) {
     let cache = (mode == ProbeMode::Cached).then(probe_cache).flatten();
     let warm = cache.as_ref().is_some_and(|c| probecache::load(&c.path, log::now_ms(), c.fingerprint).is_some());
     let live = !warm && console.err_style().enabled && std::io::stderr().is_terminal();
-    if live {
-        eprint!("{}", console.err_style().dim("checking providers..."));
+    let probe = Runtime::start_cached(cache, std::sync::Arc::new(kael_providers::infrastructure::probe_facts::SystemProbes));
+    if !live {
+        return probe.await;
     }
-    let started = Runtime::start_cached(cache, std::sync::Arc::new(jev_providers::infrastructure::probe_facts::SystemProbes)).await;
-    if live {
-        eprint!("{}", uifmt::clear_line());
+    boot_screen(console, probe).await
+}
+
+/// Draw the boot screen until `probe` is done, then erase it and show the cursor again.
+async fn boot_screen<T>(console: &Console, probe: impl std::future::Future<Output = T>) -> T {
+    use crate::render::{boot, look::Look, motion::{Motion, FRAME}};
+    use std::io::Write as _;
+    let style = console.err_style();
+    let (look, motion) = (Look::new(style), Motion::for_style(style));
+    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+    let started = std::time::Instant::now();
+    let mut shown = 0usize;
+    let mut draw = |since: std::time::Duration| {
+        let rows = boot::screen(&look, motion, env!("CARGO_PKG_VERSION"), since, width);
+        let mut out = String::from(if shown == 0 { "\x1b[?25l" } else { "\r" });
+        if shown > 1 {
+            out.push_str(&format!("\x1b[{}A", shown - 1));
+        }
+        out.push_str("\x1b[J");
+        out.push_str(&rows.join("\r\n"));
+        shown = rows.len();
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(out.as_bytes());
+        let _ = err.flush();
+        shown
+    };
+    draw(std::time::Duration::ZERO);
+    tokio::pin!(probe);
+    let mut tick = tokio::time::interval(FRAME);
+    let done = loop {
+        tokio::select! {
+            done = &mut probe => break done,
+            _ = tick.tick(), if !motion.is_still() => {
+                draw(started.elapsed());
+            }
+        }
+    };
+    let rows = draw(started.elapsed());
+    let mut erase = String::from("\r");
+    if rows > 1 {
+        erase.push_str(&format!("\x1b[{}A", rows - 1));
     }
-    started
+    erase.push_str("\x1b[J\x1b[?25h");
+    eprint!("{erase}");
+    done
 }
 
 /// What past turns came to (`Outcomes` from the audit log), worked out on a thread of its
@@ -91,7 +131,7 @@ impl PastOutcomes {
         Self(rx)
     }
 
-    fn entries() -> Vec<jev_shared::domain::audit::Entry> {
+    fn entries() -> Vec<kael_shared::domain::audit::Entry> {
         log::state_dir().map(|d| audit::read(&audit::path_in(&d))).unwrap_or_default()
     }
 
@@ -101,7 +141,7 @@ impl PastOutcomes {
     }
 }
 
-/// Settings come from the environment or `~/.jev-router.env`, like every other setting.
+/// Settings come from the environment or `~/.kael.env`, like every other setting.
 /// `console`: whether it can put an approval question to a person ([`Console::can_ask`];
 /// otherwise the CLIs run without the host prompt protocol) and whether it can also show the
 /// model's own questions ([`Console::can_question`]; only then is Claude's `AskUserQuestion` left on).
@@ -109,34 +149,34 @@ impl PastOutcomes {
 /// for it at its first routed turn.
 /// `session`: what the last session left (`/mode`, `/model`, `/effort`, `/verify`,
 /// `/orchestrate`, `/provider`, `/thinking`) for an interactive session; a one-shot run
-/// nobody can answer passes `None` and starts from the flags and the environment alone.
+/// nobody can answer passes `None` and starts from the flags and the defaults alone.
 pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: PathBuf, console: &Console, session: Option<Saved>, past: PastOutcomes) -> Engine {
     let (can_ask, can_question) = (console.can_ask(), console.can_question());
     let is_session = session.is_some();
     let saved = session.unwrap_or_default();
     let mut runtime = runtime;
     runtime.attach_project(&dir);
-    let mode = mode::start(args.mode, saved.mode, envfile::lookup("CODE_PERMISSION_MODE").as_deref());
-    let routing = saved.routing.unwrap_or_else(|| commands::typo::routing_enabled(envfile::lookup("JEV_PROVIDERS").as_deref()));
-    let orchestrate = orchestrate::start(saved.orchestrate, envfile::lookup("JEV_ORCHESTRATE").as_deref(), is_session);
-    let verify = saved.verify.clone().unwrap_or_else(|| jev_turn::domain::verify_mode::VerifyMode::from_env(envfile::lookup("JEV_VERIFY").as_deref()));
-    let hooks = std::sync::Arc::new(jev_approval::infrastructure::hook_runner::load_hooks(&jev_approval::application::extensions::Places::from_env(&dir)));
-    let checks = std::sync::Arc::new(jev_orchestration::infrastructure::worker_check::ProjectChecks { timeout: VERIFY_TIMEOUT });
-    let mut engine = Engine::new(runtime, router, dir, jev_turn::infrastructure::engine_adapters::real())
-        .with_working_tree(std::sync::Arc::new(jev_changes::infrastructure::git_tree::GitWorkingTree))
-        .with_backend_factory(Box::new(jev_providers::infrastructure::backend_factory::run_backends_with_questions(can_ask, can_question)))
+    let mode = mode::start(args.mode, saved.mode);
+    let routing = saved.routing.unwrap_or(true);
+    let orchestrate = orchestrate::start(saved.orchestrate, is_session);
+    let verify = saved.verify.clone().unwrap_or_default();
+    let hooks = std::sync::Arc::new(kael_approval::application::extension_hooks::Hooks::load(&kael_approval::application::extensions::Places::from_env(&dir)));
+    let checks = std::sync::Arc::new(kael_orchestration::infrastructure::worker_check::ProjectChecks { timeout: VERIFY_TIMEOUT });
+    let mut engine = Engine::new(runtime, router, dir, kael_turn::infrastructure::engine_adapters::real())
+        .with_working_tree(std::sync::Arc::new(kael_changes::infrastructure::git_tree::GitWorkingTree))
+        .with_backend_factory(Box::new(kael_providers::infrastructure::backend_factory::run_backends_with_questions(can_ask, can_question)))
         .with_enabled(routing)
         .with_mode(mode)
         .with_orchestrate(orchestrate)
         .with_verify(verify, Some(checks.clone()), Some(checks))
-        .with_verify_reuse(jev_orchestration::domain::orchestration_gate::env_choice(envfile::lookup("JEV_VERIFY_REUSE").as_deref()) == Some(true))
+        .with_verify_reuse(kael_orchestration::domain::orchestration_gate::env_choice(envfile::lookup("JEV_VERIFY_REUSE").as_deref()) == Some(true))
         .with_outcomes_later(
             move || past.wait(),
-            jev_orchestration::domain::orchestration_gate::env_choice(envfile::lookup("JEV_LEARNED_ROUTING").as_deref()) != Some(false),
+            kael_orchestration::domain::orchestration_gate::env_choice(envfile::lookup("JEV_LEARNED_ROUTING").as_deref()) != Some(false),
         )
         .with_orch_setup(
-            Setup::detect(jev_shared::infrastructure::jsonl_log::state_dir(), envfile::lookup("JEV_DELEGATE_BIN"), std::env::current_exe().ok().as_deref(), &|p| p.is_file())
-                .map(|s| s.with_gate(jev_orchestration::infrastructure::gate_settings::from_env())),
+            Setup::detect(kael_shared::infrastructure::jsonl_log::state_dir(), envfile::lookup("JEV_DELEGATE_BIN"), std::env::current_exe().ok().as_deref(), &|p| p.is_file())
+                .map(|s| s.with_gate(kael_orchestration::infrastructure::gate_settings::from_env())),
         )
         .with_hooks(hooks)
         .with_downgrade_after(envfile::lookup_f64("DOWNGRADE_AFTER", 2.0) as u32);
@@ -146,25 +186,51 @@ pub(super) fn engine_for(args: &Args, runtime: Runtime, router: Router, dir: Pat
     if let Some(effort) = saved.effort {
         engine.set_effort(effort);
     }
+    engine.set_uncensored_model(saved.uncensored_model);
+    if let Some(line) = trial_line(engine.trial_problem(), engine.trial_control()) {
+        console.err(&line);
+    }
     engine
 }
 
+/// What a person in a routing trial is told once at start: that it runs, and never which side
+/// a session is on; or why `JEV_TRIAL` was not read.
+fn trial_line(problem: Option<&str>, control: Option<&kael_routing::domain::decide::Pin>) -> Option<String> {
+    let setting = kael_turn::domain::trial::SETTING;
+    match (problem, control) {
+        (Some(problem), _) => Some(format!("[trial] {setting} is not read, so no trial runs: {problem}")),
+        (None, Some(control)) => Some(format!("[trial] A routing trial is on: each session runs on {control} or on auto, picked at random. Unset {setting} to end it.")),
+        (None, None) => None,
+    }
+}
+
 pub(super) fn router_for(ts: TypeSafe) -> Router {
-    Router::new(ts, 1.0).with_jev_timeout_from(&jev_shared::infrastructure::system_host::SystemHost).with_strong_threshold(envfile::lookup_f64("CODE_STRONG_THRESHOLD", CODE_STRONG_THRESHOLD))
+    Router::new(ts, 1.0).with_jev_timeout_from(&kael_shared::infrastructure::system_host::SystemHost).with_strong_threshold(envfile::lookup_f64("CODE_STRONG_THRESHOLD", CODE_STRONG_THRESHOLD))
 }
 
 #[cfg(test)]
 mod tests {
-    use jev_shared::domain::audit::{Entry, Event, Outcome, Surface};
-    use jev_turn::domain::outcomes::Outcomes;
-    use jev_turn::infrastructure::audit;
+    use kael_shared::domain::audit::{Entry, Event, Outcome, Surface};
+
+    #[test]
+    fn the_trial_line_says_it_runs_without_the_side_or_why_it_does_not() {
+        let setting = kael_turn::domain::trial::TrialSetting::parse(Some("codex")).unwrap();
+        let on = super::trial_line(None, setting.control()).unwrap();
+        assert!(on.contains("routing trial is on") && on.contains("codex or on auto") && on.contains("Unset JEV_TRIAL"), "{on}");
+        assert!(!on.contains("control") && !on.contains("treatment"), "{on}");
+        let off = super::trial_line(Some("auto is not a usual model"), None).unwrap();
+        assert!(off.contains("JEV_TRIAL is not read") && off.contains("auto is not a usual model"), "{off}");
+        assert_eq!(super::trial_line(None, None), None);
+    }
+    use kael_turn::domain::outcomes::Outcomes;
+    use kael_turn::infrastructure::audit;
 
     /// What [`super::PastOutcomes`] takes off start-up's critical path: reading a long audit
-    /// log into outcomes. `cargo test --release -p jev-tui past_outcomes_timing -- --ignored --nocapture`
+    /// log into outcomes. `cargo test --release -p kael-tui past_outcomes_timing -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn past_outcomes_timing() {
-        let dir = jev_testkit::temp_folder::Dir::new();
+        let dir = kael_testkit::temp_folder::Dir::new();
         let path = audit::path_in(dir.path());
         let models = ["claude/opus", "codex/gpt-6", "gemini/pro", "grok/4", "deepseek/v4"];
         for i in 0..20_000u64 {
@@ -183,6 +249,7 @@ mod tests {
                 quality: Default::default(),
                 why: None,
                 surface: Surface::Tui,
+                trial: Default::default(),
             };
             audit::append(&path, &Entry { ts_ms: 1_700_000_000_000 + i * 60_000, project: "/home/someone/project".into(), event });
         }

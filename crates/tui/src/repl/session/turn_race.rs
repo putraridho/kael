@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use crate::console::terminal_ui::Console;
 use crate::input::typeahead::TypeAhead;
-use jev_turn::application::cancel::Cancel;
-use jev_turn::application::engine::Engine;
-use jev_turn::application::ports::Ui;
-use jev_turn::application::remote_answers::RemoteAnswers;
-use jev_turn::infrastructure::ask_files::AskFiles;
-use jev_turn::application::turn_report::TurnReport;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_turn::application::cancel::Cancel;
+use kael_turn::application::engine::Engine;
+use kael_turn::application::ports::Ui;
+use kael_turn::application::remote_answers::RemoteAnswers;
+use kael_turn::infrastructure::ask_files::AskFiles;
+use kael_turn::application::turn_report::TurnReport;
+use kael_session::domain::turn_status::TurnStatus;
 
 /// A source of Ctrl-C presses.
 pub trait Interrupt: Send {
@@ -168,7 +168,7 @@ fn turn_ui(engine: &Engine, console: &Console) -> Box<dyn Ui> {
     match engine.state_dir() {
         Some(dir) if console.can_ask() => {
             let board = Arc::new(AskFiles::new(dir));
-            Box::new(RemoteAnswers::new(console.clone(), board, Arc::new(jev_shared::infrastructure::jsonl_log::now_ms), engine.mode(), std::process::id()))
+            Box::new(RemoteAnswers::new(console.clone(), board, Arc::new(kael_shared::infrastructure::jsonl_log::now_ms), engine.mode(), std::process::id()))
         }
         _ => Box::new(console.clone()),
     }

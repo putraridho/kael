@@ -37,27 +37,41 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
 }
 
 /// The scripts older jev-code versions copied into a project for each check; a project that has
-/// one keeps that check, now run by jev-code itself.
+/// one keeps that check, now run by Kael itself.
 const LEGACY_SCRIPTS: [(crate::domain::builtin::Builtin, &str); 2] =
     [(crate::domain::builtin::Builtin::Comments, "scripts/comment_policy.py"), (crate::domain::builtin::Builtin::FeatureMap, "scripts/feature_map.py")];
 
-/// Whether the project at `dir` keeps `check`: listed in its `.jev/checks`, or (from older
+/// The file that lists the checks the project at `dir` keeps, relative to it: `.kael/checks`,
+/// or `.jev/checks` when that older file is there, or the project only has a `.jev` folder.
+/// Projects that committed `.jev/` keep using it, the same rule the rest of Kael follows.
+pub fn opt_in_file(dir: &Path) -> &'static str {
+    use crate::domain::opt_in::{FILE, OLD_FILE};
+    let there = |rel: &str| std::fs::symlink_metadata(dir.join(rel)).is_ok();
+    if !there(FILE) && (there(OLD_FILE) || (!there(".kael") && there(".jev"))) {
+        OLD_FILE
+    } else {
+        FILE
+    }
+}
+
+/// Whether the project at `dir` keeps `check`: listed in its [`opt_in_file`], or (from older
 /// versions) its script is in `scripts/`.
 pub fn keeps(dir: &Path, check: crate::domain::builtin::Builtin) -> bool {
-    let listed = read_text(&dir.join(crate::domain::opt_in::FILE)).map(|t| crate::domain::opt_in::listed(&t)).unwrap_or_default();
+    let listed = read_text(&dir.join(opt_in_file(dir))).map(|t| crate::domain::opt_in::listed(&t)).unwrap_or_default();
     listed.contains(&check) || LEGACY_SCRIPTS.iter().any(|(c, script)| *c == check && dir.join(script).is_file())
 }
 
-/// Write `.jev/checks` listing every shipped check, unless the project already has one.
+/// Write the [`opt_in_file`] listing every shipped check, unless the project already has one.
 /// Returns the file's path relative to the project when it was written.
 pub fn write_opt_in(dir: &Path) -> std::io::Result<Option<&'static str>> {
-    let path = dir.join(crate::domain::opt_in::FILE);
+    let file = opt_in_file(dir);
+    let path = dir.join(file);
     if path.exists() {
         return Ok(None);
     }
     std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
     std::fs::write(&path, crate::domain::opt_in::initial_text())?;
-    Ok(Some(crate::domain::opt_in::FILE))
+    Ok(Some(file))
 }
 
 #[cfg(test)]
@@ -79,7 +93,19 @@ mod tests {
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
         std::fs::write(dir.join("scripts/feature_map.py"), "").unwrap();
         assert!(keeps(&dir, Builtin::FeatureMap) && !keeps(&dir, Builtin::Comments));
+        assert_eq!(write_opt_in(&dir).unwrap(), Some(".kael/checks"));
+        assert!(keeps(&dir, Builtin::Comments));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_with_a_jev_folder_keeps_its_list_there() {
+        let dir = scratch("jev-folder");
+        std::fs::create_dir_all(dir.join(".jev")).unwrap();
         assert_eq!(write_opt_in(&dir).unwrap(), Some(".jev/checks"));
+        assert!(keeps(&dir, Builtin::Comments));
+        std::fs::create_dir_all(dir.join(".kael")).unwrap();
+        assert_eq!(opt_in_file(&dir), ".jev/checks", "the older list stays in force");
         assert!(keeps(&dir, Builtin::Comments));
         let _ = std::fs::remove_dir_all(&dir);
     }

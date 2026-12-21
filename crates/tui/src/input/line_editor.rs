@@ -15,7 +15,7 @@ use rustyline::history::DefaultHistory;
 use rustyline::validate::Validator;
 use rustyline::{Cmd, ColorMode, CompletionType, Config, Context, Editor, EventHandler, Helper, KeyCode, KeyEvent, Modifiers};
 
-use jev_approval::domain::mode::SharedMode;
+use kael_approval::domain::mode::SharedMode;
 
 use crate::render as uifmt;
 use crate::render::{CompleteCtx, Style};
@@ -67,7 +67,7 @@ impl JevHelper {
 
 
 /// The faint text on an empty line: the mode and how to change it.
-pub fn mode_hint(mode: jev_approval::domain::mode::Mode) -> String {
+pub fn mode_hint(mode: kael_approval::domain::mode::Mode) -> String {
     format!("[{mode} mode \u{b7} shift-tab to change]")
 }
 

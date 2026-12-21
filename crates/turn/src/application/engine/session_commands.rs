@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use jev_session::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
-use jev_routing::domain::decide::RoutingState;
-use jev_routing::domain::sticky::Sticky;
+use kael_session::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
+use kael_routing::domain::decide::RoutingState;
+use kael_routing::domain::sticky::Sticky;
 use super::Engine;
 
 impl Engine {
@@ -23,6 +23,7 @@ impl Engine {
         self.session_rev = None;
         self.conversation_ms = None;
         self.clear_session_asks();
+        self.trial.new_session();
     }
 
     /// Point a test engine at a state folder after it was built.
@@ -39,7 +40,7 @@ impl Engine {
 
     /// The key this conversation's workers carry, so each conversation lists and adopts only
     /// its own: its saved session's file name once saved, else the name its first save will
-    /// take (`{started ms}-{pid}`, as [`jev_session::application::ports::SessionStore::new_session_file`] names it). `None`
+    /// take (`{started ms}-{pid}`, as [`kael_session::application::ports::SessionStore::new_session_file`] names it). `None`
     /// before the conversation's first turn, and after `/new`.
     pub fn conversation_key(&self) -> Option<String> {
         if let Some(stem) = self.session_file.as_deref().and_then(|p| p.file_stem()?.to_str()) {
@@ -63,8 +64,8 @@ impl Engine {
     }
 
     /// Save the session now and say why not on failure. A session with no turns is not
-    /// written. Each session has its own key (see [`jev_session::application::ports::SessionStore::new_session_file`]), so
-    /// saving never touches an earlier session; the oldest beyond [`jev_session::infrastructure::session_file::SAVED_KEEP`] are deleted.
+    /// written. Each session has its own key (see [`kael_session::application::ports::SessionStore::new_session_file`]), so
+    /// saving never touches an earlier session; the oldest beyond [`kael_session::infrastructure::session_file::SAVED_KEEP`] are deleted.
     /// A session another program saved since this one read it is not overwritten: this one
     /// continues under a new key.
     /// Turns save themselves best-effort; the binary calls this once more on exit.
@@ -95,7 +96,7 @@ impl Engine {
     /// holds, so the next save builds on them instead of splitting off under a new key.
     /// Call it between turns. Returns the turns that came in, oldest first; `None` when the
     /// session didn't change elsewhere.
-    pub fn follow(&mut self) -> Option<Vec<jev_session::domain::turn_record::TurnRecord>> {
+    pub fn follow(&mut self) -> Option<Vec<kael_session::domain::turn_record::TurnRecord>> {
         let path = self.session_file.clone()?;
         let theirs = self.session_store.revision(&path)?;
         if self.session_rev.is_some_and(|mine| theirs <= mine) {

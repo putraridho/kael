@@ -14,5 +14,5 @@ fn hooks_with(dir: &Path, json: &str) -> Hooks {
     let user = dir.join("cfg");
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("hooks.json"), json).unwrap();
-    crate::infrastructure::hook_runner::load_hooks(&Places { project: dir.to_path_buf(), user: Some(user) })
+    Hooks::load(&Places { project: dir.to_path_buf(), user: Some(user) })
 }

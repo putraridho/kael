@@ -1,7 +1,7 @@
 //! Turns: what one prints, stopping with Ctrl-C, `-p`, `--every`, the bell and the pager.
 
 use super::*;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_session::domain::turn_status::TurnStatus;
 use super::super::turn::bell_after;
 use super::super::pager::page;
 use super::super::turn_race::{press_outside_pager, run_turn};
@@ -44,7 +44,7 @@ async fn a_turn_whose_every_model_failed_names_each_one_and_why() {
     assert_eq!(report.status, TurnStatus::NoRoute, "{}", report.message);
     r.repl.finish(&report, elapsed);
     let e = r.err.text();
-    assert!(e.contains("hit a network or server error"), "{e}");
+    assert!(e.contains("couldn't connect"), "{e}");
     assert!(e.contains("✗ No model could finish this turn\n  Tried claude ") && e.contains(" (network)\n"), "{e}");
     assert!(e.contains("`/providers`"), "{e}");
     assert_eq!(r.out.text(), "");
@@ -58,7 +58,7 @@ async fn a_failed_turn_ends_in_an_error_block_with_steps_and_a_summary() {
     assert_eq!(report.status, TurnStatus::Failed);
     r.repl.finish(&report, elapsed);
     let e = r.err.text();
-    assert!(e.contains("✗ The turn failed") && e.contains("segmentation fault") && e.contains("`jev-code doctor`"), "{e}");
+    assert!(e.contains("✗ The turn failed") && e.contains("segmentation fault") && e.contains("`kael doctor`"), "{e}");
     assert!(e.contains("✗ claude"), "the summary marks the failure: {e}");
     assert_eq!(r.out.text(), "");
 }
@@ -150,7 +150,7 @@ async fn json_output_is_one_object_on_stdout_and_progress_stays_on_stderr() {
 
 #[tokio::test]
 async fn every_runs_the_prompt_again_until_the_times_are_done() {
-    use jev_turn::domain::schedule::{Repeat, Schedule};
+    use kael_turn::domain::schedule::{Repeat, Schedule};
     let mut r = rig("repeat", ANSWER);
     r.repl = Repl::new(
         r.repl.engine,

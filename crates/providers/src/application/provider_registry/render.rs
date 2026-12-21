@@ -3,8 +3,8 @@
 use crate::domain::availability;
 use crate::domain::availability::State;
 use crate::domain::login_hints::{unsupported_hint, unusable_here_hint};
-use jev_shared::domain::duration_text::format_left;
-use jev_shared::ALL_PROVIDERS;
+use kael_shared::domain::duration_text::format_left;
+use kael_shared::ALL_PROVIDERS;
 
 use super::{BlockReason, Runtime};
 

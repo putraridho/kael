@@ -1,4 +1,4 @@
-//! Secret redaction for anything jev-code writes outside the session: exports, the audit log
+//! Secret redaction for anything Kael writes outside the session: exports, the audit log
 //! and shared transcripts. Pure text in, text out, so every rule is a unit test.
 //!
 //! Three kinds of secret are recognised, none of them by guessing at entropy:

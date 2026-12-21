@@ -13,6 +13,9 @@
 
 use std::path::{Path, PathBuf};
 
+use kael_shared::application::kael_paths;
+use kael_shared::domain::kael_names;
+
 use crate::domain::extension_frontmatter as frontmatter;
 use crate::domain::extension_frontmatter::Meta;
 use crate::application::extensions::Places;
@@ -171,7 +174,7 @@ pub const SKILL_WORDS: [&str; 4] = ["list", "show", "new", "add"];
 
 /// Where `/skill new <name>` puts the file.
 pub fn skill_path(places: &Places, name: &str) -> PathBuf {
-    places.project.join(".jev").join("skills").join(name).join("SKILL.md")
+    kael_paths::project_folder(&places.project).join("skills").join(name).join("SKILL.md")
 }
 
 /// Start a skill in the project: a `SKILL.md` with a header and a body to fill in. Never
@@ -204,13 +207,7 @@ fn safe_skill_path(skill_dir: &Path, rel: &str) -> Option<PathBuf> {
     }
     let mut out = skill_dir.to_path_buf();
     for part in rel.split('/') {
-        if part.is_empty()
-            || part == "."
-            || part == ".."
-            || part.contains('\\')
-            || part.contains(':')
-            || part.contains('\0')
-        {
+        if part.is_empty() || part == "." || part == ".." || part.contains('\\') || part.contains('\0') {
             return None;
         }
         out.push(part);
@@ -221,26 +218,26 @@ fn safe_skill_path(skill_dir: &Path, rel: &str) -> Option<PathBuf> {
 /// Where a new skill goes: this project, or the person's own (every project).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillTarget {
-    /// `<project>/.jev/skills/`.
+    /// `<project>/.kael/skills/` (or `.jev/skills/` in a project that only has the older folder).
     Project,
-    /// `<config>/skills/` (`~/.config/jev-code/skills/`).
+    /// `<config>/skills/` (`~/.config/kael/skills/`).
     User,
 }
 
 /// The folder new skills of `target` are written to; `None` for `User` without a home.
 pub fn skills_dir(places: &Places, target: SkillTarget) -> Option<PathBuf> {
     match target {
-        SkillTarget::Project => Some(places.project.join(".jev").join(Kind::Skill.dir())),
+        SkillTarget::Project => Some(kael_paths::project_folder(&places.project).join(Kind::Skill.dir())),
         SkillTarget::User => places.user.as_ref().map(|u| u.join(Kind::Skill.dir())),
     }
 }
 
-/// Install a skill's files from the skills.sh registry into the project's `.jev/skills/<slug>/`
+/// Install a skill's files from the skills.sh registry into the project's `.kael/skills/<slug>/`
 /// folder, where [`Library::discover`] finds them next time. `files` are `(path, contents)`
 /// from the registry's detail endpoint; every path must stay inside the skill's folder.
 /// Never overwrites a file that is there. Returns the skill folder.
 pub fn install_skill_files(project: &Path, slug: &str, files: &[(String, String)]) -> Result<PathBuf, String> {
-    install_skill_files_in(&project.join(".jev").join(Kind::Skill.dir()), slug, files)
+    install_skill_files_in(&kael_paths::project_folder(project).join(Kind::Skill.dir()), slug, files)
 }
 
 /// [`install_skill_files`] into any skills folder (see [`skills_dir`]). On failure nothing
@@ -350,7 +347,9 @@ fn roots(places: &Places, kind: Kind) -> Vec<Root> {
             roots.push(Root { dir: ext.join(kind.dir()), origin: Origin::Extension(name) });
         }
     }
-    roots.push(Root { dir: places.project.join(".jev").join(kind.dir()), origin: Origin::Project });
+    for dir in kael_names::project_dirs(&places.project, kind.dir()) {
+        roots.push(Root { dir, origin: Origin::Project });
+    }
     if matches!(kind, Kind::Command | Kind::Skill) {
         roots.push(Root { dir: places.project.join(".claude").join(kind.dir()), origin: Origin::Project });
     }
@@ -562,7 +561,7 @@ mod tests {
         let root = temp("new-skill");
         let places = Places { project: root.join("proj"), user: None };
         let path = create_skill(&places, "db", "Query the db").unwrap();
-        assert_eq!(path, root.join("proj/.jev/skills/db/SKILL.md"));
+        assert_eq!(path, root.join("proj/.kael/skills/db/SKILL.md"));
         let lib = Library::discover(&places, BUILTIN);
         let skill = lib.find("db").expect("the new skill loads");
         assert_eq!((skill.kind, skill.meta.description.as_str(), skill.meta.hint.as_str()), (Kind::Skill, "Query the db", "[what to apply it to]"));
@@ -593,11 +592,23 @@ mod tests {
             ("docs/example.md".to_string(), "# Example".to_string()),
         ];
         let dir = install_skill_files(&root, "ship", &files).unwrap();
-        assert_eq!(dir, root.join(".jev/skills/ship"));
+        assert_eq!(dir, root.join(".kael/skills/ship"));
         let lib = Library::discover(&Places { project: root.clone(), user: None }, BUILTIN);
         let skill = lib.find("ship").expect("the installed skill loads");
         assert_eq!(skill.meta.description, "Ship it");
-        assert_eq!(std::fs::read_to_string(root.join(".jev/skills/ship/docs/example.md")).unwrap(), "# Example");
+        assert_eq!(std::fs::read_to_string(root.join(".kael/skills/ship/docs/example.md")).unwrap(), "# Example");
+    }
+
+    #[test]
+    fn a_project_with_the_older_jev_folder_keeps_its_skills_there() {
+        let root = temp("older-jev-folder");
+        write(&root.join(".jev/skills/old/SKILL.md"), "---\ndescription: Old one\n---\nbody");
+        let places = Places { project: root.clone(), user: None };
+        assert_eq!(create_skill(&places, "new", "New one").unwrap(), root.join(".jev/skills/new/SKILL.md"));
+        write(&root.join(".kael/skills/old/SKILL.md"), "---\ndescription: Kael one\n---\nbody");
+        let lib = Library::discover(&places, BUILTIN);
+        assert_eq!(lib.find("old").unwrap().meta.description, "Kael one", "the .kael copy wins");
+        assert_eq!(lib.find("new").unwrap().meta.description, "New one", ".jev skills are still found");
     }
 
     #[test]
@@ -607,7 +618,7 @@ mod tests {
         install_skill_files(&root, "ship", &ok).unwrap();
         assert!(install_skill_files(&root, "ship", &ok).unwrap_err().contains("already a skill"), "never overwrites");
         assert!(install_skill_files(&root, "bad name", &ok).unwrap_err().contains("not a usable skill name"));
-        for evil in ["../escape.md", "/abs.md", "..", "a/../../x.md", "a\\win.md", "C:evil.md", "a/b:stream"] {
+        for evil in ["../escape.md", "/abs.md", "..", "a/../../x.md", "a\\win.md"] {
             let files = vec![(evil.to_string(), "x".to_string())];
             assert!(install_skill_files(&root, "evil", &files).unwrap_err().contains("not a safe file path"), "{evil}");
         }

@@ -1,5 +1,5 @@
 //! `cargo xtask orch-report [--since YYYY-MM-DD] [--state DIR] [--exclude PREFIX]`: does orchestrate
-//! mode save money? Also sums up jev-code's worker attempts (`orchestration.jsonl`): how they landed,
+//! mode save money? Also sums up Kael's worker attempts (`orchestration.jsonl`): how they landed,
 //! which models ran them, how long they took.
 //!
 //! Reads the gateway logs and compares each orchestrated task's actual cost with the same tokens
@@ -219,7 +219,7 @@ struct WorkerSummary {
     cost: f64,
 }
 
-/// What jev-code logs as `usage` (`input_tokens` already counts the cached part), in the same
+/// What Kael logs as `usage` (`input_tokens` already counts the cached part), in the same
 /// relative units as [`tokens_cost`]: uncached input 1, cached input 0.1, output 5. Unpriced by
 /// model, so it compares planner with workers by tokens, not by bill.
 fn code_usage_cost(usage: Option<&Value>) -> f64 {
@@ -229,7 +229,7 @@ fn code_usage_cost(usage: Option<&Value>) -> f64 {
     (n("input_tokens") - cached).max(0.0) * IN + cached * CACHE_READ + n("output_tokens") * OUT
 }
 
-/// What jev-code's turns cost (`code-turns.jsonl`): the planner's orchestrated turns, set against
+/// What Kael's turns cost (`code-turns.jsonl`): the planner's orchestrated turns, set against
 /// the workers' attempts, and the average of an ordinary turn for scale.
 struct PlannerSplit {
     turns: usize,
@@ -255,7 +255,7 @@ fn print_planner_split(out: &mut String, split: &PlannerSplit, workers: f64) {
     let per_turn = |cost: f64, turns: usize| if turns > 0 { cost / turns as f64 } else { 0.0 };
     let _ = writeln!(
         out,
-        "jev-code orchestrated cost (units: uncached in 1, cached in 0.1, out 5): planner {} over {} turns, workers {}, planner share {}",
+        "Kael orchestrated cost (units: uncached in 1, cached in 0.1, out 5): planner {} over {} turns, workers {}, planner share {}",
         comma(split.planner, 0).trim(),
         split.turns,
         comma(workers, 0).trim(),
@@ -270,7 +270,7 @@ fn print_planner_split(out: &mut String, split: &PlannerSplit, workers: f64) {
     );
 }
 
-/// jev-code's worker attempts (`orchestration.jsonl`, one row per attempt) summed up: how many, how
+/// Kael's worker attempts (`orchestration.jsonl`, one row per attempt) summed up: how many, how
 /// many answered, how each landed (`tests_passed`, `review_tests_failed`, ...; rows from before
 /// landings were logged count as `unknown`), per worker model, and the median wall time. Rows that
 /// are not worker attempts are skipped.
@@ -306,7 +306,7 @@ fn print_workers(out: &mut String, s: &WorkerSummary) {
         return;
     }
     let median = s.median_wall_s.map_or(String::new(), |m| format!(", median {m:.0}s"));
-    let _ = writeln!(out, "jev-code workers: {} attempts, {} answered, {} read-only{median}", s.attempts, s.ok, s.read_only);
+    let _ = writeln!(out, "Kael workers: {} attempts, {} answered, {} read-only{median}", s.attempts, s.ok, s.read_only);
     let _ = writeln!(out, "  landed: {}", s.landings.repr_common());
     if !s.errors.0.is_empty() {
         let _ = writeln!(out, "  failed: {}", s.errors.repr_common());
@@ -360,7 +360,7 @@ const USAGE: &str = "usage: orch-report [-h] [--state STATE] [--since SINCE] [--
 /// argparse's behaviour for these three options: `--opt value`, `--opt=value`, unique prefixes.
 fn parse(args: &[String]) -> Result<Options, String> {
     let home = std::env::var("HOME").unwrap_or_default();
-    let mut o = Options { state: format!("{home}/.local/state/jev-router"), since: String::new(), exclude: Vec::new() };
+    let mut o = Options { state: crate::util::state_folder(&std::path::Path::new(&home).join(".local/state")).display().to_string(), since: String::new(), exclude: Vec::new() };
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];

@@ -13,8 +13,8 @@
 
 use std::collections::HashMap;
 
-use jev_catalog::domain::model_table::{ModelSpec, TaskType};
-use jev_shared::ProviderId;
+use kael_catalog::domain::model_table::{ModelSpec, TaskType};
+use kael_shared::ProviderId;
 
 /// Verified turns (accepted or rejected) a model needs, per task type, before its record
 /// counts. One or two turns say nothing about a model.

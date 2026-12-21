@@ -24,6 +24,8 @@ pub trait Host: Send + Sync {
     fn state_dir(&self) -> Option<PathBuf>;
     /// Read a UTF-8 text file.
     fn read_text(&self, path: &Path) -> std::io::Result<String>;
+    /// Whether anything is at `path` (a file, a folder or a link, broken or not).
+    fn exists(&self, path: &Path) -> bool;
     /// Replace `path` with `text`, readable by the owner only, never leaving half a file.
     fn write_private(&self, path: &Path, text: &str) -> std::io::Result<()>;
     /// [`Host::write_private`] to `<root>/<dirs…>/<name>`, making the folders; refused when any

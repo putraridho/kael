@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crate::interface::mcp::compose::{parse_args, Args};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 use crate::interface::mcp::lazy_delegator::auto_merge_on;
 
 #[test]

@@ -1,5 +1,5 @@
 use super::word_diff::Piece;
-use jev_changes::domain::diff_parse::{FileDiff, LineKind};
+use kael_changes::domain::diff_parse::{FileDiff, LineKind};
 use crate::render::highlight::{highlight_line, Lang, LineState};
 use crate::render::look::Look;
 use crate::render::width::{display_width, truncate_to_width};

@@ -2,8 +2,8 @@
 //! ran, and settled as unknown consumption if the attempt is dropped half way (the planner
 //! cancelled the call), so a cancelled attempt is never counted as free.
 
-use jev_backend::{Measurement, Usage};
-use jev_catalog::domain::model_table::ModelSpec;
+use kael_backend::{Measurement, Usage};
+use kael_catalog::domain::model_table::ModelSpec;
 
 use crate::application::ports::{BudgetHold, WorkerPolicy};
 

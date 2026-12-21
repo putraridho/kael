@@ -1,5 +1,5 @@
 [package]
-name = "jev-changes"
+name = "kael-changes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,13 +10,13 @@ doctest = false
 
 [features]
 # Test helpers other crates' tests use.
-testing = ["jev-shared/testing"]
+testing = ["kael-shared/testing"]
 
 [dependencies]
-jev-shared = { path = "../shared" }
+kael-shared = { path = "../shared" }
 tokio = { workspace = true }
 
 [dev-dependencies]
-jev-testkit = { path = "../testkit" }
+kael-testkit = { path = "../testkit" }
 tokio = { workspace = true, features = ["net"] }
-jev-shared = { path = "../shared", features = ["testing"] }
+kael-shared = { path = "../shared", features = ["testing"] }

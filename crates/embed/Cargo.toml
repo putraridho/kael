@@ -1,20 +1,20 @@
 [package]
-name = "jev-embed"
+name = "kael-embed"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The engine's one stable surface for other programs (Flashboard): re-exports only."
+description = "The engine's one stable surface for other programs: re-exports only."
 
 [lib]
 doctest = false
 
 [dependencies]
-jev-approval = { path = "../approval" }
-jev-backend = { path = "../backend" }
-jev-orchestration = { path = "../orchestration" }
-jev-providers = { path = "../providers" }
-jev-routing = { path = "../routing" }
-jev-session = { path = "../session" }
-jev-shared = { path = "../shared" }
-jev-turn = { path = "../turn" }
+kael-approval = { path = "../approval" }
+kael-backend = { path = "../backend" }
+kael-orchestration = { path = "../orchestration" }
+kael-providers = { path = "../providers" }
+kael-routing = { path = "../routing" }
+kael-session = { path = "../session" }
+kael-shared = { path = "../shared" }
+kael-turn = { path = "../turn" }

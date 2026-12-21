@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn a_chunk_through_the_console_queues_and_reports_esc() {
-    use jev_testkit::capture::Buf;
+    use kael_testkit::capture::Buf;
     use crate::console::terminal_ui::ConsoleConfig;
     let console = Console::new(
         Box::new(Buf::default()),
@@ -20,8 +20,8 @@ fn a_chunk_through_the_console_queues_and_reports_esc() {
     assert_eq!(console.take_queued(), None);
 }
 
-fn live_console(err: jev_testkit::capture::Buf) -> Console {
-    use jev_testkit::capture::Buf;
+fn live_console(err: kael_testkit::capture::Buf) -> Console {
+    use kael_testkit::capture::Buf;
     use crate::console::terminal_ui::ConsoleConfig;
     let console = Console::new(
         Box::new(Buf::default()),
@@ -42,7 +42,7 @@ fn paste_chunks(bytes: usize) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_pasted_chunk_redraws_the_field_once_and_ends_on_the_same_frame() {
-    use jev_testkit::capture::Buf;
+    use kael_testkit::capture::Buf;
     let err = Buf::default();
     let console = live_console(err.clone());
     let mut d = Draft::default();
@@ -56,14 +56,14 @@ fn a_pasted_chunk_redraws_the_field_once_and_ends_on_the_same_frame() {
     assert_eq!(d.text.len(), 3000);
 }
 
-/// `cargo test --release -p jev-tui typeahead_paste_timing -- --ignored --nocapture`
+/// `cargo test --release -p kael-tui typeahead_paste_timing -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn typeahead_paste_timing() {
     let chunks = paste_chunks(1 << 20);
     let mut best = std::time::Duration::MAX;
     for _ in 0..3 {
-        let console = live_console(jev_testkit::capture::Buf::default());
+        let console = live_console(kael_testkit::capture::Buf::default());
         let mut d = Draft::default();
         let t = std::time::Instant::now();
         for chunk in &chunks {

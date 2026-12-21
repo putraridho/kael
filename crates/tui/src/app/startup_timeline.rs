@@ -4,14 +4,14 @@
 //! phase that is over it, and the perf-budget tests fail on it, so a slow change shows up
 //! as a failing test instead of as a sluggish prompt a month later.
 
-use jev_providers::domain::probe_source::ProbeSource;
+use kael_providers::domain::probe_source::ProbeSource;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 /// A step of the session start-up, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    /// The Jev client from the environment and `~/.jev-router.env`.
+    /// The Jev client from the environment and `~/.kael.env`.
     JevClient,
     /// Which providers can be used: probed live, or read from the cache.
     ProviderProbe,

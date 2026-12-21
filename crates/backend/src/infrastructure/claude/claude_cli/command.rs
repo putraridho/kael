@@ -11,8 +11,8 @@ pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 
 impl ClaudeBackend {
     /// The user's tools plus the attached server when the mode permits auto-approval.
-    fn allowed_tools_arg(&self, mode: jev_approval::domain::mode::Mode) -> Option<String> {
-        let server = self.mcp_name.as_ref().filter(|_| self.mcp_config.is_some() && matches!(mode, jev_approval::domain::mode::Mode::Edit | jev_approval::domain::mode::Mode::Auto)).map(|n| format!("mcp__{n}"));
+    fn allowed_tools_arg(&self, mode: kael_approval::domain::mode::Mode) -> Option<String> {
+        let server = self.mcp_name.as_ref().filter(|_| self.mcp_config.is_some() && matches!(mode, kael_approval::domain::mode::Mode::Edit | kael_approval::domain::mode::Mode::Auto)).map(|n| format!("mcp__{n}"));
         match (&self.allowed_tools, server) {
             (Some(a), Some(s)) => Some(format!("{a} {s}")),
             (Some(a), None) => Some(a.clone()),
@@ -20,19 +20,29 @@ impl ClaudeBackend {
         }
     }
 
+    /// The model id the CLI is given and the environment that points it at its API: the
+    /// profile's own, or what its [`Route`](super::Route) makes of each turn's model.
+    fn target(&self, req: &TurnRequest) -> (String, Vec<(String, String)>) {
+        match self.route {
+            Some(route) => route(&req.model),
+            None => (req.model.clone(), self.env.clone()),
+        }
+    }
+
     pub(super) fn build_command(&self, req: &TurnRequest) -> Command {
         let mut cmd = Command::new(&self.bin);
-        cmd.args(["-p", "--model", &req.model, "--output-format", "stream-json", "--verbose"])
+        let (model, env) = self.target(req);
+        cmd.args(["-p", "--model", &model, "--output-format", "stream-json", "--verbose"])
             .current_dir(&req.dir)
             .env(NO_BACKGROUND_ENV, "1")
-            .envs(self.env.iter().map(|(k, v)| (k, v)));
+            .envs(env.iter().map(|(k, v)| (k, v)));
         if self.streaming {
             cmd.arg("--include-partial-messages");
         }
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
-        let sources = setting_sources(jev_approval::infrastructure::claude_settings_file::local_settings_trusted(&jev_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
+        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         if let Some(tools) = self.builtin_tools.arg(req.mode, self.questions) {
             cmd.args(["--tools", &tools]);
@@ -40,8 +50,11 @@ impl ClaudeBackend {
         if let Some(effort) = self.effort.filter(|_| self.provider == crate::ProviderId::Claude) {
             cmd.args(["--effort", effort.name()]);
         }
-        if self.interactive || sends_image_blocks(self.provider, req) {
+        if self.interactive || self.steering || sends_image_blocks(self.provider, req) {
             cmd.args(["--input-format", "stream-json"]);
+        }
+        if self.steering && !self.interactive {
+            cmd.arg("--replay-user-messages");
         }
         if self.interactive {
             cmd.arg("--replay-user-messages");
@@ -51,7 +64,7 @@ impl ClaudeBackend {
             }
             cmd.args(["--append-system-prompt", if self.questions { SESSION_NOTE_ASKING } else { SESSION_NOTE }]);
         }
-        if req.mode != jev_approval::domain::mode::Mode::Plan {
+        if req.mode != kael_approval::domain::mode::Mode::Plan {
             if let Some(config) = &self.mcp_config {
                 cmd.arg("--mcp-config").arg(config);
             }

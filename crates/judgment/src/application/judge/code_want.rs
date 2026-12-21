@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use crate::domain::routing_image::RoutingImage;
 use crate::domain::security::{security_level, Security};
 use crate::domain::thresholds::{CODE_EDIT_P, CODE_SECURITY_P};
 use crate::domain::want::{worker_alias, CodeWant};
@@ -17,7 +18,7 @@ impl Router {
     /// signals as code mode (security review, reasoning, edits) but not its keyword lists.
     /// `None` when Jev is unavailable: the planner's own choice then stands.
     pub async fn worker_want(&self, task: &str, allow_opus: bool) -> Option<(&'static str, String, Value)> {
-        let want = self.code_want_judged(task, "", 1, false, None).await;
+        let want = self.code_want_judged(task, "", 1, false, None, &[]).await;
         if want.signals.is_null() {
             return None;
         }
@@ -38,7 +39,13 @@ impl Router {
     /// `security_review` and, when a top tier is set, `very_hard`, which only a turn headed
     /// to the strong model uses. One round trip instead of three plus a fourth in series.
     pub async fn code_want(&self, request: &str, recent_context: &str, fallback: usize) -> CodeWant {
-        self.code_want_judged(request, recent_context, fallback, true, self.top_threshold).await
+        self.code_want_seeing(request, recent_context, fallback, &[]).await
+    }
+
+    /// [`Router::code_want`] with pictures Jev reads too; which turns send them is
+    /// `domain::routing_image`'s call.
+    pub async fn code_want_seeing(&self, request: &str, recent_context: &str, fallback: usize, images: &[RoutingImage]) -> CodeWant {
+        self.code_want_judged(request, recent_context, fallback, true, self.top_threshold, images).await
     }
 
     /// `keywords` false ignores the security keyword lists and relies on Jev's own
@@ -47,7 +54,7 @@ impl Router {
     /// three workers of a concurrency redesign the keyword rule tagged every one
     /// security-sensitive, which under a Fable planner means three Opus workers.
     /// `top`: the `very_hard` cutoff for tier 3, or `None` to stay at tiers 1-2.
-    async fn code_want_judged(&self, request: &str, recent_context: &str, fallback: usize, keywords: bool, top: Option<f64>) -> CodeWant {
+    async fn code_want_judged(&self, request: &str, recent_context: &str, fallback: usize, keywords: bool, top: Option<f64>, images: &[RoutingImage]) -> CodeWant {
         let security = if keywords { security_level(request) } else { Security::None };
         let strong_keywords = security == Security::Strong;
         let mut questions = serde_json::Map::new();
@@ -62,7 +69,7 @@ impl Router {
         if questions.is_empty() {
             return strong_security_want();
         }
-        let judged = tokio::time::timeout(self.jev_timeout, self.ts.ask_many(request_state(request, recent_context), Value::Object(questions))).await;
+        let judged = tokio::time::timeout(self.jev_timeout, self.ts.ask_many_seeing(request_state(request, recent_context), Value::Object(questions), images)).await;
         let answers = match judged {
             Ok(Ok(answers)) => Ok(answers),
             Ok(Err(e)) => Err(format!("{e:#}")),

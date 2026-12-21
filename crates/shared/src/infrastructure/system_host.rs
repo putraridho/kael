@@ -37,6 +37,9 @@ impl Host for SystemHost {
     fn read_text(&self, path: &Path) -> std::io::Result<String> {
         std::fs::read_to_string(path)
     }
+    fn exists(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok()
+    }
 
     fn write_private(&self, path: &Path, text: &str) -> std::io::Result<()> {
         private_file::write_atomic(path, text)

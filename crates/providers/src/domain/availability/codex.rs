@@ -1,7 +1,7 @@
 //! The Codex probe: `codex login status`, the plan from `auth.json`, the model cache.
 
 use super::{avail, Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// `codex login status`: `Some(true/false)` when its output is clear. A non-zero
 /// exit means not logged in; "Not logged in" is checked first because it contains

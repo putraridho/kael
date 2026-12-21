@@ -1,6 +1,6 @@
 //! Builds turns from a stream of user prompts, answers and tool calls, whichever tool wrote them.
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 use crate::domain::turn_record::TurnRecord;
 
 /// Builds turns from a stream of user prompts, answers and tool calls.

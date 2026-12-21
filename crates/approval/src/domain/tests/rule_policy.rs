@@ -102,7 +102,7 @@ fn web_and_mcp_rules() {
     for odd in ["https://*.evil.com/x", "https://[::1]/x", "https://a b.com", "https://.x.com/", "https://x.com)/"] {
         assert_eq!(web(odd), None, "{odd}");
     }
-    assert_eq!(allow_rule("mcp__jev__delegate", &tool_input_from_json(&json!({})), None, &places()).as_deref(), Some("mcp__jev__delegate"));
+    assert_eq!(allow_rule("mcp__kael__delegate", &tool_input_from_json(&json!({})), None, &places()).as_deref(), Some("mcp__kael__delegate"));
     assert_eq!(allow_rule("mcp__a(b)", &tool_input_from_json(&json!({})), None, &places()), None);
     assert_eq!(allow_rule("WebSearch", &tool_input_from_json(&json!({"query": "x"})), None, &places()).as_deref(), Some("WebSearch"));
 }

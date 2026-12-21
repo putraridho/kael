@@ -6,7 +6,7 @@ use crate::infrastructure::git_working_tree::snapshot;
 use crate::test_support::{repo, Scratch};
 use crate::infrastructure::git_temp_index::{copy_index_with, skip_worktree_paths};
 use crate::infrastructure::git_working_tree::snapshot_with;
-use jev_testkit::git_repo::git as run_git;
+use kael_testkit::git_repo::git as run_git;
 
 /// A copy that dies halfway: leaves a truncated file behind, then reports the error.
 fn copy_that_fails_halfway(_from: &Path, to: &Path) -> std::io::Result<u64> {

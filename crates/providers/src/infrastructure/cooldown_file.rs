@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::domain::reset_time::cooldowns::Cooldowns;
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]

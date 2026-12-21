@@ -43,7 +43,8 @@ pub(crate) fn fake_claude_script() -> String {
 }
 
 /// The fake Jev HTTP server: answers every question (choices with `explain`, yes/no questions
-/// with 0.1) on a local port until dropped.
+/// with 0.1) on a local port until dropped, turns away a key that starts `ts_refused` and
+/// answers a key that starts `ts_slow` only after 3 seconds.
 pub(crate) struct FakeJev {
     port: u16,
     stop: Arc<AtomicBool>,
@@ -93,6 +94,13 @@ fn serve_jev(mut stream: TcpStream) {
         }
     };
     let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+    if head.contains("authorization: bearer ts_refused") {
+        let _ = stream.write_all(b"HTTP/1.0 401 Unauthorized\r\ncontent-length: 0\r\n\r\n");
+        return;
+    }
+    if head.contains("authorization: bearer ts_slow") {
+        std::thread::sleep(Duration::from_secs(3));
+    }
     let size: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
     while buf.len() < head_end + size {
         match stream.read(&mut chunk) {
@@ -225,7 +233,7 @@ impl World {
 
     /// The program's own state folder under the state home.
     pub(crate) fn jev_state(&self) -> String {
-        join(&self.state, "jev-router")
+        join(&self.state, "kael")
     }
 
     /// A saved session of the repository for `-c` to resume, left where the session store
@@ -264,6 +272,7 @@ impl World {
             ("FAKE_PIDS", &self.pids),
             ("JEV_TIMEOUT_MS", "3000"),
             ("JEV_SKILLS_REGISTRY", "off"),
+            ("KAEL_UNCENSORED_CATALOG", "off"),
             ("JEV_INLINE", "1"),
         ]
         .into_iter()

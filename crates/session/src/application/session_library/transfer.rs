@@ -6,7 +6,7 @@ use super::*;
 use crate::application::ports::SessionStore;
 use crate::domain::saved_session::SavedSession;
 use crate::domain::session::Sessions;
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 
 
 /// The session as a file anyone can carry to another machine: the saved-session format
@@ -24,7 +24,7 @@ pub fn export_to(store: &dyn SessionStore, host: &dyn Host, entry: &LibraryEntry
 /// Mask strings before serializing, so escaping cannot hide secrets or break JSON.
 fn redact_export(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::String(text) => *text = jev_shared::domain::redact::redact(text),
+        serde_json::Value::String(text) => *text = kael_shared::domain::redact::redact(text),
         serde_json::Value::Array(values) => values.iter_mut().for_each(redact_export),
         serde_json::Value::Object(values) => values.values_mut().for_each(redact_export),
         _ => {}

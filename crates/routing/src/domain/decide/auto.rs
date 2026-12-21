@@ -8,10 +8,10 @@ use super::situation::situation;
 use super::stickiness::{stay, sticky};
 use super::task::TaskSource;
 use super::{Choice, NoRoute, RouteInput, RoutingState};
-use jev_catalog::domain::evidence::{rank, standing, Basis, Situation, Standing, Unmeasured};
-use jev_catalog::domain::model_table::{ModelSpec, TaskType, pick};
+use kael_catalog::domain::evidence::{rank, standing, Basis, Situation, Standing, Unmeasured};
+use kael_catalog::domain::model_table::{ModelSpec, TaskType, pick};
 use crate::domain::track_record::order_by_evidence;
-use jev_shared::{ProviderId, ALL_PROVIDERS};
+use kael_shared::{ProviderId, ALL_PROVIDERS};
 
 /// Plan utilisation from which work is steered to other providers, whichever provider the plan
 /// belongs to, leaving the last of its quota for when it is the only option.
@@ -59,14 +59,14 @@ pub(super) fn auto_choice(
     } else {
         sticky(state, input, task, source, chain, best, current)
     };
-    if !own_chain && input.minimum_tier.is_none() && task.needed_tier() >= jev_catalog::domain::model_table::Tier::Everyday
-        && task != TaskType::Unclear && choice.spec.tier == jev_catalog::domain::model_table::Tier::Everyday
+    if !own_chain && input.minimum_tier.is_none() && task.needed_tier() >= kael_catalog::domain::model_table::Tier::Everyday
+        && task != TaskType::Unclear && choice.spec.tier == kael_catalog::domain::model_table::Tier::Everyday
         && input.signals.is_some_and(|s| s.task_confidence >= 0.7)
         && (input.expiring_headroom)(choice.spec.provider)
     {
-        if let Some(up) = jev_catalog::domain::model_table::models().iter().find(|m| {
+        if let Some(up) = kael_catalog::domain::model_table::models().iter().find(|m| {
             m.provider == choice.spec.provider && m.routed && !m.very_hard_only && m.tier > choice.spec.tier
-                && m.billing == jev_catalog::domain::model_table::Billing::Subscription && can_serve(m, task, input)
+                && m.billing == kael_catalog::domain::model_table::Billing::Subscription && can_serve(m, task, input)
         }) {
             choice = Choice::plain(up, format!("using spare {} plan allowance before its window resets", up.provider), false);
             state.held = 0;

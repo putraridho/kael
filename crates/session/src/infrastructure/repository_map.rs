@@ -99,7 +99,7 @@ pub fn symbols(text: &str, path: &Path) -> Vec<Symbol> {
 /// The project's files: tracked and untracked-but-not-ignored when `dir` is in a git work
 /// tree, else a walk.
 fn list_files(dir: &Path) -> Vec<PathBuf> {
-    let git = Command::new("git").arg("-C").arg(dir).args(jev_shared::infrastructure::git_guard::no_repo_programs(dir)).args(["ls-files", "-co", "--exclude-standard"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let git = Command::new("git").arg("-C").arg(dir).args(kael_shared::infrastructure::git_guard::no_repo_programs(dir)).args(["ls-files", "-co", "--exclude-standard"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
     if let Ok(out) = git {
         if out.status.success() {
             return String::from_utf8_lossy(&out.stdout).lines().map(PathBuf::from).take(MAX_FILES).collect();
@@ -198,7 +198,7 @@ pub fn note(map_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_testkit::temp_folder::Dir;
+    use kael_testkit::temp_folder::Dir;
 
     fn names(text: &str, file: &str) -> Vec<String> {
         symbols(text, Path::new(file)).into_iter().map(|s| format!("{} {}", s.keyword, s.name)).collect()

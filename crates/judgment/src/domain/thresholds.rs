@@ -30,7 +30,7 @@ pub const CODE_STRONG_THRESHOLD: f64 = 0.85;
 /// one PR). The 0.60-0.70 band starts mixing in follow-ups and single asks.
 pub const ORCH_TRIGGER_P: f64 = 0.70;
 
-/// jev-code's default for the same cutoff (`JEV_ORCH_TRIGGER_P`), lower than the gateway's:
+/// Kael's default for the same cutoff (`JEV_ORCH_TRIGGER_P`), lower than the gateway's:
 /// with orchestration switched on, the person has asked for it, and at 0.70 it almost never
 /// fired. The 0.60-0.70 band brings in more real multi-part work along with some follow-ups;
 /// the sequence veto still keeps ordered steps out.
@@ -45,7 +45,7 @@ pub const SEQUENTIAL_VETO_P: f64 = 0.70;
 /// Default of the gateway's `FABLE_THRESHOLD` environment variable (the one name users
 /// set; this constant says "top" because it is the top tier, whatever model fills it):
 /// `very_hard` probability at or above which a turn that would go to Opus goes to
-/// Fable instead. `jev-code` routing uses the same value, not configurable. NOT
+/// Fable instead. `kael` routing uses the same value, not configurable. NOT
 /// calibrated: there is no graded Opus-versus-Fable comparison yet, and Fable's price is
 /// unknown. The cutoff is high so few turns qualify; the gateway logs `hard_p` on every Opus-bound turn so it can
 /// be tuned from real usage. `JEV_FABLE=off` disables the tier.

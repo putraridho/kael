@@ -1,8 +1,8 @@
 //! What leaves the machine: the prompt with secrets blanked.
 
 use super::Policy;
-use jev_shared::domain::secrets;
-use jev_shared::domain::secrets::SecretKind;
+use kael_shared::domain::secrets;
+use kael_shared::domain::secrets::SecretKind;
 
 /// A prompt ready to send, and what was done to it.
 #[derive(Debug, Clone, PartialEq, Eq)]

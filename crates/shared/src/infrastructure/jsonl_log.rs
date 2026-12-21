@@ -1,5 +1,6 @@
-//! Append-only JSON-lines logs under `~/.local/state/jev-router` (or
-//! `$XDG_STATE_HOME/jev-router`), for later analysis with jq, DuckDB, etc.
+//! Append-only JSON-lines logs under `~/.local/state/kael` (or `$XDG_STATE_HOME/kael`), for
+//! later analysis with jq, DuckDB, etc. An older `jev-router` state folder moves there on first
+//! use ([`crate::application::kael_paths::moved_folder`]).
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -9,11 +10,10 @@ use serde_json::Value;
 
 /// Directory holding the logs, created on first use.
 pub fn state_dir() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
-        Some(x) => PathBuf::from(x),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/state"),
-    };
-    let dir = base.join("jev-router");
+    use crate::application::kael_paths::moved_folder;
+    use crate::domain::kael_names::{state_base, OLD_STATE_FOLDER, STATE_FOLDER};
+    let base = state_base(std::env::var("XDG_STATE_HOME").ok(), std::env::var("HOME").ok())?;
+    let dir = moved_folder(&base, OLD_STATE_FOLDER, STATE_FOLDER);
     make_private_dir(&dir).ok()?;
     Some(dir)
 }

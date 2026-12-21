@@ -30,7 +30,7 @@ fn command_line_rules_allow_what_they_name_and_nothing_more() {
 
 #[test]
 fn rule_syntax_is_checked_before_it_is_saved() {
-    for ok in ["Bash(cargo test:*)", "Read(//tmp/**)", "WebSearch", "mcp__jev__delegate", "  Write(//a b)  "] {
+    for ok in ["Bash(cargo test:*)", "Read(//tmp/**)", "WebSearch", "mcp__kael__delegate", "  Write(//a b)  "] {
         assert_eq!(validate_rule(ok).unwrap(), ok.trim());
     }
     for bad in ["", "   ", "Bash(", "Bash()", "Bash( )", "(x)", "9Bash", "Bash(a\nb)", "Ba sh(x)", "Bash(x) y"] {
@@ -44,7 +44,7 @@ fn a_rule_has_to_be_one_claude_code_will_read() {
         assert!(validate_rule(bad).is_err(), "{bad:?}");
     }
     assert!(validate_rule("all").unwrap_err().contains("/mode auto"));
-    assert_eq!(validate_rule("mcp__jev__delegate").unwrap(), "mcp__jev__delegate");
+    assert_eq!(validate_rule("mcp__kael__delegate").unwrap(), "mcp__kael__delegate");
 }
 
 /// The allocating matcher `allowed_by` replaced, kept as the reference it must agree with.

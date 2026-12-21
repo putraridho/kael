@@ -1,7 +1,7 @@
 //! Deciding whether a finished stream is an answer or a failure.
 
 use super::{error_kind::ErrorKind, error_text::resets_tail, event::Finish, plan_usage::PlanUsage, turn_error::TurnError, turn_outcome::TurnOutcome};
-use jev_shared::domain::limit_notice::is_limit_message;
+use kael_shared::domain::limit_notice::is_limit_message;
 
 /// An answer can still be a failure: empty, or the Claude CLI's way of saying the
 /// plan is used up (normal answer text, no error flag).

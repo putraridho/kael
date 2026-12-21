@@ -1,7 +1,7 @@
 //! Timing harness: one turn over a long transcript with a busy stream (run with `--ignored`).
 
 use super::*;
-use jev_session::domain::turn_record::TurnRecord;
+use kael_session::domain::turn_record::TurnRecord;
 
 /// 10k streamed events: text pieces with a tool call every fifth line, then the answer.
 const BUSY: &str = "awk 'BEGIN{for(i=0;i<10000;i++){ if(i%5==4) print \"TOOL:Read src/file\" i \".rs\"; else print \"TEXT:piece \" i \" of the answer, written as it goes\" } print \"FIN:final\"}'";

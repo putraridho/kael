@@ -1,6 +1,6 @@
 use super::*;
-use jev_shared::domain::acceptance::Rejection;
-use jev_shared::domain::audit::Verdict;
+use kael_shared::domain::acceptance::Rejection;
+use kael_shared::domain::audit::Verdict;
 
 const M: &str = "claude · claude-sonnet-5-5";
 
@@ -72,7 +72,7 @@ fn routing_gets_records_only_for_known_models_and_tasks() {
     o.add_turn("/p", "claude · x", true, &q("not-a-task", Acceptance::Accepted, 1));
     o.add_turn("/p", "garbled", true, &q("feature", Acceptance::Accepted, 1));
     let r = o.records();
-    let spec = jev_catalog::domain::model_table::find(ProviderId::Claude, "claude-sonnet-5-5").unwrap();
+    let spec = kael_catalog::domain::model_table::find(ProviderId::Claude, "claude-sonnet-5-5").unwrap();
     let rec = r.get(spec, TaskType::Feature).unwrap();
     assert_eq!((rec.verified, rec.accepted, rec.tokens_per_accepted), (6, 6, Some(100)));
     assert!(rec.enough());
@@ -86,7 +86,7 @@ fn it_reads_the_audit_entries() {
         event: Event::Turn {
             model: M.into(),
             outcome,
-            measurement: jev_shared::Measurement::Reported,
+            measurement: kael_shared::Measurement::Reported,
             elapsed_ms: 1,
             in_tokens: 1,
             out_tokens: 1,
@@ -98,6 +98,7 @@ fn it_reads_the_audit_entries() {
             quality,
             why: None,
             surface: Default::default(),
+            trial: Default::default(),
         },
     };
     let entries = [turn(Outcome::Answered, q("feature", Acceptance::Accepted, 5)), turn(Outcome::Failed, q("feature", Acceptance::Unverified, 5)), Entry { ts_ms: 0, project: "/p".into(), event: Event::Profile { name: "x".into() } }];
@@ -110,7 +111,7 @@ fn an_old_line_with_only_a_verdict_still_counts() {
     let line = |verdict| Entry {
         ts_ms: 0,
         project: "/p".into(),
-        event: Event::Turn { model: M.into(), outcome: Outcome::Answered, measurement: jev_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict, quality: Quality::default(), why: None, surface: Default::default() },
+        event: Event::Turn { model: M.into(), outcome: Outcome::Answered, measurement: kael_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict, quality: Quality::default(), why: None, surface: Default::default(), trial: Default::default() },
     };
     let t = Outcomes::from_entries(&[line(Some(Verdict::Passed)), line(Some(Verdict::Failed)), line(None)]).by_model()[M].clone();
     assert_eq!((t.accepted, t.rejected, t.unverified), (1, 1, 1));
@@ -128,7 +129,7 @@ fn synthetic_entries(n: usize) -> Vec<Entry> {
             let event = if i % 11 == 0 {
                 Event::Profile { name: "x".into() }
             } else {
-                Event::Turn { model: models[(i * 7) % models.len()].into(), outcome: if i % 13 == 0 { Outcome::Failed } else { Outcome::Answered }, measurement: jev_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: verdicts[(i / 3) % 3], quality, why: None, surface: Default::default() }
+                Event::Turn { model: models[(i * 7) % models.len()].into(), outcome: if i % 13 == 0 { Outcome::Failed } else { Outcome::Answered }, measurement: kael_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: verdicts[(i / 3) % 3], quality, why: None, surface: Default::default(), trial: Default::default() }
             };
             Entry { ts_ms: i as u64, project: projects[(i * 5) % projects.len()].into(), event }
         })

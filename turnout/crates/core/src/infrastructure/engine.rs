@@ -1,16 +1,16 @@
-//! The adapter onto jev-code's engine: every turn runs on `jev_embed::Engine`, in the same
+//! The adapter onto jev-code's engine: every turn runs on `kael_embed::Engine`, in the same
 //! session store as the terminal. Commands arrive on a channel; a turn runs as its own task,
 //! so Stop and the answers to its waits get through while it runs.
 
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
-pub use jev_embed::serve_question_tool_if_asked;
+pub use kael_embed::serve_question_tool_if_asked;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jev_embed as engine;
+use kael_embed as engine;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Mutex};
@@ -818,6 +818,7 @@ fn failure_words(kind: &engine::ErrorKind) -> (&'static str, &'static str) {
         K::ToolDenied => ("Tool not allowed", "was stopped by a tool rule"),
         K::FolderGone => ("Folder gone", "couldn't find the folder"),
         K::Blocked(_) => ("Blocked", "was blocked by its own setup"),
+        K::PlanExcluded => ("Plan excluded", "is excluded by plan"),
         K::Other => ("Error", "hit an error"),
     }
 }

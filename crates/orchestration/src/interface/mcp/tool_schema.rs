@@ -2,14 +2,14 @@
 
 use serde_json::{json, Value};
 
-const LIST_MODELS_DESCRIPTION: &str = "List the provider and model options currently usable for delegation (logged in, not cooling \
-down, plan not spent, billing allowed), along with each provider's plan usage and live worker count. Call this before passing an \
-explicit `provider` or `model` to delegate.";
+const LIST_MODELS_DESCRIPTION: &str = "List the models Kael can pick a worker from right now (logged in, not cooling down, plan \
+not spent, billing allowed), with each provider's plan usage and live worker count. For information only: Kael picks every \
+worker's model, and delegate takes no provider or model.";
 const DELEGATE_DESCRIPTION: &str = "Hand ONE self-contained piece of a larger task to a worker model. It returns a task id AT \
 ONCE and the worker runs in the background: start every independent piece first, carry on with your own work, then call wait to \
-collect the results. Give each call a COMPLETE, self-contained brief: the worker sees only the brief, not your conversation. By \
-default the worker model is chosen automatically for cost and load; pass optional `provider`, `model`, and/or `effort` only when \
-you want a specific harness or model (call list_models first to see what is ready).\n\
+collect the results. Give each call a COMPLETE, self-contained brief: the worker sees only the brief, not your conversation. Kael \
+picks the worker's provider and model for cost and load, the same for every planner; you cannot choose them. Pass optional \
+`effort` for harnesses that support it.\n\
 READ-ONLY pieces (read_only: true; research, finding code, explaining) run in your folder in plan mode, see your uncommitted edits, \
 change nothing and return a report.\n\
 EDITING pieces run in their own private git worktree cut from the last commit, so they do NOT see your uncommitted edits: commit what \
@@ -69,8 +69,6 @@ pub(super) fn tools_list() -> Value {
                     "read_only": { "type": "boolean", "description": "True when the piece only reads and reports (no files change). It then runs in your folder in plan mode." },
                     "review": { "type": "boolean", "description": "True to review the diff yourself even if the tests pass (for risky changes). Default: auto-merge when tests pass." },
                     "part": { "type": "string", "description": "Optional: a short name for this piece, 2 to 5 words (\"tests for the empty case\"). The person sees it beside the worker." },
-                    "provider": { "type": "string", "enum": ["claude", "codex", "gemini", "grok", "deepseek"], "description": "Optional: pin the worker to a specific provider/harness. Omit for automatic selection." },
-                    "model": { "type": "string", "description": "Optional: pin the worker to a specific model id from list_models. Omit for automatic selection." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high"], "description": "Optional: reasoning effort for harnesses that support it." }
                 },
                 "required": ["brief"]

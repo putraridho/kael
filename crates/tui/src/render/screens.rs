@@ -116,7 +116,7 @@ fn status_text_in(f: &StatusFacts, lk: &Look, width: usize) -> String {
     rows.push(status_row("Model", &lk.secondary(&one_line(&f.pin)), lk));
     rows.push(status_row("Orchestrate", &on_off(f.orchestrate, lk), lk));
     if f.ready.is_empty() {
-        rows.push(status_row("Providers", &lk.decide("none ready: see /providers or `jev-code doctor`"), lk));
+        rows.push(status_row("Providers", &lk.decide("none ready: see /providers or `kael doctor`"), lk));
     }
     for (i, p) in f.ready.iter().enumerate() {
         let mut v = lk.ink(&format!("● {}", p.provider));
@@ -155,7 +155,7 @@ pub enum Severity {
     Fail,
 }
 
-/// One finding of `jev-code doctor`.
+/// One finding of `kael doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorItem {
     pub severity: Severity,
@@ -243,7 +243,7 @@ pub fn doctor_summary(items: &[DoctorItem], style: Style) -> String {
     Look::new(style).faint(&parts.join(" · "))
 }
 
-/// The doctor's closing verdict, last so `jev-code doctor | tail -1` answers: `✓ All good`, or
+/// The doctor's closing verdict, last so `kael doctor | tail -1` answers: `✓ All good`, or
 /// the worst mark and the counts, `✗ 1 problem · 2 warnings` (rust) or `◆ 2 warnings` (amber).
 pub fn doctor_verdict(items: &[DoctorItem], style: Style) -> String {
     let lk = Look::new(style);
@@ -284,7 +284,7 @@ mod tests {
         let s = help_text(OFF, 100);
         no_esc(&s);
         for c in [
-            "/help", "/status", "/providers [refresh|probe]", "/doctor", "/model [target]", "/provider auto|off", "/orchestrate [on|off]",
+            "/help", "/status", "/providers [refresh|probe|<name> on|off]", "/doctor", "/model [target]", "/provider auto|off", "/orchestrate [on|off]",
             "/diff [--all|--turn N|--review|--split|--export F] [file]", "/undo", "/rewind [turn]", "/resume", "/new", "/quit",
         ] {
             assert!(s.contains(c), "{c}\n{s}");
@@ -355,7 +355,7 @@ mod tests {
         let bare = StatusFacts { project: "/p".into(), pin: "codex".into(), turns: 1, ..Default::default() };
         assert_eq!(
             status_text(&bare, OFF, 200),
-            "━━ STATUS ───────────────────────────────────────────── 1 turn\n\n  Project      /p\n  Routing      off (by tier)\n  Model        codex\n  Orchestrate  off\n  Providers    none ready: see /providers or `jev-code doctor`\n  Last turn    none yet"
+            "━━ STATUS ───────────────────────────────────────── 1 turn\n\n  Project      /p\n  Routing      off (by tier)\n  Model        codex\n  Orchestrate  off\n  Providers    none ready: see /providers or `kael doctor`\n  Last turn    none yet"
         );
         let fresh = StatusFacts { ..Default::default() };
         assert!(status_text(&fresh, OFF, 200).starts_with("━━ STATUS ─") && status_text(&fresh, OFF, 200).lines().next().unwrap().ends_with(" no turns yet"));

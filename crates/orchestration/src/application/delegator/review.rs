@@ -118,6 +118,7 @@ impl Delegator {
         let applied = self.blocking(move |w| w.apply(&patch)).await;
         drop(turn);
         applied.map_err(|e| format!("{e:#}\nWorker {id}'s worktree is kept; discard({id}) it or merge by hand."))?;
+        self.claim(&done);
         self.update(id, |w| w.merged.extend(done.iter().cloned())).await;
         let left: Vec<&str> = parts.iter().map(|p| p.path.as_str()).filter(|p| !done.iter().any(|d| d == p)).collect();
         if !left.is_empty() {
@@ -144,6 +145,7 @@ impl Delegator {
         let _turn = self.main_tree.lock().await;
         let patch = applied.patch.clone();
         self.blocking(move |w| w.unapply(&patch)).await.map_err(|e| format!("could not undo worker {id}: {e:#}"))?;
+        self.claim(&applied.files);
         lock(&self.merged).remove(id);
         Ok(format!("undid worker {id}: {} are back to how they were before it merged", applied.files.join(", ")))
     }

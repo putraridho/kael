@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use jev_approval::domain::question::Answer as QuestionAnswer;
-use jev_shared::infrastructure::private_file::{real_dir, write_atomic};
+use kael_approval::domain::question::Answer as QuestionAnswer;
+use kael_shared::infrastructure::private_file::{real_dir, write_atomic};
 
 use crate::application::ports::AskBoard;
 use crate::domain::open_ask::{AnsweredBy, AskId, AskKind, OpenAsk, RemoteAnswer};
@@ -122,7 +122,7 @@ fn from_wire(ask: WireAsk) -> Option<OpenAsk> {
     }
     let kind = match ask.kind {
         WireKind::Approval { tool, summary, mode, blocked_path, always } => {
-            let mode = jev_approval::domain::mode::Mode::ALL.into_iter().find(|m| m.name() == mode)?;
+            let mode = kael_approval::domain::mode::Mode::ALL.into_iter().find(|m| m.name() == mode)?;
             AskKind::Approval { tool, summary, mode, blocked_path, always }
         }
         WireKind::Questions { questions } => AskKind::Questions(questions.into_iter().map(|q| crate::domain::open_ask::AskedQuestion { text: q.text, choices: q.choices, multi: q.multi }).collect()),
@@ -168,7 +168,7 @@ pub fn give(state_dir: &Path, id: &AskId, answer: &RemoteAnswer) -> bool {
                 .iter()
                 .map(|a| match a {
                     QuestionAnswer::Picked { labels, other } => WireQuestionAnswer::Picked { labels: labels.clone(), other: other.clone() },
-                    QuestionAnswer::Declined | QuestionAnswer::NobodyThere => WireQuestionAnswer::Declined("declined".into()),
+                    QuestionAnswer::Declined | QuestionAnswer::Cancelled | QuestionAnswer::NobodyThere => WireQuestionAnswer::Declined("declined".into()),
                 })
                 .collect(),
         },
@@ -288,7 +288,7 @@ mod tests {
     }
 
     fn ask() -> OpenAsk {
-        OpenAsk { id: AskId { pid: 4, n: 1 }, kind: AskKind::Approval { tool: "Bash".into(), summary: "rm -rf x".into(), mode: jev_approval::domain::mode::Mode::Auto, blocked_path: Some("/home/u/.local".into()), always: Some("Bash(rm:*)".into()) }, asked_ms: 5 }
+        OpenAsk { id: AskId { pid: 4, n: 1 }, kind: AskKind::Approval { tool: "Bash".into(), summary: "rm -rf x".into(), mode: kael_approval::domain::mode::Mode::Auto, blocked_path: Some("/home/u/.local".into()), always: Some("Bash(rm:*)".into()) }, asked_ms: 5 }
     }
 
     #[test]

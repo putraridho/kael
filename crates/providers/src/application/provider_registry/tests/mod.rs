@@ -9,8 +9,8 @@ mod readiness;
 mod render;
 mod usable;
 
-use jev_backend::ProviderId;
-use jev_catalog::domain::model_table as catalog;
+use kael_backend::ProviderId;
+use kael_catalog::domain::model_table as catalog;
 use crate::domain::availability::{Availability, State};
 use ProviderId::{Claude, Codex, DeepSeek, Gemini};
 

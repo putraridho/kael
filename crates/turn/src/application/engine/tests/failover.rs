@@ -30,6 +30,7 @@ async fn quota_cools_the_provider_reruns_the_same_prompt_and_skips_it_next_turn(
     assert_eq!(report.provider, Some(b));
     assert_eq!(report.text, "the answer");
     assert_eq!(report.attempts, 2);
+    assert_eq!(report.attempt_usage.iter().map(|u| u.provider).collect::<Vec<_>>(), vec![a, b], "the failed attempt's tokens are kept too");
     let s = r.started();
     assert_eq!(s.iter().map(|x| x.provider).collect::<Vec<_>>(), vec![a, b]);
     assert!(asked(&s[1].prompt).ends_with("Now the user says:\nadd a retry to the client"));
@@ -40,6 +41,7 @@ async fn quota_cools_the_provider_reruns_the_same_prompt_and_skips_it_next_turn(
 
     let again = r.turn("and add a test", want(TaskType::Feature)).await;
     assert_eq!(again.provider, Some(b));
+    assert_eq!(again.attempt_usage.len(), 1, "each turn lists only its own attempts");
     assert_eq!(r.started().iter().filter(|x| x.provider == a).count(), 1, "A is skipped next turn");
 }
 
@@ -197,8 +199,8 @@ async fn auth_failure_blocks_the_provider_for_the_session_and_names_the_tool_to_
     let report = r.turn("add a retry to the client", want(TaskType::Feature)).await;
     assert_eq!(report.status, TurnStatus::Answered);
     assert!(r.engine.runtime.cooldowns.active(a, NOW).is_none());
-    assert_eq!(r.engine.runtime.blocked.get(&a), Some(&jev_providers::application::provider_registry::BlockReason::Auth));
-    assert!(r.ui.notes.iter().any(|n| n.contains("log in to") && n.contains(jev_providers::domain::login_hints::login_target(a))), "{:?}", r.ui.notes);
+    assert_eq!(r.engine.runtime.blocked.get(&a), Some(&kael_providers::application::provider_registry::BlockReason::Auth));
+    assert!(r.ui.notes.iter().any(|n| n.contains("log in to") && n.contains(kael_providers::domain::login_hints::login_target(a))), "{:?}", r.ui.notes);
 }
 
 #[tokio::test]
@@ -214,7 +216,7 @@ async fn a_directory_refusal_fails_over_blocks_the_provider_and_new_session_lift
     assert_eq!(report.provider, Some(b));
     assert_eq!(report.attempts, 2);
     assert_eq!(r.started().iter().map(|x| x.provider).collect::<Vec<_>>(), vec![a, b], "rerun on the other provider");
-    assert_eq!(r.engine.runtime.blocked.get(&a), Some(&jev_providers::application::provider_registry::BlockReason::UnusableHere));
+    assert_eq!(r.engine.runtime.blocked.get(&a), Some(&kael_providers::application::provider_registry::BlockReason::UnusableHere));
     assert!(r.engine.runtime.cooldowns.active(a, NOW).is_none(), "not a usage limit");
     assert!(r.ui.notes.iter().any(|n| n.contains("trying the next model") && n.contains(&a.to_string())), "{:?}", r.ui.notes);
 
@@ -483,7 +485,7 @@ async fn every_main_attempt_reserves_in_the_shared_ledger_and_settles_it_whether
     let session = book.sessions.values().next().unwrap();
     assert!(session.held.is_empty(), "nothing is left reserved");
     assert_eq!(session.spent.len(), 2, "the failed attempt and the answer");
-    assert_eq!(session.spent.iter().filter(|s| s.usage.measurement == jev_shared::Measurement::Unavailable).count(), 1, "the failure reported nothing: unknown, not zero");
+    assert_eq!(session.spent.iter().filter(|s| s.usage.measurement == kael_shared::Measurement::Unavailable).count(), 1, "the failure reported nothing: unknown, not zero");
 }
 
 #[tokio::test]
@@ -613,4 +615,39 @@ async fn a_turn_in_a_folder_that_was_deleted_stops_at_once_instead_of_trying_eve
     assert_eq!(report.attempts, 1, "no other provider is started: {}", report.message);
     assert!(report.message.contains("no longer exists"), "{}", report.message);
     assert!(r.engine.runtime.blocked.is_empty() && ready.iter().all(|p| r.engine.runtime.cooldowns.active(*p, NOW).is_none()), "no provider is blamed");
+}
+
+fn only_models(provider: ProviderId, models: &[&str]) -> Availability {
+    Availability { models: Some(models.iter().map(|m| m.to_string()).collect()), ..availability(provider, State::Ready) }
+}
+
+#[tokio::test]
+async fn a_failover_with_only_a_lighter_model_left_continues_on_it_and_says_so() {
+    let avail = vec![availability(Claude, State::Ready), only_models(Codex, &["gpt-6-luna"])];
+    let mut r = rig_serving(std::env::temp_dir(), avail, OK);
+    r.script(Claude, QUOTA);
+    r.engine.set_pin(Pin::Provider(Claude));
+
+    let report = r.turn("add a retry to the client", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::Answered, "{:?}", r.ui.notes);
+    assert_eq!(report.provider, Some(Codex));
+    assert!(r.ui.notes.iter().any(|n| n.contains("no model of this task's tier is left") && n.contains("gpt-6-luna") && n.contains("lighter")), "{:?}", r.ui.notes);
+}
+
+#[tokio::test]
+async fn a_turn_that_has_not_failed_is_never_widened_to_another_tier() {
+    let avail = vec![only_models(Codex, &["gpt-6-luna"])];
+    let mut r = rig_serving(std::env::temp_dir(), avail, OK);
+    let report = r.turn("add a retry to the client", want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::NoRoute);
+}
+
+#[tokio::test]
+async fn security_work_never_drops_to_a_lighter_tier_after_a_failover() {
+    let avail = vec![availability(Claude, State::Ready), only_models(Codex, &["gpt-6-luna"])];
+    let mut r = rig_serving(std::env::temp_dir(), avail, OK);
+    r.script(Claude, QUOTA);
+    r.engine.set_pin(Pin::Provider(Claude));
+    let report = r.turn("find the injection in the login code", want(TaskType::Security)).await;
+    assert_eq!(report.status, TurnStatus::NoRoute, "{:?}", r.ui.notes);
 }

@@ -1,5 +1,5 @@
 [package]
-name = "jev-gateway"
+name = "kael-gateway"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,14 +10,14 @@ doctest = false
 
 [features]
 # Test helpers other crates' tests use.
-testing = ["jev-catalog/testing", "jev-judgment/testing", "jev-orchestration/testing", "jev-routing/testing", "jev-shared/testing"]
+testing = ["kael-catalog/testing", "kael-judgment/testing", "kael-orchestration/testing", "kael-routing/testing", "kael-shared/testing"]
 
 [dependencies]
-jev-catalog = { path = "../catalog" }
-jev-judgment = { path = "../judgment" }
-jev-orchestration = { path = "../orchestration" }
-jev-routing = { path = "../routing" }
-jev-shared = { path = "../shared" }
+kael-catalog = { path = "../catalog" }
+kael-judgment = { path = "../judgment" }
+kael-orchestration = { path = "../orchestration" }
+kael-routing = { path = "../routing" }
+kael-shared = { path = "../shared" }
 anyhow = { workspace = true }
 axum = { workspace = true }
 futures-util = { workspace = true }
@@ -27,10 +27,10 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-jev-testkit = { path = "../testkit" }
+kael-testkit = { path = "../testkit" }
 tokio = { workspace = true, features = ["net"] }
-jev-catalog = { path = "../catalog", features = ["testing"] }
-jev-judgment = { path = "../judgment", features = ["testing"] }
-jev-orchestration = { path = "../orchestration", features = ["testing"] }
-jev-routing = { path = "../routing", features = ["testing"] }
-jev-shared = { path = "../shared", features = ["testing"] }
+kael-catalog = { path = "../catalog", features = ["testing"] }
+kael-judgment = { path = "../judgment", features = ["testing"] }
+kael-orchestration = { path = "../orchestration", features = ["testing"] }
+kael-routing = { path = "../routing", features = ["testing"] }
+kael-shared = { path = "../shared", features = ["testing"] }

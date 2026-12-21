@@ -7,15 +7,15 @@ use std::pin::Pin;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use jev_approval::domain::permission_request::{Decision, PermissionRequest};
-use jev_approval::domain::question::{Answer, QuestionRequest};
+use kael_approval::domain::permission_request::{Decision, PermissionRequest};
+use kael_approval::domain::question::{Answer, QuestionRequest};
 use crate::domain::effort::Effort;
 use crate::domain::elicitation::{ElicitationRequest, ElicitationAnswer};
 use crate::domain::error_kind::ErrorKind;
 use crate::domain::event::Event;
 use crate::domain::mcp_attachment::McpAttachment;
 use crate::domain::turn_request::TurnRequest;
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// Why a request is denied when nobody can be asked.
 pub const NO_ONE_TO_ASK: &str = "no one to ask: this session has no terminal to approve tool calls";
@@ -47,7 +47,7 @@ pub trait Approver: Send + Sync {
     }
 }
 
-/// Whoever answers the questions the model asks (Claude's `AskUserQuestion`), one [`Answer`]
+/// Whoever answers the questions the model asks, one [`Answer`]
 /// per question in the order asked. Waits for a person without an idle timeout, and can be
 /// abandoned like [`Approver::decide`]: the future is dropped and [`Questioner::withdrawn`]
 /// follows.
@@ -80,6 +80,23 @@ impl Approver for NoApprover {
 /// async part (process IO) is the same for every CLI and lives in [`run_turn`].
 pub trait Backend: Send + Sync {
     fn provider(&self) -> ProviderId;
+
+    /// Capability evidence known for this configured backend.
+    fn capabilities(&self) -> crate::Capabilities {
+        let mut capabilities = crate::Capabilities {
+            steering: crate::Capability::from_legacy(self.steerable()),
+            approvals: crate::Capability::from_legacy(self.interactive()),
+            mcp: crate::Capability::from_legacy(self.supports_mcp()),
+            extra_dirs: crate::Capability::from_legacy(self.reaches_extra_dirs()),
+            ..Default::default()
+        };
+        self.refine_capabilities(&mut capabilities);
+        capabilities
+    }
+
+    /// Refine the legacy-compatible snapshot with adapter configuration or negotiated
+    /// evidence. Must not perform IO or change the backend's state.
+    fn refine_capabilities(&self, _capabilities: &mut crate::Capabilities) {}
 
     /// Fully configured command (program, args, env, `current_dir = req.dir`).
     /// Stdin, stdout and stderr are NOT set; the runner pipes all three.

@@ -1,4 +1,4 @@
-//! Claude Code's settings file as JSON: any object, with the shape of the part jev-code edits
+//! Claude Code's settings file as JSON: any object, with the shape of the part Kael edits
 //! checked, everything else carried along untouched.
 
 use std::path::Path;

@@ -31,7 +31,7 @@ mod tests;
 
 use std::fmt;
 
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 /// Where a provider's models run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locality {

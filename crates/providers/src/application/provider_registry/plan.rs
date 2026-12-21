@@ -1,26 +1,63 @@
 //! Plan utilization and the DeepSeek balance: what each provider reports about how much
 //! of its allowance is used.
 
-use jev_backend::{PlanUsage, ProviderId};
+use kael_backend::{PlanUsage, ProviderId};
 
 use crate::domain::credit::{Credit, CreditReading};
 
 use super::Runtime;
 
-/// The least time between two Gemini quota questions: each one starts `agy`.
-const GEMINI_PLAN_EVERY_MS: u64 = 5 * 60 * 1000;
+/// Whether a model slug names a Jitera AI Controller route (`jitera`, `jitera-small`, ...).
+fn is_jitera_model_id(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    lower == "jitera" || lower.starts_with("jitera-")
+}
 
-/// What the background Gemini quota fetch has found, and when it was last started.
+/// The least time between two background quota questions for a provider.
+const PLAN_FETCH_EVERY_MS: u64 = 5 * 60 * 1000;
+
+/// How far ahead of this machine's clock a session file's time may be and still be read as
+/// now (file systems round, and two clocks rarely agree to the second).
+const CLOCK_SLACK_MS: u64 = 60 * 1000;
+
+/// What a background quota fetch has found, when that answer came, and when a fetch was
+/// last started.
 #[derive(Debug, Default)]
-pub(super) struct GeminiPlanSlot {
+pub(super) struct PlanSlot {
     pub(super) reading: std::sync::Arc<std::sync::Mutex<Option<PlanUsage>>>,
+    /// When the fetch that filled `reading` was asked (unix milliseconds; 0 when unknown):
+    /// the answer reflects the allowance at some point after that, so a session file written
+    /// while the fetch ran counts as newer. Written and read under `reading`'s lock.
+    pub(super) answered_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
     asked_ms: Option<u64>,
 }
 
-impl GeminiPlanSlot {
+impl PlanSlot {
     fn reading(&self) -> Option<PlanUsage> {
         self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
+
+    /// The reading with when it was asked for, read together under the lock so a fetch that
+    /// is just answering cannot pair its reading with the previous time.
+    fn stamped_reading(&self) -> Option<(PlanUsage, u64)> {
+        let reading = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reading.clone().map(|plan| (plan, self.answered_ms.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+}
+
+/// What to do with Codex's plan readings at `now_ms`: the newest of the background fetch's
+/// answer and Codex's own session file (each with when it was taken), and whether to ask
+/// again. ChatGPT and Codex share one allowance on Plus, Pro and Business (OpenAI's Codex
+/// changelog, 2026-12-14), so chats outside Codex use it up without Codex writing a session
+/// file: a reading older than [`PLAN_FETCH_EVERY_MS`] is still shown, but asked again.
+/// A session file dated more than [`CLOCK_SLACK_MS`] after `now_ms` (a skewed clock, a
+/// network folder) has no age that can be trusted, so it counts as old: shown when nothing
+/// newer is known, and asked again.
+pub(super) fn codex_reading_choice(fetched: Option<(PlanUsage, u64)>, session_file: Option<(PlanUsage, u64)>, now_ms: u64) -> (Option<(PlanUsage, u64)>, bool) {
+    let session_file = session_file.map(|(plan, at)| (plan, if at > now_ms.saturating_add(CLOCK_SLACK_MS) { 0 } else { at.min(now_ms) }));
+    let newest = [fetched, session_file].into_iter().flatten().max_by_key(|(_, at)| *at);
+    let ask = newest.as_ref().is_none_or(|(_, at)| now_ms.saturating_sub(*at) >= PLAN_FETCH_EVERY_MS);
+    (newest, ask)
 }
 
 /// Order balance observations by request start, so a slow older response cannot overwrite
@@ -33,14 +70,50 @@ fn store_credit(slot: &std::sync::Mutex<Option<CreditReading>>, credit: Credit, 
 }
 
 impl Runtime {
-    /// Codex reports its limits only in its session files, not in the turn's output.
+    /// Codex reports its limits in its session files and through `codex app-server`. The newest
+    /// reading counts; one older than a few minutes is asked again in the background (see
+    /// [`codex_reading_choice`]). Skipped when Codex is pointed at a non-native controller
+    /// (`plan_label` is set), because `app-server` would only report the unused ChatGPT
+    /// login's quota.
     pub(super) fn refresh_codex_plan(&mut self) {
-        if !self.refresh_accounts {
+        if !self.refresh_accounts || self.plan_label(ProviderId::Codex).is_some() {
             return;
         }
-        if let Some(plan) = self.host.latest_codex_plan() {
+        let now = self.host.now_ms();
+        let fetched = self.codex_plan.stamped_reading();
+        let session_file = self.host.latest_codex_plan().filter(|(p, _)| self.host.plan_is_current(p, now / 1000));
+        let (newest, ask) = codex_reading_choice(fetched, session_file, now);
+        if let Some((plan, at)) = newest {
             self.note_plan(ProviderId::Codex, plan);
+            self.codex_noted_ms = at;
         }
+        if !ask || !self.codex_ready() {
+            return;
+        }
+        if self.codex_plan.asked_ms.is_some_and(|asked| now.saturating_sub(asked) < PLAN_FETCH_EVERY_MS) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        self.codex_plan.asked_ms = Some(now);
+        let slot = self.codex_plan.reading.clone();
+        let answered = self.codex_plan.answered_ms.clone();
+        let host = self.host.clone();
+        let plan_path = self.plan_path.clone();
+        handle.spawn(async move {
+            if let Some(plan) = host.fetch_codex_plan().await {
+                let mut reading = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                *reading = Some(plan.clone());
+                answered.store(now, std::sync::atomic::Ordering::Relaxed);
+                drop(reading);
+                if let Some(path) = plan_path {
+                    let mut saved = host.load_plans(&path);
+                    if saved.get(&ProviderId::Codex) != Some(&plan) {
+                        saved.insert(ProviderId::Codex, plan);
+                        host.save_plans(&path, &saved);
+                    }
+                }
+            }
+        });
     }
 
     /// Ask for Gemini's quota off the prompt's path, at most every few minutes. On by
@@ -54,16 +127,18 @@ impl Runtime {
             return;
         }
         let now = self.host.now_ms();
-        if self.gemini_plan.asked_ms.is_some_and(|asked| now.saturating_sub(asked) < GEMINI_PLAN_EVERY_MS) {
+        if self.gemini_plan.asked_ms.is_some_and(|asked| now.saturating_sub(asked) < PLAN_FETCH_EVERY_MS) {
             return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
         self.gemini_plan.asked_ms = Some(now);
         let slot = self.gemini_plan.reading.clone();
+        let third_party = self.gemini_third_party_exhausted.clone();
         let host = self.host.clone();
         handle.spawn(async move {
-            if let Some(plan) = host.fetch_gemini_plan().await {
+            if let Some((plan, exhausted)) = host.fetch_gemini_usage().await {
                 *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plan);
+                third_party.store(exhausted, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }
@@ -124,10 +199,14 @@ impl Runtime {
     }
 
     /// Update what a finished turn may have changed: Codex's and Gemini's plan readings,
-    /// DeepSeek's balance.
+    /// DeepSeek's balance. When Codex is set up, its reading is looked at after every turn,
+    /// whichever provider took it, since ChatGPT can use up the allowance Codex shares with it
+    /// at any time; for someone without Codex, its session folder is not walked.
     pub fn after_turn(&mut self, provider: ProviderId) {
+        if provider == ProviderId::Codex || self.codex_ready() {
+            self.refresh_codex_plan();
+        }
         match provider {
-            ProviderId::Codex => self.refresh_codex_plan(),
             ProviderId::DeepSeek => self.refresh_balance(),
             ProviderId::Gemini => {
                 if let Some(plan) = self.gemini_plan.reading() {
@@ -139,9 +218,32 @@ impl Runtime {
         }
     }
 
+    /// Whether Codex is installed and signed in, so its plan is worth reading.
+    fn codex_ready(&self) -> bool {
+        self.avail.iter().any(|a| a.provider == ProviderId::Codex && a.state == crate::domain::availability::State::Ready)
+    }
+
     /// DeepSeek's remaining balance for display, `$12.34 left`, once the fetch has answered.
     pub fn credit_left(&self, p: ProviderId) -> Option<String> {
         self.credit_reading(p).map(|r| r.credit.text)
+    }
+
+    /// A short label for `PLANS` when `p` uses Jitera models (instead of a native subscription
+    /// meter): `"jitera"` when Codex's advertised model list includes a `jitera` model or the
+    /// host reports a Jitera configuration for Claude/Codex.
+    pub fn plan_label(&self, p: ProviderId) -> Option<String> {
+        if p == ProviderId::Codex
+            && self.avail.iter().any(|a| {
+                a.provider == ProviderId::Codex
+                    && a.models.as_ref().is_some_and(|ms| ms.iter().any(|m| is_jitera_model_id(m)))
+            })
+        {
+            return Some("jitera".to_string());
+        }
+        if p.is_uncensored_host() {
+            return Some("pay per token".to_string());
+        }
+        self.host.plan_label(p)
     }
 
     pub fn note_plan(&mut self, p: ProviderId, plan: PlanUsage) {
@@ -172,7 +274,11 @@ impl Runtime {
     /// window has not reset since.
     pub fn plan_usage(&self, p: ProviderId) -> Option<PlanUsage> {
         let now_s = self.host.now_ms() / 1000;
-        let fresh = if p == ProviderId::Gemini { self.gemini_plan.reading() } else { None };
+        let fresh = match p {
+            ProviderId::Gemini => self.gemini_plan.reading(),
+            ProviderId::Codex => self.codex_plan.stamped_reading().filter(|(_, at)| *at >= self.codex_noted_ms).map(|(plan, _)| plan),
+            _ => None,
+        };
         fresh.or_else(|| self.plan.get(&p).cloned()).filter(|u| self.host.plan_is_current(u, now_s))
     }
 }

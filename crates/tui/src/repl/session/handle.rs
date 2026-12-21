@@ -2,12 +2,13 @@
 
 use crate::render::Notice;
 use crate::render::look::Look;
+use crate::console::terminal_ui::turn_views::Shown;
 use crate::command::Command;
 use crate::render as uifmt;
 use crate::repl::session::{Flow, Io, Repl};
 use crate::repl::session_cmds;
 use crate::views::status_facts as views;
-use jev_routing::domain::decide::Pin as ModelPin;
+use kael_routing::domain::decide::Pin as ModelPin;
 
 impl Repl {
     /// Run one line's worth of input.
@@ -17,14 +18,18 @@ impl Repl {
             Command::Empty => {}
             Command::Quit => return Flow::Quit,
             Command::Prompt(text) => return self.prompt(&text, io).await,
-            Command::Help => self.page_out(&uifmt::help_text(style, self.console.width())),
-            Command::Learn(learn) => self.page_out(&learn.render(style, self.console.width())),
+            Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::AgentView(_) => {
+                for shown in sessionless(&cmd, style, self.console.width()).unwrap_or_default() {
+                    self.console.show(shown);
+                }
+            }
             Command::Status => {
                 let facts = views::providers::status_facts(&self.engine, self.last_summary.as_ref(), self.home.as_deref(), self.now());
                 self.page_out(&uifmt::status_text(&facts, style, self.console.width()));
             }
             Command::Providers { refresh } => self.providers(refresh).await,
             Command::ProbeProviders => self.probe_providers().await,
+            Command::SwitchProvider { provider, on } => self.switch_provider(provider, on),
             Command::Mcp(cmd) => self.mcp(cmd),
             Command::Doctor => {
                 self.console.out(&style.dim("  checking the setup..."));
@@ -46,6 +51,7 @@ impl Repl {
                 self.console.out(&format!("  orchestrate: {}", on_off(on)));
             }
             Command::ShowOrchestrate => self.show_orchestrate(),
+            Command::UncensoredModel(model) => self.uncensored_model(model).await,
             Command::Verify(None) => self.console.out(&format!("  verify: {}", self.engine.verify_mode().label())),
             Command::Verify(Some(mode)) => {
                 self.engine.set_verify_mode(mode);
@@ -58,6 +64,7 @@ impl Repl {
                 self.console.out(&format!("  thinking: {}", on_off(on)));
             }
             Command::ShowThinking => self.show_thinking(),
+            Command::Panel(name) => self.panel(name),
             Command::Trust(cmd) => return self.trust(cmd, io).await,
             Command::SetMode(mode) => {
                 let mode = self.adopt_mode(mode);
@@ -82,10 +89,10 @@ impl Repl {
                 if let Some(on) = on {
                     self.engine.set_persistent(on);
                 }
-                self.console.out(&jev_turn::domain::effort::persistent_text(self.engine.persistent()));
+                self.console.out(&kael_turn::domain::effort::persistent_text(self.engine.persistent()));
             }
             Command::Guard(cmd) => {
-                let plans: Vec<(String, f64)> = jev_shared::ALL_PROVIDERS
+                let plans: Vec<(String, f64)> = kael_shared::ALL_PROVIDERS
                     .into_iter()
                     .filter_map(|p| self.engine.runtime.plan_utilization(p).map(|u| (p.to_string(), u)))
                     .collect();
@@ -108,14 +115,18 @@ impl Repl {
             Command::Memory => self.memory(),
             Command::Review(focus) => {
                 let prompt = session_cmds::review_prompt(focus.as_deref());
-                return self.canned(&prompt, "/review", Some(jev_approval::domain::mode::Mode::Plan), io).await;
+                return self.canned(&prompt, "/review", Some(kael_approval::domain::mode::Mode::Plan), io).await;
             }
             Command::Config => self.page_out(&self.config_text()),
             Command::Worker(id) => {
                 let text = self.worker_text(id.as_deref(), style);
                 self.page_out(&text);
             }
-            Command::Agents => self.page_out(&crate::views::agent_stored::agents_text(&self.stored_workers(), self.now(), self.console.width(), style)),
+            Command::Agents => {
+                let text = crate::views::agent_stored::agents_text(&self.stored_workers(), self.now(), self.console.width(), style);
+                let (open, asking) = self.open_workers();
+                self.pick_out(crate::views::agent_stored::agents_picker(&open, &asking, self.now()), &text);
+            }
             Command::Orchestration => {
                 let text = crate::views::agent_stored::orchestration_text(self.engine.orchestrate(), &self.stored_workers(), self.now(), self.console.width(), style);
                 self.page_out(&text);
@@ -137,18 +148,14 @@ impl Repl {
             Command::Diff(args) => self.diff(args.as_deref(), io),
             Command::Rewind(turn) => self.rewind(turn, io),
             Command::Undo => self.undo(io).await,
-            Command::Invalid(message) => self.console.out(&format!("{} {message}", Notice::Failed.paint(style))),
             Command::Ext(cmd) => return self.ext_command(cmd, io).await,
-            Command::Unknown { typed, args, suggestion } => {
-                if let Some(flow) = self.custom(&typed, &args, io).await {
+            Command::Unknown { ref typed, ref args, .. } => {
+                if let Some(flow) = self.custom(typed, args, io).await {
                     return flow;
                 }
-                let mut text = format!("{} unknown command {typed}", Notice::Failed.paint(style));
-                if let Some(s) = suggestion {
-                    text.push_str(&format!(". Did you mean {}?", Look::new(style).ink(s)));
+                for shown in sessionless(&cmd, style, self.console.width()).unwrap_or_default() {
+                    self.console.show(shown);
                 }
-                text.push_str(&format!(" Type {} for the commands.", Look::new(style).ink("/help")));
-                self.console.out(&text);
             }
         }
         Flow::Continue
@@ -182,10 +189,44 @@ impl Repl {
     }
 }
 
+/// What a command that needs no session shows: help, the learning sheets, a usage line, a
+/// slash word that is no command, `/agentview` inline. `None` for any other command. The
+/// screen shows these at once while a turn holds the session.
+pub fn sessionless(cmd: &Command, style: crate::render::Style, width: usize) -> Option<Vec<Shown>> {
+    Some(match cmd {
+        Command::Help => Shown::page(&uifmt::help_text(style, width)),
+        Command::Learn(learn) => Shown::page(&learn.render(style, width)),
+        Command::Invalid(message) => vec![Shown::Print(format!("{} {message}", Notice::Failed.paint(style)))],
+        Command::AgentView(_) => vec![Shown::Print("  /agentview needs the full-screen layout".to_string())],
+        Command::Unknown { typed, suggestion, .. } => {
+            let mut text = format!("{} unknown command {typed}", Notice::Failed.paint(style));
+            if let Some(s) = suggestion {
+                text.push_str(&format!(". Did you mean {}?", Look::new(style).ink(s)));
+            }
+            text.push_str(&format!(" Type {} for the commands.", Look::new(style).ink("/help")));
+            vec![Shown::Print(text)]
+        }
+        _ => return None,
+    })
+}
+
 fn on_off(on: bool) -> &'static str {
     if on {
         "on"
     } else {
         "off"
+    }
+}
+
+impl Repl {
+    /// Lay out the views that show at once while the turn about to start holds the session
+    /// ([`crate::command::while_working::TURN_VIEWS`]): each runs as typed, and the console keeps
+    /// what it shows until the turn ends.
+    pub fn keep_turn_views(&mut self, io: &mut Io<'_>) {
+        use futures_util::FutureExt;
+        let console = self.console.clone();
+        console.keep_turn_views(&crate::command::while_working::TURN_VIEWS, |cmd| {
+            let _ = self.handle(cmd.clone(), io).now_or_never();
+        });
     }
 }

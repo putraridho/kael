@@ -3,14 +3,14 @@
 #
 #   scripts/release-downloads.sh <dist-dir> <release-tag>
 #
-# Used by release.yml (jev-code) and release-flashboard.yml (Flashboard): every installer and
-# archive in <dist-dir> gets a row naming the system and architecture it is for, linked to the
-# release's download URL. Checksum files (.sha256) are not listed; the note under the table
-# says each file has one.
+# Used by release.yml: every installer and archive in <dist-dir> gets a row naming the system and
+# architecture it is for, linked to the release's download URL. Checksum files (.sha256) are not
+# listed; the note under the table says each file has one. Nor are the jev-code-* copies, which
+# are there only for the /update of releases from before the rename.
 set -euo pipefail
 dist="${1:?usage: release-downloads.sh <dist-dir> <release-tag>}"
 tag="${2:?usage: release-downloads.sh <dist-dir> <release-tag>}"
-base="https://github.com/${GITHUB_REPOSITORY:-putraridho/jev-switch}/releases/download/$tag"
+base="https://github.com/${GITHUB_REPOSITORY:-putraridho/kael}/releases/download/$tag"
 
 # "<order>|<system>|<arch order>|<architecture>|<kind>" for a file name, or nothing for a file not listed.
 classify() {
@@ -22,7 +22,7 @@ classify() {
     *) arch="4|any" ;;
   esac
   case "$f" in
-    *.sha256) ;;
+    *.sha256 | jev-code-*) ;;
     *.deb) echo "1|Linux: Debian, Ubuntu, Mint|$arch|installer (.deb)" ;;
     *.rpm) echo "2|Linux: Fedora, RHEL, openSUSE|$arch|installer (.rpm)" ;;
     *.AppImage) echo "3|Linux: any distribution|$arch|portable app (.AppImage)" ;;

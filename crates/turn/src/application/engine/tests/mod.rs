@@ -15,33 +15,35 @@ mod reporting;
 mod routing;
 mod turn_log;
 mod bench_turn;
+mod trial;
+mod uncensored;
 
 /// What the user asked, without the note every non-Claude prompt ends with.
 fn asked(prompt: &str) -> &str {
-    prompt.strip_suffix(jev_shared::domain::background::with_note("").as_str()).unwrap_or(prompt)
+    prompt.strip_suffix(kael_shared::domain::background::with_note("").as_str()).unwrap_or(prompt)
 }
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use jev_catalog::domain::model_table::{MODEL_MID, MODEL_STRONG};
-use jev_backend::{
+use kael_catalog::domain::model_table::{MODEL_MID, MODEL_STRONG};
+use kael_backend::{
     self as backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId,
     TurnRequest, Usage,
 };
-use jev_session::domain::turn_status::TurnStatus;
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::find;
-use jev_changes::domain::undo_report::UndoError;
-use jev_session::domain::saved_session::ResumeError;
-use jev_approval::domain::mode::Mode;
-use jev_orchestration::domain::orchestration_gate::{GateSettings, Setup};
-use jev_approval::domain::always_plan::{Offer, Settled};
-use jev_providers::application::provider_registry::Runtime;
-use jev_judgment::application::judge::Router;
-use jev_judgment::domain::want::{CodeWant, ProviderWant};
-use jev_routing::domain::decide::{Pin, Signals};
+use kael_session::domain::turn_status::TurnStatus;
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::find;
+use kael_changes::domain::undo_report::UndoError;
+use kael_session::domain::saved_session::ResumeError;
+use kael_approval::domain::mode::Mode;
+use kael_orchestration::domain::orchestration_gate::{GateSettings, Setup};
+use kael_approval::domain::always_plan::{Offer, Settled};
+use kael_providers::application::provider_registry::Runtime;
+use kael_judgment::application::judge::Router;
+use kael_judgment::domain::want::{CodeWant, ProviderWant};
+use kael_routing::domain::decide::{Pin, Signals};
 use serde_json::{json, Value};
 use crate::application::cancel::Cancel;
 use crate::application::judged::Judged;
@@ -50,7 +52,7 @@ use crate::application::turn_report::TurnReport;
 use crate::domain::failover::{Failover, NoRouteInfo};
 use crate::domain::route_facts::RouteFacts;
 use crate::infrastructure::git_status::git_status_short;
-use jev_backend::{idle_timeout, BackendFactory};
+use kael_backend::{idle_timeout, BackendFactory};
 use super::attempt::with_steered;
 use super::Engine;
 
@@ -59,13 +61,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::process::Command;
 
-use jev_providers::domain::availability::{Availability, State};
-use jev_backend::testing::{Attached, ScriptedCli, SessionId};
-use jev_backend::Backend;
-use jev_backend::classify_common;
-use jev_catalog::domain::model_table::{default_chain, pick, Allowances, TaskType, Usable};
-use jev_judgment::domain::security::Security;
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
+use kael_providers::domain::availability::{Availability, State};
+use kael_backend::testing::{Attached, ScriptedCli, SessionId};
+use kael_backend::Backend;
+use kael_backend::classify_common;
+use kael_catalog::domain::model_table::{default_chain, pick, Allowances, TaskType, Usable};
+use kael_judgment::domain::security::Security;
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 use ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 
 const NOW: u64 = 1_760_000_000_000;
@@ -191,10 +193,14 @@ fn rig_with(states: &[(ProviderId, State)], script: &'static str) -> Rig {
 
 /// A rig whose engine works in `dir`. Change tracking is off unless a test turns it on.
 fn rig_in(dir: PathBuf, states: &[(ProviderId, State)], script: &'static str) -> Rig {
-    let avail = states.iter().map(|(p, s)| availability(*p, *s)).collect();
+    rig_serving(dir, states.iter().map(|(p, s)| availability(*p, *s)).collect(), script)
+}
+
+/// A rig whose providers offer exactly what `avail` says.
+fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> Rig {
     let router = Router::new(TypeSafe::with_url("k", "http://127.0.0.1:1"), 1.0);
     let scripts: Arc<Mutex<HashMap<ProviderId, &'static str>>> = Arc::new(Mutex::new(
-        [Claude, Codex, Gemini, Grok, DeepSeek].into_iter().map(|p| (p, script)).collect(),
+        kael_shared::ALL_PROVIDERS.into_iter().map(|p| (p, script)).collect(),
     ));
     let started = Arc::new(Mutex::new(Vec::new()));
     let attached = Arc::new(Mutex::new(Vec::new()));
@@ -216,7 +222,7 @@ fn rig_in(dir: PathBuf, states: &[(ProviderId, State)], script: &'static str) ->
     );
     let engine = Engine::new(Runtime::for_tests(avail), router, dir, crate::infrastructure::engine_adapters::real())
         .with_track_changes(false)
-        .with_working_tree(std::sync::Arc::new(jev_changes::infrastructure::git_tree::GitWorkingTree))
+        .with_working_tree(std::sync::Arc::new(kael_changes::infrastructure::git_tree::GitWorkingTree))
         .with_persistence(None)
         .with_backend_factory(Box::new(move |p| {
             fc.lock().unwrap().push(p);
@@ -265,7 +271,8 @@ fn want(task: TaskType) -> ProviderWant {
         edit_p: 0.3,
         continues_p: 0.9,
         correction_p: None,
-        orchestration: jev_judgment::domain::orchestration::Orchestration::default(),
+        uncensored_p: 0.0,
+        orchestration: kael_judgment::domain::orchestration::Orchestration::default(),
         security_keywords: Security::None,
         signals: json!({ "task": task.as_str() }).into(),
     }
@@ -284,7 +291,7 @@ fn first_choice(task: TaskType, ready: &[ProviderId]) -> ProviderId {
     pick(&default_chain(task, false), task, &usable, &Allowances::default(), 0).expect("usable").spec.provider
 }
 
-use jev_testkit::git_repo::git;
+use kael_testkit::git_repo::git;
 
 struct Repo(PathBuf);
 

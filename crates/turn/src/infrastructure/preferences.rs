@@ -1,5 +1,5 @@
-//! Choices that carry over to the next `jev-code`: what the person set with `/mode`,
-//! `/model`, `/effort`, `/verify`, `/orchestrate`, `/provider` and `/thinking` (or Shift-Tab)
+//! Choices that carry over to the next `kael`: what the person set with `/mode`,
+//! `/model`, `/effort`, `/verify`, `/orchestrate`, `/provider`, `/thinking` and `/panel` (or Shift-Tab)
 //! stays set, and Turnout reads and writes the same files, so a choice made in one is the
 //! other's next default. One small file each in the state folder, replaced whole so a crash never leaves
 //! half a word; a missing or unreadable file is no choice at all, and the environment or the
@@ -7,15 +7,17 @@
 
 use std::path::Path;
 
-use jev_approval::domain::mode::Mode;
-use jev_approval::infrastructure::mode_store;
-use jev_routing::domain::decide::Pin;
+use kael_approval::domain::mode::Mode;
+use kael_approval::infrastructure::mode_store;
+use kael_routing::domain::decide::Pin;
 use crate::domain::effort::EffortSetting;
 use crate::domain::verify_mode::VerifyMode;
 
 const MODEL_FILE: &str = "model";
 const EFFORT_FILE: &str = "effort";
 const VERIFY_FILE: &str = "verify";
+const PANEL_FILE: &str = "panel";
+const UNCENSORED_MODEL_FILE: &str = "uncensored-model";
 
 /// An on/off setting that is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +45,7 @@ fn read_trimmed(state_dir: &Path, file: &str) -> Option<String> {
 }
 
 fn write_pref(state_dir: &Path, file: &str, value: &str) -> std::io::Result<()> {
-    jev_shared::infrastructure::private_file::write_atomic(&state_dir.join(file), value)
+    kael_shared::infrastructure::private_file::write_atomic(&state_dir.join(file), value)
 }
 
 /// The kept value of `flag`, when there is one.
@@ -90,6 +92,31 @@ pub fn save_verify(state_dir: &Path, mode: &VerifyMode) -> std::io::Result<()> {
     write_pref(state_dir, VERIFY_FILE, mode.as_str())
 }
 
+/// The kept uncensored model (`/settings uncensored <model>`), when one was picked and is still
+/// offered; `auto` and anything else leave the pick to the router.
+pub fn load_uncensored_model(state_dir: &Path) -> Option<&'static kael_catalog::domain::model_table::ModelSpec> {
+    read_trimmed(state_dir, UNCENSORED_MODEL_FILE).and_then(|id| kael_catalog::domain::uncensored::find(&id))
+}
+
+/// Keep the uncensored model for the next session.
+pub fn save_uncensored_model(state_dir: &Path, id: &str) -> std::io::Result<()> {
+    write_pref(state_dir, UNCENSORED_MODEL_FILE, id)
+}
+
+/// The kept side panel (`/panel`), when one was picked; the built-in panel is no choice.
+pub fn load_panel(state_dir: &Path) -> Option<String> {
+    read_trimmed(state_dir, PANEL_FILE).filter(|name| {
+        !name.is_empty()
+            && name != "default"
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
+/// Keep the side panel for the next session; `None` keeps the built-in one.
+pub fn save_panel(state_dir: &Path, name: Option<&str>) -> std::io::Result<()> {
+    write_pref(state_dir, PANEL_FILE, name.unwrap_or("default"))
+}
+
 /// Everything the last session left, read once at start.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Saved {
@@ -97,6 +124,8 @@ pub struct Saved {
     pub orchestrate: Option<bool>,
     pub routing: Option<bool>,
     pub thinking: Option<bool>,
+    /// The model `/settings uncensored` last picked.
+    pub uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     pub pin: Option<Pin>,
     pub effort: Option<EffortSetting>,
     pub verify: Option<VerifyMode>,
@@ -109,6 +138,10 @@ impl Saved {
             orchestrate: load_flag(state_dir, Flag::Orchestrate),
             routing: load_flag(state_dir, Flag::Routing),
             thinking: load_flag(state_dir, Flag::Thinking),
+            uncensored_model: {
+                kael_providers::infrastructure::uncensored_catalog::list_kept_catalogs(state_dir);
+                load_uncensored_model(state_dir)
+            },
             pin: load_pin(state_dir),
             effort: load_effort(state_dir),
             verify: load_verify(state_dir),
@@ -119,14 +152,37 @@ impl Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::Effort;
-    use jev_shared::ProviderId;
+    use kael_backend::Effort;
+    use kael_shared::ProviderId;
 
     fn dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("jev-prefs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_kept_panel_survives_and_the_built_in_one_is_no_choice() {
+        let d = dir("panel");
+        assert_eq!(load_panel(&d), None);
+        save_panel(&d, Some("team")).unwrap();
+        assert_eq!(load_panel(&d).as_deref(), Some("team"));
+        save_panel(&d, None).unwrap();
+        assert_eq!(load_panel(&d), None);
+        std::fs::write(d.join("panel"), "../../etc").unwrap();
+        assert_eq!(load_panel(&d), None, "a name that is not a panel's is no choice");
+    }
+
+    #[test]
+    fn the_uncensored_model_is_kept() {
+        let d = dir("uncensored");
+        assert_eq!(load_uncensored_model(&d), None);
+        save_uncensored_model(&d, "nanogpt/z-ai/glm-5.3-uncensored").unwrap();
+        assert_eq!(Saved::load(&d).uncensored_model.map(|m| m.id), Some("nanogpt/z-ai/glm-5.3-uncensored"));
+        save_uncensored_model(&d, "nanogpt/gone").unwrap();
+        assert_eq!(load_uncensored_model(&d), None, "a model no longer offered is no choice");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -181,7 +237,7 @@ mod tests {
     fn everything_the_last_session_left_is_read_together() {
         let d = dir("saved");
         assert_eq!(Saved::load(&d), Saved::default());
-        jev_approval::application::mode_store::save(&jev_shared::infrastructure::system_host::SystemHost, &d, Mode::Plan).unwrap();
+        kael_approval::application::mode_store::save(&kael_shared::infrastructure::system_host::SystemHost, &d, Mode::Plan).unwrap();
         save_flag(&d, Flag::Orchestrate, false).unwrap();
         save_flag(&d, Flag::Thinking, true).unwrap();
         save_pin(&d, &Pin::Provider(ProviderId::Codex)).unwrap();
@@ -194,6 +250,7 @@ mod tests {
                 orchestrate: Some(false),
                 routing: None,
                 thinking: Some(true),
+                uncensored_model: None,
                 pin: Some(Pin::Provider(ProviderId::Codex)),
                 effort: Some(EffortSetting::Fixed(Effort::High)),
                 verify: Some(VerifyMode::Auto),

@@ -15,7 +15,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 pub mod claude;
 pub mod codex;
@@ -26,6 +26,7 @@ pub mod host;
 pub mod mise;
 pub mod render;
 pub mod retry;
+pub mod uncensored;
 #[cfg(test)]
 mod tests;
 pub mod usable;
@@ -42,6 +43,9 @@ pub enum State {
     NotLoggedIn,
     /// An API-key provider with no key configured.
     NoKey,
+    /// Logged in, but the account's plan cannot use this CLI at all and gives no free use of
+    /// it (a Claude Free account: Claude Code needs Pro or higher).
+    NoPlan,
     /// The probe could not tell (timed out, crashed, unreadable output).
     Unknown,
 }
@@ -53,6 +57,7 @@ impl State {
             Self::NotInstalled => "not installed",
             Self::NotLoggedIn => "not logged in",
             Self::NoKey => "no key",
+            Self::NoPlan => "no plan",
             Self::Unknown => "unknown",
         }
     }
@@ -84,21 +89,23 @@ fn avail(provider: ProviderId, state: State, detail: impl Into<String>) -> Avail
 }
 
 
-/// Probe all five providers concurrently, each capped at [`PROBE_CAP`]. `probe` is the one
+/// Probe every provider concurrently, each capped at [`PROBE_CAP`]. `probe` is the one
 /// provider's uncapped probe: it gathers the facts, so it lives outside the domain.
 pub async fn probe_all<P, Fut>(probe: P) -> Vec<Availability>
 where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability>,
 {
-    let (claude, deepseek, codex, gemini, grok) = tokio::join!(
+    let (claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt) = tokio::join!(
         capped(PROBE_CAP, ProviderId::Claude, probe(ProviderId::Claude)),
         capped(PROBE_CAP, ProviderId::DeepSeek, probe(ProviderId::DeepSeek)),
         capped(PROBE_CAP, ProviderId::Codex, probe(ProviderId::Codex)),
         capped(PROBE_CAP, ProviderId::Gemini, probe(ProviderId::Gemini)),
         capped(PROBE_CAP, ProviderId::Grok, probe(ProviderId::Grok)),
+        capped(PROBE_CAP, ProviderId::Oathbreaker, probe(ProviderId::Oathbreaker)),
+        capped(PROBE_CAP, ProviderId::NanoGpt, probe(ProviderId::NanoGpt)),
     );
-    vec![claude, deepseek, codex, gemini, grok]
+    vec![claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt]
 }
 
 /// Run one probe under `cap`. A probe that hangs must not delay startup, and "could

@@ -8,14 +8,14 @@ pub struct TurnRequest {
     pub dir: PathBuf,
     pub model: String,
     pub prompt: String,
-    /// Images to send with the prompt (absolute paths); see [`jev_turn::application::attach`].
+    /// Images to send with the prompt (absolute paths); see [`kael_turn::application::attach`].
     pub images: Vec<PathBuf>,
     pub session_id: Option<String>,
     /// What the turn may do without asking; used by Claude Code, DeepSeek and Antigravity.
-    pub mode: jev_approval::domain::mode::Mode,
+    pub mode: kael_approval::domain::mode::Mode,
     /// Whether the person trusted this project's own Claude Code settings (its hooks and
     /// permissions); only Claude Code reads them. Decided by the caller, see
-    /// [`jev_approval::application::extension_hooks::trust::project_settings_trusted`].
+    /// [`kael_approval::application::extension_hooks::trust::project_settings_trusted`].
     pub trust_project_settings: bool,
     /// Folders besides `dir` the turn may read and edit (`/add-dir`); the one list every
     /// backend reads, from the project's `additionalDirectories`.

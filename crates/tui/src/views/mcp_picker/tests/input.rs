@@ -1,6 +1,6 @@
 use super::*;
-use jev_backend::infrastructure::mcp_discovery::{McpRow, McpTransport};
-use jev_backend::infrastructure::mcp_server::group;
+use kael_backend::infrastructure::mcp_discovery::{McpRow, McpTransport};
+use kael_backend::infrastructure::mcp_server::group;
 
 #[test]
 fn the_cursor_moves_pages_and_stops_at_the_ends() {

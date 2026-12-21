@@ -3,7 +3,7 @@
 //! feature in the source of truth has a row in the map, and the map names nothing else).
 //!
 //! `domain` holds the pure rules over text, `infrastructure` reads and writes the project's
-//! files, and `interface` is the command line `jev-code check` and `cargo xtask` share.
+//! files, and `interface` is the command line `kael check` and `cargo xtask` share.
 
 pub mod domain;
 pub mod infrastructure;

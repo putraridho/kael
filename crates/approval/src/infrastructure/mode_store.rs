@@ -13,7 +13,7 @@ pub fn load_saved(state_dir: &Path) -> Option<Mode> {
 mod tests {
     use super::*;
     use crate::application::mode_store::save;
-    use jev_shared::infrastructure::system_host::SystemHost;
+    use kael_shared::infrastructure::system_host::SystemHost;
 
     #[test]
     fn a_kept_mode_survives_and_a_bad_file_is_no_choice() {

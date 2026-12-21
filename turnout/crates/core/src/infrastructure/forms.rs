@@ -2,7 +2,7 @@
 //! field of a form is one question, a link to open is one question with one button. The
 //! person's picks go back as the form's typed values.
 
-use jev_embed as engine;
+use kael_embed as engine;
 
 use crate::domain::asks::{Choice, Question};
 
@@ -72,6 +72,12 @@ fn field_question(field: &engine::ElicitationField) -> Question {
     let mark = |value: &str| if value == default { "Default" } else { "" };
     let mut choices: Vec<Choice> = match &field.kind {
         engine::FieldKind::Choice(values) => values.iter().map(|v| choice(v, mark(v))).collect(),
+        engine::FieldKind::LabeledChoice(items) => {
+            items.iter().map(|c| choice(&c.label, mark(&c.value))).collect()
+        }
+        engine::FieldKind::MultiChoice { choices, .. } => {
+            choices.iter().map(|c| choice(&c.label, mark(&c.value))).collect()
+        }
         engine::FieldKind::Boolean => {
             let on = matches!(default.to_ascii_lowercase().as_str(), "true" | "yes");
             let off = matches!(default.to_ascii_lowercase().as_str(), "false" | "no");

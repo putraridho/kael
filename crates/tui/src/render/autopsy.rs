@@ -1,6 +1,6 @@
 //! `/why-failed`: after a failed turn, name the cause and the next action.
 
-use jev_backend::ErrorKind;
+use kael_backend::ErrorKind;
 use crate::render::next_steps_for;
 
 /// What went wrong, as far as the turn's record says.
@@ -29,6 +29,7 @@ fn provider_cause(provider: &str, kind: &ErrorKind) -> &'static str {
         ErrorKind::NotEntitled => "plan: the model is not part of the plan",
         ErrorKind::Auth => "login: the login or key is missing or expired",
         ErrorKind::OutOfCredit => "credit: the account has no credit left",
+        ErrorKind::PlanExcluded => "plan: the account's plan does not include this CLI",
         ErrorKind::Empty => "provider: it answered with nothing",
         ErrorKind::Stalled => "provider: it stopped responding",
         ErrorKind::UnusableHere => {

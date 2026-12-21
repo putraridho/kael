@@ -14,7 +14,7 @@ pub enum UserAction {
     Clear,
     /// Cycle the mode (Shift-Tab by default).
     CycleMode,
-    /// Leave jev-code.
+    /// Leave Kael.
     Quit,
 }
 
@@ -112,21 +112,24 @@ impl Keymap {
     }
 }
 
-/// Where the file lives: `JEV_KEYBINDINGS`, else `$XDG_CONFIG_HOME/jev-router/keybindings`,
-/// else `~/.config/jev-router/keybindings`.
-pub fn keymap_path(over: Option<String>, xdg: Option<String>, home: Option<String>) -> Option<PathBuf> {
+/// Where the file lives: `KAEL_KEYBINDINGS` (or `JEV_KEYBINDINGS`), else
+/// `$XDG_CONFIG_HOME/kael/keybindings`, else `~/.config/kael/keybindings`. A file in the older
+/// `jev-router` config folder is read while there is none in the `kael` one.
+pub fn keymap_path(over: Option<String>, xdg: Option<String>, home: Option<String>, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    use kael_shared::domain::kael_names::{config_base, CONFIG_FOLDER, OLD_KEYBINDINGS_FOLDER};
     let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
     if let Some(p) = non_empty(over) {
         return Some(PathBuf::from(p));
     }
-    let base = non_empty(xdg).map(PathBuf::from).or_else(|| non_empty(home).map(|h| Path::new(&h).join(".config")))?;
-    Some(base.join("jev-router").join("keybindings"))
+    let base = config_base(xdg, home)?;
+    let (kael, old) = (base.join(CONFIG_FOLDER).join("keybindings"), base.join(OLD_KEYBINDINGS_FOLDER).join("keybindings"));
+    Some(if !exists(&kael) && exists(&old) { old } else { kael })
 }
 
 /// The user's keymap from disk, empty when there is no file, with the problems found.
 pub fn load() -> (Keymap, Vec<String>) {
-    let var = |k: &str| std::env::var(k).ok();
-    let Some(path) = keymap_path(var("JEV_KEYBINDINGS"), var("XDG_CONFIG_HOME"), var("HOME")) else { return Default::default() };
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let Some(path) = keymap_path(var("KAEL_KEYBINDINGS").or_else(|| var("JEV_KEYBINDINGS")), var("XDG_CONFIG_HOME"), var("HOME"), &|p| p.is_file()) else { return Default::default() };
     match std::fs::read_to_string(&path) {
         Ok(text) => Keymap::parse(&text),
         Err(_) => Default::default(),
@@ -163,9 +166,12 @@ mod tests {
     #[test]
     fn the_path_prefers_the_override_then_xdg_then_home() {
         let s = |v: &str| Some(v.to_string());
-        assert_eq!(keymap_path(s("/k"), s("/x"), s("/h")), Some(PathBuf::from("/k")));
-        assert_eq!(keymap_path(None, s("/x"), s("/h")), Some(PathBuf::from("/x/jev-router/keybindings")));
-        assert_eq!(keymap_path(None, s(""), s("/h")), Some(PathBuf::from("/h/.config/jev-router/keybindings")));
-        assert_eq!(keymap_path(None, None, None), None);
+        let none = |_: &Path| false;
+        let old = |p: &Path| p == Path::new("/h/.config/jev-router/keybindings");
+        assert_eq!(keymap_path(s("/k"), s("/x"), s("/h"), &none), Some(PathBuf::from("/k")));
+        assert_eq!(keymap_path(None, s("/x"), s("/h"), &none), Some(PathBuf::from("/x/kael/keybindings")));
+        assert_eq!(keymap_path(None, s(""), s("/h"), &none), Some(PathBuf::from("/h/.config/kael/keybindings")));
+        assert_eq!(keymap_path(None, s(""), s("/h"), &old), Some(PathBuf::from("/h/.config/jev-router/keybindings")), "an older file is still read");
+        assert_eq!(keymap_path(None, None, None, &none), None);
     }
 }

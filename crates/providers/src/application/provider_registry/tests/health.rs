@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::*;
 use crate::domain::breaker::{FIRST_PAUSE_MS, TRIP_AFTER};
-use jev_backend::{ErrorKind, TurnError};
+use kael_backend::{ErrorKind, TurnError};
 
 fn ready(p: ProviderId) -> Availability {
     Availability { provider: p, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true }
@@ -58,7 +58,7 @@ fn an_answer_forgives_and_a_refresh_forgets() {
 
 #[test]
 fn a_pause_is_remembered_by_the_next_run() {
-    let dir = jev_testkit::scratch_dir::scratch_dir("health-runtime", "next-run");
+    let dir = kael_testkit::scratch_dir::scratch_dir("health-runtime", "next-run");
     let path = dir.join("provider-health.json");
     let mut first = Runtime::for_tests(vec![ready(Gemini)]);
     first.breaker_path = Some(path.clone());

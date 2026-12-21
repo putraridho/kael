@@ -1,4 +1,4 @@
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 use crate::render::look::{self, Look};
 use crate::render::Style;
 

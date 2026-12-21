@@ -1,0 +1,111 @@
+//! `delegate_mcp` as a planner starts it: find the daemon (starting it when none answers),
+//! say hello, then pipe the planner's lines to it and its answers back.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::Result;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::TcpStream;
+
+use super::daemon::{read_address, Hello, Welcome, VERSION};
+
+/// How long a started daemon may take to answer.
+const START_WITHIN: Duration = Duration::from_secs(5);
+/// How long one try to reach the daemon may take.
+const TRY_WITHIN: Duration = Duration::from_secs(2);
+
+/// A connection the daemon accepted.
+pub(super) struct Linked {
+    read: BufReader<OwnedReadHalf>,
+    write: OwnedWriteHalf,
+}
+
+/// Reach the daemon that the address file for `hello`'s environment under `state` names,
+/// if it is this build's and it accepts `hello` (its token filled in from the file).
+async fn reach(state: &Path, hello: &Hello) -> Option<Linked> {
+    let address = read_address(state, &hello.env).filter(|a| a.version == VERSION)?;
+    let stream = tokio::time::timeout(TRY_WITHIN, TcpStream::connect(("127.0.0.1", address.port))).await.ok()?.ok()?;
+    let (read, mut write) = stream.into_split();
+    let mut read = BufReader::new(read);
+    let hello = Hello { token: address.token, version: VERSION.to_string(), ..hello.clone() };
+    let mut line = serde_json::to_string(&hello).ok()?;
+    line.push('\n');
+    write.write_all(line.as_bytes()).await.ok()?;
+    let mut answer = String::new();
+    tokio::time::timeout(TRY_WITHIN, read.read_line(&mut answer)).await.ok()?.ok()?;
+    let welcome: Welcome = serde_json::from_str(answer.trim()).ok()?;
+    welcome.ok.then_some(Linked { read, write })
+}
+
+/// The daemon for `state`, started with `start` when none of this build answers. `None`
+/// when it cannot be reached: the caller then runs the workers itself, as before.
+pub(super) async fn connect(state: &Path, hello: &Hello, start: impl FnOnce() -> std::io::Result<()>) -> Option<Linked> {
+    if let Some(linked) = reach(state, hello).await {
+        return Some(linked);
+    }
+    start().ok()?;
+    let deadline = tokio::time::Instant::now() + START_WITHIN;
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(linked) = reach(state, hello).await {
+            return Some(linked);
+        }
+    }
+    None
+}
+
+/// Start the daemon from this same program, cut loose from the planner and the terminal: its
+/// own process group (Unix) or a detached process (Windows), so closing either leaves it
+/// running, with nothing on its standard streams.
+pub(super) fn start_daemon(state: &Path) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("--daemon").current_dir(state).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    #[cfg(windows)]
+    {
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Pipe `input` lines to the daemon and its lines to `output` until the planner closes
+/// `input` and the daemon has answered what was in flight, or the daemon goes away.
+pub(super) async fn pipe<R, W>(linked: Linked, input: R, mut output: W) -> Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let Linked { mut read, mut write } = linked;
+    let upstream = tokio::spawn(async move {
+        let mut lines = input.lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if write.write_all(line.as_bytes()).await.is_err() || write.write_all(b"\n").await.is_err() || write.flush().await.is_err() {
+                break;
+            }
+        }
+        let _ = write.shutdown().await;
+    });
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match read.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                output.write_all(line.as_bytes()).await?;
+                output.flush().await?;
+            }
+        }
+    }
+    upstream.abort();
+    Ok(())
+}

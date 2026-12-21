@@ -2,6 +2,7 @@ pub mod agent_orch;
 pub mod agent_render;
 pub mod agent_stored;
 pub mod agent_tasks;
+pub mod agent_view;
 pub mod agent_workers;
 pub mod commit_card;
 pub mod context_breakdown;

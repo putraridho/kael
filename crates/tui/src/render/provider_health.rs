@@ -1,6 +1,6 @@
 //! `/health`: how each provider did in the last 24 hours, then what holds any back now.
 
-use jev_turn::domain::provider_day::{DaySummary, ProviderDay};
+use kael_turn::domain::provider_day::{DaySummary, ProviderDay};
 
 use crate::render::look::Look;
 use crate::render::text::{human_duration, plural};
@@ -53,7 +53,7 @@ mod tests {
     use super::*;
     use crate::render::look::DARK;
     use crate::render::{ColorDepth, Style};
-    use jev_backend::ProviderId;
+    use kael_backend::ProviderId;
 
     fn plain() -> Look {
         Look::with(Style::off(), ColorDepth::TrueColor, DARK)

@@ -1,7 +1,7 @@
 //! The saved sessions of every folder, from jev-code's own session store (the list the
 //! terminal's `/resume` reads).
 
-use jev_embed as engine;
+use kael_embed as engine;
 
 use crate::application::HistoryPort;
 use crate::domain::elsewhere::Place;

@@ -1,21 +1,21 @@
 //! `/project` (kind, map, checks with a fix loop, notes) and the context helpers that go
 //! with it: project memory in front of a session's first message, and auto-compaction.
-//! The rules live in [`jev_orchestration::infrastructure::project_kind`], [`jev_session::infrastructure::repository_map`], [`jev_session::infrastructure::project_memory`] and
-//! [`jev_session::domain::context_intelligence`]; this maps them onto the screen.
+//! The rules live in [`kael_orchestration::infrastructure::project_kind`], [`kael_session::infrastructure::repository_map`], [`kael_session::infrastructure::project_memory`] and
+//! [`kael_session::domain::context_intelligence`]; this maps them onto the screen.
 
 use crate::repl::session::{Flow, Io, Repl};
-use jev_session::domain::context_intelligence as ctxintel;
-use jev_session::domain::context_intelligence::AutoCompact;
-use jev_shared::infrastructure::env_file as envfile;
+use kael_session::domain::context_intelligence as ctxintel;
+use kael_session::domain::context_intelligence::AutoCompact;
+use kael_shared::infrastructure::env_file as envfile;
 use crate::app::host;
 use crate::render::look::{dashed, menu_top, Look};
 use crate::render::sheet::{self, Sheet};
 use crate::render::text::count;
 use crate::repl::project_command::ProjectCmd;
-use jev_orchestration::infrastructure::project_kind as projectkind;
-use jev_orchestration::infrastructure::project_kind::{Check, Project};
-use jev_session::infrastructure::project_memory::Memory;
-use jev_session::infrastructure::repository_map as repomap;
+use kael_orchestration::infrastructure::project_kind as projectkind;
+use kael_orchestration::infrastructure::project_kind::{Check, Project};
+use kael_session::infrastructure::project_memory::Memory;
+use kael_session::infrastructure::repository_map as repomap;
 
 /// How many times `/project check ... fix` asks the model to fix and reruns.
 pub(super) const FIX_ROUNDS: usize = 3;

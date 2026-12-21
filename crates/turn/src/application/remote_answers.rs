@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use jev_approval::domain::always_plan::{Offer, Settled};
-use jev_approval::domain::mode::Mode;
-use jev_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
-use jev_backend::{self as backend, Event, PermissionRequest};
+use kael_approval::domain::always_plan::{Offer, Settled};
+use kael_approval::domain::mode::Mode;
+use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
+use kael_backend::{self as backend, Event, PermissionRequest};
 
 use crate::application::ports::{Answer, AskBoard, ElicitationReply, QuestionReply, SteerFilter, Ui};
 use crate::domain::failover::{Failover, NoRouteInfo};
@@ -67,10 +67,21 @@ async fn board_answer(board: &dyn AskBoard, id: &AskId) -> crate::domain::open_a
 
 /// Resolves with the board's answers to the `asked` questions of `id`. An answer of another
 /// kind (an approval's) cannot settle questions, so it waits for a real one.
-async fn board_question_answers(board: &dyn AskBoard, id: &AskId, asked: usize) -> Vec<QuestionAnswer> {
+async fn board_question_answers(board: &dyn AskBoard, id: &AskId, req: &QuestionRequest) -> Vec<QuestionAnswer> {
     loop {
-        if let Some(answers) = board_answer(board, id).await.question_answers(asked) {
-            return answers;
+        if let Some(answers) = board_answer(board, id).await.question_answers(req.questions.len()) {
+            return req.questions.iter().zip(answers).map(|(q, answer)| {
+                let QuestionAnswer::Picked { labels, other } = answer else { return answer };
+                let values = labels.into_iter().map(|label| {
+                    let mut matches = q.options.iter().filter(|o| o.label == label);
+                    let choice = matches.next()?;
+                    matches.next().is_none().then(|| choice.value.clone())
+                }).collect::<Option<Vec<_>>>();
+                match values {
+                    Some(labels) => QuestionAnswer::Picked { labels, other },
+                    None => QuestionAnswer::Declined,
+                }
+            }).collect();
         }
         tokio::time::sleep(POLL).await;
     }
@@ -186,14 +197,14 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
             return here;
         }
         let posted = Posted { board: Arc::clone(&self.board), id: Some(ask.id.clone()) };
-        let (board, inner, req, asked) = (Arc::clone(&self.board), Arc::clone(&self.inner), req.clone(), req.questions.len());
+        let (board, inner, req) = (Arc::clone(&self.board), Arc::clone(&self.inner), req.clone());
         Box::pin(async move {
             tokio::select! {
                 answers = here => {
                     posted.settle(AnsweredBy::Terminal);
                     answers
                 }
-                answers = board_question_answers(board.as_ref(), &ask.id, asked) => {
+                answers = board_question_answers(board.as_ref(), &ask.id, &req) => {
                     posted.settle(AnsweredBy::Flashboard);
                     lock(&inner).questions_answered_elsewhere(&req, &answers);
                     answers
@@ -219,8 +230,8 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
 mod tests {
     use super::*;
     use crate::domain::open_ask::{AskKind, RemoteAnswer};
-    use jev_approval::domain::permission_request::Decision;
-    use jev_approval::domain::refusal::Refusal;
+    use kael_approval::domain::permission_request::Decision;
+    use kael_approval::domain::refusal::Refusal;
 
     /// A board in memory: what was posted, settled and withdrawn, and answers set by the test.
     #[derive(Default)]
@@ -350,15 +361,15 @@ mod tests {
 
     #[tokio::test]
     async fn questions_answered_on_the_board_close_the_terminal_card() {
-        use jev_approval::domain::question::{Question, QuestionOption};
+        use kael_approval::domain::question::{Question, QuestionOption};
         let board = Arc::new(Board::default());
         let (mut ui, _key, log) = rig(Arc::clone(&board));
-        let q = Question { header: "Release".into(), text: "Release as 1.41.0?".into(), options: vec![QuestionOption { label: "Yes".into(), description: String::new() }], multi_select: false };
+        let q = Question { id: "release".into(), allow_other: true, header: "Release".into(), text: "Release as 1.41.0?".into(), options: vec![QuestionOption { value: "release-yes".into(), label: "Yes".into(), description: String::new() }], multi_select: false };
         let request = QuestionRequest { id: "q".into(), questions: vec![q], input: Default::default() };
         let reply = ui.ask_questions(&request);
         assert!(matches!(&lock(&board.posted)[0].kind, AskKind::Questions(qs) if qs[0].choices == vec!["Yes".to_string()]));
         lock(&board.answers).push((AskId { pid: 9, n: 1 }, RemoteAnswer::Questions(vec![QuestionAnswer::label("Yes")])));
-        assert_eq!(reply.await, vec![QuestionAnswer::label("Yes")]);
+        assert_eq!(reply.await, vec![QuestionAnswer::label("release-yes")]);
         assert_eq!(*lock(&log), vec!["questions elsewhere 1".to_string()]);
         assert_eq!(*lock(&board.settled), vec![(AskId { pid: 9, n: 1 }, AnsweredBy::Flashboard)]);
     }

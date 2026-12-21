@@ -6,6 +6,10 @@ Counting from the first `#[cfg(test)]` in each file as test code gives 42,557 pr
 lines and 28,536 test lines. The task reports 1,543 passing library tests; this count has
 not been verified in this worktree. This document moves no code.
 
+Since 2026-12-19 the packages are named `kael` (the root, `jev-router` here) and
+`kael-<context>` (library `kael_<context>`). The rest of this document keeps the names it was
+written with; section 4.4, the contract with Flashboard, gives the current ones.
+
 The migration audit is not yet fully pinned to `ddd-start`. Unless updated below, file
 locations, line numbers, counts, the file table and the import graph refer to commit
 `296bd5b`. They must be checked before relying on them. Step P0-0 completes that audit.
@@ -477,7 +481,7 @@ and a fake Jev server, the PTY test uses a fake `claude`.
 
 ### 3.6 CI (decision U4)
 
-`.github/workflows/check.yml` in `github.com/putraridho/jev-switch`, added in P0-1:
+`.github/workflows/check.yml` in `github.com/putraridho/kael`, added in P0-1:
 
 | Item                      | Value                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -768,13 +772,13 @@ jev-router/
 `cargo build --release --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp` at the
 repository root and installs `target/release/{code,ask,delegate_mcp,chat,gateway}` as
 `jev-code`, `jev-ask`, `jev-delegate-mcp`, `jev-chat`, `jev-gateway`, then copies
-`scripts/jev-claude` and `mods/jev-orchestrate`. None of that changes:
+`scripts/kael-claude` and `mods/jev-orchestrate`. None of that changes:
 
 | What the script relies on                                           | Why it still holds                                                                                                                                                                                                                                              |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--bin <name>` at the root                                          | The root is a virtual workspace whose `default-members` are `crates/*`, so the command looks in every engine crate and finds the five targets in `crates/cli` (tried). Bin names are unique among them (check C1); a dashboard binary is never a default member |
 | `target/release/<name>`                                             | A workspace has one `target/` at its root                                                                                                                                                                                                                       |
-| `mods/`, `scripts/jev-claude`                                       | Not moved                                                                                                                                                                                                                                                       |
+| `mods/`, `scripts/kael-claude`                                       | Not moved                                                                                                                                                                                                                                                       |
 | `delegate_mcp` beside the running executable (`orchestrate.rs:151`) | Same file names, same folder                                                                                                                                                                                                                                    |
 
 `scripts/install.sh` is therefore not edited (`git diff ddd-base -- scripts/install.sh` is
@@ -798,10 +802,12 @@ parity run (8.4) compares `--version`.
 
 ### 4.4 Public API and Flashboard
 
-`crates/embed` (package `jev-embed`, library `jev_embed`) is the engine's one stable surface
-for other programs. These three names are final. It contains re-exports only, and
+`crates/embed` (package `kael-embed`, library `kael_embed`) is the engine's one stable surface
+for other programs. These three names are final. They changed once, from `jev-embed` and
+`jev_embed`, when the product was renamed Kael (2026-12-19); the only line of Flashboard's
+that names them is the `package =` below. It contains re-exports only, and
 `crates/embed/tests/embed_api.rs` pins every export by name and by signature
-(`let _: fn() -> Option<PathBuf> = jev_embed::state_dir;`), so removing, renaming or
+(`let _: fn() -> Option<PathBuf> = kael_embed::state_dir;`), so removing, renaming or
 re-typing one is a failing engine test, not a surprise in the app.
 
 **The contract with Flashboard** (dashboard design, branch `dashboard`,
@@ -839,7 +845,7 @@ places, and renames the dependency so its code says `jev_engine` whatever the fa
 
 ```toml
 # dashboard/crates/usage-io/Cargo.toml
-jev-engine = { package = "jev-embed", path = "../../../crates/embed" }
+jev-engine = { package = "kael-embed", path = "../../../crates/embed" }
 ```
 
 ```rust
@@ -867,7 +873,7 @@ Those are the only edits this refactor makes under `dashboard/`, and only in Pat
 | `default-members`                                                         | engine    | Always `crates/*`: root `cargo build`, `cargo test`, `scripts/install.sh` and `scripts/check.sh` never build an app crate (the dashboard design's invariants 1 and 5). No engine command says `--workspace` (3.5) |
 | `[workspace.lints]`, root `clippy.toml`                                   | engine    | The app crates do not opt in (the dashboard design's invariant 3): each carries its own `[lints]` table, and `dashboard/clippy.toml` is the nearest one for them. Check C1 looks only at folders under `crates/`  |
 | `[profile.dist]`, the app members, `exclude` entries for `dashboard/fuzz` | dashboard | The engine sets no profile                                                                                                                                                                                        |
-| engine crates                                                             | engine    | A dashboard `Cargo.toml` names no `jev-*` engine crate except `jev-embed` in `usage-io`; if the facade lacks a name, that is a request to the engine, never an edit of an engine crate from the app               |
+| engine crates                                                             | engine    | A dashboard `Cargo.toml` names no `kael-*` engine crate except `kael-embed` in `usage-io`; if the facade lacks a name, that is a request to the engine, never an edit of an engine crate from the app               |
 
 ### 4.5 Every current file and where it goes
 
@@ -2030,7 +2036,7 @@ run by `scripts/dod.sh` (added in P5-6), which exits non-zero on the first failu
 | U1  | One crate with a test-enforced rule, or one crate per context                                                            | **Decided: one crate per context**, a Cargo workspace (3.2)                                                                 | The compiler and Cargo enforce the context map. Costs accepted: 19 manifests, `pub` surfaces, the `testing` feature for cross-crate fakes, an untangling phase (P1a) before extraction. Flashboard is unaffected: its two engine lines name `jev-embed` (4.4) |
 | U2  | Scope: structure only (phases 0-3 and 5), or structure plus type strictness (phase 4)                                    | Taken as recommended: both, in this order                                                                                   | Stopping after phase 3 would leave `Value` and `json!` on about 400 production lines                                                                                                                                                                          |
 | U3  | The three allow-listed wire files of 5.2                                                                                 | **Decided: accepted**                                                                                                       | They stay minimal and tested: under 150 lines each, no `Value` in a `pub` signature, a golden round-trip test each (check A6). A fourth file needs a new decision                                                                                             |
-| U4  | CI                                                                                                                       | **Decided: yes**                                                                                                            | `.github/workflows/check.yml` runs `scripts/check.sh` on push and pull request in `putraridho/jev-switch`: no secrets, no provider CLIs, no Jev calls (3.6)                                                                                                   |
+| U4  | CI                                                                                                                       | **Decided: yes**                                                                                                            | `.github/workflows/check.yml` runs `scripts/check.sh` on push and pull request in `putraridho/kael`: no secrets, no provider CLIs, no Jev calls (3.6)                                                                                                   |
 | U5  | Formatting                                                                                                               | Taken as recommended: no reformat during the refactor                                                                       | One `rustfmt` commit after `ddd-done`, listed in `.git-blame-ignore-revs`, is recommended; formatting during the moves would break `git log --follow` and `move_check.py`                                                                                     |
 | U6  | Glossary renames in P5-2 (`Runtime` to `ProviderRegistry`, `ChangeSummary` to `ChangeSet`, `ProviderWant` to `Judgment`) | Taken as recommended: do them                                                                                               | Compiler-checked; the names appear in no file format. The six names the facade exports to Flashboard keep their names (4.4)                                                                                                                                   |
 | U7  | Budgets                                                                                                                  | Taken as recommended: 400 lines per file, 60 per function                                                                   | The export budget is 40 names per crate, not 25: `backend` exports its types, ports, adapters and the CLI facts the probes read                                                                                                                               |

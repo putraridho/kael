@@ -7,7 +7,7 @@
 //! tool has no model parameter and [`DelegateRequest`] has no model field, so anything a
 //! planner says about models cannot reach this code. Code only
 //! 1. filters to the models that are really usable (logged in, not cooling down, billing
-//!    allowed: [`jev_providers::application::provider_registry::Runtime`], [`jev_catalog::domain::model_table::Usable`]),
+//!    allowed: [`kael_providers::application::provider_registry::Runtime`], [`kael_catalog::domain::model_table::Usable`]),
 //! 2. applies hard safety rules ([`pick_worker`]: never Top tier, never Fable/Astra/
 //!    Carbon, security work never to DeepSeek/Grok, code-writing work never below
 //!    Everyday), and
@@ -54,9 +54,11 @@
 
 mod attempt;
 mod background;
+pub use background::TaskCounts;
 mod held;
 mod land;
 mod outcome;
+mod piloted;
 mod recover;
 mod reservation;
 mod review;
@@ -71,16 +73,16 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 
-use jev_backend::{BackendFactory, ProviderId};
-use jev_catalog::domain::model_table::ModelSpec;
+use kael_backend::{BackendFactory, ProviderId};
+use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::BriefSignals;
 use crate::domain::delegation::DelegateRequest;
 use crate::domain::worker::{Owner, Saved, Worker};
 use crate::domain::worker_part::Part;
-use crate::domain::worker_pick::{available_models, pick_worker_for, render_available_models, WorkerPickError, WorkerView};
-use jev_providers::application::provider_registry::Runtime;
+use crate::domain::worker_pick::{available_models, pick_worker, render_available_models, NoWorker, WorkerView};
+use kael_providers::application::provider_registry::Runtime;
 
-use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Records, Scanner, WorkerPolicy, Worktrees};
+use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Pilot, Records, Scanner, WorkerPolicy, Worktrees};
 use background::Task;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -108,6 +110,12 @@ pub struct Delegator {
     /// The registry. Never held across IO or an await.
     live: Mutex<HashMap<String, Worker>>,
     records: Option<Arc<dyn Records>>,
+    /// The person's line to each running worker from Kael; `None` runs workers alone.
+    pilot: Option<Arc<dyn Pilot>>,
+    /// How long a worker's question to the person stands once nobody watches it.
+    pilot_grace: Duration,
+    /// How long the person is quiet before held messages restart a worker ([`piloted::QUIET`]).
+    pilot_quiet: Duration,
     /// One record write at a time. Each takes a fresh snapshot of the registry when its turn
     /// comes, so the file always ends up as the registry is, whatever the order of writers.
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -117,14 +125,20 @@ pub struct Delegator {
     /// The conversation this server plans for, stamped on every record it writes.
     conversation: Option<String>,
     counter: AtomicU64,
+    /// Held while a worker's number is taken, so two workers started at once never share one.
+    numbering: Mutex<()>,
     /// Makes worker ids unique across servers that share a state directory.
     run_tag: String,
     now: Clock,
     idle_timeout: Duration,
     log_path: Option<String>,
-    planner: String,
-    /// Models no worker may use: what the person ruled out for the planner's turn.
-    avoided: HashSet<(ProviderId, String)>,
+    /// The record of which conversation changed which files; `None` writes nothing there.
+    claims_path: Option<std::path::PathBuf>,
+    /// The planner's `provider:model` and the models no worker may use (what the person
+    /// ruled out for the planner's turn): the latest planner's, since a host that outlives
+    /// planners serves the next turn's planner too ([`Delegator::replan`]).
+    planner: Mutex<String>,
+    avoided: Mutex<HashSet<(ProviderId, String)>>,
     /// The privacy policy (and audit log) briefs answer to, as the planner's own turns do,
     /// and the permission mode a worker's turn runs under.
     policy: Arc<dyn WorkerPolicy>,
@@ -165,17 +179,22 @@ impl Delegator {
             backend_factory,
             live: Mutex::new(HashMap::new()),
             records: None,
+            pilot: None,
+            pilot_grace: piloted::UNWATCHED_GRACE,
+            pilot_quiet: piloted::QUIET,
             gate: Arc::new(tokio::sync::Mutex::new(())),
             owner: liveness.me(),
             conversation: None,
             liveness,
             counter: AtomicU64::new(1),
+            numbering: Mutex::new(()),
             run_tag: run_tag(std::process::id(), nanos, INSTANCES.fetch_add(1, Ordering::SeqCst)),
             now,
             idle_timeout,
             log_path: None,
-            planner: String::new(),
-            avoided: HashSet::new(),
+            claims_path: None,
+            planner: Mutex::default(),
+            avoided: Mutex::default(),
             policy,
             log,
             scan,
@@ -221,16 +240,38 @@ impl Delegator {
         self
     }
 
+    /// Write down the files this conversation's workers land in the main tree in the
+    /// record at `path` (see [`DelegationLog::claim`]).
+    pub fn with_claims(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.claims_path = path;
+        self
+    }
+
+    /// Write down that this conversation changed `files` (relative to the main tree).
+    fn claim(&self, files: &[String]) {
+        let (Some(path), Some(conversation)) = (&self.claims_path, &self.conversation) else { return };
+        let repo = self.worktrees.repo();
+        let files: Vec<std::path::PathBuf> = files.iter().map(|f| repo.join(f)).collect();
+        self.log.claim(path, conversation, &files);
+    }
+
     /// Models no worker may use: what the person ruled out for the planner's turn.
-    pub fn with_avoided(mut self, avoided: HashSet<(ProviderId, String)>) -> Self {
-        self.avoided = avoided;
+    pub fn with_avoided(self, avoided: HashSet<(ProviderId, String)>) -> Self {
+        *lock(&self.avoided) = avoided;
         self
     }
 
     /// The planner's `provider:model`, for the log.
-    pub fn with_planner(mut self, planner: String) -> Self {
-        self.planner = planner;
+    pub fn with_planner(self, planner: String) -> Self {
+        *lock(&self.planner) = planner;
         self
+    }
+
+    /// A new planner of the same conversation took over (its next turn): log under its name
+    /// and keep its workers off the models it rules out. Workers already running keep theirs.
+    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>) {
+        *lock(&self.planner) = planner;
+        *lock(&self.avoided) = avoided;
     }
 
     /// The conversation this server plans for: its workers carry it, and only its own
@@ -248,6 +289,12 @@ impl Delegator {
         self
     }
 
+    /// Let the person steer, stop and restart running workers from Kael, and answer the
+    /// tool calls a worker's rules would refuse while they watch it.
+    pub fn with_pilot(mut self, pilot: Arc<dyn Pilot>) -> Self {
+        self.pilot = Some(pilot);
+        self
+    }
     /// Who is running, for stamping records and for telling live servers from dead ones.
     #[cfg(test)]
     fn with_liveness(mut self, liveness: Arc<dyn Liveness>) -> Self {
@@ -256,8 +303,17 @@ impl Delegator {
         self
     }
 
+    /// A new worker's id. Its number carries on from the conversation's earlier workers,
+    /// whichever server made them, so its short name (`w3`) is its own in the conversation.
     fn next_id(&self) -> String {
-        format!("w{}-{}", self.run_tag, self.counter.fetch_add(1, Ordering::SeqCst))
+        let _one_at_a_time = lock(&self.numbering);
+        let local = self.counter.load(Ordering::SeqCst);
+        let n = match (&self.records, &self.conversation) {
+            (Some(records), Some(conversation)) => records.take_number(conversation, local),
+            _ => local,
+        };
+        self.counter.store(n.max(local) + 1, Ordering::SeqCst);
+        format!("w{}-{n}", self.run_tag)
     }
 
     /// The ONE place blocking work leaves the async threads: `f` runs on the blocking pool,
@@ -309,27 +365,23 @@ impl Delegator {
 
     /// Pick a worker for a brief AND claim its slot under one lock, so parallel delegations
     /// see each other and fan out. Lock order is runtime, then the registry.
-    #[allow(clippy::too_many_arguments)]
     fn reserve(
         &self,
-        provider: Option<ProviderId>,
-        model: Option<&str>,
         signals: &BriefSignals,
         excluded: &HashSet<(ProviderId, String)>,
         brief_len: usize,
         id: &str,
         attempts: u32,
         part: &Part,
-    ) -> Result<&'static ModelSpec, WorkerPickError> {
+    ) -> Result<&'static ModelSpec, NoWorker> {
+        let avoided = lock(&self.avoided).clone();
         let mut runtime = lock(&self.runtime);
         let mut live = lock(&self.live);
         let spec = {
-            let usable = runtime.usable((self.now)()).without(excluded).without(&self.avoided).filter(|p, m| self.policy.admits(p, m, attempts));
+            let usable = runtime.usable((self.now)()).without(excluded).without(&avoided).filter(|p, m| self.policy.admits(p, m, attempts));
             let running = |p: ProviderId| live.values().filter(|w| w.running && w.provider == p).count();
             let utilization = |p: ProviderId| runtime.plan_utilization(p);
-            pick_worker_for(
-                provider,
-                model,
+            pick_worker(
                 signals,
                 &WorkerView {
                     usable: &usable,
@@ -349,9 +401,10 @@ impl Delegator {
     /// List the models currently usable for delegation (ready, not cooling down, plan not spent,
     /// not avoided, billing allowed). Lock order is runtime, then the registry.
     pub fn list_models(&self) -> String {
+        let avoided = lock(&self.avoided).clone();
         let runtime = lock(&self.runtime);
         let live = lock(&self.live);
-        let usable = runtime.usable((self.now)()).without(&self.avoided).filter(|p, m| self.policy.admits(p, m, 0));
+        let usable = runtime.usable((self.now)()).without(&avoided).filter(|p, m| self.policy.admits(p, m, 0));
         let running = |p: ProviderId| live.values().filter(|w| w.running && w.provider == p).count();
         let utilization = |p: ProviderId| runtime.plan_utilization(p);
         let list = available_models(&WorkerView {

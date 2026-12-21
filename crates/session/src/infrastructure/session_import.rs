@@ -1,4 +1,4 @@
-//! Bring a conversation from Claude Code or Codex into jev-code: read their history files
+//! Bring a conversation from Claude Code or Codex into Kael: read their history files
 //! (JSON lines) into the turns a jev session holds, so `/resume` can continue it on any
 //! provider. Typed readers for exactly the fields used; a line that does not fit is skipped,
 //! so a format change loses detail, never the import.

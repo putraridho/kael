@@ -45,12 +45,12 @@ impl KnownProcesses {
     }
 }
 
-impl jev_orchestration::application::ports::Liveness for KnownProcesses {
-    fn me(&self) -> jev_orchestration::domain::worker::Owner {
-        jev_orchestration::domain::worker::Owner { pid: self.me, start: None }
+impl kael_orchestration::application::ports::Liveness for KnownProcesses {
+    fn me(&self) -> kael_orchestration::domain::worker::Owner {
+        kael_orchestration::domain::worker::Owner { pid: self.me, start: None }
     }
 
-    fn alive(&self, owner: &jev_orchestration::domain::worker::Owner) -> bool {
+    fn alive(&self, owner: &kael_orchestration::domain::worker::Owner) -> bool {
         !self.dead.lock().unwrap_or_else(|e| e.into_inner()).contains(&owner.pid)
     }
 }

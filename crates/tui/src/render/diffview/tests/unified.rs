@@ -1,5 +1,5 @@
 use super::*;
-use jev_changes::domain::diff_parse::LineKind;
+use kael_changes::domain::diff_parse::LineKind;
 
 #[test]
 fn unified_has_line_numbers_markers_and_text_without_colour() {

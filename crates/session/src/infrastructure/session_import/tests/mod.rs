@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::claude::claude_turns;
 use super::codex::codex_turns;
 use super::*;
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 use crate::domain::tool_trail;
 
 fn temp(name: &str) -> PathBuf {

@@ -12,7 +12,7 @@
 //!   limit and reports it late and roughly, so an attempt past the allowance is admitted with a
 //!   warning, never refused.
 
-use jev_backend::{ProviderId, Usage};
+use kael_backend::{ProviderId, Usage};
 
 use super::budget::{short_count, Budget, Cap, Meter, PriceTable};
 use super::usage_ledger::Reserved;

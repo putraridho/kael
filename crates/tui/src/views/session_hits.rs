@@ -1,7 +1,7 @@
 //! A session search hit list as printed, and the amber mark on the words that matched.
 
-use jev_backend::ProviderId;
-use jev_session::application::session_library::search::{project_name, Hit};
+use kael_backend::ProviderId;
+use kael_session::application::session_library::search::{project_name, Hit};
 use crate::render::look::{Look, Role};
 use crate::render::Style;
 use crate::views::status_facts::startup::human_ago;
@@ -76,11 +76,11 @@ pub fn render_hits(hits: &[Hit], words: &[String], now_ms: u64, current_project:
 mod tests {
     use super::*;
     use crate::render::ColorDepth;
-    use jev_session::application::session_library::query::Query;
-    use jev_session::application::session_library::scan_all;
-    use jev_session::application::session_library::search::search;
-    use jev_session::infrastructure::library_fixtures::{library, NOW};
-    use jev_session::infrastructure::session_file::{self, DbSessions};
+    use kael_session::application::session_library::query::Query;
+    use kael_session::application::session_library::scan_all;
+    use kael_session::application::session_library::search::search;
+    use kael_session::infrastructure::library_fixtures::{library, NOW};
+    use kael_session::infrastructure::session_file::{self, DbSessions};
 
     #[test]
     fn rendered_hits_show_marks_and_the_matching_line() {

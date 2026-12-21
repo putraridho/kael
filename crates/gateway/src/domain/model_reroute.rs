@@ -4,7 +4,7 @@
 //! and did no work, so sending it to another model repeats nothing. Claude Code runs every
 //! tool itself, so no side effect happens on this side of the gateway.
 
-use jev_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
+use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
 
 use super::haiku_adaptation::haiku_declined;
 

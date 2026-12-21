@@ -10,11 +10,11 @@
 use std::cmp::Reverse;
 use std::path::PathBuf;
 
-use jev_providers::domain::availability::{Availability, State};
-use jev_providers::domain::funding::Fundings;
-use jev_providers::domain::login_hints::DEFAULT_ENV_PATH;
-use jev_providers::domain::readiness_view::ReadinessView;
-use jev_shared::ProviderId;
+use kael_providers::domain::availability::{Availability, State};
+use kael_providers::domain::funding::Fundings;
+use kael_providers::domain::login_hints::DEFAULT_ENV_PATH;
+use kael_providers::domain::readiness_view::ReadinessView;
+use kael_shared::ProviderId;
 
 pub mod claude_effort_checks;
 mod jev_service_checks;
@@ -31,7 +31,7 @@ use jev_service_checks::{jev_key_check, jev_reachable_check};
 use machine_checks::{env_perms_check, git_check, state_dir_check};
 use provider_checks::{no_provider_check, provider_check};
 use readiness_checks::{handshake_check, readiness_checks};
-use state_checks::{blocked_check, cooldown_check, credits_check};
+use state_checks::{blocked_check, cooldown_check, credits_check, retired_check};
 
 
 /// Most severe is greatest, so sorting descending puts Problems first.
@@ -62,7 +62,7 @@ pub struct Report {
     pub routing_note: String,
 }
 
-/// What `~/.jev-router.env` (or `$JEV_ROUTER_ENV`) looks like on disk.
+/// What `~/.kael.env` (or `$JEV_ROUTER_ENV`) looks like on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnvFileFacts {
     pub path: PathBuf,
@@ -78,6 +78,9 @@ pub struct Inputs {
     pub avail: Vec<Availability>,
     pub jev_key_present: bool,
     pub jev_reachable: Option<bool>,
+    /// The Jev model routing asks for (`JEV_MODEL`, else the pinned default); `None` when
+    /// there is no key.
+    pub jev_model: Option<String>,
     pub in_git_repo: Option<bool>,
     pub state_dir_writable: Option<bool>,
     pub env_file: Option<EnvFileFacts>,
@@ -86,6 +89,8 @@ pub struct Inputs {
     /// Providers skipped for this session, with why.
     pub blocked: Vec<(ProviderId, String)>,
     pub allow_credits: bool,
+    /// Retired settings still set in the environment or the key file, with what replaces each.
+    pub retired: Vec<(&'static str, &'static str)>,
     /// How each provider's CLI is funded; one not inspected is left out of the report.
     pub fundings: Fundings,
     /// Each ready provider's readiness ladder: rung reached, evidence, next retry, the fix.
@@ -112,6 +117,7 @@ pub fn diagnose(inputs: &Inputs) -> Report {
     checks.extend(state_dir_check(inputs.state_dir_writable));
     checks.extend(env_perms_check(inputs.env_file.as_ref()));
     checks.extend(credits_check(inputs));
+    checks.extend(retired_check(&inputs.retired, &env_path));
     checks.extend(cooldown_check(&inputs.cooldown_lines));
     checks.extend(blocked_check(&inputs.blocked));
     checks.extend(readiness_checks(&inputs.readiness));

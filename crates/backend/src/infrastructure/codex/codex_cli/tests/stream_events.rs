@@ -2,6 +2,7 @@
 
 use super::*;
 use super::super::stream_events::{shell_script, started_events};
+use crate::{SubAgentKind, SubAgentStep};
 
 #[test]
 fn consumption_requires_numeric_input_and_output_but_zero_is_reported() {
@@ -51,7 +52,7 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
 
     #[test]
     fn missing_rollout_leaves_context_unknown_without_changing_consumption() {
-        let root = jev_testkit::scratch_dir::unique_scratch_dir("codex-cli-missing-context", "t");
+        let root = kael_testkit::scratch_dir::unique_scratch_dir("codex-cli-missing-context", "t");
         for sessions_dir in [None, Some(root.clone())] {
             let codex = backend().with_sessions_dir(sessions_dir);
             open_thread(&codex, &req(None));
@@ -65,7 +66,7 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
 
     #[test]
     fn the_rollout_stands_in_for_a_last_request_the_server_did_not_report() {
-        let root = jev_testkit::scratch_dir::unique_scratch_dir("codex-cli-context", "t");
+        let root = kael_testkit::scratch_dir::unique_scratch_dir("codex-cli-context", "t");
         let day = root.join("2026/11/21");
         std::fs::create_dir_all(&day).unwrap();
         let line = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":44970},"last_token_usage":{"input_tokens":23400}}}}"#;
@@ -164,19 +165,44 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         let b = backend();
         open_thread(&b, &req(None));
         let item = |method: &str, item: serde_json::Value| b.parse_line(&note(method, json!({"item": item})));
-        let mcp = json!({"type": "mcpToolCall", "id": "m", "server": "jev", "tool": "delegate", "arguments": {"brief": "write parser"}, "status": "inProgress"});
+        let mcp = json!({"type": "mcpToolCall", "id": "m", "server": "kael", "tool": "delegate", "arguments": {"brief": "write parser"}, "status": "inProgress"});
         assert_eq!(item("item/started", mcp), vec![Event::Tool("delegate write parser".into())]);
-        let mcp_done = json!({"type": "mcpToolCall", "id": "m", "server": "jev", "tool": "delegate", "status": "completed", "result": {"content": [{"type": "text", "text": "worker w1: done"}]}});
+        let mcp_done = json!({"type": "mcpToolCall", "id": "m", "server": "kael", "tool": "delegate", "status": "completed", "result": {"content": [{"type": "text", "text": "worker w1: done"}]}});
         assert_eq!(item("item/completed", mcp_done), vec![Event::ToolResult { ok: true, text: "worker w1: done".into(), exit: None }]);
-        let mcp_failed = json!({"type": "mcpToolCall", "id": "m", "server": "jev", "tool": "delegate", "status": "failed", "error": {"message": "user cancelled MCP tool call"}});
+        let mcp_failed = json!({"type": "mcpToolCall", "id": "m", "server": "kael", "tool": "delegate", "status": "failed", "error": {"message": "user cancelled MCP tool call"}});
         assert_eq!(item("item/completed", mcp_failed), vec![Event::ToolResult { ok: false, text: "user cancelled MCP tool call".into(), exit: None }], "the reason a call failed reaches the turn");
 
         assert_eq!(item("item/started", json!({"type": "webSearch", "id": "w", "query": "rust 1.83 release"})), vec![Event::Tool("web_search rust 1.83 release".into())]);
         assert_eq!(item("item/completed", json!({"type": "webSearch", "id": "w", "query": "q"})), vec![Event::ToolResult { ok: true, text: String::new(), exit: None }]);
+    }
 
-        let agent = json!({"type": "collabAgentToolCall", "id": "a", "prompt": "test worker", "status": "inProgress"});
-        assert_eq!(item("item/started", agent), vec![Event::Tool("spawn_agent test worker".into())]);
-        assert!(matches!(item("item/completed", json!({"type": "collabAgentToolCall", "id": "a", "status": "completed"}))[0], Event::ToolResult { ok: true, .. }));
+    /// VERIFIED against installed codex-cli 0.177.4 app-server (2026-12-17): a real
+    /// spawnAgent names no agent on its own item/started (receiverThreadIds is empty); its
+    /// item/completed is the first place the new agent's id, model and pendingInit status
+    /// appear. A bare spawn with no agent yet reports nothing: there is no row to show until
+    /// an agent exists; wait and closeAgent already know their agent when they start.
+    #[test]
+    fn collab_agent_calls_report_one_agent_across_spawn_wait_and_close() {
+        let b = backend();
+        open_thread(&b, &req(None));
+        let item = |method: &str, item: serde_json::Value| b.parse_line(&note(method, json!({"item": item})));
+        let spawning = json!({"type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent", "receiverThreadIds": [], "prompt": "test worker", "status": "inProgress"});
+        assert_eq!(item("item/started", spawning), Vec::<Event>::new());
+        let spawned = json!({"type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent", "receiverThreadIds": ["sub1"], "model": "jitera", "prompt": "test worker", "status": "completed", "agentsStates": {"sub1": {"status": "pendingInit"}}});
+        assert_eq!(
+            item("item/completed", spawned),
+            vec![Event::SubAgent(SubAgentStep { agent_id: "sub1".into(), nickname: None, model: Some("jitera".into()), prompt: Some("test worker".into()), kind: SubAgentKind::Spawned })]
+        );
+        let waiting = json!({"type": "collabAgentToolCall", "id": "c2", "tool": "wait", "receiverThreadIds": ["sub1"], "status": "inProgress"});
+        assert_eq!(
+            item("item/started", waiting),
+            vec![Event::SubAgent(SubAgentStep { agent_id: "sub1".into(), nickname: None, model: None, prompt: None, kind: SubAgentKind::Running })]
+        );
+        let waited = json!({"type": "collabAgentToolCall", "id": "c2", "tool": "wait", "receiverThreadIds": ["sub1"], "status": "completed", "agentsStates": {"sub1": {"status": "completed", "message": "ok"}}});
+        assert_eq!(
+            item("item/completed", waited),
+            vec![Event::SubAgent(SubAgentStep { agent_id: "sub1".into(), nickname: None, model: None, prompt: None, kind: SubAgentKind::Done { message: "ok".into() } })]
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use tokio::process::Command;
 
 use super::GrokBackend;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 use crate::{PromptArg, TurnRequest};
 
 /// `--always-approve`: a routed turn must not get blanket tool access.

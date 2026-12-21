@@ -1,5 +1,5 @@
 //! The audit log and the usage history built from it: one typed JSON line per thing
-//! `jev-code` did that is worth answering for later (a turn, an export, a profile change),
+//! `kael` did that is worth answering for later (a turn, an export, a profile change),
 //! appended to `audit.jsonl` in the state folder (the file side is `turn::infrastructure::audit`).
 //!
 //! The log keeps only a short, redacted preview of each prompt (see [`crate::domain::redact`]), never
@@ -12,6 +12,7 @@ use crate::domain::acceptance::Quality;
 use crate::domain::redact::redact;
 use crate::domain::utc::utc_stamp;
 use crate::domain::token_usage::Measurement;
+use crate::domain::trial::TrialFacts;
 
 /// How much of a prompt the log keeps, in characters.
 pub const PREVIEW_CHARS: usize = 120;
@@ -31,10 +32,10 @@ pub enum Outcome {
 /// Which front end ran a turn, as written in the log: the trial compares them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Surface {
-    /// The terminal agent, `jev-code`. Every line written before this field existed came from it.
+    /// The terminal agent, `kael`. Every line written before this field existed came from it.
     #[default]
     Tui,
-    /// `jev-acp`, inside an editor.
+    /// `kael-acp`, inside an editor.
     Acp,
 }
 
@@ -71,6 +72,8 @@ pub enum Event {
         why: Option<String>,
         /// The front end that ran the turn. Older lines: the terminal agent.
         surface: Surface,
+        /// The routing trial's facts about the turn (see [`crate::domain::trial`]). Older lines: empty.
+        trial: TrialFacts,
     },
     Export { path: String },
     Profile { name: String },

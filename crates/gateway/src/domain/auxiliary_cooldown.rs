@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use jev_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID};
+use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID};
 
 const MODELS: [&str; 2] = [MODEL_CHEAP, MODEL_MID];
 pub const AUXILIARY_COOLDOWN: Duration = Duration::from_secs(60);

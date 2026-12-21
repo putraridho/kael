@@ -4,31 +4,33 @@
 //! { "hooks": [
 //!   { "event": "pre_tool",  "tool": "Bash|Write", "run": "./scripts/guard.sh", "timeout_secs": 10 },
 //!   { "event": "post_tool", "run": "echo done >> /tmp/tools.log" },
-//!   { "event": "turn_end",  "run": "notify-send finished" } ] }
+//!   { "event": "turn_end",  "run": "notify-send finished" },
+//!   { "event": "needs_you", "run": "notify-send 'Kael needs you'" } ] }
 //! ```
 //!
-//! read from `<project>/.jev/hooks.json` and `<config>/hooks.json`. The event is sent to the
-//! command as one JSON object on stdin ([`Payload`]) and in `JEV_HOOK_EVENT` / `JEV_HOOK_TOOL`.
+//! read from `<project>/.kael/hooks.json` and `<config>/hooks.json`. The event is sent to the
+//! command as one JSON object on stdin ([`Payload`]) and in `KAEL_HOOK_EVENT` / `KAEL_HOOK_TOOL`
+//! (also under their older names, `JEV_HOOK_EVENT` / `JEV_HOOK_TOOL`).
 //! A `pre_tool` hook that exits with status 2 refuses the tool call: what it wrote on stderr is
 //! what the model is told. Any other failure is a warning and the call goes on.
 //!
 //! A `pre_tool` hook can only refuse a call the CLI asks the host about (an edit or command
-//! that its own settings allow without asking never reaches jev-code). Hooks in a project
+//! that its own settings allow without asking never reaches Kael). Hooks in a project
 //! run code that came with the repository, so they stay off until the person trusts the
 //! project's current hooks file (`/hooks trust`). Trust is bound to the file's contents:
 //! any change to it turns the project's hooks off again until it is trusted anew. The same
 //! trust (by path) also lets Claude Code load the project's own `.claude/settings.json`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::application::extensions::Places;
-use jev_shared::domain::sha256;
+use kael_shared::application::kael_paths;
+use kael_shared::domain::sha256;
 
-use runner::{clip, HookCommandRunner, NoopHookRunner, Ran};
+use runner::{clip, run_command, Ran};
 use trust::{claude_settings_preview, claude_settings_trusted, has_hash, is_trusted, trusted_file};
 
 pub mod runner;
@@ -45,6 +47,9 @@ pub enum Event {
     PostTool,
     TurnStart,
     TurnEnd,
+    /// Something new waits on the person in a session: an approval, a question or a
+    /// form for the planner, or a worker's question. `tool` is the tool it is about, if any.
+    NeedsYou,
 }
 
 impl Event {
@@ -54,6 +59,7 @@ impl Event {
             Event::PostTool => "post_tool",
             Event::TurnStart => "turn_start",
             Event::TurnEnd => "turn_end",
+            Event::NeedsYou => "needs_you",
         }
     }
 }
@@ -109,7 +115,7 @@ pub struct Outcome {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Hooks {
     defs: Vec<HookDef>,
     dir: PathBuf,
@@ -117,7 +123,6 @@ pub struct Hooks {
     project_hash: Option<String>,
     untrusted_defs: Vec<HookDef>,
     untrusted_settings: Vec<(String, String)>,
-    runner: Arc<dyn HookCommandRunner>,
     /// The project was trusted before, but its `.claude/settings.json` is new or changed since
     /// (or was trusted by a version that did not record it), so Claude Code does not load it.
     pub settings_changed: bool,
@@ -125,23 +130,6 @@ pub struct Hooks {
     pub skipped_untrusted: usize,
     /// Problems reading the files, one line each.
     pub problems: Vec<String>,
-}
-
-impl Default for Hooks {
-    fn default() -> Self {
-        Self {
-            defs: Vec::new(),
-            dir: PathBuf::new(),
-            project_start: 0,
-            project_hash: None,
-            untrusted_defs: Vec::new(),
-            untrusted_settings: Vec::new(),
-            runner: Arc::new(NoopHookRunner),
-            settings_changed: false,
-            skipped_untrusted: 0,
-            problems: Vec::new(),
-        }
-    }
 }
 
 fn read_defs(path: &Path, problems: &mut Vec<String>) -> Vec<HookDef> {
@@ -165,17 +153,13 @@ impl Hooks {
     }
 
     pub fn load(places: &Places) -> Self {
-        Self::load_with_runner(places, Arc::new(NoopHookRunner))
-    }
-
-    pub fn load_with_runner(places: &Places, runner: Arc<dyn HookCommandRunner>) -> Self {
-        let mut hooks = Self { runner, ..Self::none(&places.project) };
+        let mut hooks = Self::none(&places.project);
         if let Some(user) = &places.user {
             let defs = read_defs(&user.join("hooks.json"), &mut hooks.problems);
             hooks.defs.extend(defs);
         }
         hooks.project_start = hooks.defs.len();
-        let path = places.project.join(".jev/hooks.json");
+        let path = kael_paths::project_file(&places.project, "hooks.json");
         if let Ok(bytes) = std::fs::read(&path) {
             let project_defs = parse_defs(&path, &bytes, &mut hooks.problems);
             let hash = sha256::hex(&bytes);
@@ -225,13 +209,13 @@ impl Hooks {
         let mut outcome = Outcome::default();
         for (index, def) in self.defs.iter().enumerate().filter(|(_, d)| d.matches(event, tool)) {
             if index >= self.project_start && !self.project_hash.as_ref().is_some_and(|hash| {
-                std::fs::read(self.dir.join(".jev/hooks.json")).is_ok_and(|bytes| sha256::hex(&bytes) == *hash)
+                std::fs::read(kael_paths::project_file(&self.dir, "hooks.json")).is_ok_and(|bytes| sha256::hex(&bytes) == *hash)
             }) {
                 outcome.warnings.push("project hooks changed since you trusted them; review with /hooks and run /hooks trust again".into());
                 break;
             }
             let timeout = Duration::from_secs(def.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
-            match self.runner.run(&def.run, &self.dir, &input, event, tool, timeout) {
+            match run_command(&def.run, &self.dir, &input, event, tool, timeout) {
                 Ran::Exited { code: 0, .. } => {}
                 Ran::Exited { code: 2, stderr } if event == Event::PreTool => {
                     let said = stderr.trim();

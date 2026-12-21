@@ -1,8 +1,8 @@
 //! Tool approvals asked of the person through the UI.
 
 use super::*;
-use jev_approval::infrastructure::claude_settings_file;
-use jev_approval::domain::{always_plan, settings_document};
+use kael_approval::infrastructure::claude_settings_file;
+use kael_approval::domain::{always_plan, settings_document};
 
 
 /// An interactive "CLI": asks to run `cargo test --quiet` through Bash and reports the answer.
@@ -33,18 +33,18 @@ impl Backend for AskFake {
                     id: "q1".into(),
                     tool: tool.into(),
                     summary: summary.into(),
-                    input: jev_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({ "command": summary })),
+                    input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({ "command": summary })),
                     blocked_path: None,
                 })]
             }
             Some(("ELICIT", id)) => vec![Event::ElicitationRequest(backend::ElicitationRequest {
                 id: id.into(), server: "lunagraph".into(), message: "Run command?".into(), kind: backend::ElicitationKind::Form(vec![]),
             })],
-            Some(("QUESTIONS", id)) => vec![Event::QuestionRequest(jev_approval::domain::question::QuestionRequest {
+            Some(("QUESTIONS", id)) => vec![Event::QuestionRequest(kael_approval::domain::question::QuestionRequest {
                 id: id.into(),
-                questions: vec![jev_approval::domain::question::Question {
-                    header: "H".into(), text: "Which?".into(), multi_select: false,
-                    options: ["A", "B"].map(|l| jev_approval::domain::question::QuestionOption { label: l.into(), description: String::new() }).to_vec(),
+                questions: vec![kael_approval::domain::question::Question {
+                    id: "which".into(), allow_other: true, header: "H".into(), text: "Which?".into(), multi_select: false,
+                    options: ["A", "B"].map(|l| kael_approval::domain::question::QuestionOption { value: l.into(), label: l.into(), description: String::new() }).to_vec(),
                 }],
                 input: Default::default(),
             })],
@@ -62,7 +62,7 @@ impl Backend for AskFake {
     fn elicitation_response(&self, _: &backend::ElicitationRequest, answer: &backend::ElicitationAnswer) -> Option<String> {
         Some(match answer { backend::ElicitationAnswer::Accept(_) => "ACCEPT", backend::ElicitationAnswer::Decline => "DECLINE", backend::ElicitationAnswer::Cancel => "CANCEL" }.into())
     }
-    fn question_response(&self, _: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+    fn question_response(&self, _: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
         Some(format!("{answers:?}"))
     }
     fn classify_error(&self, m: &str) -> ErrorKind {
@@ -99,9 +99,9 @@ impl Ui for Asked {
         self.elicitations += 1;
         Box::pin(std::future::ready(backend::ElicitationAnswer::Accept(vec![])))
     }
-    fn ask_questions(&mut self, _: &jev_approval::domain::question::QuestionRequest) -> crate::application::ports::QuestionReply {
+    fn ask_questions(&mut self, _: &kael_approval::domain::question::QuestionRequest) -> crate::application::ports::QuestionReply {
         self.asked_questions += 1;
-        Box::pin(std::future::ready(vec![jev_approval::domain::question::Answer::label("B")]))
+        Box::pin(std::future::ready(vec![kael_approval::domain::question::Answer::label("B")]))
     }
     fn ask_permission(&mut self, req: &PermissionRequest, offer: &Offer) -> Answer {
         let rule = offer.as_ref().ok().and_then(|a| a.rules.first().cloned());
@@ -242,8 +242,8 @@ async fn always_runs_the_call_and_saves_the_rule_in_the_project() {
 async fn the_rule_always_saves_is_not_a_change_of_the_turn_so_undo_keeps_it() {
     let script = r#"read p; echo "ASK:Bash:cargo test --quiet"; read ans; echo made > made.txt; echo "FIN:ran""#;
     let (engine, dir) = ask_engine_running("always-undo", Box::new(move |_| Box::new(AskFake(script))));
-    jev_testkit::git_repo::init_with_commit(&dir, &[("a.txt", "a\n")]);
-    let mut engine = engine.with_track_changes(true).with_working_tree(std::sync::Arc::new(jev_changes::infrastructure::git_tree::GitWorkingTree));
+    kael_testkit::git_repo::init_with_commit(&dir, &[("a.txt", "a\n")]);
+    let mut engine = engine.with_track_changes(true).with_working_tree(std::sync::Arc::new(kael_changes::infrastructure::git_tree::GitWorkingTree));
     let mut ui = Asked { answers: [Some(Decision::AllowAlways)].into(), ..Asked::default() };
     let report = ask_turn(&mut engine, &mut ui).await;
     assert_eq!(report.text, "ran");

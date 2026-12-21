@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 #[derive(Deserialize)]
 struct Cache {
@@ -49,7 +49,7 @@ mod tests {
     use super::*;
 
     fn file(name: &str, text: &str) -> std::path::PathBuf {
-        let path = jev_testkit::scratch_dir::scratch_dir("codex-models", name).join("models_cache.json");
+        let path = kael_testkit::scratch_dir::scratch_dir("codex-models", name).join("models_cache.json");
         std::fs::write(&path, text).unwrap();
         path
     }

@@ -1,7 +1,7 @@
 //! What you sent, and the row that says where a turn went.
 
 use crate::render::look::{self, Look, GUTTER};
-use crate::render::route::{short_reason, RouteFacts};
+use crate::render::route::{brief_reason, short_reason, RouteFacts};
 use crate::render::style::Style;
 use crate::render::width::{clamp_width, display_width};
 use crate::render::wrap::wrap_to_width;
@@ -13,7 +13,7 @@ pub const YOU: &str = "you";
 /// column and your text beside it in ink (links and paths italic and underlined), on a faint
 /// `panel` band across the whole chat width where a background can be painted; with colour,
 /// the time it was sent (`stamp`, `6:27 PM`) faint and flush right where a turn's rows end.
-/// The text wraps at [`look::PROSE_MAX`] columns at most. A blank row sets it apart from the
+/// The text wraps to the full available chat width. A blank row sets it apart from the
 /// turn above; `first` leaves that out.
 pub fn sent_block(text: &str, first: bool, stamp: Option<&str>, style: Style, width: usize) -> String {
     let lk = Look::new(style);
@@ -49,9 +49,9 @@ pub fn sent_block(text: &str, first: bool, stamp: Option<&str>, style: Style, wi
 pub fn route_row(f: &RouteFacts, style: Style, width: usize) -> String {
     let lk = Look::new(style);
     let who = if f.model.is_empty() { f.provider.clone() } else { format!("{} · {}", f.provider, f.model) };
-    let why = short_reason(&f.reason);
+    let why = brief_reason(&short_reason(&f.reason));
     let why = if why.is_empty() { f.task.clone() } else { why };
-    let (who, why) = (jev_shared::domain::text::one_line(&who), jev_shared::domain::text::one_line(&why));
+    let (who, why) = (kael_shared::domain::text::one_line(&who), kael_shared::domain::text::one_line(&why));
     let mut body = super::tool::step_body(ROUTE, &who, &lk);
     if !why.is_empty() {
         body.push_str(&format!("   {}", lk.faint(&why)));

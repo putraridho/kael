@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::domain::event::Event;
-use jev_shared::domain::redact::redact;
-use jev_shared::infrastructure::jsonl_log::{append, now_ms, path_from_env};
-use jev_shared::ProviderId;
+use kael_shared::domain::redact::redact;
+use kael_shared::infrastructure::jsonl_log::{append, now_ms, path_from_env};
+use kael_shared::ProviderId;
 
 /// Most characters of a raw line kept.
 const MAX_CHARS: usize = 4000;

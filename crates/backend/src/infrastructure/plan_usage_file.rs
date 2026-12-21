@@ -1,4 +1,4 @@
-//! The file form of a plan reading (`jev_providers::infrastructure::plan_store`).
+//! The file form of a plan reading (`kael_providers::infrastructure::plan_store`).
 
 use serde::{Deserialize, Serialize};
 

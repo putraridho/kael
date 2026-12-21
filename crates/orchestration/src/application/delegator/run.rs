@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use jev_backend::ProviderId;
-use jev_judgment::domain::want::ProviderWant;
+use kael_backend::ProviderId;
+use kael_judgment::domain::want::ProviderWant;
 use crate::application::delegator::outcome::{AttemptOutcome, Finished};
 use crate::domain::brief_signals::BriefSignals;
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
@@ -15,11 +15,11 @@ use crate::domain::worker_prompt::worker_prompt;
 use super::{lock, Delegator};
 
 /// A worker whose work failed is retried on the next worker pick (another model, see
-/// [`jev_providers::application::provider_registry::Runtime::react`]) up to this many attempts in
+/// [`kael_providers::application::provider_registry::Runtime::react`]) up to this many attempts in
 /// all (so: once more); after that the planner, which sees the failure, decides what follows.
 ///
 /// A provider that could not serve at all (no login, no key, no credit, a limit: see
-/// [`jev_backend::ErrorKind::unavailable`]) is not an attempt at the work: it is left out and
+/// [`kael_backend::ErrorKind::unavailable`]) is not an attempt at the work: it is left out and
 /// the next model is tried without using up this allowance. That still ends, because every
 /// such failure removes at least the failed model from what may be picked.
 pub const MAX_WORKER_ATTEMPTS: u32 = 2;
@@ -37,8 +37,8 @@ impl Delegator {
         let outgoing = worker_prompt(&req.brief, &req.files, req.read_only);
         let screen = self.policy.screen(&repo, &outgoing, &req.brief);
         let mut excluded: HashSet<(ProviderId, String)> = HashSet::new();
-        for p in jev_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
-            excluded.extend(jev_catalog::domain::model_table::every_model_of(p));
+        for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
+            excluded.extend(kael_catalog::domain::model_table::every_model_of(p));
         }
         if screen.permitted.is_empty() {
             return Finished::done(DelegateResult::failed(format!("not delegated: {}", screen.refusal), Vec::new()));
@@ -77,7 +77,7 @@ impl Delegator {
                     match react {
                         Some(note) if counted < MAX_WORKER_ATTEMPTS => {
                             retries.push(note);
-                            let limit = matches!(f.err.kind, jev_backend::ErrorKind::Quota { .. } | jev_backend::ErrorKind::ModelQuota { .. });
+                            let limit = matches!(f.err.kind, kael_backend::ErrorKind::Quota { .. } | kael_backend::ErrorKind::ModelQuota { .. });
                             part = part.retry(TakeOver { worker_id: f.id.clone(), provider: f.spec.provider.to_string(), limit });
                         }
                         _ => {

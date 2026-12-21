@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use super::verdict::Verdict;
 use super::{Policy, Source};
-use jev_shared::domain::path_text::{glob_matches, mentioned_paths};
-use jev_shared::ProviderId;
+use kael_shared::domain::path_text::{glob_matches, mentioned_paths};
+use kael_shared::ProviderId;
 
 const ROOT: &str = "/work/app";
 

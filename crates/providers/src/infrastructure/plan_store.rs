@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use jev_backend::infrastructure::plan_usage_file::PlanUsageFile;
-use jev_backend::{PlanUsage, ProviderId};
+use kael_backend::infrastructure::plan_usage_file::PlanUsageFile;
+use kael_backend::{PlanUsage, ProviderId};
 
 /// Where readings are saved; `None` when there is no state directory.
 pub fn default_path() -> Option<PathBuf> {
-    jev_shared::infrastructure::jsonl_log::state_dir().map(|d| d.join("plan-usage.json"))
+    kael_shared::infrastructure::jsonl_log::state_dir().map(|d| d.join("plan-usage.json"))
 }
 
 /// Readings saved by earlier runs. A missing or broken file, or an unknown provider

@@ -6,9 +6,9 @@
 use std::io::IsTerminal;
 use std::path::Path;
 
-use jev_backend::infrastructure::mcp_discovery::{self, McpRow, McpScope};
-use jev_backend::infrastructure::mcp_project_file::McpSpec;
-use jev_backend::infrastructure::{mcp_health_check, mcp_provider_cli, mcp_server};
+use kael_backend::infrastructure::mcp_discovery::{self, McpRow, McpScope};
+use kael_backend::infrastructure::mcp_project_file::McpSpec;
+use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli, mcp_server};
 use crate::views::mcp_add_form::McpAddForm;
 use crate::command::McpCmd;
 use crate::render as uifmt;

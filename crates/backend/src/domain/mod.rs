@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub mod effort;
 pub mod blocked_answer;
 pub mod elicitation;

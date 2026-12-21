@@ -12,7 +12,7 @@ use crate::domain::always_plan::Always;
 use crate::domain::grantable::Places;
 use crate::domain::listing::Listing;
 use crate::domain::rule_policy::rules_for;
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError};
 use crate::infrastructure::settings_json::Settings;
 
@@ -20,7 +20,7 @@ use crate::infrastructure::settings_json::Settings;
 /// Code as a settings source, and read for remembered rules). Not when the file is committed
 /// to the repository, or git failed in a way that could be the repository's doing (a folder
 /// owned by someone else, "dubious ownership", a damaged index). Outside a git repository
-/// (or with no git program) only when jev-code wrote the file as it is now, since a file
+/// (or with no git program) only when Kael wrote the file as it is now, since a file
 /// shipped in a zip or tarball looks just like the person's own there
 /// (`domain::rule_policy::local_settings_trusted`).
 pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
@@ -41,7 +41,7 @@ pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
 }
 
 /// The folder in the state folder that remembers, one small file per project, the hash of
-/// the local settings jev-code last wrote there: `path<TAB>sha256`. One file per project, so
+/// the local settings Kael last wrote there: `path<TAB>sha256`. One file per project, so
 /// two sessions in different projects never overwrite each other's entry.
 const WRITTEN_DIR: &str = "local-settings-written";
 
@@ -53,11 +53,11 @@ fn project_key(project: &Path) -> PathBuf {
 /// The entry for `project`: its file, and the line it holds when the settings are `bytes`.
 fn written_entry(state: &Path, project: &Path, bytes: &[u8]) -> (PathBuf, String) {
     let key = project_key(project).display().to_string();
-    let file = state.join(WRITTEN_DIR).join(&jev_shared::domain::sha256::hex(key.as_bytes())[..32]);
-    (file, format!("{key}\t{}", jev_shared::domain::sha256::hex(bytes)))
+    let file = state.join(WRITTEN_DIR).join(&kael_shared::domain::sha256::hex(key.as_bytes())[..32]);
+    (file, format!("{key}\t{}", kael_shared::domain::sha256::hex(bytes)))
 }
 
-/// Whether the project's local settings are, byte for byte, what jev-code last wrote there
+/// Whether the project's local settings are, byte for byte, what Kael last wrote there
 /// (or there are none, so nothing is trusted by saying yes).
 fn written_by_jev(state: &Path, project: &Path) -> bool {
     let bytes = match std::fs::read(local_settings_path(project)) {
@@ -69,14 +69,14 @@ fn written_by_jev(state: &Path, project: &Path) -> bool {
     std::fs::read_to_string(file).is_ok_and(|saved| saved.trim_end() == line)
 }
 
-/// Remember that jev-code wrote `text` as the project's local settings, and forget projects
+/// Remember that Kael wrote `text` as the project's local settings, and forget projects
 /// that no longer exist. A failure only means the file is asked about again.
 fn record_written(state: &Path, project: &Path, text: &str) {
     let (file, line) = written_entry(state, project, text.as_bytes());
     if line.contains(['\n', '\r']) {
         return;
     }
-    let _ = jev_shared::infrastructure::private_file::write_atomic(&file, &format!("{line}\n"));
+    let _ = kael_shared::infrastructure::private_file::write_atomic(&file, &format!("{line}\n"));
     let Ok(entries) = std::fs::read_dir(state.join(WRITTEN_DIR)) else { return };
     for entry in entries.flatten() {
         let gone = std::fs::read_to_string(entry.path()).is_ok_and(|saved| saved.split_once('\t').is_some_and(|(path, _)| !Path::new(path).exists()));
@@ -88,7 +88,7 @@ fn record_written(state: &Path, project: &Path, text: &str) {
 
 /// The rules that already allow this call, when the person saved every one of them before
 /// (project or user settings): the call is then allowed without asking again. Claude Code
-/// matches rules itself too, but not always the way jev-code derives them (a `timeout 900`
+/// matches rules itself too, but not always the way Kael derives them (a `timeout 900`
 /// in front, a chain), so a call it still asks about is checked here. A call asked about
 /// because of a path outside the allowed folders is never answered from rules alone.
 pub fn remembered(host: &dyn Host, tool: &str, input: &crate::domain::tool_input::ToolInput, blocked_path: Option<&str>, places: &Places) -> Option<Vec<String>> {
@@ -170,7 +170,7 @@ fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bo
     }
     let text = settings.to_text();
     write_private_atomic(&path, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", path.display())))?;
-    if let Some(state) = jev_shared::infrastructure::jsonl_log::state_dir() {
+    if let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() {
         record_written(&state, project, &text);
     }
     Ok(true)

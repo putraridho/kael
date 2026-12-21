@@ -2,7 +2,9 @@
 //! `merge`, `discard` and `undo` tools: JSON-RPC framing, tool schemas, argument parsing,
 //! the lazily built delegator and the stdio loop.
 
+pub mod daemon;
 mod json_rpc;
+mod proxy;
 pub mod lazy_delegator;
 mod tool_arguments;
 mod tool_schema;

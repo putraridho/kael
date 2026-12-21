@@ -1,4 +1,4 @@
-//! The presentation layer of `jev-code`: every string the terminal UI prints is built
+//! The presentation layer of `kael`: every string the terminal UI prints is built
 //! here, as a pure function from plain facts to a `String`, so the binary only decides
 //! WHERE to print and each wording, colour and width rule is a unit test.
 //!
@@ -23,8 +23,10 @@
 
 
 
+pub mod agents_list;
 pub mod ansi;
 pub mod autopsy;
+pub mod boot;
 pub mod changes;
 pub mod collapse;
 pub mod completion;
@@ -78,12 +80,13 @@ pub use provider_view::{provider_glyphs, providers_table, AvailRow, ProviderStat
 pub use roles::edit::{edit_preview, edit_preview_at, EDIT_PREVIEW_LINES};
 pub use roles::group::{tool_group_live_row, tool_group_row, ToolGroup, ToolKind};
 pub use roles::shell::{folded_kind, shell_row, shell_row_unfinished, took_label};
-pub use roles::prose::{answer_block, answer_panel, answer_row, narration, thinking_block, THINKING_LINES};
+pub use roles::prose::{answer_block, answer_panel, answer_row, narration, thinking_block, THOUGHT_LINE_ROWS};
 pub use roles::result::{tool_failed, tool_failure_rows, tool_output_fold, tool_result_row, FOLD_KEEP};
 pub use roles::sent::{route_row, sent_block};
+pub use roles::sub_agent::sub_agent_row;
 pub use roles::tool::{display_tool, tool_name, tool_row};
-pub use route::{route_line, short_reason};
-pub use jev_turn::domain::route_facts::RouteFacts;
+pub use route::{brief_reason, route_line, short_reason, worth_announcing};
+pub use kael_turn::domain::route_facts::RouteFacts;
 pub use screens::{doctor_report, doctor_summary, help_text, status_text, DoctorItem, ReadyProvider, Severity, StatusFacts};
 pub use session::{config_text, context_text, cost_text, mcp_text, terminal_setup_text, why_text, ConfigRow, ContextFacts, CostRow, TerminalSetupFacts, COMPACT_SUGGEST_AT};
 pub use status::{input_row, status_line};
@@ -93,13 +96,14 @@ pub use text::{clock_12h, grouped, human_count, human_duration, local_clock};
 pub use width::{char_width, clean, clean_keep_tabs, display_width, fold_to_width, printable, set_no_colour_anywhere, terminal_width, truncate_to_width, width_from_env, wrap_styled, DEFAULT_WIDTH, MIN_WIDTH};
 pub use wrap::wrap_to_width;
 pub use workflows::{workflows_text, DelegationRow, OpenWorkerRow, WorkflowFacts};
+pub use agents_list::{agents_list_text, AgentRow};
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use jev_backend::ErrorKind;
+    use kael_backend::ErrorKind;
 
     use super::*;
     use crate::render::test_facts::*;

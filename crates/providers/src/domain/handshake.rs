@@ -3,7 +3,7 @@
 //! the infrastructure gathers (`--version`, `--help`, an ACP `initialize` answer, folder trust).
 //! Nothing here, and nothing the facts come from, sends a prompt or spends quota.
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// What one check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub fn required_flags(provider: ProviderId, bin: &str) -> &'static [&'static str
     match (provider, bin) {
         (ProviderId::Claude, _) => &["--output-format", "--permission-mode"],
         (ProviderId::DeepSeek, "dsh") => &[],
-        (ProviderId::DeepSeek, _) => &["--output-format", "--permission-mode"],
+        (ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored, _) => &["--output-format", "--permission-mode"],
         (ProviderId::Codex, _) => &["app-server"],
         (ProviderId::Gemini, "agy") => &[],
         (ProviderId::Gemini, _) => &["--output-format", "--approval-mode"],

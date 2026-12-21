@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use jev_turn::infrastructure::{inflight, presence};
+use kael_turn::infrastructure::{inflight, presence};
 
 use crate::repl::session::{Io, Repl};
 

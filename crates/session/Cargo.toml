@@ -1,5 +1,5 @@
 [package]
-name = "jev-session"
+name = "kael-session"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,17 +10,17 @@ doctest = false
 
 [features]
 # Test helpers other crates' tests use.
-testing = ["jev-backend/testing", "jev-shared/testing"]
+testing = ["kael-backend/testing", "kael-shared/testing"]
 
 [dependencies]
-jev-backend = { path = "../backend" }
-jev-shared = { path = "../shared" }
+kael-backend = { path = "../backend" }
+kael-shared = { path = "../shared" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
 
 [dev-dependencies]
-jev-testkit = { path = "../testkit" }
+kael-testkit = { path = "../testkit" }
 tokio = { workspace = true, features = ["net"] }
-jev-backend = { path = "../backend", features = ["testing"] }
-jev-shared = { path = "../shared", features = ["testing"] }
+kael-backend = { path = "../backend", features = ["testing"] }
+kael-shared = { path = "../shared", features = ["testing"] }

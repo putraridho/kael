@@ -1,11 +1,11 @@
 [workspace]
-members = [".", "crates/*", "dashboard/crates/usage-core", "dashboard/crates/usage-io", "dashboard/crates/chat-core", "dashboard/crates/chat-io"]
+members = [".", "crates/*"]
 default-members = [".", "crates/*"]
-exclude = [".claude", "dashboard/fuzz"]
+exclude = [".claude"]
 resolver = "2"
 
 [workspace.package]
-version = "1.52.1"
+version = "1.63.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -25,15 +25,21 @@ unicode-width = "=0.2.3"
 unicode-segmentation = "=1.14.0"
 crossterm = { version = "0.29", features = ["event-stream", "bracketed-paste"] }
 libc = "0.2"
-rusqlite = { version = "=0.44.0", features = ["bundled"] }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [package]
-name = "jev-router"
+name = "kael"
 publish = false
-version = "1.52.1"
+version = "1.63.0"
 edition = "2021"
 license.workspace = true
-description = "A Jev-gated router for Claude Code: a gateway for jev-claude that routes between Claude models, and jev-code, a terminal agent that routes across Claude, Codex, Gemini, Grok and DeepSeek with failover and orchestration."
+description = "Route every coding-agent turn to the best available model across Claude Code, Codex, Gemini, Grok, and DeepSeek—with automatic failover and multi-agent orchestration."
+repository = "https://github.com/putraridho/kael"
+homepage = "https://github.com/putraridho/kael"
+readme = "README.md"
+keywords = ["coding-agent", "llm-router", "cli", "claude", "codex"]
+categories = ["command-line-utilities", "development-tools"]
 
 [lib]
 # There are no doc-tests; skipping the doc-test pass saves a compile on every `cargo test`.
@@ -50,24 +56,24 @@ futures-util = { workspace = true }
 rustyline = { workspace = true }
 unicode-width = { workspace = true }
 crossterm = { workspace = true }
-jev-shared = { path = "crates/shared" }
-jev-catalog = { path = "crates/catalog" }
-jev-approval = { path = "crates/approval" }
-jev-changes = { path = "crates/changes" }
-jev-checks = { path = "crates/checks" }
-jev-judgment = { path = "crates/judgment" }
-jev-backend = { path = "crates/backend" }
-jev-routing = { path = "crates/routing" }
-jev-providers = { path = "crates/providers" }
-jev-session = { path = "crates/session" }
-jev-orchestration = { path = "crates/orchestration" }
-jev-doctor = { path = "crates/doctor" }
-jev-chat = { path = "crates/chat" }
-jev-turn = { path = "crates/turn" }
-jev-gateway = { path = "crates/gateway" }
-jev-tui = { path = "crates/tui" }
-jev-calibration = { path = "crates/calibration" }
-jev-acp = { path = "crates/acp" }
+kael-shared = { path = "crates/shared" }
+kael-catalog = { path = "crates/catalog" }
+kael-approval = { path = "crates/approval" }
+kael-changes = { path = "crates/changes" }
+kael-checks = { path = "crates/checks" }
+kael-judgment = { path = "crates/judgment" }
+kael-backend = { path = "crates/backend" }
+kael-routing = { path = "crates/routing" }
+kael-providers = { path = "crates/providers" }
+kael-session = { path = "crates/session" }
+kael-orchestration = { path = "crates/orchestration" }
+kael-doctor = { path = "crates/doctor" }
+kael-chat = { path = "crates/chat" }
+kael-turn = { path = "crates/turn" }
+kael-gateway = { path = "crates/gateway" }
+kael-tui = { path = "crates/tui" }
+kael-calibration = { path = "crates/calibration" }
+kael-acp = { path = "crates/acp" }
 # The global allocator of every binary (set in src/lib.rs).
 mimalloc = { version = "0.1", default-features = false }
 
@@ -75,7 +81,7 @@ mimalloc = { version = "0.1", default-features = false }
 libc = { workspace = true }
 
 [dev-dependencies]
-jev-testkit = { path = "crates/testkit" }
+kael-testkit = { path = "crates/testkit" }
 tokio = { workspace = true, features = ["net"] }
 
 [[bin]]
@@ -103,7 +109,7 @@ path = "src/bin/code.rs"
 test = false
 
 [[bin]]
-name = "jev-acp"
+name = "kael-acp"
 path = "src/bin/acp.rs"
 # No tests of its own: no empty test harness to build on every `cargo test`.
 test = false
@@ -145,13 +151,3 @@ inherits = "release"
 lto = false
 incremental = true
 codegen-units = 256
-
-# Used only by the Flashboard release build (docs/dashboard/DESIGN.md 5). `panic` stays
-# "unwind" on purpose: a panic in one fetch task must end that task, not the tray.
-[profile.dist]
-inherits = "release"
-lto = "thin"
-codegen-units = 1
-strip = true
-
-[lints]

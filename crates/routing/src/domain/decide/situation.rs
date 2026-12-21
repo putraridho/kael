@@ -2,8 +2,8 @@
 //! context. Which models are best placed for them is measured evidence (LVBench and native
 //! video input; GraphWalks), ranked by the catalog; this module only tells when one applies.
 
-use jev_catalog::domain::evidence::Situation;
-use jev_catalog::domain::model_table::TaskType;
+use kael_catalog::domain::evidence::Situation;
+use kael_catalog::domain::model_table::TaskType;
 
 /// Session context, in tokens, from which a reading turn counts as long-context work.
 pub const LONG_CONTEXT_TOKENS: u64 = 200_000;

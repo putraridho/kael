@@ -2,7 +2,7 @@
 
 use super::RouteInput;
 use super::task::TaskSource;
-use jev_catalog::domain::model_table::TaskType;
+use kael_catalog::domain::model_table::TaskType;
 
 /// Jev says a new task is a clear provider-switch candidate only from this
 /// `task_confidence`; below it the turn is too vague to justify a cold session.
@@ -11,7 +11,7 @@ const MIN_BOUNDARY_CONFIDENCE: f64 = 0.5;
 /// turn is a new task.
 const CONTINUES_P: f64 = 0.5;
 /// At or below this many words a prompt is a short, context-dependent follow-up
-/// ("go on", "why?"). Mirrors [`jev_judgment::domain::security::is_short_follow_up`], which takes text
+/// ("go on", "why?"). Mirrors [`kael_judgment::domain::security::is_short_follow_up`], which takes text
 /// rather than the word count this pure module is handed; a test keeps them equal.
 pub(super) const SHORT_FOLLOW_UP_WORDS: usize = 8;
 /// Below this task confidence a boundary keeps the current provider when it already

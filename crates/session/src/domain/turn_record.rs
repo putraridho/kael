@@ -1,6 +1,6 @@
 //! One turn as the hand-off remembers it, and the notes that stand in for turns without an answer.
 
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// One finished (or failed) turn, as the hand-off needs to remember it.
 #[derive(Debug, Clone, PartialEq, Eq)]

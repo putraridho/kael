@@ -1,6 +1,6 @@
 #[cfg(test)]
 #[macro_use]
-extern crate jev_testkit;
+extern crate kael_testkit;
 
 pub mod application;
 pub mod domain;
@@ -8,16 +8,17 @@ pub mod infrastructure;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use jev_approval::domain::mode::Mode;
-pub use jev_approval::domain::permission_request::{Decision, PermissionRequest};
-pub use jev_shared::{Measurement, ProviderId, Usage};
+pub use kael_approval::domain::mode::Mode;
+pub use kael_approval::domain::permission_request::{Decision, PermissionRequest};
+pub use kael_shared::{Measurement, ProviderId, Usage};
 pub use application::ports::*;
+pub use domain::capabilities::{Capabilities, Capability, Evidence, Support};
 pub use domain::blocked_answer::BlockedBy;
 pub use domain::effort::Effort;
 pub use domain::elicitation::*;
 pub use domain::error_kind::ErrorKind;
 pub use domain::error_text::*;
-pub use domain::event::{Event, Finish, ModelSwap};
+pub use domain::event::{Event, Finish, ModelSwap, SubAgentKind, SubAgentStep};
 pub use domain::mcp_attachment::McpAttachment;
 pub use domain::persistent::{longest_silence, PERSISTENT_TURN_BUDGET};
 pub use domain::plan_usage::{PlanUsage, PlanWindow};

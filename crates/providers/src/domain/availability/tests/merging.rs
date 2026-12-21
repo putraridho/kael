@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::ready;
 use crate::domain::availability::retry::{merge_late, merge_refresh, retry_candidates, retry_unknown, RETRY_CAP};
 use crate::domain::availability::{avail, capped, Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 #[tokio::test]
 async fn slow_probe_becomes_unknown() {

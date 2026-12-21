@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use jev_catalog::domain::model_table::{MODEL_MID, MODEL_STRONG};
+use kael_catalog::domain::model_table::{MODEL_MID, MODEL_STRONG};
 
 use super::golden_rig::{anthropic_answers, jev_answers, Rig};
 

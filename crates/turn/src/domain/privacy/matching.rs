@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::verdict::Verdict;
 use super::{locality, Locality, Policy, Rule, Scope};
-use jev_shared::domain::path_text::{glob_matches, mentioned_paths, relative};
-use jev_shared::ProviderId;
+use kael_shared::domain::path_text::{glob_matches, mentioned_paths, relative};
+use kael_shared::ProviderId;
 
 impl Scope {
     fn covers(&self, provider: ProviderId) -> bool {
@@ -33,7 +33,7 @@ impl Policy {
         let mut denials: BTreeMap<ProviderId, String> = BTreeMap::new();
         for rule in &self.rules {
             let Some(hit) = paths.iter().find(|p| glob_matches(rule.glob(), p)) else { continue };
-            for provider in jev_shared::ALL_PROVIDERS {
+            for provider in kael_shared::ALL_PROVIDERS {
                 let denied = match rule {
                     Rule::Block { scope, .. } => scope.covers(provider),
                     Rule::Only { providers, .. } => !providers.contains(&provider),

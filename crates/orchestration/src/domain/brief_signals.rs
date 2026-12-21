@@ -1,8 +1,8 @@
 //! What Jev said about a brief, reduced to what choosing a worker needs, and the two rules
 //! that read it: which task type picks the chain, and the lowest tier a worker may run on.
 
-use jev_catalog::domain::model_table::{TaskType, Tier};
-use jev_judgment::domain::thresholds::{CODE_EDIT_P, CODE_SECURITY_P};
+use kael_catalog::domain::model_table::{TaskType, Tier};
+use kael_judgment::domain::thresholds::{CODE_EDIT_P, CODE_SECURITY_P};
 
 /// What Jev said about a brief, reduced to what choosing a worker needs.
 #[derive(Debug, Clone, PartialEq)]

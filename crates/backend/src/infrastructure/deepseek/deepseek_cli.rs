@@ -6,7 +6,7 @@
 //! the reasoning effort are `session/set_config_option` requests (see [`Acp::parse_deepseek`]).
 //!
 //! The `claude` CLI pointed at `https://api.deepseek.com/anthropic` remains the fallback on a
-//! machine without `dsh` (see [`jev_backend::infrastructure::select::deepseek_env`]); the
+//! machine without `dsh` (see [`kael_backend::infrastructure::select::deepseek_env`]); the
 //! factory chooses between them with [`choose_deepseek_flavor`].
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::process::Command;
 
 use crate::infrastructure::ask_mcp::{self, AskChannel};
-use crate::infrastructure::gemini::acp::{Acp, Agent};
+use crate::infrastructure::protocol::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnRequest};
 
 mod errors;
@@ -27,7 +27,7 @@ pub const API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 pub struct DeepSeekBackend {
     pub bin: String,
     acp: Mutex<Acp>,
-    /// Variables the child needs that may live only in `~/.jev-router.env` (the API key),
+    /// Variables the child needs that may live only in `~/.kael.env` (the API key),
     /// which the child process would not otherwise see.
     extra_env: Vec<(String, String)>,
     /// Where the model's `ask_user` questions arrive (see [`DeepSeekBackend::with_questions`]).
@@ -60,7 +60,7 @@ impl DeepSeekBackend {
 
     /// The DeepSeek Harness; the binary is `DSH_BIN` else `dsh`.
     pub fn dsh() -> Self {
-        Self::new(jev_shared::infrastructure::env_file::lookup("DSH_BIN").unwrap_or_else(|| "dsh".into()))
+        Self::new(kael_shared::infrastructure::env_file::lookup("DSH_BIN").unwrap_or_else(|| "dsh".into()))
     }
 
     /// A poisoned lock only means an earlier parse panicked; `start` resets the state.
@@ -69,7 +69,7 @@ impl DeepSeekBackend {
     }
 }
 
-/// `DEEPSEEK_API_KEY` when it is set in the environment OR in `~/.jev-router.env`, so a key
+/// `DEEPSEEK_API_KEY` when it is set in the environment OR in `~/.kael.env`, so a key
 /// kept only in that file still reaches the CLI (and the probe agrees).
 pub fn auth_env(lookup: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     lookup(API_KEY_ENV).filter(|v| !v.trim().is_empty()).map(|v| (API_KEY_ENV.to_string(), v)).into_iter().collect()
@@ -98,6 +98,10 @@ impl Backend for DeepSeekBackend {
         true
     }
 
+    fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
+        self.acp().refine_capabilities(capabilities);
+    }
+
     /// `dsh --profile acp` mounts the delegate tool from `session/new`'s `mcpServers`, so the
     /// DeepSeek planner can delegate like Claude and Codex can.
     /// Through ACP's `additionalDirectories`, when `dsh` advertises it.
@@ -122,7 +126,7 @@ impl Backend for DeepSeekBackend {
         self.acp().answer(req, decision).map(|line| line.trim_end_matches('\n').to_string())
     }
 
-    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+    fn question_response(&self, req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
         if let Some(channel) = &self.ask {
             channel.answer(req, answers);
         }
@@ -135,6 +139,10 @@ impl Backend for DeepSeekBackend {
 
     fn has_side_questions(&self) -> bool {
         self.ask.is_some()
+    }
+
+    fn elicitation_response(&self, req: &crate::ElicitationRequest, answer: &crate::ElicitationAnswer) -> Option<String> {
+        self.acp().elicitation_answer(req, answer)
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

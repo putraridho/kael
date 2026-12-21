@@ -21,14 +21,14 @@
 use self::auto::auto_choice;
 use self::pinned::{pin_model, pin_provider};
 use self::task::{effective_task, task_label};
-use jev_catalog::domain::model_table::{
+use kael_catalog::domain::model_table::{
     Allowances, MODEL_CHEAP, MODEL_MID, MODEL_STRONG, ModelSpec, Overrides, TaskType, Usable, chain_with, find, models,
 };
-use jev_judgment::domain::orchestration::Orchestration;
-use jev_judgment::domain::security::Security;
-use jev_judgment::domain::thresholds::TOP_THRESHOLD;
-use jev_judgment::domain::want::ProviderWant;
-use jev_shared::ProviderId;
+use kael_judgment::domain::orchestration::Orchestration;
+use kael_judgment::domain::security::Security;
+use kael_judgment::domain::thresholds::TOP_THRESHOLD;
+use kael_judgment::domain::want::ProviderWant;
+use kael_shared::ProviderId;
 use crate::domain::track_record::TrackRecords;
 use crate::domain::warm_cache::WarmCache;
 
@@ -226,7 +226,7 @@ pub struct RouteInput<'a> {
     pub defer_upgrades: bool,
     /// A bounded quality retry may widen the default task chain to this tier. User chains
     /// stay authoritative; no candidate below this floor may be selected.
-    pub minimum_tier: Option<jev_catalog::domain::model_table::Tier>,
+    pub minimum_tier: Option<kael_catalog::domain::model_table::Tier>,
 }
 
 /// The model for this turn and why, for the `[route]` line.
@@ -295,7 +295,7 @@ pub fn decide(state: &mut RoutingState, input: &RouteInput) -> Result<RouteDecis
     let chain = match input.minimum_tier {
         Some(floor) if input.overrides.get(task).is_none() => {
             let pool: Vec<_> = models().iter().filter(|m| m.routed && !m.very_hard_only && m.tier >= floor).collect();
-            let mut ranked = jev_catalog::domain::evidence::rank(&pool, jev_catalog::domain::evidence::Basis::Task(task), jev_catalog::domain::evidence::Unmeasured::ByTier);
+            let mut ranked = kael_catalog::domain::evidence::rank(&pool, kael_catalog::domain::evidence::Basis::Task(task), kael_catalog::domain::evidence::Unmeasured::ByTier);
             ranked.sort_by_key(|m| (m.tier, state.current.as_ref().is_none_or(|(p, _)| *p != m.provider)));
             ranked
         }

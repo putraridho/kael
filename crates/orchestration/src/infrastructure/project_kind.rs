@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use jev_checks::domain::builtin::Builtin;
-use jev_checks::infrastructure::project_files::keeps;
+use kael_checks::domain::builtin::Builtin;
+use kael_checks::infrastructure::project_files::keeps;
 use serde::Deserialize;
 
 /// A kind of project, by its marker file.
@@ -74,9 +74,9 @@ pub struct Project {
     /// The cheapest command that still catches a broken change: a compile check or a fast,
     /// fail-early test run. `None` when the project has no such command.
     pub quick: Option<String>,
-    /// `jev-code check feature-map` when the project keeps a feature map.
+    /// `kael check feature-map` when the project keeps a feature map.
     pub feature_map: Option<String>,
-    /// `jev-code check comments` when the project bans non-doc `//` comments.
+    /// `kael check comments` when the project bans non-doc `//` comments.
     pub comments: Option<String>,
 }
 
@@ -103,7 +103,7 @@ fn read(dir: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(name)).ok()
 }
 
-/// The command of a check jev-code ships, when the project keeps it.
+/// The command of a check Kael ships, when the project keeps it.
 fn shipped_check(dir: &Path, check: Builtin) -> Option<String> {
     keeps(dir, check).then(|| check.command())
 }
@@ -159,7 +159,7 @@ pub fn detect(dir: &Path) -> Vec<Project> {
 
 #[cfg(test)]
 mod tests {
-    use jev_testkit::temp_folder::Dir;
+    use kael_testkit::temp_folder::Dir;
     use super::*;
 
     fn dir_with(files: &[(&str, &str)]) -> Dir {
@@ -211,8 +211,8 @@ mod tests {
         assert_eq!(detect(d.path())[0].command(Check::FeatureMap), None);
         d.write(".jev/checks", "comments\nfeature-map\n");
         let p = &detect(d.path())[0];
-        assert_eq!(p.command(Check::FeatureMap), Some("jev-code check feature-map"));
-        assert_eq!(p.command(Check::Comments), Some("jev-code check comments"));
+        assert_eq!(p.command(Check::FeatureMap), Some("kael check feature-map"));
+        assert_eq!(p.command(Check::Comments), Some("kael check comments"));
     }
 
     #[test]
@@ -223,8 +223,8 @@ mod tests {
         std::fs::write(d.path().join("scripts").join("feature_map.py"), "").unwrap();
         std::fs::write(d.path().join("scripts").join("comment_policy.py"), "").unwrap();
         let p = &detect(d.path())[0];
-        assert_eq!(p.command(Check::FeatureMap), Some("jev-code check feature-map"));
-        assert_eq!(p.command(Check::Comments), Some("jev-code check comments"));
+        assert_eq!(p.command(Check::FeatureMap), Some("kael check feature-map"));
+        assert_eq!(p.command(Check::Comments), Some("kael check comments"));
     }
 
     #[test]

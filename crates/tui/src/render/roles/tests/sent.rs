@@ -18,7 +18,7 @@ use crate::render::look::Look;
         assert!(long.lines().skip(1).filter(|r| !r.trim().is_empty()).all(|r| strip_ansi(r).starts_with("       word")), "continuations under an empty gutter: {long}");
         let wide = sent_block(&"word ".repeat(40), true, Some("6:27 PM"), ON, 200);
         let first = strip_ansi(wide.lines().next().unwrap_or_default());
-        assert_eq!(first.trim_end().chars().count(), 107, "the stamp sits where the prose ends: {first:?}");
+        assert_eq!(first.trim_end().chars().count(), 199, "the message uses the full available chat width: {first:?}");
         assert_eq!(first.chars().count(), 199, "the band runs the whole chat width");
         let link = sent_block("see https://a.io/x", true, None, ON, 60);
         assert!(link.contains(&lk.link("https://a.io/x")), "{link:?}");

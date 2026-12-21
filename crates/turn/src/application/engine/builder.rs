@@ -5,23 +5,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::domain::effort::EffortSetting;
-use jev_changes::domain::turn_activity::TurnActivity;
+use kael_changes::domain::turn_activity::TurnActivity;
 use crate::application::guards::Guards;
-use jev_approval::application::extension_hooks::Hooks;
-use jev_session::domain::session::Sessions;
-use jev_approval::domain::mode::Mode;
-use jev_orchestration::application::ports::{Checks, QuickChecks};
+use kael_approval::application::extension_hooks::Hooks;
+use kael_session::domain::session::Sessions;
+use kael_approval::domain::mode::Mode;
+use kael_orchestration::application::ports::{Checks, QuickChecks};
 use crate::domain::outcomes::Outcomes;
-use jev_shared::application::deferred::Deferred;
+use kael_shared::application::deferred::Deferred;
 use crate::domain::verify_mode::VerifyMode;
-use jev_orchestration::domain::orchestration_gate::Setup;
-use jev_approval::domain::permission_rule;
-use jev_providers::application::provider_registry::Runtime;
-use jev_judgment::application::judge::Router;
-use jev_routing::domain::decide::{Pin, PinOrigin, RoutingState};
-use jev_routing::domain::sticky::Sticky;
+use kael_orchestration::domain::orchestration_gate::Setup;
+use kael_approval::domain::permission_rule;
+use kael_providers::application::provider_registry::Runtime;
+use kael_judgment::application::judge::Router;
+use kael_routing::domain::decide::{Pin, PinOrigin, RoutingState};
+use kael_routing::domain::sticky::Sticky;
 use super::{Clock, Engine};
-use jev_backend::BackendFactory;
+use kael_backend::BackendFactory;
 use crate::application::ports::{Adapters, GitStatus};
 use crate::application::usage_account::UsageAccount;
 
@@ -35,6 +35,7 @@ impl Engine {
         guards.set_fundings(runtime.fundings.clone());
         let turn_log = host.env("JEV_CODE_LOG").or_else(|| Some(host.state_dir()?.join("code-turns.jsonl").to_string_lossy().into_owned()));
         let allowed_tools = permission_rule::split_rules(&host.env("CODE_ALLOWED_TOOLS").unwrap_or_default());
+        let trial = crate::domain::trial::TrialState::from_setting(host.env(crate::domain::trial::SETTING).as_deref());
         Self {
             mcp_discovery: adapters.mcp_discovery,
             named_mcp: Vec::new(),
@@ -74,6 +75,7 @@ impl Engine {
             sticky: Sticky::default(),
             downgrade_after: 2,
             orchestrate: false,
+            uncensored_model: None,
             orch_setup: None,
             track_changes: true,
             working_tree: None,
@@ -84,6 +86,7 @@ impl Engine {
             images: Vec::new(),
             session_dirs: Vec::new(),
             turn_activity: TurnActivity::default(),
+            turn_started_ms: 0,
             persist: None,
             settings: None,
             git_snapshot: None,
@@ -96,7 +99,17 @@ impl Engine {
             persistent: None,
             allowed_tools,
             quality: super::quality::QualityState::default(),
+            trial,
+            trial_coin: Box::new(super::trial::fresh_draw),
+            turn_trial: Default::default(),
+            surface: Default::default(),
         }
+    }
+
+    /// The front end running this engine (the editor agent says so; the terminal one is the default).
+    pub fn with_surface(mut self, surface: kael_shared::domain::audit::Surface) -> Self {
+        self.surface = surface;
+        self
     }
 
     /// Keep a summary of what each turn changed, for `/diff` and `/undo` (on by default;
@@ -140,19 +153,19 @@ impl Engine {
         self
     }
 
-    /// Start in this mode (the binary reads `CODE_PERMISSION_MODE`).
+    /// Start in this mode (`--mode`, else the last session's, else edit).
     pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
         self
     }
 
-    /// Start with orchestration on or off (the binary reads `JEV_ORCHESTRATE`).
+    /// Start with orchestration on or off (the last session's `/orchestrate`, else on in a session).
     pub fn with_orchestrate(mut self, on: bool) -> Self {
         self.orchestrate = on;
         self
     }
 
-    /// Check each turn's changes by `mode` (the binary reads `JEV_VERIFY`), running the
+    /// Check each turn's changes by `mode` (the last session's `/verify`, else auto), running the
     /// check with `checks` and finding the cheap one with `quick`. Without `checks` nothing
     /// is verified.
     pub fn with_verify(mut self, mode: VerifyMode, checks: Option<Arc<dyn Checks>>, quick: Option<Arc<dyn QuickChecks>>) -> Self {

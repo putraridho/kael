@@ -1,6 +1,5 @@
 use super::*;
-use crate::application::extension_hooks::runner::{kept_text, refusal_for, Ran, STDERR_LIMIT};
-use crate::infrastructure::hook_runner::run_command;
+use crate::application::extension_hooks::runner::{kept_text, run_command, refusal_for, Ran, STDERR_LIMIT};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,14 +26,14 @@ fn a_status_2_pre_tool_hook_refuses_with_what_it_said() {
 fn the_event_arrives_as_json_on_stdin_and_in_the_environment() {
     let dir = temp("payload");
     #[cfg(not(windows))]
-    let run = format!("cat > {0}/stdin.json; echo \"$JEV_HOOK_EVENT:$JEV_HOOK_TOOL\" > {0}/env.txt", dir.display());
+    let run = format!("cat > {0}/stdin.json; echo \"$KAEL_HOOK_EVENT:$KAEL_HOOK_TOOL $JEV_HOOK_EVENT:$JEV_HOOK_TOOL\" > {0}/env.txt", dir.display());
     #[cfg(windows)]
-    let run = format!("more > \"{0}\\stdin.json\"& echo %JEV_HOOK_EVENT%:%JEV_HOOK_TOOL%> \"{0}\\env.txt\"", dir.display());
+    let run = format!("more > \"{0}\\stdin.json\"& echo %KAEL_HOOK_EVENT%:%KAEL_HOOK_TOOL% %JEV_HOOK_EVENT%:%JEV_HOOK_TOOL%> \"{0}\\env.txt\"", dir.display());
     let h = hooks_with(&dir, &serde_json::json!({"hooks":[{"event":"post_tool","run":run}]}).to_string());
     assert_eq!(h.run(Event::PostTool, Some("Edit"), Some("src/a.rs")), Outcome::default());
     let stdin = std::fs::read_to_string(dir.join("stdin.json")).unwrap();
     assert!(stdin.contains(r#""event":"post_tool""#) && stdin.contains(r#""tool":"Edit""#) && stdin.contains("src/a.rs"), "{stdin}");
-    assert_eq!(std::fs::read_to_string(dir.join("env.txt")).unwrap().trim(), "post_tool:Edit");
+    assert_eq!(std::fs::read_to_string(dir.join("env.txt")).unwrap().trim(), "post_tool:Edit post_tool:Edit");
 }
 
 #[test]
@@ -118,4 +117,19 @@ async fn the_async_helper_returns_the_refusal() {
     let out = refusal_for(&h, "Bash", "ls").await.unwrap();
     assert!(out.refused.unwrap().contains("refused by the hook"));
     assert!(refusal_for(&Arc::new(Hooks::none(&dir)), "Bash", "ls").await.is_none());
+}
+
+#[test]
+fn a_needs_you_hook_is_read_and_runs_for_its_tool() {
+    let dir = temp("needs-you");
+    #[cfg(not(windows))]
+    let run = format!("cat > {0}/stdin.json", dir.display());
+    #[cfg(windows)]
+    let run = format!("more > \"{0}\\stdin.json\"", dir.display());
+    let h = hooks_with(&dir, &serde_json::json!({"hooks":[{"event":"needs_you","tool":"Bash","run":run}]}).to_string());
+    assert_eq!(h.run(Event::NeedsYou, Some("Edit"), Some("w1: Edit a.rs")), Outcome::default());
+    assert!(!dir.join("stdin.json").exists(), "a hook for Bash does not run for an Edit");
+    assert_eq!(h.run(Event::NeedsYou, Some("Bash"), Some("w2: Bash rm -rf target")), Outcome::default());
+    let stdin = std::fs::read_to_string(dir.join("stdin.json")).unwrap();
+    assert!(stdin.contains(r#""event":"needs_you""#) && stdin.contains("w2: Bash rm -rf target"), "{stdin}");
 }

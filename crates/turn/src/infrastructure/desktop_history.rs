@@ -4,12 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use jev_session::infrastructure::session_db::{Cursor, Summary};
-use jev_session::application::session_library::marks::{self, Mark};
-use jev_session::domain::session_meta::clean_tag;
-use jev_session::infrastructure::session_file::{self, DbSessions};
-use jev_shared::infrastructure::jsonl_log as log;
-use jev_shared::ProviderId;
+use kael_session::infrastructure::session_db::{Cursor, Summary};
+use kael_session::application::session_library::marks::{self, Mark};
+use kael_session::domain::session_meta::clean_tag;
+use kael_session::infrastructure::session_file::{self, DbSessions};
+use kael_shared::infrastructure::jsonl_log as log;
+use kael_shared::ProviderId;
 
 use crate::application::engine::Engine;
 
@@ -49,7 +49,7 @@ pub struct SavedTurn {
     /// Whether the turn was answered.
     pub ok: bool,
     /// When it was asked, how long it took and its route line; zero and empty when unknown.
-    pub shown: jev_session::domain::turn_record::TurnShown,
+    pub shown: kael_session::domain::turn_record::TurnShown,
     /// A note kept for the models (an undo, a rollback from outside), not something asked.
     pub note: bool,
 }
@@ -159,13 +159,13 @@ pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
     engine.sessions.log().iter().map(saved_turn).collect()
 }
 
-/// The turns another jev-code saved into the session `engine` holds since it last read it,
+/// The turns another kael saved into the session `engine` holds since it last read it,
 /// oldest first, now part of it (see [`Engine::follow`]); `None` when nothing changed.
 pub fn follow_session(engine: &mut Engine) -> Option<Vec<SavedTurn>> {
     engine.follow().map(|came| came.iter().map(saved_turn).collect())
 }
 
-fn saved_turn(r: &jev_session::domain::turn_record::TurnRecord) -> SavedTurn {
+fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
     SavedTurn {
         prompt: r.prompt.clone(),
         provider: r.provider,
@@ -177,7 +177,6 @@ fn saved_turn(r: &jev_session::domain::turn_record::TurnRecord) -> SavedTurn {
         note: r.is_note(),
     }
 }
-
 /// The person names the session `engine` holds (shown in every history list), or with `None`
 /// takes the name away so it is named automatically again; saved at once.
 pub fn name_session(engine: &mut Engine, name: Option<&str>) {
@@ -188,10 +187,10 @@ pub fn name_session(engine: &mut Engine, name: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_session::domain::saved_session::SavedSession;
-    use jev_session::domain::session::Sessions;
-    use jev_session::domain::turn_record::TurnRecord;
-    use jev_session::infrastructure::session_file::{new_session_file, project_key, save as save_session};
+    use kael_session::domain::saved_session::SavedSession;
+    use kael_session::domain::session::Sessions;
+    use kael_session::domain::turn_record::TurnRecord;
+    use kael_session::infrastructure::session_file::{new_session_file, project_key, save as save_session};
 
     fn save(state: &Path, project: &Path, prompt: &str, saved_ms: u64) -> PathBuf {
         let mut sessions = Sessions::new();
@@ -211,8 +210,8 @@ mod tests {
 
     #[test]
     fn every_folder_s_sessions_are_listed_newest_first_a_page_at_a_time() {
-        let state = jev_testkit::temp_folder::Dir::new();
-        let (a, b) = (jev_testkit::temp_folder::Dir::new(), jev_testkit::temp_folder::Dir::new());
+        let state = kael_testkit::temp_folder::Dir::new();
+        let (a, b) = (kael_testkit::temp_folder::Dir::new(), kael_testkit::temp_folder::Dir::new());
         save(state.path(), a.path(), "Old question", 1_000);
         let newer = save(state.path(), b.path(), "Fix the flaky test", 2_000_000_000_000);
         save(state.path(), b.path(), "Middle one", 1_000_000_000_000);
@@ -231,8 +230,8 @@ mod tests {
 
     #[test]
     fn marks_pin_tag_and_archive_a_session_in_the_shared_store() {
-        let state = jev_testkit::temp_folder::Dir::new();
-        let project = jev_testkit::temp_folder::Dir::new();
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
         let key = save(state.path(), project.path(), "Port the gateway", 1_000);
         mark_chat_in(state.path(), &key, &Mark::Pin(true)).unwrap();
         mark_chat_in(state.path(), &key, &Mark::Tag("#Gateway".into())).unwrap();

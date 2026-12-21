@@ -11,7 +11,7 @@ use crate::domain::undo_report::UndoError;
 use crate::infrastructure::git_working_tree::{diff_text, snapshot, summarize};
 use crate::test_support::{fake_turn, files_by_path, repo, Scratch};
 use crate::domain::snapshot::{RepoState, Snapshot};
-use jev_testkit::git_repo::git as run_git;
+use kael_testkit::git_repo::git as run_git;
 
 #[test]
 fn a_snapshot_lists_untracked_files_skips_ignored_ones_and_touches_nothing() {

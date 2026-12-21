@@ -124,7 +124,7 @@ async fn run_child(
     let mut child = cmd.spawn().map_err(|e| spawn_failure(&program, cmd.as_std().get_current_dir(), &e))?;
     let mut group = GroupKill(if cfg!(unix) { child.id() } else { None });
     let stdout = child.stdout.take().ok_or_else(|| other(format!("`{program}` gave no stdout")))?;
-    let mut feed = StdinFeed::start(child.stdin.take(), backend.stdin_payload(req), backend.interactive());
+    let mut feed = StdinFeed::start(child.stdin.take(), backend.stdin_payload(req), backend.interactive() || backend.steerable());
     let stderr = collect_stderr(child.stderr.take());
 
     let mut plan = None;

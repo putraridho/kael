@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::model_table::{default_chain, find, models, ModelSpec, TaskType, Tier};
-use jev_shared::ProviderId::{Claude, Codex, Gemini, Grok};
+use kael_shared::ProviderId::{Claude, Codex, Gemini, Grok};
 
 mod data;
 mod ranking;

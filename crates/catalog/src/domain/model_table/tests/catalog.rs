@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn model_ids_are_unique_and_chains_resolve() {
-    let mut ids: Vec<_> = models().iter().map(|m| m.id).collect();
-    ids.sort();
+    let mut ids: Vec<_> = models().iter().map(|m| (m.provider, m.id)).collect();
+    ids.sort_by_key(|(p, id)| (p.as_str(), *id));
     ids.dedup();
     assert_eq!(ids.len(), models().len());
     for t in TaskType::ALL {
@@ -87,10 +87,10 @@ fn very_hard_only_models_need_very_hard() {
 }
 
 #[test]
-fn allowed_for_blocks_security_on_deepseek_and_grok_for_every_task() {
+fn allowed_for_blocks_security_on_deepseek_grok_and_uncensored_hosts_for_every_task() {
     for spec in models() {
         for t in TaskType::ALL {
-            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok);
+            let blocked = t == TaskType::Security && matches!(spec.provider, DeepSeek | Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt);
             assert_eq!(allowed_for(t, spec), !blocked, "{t} {}", spec.id);
         }
     }
@@ -134,7 +134,7 @@ fn each_routing_off_rung_holds_its_tier_from_every_provider_that_has_one() {
         let expected: std::collections::HashSet<_> =
             models().iter().filter(|s| s.tier == tier && s.routed && !s.very_hard_only).map(|s| s.provider).collect();
         let expected: std::collections::HashSet<_> = match tier {
-            Tier::Top => expected.into_iter().filter(|p| !matches!(p, ProviderId::DeepSeek | ProviderId::Grok)).collect(),
+            Tier::Top => expected.into_iter().filter(|p| !matches!(p, ProviderId::DeepSeek | ProviderId::Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt)).collect(),
             _ => expected,
         };
         assert_eq!(providers, expected, "{tier:?}");
@@ -145,4 +145,28 @@ fn each_routing_off_rung_holds_its_tier_from_every_provider_that_has_one() {
 fn only_deepseek_v4_pro_is_blind_to_attached_images() {
     let blind: Vec<&str> = models().iter().filter(|m| !sees_images(m)).map(|m| m.id).collect();
     assert_eq!(blind, ["deepseek-v4-pro"]);
+}
+
+#[test]
+fn gemini_helium_is_routed_beside_hydrogen_and_ranks_by_its_own_evidence() {
+    use crate::domain::evidence::{measured, Basis};
+    let helium = find(Gemini, "gemini-helium").expect("Helium is in the catalog");
+    assert_eq!((helium.tier, helium.routed, helium.only_when_listed), (Tier::Everyday, true, false));
+    for t in [TaskType::Unclear, TaskType::Docs, TaskType::Explain] {
+        assert!(measured(helium, Basis::Task(t)).is_some(), "its Intelligence Index of 55 counts for {t}");
+    }
+    for t in [TaskType::Feature, TaskType::Frontend, TaskType::SimpleEdit] {
+        assert!(measured(helium, Basis::Task(t)).is_none(), "no coding figure for Helium yet, so {t} has it unmeasured");
+    }
+    for t in [TaskType::Feature, TaskType::Unclear, TaskType::Docs, TaskType::Explain] {
+        let chain = default_chain(t, false);
+        let at = |id: &str| chain.iter().position(|s| s.id == id).unwrap_or_else(|| panic!("{id} not in the {t} chain"));
+        assert!(at("gemini-4-hydrogen") < at("gemini-helium"), "Hydrogen comes first for {t} while both are listed");
+    }
+}
+
+#[test]
+fn gpt_5_6_sol_and_terra_are_gone_and_luna_stays_superseded() {
+    assert!(find(Codex, "gpt-5.6-sol").is_none() && find(Codex, "gpt-5.6-terra").is_none(), "retired from Codex on 2026-12-23");
+    assert!(find(Codex, "gpt-5.6-luna").is_some_and(|m| !m.routed));
 }

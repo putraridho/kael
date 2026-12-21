@@ -1,6 +1,6 @@
 //! Owns the mapping from the doctor's report to its screen. Must not run any check.
 
-use jev_doctor::domain::diagnose as doctor;
+use kael_doctor::domain::diagnose as doctor;
 use crate::render as uifmt;
 use crate::render::{DoctorItem, Style};
 
@@ -18,7 +18,7 @@ fn doctor_item(c: &doctor::Check) -> DoctorItem {
     }
 }
 
-/// Whether the report has a Problem: the `jev-code doctor` exit code is 1 then.
+/// Whether the report has a Problem: the `kael doctor` exit code is 1 then.
 pub fn has_problem(report: &doctor::Report) -> bool {
     report.checks.iter().any(|c| c.severity == doctor::Severity::Problem)
 }

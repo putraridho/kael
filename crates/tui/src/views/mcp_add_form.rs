@@ -22,7 +22,7 @@
 //! adds the server, Esc cancels. The name fills itself in from what was pasted until typed.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use jev_backend::infrastructure::mcp_project_file::{parse_env, valid_name, McpSpec};
+use kael_backend::infrastructure::mcp_project_file::{parse_env, valid_name, McpSpec};
 
 use crate::input::editor::Editor;
 use crate::render::display_width;

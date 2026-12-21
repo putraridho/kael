@@ -46,7 +46,7 @@ fn a_short_follow_up_continues_and_anything_unrecognised_is_unclear() {
 }
 
 /// How the rules agree with Jev on a labelled set, by route group. Run with
-/// `JEV_LOCAL_JUDGE_DATA=<dir of *.jsonl> cargo test -p jev-judgment local_judge_agreement -- --ignored --nocapture`.
+/// `JEV_LOCAL_JUDGE_DATA=<dir of *.jsonl> cargo test -p kael-judgment local_judge_agreement -- --ignored --nocapture`.
 /// Each row needs `id`, `prompt` and Jev's `task`; only counts are printed, never a prompt.
 #[test]
 #[ignore = "needs a labelled data set"]
@@ -88,7 +88,7 @@ fn local_judge_agreement() {
 }
 
 /// The local rules over real gateway prompts, against the Claude tier Jev picked for each.
-/// Run with `JEV_LOCAL_JUDGE_PROMPTS=<gateway.jsonl> cargo test -p jev-judgment
+/// Run with `JEV_LOCAL_JUDGE_PROMPTS=<gateway.jsonl> cargo test -p kael-judgment
 /// local_judge_on_gateway_prompts -- --ignored --nocapture`. Prints counts only, never a prompt.
 #[test]
 #[ignore = "needs the user's gateway log"]

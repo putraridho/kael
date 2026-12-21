@@ -1,7 +1,7 @@
 //! Held-out agreement counts; never print private prompts.
 use std::collections::BTreeMap;
-use jev_catalog::domain::model_table::TaskType;
-use jev_judgment::domain::{classifier::{Model, Thresholds}, local_judge};
+use kael_catalog::domain::model_table::TaskType;
+use kael_judgment::domain::{classifier::{Model, Thresholds}, local_judge};
 use super::data::Row;
 
 pub fn group(task: TaskType) -> &'static str {
@@ -22,7 +22,7 @@ pub fn report(name: &str, rows: &[Row], model: &Model) {
                 let thresholds = if method == "model_raw" { Thresholds { confidence: 0.0, margin: 0.0 } } else { Thresholds::default() };
                 model.predict_with(&row.prompt, thresholds).map(|p| p.task)
             };
-            let predicted = if jev_judgment::domain::security::security_level(&row.prompt) == jev_judgment::domain::security::Security::Strong { Some(TaskType::Security) } else { predicted };
+            let predicted = if kael_judgment::domain::security::security_level(&row.prompt) == kael_judgment::domain::security::Security::Strong { Some(TaskType::Security) } else { predicted };
             let got = predicted.map_or("abstain", group);
             *matrix.entry((group(row.task), got)).or_insert(0usize) += 1;
             if row.task == TaskType::Security && predicted != Some(TaskType::Security) { security_misses += 1; }

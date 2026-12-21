@@ -4,13 +4,13 @@ use super::{check, steps, Check, EnvFileFacts, Severity};
 
 pub(super) fn git_check(in_repo: Option<bool>) -> Option<Check> {
     Some(match in_repo? {
-        true => check("git-repo", "This folder is a git repository", Severity::Ok, "Codex and Gemini will run here; /undo and the change summary work.", Vec::new()),
+        true => check("git-repo", "This folder is a git repository", Severity::Ok, "Every provider can run here, and /undo and the change summary work.", Vec::new()),
         false => check(
             "git-repo",
-            "This folder is not a git repository",
+            "This folder is not set up for change tracking (git)",
             Severity::Warn,
-            "Codex and Gemini refuse non-git or untrusted folders, and /undo and the change summary need git.",
-            steps(&["git init", "or start the router from inside a git repository"]),
+            "Kael still works here. Codex and Gemini skip this folder, so Kael uses another provider, and /undo and the change summary are unavailable.",
+            steps(&["Optional: run `git init` in this folder to turn on /undo and change summaries", "or open Kael from inside a project folder that already uses git"]),
         ),
     })
 }
@@ -23,7 +23,7 @@ pub(super) fn state_dir_check(writable: Option<bool>) -> Option<Check> {
             "State directory is not writable",
             Severity::Warn,
             "Logs, cooldowns and saved sessions need it; without it they are lost between runs.",
-            steps(&["mkdir -p ~/.local/state/jev-router", "chmod u+rwx ~/.local/state/jev-router"]),
+            steps(&["mkdir -p ~/.local/state/kael", "chmod u+rwx ~/.local/state/kael"]),
         ),
     })
 }

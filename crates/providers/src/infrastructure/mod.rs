@@ -12,4 +12,7 @@ pub mod probe_facts;
 pub mod probe_host;
 pub mod readiness_facts;
 pub mod readiness_file;
+pub mod switches_file;
+pub mod uncensored_catalog;
+pub mod uncensored_route;
 mod probe_wire;

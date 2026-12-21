@@ -1,8 +1,8 @@
 use super::*;
-use jev_catalog::domain::model_table::{default_chain, find, Tier};
+use kael_catalog::domain::model_table::{default_chain, find, Tier};
 
 fn spec(id: &str) -> &'static ModelSpec {
-    jev_catalog::domain::model_table::models().iter().find(|m| m.id == id).unwrap()
+    kael_catalog::domain::model_table::models().iter().find(|m| m.id == id).unwrap()
 }
 
 fn rec(accepted: u32, verified: u32, tokens: Option<u64>) -> TrackRecord {
@@ -45,7 +45,7 @@ fn the_interval_is_wide_for_few_samples_and_narrow_for_many() {
 /// Two adjacent models of one tier in the Feature chain.
 fn pair() -> (Vec<&'static ModelSpec>, &'static str, &'static str) {
     let chain = default_chain(TaskType::Feature, false);
-    let i = (0..chain.len() - 1).find(|i| chain[*i].tier == chain[*i + 1].tier).expect("a same-tier pair");
+    let i = (0..chain.len() - 1).find(|i| chain[*i].tier == chain[*i + 1].tier && chain[*i].id != chain[*i + 1].id).expect("a same-tier pair");
     (chain.clone(), chain[i].id, chain[i + 1].id)
 }
 

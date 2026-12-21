@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use jev_changes::domain::undo_report::UndoError;
+use kael_changes::domain::undo_report::UndoError;
 
 /// What rewinding to just before a logged turn would do.
 #[derive(Debug, Clone, PartialEq, Eq)]

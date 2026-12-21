@@ -77,16 +77,25 @@ pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> String {
         }
         return truncate_to_width(&format!("{word}   {}", th.warning(text)), w);
     }
-    let keys: &[(&str, &str)] = if app.menu.is_some() {
-        &[]
+    let to_workers = app.fullscreen && app.editor.is_empty() && !app.workers.is_empty() && app.worker_view.is_none();
+    let mut keys: Vec<(&str, &str)> = if app.menu.is_some() {
+        Vec::new()
     } else if shell {
-        &[("Enter", "run"), ("⌫", "on empty: back to chat")]
+        vec![("Enter", "run"), ("⌫", "on empty: back to chat")]
+    } else if app.team_selected().is_some() {
+        vec![("↑↓", "move"), ("Enter", "open"), ("Esc", "back")]
     } else if app.working.is_some() {
-        &[("Enter", "queue"), ("Shift+Tab", "mode")]
+        vec![("Enter", "queue"), ("Shift+Tab", "mode")]
     } else {
-        &[("Shift+Tab", "mode"), ("Ctrl+P", "commands"), ("?", "keys")]
+        vec![("Shift+Tab", "mode"), ("Ctrl+P", "commands"), ("?", "keys")]
     };
-    let left = format!("{word}   {}", lk.faint(&doing(app, w, shell)));
+    if to_workers && !shell && app.menu.is_none() && app.team_selected().is_none() {
+        keys.insert(0, ("←", "workers"));
+    }
+    let keys = keys.as_slice();
+    let needing = super::side_panel::needing(app);
+    let waiting = if needing > 0 && app.fullscreen { format!("   {}", lk.decide(&format!("⚑ {needing} need you"))) } else { String::new() };
+    let left = format!("{word}{waiting}   {}", lk.faint(&doing(app, w, shell)));
     let left_w = display_width(&left);
     let right = th.keys(keys, w.saturating_sub(left_w.min(display_width(&word) + 16) + 3));
     spread(&left, &right, w)

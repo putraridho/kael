@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
 use super::session_name::{legacy_source, NameSource, SessionName};
 use super::turn_record::{TurnRecord, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// The conversation as the router saw it, plus what each provider's own CLI
 /// session has lived through. `seen` is a prefix length into `log`: a provider has

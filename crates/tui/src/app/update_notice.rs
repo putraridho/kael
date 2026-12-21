@@ -1,5 +1,5 @@
 //! The passive update check: at the start of an interactive session, tell the person when a
-//! newer jev-code is waiting, so they know to run `/update`.
+//! newer Kael is waiting, so they know to run `/update`.
 //!
 //! It asks the update source ([`self_update::Source`]: the newest GitHub release, or a
 //! checkout's upstream by `git fetch`) on a background thread, so the banner never waits for the network. The network is asked at most once a day:
@@ -77,7 +77,7 @@ pub fn newer_version(facts: &Facts, running: &str) -> Option<String> {
 
 /// The line shown to the person.
 pub fn notice(newer: &str, running: &str) -> String {
-    format!("jev-code {newer} is available (you have {running}): run /update")
+    format!("Kael {newer} is available (you have {running}): run /update")
 }
 
 /// ssh must not ask for a passphrase on the session's terminal. Left alone when the person
@@ -116,7 +116,7 @@ fn look(source: &self_update::Source, running: &str) -> Option<Option<String>> {
 /// background thread. Returns at once. Notices go through the console, which holds them for
 /// the prompt, so they never land inside a turn's output or the line being typed.
 pub fn start(state_dir: Option<&Path>, console: &Console, now_ms: u64) {
-    if !enabled(jev_shared::infrastructure::env_file::lookup("JEV_UPDATE_CHECK").as_deref()) {
+    if !enabled(kael_shared::infrastructure::env_file::lookup("JEV_UPDATE_CHECK").as_deref()) {
         return;
     }
     let (Some(state_dir), Ok(source)) = (state_dir, self_update::source()) else { return };
@@ -132,7 +132,7 @@ pub fn start(state_dir: Option<&Path>, console: &Console, now_ms: u64) {
     let (console, state_dir) = (console.clone(), state_dir.to_path_buf());
     std::thread::spawn(move || {
         let Some(newer) = look(&source, running) else { return };
-        let _ = jev_shared::infrastructure::private_file::write_atomic(&cache_path(&state_dir), &Cache { checked_ms: now_ms, newer: newer.clone() }.render());
+        let _ = kael_shared::infrastructure::private_file::write_atomic(&cache_path(&state_dir), &Cache { checked_ms: now_ms, newer: newer.clone() }.render());
         if let Some(newer) = newer.filter(|n| announced.as_ref() != Some(n)) {
             console.notify(&notice(&newer, running));
         }
@@ -202,6 +202,6 @@ mod tests {
 
     #[test]
     fn the_notice_names_both_versions_and_the_command() {
-        assert_eq!(notice("1.12.0", "1.11.12"), "jev-code 1.12.0 is available (you have 1.11.12): run /update");
+        assert_eq!(notice("1.12.0", "1.11.12"), "Kael 1.12.0 is available (you have 1.11.12): run /update");
     }
 }

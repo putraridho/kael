@@ -43,7 +43,7 @@ async fn scenarios() -> Vec<Ran> {
     ran.push(finish("full", &rig));
 
     let rig = Rig::new("orchestrated", jev_answers).await;
-    let brief = r#""messages":[{"role":"user","content":"build the feature <jev-orchestrate>plan, delegate, review</jev-orchestrate>"}]"#;
+    let brief = r#""messages":[{"role":"user","content":"build the feature <kael-orchestrate>plan, delegate, review</kael-orchestrate>"}]"#;
     rig.send("s-orch", Some("p1"), "main", &format!(r#"{{"model":"jev-code",{brief}}}"#)).await;
     ran.push(finish("orchestrated", &rig));
 

@@ -28,6 +28,9 @@ fn a_worker_runs_read_only_and_project_commands_inside_its_folder() {
         "git status && find . -name '*.rs'",
         "node --version",
         "cargo --version",
+        "RUSTFLAGS=\"-D warnings\" cargo test -p kael-turn infrastructure::audit_export::stream",
+        "RUSTFLAGS=\"-D warnings\" cargo test -p kael-turn domain::audit_export::schema && RUSTFLAGS=\"-D warnings\" cargo test -p kael-turn infrastructure::audit_export::encode",
+        "rg -n \"/audit|audit\\.jsonl|kael \" docs/guide.md | head -n 40",
     ] {
         assert!(worker_may_run(command), "{command}");
     }
@@ -64,6 +67,10 @@ fn a_worker_never_commits_uses_the_network_or_runs_what_a_person_must_allow() {
         "node --version x",
         "git status && git commit -m x",
         "rg foo && git add .",
+        "LD_PRELOAD=./x.so cargo test",
+        "PATH=/tmp cargo test",
+        "rg -e foo /etc",
+        "rg --files /etc",
     ] {
         assert!(!worker_may_run(command), "{command}");
     }
@@ -139,6 +146,40 @@ fn a_filter_that_writes_a_file_and_a_cd_that_leaves_the_worktree_stay_refused() 
         "cd turnout && cargo test | sort -o out",
         "cd turnout && curl https://example.com",
         "cd turnout; git add .",
+    ] {
+        assert!(!worker_may_run(command), "{command}");
+    }
+}
+
+#[test]
+fn a_worker_runs_the_projects_python_tests_but_not_arbitrary_python() {
+    for command in [
+        "python3 -m pytest",
+        "python3 -m pytest -q",
+        "python3 -m pytest -q tests/test_money.py",
+        "python3 -m pytest -q 2>&1 | tail -15",
+        "python -m pytest -x",
+        "python3.12 -m pytest",
+        "pytest -q",
+        "pytest tests/test_report.py -k total",
+        "python3 -m unittest discover",
+        "cd backend && python3 -m pytest -q",
+    ] {
+        assert!(worker_may_run(command), "{command}");
+    }
+    for command in [
+        "python3 -c 'import os; os.system(\"id\")'",
+        "python3 -m http.server",
+        "python3 -m pip install x",
+        "python3 -m pytest -p evil_plugin",
+        "pytest -pevil",
+        "python3 -m pytest /etc",
+        "python3 /tmp/x.py",
+        "python3 tests/run.py",
+        "python3 ../x.py",
+        "python3 script",
+        "python3 -S x.py",
+        "python3",
     ] {
         assert!(!worker_may_run(command), "{command}");
     }

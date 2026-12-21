@@ -9,8 +9,8 @@
 //! floor, the hard rules, quota steering and a pin have decided what is allowed (see
 //! `decide::stickiness`); it never widens that set.
 
-use jev_shared::domain::wording::{human_count, human_duration};
-use jev_shared::{ProviderId, Usage};
+use kael_shared::domain::wording::{human_count, human_duration};
+use kael_shared::{ProviderId, Usage};
 
 use super::cache_facts::{ ttl_of, Basis, CacheFacts, CacheKey, Ttl };
 
@@ -66,7 +66,8 @@ impl WarmCache {
             (
                 read
                     .saturating_add(u64::from(usage.cache_written_tokens.unwrap_or(0)))
-                    .min(usage.input_tokens),
+                    .min(usage.input_tokens)
+                    .min(usage.context_tokens.unwrap_or(u64::MAX)),
                 Basis::Observed,
             )
         } else {
@@ -225,12 +226,19 @@ mod tests {
         let cold = WarmCache::after_turn(&key(ProviderId::Codex), &usage(50_000, 0), 0, None);
         assert_eq!(cold.tokens, 0, "counters say nothing was cached");
         let unreported = Usage {
-            measurement: jev_shared::Measurement::Unavailable,
+            measurement: kael_shared::Measurement::Unavailable,
             context_tokens: Some(30_000),
             ..Usage::default()
         };
         let guess = WarmCache::after_turn(&key(ProviderId::Codex), &unreported, 0, None);
         assert_eq!((guess.tokens, guess.tokens_basis), (30_000, Basis::Assumed), "a guess says so");
+    }
+
+    #[test]
+    fn cumulative_reads_do_not_inflate_a_single_cached_prefix() {
+        let usage = Usage { context_tokens: Some(100_000), ..usage(2_000_000, 1_500_000) };
+        let cache = WarmCache::after_turn(&key(ProviderId::Codex), &usage, 0, None);
+        assert_eq!(cache.tokens, 100_000);
     }
 
     #[test]
@@ -287,7 +295,7 @@ mod tests {
             "{note}"
         );
         let unreported = Usage {
-            measurement: jev_shared::Measurement::Unavailable,
+            measurement: kael_shared::Measurement::Unavailable,
             context_tokens: Some(30_000),
             ..Usage::default()
         };

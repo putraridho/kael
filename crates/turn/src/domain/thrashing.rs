@@ -1,7 +1,7 @@
 //! Repeated failed edits or project checks justify one stronger attempt. Search failures,
 //! unknown tools, and overlapping calls have no reliable attribution and never trigger it.
 
-use jev_changes::domain::turn_activity::TurnActivity;
+use kael_changes::domain::turn_activity::TurnActivity;
 use super::turn_check::is_project_check;
 
 #[derive(Clone, Copy)]

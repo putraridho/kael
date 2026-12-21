@@ -1,6 +1,6 @@
-//! The Jitera AI Controller can serve a different model than the one jev-code asked for, and
+//! The Jitera AI Controller can serve a different model than the one Kael asked for, and
 //! says so in the reply: `AI Controller switched to **<served>** (requested <requested>).`
-//! This reads that notice, so jev-code can show the model that really answered and stop
+//! This reads that notice, so Kael can show the model that really answered and stop
 //! routing the next turns to a backend that ignores the model it was given.
 
 /// A model the backend served instead of the one requested.

@@ -3,7 +3,7 @@
 //! [`crate::command`] so that file only gains one variant; the names, help text and
 //! completion are in the command table in [`crate::render`], like every other command.
 
-use jev_approval::domain::profile::Profile;
+use kael_approval::domain::profile::Profile;
 use crate::render as uifmt;
 
 /// How many audit entries `/audit` shows when no number is given.
@@ -60,7 +60,7 @@ pub fn parse(head: &str, rest: &str) -> Option<ExtCmd> {
         },
         "/profile" => match (arg, extra) {
             (None, _) => ExtCmd::Profile(None),
-            (Some(name), false) => name.parse().map_or_else(|e: jev_approval::domain::profile::UnknownProfile| ExtCmd::Invalid(e.to_string()), |p| ExtCmd::Profile(Some(p))),
+            (Some(name), false) => name.parse().map_or_else(|e: kael_approval::domain::profile::UnknownProfile| ExtCmd::Invalid(e.to_string()), |p| ExtCmd::Profile(Some(p))),
             _ => usage(head),
         },
         "/team" | "/history" | "/bench" | "/health" if arg.is_some() => usage(head),

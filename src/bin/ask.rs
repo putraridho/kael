@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
 
-use jev_router::backend::{self, ProviderId, TurnRequest};
-use jev_router::backend::infrastructure::outcome_wire as turnlog;
+use kael::backend::{self, ProviderId, TurnRequest};
+use kael::backend::infrastructure::outcome_wire as turnlog;
 
 const DEFAULT_IDLE_SECS: u64 = 600;
 
@@ -30,7 +30,8 @@ fn usage_error(msg: &str) -> ExitCode {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    jev_router::shared::infrastructure::platform::ensure_home();
+    kael::shared::infrastructure::platform::ensure_home();
+    kael::shared::infrastructure::env_file::apply_kael_names();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [provider, model, dir] = args.as_slice() else { return usage_error("expected 3 arguments") };
     let id: ProviderId = match provider.parse() {
@@ -44,9 +45,9 @@ async fn main() -> ExitCode {
     if tokio::io::stdin().read_to_string(&mut prompt).await.is_err() || prompt.trim().is_empty() {
         return usage_error("the prompt on stdin is empty or not UTF-8");
     }
-    let req = TurnRequest { dir: dir.into(), model: model.clone(), prompt, images: vec![], session_id: None, mode: Default::default(), trust_project_settings: jev_router::approval::application::extension_hooks::trust::project_settings_trusted(std::path::Path::new(&dir)), extra_dirs: vec![] };
+    let req = TurnRequest { dir: dir.into(), model: model.clone(), prompt, images: vec![], session_id: None, mode: Default::default(), trust_project_settings: kael::approval::application::extension_hooks::trust::project_settings_trusted(std::path::Path::new(&dir)), extra_dirs: vec![] };
     let started = Instant::now();
-    let result = backend::run_turn(&*jev_router::providers::infrastructure::backend_factory::backend_for(id), &req, idle_from_env(), &mut |_| {}).await;
+    let result = backend::run_turn(&*kael::providers::infrastructure::backend_factory::backend_for(id), &req, idle_from_env(), &mut |_| {}).await;
     let wall_ms = started.elapsed().as_millis() as u64;
     println!("{}", turnlog::ask_json(id.as_str(), model, &result, wall_ms));
     ExitCode::SUCCESS

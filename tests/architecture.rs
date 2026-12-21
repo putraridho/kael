@@ -317,7 +317,7 @@ fn module_path(path: &Path) -> Vec<String> {
 }
 
 /// The tokens of a file in context `ctx` with every path made absolute the way the rules read
-/// them: `crate::x` (this crate) becomes `crate::<ctx>::x`, and `jev_<other>` (another context's
+/// them: `crate::x` (this crate) becomes `crate::<ctx>::x`, and `kael_<other>` (another context's
 /// crate) becomes `crate::<other>`.
 fn normalize(tokens: Vec<Token>, ctx: &str) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
@@ -328,7 +328,7 @@ fn normalize(tokens: Vec<Token>, ctx: &str) -> Vec<Token> {
             out.push(token.clone());
             out.push(Token { text: "::".into(), line });
             out.push(Token { text: ctx.into(), line });
-        } else if let Some(other) = token.text.strip_prefix("jev_").filter(|name| *name == "testkit" || EDGES.iter().any(|(context, _)| context == name)) {
+        } else if let Some(other) = token.text.strip_prefix("kael_").filter(|name| *name == "testkit" || EDGES.iter().any(|(context, _)| context == name)) {
             out.push(Token { text: "crate".into(), line });
             out.push(Token { text: "::".into(), line });
             out.push(Token { text: other.into(), line });
@@ -640,11 +640,11 @@ fn crate_dependencies_follow_the_context_map() {
         let mut section = String::new();
         for line in manifest.lines().map(str::trim) {
             if line.starts_with('[') { section = line.to_owned(); continue; }
-            let Some(dep) = line.split_whitespace().next().and_then(|word| word.strip_prefix("jev-")) else { continue };
+            let Some(dep) = line.split_whitespace().next().and_then(|word| word.strip_prefix("kael-")) else { continue };
             if section == "[dependencies]" {
-                assert!(allowed.contains(&dep), "crates/{context}/Cargo.toml depends on jev-{dep}, which the context map does not allow");
+                assert!(allowed.contains(&dep), "crates/{context}/Cargo.toml depends on kael-{dep}, which the context map does not allow");
             } else if section == "[dev-dependencies]" {
-                assert!(dep == "testkit" || allowed.contains(&dep), "crates/{context}/Cargo.toml dev-depends on jev-{dep}, which the context map does not allow");
+                assert!(dep == "testkit" || allowed.contains(&dep), "crates/{context}/Cargo.toml dev-depends on kael-{dep}, which the context map does not allow");
             }
         }
     }

@@ -16,7 +16,7 @@
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use jev_changes::domain::diff_parse::FileDiff;
+use kael_changes::domain::diff_parse::FileDiff;
 
 use crate::render::diffview::{by_turn, changes_title, file_body, file_list, ChangesView, DiffOpts, Layout, TurnRow};
 use crate::render::look::{dashed, keys, Look};
@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use crate::render::{strip_ansi, Style};
     use crate::views::interactive::plain;
-    use jev_changes::domain::diff_parse::parse;
+    use kael_changes::domain::diff_parse::parse;
 
     const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n fn a() {\n-    old();\n+    new();\n }\ndiff --git a/b.md b/b.md\n--- a/b.md\n+++ b/b.md\n@@ -1,1 +1,2 @@\n title\n+more\n";
 

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// How far back the summary looks.
 pub const WINDOW_MS: u64 = 24 * 60 * 60 * 1000;

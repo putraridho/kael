@@ -72,7 +72,7 @@ fn output_file() -> PathBuf {
 }
 
 fn spawn(dir: &Path, command: &str, out: &File) -> std::io::Result<Child> {
-    let mut cmd = jev_shared::infrastructure::platform::shell(command);
+    let mut cmd = kael_shared::infrastructure::platform::shell(command);
     cmd.current_dir(dir).env("CI", "true").stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out.try_clone()?);
     #[cfg(unix)]
     {
@@ -84,7 +84,7 @@ fn spawn(dir: &Path, command: &str, out: &File) -> std::io::Result<Child> {
 
 /// Kill the whole process group (the process tree, on Windows) the shell leads, then reap the shell.
 fn kill_group(child: &mut Child) {
-    jev_shared::infrastructure::platform::kill_tree(child.id());
+    kael_shared::infrastructure::platform::kill_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -161,7 +161,7 @@ fn run_with_timeout(dir: &Path, command: &str, timeout: Duration, stop: &dyn Fn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_testkit::temp_folder::Dir;
+    use kael_testkit::temp_folder::Dir;
 
     fn never() -> bool {
         false
@@ -230,7 +230,7 @@ mod tests {
     }
 
     /// Timing harness: how long a check that ends at once, or after a short while, takes to be
-    /// seen as ended. `cargo test --release -p jev-orchestration check_latency -- --ignored --nocapture`
+    /// seen as ended. `cargo test --release -p kael-orchestration check_latency -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn check_latency() {

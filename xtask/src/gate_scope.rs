@@ -4,13 +4,10 @@
 //!
 //!     full=1           run every step (the gate itself, the toolchain or the root package changed)
 //!     engine="..."     engine packages to clippy and test (touched crates and their dependents)
-//!     flashboard="..." Flashboard crates to clippy and test
 //!     pty=1            the terminal UX suite has to run
-//!     native=1         Flashboard native (dashboard/native, its own GPUI workspace: clippy, tests and the real-binary
-//!                      smoke test), the dashboard crates it uses, or its end-to-end scripts changed
 //!
 //! With --ci it scopes a pull request's CI run (.github/workflows/ci.yml) by whole areas: any
-//! engine change runs the whole gate, any Flashboard crate change runs every Flashboard crate.
+//! engine change runs the whole gate.
 //!
 //! Usage: cargo xtask gate-scope [--ci] [file ...]   (no files: read them from git)
 //!
@@ -27,8 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FLASHBOARD: [&str; 4] = ["jev-chat-core", "jev-chat-io", "jev-usage-core", "jev-usage-io"];
-
 const FULL_PREFIXES: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
@@ -43,24 +38,9 @@ const FULL_PREFIXES: &[&str] = &[
     ".github/workflows/ci.yml",
     ".github/actions/",
     ".github/workflows/release",
-    "dashboard/packaging/",
 ];
 
 const PTY_PREFIXES: &[&str] = &["xtask/src/pty_ux/"];
-
-const NATIVE_PREFIXES: &[&str] = &[
-    "dashboard/native/",
-    "dashboard/crates/",
-    "dashboard/clippy.toml",
-    "dashboard/e2e/smoke/",
-    "dashboard/fixtures/",
-    "dashboard/scripts/measure-idle.sh",
-];
-
-const TURNOUT_PREFIXES: &[&str] = &["turnout/", "dashboard/crates/"];
-
-/// The fixtures are read by the Flashboard crates' tests, which no crate folder owns.
-const FIXTURES_PREFIX: &str = "dashboard/fixtures/";
 
 /// The keys a scope assigns, in the order they are printed.
 type Assignments = Vec<(&'static str, String)>;
@@ -152,38 +132,21 @@ fn with_dependents(names: BTreeSet<String>, dependents: &BTreeMap<String, BTreeS
     seen
 }
 
-fn is_flashboard(name: &str) -> bool {
-    FLASHBOARD.contains(&name)
-}
-
 fn scope(files: &[String], ws: &Workspace) -> Assignments {
     let full_file = |f: &String| starts_with_any(f, FULL_PREFIXES) && !starts_with_any(f, PTY_PREFIXES);
     if files.is_empty() || files.iter().any(full_file) {
         return vec![("full", "1".to_string())];
     }
     let touched: BTreeSet<String> = files.iter().filter_map(|f| owner(f, &ws.folders)).map(str::to_string).collect();
-    let mut affected = with_dependents(touched, &ws.dependents);
-    let split = |affected: &BTreeSet<String>| -> (Vec<String>, Vec<String>) {
-        affected.iter().cloned().partition(|n| !is_flashboard(n))
-    };
-    let (mut engine, mut flashboard) = split(&affected);
+    let mut engine: BTreeSet<String> = with_dependents(touched, &ws.dependents);
     if !engine.is_empty() {
-        affected.insert("jev-router".to_string());
-        (engine, flashboard) = split(&affected);
-    }
-    if files.iter().any(|f| f.starts_with(FIXTURES_PREFIX)) {
-        flashboard = FLASHBOARD.iter().map(|n| n.to_string()).collect();
+        engine.insert("kael".to_string());
     }
     let pty = !engine.is_empty() || files.iter().any(|f| starts_with_any(f, PTY_PREFIXES));
-    let native = files.iter().any(|f| starts_with_any(f, NATIVE_PREFIXES));
-    let turnout = files.iter().any(|f| starts_with_any(f, TURNOUT_PREFIXES));
     vec![
         ("full", "0".to_string()),
-        ("engine", engine.join(" ")),
-        ("flashboard", flashboard.join(" ")),
+        ("engine", engine.into_iter().collect::<Vec<_>>().join(" ")),
         ("pty", if pty { "1" } else { "0" }.to_string()),
-        ("native", if native { "1" } else { "0" }.to_string()),
-        ("turnout", if turnout { "1" } else { "0" }.to_string()),
     ]
 }
 
@@ -196,8 +159,7 @@ fn ci_scope(local: Assignments) -> Assignments {
     if value(&local, "full") == "1" || !value(&local, "engine").is_empty() {
         return vec![("full", "1".to_string())];
     }
-    let widened = if value(&local, "flashboard").is_empty() { String::new() } else { FLASHBOARD.join(" ") };
-    local.into_iter().map(|(k, v)| if k == "flashboard" { (k, widened.clone()) } else { (k, v) }).collect()
+    local
 }
 
 pub fn main(args: &[String]) -> Result<i32> {
@@ -220,20 +182,16 @@ mod tests {
 
     fn fixture() -> Workspace {
         let folders = [
-            ("jev-router", ""),
-            ("jev-shared", "crates/shared/"),
-            ("jev-turn", "crates/turn/"),
-            ("jev-embed", "crates/embed/"),
-            ("jev-chat-core", "dashboard/crates/chat-core/"),
-            ("jev-chat-io", "dashboard/crates/chat-io/"),
+            ("kael", ""),
+            ("kael-shared", "crates/shared/"),
+            ("kael-turn", "crates/turn/"),
+            ("kael-embed", "crates/embed/"),
         ];
         let dependents = [
-            ("jev-router", vec![]),
-            ("jev-shared", vec!["jev-turn", "jev-router"]),
-            ("jev-turn", vec!["jev-embed", "jev-router"]),
-            ("jev-embed", vec!["jev-chat-io", "jev-router"]),
-            ("jev-chat-core", vec!["jev-chat-io"]),
-            ("jev-chat-io", vec![]),
+            ("kael", vec![]),
+            ("kael-shared", vec!["kael-turn", "kael"]),
+            ("kael-turn", vec!["kael-embed", "kael"]),
+            ("kael-embed", vec!["kael"]),
         ];
         Workspace {
             folders: folders.iter().map(|(n, f)| (n.to_string(), f.to_string())).collect(),
@@ -269,9 +227,7 @@ mod tests {
 
     #[test]
     fn what_ships_runs_everything() {
-        for path in [".github/workflows/release-flashboard.yml", ".github/workflows/release.yml", "dashboard/packaging/dmg/background.svg"] {
-            assert_eq!(run(&[path]), full(), "{path}");
-        }
+        assert_eq!(run(&[".github/workflows/release.yml"]), full());
     }
 
     #[test]
@@ -284,60 +240,15 @@ mod tests {
     #[test]
     fn docs_only_run_no_build() {
         let got = run(&["docs/guide.md", "CHANGELOG.md"]);
-        let keys = ["engine", "flashboard", "native", "pty"].map(|k| get(&got, k));
-        assert_eq!(keys, ["", "", "0", "0"]);
+        let keys = ["engine", "pty"].map(|k| get(&got, k));
+        assert_eq!(keys, ["", "0"]);
     }
 
     #[test]
     fn an_engine_crate_brings_its_dependents() {
         let got = run(&["crates/turn/src/lib.rs"]);
-        assert_eq!(get(&got, "engine"), "jev-embed jev-router jev-turn");
-        assert_eq!(get(&got, "flashboard"), "jev-chat-io");
+        assert_eq!(get(&got, "engine"), "kael kael-embed kael-turn");
         assert_eq!(get(&got, "pty"), "1");
-    }
-
-    #[test]
-    fn a_flashboard_crate_skips_the_engine_and_pty() {
-        let got = run(&["dashboard/crates/chat-core/src/lib.rs"]);
-        assert_eq!(get(&got, "engine"), "");
-        assert_eq!(get(&got, "flashboard"), "jev-chat-core jev-chat-io");
-        assert_eq!(get(&got, "pty"), "0");
-        assert_eq!(get(&got, "native"), "1", "the native app builds on the same crates");
-    }
-
-    #[test]
-    fn the_native_app_runs_only_its_own_step() {
-        let got = run(&["dashboard/native/crates/agents/src/interface/chat.rs"]);
-        let keys = ["native", "turnout", "engine", "flashboard", "pty"].map(|k| get(&got, k));
-        assert_eq!(keys, ["1", "0", "", "", "0"]);
-        assert_eq!(get(&run(&["docs/guide.md"]), "native"), "0");
-    }
-
-    #[test]
-    fn turnout_runs_only_its_own_step() {
-        let got = run(&["turnout/crates/kit/src/lib.rs"]);
-        let keys = ["turnout", "native", "engine", "flashboard", "pty"].map(|k| get(&got, k));
-        assert_eq!(keys, ["1", "0", "", "", "0"]);
-        assert_eq!(get(&run(&["docs/guide.md"]), "turnout"), "0");
-    }
-
-    #[test]
-    fn the_smoke_test_belongs_to_the_native_app() {
-        let got = run(&["dashboard/e2e/smoke/smoke.sh", "dashboard/scripts/measure-idle.sh"]);
-        assert_eq!((get(&got, "native"), get(&got, "flashboard")), ("1".into(), "".into()));
-    }
-
-    #[test]
-    fn the_fixtures_run_every_flashboard_crate() {
-        let got = run(&["dashboard/fixtures/claude-gateway/sample.jsonl"]);
-        let keys = ["flashboard", "native", "engine"].map(|k| get(&got, k));
-        assert_eq!(keys, [FLASHBOARD.join(" "), "1".to_string(), String::new()]);
-    }
-
-    #[test]
-    fn other_dashboard_files_run_no_build() {
-        let got = run(&["dashboard/README.md", "dashboard/CHANGELOG.md"]);
-        assert_eq!(["native", "flashboard", "engine"].map(|k| get(&got, k)), ["0", "", ""]);
     }
 
     fn ci(files: &[&str]) -> Assignments {
@@ -354,14 +265,7 @@ mod tests {
     #[test]
     fn ci_docs_only_run_nothing_heavy() {
         let got = ci(&["docs/guide.md", "README.md"]);
-        assert_eq!(["full", "engine", "flashboard", "native", "pty"].map(|k| get(&got, k)), ["0", "", "", "0", "0"]);
-    }
-
-    #[test]
-    fn ci_a_flashboard_crate_runs_every_flashboard_crate() {
-        let got = ci(&["dashboard/crates/chat-core/src/lib.rs"]);
-        assert_eq!(get(&got, "flashboard"), FLASHBOARD.join(" "));
-        assert_eq!(get(&got, "engine"), "");
+        assert_eq!(["full", "engine", "pty"].map(|k| get(&got, k)), ["0", "", "0"]);
     }
 
     #[test]

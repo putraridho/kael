@@ -33,9 +33,9 @@ use std::time::Duration;
     fn a_command_row_says_how_it_exited_on_the_raised_band() {
         let lk = Look::with(ON, ColorDepth::TrueColor, crate::render::look::DARK);
         let off = Look::with(OFF, ColorDepth::TrueColor, crate::render::look::DARK);
-        let ok = shell_row("cargo test -p jev-tui render::", true, Some(0), Duration::from_millis(48_000), 120, &off);
-        assert!(ok.starts_with("       $ cargo test -p jev-tui render::") && ok.ends_with("✓ exit 0 · 48s"), "{ok:?}");
-        assert_eq!(ok.chars().count(), 107, "the status sits where a turn's rows end");
+        let ok = shell_row("cargo test -p kael-tui render::", true, Some(0), Duration::from_millis(48_000), 120, &off);
+        assert!(ok.starts_with("       $ cargo test -p kael-tui render::") && ok.ends_with("✓ exit 0 · 48s"), "{ok:?}");
+        assert_eq!(ok.chars().count(), 120, "the status sits where the full-width row ends");
         let failed = shell_row("cargo test", false, Some(101), Duration::from_millis(2_300), 120, &lk);
         assert!(failed.contains(&lk.strong_alert("✗ exit 101 · 2.3s")) && failed.contains(&lk.faint("$")) && failed.contains(&lk.ink("cargo test")), "{failed:?}");
         assert!(failed.starts_with("\x1b[48;2;38;37;41m") && strip_ansi(&failed).chars().count() == 120, "the band runs the width: {failed:?}");

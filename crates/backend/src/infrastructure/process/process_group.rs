@@ -17,7 +17,7 @@ impl GroupKill {
 impl Drop for GroupKill {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            jev_shared::infrastructure::platform::kill_tree(pid);
+            kael_shared::infrastructure::platform::kill_tree(pid);
         }
     }
 }

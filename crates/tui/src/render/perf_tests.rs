@@ -1,5 +1,5 @@
 //! Timing for the width helpers every frame runs on each row:
-//! `cargo test --release -p jev-tui render::perf_tests -- --ignored --nocapture`.
+//! `cargo test --release -p kael-tui render::perf_tests -- --ignored --nocapture`.
 //! Not budgets (`tests/perf_budget.rs` holds those): numbers to compare before and after a
 //! change. Whole frames are timed in `views::frontend_view::tests::perf`.
 

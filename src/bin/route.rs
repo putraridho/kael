@@ -29,19 +29,19 @@ use anyhow::{Context, Result};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use jev_router::catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
-use jev_router::shared::ProviderId;
-use jev_router::catalog::domain::model_table as catalog;
-use jev_router::catalog::domain::model_table::{Allowances, Overrides, Usable};
-use jev_router::routing::domain::decide as routing;
-use jev_router::routing::domain::decide::{Pin, RouteInput, RoutingState, Signals};
-use jev_router::judgment::application::judge::Router;
-use jev_router::judgment::domain::security::security_level;
-use jev_router::judgment::domain::thresholds::CODE_STRONG_THRESHOLD;
-use jev_router::judgment::domain::want::Decision;
+use kael::catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG};
+use kael::shared::ProviderId;
+use kael::catalog::domain::model_table as catalog;
+use kael::catalog::domain::model_table::{Allowances, Overrides, Usable};
+use kael::routing::domain::decide as routing;
+use kael::routing::domain::decide::{Pin, RouteInput, RoutingState, Signals};
+use kael::judgment::application::judge::Router;
+use kael::judgment::domain::security::security_level;
+use kael::judgment::domain::thresholds::CODE_STRONG_THRESHOLD;
+use kael::judgment::domain::want::Decision;
 
 const TIERS: [&str; 3] = [MODEL_CHEAP, MODEL_MID, MODEL_STRONG];
-use jev_router::judgment::infrastructure::typesafe_http::TypeSafe;
+use kael::judgment::infrastructure::typesafe_http::TypeSafe;
 
 const CONCURRENCY: usize = 8;
 
@@ -99,7 +99,7 @@ impl ProviderSetup {
             claude.map(|id| (ProviderId::Claude, id)).chain(codex.into_iter().map(|id| (ProviderId::Codex, id))),
         );
         let credits = std::env::var("ROUTE_CREDITS").is_ok_and(|v| !v.is_empty() && v != "0");
-        Self { usable, allow: Allowances { credits, per_token: false }, overrides: jev_router::catalog::application::chain_overrides::from_host(&jev_router::shared::infrastructure::system_host::SystemHost) }
+        Self { usable, allow: Allowances { credits, per_token: false }, overrides: kael::catalog::application::chain_overrides::from_host(&kael::shared::infrastructure::system_host::SystemHost) }
     }
 }
 
@@ -144,58 +144,94 @@ fn env_or(key: &str, default: f64) -> f64 {
     std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
 }
 
-fn load_prompts(path: &str) -> Result<Vec<Item>> {
-    let raw = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+#[tokio::main]
+async fn main() -> Result<()> {
+    let path = std::env::args().nth(1).context("usage: route <prompts file>")?;
+    let threshold: f64 = std::env::var("CHEAP_THRESHOLD")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.50); // calibrated: `tune` + 1000-prompt run
+
+    let strong: f64 = std::env::var("STRONG_THRESHOLD")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.85);
+
+    let raw = std::fs::read_to_string(&path).with_context(|| format!("read {}", path))?;
     let lines = raw.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
-    if path.ends_with(".jsonl") {
-        return lines.map(serde_json::from_str).collect::<Result<_, _>>().context("parse jsonl");
-    }
-    Ok(lines
-        .enumerate()
-        .map(|(i, l)| {
-            let (category, prompt) = match l.split_once('\t') {
-                Some((cat, p)) => (cat.trim().to_string(), p.trim().to_string()),
-                None => ("-".to_string(), l.to_string()),
+    let prompts: Vec<Item> = if path.ends_with(".jsonl") {
+        lines.map(serde_json::from_str).collect::<Result<_, _>>().context("parse jsonl")?
+    } else {
+        lines
+            .enumerate()
+            .map(|(i, l)| {
+                let (category, prompt) = match l.split_once('\t') {
+                    Some((cat, p)) => (cat.trim().to_string(), p.trim().to_string()),
+                    None => ("-".to_string(), l.to_string()),
+                };
+                Item { id: (i + 1).to_string(), category, prompt, context: String::new() }
+            })
+            .collect()
+    };
+
+    let code_mode = std::env::var("ROUTE_MODE").as_deref() == Ok("code");
+    let signals = code_mode && std::env::var("ROUTE_SIGNALS").is_ok();
+    let (threshold, strong) = if code_mode {
+        (1.0, env_or("CODE_STRONG_THRESHOLD", CODE_STRONG_THRESHOLD))
+    } else {
+        (threshold, strong)
+    };
+    let provider_mode = std::env::var("ROUTE_MODE").as_deref() == Ok("provider");
+    let as_json = std::env::var("ROUTE_JSON").is_ok_and(|v| !v.is_empty() && v != "0");
+    let setup = Arc::new(ProviderSetup::from_env());
+    let router = Arc::new(Router::new(TypeSafe::from_env()?, threshold).with_jev_timeout_from(&kael::shared::infrastructure::system_host::SystemHost).with_strong_threshold(strong));
+    let sem = Arc::new(Semaphore::new(CONCURRENCY));
+    let mut tasks = JoinSet::new();
+    for (i, Item { id, category: cat, prompt, context }) in prompts.into_iter().enumerate() {
+        let (router, sem, setup) = (router.clone(), sem.clone(), setup.clone());
+        let (code_mode, signals) = (code_mode, signals);
+        tasks.spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let mut extra = None;
+            let d = if provider_mode {
+                match provider_row(&router, &setup, &prompt, &context).await {
+                    Some((row, model)) => {
+                        let conf = row["task_confidence"].as_f64().unwrap_or(0.0);
+                        let kind = row["task"].as_str().unwrap_or("").to_string();
+                        extra = Some(row);
+                        Ok(Decision { model, kind, confidence: conf, reason: "provider" })
+                    }
+                    None => Err(anyhow::anyhow!("Jev gave no usable answer (timeout, error or unreadable)")),
+                }
+            } else if code_mode {
+                let w = router.code_want(&prompt, &context, 1).await;
+                let mut kind = w.reason.clone();
+                if signals {
+                    kind = format!("{kind}\t{}", code_signals(&router, &prompt, &context).await);
+                }
+                Ok(Decision { model: TIERS[w.tier], kind, confidence: 0.0, reason: "code" })
+            } else {
+                router.route(&prompt, &context).await
             };
-            Item { id: (i + 1).to_string(), category, prompt, context: String::new() }
-        })
-        .collect())
-}
-
-async fn route_one(
-    router: &Router,
-    setup: &ProviderSetup,
-    prompt: &str,
-    context: &str,
-    provider_mode: bool,
-    code_mode: bool,
-    signals: bool,
-) -> (Result<Decision>, Option<serde_json::Value>) {
-    if provider_mode {
-        return match provider_row(router, setup, prompt, context).await {
-            Some((row, model)) => {
-                let conf = row["task_confidence"].as_f64().unwrap_or(0.0);
-                let kind = row["task"].as_str().unwrap_or("").to_string();
-                (Ok(Decision { model, kind, confidence: conf, reason: "provider" }), Some(row))
-            }
-            None => (Err(anyhow::anyhow!("Jev gave no usable answer (timeout, error or unreadable)")), None),
-        };
+            (i, id, cat, prompt, d, extra)
+        });
     }
-    if code_mode {
-        let w = router.code_want(prompt, context, 1).await;
-        let kind = if signals { format!("{}\t{}", w.reason, code_signals(router, prompt, context).await) } else { w.reason };
-        return (Ok(Decision { model: TIERS[w.tier], kind, confidence: 0.0, reason: "code" }), None);
-    }
-    (router.route(prompt, context).await, None)
-}
 
-fn print_summary(rows: &[Row], signals: bool, threshold: f64, strong: f64) {
+    let mut rows = Vec::new();
+    while let Some(res) = tasks.join_next().await {
+        rows.push(res?);
+    }
+    rows.sort_by_key(|r| r.0);
+
     let tier = |m: &str| TIERS.iter().position(|x| *x == m).unwrap_or(2);
     let mut by_cat: BTreeMap<String, [usize; 3]> = BTreeMap::new();
     let mut failed = 0;
+    if provider_mode {
+        return print_provider(&rows, as_json);
+    }
     let header = if signals { "kind\tsignals" } else { "kind" };
     println!("id\tcategory\t{header}\tconfidence\tmodel\treason\tprompt");
-    for (_, id, cat, prompt, d, _) in rows {
+    for (_, id, cat, prompt, d, _) in &rows {
         let prompt = prompt.replace('\n', "\\n").replace('\t', " ");
         match d {
             Ok(d) => {
@@ -208,6 +244,7 @@ fn print_summary(rows: &[Row], signals: bool, threshold: f64, strong: f64) {
             }
         }
     }
+
     let pct = |n: usize, t: usize| 100.0 * n as f64 / t.max(1) as f64;
     let mut all = [0usize; 3];
     eprintln!("\ncheap≥{} strong≥{} — {} failed\n  {:<15} {:>7} {:>7} {:>7}", threshold, strong, failed, "category", "haiku", "sonnet", "opus");
@@ -218,46 +255,6 @@ fn print_summary(rows: &[Row], signals: bool, threshold: f64, strong: f64) {
     }
     let t: usize = all.iter().sum();
     eprintln!("  {:<15} {:>6.0}% {:>6.0}% {:>6.0}%   ({} prompts)", "ALL", pct(all[0], t), pct(all[1], t), pct(all[2], t), t);
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let path = std::env::args().nth(1).context("usage: route <prompts file>")?;
-    let prompts = load_prompts(&path)?;
-    let code_mode = std::env::var("ROUTE_MODE").as_deref() == Ok("code");
-    let signals = code_mode && std::env::var("ROUTE_SIGNALS").is_ok();
-    let provider_mode = std::env::var("ROUTE_MODE").as_deref() == Ok("provider");
-    let as_json = std::env::var("ROUTE_JSON").is_ok_and(|v| !v.is_empty() && v != "0");
-    let (threshold, strong) = if code_mode {
-        (1.0, env_or("CODE_STRONG_THRESHOLD", CODE_STRONG_THRESHOLD))
-    } else {
-        (env_or("CHEAP_THRESHOLD", 0.50), env_or("STRONG_THRESHOLD", 0.85))
-    };
-    let setup = Arc::new(ProviderSetup::from_env());
-    let router = Arc::new(
-        Router::new(TypeSafe::from_env()?, threshold)
-            .with_jev_timeout_from(&jev_router::shared::infrastructure::system_host::SystemHost)
-            .with_strong_threshold(strong),
-    );
-    let sem = Arc::new(Semaphore::new(CONCURRENCY));
-    let mut tasks = JoinSet::new();
-    for (i, Item { id, category: cat, prompt, context }) in prompts.into_iter().enumerate() {
-        let (router, sem, setup) = (router.clone(), sem.clone(), setup.clone());
-        tasks.spawn(async move {
-            let _permit = sem.acquire_owned().await;
-            let (d, extra) = route_one(&router, &setup, &prompt, &context, provider_mode, code_mode, signals).await;
-            (i, id, cat, prompt, d, extra)
-        });
-    }
-    let mut rows = Vec::new();
-    while let Some(res) = tasks.join_next().await {
-        rows.push(res?);
-    }
-    rows.sort_by_key(|r| r.0);
-    if provider_mode {
-        return print_provider(&rows, as_json);
-    }
-    print_summary(&rows, signals, threshold, strong);
     Ok(())
 }
 

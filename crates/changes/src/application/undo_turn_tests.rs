@@ -11,7 +11,7 @@ use crate::domain::undo_report::UndoError;
 use crate::infrastructure::git_tree::GitWorkingTree;
 use crate::infrastructure::git_working_tree::{snapshot, summarize};
 use crate::test_support::{fake_turn, files_by_path, repo, Scratch};
-use jev_testkit::git_repo::git as run_git;
+use kael_testkit::git_repo::git as run_git;
 
 #[test]
 fn a_plain_move_is_a_deleted_and_an_added_file_and_undo_moves_it_back() {

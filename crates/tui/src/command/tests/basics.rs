@@ -17,6 +17,13 @@ fn simple_commands() {
     assert_eq!(parse("/providers"), Command::Providers { refresh: false });
     assert_eq!(parse("/providers refresh"), Command::Providers { refresh: true });
     assert!(matches!(parse("/providers nope"), Command::Invalid(_)));
+    use kael_shared::ProviderId;
+    assert_eq!(parse("/providers codex off"), Command::SwitchProvider { provider: ProviderId::Codex, on: false });
+    assert_eq!(parse("/providers Antigravity ON"), Command::SwitchProvider { provider: ProviderId::Gemini, on: true });
+    assert_eq!(parse("/providers agy on"), Command::SwitchProvider { provider: ProviderId::Gemini, on: true });
+    assert!(matches!(parse("/providers codex maybe"), Command::Invalid(m) if m.contains("<name> on|off")));
+    assert!(matches!(parse("/providers codex off now"), Command::Invalid(_)));
+    assert!(matches!(parse("/providers nobody off"), Command::Invalid(m) if m.contains("unknown provider")));
     assert_eq!(parse("/mcp"), Command::Mcp(McpCmd::Browse));
     assert_eq!(parse("/mcp list"), Command::Mcp(McpCmd::List));
     assert_eq!(parse("/mcp login my-server"), Command::Mcp(McpCmd::Login("my-server".into())));

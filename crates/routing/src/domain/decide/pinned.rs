@@ -1,8 +1,8 @@
 //! Pinned models and providers: served exactly or reported, never swapped.
 
 use super::{Choice, NoRoute, RouteInput};
-use jev_catalog::domain::model_table::{ModelSpec, TaskType, allowed_for, find, models, pick};
-use jev_shared::ProviderId;
+use kael_catalog::domain::model_table::{ModelSpec, TaskType, allowed_for, find, models, pick};
+use kael_shared::ProviderId;
 
 /// Whether `spec` may serve this turn: usable, billing-allowed, allowed for the task
 /// and big enough for the session. Delegates to [`pick`] so the one definition of

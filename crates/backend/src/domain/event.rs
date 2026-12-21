@@ -1,8 +1,8 @@
 //! What a backend finds in one line of a CLI's output.
 
 use super::plan_usage::PlanUsage;
-use jev_approval::domain::permission_request::PermissionRequest;
-use jev_shared::Usage;
+use kael_approval::domain::permission_request::PermissionRequest;
+use kael_shared::Usage;
 
 /// The terminal success event of a CLI's stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,39 @@ impl ModelSwap {
         let served = self.served.rsplit('/').next().unwrap_or_default();
         served.eq_ignore_ascii_case(asked)
     }
+}
+
+/// A step of a CLI's own native multi-agent feature (Codex's `spawn_agent`/`wait`/`close_agent`):
+/// not jev's `delegate` tool, which jev's own orchestration starts, tracks, tests and auto-merges.
+/// The CLI alone decides these agents' models, worktrees (if any) and cost; jev only shows what it
+/// is told. Identity comes from `agent_id` (the CLI's own id for the spawned agent, stable across
+/// its spawn/wait/close calls), never from one call's own id, which changes every call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentStep {
+    /// The CLI's id for the spawned agent (a thread id for Codex), stable across its calls.
+    pub agent_id: String,
+    /// The agent's name, when the CLI assigns one and jev could resolve it; `None` until then.
+    pub nickname: Option<String>,
+    /// The model the CLI picked for the agent, when it says so before the agent finishes.
+    pub model: Option<String>,
+    /// The brief or task the parent agent gave it (spawn only; later calls carry none).
+    pub prompt: Option<String>,
+    pub kind: SubAgentKind,
+}
+
+/// What a native sub-agent step reports. These words are jev's own, not borrowed from
+/// `kael_orchestration::domain::worker_part::WorkerState`: the two are unrelated systems that
+/// only happen to describe similar ideas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubAgentKind {
+    /// The agent was asked for; its model is not known yet.
+    Spawned,
+    /// Still working, or the parent is waiting on it; no outcome yet.
+    Running,
+    /// It answered; `message` is its own final reply, not a parent's or jev's summary.
+    Done { message: String },
+    /// It stopped before answering (interrupted, the server lost it, or it errored).
+    Stopped { message: Option<String> },
 }
 
 /// One thing a backend found in one stdout line.
@@ -55,6 +88,8 @@ pub enum Event {
     Failed { message: String },
     /// The provider said it served a different model than requested; see [`ModelSwap`].
     ModelSwap(ModelSwap),
+    /// A step of a CLI's own native multi-agent feature; see [`SubAgentStep`].
+    SubAgent(SubAgentStep),
     Plan(PlanUsage),
     /// The CLI is waiting for the host to say whether it may run a tool. Only backends
     /// that are [`Backend::interactive`] produce it; [`run_turn_with`] answers it through
@@ -64,7 +99,7 @@ pub enum Event {
     ElicitationRequest(super::elicitation::ElicitationRequest),
     /// The model asks the person questions (Claude's `AskUserQuestion`). Answered through the
     /// [`Approver`]'s questioner like a permission request; it never reaches `on_event`.
-    QuestionRequest(jev_approval::domain::question::QuestionRequest),
+    QuestionRequest(kael_approval::domain::question::QuestionRequest),
     /// The CLI no longer needs the answer to a permission or elicitation request `id` (the turn was interrupted, a
     /// hook settled it, it timed out). [`run_turn_with`] drops the pending question, tells the
     /// [`Approver`] through its corresponding withdrawal callback and writes no answer; it never reaches

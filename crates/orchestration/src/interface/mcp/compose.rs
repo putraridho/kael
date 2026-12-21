@@ -1,21 +1,29 @@
-//! The delegate_mcp process: command line, stdin reader, one task per request and a single
-//! writer task, so concurrent calls never interleave their output lines.
+//! The delegate_mcp process: command line, then one of three ways to serve the planner.
+//! Normally it pipes the planner's lines to the daemon that hosts the workers
+//! ([`super::daemon`], started when none answers); `--daemon` is that daemon; and when the
+//! daemon cannot be reached, or `JEV_DELEGATE_DAEMON=off`, it serves the planner itself as
+//! before, its workers ending with it. Serving reads one request per line, runs each in its
+//! own task and writes from a single writer task, so concurrent calls never interleave
+//! their output lines.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, OnceCell};
 use tokio::task::JoinSet;
 
+use super::daemon::{self, Hello, Hosted, IdleRule, Make};
 use super::json_rpc::{handle, Server};
-use super::lazy_delegator::{Lazy, PolicyFor};
+use super::lazy_delegator::{Lazy, Plan, PolicyFor};
+use super::proxy;
+use crate::application::delegator::TaskCounts;
 use crate::infrastructure::stale_configs::{config_owner_alive, remove_stale_delegate_configs};
 use crate::infrastructure::worker_file::has_leftovers;
-use jev_shared::infrastructure::jsonl_log as log;
-use jev_shared::ProviderId;
+use kael_shared::infrastructure::jsonl_log as log;
+use kael_shared::ProviderId;
 
 /// What the command line says.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -26,9 +34,11 @@ pub(super) struct Args {
     pub(super) avoid: HashSet<(ProviderId, String)>,
     /// The conversation the planner belongs to (its saved session's key).
     pub(super) conversation: Option<String>,
+    /// Be the daemon that hosts every planner's workers.
+    pub(super) daemon: bool,
 }
 
-const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>]";
+const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] | delegate_mcp --daemon";
 
 /// `--dir`, `--planner`, `--avoid` and `--conversation` from the command line.
 pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args> {
@@ -38,6 +48,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
         match a.as_str() {
             "--dir" => parsed.dir = Some(PathBuf::from(it.next().context("--dir needs a value")?)),
             "--planner" => parsed.planner = it.next().context("--planner needs a value")?,
+            "--daemon" => parsed.daemon = true,
             "--conversation" => parsed.conversation = Some(it.next().context("--conversation needs a value")?).filter(|s| !s.is_empty()),
             "--avoid" => {
                 for pair in it.next().context("--avoid needs a value")?.split(',').filter(|p| !p.is_empty()) {
@@ -51,52 +62,134 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
     Ok(parsed)
 }
 
+/// Whether planners go through the daemon: unless `JEV_DELEGATE_DAEMON` says off (`0`,
+/// `off`, `false`, `no`).
+pub(super) fn daemon_on(setting: Option<&str>) -> bool {
+    super::lazy_delegator::auto_merge_on(setting)
+}
+
+impl Hosted for Lazy {
+    fn counts(&self) -> TaskCounts {
+        self.cell.get().map(|d| d.task_counts()).unwrap_or_default()
+    }
+
+    fn renew(&self, hello: &Hello) {
+        self.replan(Plan { look_again: true, ..plan_of(hello) });
+    }
+}
+
+fn plan_of(hello: &Hello) -> Plan {
+    Plan { planner: hello.planner.clone(), avoid: hello.avoided(), look_again: false }
+}
+
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
 /// state directory and the project.
 pub async fn run(policy_for: PolicyFor) -> Result<()> {
-    let Args { dir, planner, avoid, conversation } = parse_args(std::env::args().skip(1))?;
+    let Args { dir, planner, avoid, conversation, daemon } = parse_args(std::env::args().skip(1))?;
+    let policy_for = Arc::new(policy_for);
+    let state = log::state_dir();
+    if daemon {
+        let state = state.context("no state directory (is HOME set?)")?;
+        return daemon::run(&state, &daemon::env_print(), make_lazy(policy_for), IdleRule::default()).await;
+    }
     let dir = match dir {
         Some(d) => d,
         None => std::env::current_dir()?,
     };
-    let lazy = Arc::new(Lazy { dir, planner, avoid, conversation, cell: OnceCell::new(), policy_for });
-    let state = log::state_dir();
     if let Some(state) = &state {
         remove_stale_delegate_configs(state, &config_owner_alive, std::time::SystemTime::now());
+        if daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref()) {
+            let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
+            let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
+            let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), ..Hello::default() };
+            if let Some(linked) = proxy::connect(state, &hello, || proxy::start_daemon(state)).await {
+                return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
+            }
+        }
     }
+    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, look_again: false }), conversation, cell: OnceCell::new(), policy_for });
     if state.is_some_and(|s| has_leftovers(&s)) {
-        let warm = lazy.clone();
-        tokio::spawn(async move {
-            let _ = warm.delegator().await;
-        });
+        warm(&lazy);
     }
-    let server = Server { api: lazy };
+    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy }, Ending::FinishAll).await;
+    Ok(())
+}
 
+/// Build the delegator now, in the background, so leftovers of an earlier run are
+/// recovered before the first call.
+fn warm(lazy: &Arc<Lazy>) {
+    let warm = lazy.clone();
+    tokio::spawn(async move {
+        let _ = warm.delegator().await;
+    });
+}
+
+/// How the daemon builds a delegator for a planner's hello.
+fn make_lazy(policy_for: Arc<PolicyFor>) -> Make {
+    Box::new(move |hello: &Hello| {
+        let lazy = Arc::new(Lazy {
+            dir: hello.dir.clone(),
+            plan: Mutex::new(plan_of(hello)),
+            conversation: hello.conversation.clone(),
+            cell: OnceCell::new(),
+            policy_for: policy_for.clone(),
+        });
+        if log::state_dir().is_some_and(|s| has_leftovers(&s)) {
+            warm(&lazy);
+        }
+        lazy as Arc<dyn Hosted>
+    })
+}
+
+/// A `wait` call: the one call that is dropped, not finished, once its planner is gone. Its
+/// planner can no longer read the result, and finishing it would collect (and may land) the
+/// work, so the next planner of the conversation could never collect it.
+fn is_wait(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v["method"] == "tools/call" && v["params"]["name"] == "wait")
+}
+
+/// What becomes of the calls in flight when the planner's input ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// Every call answers: the process ends next, workers and all.
+    FinishAll,
+    /// A `wait` is dropped ([`is_wait`]): the workers live on in the daemon for the
+    /// conversation's next planner.
+    DropWaits,
+}
+
+/// Serve JSON-RPC lines from `input` to `output` until `input` ends and every call in
+/// flight has answered, as `ending` says: one task per request, one writer.
+pub(super) async fn serve_lines<R, W>(input: R, output: W, server: Server, ending: Ending)
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
-        let mut out = tokio::io::stdout();
+        let mut out = output;
         while let Some(line) = rx.recv().await {
             if out.write_all(line.as_bytes()).await.is_err() || out.write_all(b"\n").await.is_err() || out.flush().await.is_err() {
                 break;
             }
         }
     });
-
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut in_flight = JoinSet::new();
-    while let Some(line) = lines.next_line().await? {
+    let mut lines = input.lines();
+    let (mut in_flight, mut waits) = (JoinSet::new(), JoinSet::new());
+    while let Ok(Some(line)) = lines.next_line().await {
         if line.trim().is_empty() {
             continue;
         }
         let (server, tx) = (server.clone(), tx.clone());
-        in_flight.spawn(async move {
+        let calls = if ending == Ending::DropWaits && is_wait(&line) { &mut waits } else { &mut in_flight };
+        calls.spawn(async move {
             if let Some(reply) = handle(&line, &server).await {
                 let _ = tx.send(reply);
             }
         });
     }
+    waits.shutdown().await;
     while in_flight.join_next().await.is_some() {}
     drop(tx);
     let _ = writer.await;
-    Ok(())
 }

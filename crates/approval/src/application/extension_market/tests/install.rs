@@ -2,7 +2,7 @@ use super::*;
 use crate::application::extension_market::installer::{install, remove, Installed};
 use crate::application::extension_market::listing::{list, State};
 use crate::application::extension_market::manifest::read_manifest;
-use jev_shared::domain::sha256;
+use kael_shared::domain::sha256;
 
 #[cfg(unix)]
 #[test]
@@ -116,4 +116,18 @@ fn a_file_that_does_not_match_its_checksum_installs_nothing() {
     let err = install(&SystemHost, &user, &src).unwrap_err().0;
     assert!(err.contains("checksum mismatch for commands/hello.md"), "{err}");
     assert!(installed_dirs(&user).is_empty() && list(&user).is_empty());
+}
+
+#[test]
+fn a_folder_packed_before_the_rename_installs_and_an_older_copy_stays_verified() {
+    let root = temp("old-manifest");
+    let (src, user) = (root.join("src"), root.join("cfg"));
+    package(&src, "1.0.0", "say hello");
+    std::fs::rename(src.join(MANIFEST), src.join(OLD_MANIFEST)).unwrap();
+    install(&SystemHost, &user, &src).unwrap();
+    assert_eq!(list(&user)[0].state, State::Verified);
+    let copy = &installed_dirs(&user)[0];
+    assert!(copy.join(MANIFEST).is_file() && !copy.join(OLD_MANIFEST).exists(), "the copy is written with the new name");
+    std::fs::rename(copy.join(MANIFEST), copy.join(OLD_MANIFEST)).unwrap();
+    assert_eq!(list(&user)[0].state, State::Verified, "a copy installed before the rename");
 }

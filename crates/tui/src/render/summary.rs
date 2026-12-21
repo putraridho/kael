@@ -147,12 +147,20 @@ fn plan_text(provider: &str, window: &str, pct: u32) -> String {
     format!("{provider} {window} {pct}%")
 }
 
-/// A plan window's short name: `five_hour` → `5h`, `seven_day` → `week`.
+/// A plan window's short name: `five_hour` → `5h`, `seven_day` → `week`, whole-day minute
+/// windows like `43200m` → `30d`.
 pub fn window_name(window: &str) -> String {
     match window {
         "five_hour" => "5h".to_string(),
         "seven_day" => "week".to_string(),
-        w => w.replace('_', " "),
+        w => {
+            if let Some(mins) = w.strip_suffix('m').and_then(|n| n.parse::<u64>().ok()) {
+                if mins >= 1440 && mins % 1440 == 0 {
+                    return format!("{}d", mins / 1440);
+                }
+            }
+            w.replace('_', " ")
+        }
     }
 }
 
@@ -254,5 +262,13 @@ mod tests {
         assert!(turn_summary_in(&stopped, &lk).starts_with(&lk.alert("■")));
         let bad = SummaryFacts { ok: false, ..facts() };
         assert!(turn_summary_in(&bad, &lk).starts_with(&lk.alert("✗")));
+    }
+
+    #[test]
+    fn window_name_shortens_whole_day_minute_windows() {
+        assert_eq!(window_name("five_hour"), "5h");
+        assert_eq!(window_name("seven_day"), "week");
+        assert_eq!(window_name("43200m"), "30d");
+        assert_eq!(window_name("42m"), "42m");
     }
 }

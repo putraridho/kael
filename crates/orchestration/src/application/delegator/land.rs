@@ -40,14 +40,16 @@ impl Delegator {
     /// leaves its changes undoable.
     pub(super) async fn auto_apply(&self, id: &str, patch: &str, files: Vec<String>) -> Result<(), String> {
         let _turn = self.main_tree.lock().await;
-        let (merged, id, applied) = (self.merged.clone(), id.to_string(), Applied { patch: patch.to_string(), files });
+        let (merged, id, applied) = (self.merged.clone(), id.to_string(), Applied { patch: patch.to_string(), files: files.clone() });
         self.blocking(move |w| {
             w.apply(&applied.patch)?;
             lock(&merged).insert(id, applied);
             Ok(())
         })
         .await
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| format!("{e:#}"))?;
+        self.claim(&files);
+        Ok(())
     }
 
     /// Run a delegation to the end and land it: what a blocking call returns.

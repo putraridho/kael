@@ -4,8 +4,8 @@
 /// The SGR reset.
 pub(super) const RESET: &str = "\x1b[0m";
 
-pub use jev_shared::domain::text::{segs, Seg};
-pub use jev_shared::domain::text::strip_ansi;
+pub use kael_shared::domain::text::{segs, Seg};
+pub use kael_shared::domain::text::strip_ansi;
 
 /// Split painted text into rows, each standing on its own: a row that ends with colour still
 /// open is closed with a reset, and the next row opens with the colour that was open. So a

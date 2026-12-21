@@ -1,7 +1,7 @@
 #!/bin/sh
-# Install the newest jev-code release (no Rust needed): download, check the SHA-256, install.
+# Install the newest Kael release (no Rust needed): download, check the SHA-256, install.
 #
-#   curl -fsSL https://raw.githubusercontent.com/putraridho/jev-switch/main/scripts/install-release.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/putraridho/kael/main/scripts/install-release.sh | sh
 #   sh install-release.sh [--portable] [dest]
 #   sh install-release.sh --uninstall [--portable] [dest]
 #
@@ -10,15 +10,21 @@
 # The programs then live in /usr/bin (/usr/local/bin on macOS) and the package manager owns
 # them: update by running this script again. With --portable or a dest folder, or when no
 # package fits or sudo is unavailable, it unpacks the archive into dest instead (default
-# ~/.local/bin, no root needed), and `jev-code update` (or /update inside jev-code) keeps it
-# current. To build from a clone instead, use scripts/install.sh.
+# ~/.local/bin, no root needed), and `kael update` (or /update inside kael) keeps it current.
+# To build from a clone instead, use scripts/install.sh.
+#
+# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway and kael-claude;
+# each older jev-* name is a link to its program. The package is called kael, and installing it
+# replaces the jev-code package of a release from before the rename. A release from before the rename (1.58 and earlier) has only the jev-* programs and the
+# jev-orchestrate mod: those are installed as that release expects, and `jev-code` runs it.
 #
 # `--uninstall` removes what this script installed: the native package, the portable programs
-# and the jev-orchestrate mod. With --portable it removes only the portable copy. Your settings,
+# and the kael-orchestrate mod. With --portable it removes only the portable copy. Your settings,
 # API key, sessions and audit log are left alone.
 set -eu
-repo="putraridho/jev-switch"
-programs="jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude"
+repo="putraridho/kael"
+programs="kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude"
+old_programs="jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude"
 mode=install
 portable=no
 dest_given=no
@@ -54,41 +60,45 @@ as_root() {
 
 # Remove the portable copy and the mod, and the native package unless --portable was given.
 if [ "$mode" = uninstall ]; then
+  pkill -x kael-gateway 2>/dev/null || true
   pkill -x jev-gateway 2>/dev/null || true
   status=0
   if [ "$portable" = no ]; then
     case "$os" in
       Linux)
-        if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' jev-code 2>/dev/null | grep -q 'install ok installed'; then
-          as_root apt-get remove -y jev-code || status=1
-          echo "uninstalled the jev-code .deb package"
-        elif command -v rpm >/dev/null 2>&1 && rpm -q jev-code >/dev/null 2>&1; then
-          if command -v dnf >/dev/null 2>&1; then as_root dnf remove -y jev-code || status=1
-          elif command -v yum >/dev/null 2>&1; then as_root yum remove -y jev-code || status=1
-          else as_root zypper --non-interactive remove jev-code || status=1
+        # The package is kael, or jev-code when it came from a release from before the rename.
+        for package in kael jev-code; do
+          if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
+            as_root apt-get remove -y "$package" || status=1
+            echo "uninstalled the $package .deb package"
+          elif command -v rpm >/dev/null 2>&1 && rpm -q "$package" >/dev/null 2>&1; then
+            if command -v dnf >/dev/null 2>&1; then as_root dnf remove -y "$package" || status=1
+            elif command -v yum >/dev/null 2>&1; then as_root yum remove -y "$package" || status=1
+            else as_root zypper --non-interactive remove "$package" || status=1
+            fi
+            echo "uninstalled the $package .rpm package"
           fi
-          echo "uninstalled the jev-code .rpm package"
-        fi
+        done
         ;;
       Darwin)
         if command -v pkgutil >/dev/null 2>&1 && pkgutil --pkg-info dev.jev.code >/dev/null 2>&1; then
-          for p in $programs; do as_root rm -f -- "/usr/local/bin/$p" || status=1; done
-          as_root rm -rf -- /usr/local/share/jev-router/mods/jev-orchestrate || status=1
-          as_root rm -f -- /usr/local/share/jev-router/package || status=1
-          as_root rm -rf -- /usr/local/share/doc/jev-code || status=1
+          for p in $programs $old_programs; do as_root rm -f -- "/usr/local/bin/$p" || status=1; done
+          as_root rm -rf -- /usr/local/share/kael /usr/local/share/jev-router || status=1
+          as_root rm -rf -- /usr/local/share/doc/kael /usr/local/share/doc/jev-code || status=1
           as_root pkgutil --forget dev.jev.code >/dev/null 2>&1 || status=1
-          echo "uninstalled the jev-code .pkg"
+          echo "uninstalled the Kael .pkg"
         fi
         ;;
     esac
   fi
-  mods="${XDG_DATA_HOME:-$HOME/.local/share}/jev-router/mods"
-  for p in $programs; do
+  mods="${XDG_DATA_HOME:-$HOME/.local/share}/kael/mods"
+  old_mods="${XDG_DATA_HOME:-$HOME/.local/share}/jev-router/mods"
+  for p in $programs $old_programs; do
     rm -f -- "$dest/$p" "$dest/.$p.new" "$dest/.$p.old" || status=1
   done
-  rm -rf -- "$mods/jev-orchestrate" "$mods/jev-orchestrate.new" || status=1
-  echo "removed the portable jev-code programs from $dest and the jev-orchestrate mod from $mods"
-  echo "kept your settings, API key, sessions and audit log (~/.jev-router.env and ~/.local/state/jev-router)"
+  rm -rf -- "$mods/kael-orchestrate" "$mods/kael-orchestrate.new" "$old_mods/jev-orchestrate" "$old_mods/jev-orchestrate.new" || status=1
+  echo "removed the portable Kael programs from $dest and the kael-orchestrate mod from $mods"
+  echo "kept your settings, API key, sessions and audit log (~/.kael.env and ~/.local/state/kael)"
   exit "$status"
 fi
 
@@ -97,13 +107,19 @@ case "$os-$arch" in
   Linux-aarch64 | Linux-arm64) platform=linux-aarch64 ;;
   Darwin-x86_64) platform=macos-x86_64 ;;
   Darwin-arm64) platform=macos-aarch64 ;;
-  *) echo "no prebuilt jev-code for $os-$arch; build it with scripts/install.sh" >&2; exit 1 ;;
+  *) echo "no prebuilt Kael for $os-$arch; build it with scripts/install.sh" >&2; exit 1 ;;
 esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-tag="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+release="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest")" || release=""
+tag="$(printf '%s\n' "$release" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
 case "$tag" in v[0-9]*) ;; *) echo "could not find the newest release of $repo" >&2; exit 1 ;; esac
-name="jev-code-$tag-$platform"
+# A release's files are named kael-*; one from before the rename named them jev-code-*.
+name="kael-$tag-$platform"
+case "$release" in
+  *"\"$name."*) ;;
+  *) name="jev-code-$tag-$platform" ;;
+esac
 base="https://github.com/$repo/releases/download/$tag"
 
 # Download <file> and its .sha256 into $work and check it; fails (returns 1) if either is missing.
@@ -132,7 +148,7 @@ if [ "$portable" = no ]; then
 fi
 
 if [ -n "$native" ]; then
-  echo "downloading jev-code $tag for $platform (.$native)"
+  echo "downloading Kael $tag for $platform (.$native)"
   if fetch_verified "$name.$native"; then
     file="$work/$name.$native"
     case "$native" in
@@ -146,36 +162,69 @@ if [ -n "$native" ]; then
     esac
     prefix=/usr
     [ "$native" = pkg ] && prefix=/usr/local
-    echo "installed jev-code $tag from the .$native in $prefix/bin (update by running this script again)"
+    command_name=kael
+    [ -e "$prefix/bin/kael" ] || command_name=jev-code
+    echo "installed Kael $tag from the .$native in $prefix/bin (update by running this script again)"
     # An earlier archive install would shadow the package: its programs on PATH, its mod first.
-    old_mod="${XDG_DATA_HOME:-$HOME/.local/share}/jev-router/mods/jev-orchestrate"
-    [ -d "$old_mod" ] && rm -rf "$old_mod" && echo "removed the older jev-orchestrate mod copy in $old_mod"
-    if [ -e "$HOME/.local/bin/jev-code" ]; then
-      echo "note: an older jev-code is in $HOME/.local/bin and may come first on PATH; remove it with:"
-      echo "  rm -f $HOME/.local/bin/jev-code $HOME/.local/bin/jev-ask $HOME/.local/bin/jev-delegate-mcp $HOME/.local/bin/jev-chat $HOME/.local/bin/jev-gateway $HOME/.local/bin/jev-claude"
+    for old_mod in "${XDG_DATA_HOME:-$HOME/.local/share}/kael/mods/kael-orchestrate" "${XDG_DATA_HOME:-$HOME/.local/share}/jev-router/mods/jev-orchestrate"; do
+      [ -d "$old_mod" ] && rm -rf "$old_mod" && echo "removed the older mod copy in $old_mod"
+    done
+    if [ -e "$HOME/.local/bin/kael" ] || [ -e "$HOME/.local/bin/jev-code" ]; then
+      echo "note: an older portable copy is in $HOME/.local/bin and may come first on PATH; remove it with:"
+      echo "  curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install-release.sh | sh -s -- --uninstall --portable"
     fi
-    echo "next: run jev-code doctor (a JEV_API_KEY in ~/.jev-router.env, chmod 600, is optional)"
+    echo "next: run $command_name (it asks once for a Jev key, which is optional; $command_name key adds or changes it later), or $command_name doctor to check the setup"
     exit 0
   fi
   echo "note: release $tag has no .$native for $platform; using the portable archive"
 fi
 
-echo "downloading jev-code $tag for $platform"
+echo "downloading Kael $tag for $platform"
 fetch_verified "$name.tar.gz" || { echo "could not download $base/$name.tar.gz" >&2; exit 1; }
 tar -xzf "$work/$name.tar.gz" -C "$work"
 mkdir -p "$dest"
-for p in jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude; do
-  install -m 755 "$work/$name/$p" "$dest/.$p.new"
-  mv "$dest/.$p.new" "$dest/$p"
-done
-mods="${XDG_DATA_HOME:-$HOME/.local/share}/jev-router/mods"
-mkdir -p "$mods"
-rm -rf "$mods/jev-orchestrate.new" "$mods/jev-orchestrate"
-cp -r "$work/$name/mods/jev-orchestrate" "$mods/jev-orchestrate"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+if [ -f "$work/$name/kael" ]; then
+  for p in $programs; do
+    install -m 755 "$work/$name/$p" "$dest/.$p.new"
+    mv -f "$dest/.$p.new" "$dest/$p"
+  done
+  set -- $programs
+  for old in $old_programs; do
+    ln -sfn "$1" "$dest/.$old.new"
+    mv -f "$dest/.$old.new" "$dest/$old"
+    shift
+  done
+  mods="$data/kael/mods"
+  mkdir -p "$mods"
+  rm -rf "$mods/kael-orchestrate.new" "$mods/kael-orchestrate"
+  cp -r "$work/$name/mods/kael-orchestrate" "$mods/kael-orchestrate"
+  rm -rf "$data/jev-router/mods/jev-orchestrate"
+  command_name=kael
+  echo "installed Kael $tag in $dest (each program also under its older jev-* name), and the kael-orchestrate mod in $mods"
+else
+  # A release from before the rename: its programs under their jev-* names, its mod where its
+  # jev-claude looks. Programs of a newer install that it does not replace are moved aside, so
+  # `kael` does not run something newer than what was just installed.
+  for old in $old_programs; do
+    install -m 755 "$work/$name/$old" "$dest/.$old.new"
+    mv -f "$dest/.$old.new" "$dest/$old"
+  done
+  for p in $programs; do
+    if [ -e "$dest/$p" ] || [ -L "$dest/$p" ]; then mv -f "$dest/$p" "$dest/.$p.old"; fi
+  done
+  mods="$data/jev-router/mods"
+  mkdir -p "$mods"
+  rm -rf "$mods/jev-orchestrate.new" "$mods/jev-orchestrate"
+  cp -r "$work/$name/mods/jev-orchestrate" "$mods/jev-orchestrate"
+  rm -rf "$data/kael/mods/kael-orchestrate"
+  command_name=jev-code
+  echo "installed $tag in $dest (from before the rename: its programs are jev-code, jev-claude and the rest), and the jev-orchestrate mod in $mods"
+fi
+pkill -x kael-gateway 2>/dev/null || true
 pkill -x jev-gateway 2>/dev/null || true
-echo "installed jev-code $tag in $dest, and the jev-orchestrate mod in $mods"
 case ":$PATH:" in
   *":$dest:"*) ;;
-  *) echo "note: $dest is not on your PATH; add it to run jev-code from anywhere" ;;
+  *) echo "note: $dest is not on your PATH; add it to run $command_name from anywhere" ;;
 esac
-echo "next: run jev-code doctor (a JEV_API_KEY in ~/.jev-router.env, chmod 600, is optional)"
+echo "next: run $command_name (it asks once for a Jev key, which is optional; $command_name key adds or changes it later), or $command_name doctor to check the setup"

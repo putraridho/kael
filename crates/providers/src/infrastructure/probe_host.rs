@@ -32,7 +32,7 @@ pub fn home_path_exists(rel: &str) -> bool {
 }
 
 pub fn installed_for_real(bin: &str) -> bool {
-    if jev_shared::domain::platform::is_path(bin) {
+    if kael_shared::domain::platform::is_path(bin) {
         return is_executable_file(Path::new(bin)) && !is_mise_wrapper(Path::new(bin));
     }
     let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
@@ -68,7 +68,7 @@ pub fn writes_into_cwd(program: &str) -> bool {
 
 /// A private folder for probes that must not run in the user's project.
 fn probe_dir() -> Option<PathBuf> {
-    let dir = jev_shared::infrastructure::jsonl_log::state_dir()?.join("probe");
+    let dir = kael_shared::infrastructure::jsonl_log::state_dir()?.join("probe");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }

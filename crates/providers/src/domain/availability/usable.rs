@@ -1,7 +1,7 @@
 //! Which (provider, model) pairs a turn may be routed to.
 
 use super::{Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// The (provider, model) pairs a turn may be routed to: for each Ready provider, the
 /// models its login lists, else everything `all_models` knows for it. Providers that

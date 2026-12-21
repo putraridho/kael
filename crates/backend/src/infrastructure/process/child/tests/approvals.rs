@@ -35,7 +35,7 @@ impl Backend for Asking {
                 id: id.into(),
                 tool: tool.into(),
                 summary: summary.into(),
-                input: jev_approval::infrastructure::tool_input_wire::tool_input_from_json(&serde_json::json!({ "command": summary })),
+                input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&serde_json::json!({ "command": summary })),
                 blocked_path: None,
             })]
         };

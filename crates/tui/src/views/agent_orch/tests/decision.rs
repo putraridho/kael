@@ -1,5 +1,5 @@
 use super::*;
-use jev_orchestration::domain::orchestration_gate::Gate;
+use kael_orchestration::domain::orchestration_gate::Gate;
 use crate::render::{display_width, strip_ansi};
 use crate::views::agent_orch::decision::*;
 
@@ -53,7 +53,7 @@ fn every_gate_outcome_maps_to_a_decision() {
 
 #[test]
 fn a_turn_given_a_team_shows_the_card_under_its_route_and_a_solo_one_does_not() {
-    use jev_orchestration::domain::orchestration_gate::{TeamScore, TeamVerdict};
+    use kael_orchestration::domain::orchestration_gate::{TeamScore, TeamVerdict};
     let team = |verdict, planner_moved| crate::render::RouteFacts {
         provider: "claude".into(),
         model: "claude-opus-5-5".into(),

@@ -5,7 +5,7 @@ fn punctuation_does_not_hide_paths() {
     let p = policy("block .env from all\nblock *.pem from all\nblock data? from all");
     for prompt in ["what's in .env?", ".env!", ".env,", ".env;", ".env:", "(.env)", "\".env\"", "'.env'", "`.env`", ".env.", "a.pem:", "@(.env)", ".env:42?"] {
         let verdict = check(&p, prompt);
-        assert!(jev_shared::ALL_PROVIDERS.iter().all(|provider| !verdict.permits(*provider)), "{prompt}");
+        assert!(kael_shared::ALL_PROVIDERS.iter().all(|provider| !verdict.permits(*provider)), "{prompt}");
     }
     assert!(!check(&p, "data?").permits(ProviderId::Claude));
     let raw = policy("block data! from all");
@@ -30,7 +30,7 @@ fn location_suffixes_do_not_hide_paths() {
     ] {
         assert!(mentioned_paths(Path::new(ROOT), prompt, None).contains(&path.to_string()), "{prompt}");
         let verdict = check(&p, prompt);
-        assert!(jev_shared::ALL_PROVIDERS.iter().all(|provider| !verdict.permits(*provider)), "{prompt}");
+        assert!(kael_shared::ALL_PROVIDERS.iter().all(|provider| !verdict.permits(*provider)), "{prompt}");
     }
 }
 

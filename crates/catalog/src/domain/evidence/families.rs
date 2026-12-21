@@ -57,6 +57,7 @@ pub const CARBON: &str = "Gemini 4 Carbon";
 pub const NEON: &str = "Gemini 4 Neon";
 pub const ARGON: &str = "Gemini 4 Argon";
 pub const HYDROGEN: &str = "Gemini 4 Hydrogen";
+pub const HELIUM: &str = "Gemini Helium";
 pub const FLASH_3_8: &str = "Gemini 3.8 Flash";
 pub const GROK_4_7: &str = "Grok 4.7";
 pub const GROK_4_6: &str = "Grok 4.6";
@@ -102,6 +103,7 @@ pub static FAMILIES: &[Family] = &[
         cost(3.16, &AA_LEADERBOARD),
         price(1.5, 7.5, &DATASTUDIOS_PRICES),
     ),
+    family(HELIUM, &["gemini-helium"], cost(3.80, &AA_HELIUM_MODEL), price(1.5, 7.5, &AA_HELIUM_MODEL)),
     family(FLASH_3_8, &["gemini-3.8-flash"], None, price(0.75, 3.75, &GOOGLE_FLASH_POST)),
     family(GROK_4_7, &["grok-4.7"], cost(7.77, &AA_LEADERBOARD), price(2.0, 6.0, &AA_GROK_4_7)),
     family(GROK_4_6, &["grok-4.6"], None, price(2.0, 6.0, &AA_GROK_4_7)),

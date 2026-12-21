@@ -1,7 +1,7 @@
 //! Failures in words: the inline failover note, the fatal error block, and the message
 //! for a turn nothing could take. The wording of each failure kind lives in one place.
 
-use jev_backend::{ErrorKind, ProviderId};
+use kael_backend::{ErrorKind, ProviderId};
 
 use crate::render::look::{rule, Look, GUTTER};
 use crate::render::provider_view::{AvailRow, ProviderStatus};
@@ -28,17 +28,17 @@ fn reset_label(resets_at: Option<&str>) -> Option<String> {
     (!r.is_empty() && !r.chars().all(|c| c.is_ascii_digit())).then_some(r)
 }
 
-/// How to log in to `provider`, from the one table in [`jev_doctor::domain::diagnose::provider_checks`].
+/// How to log in to `provider`, from the one table in [`kael_doctor::domain::diagnose::provider_checks`].
 fn login_hint(provider: &str) -> String {
     match provider.parse::<ProviderId>() {
-        Ok(p) => jev_providers::domain::login_hints::login_instruction(p),
+        Ok(p) => kael_providers::domain::login_hints::login_instruction(p),
         Err(_) => format!("log in to {provider}"),
     }
 }
 
 fn unusable_here_hint(provider: &str) -> String {
     match provider {
-        "codex" => "it needs a git repository here (run `git init`, or work in a repo)".into(),
+        "codex" => "it only works in folders tracked by git (optional: run `git init` here to allow it)".into(),
         "antigravity" | "gemini" => "it needs a trusted folder (run `agy` here once and trust it)".into(),
         _ => "it refuses to run in this directory".into(),
     }
@@ -101,6 +101,18 @@ fn auth_text(provider: &str) -> KindText {
     }
 }
 
+fn plan_excluded_text(provider: &str) -> KindText {
+    KindText {
+        inline: format!("{provider} is not part of your plan"),
+        hint: None,
+        block_title: "Not part of your plan",
+        steps: vec![
+            format!("Upgrade the {provider} plan, or log in with an account whose plan includes it, then `/providers refresh`"),
+            "Use another provider now: `/model auto` or `/model <provider>`".into(),
+        ],
+    }
+}
+
 fn out_of_credit_text(provider: &str) -> KindText {
     KindText {
         inline: format!("{provider} has no credit left"),
@@ -129,7 +141,7 @@ fn stalled_text(provider: &str, model: &str) -> KindText {
         block_title: "Stopped answering",
         steps: vec![
             "Send it again, or split the task into smaller steps".into(),
-            "Raise `CODE_IDLE_TIMEOUT_SECS` if the work is just slow".into(),
+            "If the work is just slow, allow more time (advanced: raise `CODE_IDLE_TIMEOUT_SECS`)".into(),
         ],
     }
 }
@@ -156,9 +168,9 @@ fn unsupported_text(provider: &str) -> KindText {
 
 fn network_text(provider: &str, model: &str) -> KindText {
     KindText {
-        inline: format!("{provider}:{model} hit a network or server error"),
+        inline: format!("{provider}:{model} couldn't connect"),
         hint: None,
-        block_title: "Network or server error",
+        block_title: "Connection problem",
         steps: vec!["Check your connection, then send it again".into(), "See what can run now: `/providers`".into()],
     }
 }
@@ -181,8 +193,8 @@ fn tool_denied_text(provider: &str, model: &str) -> KindText {
         hint: None,
         block_title: "A tool was denied",
         steps: vec![
-            "Allow the tool with `CODE_ALLOWED_TOOLS` (e.g. \"Bash(python3 *)\")".into(),
-            "Or run in an interactive session, where you are asked".into(),
+            "Run it in a regular Kael session, where Kael asks you before a tool runs".into(),
+            "Or allow the tool ahead of time (advanced: `CODE_ALLOWED_TOOLS`, e.g. \"Bash(python3 *)\")".into(),
         ],
     }
 }
@@ -192,11 +204,11 @@ fn folder_gone_text() -> KindText {
         inline: "the working folder was moved or deleted".into(),
         hint: None,
         block_title: "The working folder is gone",
-        steps: vec!["Put the folder back, or start jev-code again in a folder that exists".into()],
+        steps: vec!["Put the folder back, or start Kael again in a folder that exists".into()],
     }
 }
 
-fn blocked_text(provider: &str, by: jev_backend::BlockedBy) -> KindText {
+fn blocked_text(provider: &str, by: kael_backend::BlockedBy) -> KindText {
     KindText {
         inline: format!("{provider} couldn't do it ({})", by.label()),
         hint: None,
@@ -210,7 +222,7 @@ fn other_text(provider: &str, model: &str) -> KindText {
         inline: format!("{provider}:{model} failed"),
         hint: None,
         block_title: "The turn failed",
-        steps: vec!["Send it again".into(), "If it keeps failing, check the setup: `jev-code doctor`".into()],
+        steps: vec!["Send it again".into(), "If it keeps failing, check the setup: `kael doctor`".into()],
     }
 }
 
@@ -221,6 +233,7 @@ fn kind_text(kind: &ErrorKind, provider: &str, model: &str) -> KindText {
         ErrorKind::NotEntitled => entitlement_text(provider, model),
         ErrorKind::Auth => auth_text(provider),
         ErrorKind::OutOfCredit => out_of_credit_text(provider),
+        ErrorKind::PlanExcluded => plan_excluded_text(provider),
         ErrorKind::Empty => empty_text(provider, model),
         ErrorKind::Stalled => stalled_text(provider, model),
         ErrorKind::UnusableHere => unusable_here_text(provider),
@@ -402,18 +415,14 @@ pub fn problem_block(title: &str, details: &[String], steps: &[String], style: S
 
 /// Why nothing could run, plainly, and the fix: the models this turn tried and why each failed
 /// (`tried`, empty when nothing was tried), which providers are ready, why each other one is
-/// not, and the commands that help (`/providers`, `jev-code doctor`).
+/// not, and the commands that help (`/providers`, `kael doctor`).
 pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: Style) -> String {
     let title = match (tried.is_empty(), task.trim().is_empty()) {
         (false, _) => "No model could finish this turn".to_string(),
         (true, true) => "Nothing can take this turn".to_string(),
         (true, false) => format!("Nothing can take this {} turn", one_line(task)),
     };
-    let ready: Vec<&str> = rows
-        .iter()
-        .filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_none())
-        .map(|r| r.provider.as_str())
-        .collect();
+    let ready: Vec<&str> = rows.iter().filter(|r| r.usable()).map(|r| r.provider.as_str()).collect();
     let mut details: Vec<String> = tried.iter().map(|t| format!("Tried {t}")).collect();
     details.push(if ready.is_empty() {
         "No provider is ready to run it.".to_string()
@@ -424,6 +433,11 @@ pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: 
     let mut fixable = false;
     for r in rows {
         let name = &r.provider;
+        if r.off {
+            details.push(format!("{name}: you turned it off"));
+            steps.push(format!("Turn {name} back on: `/providers {name} on`"));
+            continue;
+        }
         match (&r.cooldown, r.status) {
             (Some(left), _) => {
                 details.push(format!("{name}: cooling down after a usage limit ({left} left)"));
@@ -442,6 +456,11 @@ pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: 
             }
             (None, ProviderStatus::NotInstalled) => details.push(format!("{name}: not installed")),
             (None, ProviderStatus::Unknown) => details.push(format!("{name}: could not be checked")),
+            (None, ProviderStatus::NoPlan) => {
+                details.push(format!("{name}: its plan cannot use it"));
+                steps.push(format!("Upgrade the {name} plan, or log in with an account whose plan includes it"));
+                fixable = true;
+            }
         }
     }
     if task.trim() == "security" {
@@ -450,7 +469,7 @@ pub fn no_route_message(task: &str, tried: &[String], rows: &[AvailRow], style: 
     if fixable {
         steps.push("Then run `/providers refresh` and send it again".to_string());
     }
-    steps.push("Check the whole setup: `jev-code doctor`".to_string());
+    steps.push("Check the whole setup: `kael doctor`".to_string());
     block(&title, &details, &steps, style)
 }
 
@@ -459,23 +478,24 @@ mod tests {
     use super::*;
     use crate::render::{strip_ansi, display_width};
     use crate::render::test_facts::*;
-    use jev_doctor::domain::diagnose::provider_checks::login_steps;
-    use jev_providers::domain::login_hints::{install_hint, login_command, login_instruction};
-    use jev_shared::ALL_PROVIDERS;
+    use kael_doctor::domain::diagnose::provider_checks::login_steps;
+    use kael_providers::domain::login_hints::{install_hint, login_command, login_instruction};
+    use kael_shared::ALL_PROVIDERS;
 
     #[test]
     fn doctor_steps_and_messages_use_the_same_login_command() {
         for p in ALL_PROVIDERS {
-            let steps = login_steps(p, "~/.jev-router.env").join("\n");
+            let steps = login_steps(p, "~/.kael.env").join("\n");
             let sentence = login_instruction(p);
             match login_command(p) {
                 Some(cmd) => {
                     assert!(steps.contains(cmd), "{p}: {steps}");
                     assert!(sentence.contains(&format!("`{cmd}`")), "{p}: {sentence}");
-                    assert_eq!(crate::render::next_steps_for(&jev_backend::ErrorKind::Auth, p.as_str())[0].to_lowercase(), sentence.to_lowercase());
+                    assert_eq!(crate::render::next_steps_for(&kael_backend::ErrorKind::Auth, p.as_str())[0].to_lowercase(), sentence.to_lowercase());
                 }
                 None => {
-                    assert!(steps.contains("DEEPSEEK_API_KEY") && sentence.contains("DEEPSEEK_API_KEY"));
+                    let key = kael_providers::domain::login_hints::host_key(p).unwrap_or("DEEPSEEK_API_KEY");
+                    assert!(steps.contains(key) && sentence.contains(key), "{p}: {steps} / {sentence}");
                 }
             }
             assert!(!install_hint(p).is_empty());
@@ -495,10 +515,10 @@ mod tests {
             (ErrorKind::NotEntitled, "claude", "opus", to, false, "✗ claude:opus is not on your plan → trying codex · gpt-6.1-sol"),
             (ErrorKind::Auth, "codex", "gpt", None, false, "◌ codex needs a login: run `codex login`"),
             (ErrorKind::Auth, "claude", "x", Some(("codex", "g")), false, "◌ claude needs a login: run `claude auth login` → trying codex · g"),
-            (ErrorKind::Auth, "deepseek", "x", None, false, "◌ deepseek needs a valid API key: add `DEEPSEEK_API_KEY` to ~/.jev-router.env"),
+            (ErrorKind::Auth, "deepseek", "x", None, false, "◌ deepseek needs a valid API key: add `DEEPSEEK_API_KEY` to ~/.kael.env"),
             (ErrorKind::Empty, "codex", "gpt", to, false, "✗ codex:gpt gave an empty answer → trying codex · gpt-6.1-sol"),
             (ErrorKind::Stalled, "codex", "gpt", to, false, "✗ codex:gpt stopped answering → trying codex · gpt-6.1-sol"),
-            (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it needs a git repository here (run `git init`, or work in a repo) → trying claude · sonnet"),
+            (ErrorKind::UnusableHere, "codex", "gpt", Some(("claude", "sonnet")), false, "✗ codex can't run in this directory: it only works in folders tracked by git (optional: run `git init` here to allow it) → trying claude · sonnet"),
             (ErrorKind::UnusableHere, "gemini", "x", None, false, "✗ gemini can't run in this directory: it needs a trusted folder (run `agy` here once and trust it)"),
             (ErrorKind::Other, "grok", "g5", Some(("claude", "sonnet")), false, "✗ grok:g5 failed → trying claude · sonnet"),
             (quota(), "claude", "opus", to, true, "■ claude hit its limit · back at 5pm → trying codex · gpt-6.1-sol (partial output discarded)"),
@@ -597,14 +617,14 @@ mod tests {
         let s = no_route_message("feature", &[], &rows(), OFF);
         assert_eq!(
             s,
-            "✗ Nothing can take this feature turn\n  No provider is ready to run it.\n  claude: cooling down after a usage limit (2h 10m left)\n  codex: not logged in\n  gemini: not installed\n  deepseek: no API key\n  grok: could not be checked\n  Try:\n    • See why each one can't run: `/providers`\n    • Wait for claude's limit to reset, or use another provider\n    • Run `codex login`\n    • Add `DEEPSEEK_API_KEY` to ~/.jev-router.env\n    • Then run `/providers refresh` and send it again\n    • Check the whole setup: `jev-code doctor`"
+            "✗ Nothing can take this feature turn\n  No provider is ready to run it.\n  claude: cooling down after a usage limit (2h 10m left)\n  codex: not logged in\n  gemini: not installed\n  deepseek: no API key\n  grok: could not be checked\n  Try:\n    • See why each one can't run: `/providers`\n    • Wait for claude's limit to reset, or use another provider\n    • Run `codex login`\n    • Add `DEEPSEEK_API_KEY` to ~/.kael.env\n    • Then run `/providers refresh` and send it again\n    • Check the whole setup: `kael doctor`"
         );
         let sec = no_route_message("security", &[], &rows(), OFF);
         assert!(sec.contains("Security work never goes to deepseek or grok."));
         assert!(!s.contains("Security work"));
         let none = no_route_message("", &[], &[], OFF);
         assert!(none.starts_with("✗ Nothing can take this turn\n  No provider is ready"));
-        assert!(none.contains("/providers") && none.contains("jev-code doctor"));
+        assert!(none.contains("/providers") && none.contains("kael doctor"));
         let ready = vec![AvailRow::new("codex", ProviderStatus::Ready)];
         assert!(no_route_message("docs", &[], &ready, OFF).contains("Ready now, but none could take it: codex"));
         let tried = ["claude claude-opus-5-5 (network)".to_string(), "codex gpt-6.1-sol (limit)".to_string()];
@@ -619,9 +639,9 @@ mod tests {
     #[test]
     fn new_failure_kinds_have_their_own_words() {
         use ErrorKind::{Denied, Network, ToolDenied};
-        assert_eq!(failover_note("codex", "gpt", &Network, Some(("claude", "sonnet")), false, OFF), "✗ codex:gpt hit a network or server error → trying claude · sonnet");
+        assert_eq!(failover_note("codex", "gpt", &Network, Some(("claude", "sonnet")), false, OFF), "✗ codex:gpt couldn't connect → trying claude · sonnet");
         assert_eq!(failover_note("grok", "g5", &Denied, None, false, OFF), "✗ grok:g5 refused access");
-        assert!(error_block(&Network, "connection refused", &next_steps_for(&Network, "codex"), OFF).starts_with("✗ Network or server error\n  connection refused\n  Try:\n    • Check your connection"));
+        assert!(error_block(&Network, "connection refused", &next_steps_for(&Network, "codex"), OFF).starts_with("✗ Connection problem\n  connection refused\n  Try:\n    • Check your connection"));
         assert!(error_block(&Denied, "HTTP 403", &next_steps_for(&Denied, "codex"), OFF).contains("Check that your codex account or organisation allows this model"));
         assert!(error_block(&ToolDenied, "stopped", &next_steps_for(&ToolDenied, "claude"), OFF).starts_with("✗ A tool was denied"));
     }

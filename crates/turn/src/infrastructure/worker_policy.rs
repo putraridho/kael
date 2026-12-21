@@ -7,12 +7,12 @@ use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use jev_approval::application::extension_hooks::trust::project_settings_trusted;
-use jev_approval::domain::mode::Mode;
-use jev_approval::domain::permission_rule;
-use jev_approval::domain::worker_command::worker_may_run;
-use jev_backend::{Approver, Decision, PermissionRequest, ProviderId, TurnRequest, Usage, NO_ONE_TO_ASK};
-use jev_orchestration::application::ports::{BudgetHold, Screen, WorkerPolicy};
+use kael_approval::application::extension_hooks::trust::project_settings_trusted;
+use kael_approval::domain::mode::Mode;
+use kael_approval::domain::permission_rule;
+use kael_approval::domain::worker_command::worker_may_run;
+use kael_backend::{Approver, Decision, PermissionRequest, ProviderId, TurnRequest, Usage, NO_ONE_TO_ASK};
+use kael_orchestration::application::ports::{BudgetHold, Screen, WorkerPolicy};
 use crate::application::guards::Guards;
 use crate::domain::privacy::outgoing;
 
@@ -38,7 +38,7 @@ impl WorkerPolicy for GuardedWorkers {
     fn screen(&self, repo: &Path, outgoing_text: &str, brief: &str) -> Screen {
         let guards = self.guards();
         let verdict = guards.privacy.check(repo, outgoing_text, &[], guards.home.as_deref());
-        let permitted = jev_shared::ALL_PROVIDERS.into_iter().filter(|p| verdict.permits(*p)).collect();
+        let permitted = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| verdict.permits(*p)).collect();
         let judge_prompt = guards.may_leave(repo, outgoing_text, &[]).then(|| outgoing::prepare(&guards.privacy, brief).prompt);
         Screen { permitted, refusal: verdict.refusal_line(), judge_prompt }
     }
@@ -74,12 +74,12 @@ impl WorkerPolicy for GuardedWorkers {
     }
 
     fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn Approver> {
-        let allowed_tools = permission_rule::split_rules(&jev_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
+        let allowed_tools = permission_rule::split_rules(&kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
         Arc::new(WorkerApprover { allowed_tools, read_only, dir: dir.to_path_buf() })
     }
 }
 
-/// Answers a worker's tool calls with nobody to ask (a CLI that asks jev-code: Gemini on
+/// Answers a worker's tool calls with nobody to ask (a CLI that asks Kael: Gemini on
 /// Antigravity, Grok over ACP; Claude Code and Codex decide inside their own CLI). Allowed:
 /// what `CODE_ALLOWED_TOOLS` allows, as Claude Code workers are told with `--allowedTools`
 /// (not in plan mode, as in the planner's own turns); a shell command [`worker_may_run`] judges
@@ -129,7 +129,7 @@ impl Approver for WorkerApprover {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_approval::infrastructure::tool_input_wire::tool_input_from_json;
+    use kael_approval::infrastructure::tool_input_wire::tool_input_from_json;
     use crate::domain::budget::{Budget, Cap, PriceTable};
     use crate::application::usage_account::UsageAccount;
     use crate::domain::failover_policy::FailoverPolicy;
@@ -193,7 +193,7 @@ mod tests {
         let planner = sharing(&ledger, Cap::Tokens(1_000_000), true, 1);
         let worker = GuardedWorkers::new(sharing(&ledger, Cap::Tokens(1_000_000), false, 2));
         let hold = worker.hold(FLASH.0, FLASH.1, 100).unwrap();
-        worker.settle(hold, FLASH.0, FLASH.1, &Usage { measurement: jev_shared::Measurement::Unavailable, ..Usage::default() });
+        worker.settle(hold, FLASH.0, FLASH.1, &Usage { measurement: kael_shared::Measurement::Unavailable, ..Usage::default() });
         assert!(!planner.may_pay(0));
         assert!(planner.hold(FLASH.0, FLASH.1, 1).is_err());
     }
@@ -228,7 +228,7 @@ mod tests {
         let ledger = Arc::new(MemoryUsageLedger::default());
         let planner = sharing(&ledger, Cap::Tokens(1_000_000), true, 1);
         let worker = GuardedWorkers::new(sharing(&ledger, Cap::Tokens(1_000_000), false, 2));
-        worker.record_usage(FLASH.0, FLASH.1, &Usage { measurement: jev_shared::Measurement::Unavailable, ..Usage::default() });
+        worker.record_usage(FLASH.0, FLASH.1, &Usage { measurement: kael_shared::Measurement::Unavailable, ..Usage::default() });
         assert!(!planner.may_pay(0));
     }
 
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn a_worker_on_a_custom_codex_backend_needs_the_paid_fallback() {
-        use jev_providers::domain::funding::{Funding, Fundings};
+        use kael_providers::domain::funding::{Funding, Fundings};
         let mut guards = Guards { failover: FailoverPolicy { paid_fallback: false, ..FailoverPolicy::default() }, ..Guards::default() };
         let native = GuardedWorkers::new(Guards { failover: guards.failover, ..Guards::default() });
         assert!(native.admits(ProviderId::Codex, "gpt-6.1-terra", 1));

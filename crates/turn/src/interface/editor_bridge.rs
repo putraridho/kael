@@ -1,5 +1,5 @@
 //! The editor bridge protocol: what a VS Code, JetBrains or Neovim plugin says to a running
-//! `jev-code`, and what it answers, as one JSON object per line (so any editor can speak it
+//! `kael`, and what it answers, as one JSON object per line (so any editor can speak it
 //! over a pipe or socket with a few lines of glue).
 //!
 //! This module is the contract only: the typed messages, their wire form and their parsing.
@@ -26,7 +26,7 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-/// Editor to jev-code.
+/// Editor to Kael.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
@@ -44,7 +44,7 @@ pub enum Request {
     Interrupt,
 }
 
-/// jev-code to the editor.
+/// Kael to the editor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
@@ -82,7 +82,7 @@ pub fn greet(client_protocol: u32, version: &str) -> Response {
     if client_protocol == PROTOCOL_VERSION {
         Response::Ready { version: version.to_string(), protocol: PROTOCOL_VERSION }
     } else {
-        Response::Error { message: format!("the plugin speaks protocol {client_protocol}, jev-code speaks {PROTOCOL_VERSION}; update the older one") }
+        Response::Error { message: format!("the plugin speaks protocol {client_protocol}, Kael speaks {PROTOCOL_VERSION}; update the older one") }
     }
 }
 

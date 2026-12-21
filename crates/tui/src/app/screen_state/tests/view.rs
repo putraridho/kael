@@ -3,7 +3,7 @@ use crate::views::diff_viewer::DiffViewer;
 use crate::views::interactive::{Hosted, ViewBox};
 
 fn diff_view() -> (ViewBox, std::sync::mpsc::Receiver<()>) {
-    let files = jev_changes::domain::diff_parse::parse("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n");
+    let files = kael_changes::domain::diff_parse::parse("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n");
     let (tx, rx) = std::sync::mpsc::channel();
     (ViewBox(Box::new(Hosted::new(DiffViewer::new("last turn", files, Vec::new(), crate::render::Layout::Auto), tx))), rx)
 }

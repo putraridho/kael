@@ -1,5 +1,5 @@
 //! What running a check (a compile check, the project's tests) after a turn showed. A check
-//! is evidence; whether the turn is accepted is judged from it in `jev_shared::domain::acceptance`.
+//! is evidence; whether the turn is accepted is judged from it in `kael_shared::domain::acceptance`.
 
 /// What running the check showed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,10 +15,10 @@ pub enum Verification {
 
 impl Verification {
     /// The verdict worth recording: only a pass or a failure decided anything.
-    pub fn verdict(&self) -> Option<jev_shared::domain::audit::Verdict> {
+    pub fn verdict(&self) -> Option<kael_shared::domain::audit::Verdict> {
         match self {
-            Self::Passed => Some(jev_shared::domain::audit::Verdict::Passed),
-            Self::Failed { .. } => Some(jev_shared::domain::audit::Verdict::Failed),
+            Self::Passed => Some(kael_shared::domain::audit::Verdict::Passed),
+            Self::Failed { .. } => Some(kael_shared::domain::audit::Verdict::Failed),
             Self::Inconclusive { .. } => None,
         }
     }
@@ -57,7 +57,7 @@ pub fn failure_context(command: &str, output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_shared::domain::audit::Verdict;
+    use kael_shared::domain::audit::Verdict;
 
     #[test]
     fn tags_and_summaries_say_what_happened() {

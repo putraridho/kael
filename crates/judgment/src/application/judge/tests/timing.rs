@@ -1,5 +1,5 @@
 //! Timing harness for the local (non-network) part of a judgment:
-//! `cargo test --release -p jev-judgment timing:: -- --ignored --nocapture`
+//! `cargo test --release -p kael-judgment timing:: -- --ignored --nocapture`
 
 use std::time::Instant;
 

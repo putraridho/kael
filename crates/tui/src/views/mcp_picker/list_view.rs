@@ -1,7 +1,7 @@
 use super::{cell, clean, mark, tone, word, McpPicker};
 use crate::render::look::{dashed, input_line, keys, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, Style};
-use jev_backend::infrastructure::mcp_server::{McpHealth, McpServer};
+use kael_backend::infrastructure::mcp_server::{McpHealth, McpServer};
 
 /// The widths of the list's columns: name, providers, transport.
 struct Columns {

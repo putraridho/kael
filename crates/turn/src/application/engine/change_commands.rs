@@ -2,13 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jev_changes::application::undo_turn::undo_keeping;
-use jev_changes::domain::rollback::{rolled_back, Now};
-use jev_changes::application::ports::WorkingTree;
+use kael_changes::application::undo_turn::undo_keeping;
+use kael_changes::domain::rollback::{rolled_back, Now};
+use kael_changes::application::ports::WorkingTree;
 use std::sync::Arc;
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::undo_report::UndoError;
-use jev_changes::domain::undo_report::UndoReport;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::undo_report::UndoError;
+use kael_changes::domain::undo_report::UndoReport;
 use super::rewind_commands::Undone;
 use super::Engine;
 
@@ -119,6 +119,7 @@ impl Engine {
         let summary = self.last_changes.clone().ok_or(UndoError::NothingToUndo)?;
         let tree = self.working_tree.as_ref().ok_or_else(|| UndoError::Failed("changes are not tracked".into()))?;
         let (report, redo) = undo_keeping(tree.as_ref(), &self.dir, &summary)?;
+        self.claim_summaries([&summary]);
         self.last_changes = None;
         let checkpoint = self.checkpoints.pop();
         let reverted = self.quality.prior.as_ref().map(|prior| prior.reverted);

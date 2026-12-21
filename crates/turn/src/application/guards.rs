@@ -6,14 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
-use jev_backend::ProviderId;
-use jev_shared::application::host::Host;
+use kael_backend::ProviderId;
+use kael_shared::application::host::Host;
 use crate::domain::admission::Estimate;
 use crate::domain::budget::{Budget, Meter, PriceTable};
 use crate::application::usage_account::{Overview, UsageAccount};
-use jev_orchestration::application::ports::BudgetHold;
-use jev_backend::Usage;
-use jev_catalog::domain::model_table::{TaskType, Usable};
+use kael_orchestration::application::ports::BudgetHold;
+use kael_backend::Usage;
+use kael_catalog::domain::model_table::{TaskType, Usable};
 use crate::domain::failover_policy::FailoverPolicy;
 use crate::domain::privacy::outgoing::{self, Outgoing};
 use crate::domain::privacy::verdict::Verdict;
@@ -22,8 +22,8 @@ use crate::application::privacy_audit::AuditLog;
 use crate::application::ports::PrivacyAudit;
 use crate::domain::privacy::audit::AuditRecord;
 use std::sync::Arc;
-use jev_routing::domain::user_rules as routing_rules;
-use jev_routing::domain::user_rules::Rules;
+use kael_routing::domain::user_rules as routing_rules;
+use kael_routing::domain::user_rules::Rules;
 use crate::domain::scoreboard::Scoreboard;
 
 /// What `restrict` needs to know about the turn.
@@ -73,7 +73,7 @@ pub struct Guards {
 
 impl Guards {
     /// Use the detected funding of each provider's CLI to tell paid from plan use.
-    pub fn set_fundings(&mut self, fundings: jev_providers::domain::funding::Fundings) {
+    pub fn set_fundings(&mut self, fundings: kael_providers::domain::funding::Fundings) {
         self.meter.set_fundings(fundings);
     }
 
@@ -161,7 +161,7 @@ impl Guards {
     /// turns local-only mode on whatever the files say.
     pub fn load(host: &dyn Host, audit: Arc<dyn PrivacyAudit>, state_dir: Option<&Path>, project: &Path) -> Self {
         let (privacy, privacy_errors) = super::privacy_files::load(host, state_dir, project);
-        let (rules, rule_errors) = jev_routing::application::rule_files::load(state_dir, project);
+        let (rules, rule_errors) = kael_routing::application::rule_files::load(state_dir, project);
         let local_only = host.env("JEV_LOCAL_ONLY").is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
         let mut problems: Vec<String> = privacy_errors.iter().map(|(file, e)| format!("{}: {e}", file.display())).collect();
         problems.extend(rule_errors.iter().map(|e| format!("routing.rules line {}: {}", e.line, e.message)));
@@ -184,7 +184,7 @@ impl Guards {
     pub fn restrict(&self, usable: &Usable, turn: &TurnFacts) -> Result<Restricted, String> {
         let verdict = self.verdict(turn);
         let blocked: Vec<(ProviderId, String)> =
-            jev_shared::ALL_PROVIDERS.into_iter().filter(|p| usable.has_provider(*p)).filter_map(|p| verdict.denial(p).map(|why| (p, why))).collect();
+            kael_shared::ALL_PROVIDERS.into_iter().filter(|p| usable.has_provider(*p)).filter_map(|p| verdict.denial(p).map(|why| (p, why))).collect();
         let mut current = usable.filter(|p, _| verdict.permits(p));
         if current.is_empty() && !usable.is_empty() {
             return Err(verdict.refusal_line());
@@ -255,7 +255,7 @@ impl Guards {
     pub fn may_leave(&self, root: &Path, text: &str, attached: &[std::path::PathBuf]) -> bool {
         use crate::domain::privacy::{locality, Locality};
         let verdict = self.check(root, text, attached);
-        jev_shared::ALL_PROVIDERS.into_iter().filter(|p| locality(*p) == Locality::Cloud).any(|p| verdict.permits(p))
+        kael_shared::ALL_PROVIDERS.into_iter().filter(|p| locality(*p) == Locality::Cloud).any(|p| verdict.permits(p))
     }
 
     /// The prompt as it may leave for `provider`, after the secret scan; the audit log
@@ -308,7 +308,7 @@ mod tests {
     }
 
     fn all() -> Usable {
-        Usable::all_of(jev_shared::ALL_PROVIDERS)
+        Usable::all_of(kael_shared::ALL_PROVIDERS)
     }
 
     fn has(u: &Usable, p: ProviderId) -> bool {
@@ -323,7 +323,7 @@ mod tests {
     fn the_default_changes_nothing() {
         let r = Guards::default().restrict(&all(), &facts("anything", 0)).unwrap();
         assert!(r.blocked.is_empty() && r.notes.is_empty());
-        assert!(jev_shared::ALL_PROVIDERS.iter().all(|p| has(&r.usable, *p)));
+        assert!(kael_shared::ALL_PROVIDERS.iter().all(|p| has(&r.usable, *p)));
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn the_budget_cap_removes_paid_models_only_once_reached() {
         let mut g = Guards { budget: Budget { cap: Some(Cap::Tokens(100)), ..Budget::default() }, ..Guards::default() };
-        let usage = jev_backend::Usage { input_tokens: 200, ..Default::default() };
+        let usage = kael_backend::Usage { input_tokens: 200, ..Default::default() };
         g.meter.record(ProviderId::DeepSeek, "deepseek-v4-pro", &usage, &g.prices);
         let r = g.restrict(&all(), &facts("x", 0)).unwrap();
         assert!(!has(&r.usable, ProviderId::DeepSeek) && has(&r.usable, ProviderId::Claude));
@@ -353,12 +353,12 @@ mod tests {
     /// controlled like paid use, so the cap and the paid-fallback switch apply to it.
     #[test]
     fn a_custom_codex_backend_is_held_by_the_cap_and_the_failover_switch() {
-        use jev_providers::domain::funding::{Funding, Fundings};
+        use kael_providers::domain::funding::{Funding, Fundings};
         let mut g = Guards { budget: Budget { cap: Some(Cap::Tokens(100)), ..Budget::default() }, ..Guards::default() };
         let codex_only = Usable::all_of([ProviderId::Codex]);
         assert!(g.restrict(&codex_only, &facts("x", 0)).is_ok());
         g.set_fundings(Fundings::default().with(ProviderId::Codex, Funding::Custom));
-        let usage = jev_backend::Usage { input_tokens: 200, ..Default::default() };
+        let usage = kael_backend::Usage { input_tokens: 200, ..Default::default() };
         g.meter.record(ProviderId::Codex, "gpt-6.1-terra", &usage, &g.prices);
         let r = g.restrict(&all(), &facts("x", 0)).unwrap();
         assert!(!has(&r.usable, ProviderId::Codex) && has(&r.usable, ProviderId::Claude), "capped once its tokens reach the cap");
@@ -438,7 +438,7 @@ mod tests {
         std::fs::write(state.join("routing.rules"), "prefer claude\n").unwrap();
         std::fs::write(state.join("budget"), "usd 3").unwrap();
         std::fs::write(state.join("failover"), "max-attempts 2").unwrap();
-        let g = Guards::load(&jev_shared::infrastructure::system_host::SystemHost, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&state), &project);
+        let g = Guards::load(&kael_shared::infrastructure::system_host::SystemHost, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&state), &project);
         assert_eq!(g.privacy.rule_count(), 1);
         assert_eq!(g.problems.len(), 1);
         assert_eq!(g.budget.cap, Some(Cap::Usd(3.0)));

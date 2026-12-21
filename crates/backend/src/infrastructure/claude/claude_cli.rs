@@ -2,15 +2,15 @@
 //! CLI also serves Anthropic-compatible APIs (DeepSeek) when started with extra env
 //! vars, so one struct covers every provider that speaks Claude Code's stream.
 //!
-//! In a session ([`ClaudeBackend::in_session`], what `jev-code` uses) the CLI runs with
+//! In a session ([`ClaudeBackend::in_session`], what `kael` uses) the CLI runs with
 //! `--input-format stream-json --permission-prompt-tool stdio`: instead of denying a tool
 //! call that needs approval it sends a `control_request` (`can_use_tool`) on stdout and
-//! waits for a `control_response` on stdin, so `jev-code` can ask the person. Recorded
+//! waits for a `control_response` on stdin, so `kael` can ask the person. Recorded
 //! lines are in `tests/fixtures/claude/`. The CLI can withdraw a question it asked
 //! (`{"type":"control_cancel_request","request_id":...}`, from the protocol schema) when the
 //! turn is interrupted or something else settled it; no answer is sent for it then.
-//! Headless uses (the gateway, workers, `ask`) and a `jev-code` run nobody can answer
-//! (`jev-code -p`, piped input; see [`jev_providers::application::provider_registry::run_backends`]) keep plain `-p`,
+//! Headless uses (the gateway, workers, `ask`) and a `kael` run nobody can answer
+//! (`kael -p`, piped input; see [`kael_providers::application::provider_registry::run_backends`]) keep plain `-p`,
 //! where the CLI itself denies what is not allowed.
 
 
@@ -43,10 +43,10 @@ mod tests;
 macro_rules! session_note {
     ($questions:literal) => {
         concat!(
-            "You are running inside jev-code, a terminal router for coding models, not in the Claude Code terminal UI. ",
-            "When a tool call needs approval, jev-code asks the user in the terminal by itself: just make the call, and if it is denied, say what you need and why. ",
-            "The user manages permission rules with jev-code's /permissions command and the permission mode (ask, edit, plan, auto) with /mode or Shift+Tab. ",
-            "Never tell the user to use Claude Code interface features such as /config or plugin commands: jev-code does not have them. ",
+            "You are running inside Kael, a terminal router for coding models, not in the Claude Code terminal UI. ",
+            "When a tool call needs approval, Kael asks the user in the terminal by itself: just make the call, and if it is denied, say what you need and why. ",
+            "The user manages permission rules with Kael's /permissions command and the permission mode (ask, edit, plan, auto) with /mode or Shift+Tab. ",
+            "Never tell the user to use Claude Code interface features such as /config or plugin commands: Kael does not have them. ",
             "Read and change files with Read and Edit, not sed or heredocs; search with Grep or Glob if you have them, else grep or find. Keep shell commands plain: scripts are asked about every time. ",
             $questions,
             " Wait for commands to finish before you answer: you cannot speak again until the user writes, so never promise to report back later."
@@ -60,16 +60,23 @@ pub const SESSION_NOTE: &str = session_note!("Ask the user questions in your rep
 
 /// [`SESSION_NOTE`] for a session that shows the `AskUserQuestion` tool to the person
 /// ([`ClaudeBackend::asking_questions`]).
-pub const SESSION_NOTE_ASKING: &str = session_note!("When you need the user to choose between options, you may use the AskUserQuestion tool: jev-code shows it in the terminal. Otherwise ask in your reply.");
+pub const SESSION_NOTE_ASKING: &str = session_note!("When you need the user to choose between options, you may use the AskUserQuestion tool: Kael shows it in the terminal. Otherwise ask in your reply.");
 
 /// The environment variable that sets Claude Code's thinking budget in tokens.
 const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
+
+/// Where a turn's model sends the CLI when the address depends on the model (uncensored turns'
+/// hosts): the id to pass with `--model` and the environment that points at the API.
+pub type Route = fn(&str) -> (String, Vec<(String, String)>);
 
 pub struct ClaudeBackend {
     pub bin: String,
     pub provider: ProviderId,
     /// Extra environment for the child, e.g. `ANTHROPIC_BASE_URL` for DeepSeek.
     pub env: Vec<(String, String)>,
+    /// Set for a profile whose API depends on the turn's model; then [`ClaudeBackend::env`]
+    /// is not used.
+    route: Option<Route>,
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
@@ -77,9 +84,13 @@ pub struct ClaudeBackend {
     pub mcp_config: Option<PathBuf>,
     /// The attached server's name, to allow its tools without a prompt.
     mcp_name: Option<String>,
-    /// Run as a `jev-code` session: tool approvals are asked to the host and the model is
+    /// Run as a `kael` session: tool approvals are asked to the host and the model is
     /// told where it runs.
     interactive: bool,
+    /// Stdin stays open for messages typed during the turn, without the host prompt protocol:
+    /// a delegated worker the person may steer, whose tool calls Claude Code still decides
+    /// alone (see [`ClaudeBackend::steering_only`]).
+    steering: bool,
     /// The person is shown `AskUserQuestion` (a session with a screen for it): the tool stays
     /// on and its requests go to the approver's questioner. Only with `interactive`.
     questions: bool,
@@ -100,21 +111,28 @@ impl ClaudeBackend {
     /// The same CLI for another provider, pointed at its API through `env`.
     pub fn with_profile(provider: ProviderId, env: Vec<(String, String)>) -> Self {
         Self {
-            bin: jev_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".into()),
+            bin: kael_shared::infrastructure::env_file::lookup("CLAUDE_BIN").unwrap_or_else(|| "claude".into()),
             provider,
             env,
-            allowed_tools: jev_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
-            builtin_tools: builtin_tools::BuiltinTools::from_setting(jev_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
+            route: None,
+            allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
+            builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
             mcp_config: None,
             mcp_name: None,
             interactive: false,
+            steering: false,
             questions: false,
             streaming: false,
             effort: None,
         }
     }
 
-    /// For a `jev-code` session: the CLI asks the host before a tool that needs approval
+    /// The same CLI for a provider whose API comes with each turn's model (see [`Route`]).
+    pub fn with_route(provider: ProviderId, route: Route) -> Self {
+        Self { route: Some(route), ..Self::with_profile(provider, Vec::new()) }
+    }
+
+    /// For a `kael` session: the CLI asks the host before a tool that needs approval
     /// (see the module docs) instead of denying it.
     pub fn in_session(mut self) -> Self {
         self.interactive = true;
@@ -123,6 +141,14 @@ impl ClaudeBackend {
 
     /// A session that shows the model's `AskUserQuestion` to the person instead of switching
     /// the tool off. Only where something is wired to ask (the terminal screen).
+    /// Take messages typed during the turn (stream-json input, stdin left open) and nothing
+    /// else of a session: no permission prompts reach the host, so the CLI decides its tool
+    /// calls as in a plain run. For a delegated worker the person may steer.
+    pub fn steering_only(mut self) -> Self {
+        self.steering = true;
+        self
+    }
+
     pub fn asking_questions(mut self) -> Self {
         self.interactive = true;
         self.questions = true;
@@ -149,11 +175,26 @@ impl Backend for ClaudeBackend {
     }
 
     fn steerable(&self) -> bool {
-        self.interactive
+        self.interactive || self.steering
+    }
+
+    fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
+        let supported = crate::Capability::from_legacy(true);
+        capabilities.streaming = supported;
+        capabilities.questions = crate::Capability::from_legacy(self.interactive && self.questions);
+        capabilities.elicitation = crate::Capability::from_legacy(self.interactive);
+        capabilities.multiselect = capabilities.questions;
+        capabilities.session_create = supported;
+        capabilities.session_resume = supported;
+        capabilities.effort = supported;
+        capabilities.models = supported;
+        capabilities.usage = supported;
+        capabilities.persistent_execution = crate::Capability::from_legacy(false);
+        if self.provider == ProviderId::Claude { capabilities.images = supported; }
     }
 
     fn steer_line(&self, text: &str) -> Option<String> {
-        if !self.interactive {
+        if !self.steerable() {
             return None;
         }
         self.steer_message(text)
@@ -163,13 +204,13 @@ impl Backend for ClaudeBackend {
         Some(elicitation_wire::response(req, answer))
     }
 
-    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+    fn question_response(&self, req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
         Some(question_wire::response(req, answers))
     }
 
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         let answer = match decision {
-            Decision::Allow | Decision::AllowAlways => json!({ "behavior": "allow", "updatedInput": jev_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input) }),
+            Decision::Allow | Decision::AllowAlways => json!({ "behavior": "allow", "updatedInput": kael_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input) }),
             Decision::Deny { reason } => json!({ "behavior": "deny", "message": reason }),
         };
         let line = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": req.id, "response": answer } });

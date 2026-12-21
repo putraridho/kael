@@ -1,7 +1,7 @@
 //! How one attempt, and one whole delegation, ended before anything lands in the main tree.
 
-use jev_backend::TurnError;
-use jev_catalog::domain::model_table::ModelSpec;
+use kael_backend::TurnError;
+use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::delegation::{DelegateResult, ReviewReason};
 
 
@@ -43,7 +43,7 @@ impl Finished {
     }
 
     /// The provider whose worker answered, when one did.
-    pub(super) fn answered_by(&self) -> Option<jev_shared::ProviderId> {
+    pub(super) fn answered_by(&self) -> Option<kael_shared::ProviderId> {
         let result = match self {
             Self::Done(result) => result,
             Self::Pending(pending) => &pending.result,

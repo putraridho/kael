@@ -43,7 +43,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_zone_must_be_a_tzif_file_inside_the_zone_directory() {
-        let dir = jev_testkit::scratch_dir::scratch_dir("cooldown", "zones");
+        let dir = kael_testkit::scratch_dir::scratch_dir("cooldown", "zones");
         let root = dir.join("zoneinfo");
         std::fs::create_dir_all(root.join("Asia")).unwrap();
         std::fs::write(root.join("Asia/Jakarta"), b"TZif2 rest of the file").unwrap();

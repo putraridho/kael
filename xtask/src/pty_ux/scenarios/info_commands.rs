@@ -19,7 +19,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(config_shows_the_effective_settings_without_the_key_value),
 ];
 
-/// Start jev-code, run `turns` turns, hand the live Pty to `then`, quit.
+/// Start Kael, run `turns` turns, hand the live Pty to `then`, quit.
 fn session(w: &World, name: &str, turns: usize, then: impl FnOnce(&mut Pty) -> R) -> R {
     let mut p = Pty::new(w, &[&w.repo], name)?;
     prompt_ready(&mut p, 15)?;

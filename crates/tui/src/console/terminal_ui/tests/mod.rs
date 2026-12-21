@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-pub(super) use jev_approval::domain::{grantable, refusal, settings_document};
-use jev_backend::{ErrorKind, ProviderId};
-use jev_testkit::capture::Buf;
+pub(super) use kael_approval::domain::{grantable, refusal, settings_document};
+use kael_backend::{ErrorKind, ProviderId};
+use kael_testkit::capture::Buf;
 
 mod always_tests;
 mod approval_tests;
@@ -74,7 +74,7 @@ fn frames(drawn: &str) -> Vec<String> {
 const LONG_COMMAND: &str = "Bash ls -R | head -100 && echo --- && ls | wc -l && cat log --oneline --decorate --graph --all | head -50 && echo done and more and more text";
 
 fn request_of(tool: &str, input: serde_json::Value) -> PermissionRequest {
-    PermissionRequest { id: "q".into(), tool: tool.into(), summary: String::new(), input: jev_approval::infrastructure::tool_input_wire::tool_input_from_json(&input), blocked_path: None }
+    PermissionRequest { id: "q".into(), tool: tool.into(), summary: String::new(), input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input), blocked_path: None }
 }
 
 fn request(tool: &str, command: &str) -> PermissionRequest {
@@ -99,7 +99,7 @@ fn wait<T>(f: impl Future<Output = T>) -> T {
 /// What the engine offers for `req` in this console's project, with home `/home/u` and
 /// the temp folder `/tmp`.
 fn offer_for(c: &Console, req: &PermissionRequest) -> Offer {
-    let places = grantable::Places { project: c.lock().cfg.project.clone(), home: Some("/home/u".into()), temp: "/tmp".into(), disk: jev_approval::domain::grantable::Disk(std::sync::Arc::new(jev_approval::infrastructure::path_facts::SystemPathFacts)) };
+    let places = grantable::Places { project: c.lock().cfg.project.clone(), home: Some("/home/u".into()), temp: "/tmp".into(), disk: kael_approval::domain::grantable::Disk(std::sync::Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts)) };
     always_plan::always_plan(&req.tool, &req.input, req.blocked_path.as_deref(), &places)
 }
 
@@ -109,9 +109,9 @@ fn settle_like_the_engine(c: &mut Console, req: &PermissionRequest, offer: &Offe
         return answer;
     }
     let project = c.lock().cfg.project.clone();
-    let settled = jev_turn::application::ports::settle(&jev_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { host: std::sync::Arc::new(jev_shared::infrastructure::system_host::SystemHost) }, answer, offer, &project);
+    let settled = kael_turn::application::ports::settle(&kael_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { host: std::sync::Arc::new(kael_shared::infrastructure::system_host::SystemHost) }, answer, offer, &project);
     c.permission_settled(req, &settled);
-    jev_turn::application::ports::settled_decision(&settled)
+    kael_turn::application::ports::settled_decision(&settled)
 }
 
 /// The question and the person's answer, start to end, settled as the engine does.
@@ -139,5 +139,5 @@ fn no_pager() -> Pager {
 }
 
 fn tmp_project(name: &str) -> PathBuf {
-    jev_testkit::scratch_dir::scratch_dir("console", name)
+    kael_testkit::scratch_dir::scratch_dir("console", name)
 }

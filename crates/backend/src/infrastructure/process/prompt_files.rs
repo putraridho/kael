@@ -79,7 +79,7 @@ pub fn prompt_arg_in(dir: &Path, prompt: &str) -> PromptArg {
 
 /// [`prompt_arg_in`] in the state directory, or a verified private temp directory.
 pub fn prompt_arg(prompt: &str) -> PromptArg {
-    match jev_shared::infrastructure::jsonl_log::state_dir() {
+    match kael_shared::infrastructure::jsonl_log::state_dir() {
         Some(dir) => prompt_arg_in(&dir.join("prompts"), prompt),
         None => prompt_arg_in_fallback(&std::env::temp_dir().join("jev-prompts"), prompt),
     }

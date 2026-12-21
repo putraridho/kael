@@ -1,10 +1,13 @@
 //! The team as the screen lists it: open workers and failed attempts in one order, and the
 //! mark and word each worker's state is drawn with.
 
-use jev_orchestration::domain::worker_part::WorkerState;
+use kael_orchestration::domain::worker_part::WorkerState;
 
 use crate::app::screen_state::WorkerChip;
 use crate::render::look::Look;
+
+/// The mark of the worker the list of workers has selected (`←` on an empty box).
+pub const SELECTED: &str = "›";
 
 /// The open workers (oldest first) with the failed attempts set in: each failed one just
 /// before the worker that took its part over, the rest after the open ones. A failed
@@ -71,7 +74,7 @@ pub fn shared_files(workers: &[WorkerChip]) -> Vec<crate::views::agent_workers::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_orchestration::domain::worker_part::{Part, TakeOver};
+    use kael_orchestration::domain::worker_part::{Part, TakeOver};
 
     fn chip(id: &str, state: WorkerState) -> WorkerChip {
         WorkerChip { id: id.into(), provider: "codex".into(), running: state.live(), state, ..Default::default() }

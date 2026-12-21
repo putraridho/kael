@@ -1,7 +1,7 @@
 //! `/terminal-setup`: make Shift-Enter insert a new line. Most terminals send the same
 //! byte for Shift-Enter as for Enter, so the line editor cannot tell them apart. The fix
 //! Claude Code uses works here too: have the terminal send Esc + Enter for Shift-Enter,
-//! which jev-code already reads as a new line (the same as Alt-Enter).
+//! which Kael already reads as a new line (the same as Alt-Enter).
 //!
 //! Which terminal this is comes from its environment variables; the snippet and the file
 //! it goes in are per terminal. Installing appends the snippet (after a backup) only when
@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// A terminal jev-code knows how to set up.
+/// A terminal Kael knows how to set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Terminal {
     Kitty,
@@ -159,7 +159,7 @@ fn would_clash(terminal: Terminal, text: &str) -> bool {
     }
 }
 
-/// Append the snippet of `terminal` to `file`, after copying the file to `<file>.jev-bak`.
+/// Append the snippet of `terminal` to `file`, after copying the file to `<file>.kael-bak`.
 pub fn install(terminal: Terminal, file: &Path) -> Result<Installed, InstallError> {
     if !terminal.can_append() {
         return Err(InstallError::ByHand);
@@ -182,7 +182,7 @@ pub fn install(terminal: Terminal, file: &Path) -> Result<Installed, InstallErro
     }
     let backup = match &existing {
         Some(text) => {
-            let path = PathBuf::from(format!("{}.jev-bak", file.display()));
+            let path = PathBuf::from(format!("{}.kael-bak", file.display()));
             std::fs::write(&path, text).map_err(io)?;
             Some(path)
         }
@@ -192,7 +192,7 @@ pub fn install(terminal: Terminal, file: &Path) -> Result<Installed, InstallErro
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(&format!("\n# Shift-Enter inserts a new line in jev-code (added by /terminal-setup)\n{snippet}\n"));
+    text.push_str(&format!("\n# Shift-Enter inserts a new line in Kael (added by /terminal-setup)\n{snippet}\n"));
     std::fs::write(file, text).map_err(io)?;
     Ok(Installed::Added { backup })
 }

@@ -40,14 +40,24 @@ pub(super) fn gutter_setting(value: Option<&str>) -> bool {
 
 /// A plain engine note ("[jev] unavailable ...") as a warning line: the bracketed tag
 /// becomes a prefix (`jev: unavailable ...`).
+/// A verify note that says the check passed gets the done mark, and one that says it is
+/// running a quiet dot: only the other verify notes (failed, not checked, retrying) keep the
+/// warning mark.
 pub fn note_line(line: &str, style: Style) -> String {
-    let line = jev_shared::domain::text::one_line(line);
+    let line = kael_shared::domain::text::one_line(line);
     let line = line.as_str();
-    let text = match line.strip_prefix('[').and_then(|r| r.split_once("] ")) {
+    let parts = line.strip_prefix('[').and_then(|r| r.split_once("] "));
+    let text = match parts {
         Some((tag, rest)) => format!("{tag}: {rest}"),
         None => line.to_string(),
     };
-    format!("  {} {text}", Notice::Failed.paint(style))
+    match parts {
+        Some(("verify", rest)) if rest == "the check passed" || rest.contains("` passed in the turn") => {
+            format!("  {} {text}", Notice::Done.paint(style))
+        }
+        Some(("verify", rest)) if rest.starts_with("running ") => format!("  {}", style.dim(&format!("\u{b7} {text}"))),
+        _ => format!("  {} {text}", Notice::Failed.paint(style)),
+    }
 }
 
 /// Whether a queued line is a message for the model. A command (`/model`, `!ls`, a custom
@@ -58,7 +68,7 @@ pub(super) fn steerable_text(text: &str) -> bool {
 
 /// `↳ message (taken into the running turn)`: a queued message the model has now.
 pub(super) fn steered_line(text: &str, style: Style) -> String {
-    let shown = jev_shared::domain::text::one_line(text.lines().next().unwrap_or_default());
+    let shown = kael_shared::domain::text::one_line(text.lines().next().unwrap_or_default());
     let more = if text.lines().count() > 1 { " …" } else { "" };
     format!("  {} {}{more} {}", uifmt::look::Look::new(style).ink("↳"), shown, style.dim("(taken into the running turn)"))
 }
@@ -84,9 +94,30 @@ pub(super) fn is_allow_note(text: &str) -> bool {
     flat.trim_start().starts_with("\u{2713} auto-allowed ") || flat.trim_start().starts_with("\u{2713} allowed (remembered) ")
 }
 
+/// Whether a hint only tells how things stand (the model's own copy of the conversation was
+/// compacted) and asks nothing of the person: it gets the quiet look of [`quiet_notice`], not the
+/// amber of a decision.
+pub(super) fn is_info_hint(text: &str) -> bool {
+    let flat = uifmt::strip_ansi(text);
+    flat.starts_with("Claude ") && flat.contains("compacted this conversation")
+}
+
+/// A notice that only informs, set apart from the rows around it by a blank row on each side
+/// and kept quiet: a faint dot and secondary text, cut to one line. Used where a notice would
+/// otherwise sit flush against a tool list or the prompt.
+pub fn quiet_notice(text: &str, style: Style, width: usize) -> String {
+    let lk = uifmt::look::Look::new(style);
+    let flat = uifmt::strip_ansi(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    let room = uifmt::look::prose_width(width).saturating_sub(4);
+    format!("\n  {} {}\n\n", lk.faint("\u{b7}"), lk.secondary(&uifmt::truncate_to_width(&flat, room)))
+}
+
 /// A hint as one yellow line that fits the terminal: a long command or message is cut with `…`
 /// instead of filling the screen (the tool row above it already shows the whole call).
 pub(super) fn hint_line(text: &str, style: Style, width: usize) -> String {
+    if is_info_hint(text) {
+        return quiet_notice(text, style, width);
+    }
     let flat = uifmt::strip_ansi(text).split_whitespace().collect::<Vec<_>>().join(" ");
     for (prefix, short) in [("\u{2713} auto-allowed ", "auto-allowed"), ("\u{2713} allowed (remembered) ", "allowed (remembered)")] {
         if flat.starts_with(prefix) {

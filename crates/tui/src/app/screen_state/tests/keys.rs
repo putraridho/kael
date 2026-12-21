@@ -80,7 +80,7 @@ fn up_takes_the_last_queued_message_back_into_the_box() {
     assert_eq!(a.queue.iter().cloned().collect::<Vec<_>>(), vec!["first".to_string(), "second".to_string()]);
 
     let out = a.on_key(key(KeyCode::Up), Instant::now());
-    assert!(matches!(out.as_slice(), [Action::Unsteer(t)] if t == "second"), "{out:?}");
+    assert!(matches!(out.as_slice(), [Action::TakeBack(t)] if t == "second"), "{out:?}");
     assert_eq!(a.editor.text(), "second", "↑ pops the newest queued message");
     assert_eq!(a.queue.iter().cloned().collect::<Vec<_>>(), vec!["first".to_string()]);
 
@@ -92,6 +92,24 @@ fn up_takes_the_last_queued_message_back_into_the_box() {
     a.on_key(with(KeyCode::Char('u'), KeyModifiers::CONTROL), Instant::now());
     a.on_key(key(KeyCode::Up), Instant::now());
     assert_eq!(a.editor.text(), "second");
+}
+
+#[test]
+fn a_message_already_sent_to_the_turn_goes_back_to_the_queue_and_says_so() {
+    let mut a = app();
+    a.on_front(FrontMsg::TurnStarted);
+    typed(&mut a, "first");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    typed(&mut a, "second");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    let out = a.on_key(key(KeyCode::Up), Instant::now());
+    let [Action::TakeBack(text)] = out.as_slice() else { panic!("{out:?}") };
+
+    a.already_sent(text.clone());
+
+    assert_eq!(a.editor.text(), "", "the box is left empty, not holding a copy that would run twice");
+    assert_eq!(a.queue.iter().cloned().collect::<Vec<_>>(), vec!["first".to_string(), "second".to_string()], "back where it was");
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("can't be taken back")));
 }
 
 #[test]

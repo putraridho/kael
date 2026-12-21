@@ -10,7 +10,7 @@ impl Ui for Console {
     fn route_facts(&mut self, facts: &RouteFacts) {
         let mut g = self.lock();
         if let Some(dir) = &g.steps_dir {
-            jev_turn::infrastructure::inflight::routed(dir, &facts.provider);
+            kael_turn::infrastructure::inflight::routed(dir, &facts.provider);
         }
         g.route(facts);
     }
@@ -19,7 +19,7 @@ impl Ui for Console {
         let mut g = self.lock();
         if let (Event::Tool(summary), Some(dir)) = (e, &g.steps_dir) {
             let step = uifmt::relativize_paths(&uifmt::strip_ansi(summary), &g.cfg.project);
-            jev_turn::infrastructure::inflight::doing(dir, &step);
+            kael_turn::infrastructure::inflight::doing(dir, &step);
         }
         if g.front.is_some() {
             g.front_event(e);
@@ -52,7 +52,15 @@ impl Ui for Console {
                 if let Some(at) = g.queued.iter().position(|q| q == text) {
                     g.queued.remove(at);
                 }
+                if let Some(at) = g.offered.iter().position(|o| o.trim() == text.trim()) {
+                    g.offered.remove(at);
+                }
                 let line = steered_line(text, g.cfg.err_style);
+                g.emit_err(&line);
+            }
+            Event::SubAgent(step) => {
+                let (style, width) = (g.cfg.err_style, g.width());
+                let line = uifmt::sub_agent_row(step, style, width);
                 g.emit_err(&line);
             }
             _ => {}
@@ -67,6 +75,7 @@ impl Ui for Console {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         g.steer = Some(tx);
         g.withdrawn.clear();
+        g.offered.clear();
         Some(rx)
     }
 
@@ -79,7 +88,10 @@ impl Ui for Console {
                     g.withdrawn.remove(at);
                     false
                 }
-                None => true,
+                None => {
+                    g.offered.push(text.to_string());
+                    true
+                }
             }
         }))
     }
@@ -141,7 +153,7 @@ impl Ui for Console {
         self.lock().discard_preview();
     }
 
-    fn elicit(&mut self, req: &backend::ElicitationRequest) -> jev_turn::application::ports::ElicitationReply {
+    fn elicit(&mut self, req: &backend::ElicitationRequest) -> kael_turn::application::ports::ElicitationReply {
         self.ask_elicitation(req)
     }
 
@@ -150,11 +162,11 @@ impl Ui for Console {
         if let Some(front) = self.front() { front.send(FrontMsg::ElicitationGone); }
     }
 
-    fn ask_questions(&mut self, req: &jev_approval::domain::question::QuestionRequest) -> jev_turn::application::ports::QuestionReply {
+    fn ask_questions(&mut self, req: &kael_approval::domain::question::QuestionRequest) -> kael_turn::application::ports::QuestionReply {
         self.put_questions(req)
     }
 
-    fn questions_withdrawn(&mut self, _req: &jev_approval::domain::question::QuestionRequest) {
+    fn questions_withdrawn(&mut self, _req: &kael_approval::domain::question::QuestionRequest) {
         self.lock().asking = None;
         if let Some(front) = self.front() { front.send(FrontMsg::QuestionsGone); }
     }
@@ -185,7 +197,7 @@ impl Ui for Console {
     }
 
     /// Takes the questions off the screen and says what Flashboard answered.
-    fn questions_answered_elsewhere(&mut self, _req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) {
+    fn questions_answered_elsewhere(&mut self, _req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) {
         self.lock().asking = None;
         if let Some(front) = self.front() { front.send(FrontMsg::QuestionsGone); }
         let mut g = self.lock();

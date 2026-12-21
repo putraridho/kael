@@ -10,8 +10,10 @@ Why it is needed. Link the issue if there is one.
 
 ## Scope
 
-- [ ] Bug fix (welcome at any time)
-- [ ] Feature (gated behind the 30-day routing-value gate — see [CONTRIBUTING.md](CONTRIBUTING.md))
+- [ ] Bug fix
+- [ ] Feature / enhancement
+- [ ] Documentation
+- [ ] Refactor / chore
 
 ## Tests
 

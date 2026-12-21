@@ -1,8 +1,8 @@
 //! The provider or model a phrase names: `codex`, `gpt sol`, `opus 5.5`, `antigravity neon
 //! low`, `claude:claude-opus-5-5`.
 
-use jev_catalog::domain::model_table::{find, models, ModelSpec};
-use jev_shared::ProviderId;
+use kael_catalog::domain::model_table::{find, models, ModelSpec};
+use kael_shared::ProviderId;
 
 use super::grammar::after;
 use super::vocabulary::{ALIASES, EFFORTS, TOOL_WORDS};

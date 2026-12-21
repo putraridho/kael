@@ -63,7 +63,7 @@ fn read_image(path: &Path) -> Result<ImageFile, String> {
     }
     let data = std::fs::read(path).map_err(|e| format!("Could not read image {}: {e}", path.display()))?;
     let media_type = MediaType::sniff(&data).ok_or_else(|| format!("Left out a file that is not a PNG, JPEG, GIF or WebP image: {}", path.display()))?;
-    Ok(ImageFile { media_type, data: jev_shared::domain::base64::encode(&data) })
+    Ok(ImageFile { media_type, data: kael_shared::domain::base64::encode(&data) })
 }
 
 /// A request's images read inline, and its prompt with a note for each image left out.

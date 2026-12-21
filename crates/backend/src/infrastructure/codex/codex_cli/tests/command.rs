@@ -36,7 +36,7 @@ use super::*;
     fn every_turn_runs_the_app_server_in_the_project_with_goals_off_and_no_deprecated_overrides() {
         let mut b = backend().with_network(true);
         b.set_effort(crate::Effort::High);
-        b.attach_mcp(&McpAttachment { name: "jev".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into() });
+        b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into() });
         for session in [None, Some("thread-1")] {
             let cmd = b.command(&TurnRequest { extra_dirs: vec!["/opt/data".into()], ..req(session) });
             assert_eq!(args(&cmd), ["app-server", "--disable", "goals"], "a resumed turn runs the same server, and nothing goes as a -c override");
@@ -47,7 +47,7 @@ use super::*;
 
     #[test]
     fn ask_and_plan_mode_run_read_only_and_only_plan_mode_never_asks() {
-        use jev_approval::domain::mode::Mode;
+        use kael_approval::domain::mode::Mode;
         let b = backend();
         let sandbox = |mode| b.sandbox_for(&TurnRequest { mode, ..req(None) }).to_string();
         assert_eq!(sandbox(Mode::Ask), "read-only", "every edit asks first");
@@ -62,25 +62,25 @@ use super::*;
 
     #[test]
     fn attached_mcp_server_goes_in_the_thread_config() {
-        use jev_approval::domain::mode::Mode;
+        use kael_approval::domain::mode::Mode;
         let mut b = CodexBackend::new("codex", "workspace-write");
         assert!(b.supports_mcp());
         assert_eq!(config(&b, &req(None))["mcp_servers"], serde_json::Value::Null);
         b.attach_mcp(&McpAttachment {
-            name: "jev".into(),
+            name: "kael".into(),
             command: "/bin/delegate_mcp".into(),
             args: vec!["--dir".into(), "/my repo".into()],
             config_path: "/x.json".into(),
         });
         for session in [None, Some("t1")] {
-            let server = &config(&b, &req(session))["mcp_servers"]["jev"];
+            let server = &config(&b, &req(session))["mcp_servers"]["kael"];
             assert_eq!(server["command"], "/bin/delegate_mcp", "{server}");
             assert_eq!(server["args"], serde_json::json!(["--dir", "/my repo"]), "a quoted argument stays one argument");
             assert_eq!(server["tool_timeout_sec"], 3600, "a delegate call outlives codex's 60 s default");
         }
         for mode in [Mode::Ask, Mode::Edit, Mode::Plan, Mode::Auto] {
             for session in [None, Some("t1")] {
-                let server = &config(&b, &TurnRequest { mode, ..req(session) })["mcp_servers"]["jev"];
+                let server = &config(&b, &TurnRequest { mode, ..req(session) })["mcp_servers"]["kael"];
                 let approved = server["default_tools_approval_mode"] == "approve";
                 assert_eq!(approved, matches!(mode, Mode::Edit | Mode::Auto), "{mode}: headless codex refuses MCP tools unless pre-approved, but ask mode asks: {server}");
             }
@@ -99,14 +99,14 @@ use super::*;
         };
         let mut with_mcp = backend();
         with_mcp.attach_mcp(&McpAttachment {
-            name: "jev".into(),
+            name: "kael".into(),
             command: "/bin/delegate_mcp".into(),
             args: vec!["--dir".into(), "/repo".into()],
             config_path: "/state/mcp.json".into(),
         });
         let mut images = req(None);
         images.images = vec!["/tmp/proj/shot.png".into(), "/tmp/shot 10,30.png".into()];
-        let plan = TurnRequest { mode: jev_approval::domain::mode::Mode::Plan, ..req(Some("thread-1")) };
+        let plan = TurnRequest { mode: kael_approval::domain::mode::Mode::Plan, ..req(Some("thread-1")) };
         let actual = [
             case("fresh", &backend(), &req(None)),
             case("fresh_with_images", &backend(), &images),
@@ -115,7 +115,7 @@ use super::*;
             case("resumed_with_mcp", &with_mcp, &req(Some("thread-1"))),
         ]
         .concat();
-        let actual = jev_testkit::golden::mask(&actual, &[(&format!("\"{}\"", env!("CARGO_PKG_VERSION")), "\"<version>\"")]);
+        let actual = kael_testkit::golden::mask(&actual, &[(&format!("\"{}\"", env!("CARGO_PKG_VERSION")), "\"<version>\"")]);
         let (head, body) = GOLDEN.split_once('\n').unwrap();
         assert_eq!(head, MASKED);
         assert_eq!(body, actual);
@@ -142,7 +142,7 @@ use super::*;
 
     #[test]
     fn network_is_opened_only_when_asked_and_only_in_workspace_write() {
-        use jev_approval::domain::mode::Mode;
+        use kael_approval::domain::mode::Mode;
         let has = |b: &CodexBackend, request: &TurnRequest| config(b, request)["sandbox_workspace_write"]["network_access"] == true;
         let on = backend().with_network(true);
         for session in [None, Some("thread")] {
@@ -212,7 +212,7 @@ use super::*;
             let roots = roots_of(&on, &at(&main, session)).unwrap_or_default();
             assert_eq!(roots, std::slice::from_ref(&main_git), "new and resumed turns name the repository's git folder once");
             let mut plan = at(&main, session);
-            plan.mode = jev_approval::domain::mode::Mode::Plan;
+            plan.mode = kael_approval::domain::mode::Mode::Plan;
             assert_eq!(roots_of(&on, &plan), None, "plan mode stays read-only");
         }
         let wt = roots_of(&on, &at(&repo.root.join("wt"), None)).unwrap_or_default();

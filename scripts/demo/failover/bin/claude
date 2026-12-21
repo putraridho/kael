@@ -1,0 +1,31 @@
+#!/bin/sh
+# Demo stand-in for `claude`: every turn (`-p`) fails with Claude's real usage-limit message,
+# so Kael's failover can be recorded on cue. Everything else (version, login checks) goes to
+# the real claude, and so do turns sent to another API host (Oathbreaker, DeepSeek). Only for recording the failover demo; never put this on your PATH otherwise.
+here=$(cd "$(dirname "$0")" && pwd)
+for arg in "$@"; do
+  if [ "$arg" = "-p" ] && [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
+    echo "Claude AI usage limit reached|$(( $(date +%s) + 3 * 3600 ))" >&2
+    exit 1
+  fi
+done
+real=
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  [ "$(cd "$dir" 2>/dev/null && pwd)" = "$here" ] && continue
+  if [ -x "$dir/claude" ]; then
+    real="$dir/claude"
+    break
+  fi
+done
+IFS=$old_ifs
+[ -n "$real" ] || { echo "demo claude: no real claude on PATH" >&2; exit 127; }
+rest=
+IFS=:
+for dir in $PATH; do
+  [ "$(cd "$dir" 2>/dev/null && pwd)" = "$here" ] && continue
+  rest="${rest:+$rest:}$dir"
+done
+IFS=$old_ifs
+PATH=$rest exec "$real" "$@"

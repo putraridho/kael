@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use jev_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
+use kael_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
 use serde_json::{json, Value};
 
 use crate::McpAttachment;
@@ -135,7 +135,7 @@ impl AskChannel {
             Some(req) => req,
             None => {
                 // A call with no question the card can show: the model hears why at once.
-                let req = QuestionRequest { id, questions: Vec::new(), input: jev_approval::infrastructure::tool_input_wire::tool_input_from_json(&args) };
+                let req = QuestionRequest { id, questions: Vec::new(), input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&args) };
                 self.answer(&req, &[]);
                 req
             }
@@ -145,11 +145,22 @@ impl AskChannel {
     /// Hand the server the reply to `req`: what the model reads, and whether it is a refusal.
     pub fn answer(&self, req: &QuestionRequest, answers: &[Answer]) {
         let (text, is_error) = match question::reply(req, answers) {
-            Reply::Answered(pairs) => {
-                let lines: Vec<String> = pairs.iter().map(|(q, a)| format!("\"{q}\" = \"{a}\"")).collect();
+            Reply::Answered(items) => {
+                let lines: Vec<String> = items
+                    .iter()
+                    .map(|item| {
+                        let mut parts = item.values.clone();
+                        if let Some(t) = &item.text {
+                            parts.push(t.clone());
+                        }
+                        format!("\"{}\" = \"{}\"", item.id, parts.join(", "))
+                    })
+                    .collect();
                 (format!("The user answered: {}. Go on with these answers in mind.", lines.join(", ")), false)
             }
             Reply::Declined(why) => (why.to_string(), true),
+            Reply::Cancelled => (question::CANCELLED.to_string(), true),
+            Reply::Unavailable => (question::NOBODY_THERE.to_string(), true),
         };
         write_atomic(&self.dir, &format!("{}{ANSWER_SUFFIX}", req.id), &json!({"text": text, "isError": is_error}).to_string());
     }
@@ -166,22 +177,42 @@ fn request(id: String, args: &Value) -> Option<QuestionRequest> {
     let questions: Vec<Question> = args["questions"]
         .as_array()?
         .iter()
-        .map(|q| Question {
-            header: q["header"].as_str().unwrap_or("").to_string(),
-            text: q["question"].as_str().unwrap_or("").trim().to_string(),
-            options: q["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|o| Some(QuestionOption { label: o["label"].as_str().filter(|l| !l.trim().is_empty())?.to_string(), description: o["description"].as_str().unwrap_or("").to_string() }))
-                .collect(),
-            multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+        .enumerate()
+        .map(|(idx, q)| {
+            let text = q["question"].as_str().unwrap_or("").trim().to_string();
+            let id = q["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| if !text.is_empty() { text.clone() } else { format!("q{idx}") });
+            Question {
+                id,
+                header: q["header"].as_str().unwrap_or("").to_string(),
+                text,
+                options: q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| {
+                        let label = o["label"].as_str().filter(|l| !l.trim().is_empty())?.to_string();
+                        let value = o["value"].as_str().filter(|v| !v.trim().is_empty()).map(str::to_string).unwrap_or_else(|| label.clone());
+                        Some(QuestionOption {
+                            value,
+                            label,
+                            description: o["description"].as_str().unwrap_or("").to_string(),
+                        })
+                    })
+                    .collect(),
+                multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+                allow_other: q["allowOther"].as_bool().unwrap_or(true),
+            }
         })
         .collect();
     if questions.is_empty() || questions.iter().any(|q| q.text.is_empty()) {
         return None;
     }
-    let input = jev_approval::infrastructure::tool_input_wire::tool_input_from_json(args);
+    let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(args);
     Some(QuestionRequest { id, questions, input })
 }
 

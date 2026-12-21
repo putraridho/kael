@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::time::Duration;
 
-use jev_approval::domain::question::{Answer, NOBODY_THERE};
+use kael_approval::domain::question::{Answer, NOBODY_THERE};
 use serde_json::{json, Value};
 
 use super::*;

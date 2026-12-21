@@ -1,7 +1,7 @@
 //! `/undo`: revert the last turn's changes, after asking.
 
 use crate::render::Notice;
-use jev_changes::domain::undo_report::UndoError;
+use kael_changes::domain::undo_report::UndoError;
 use crate::render as uifmt;
 use crate::repl::session::{Io, Repl};
 use crate::views::status_facts as views;
@@ -45,7 +45,7 @@ impl Repl {
                 let mut parts: Vec<String> = Vec::new();
                 for (verb, list) in [("restored", &r.restored), ("removed", &r.removed), ("recreated", &r.recreated)] {
                     if !list.is_empty() {
-                        parts.push(format!("{verb} {}", jev_shared::domain::text::one_line(&list.join(", "))));
+                        parts.push(format!("{verb} {}", kael_shared::domain::text::one_line(&list.join(", "))));
                     }
                 }
                 self.console.out(&format!("{} reverted: {}", Notice::Done.paint(style), parts.join("; ")));

@@ -15,8 +15,8 @@ pub mod session;
 #[cfg(test)]
 mod tests;
 
-use jev_backend::infrastructure::mcp_discovery::McpScope;
-use jev_backend::infrastructure::mcp_server::{McpHealth, McpServer};
+use kael_backend::infrastructure::mcp_discovery::McpScope;
+use kael_backend::infrastructure::mcp_server::{McpHealth, McpServer};
 use crate::input::list_cursor::FilteredCursor;
 use crate::render::look::Role;
 use crate::render::{display_width, truncate_to_width, Style};

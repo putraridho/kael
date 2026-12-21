@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::infrastructure::tool_input_wire::tool_input_from_json;
 use super::*;
 use crate::domain::always_plan::always_plan;
-use jev_shared::infrastructure::system_host::SystemHost;
+use kael_shared::infrastructure::system_host::SystemHost;
 
 fn project() -> &'static Path {
     Path::new("/work/app")
@@ -16,7 +16,7 @@ fn places() -> Places {
 }
 
 fn tmp(name: &str) -> PathBuf {
-    jev_testkit::scratch_dir::scratch_dir("perm", name)
+    kael_testkit::scratch_dir::scratch_dir("perm", name)
 }
 
 fn bash(command: &str) -> Value {

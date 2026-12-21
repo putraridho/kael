@@ -1,0 +1,179 @@
+use super::*;
+
+#[test]
+fn a_command_still_running_when_the_turn_ends_is_reported() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"run_command","kind":"execute","rawInput":{"CommandLine":"npm test"}})));
+    acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress"})));
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d","name":"run_command","kind":"execute","rawInput":{"CommandLine":"ls"}})));
+    acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"d","status":"completed"})));
+    let end = acp.parse(&json!({"id":5,"result":{"stopReason":"end_turn"}}));
+    assert!(
+        matches!(&end[..], [Event::ToolResult { ok: true, text: still, .. }, Event::ToolResult { ok: true, text: done, .. }, Event::Hint(h), _]
+            if still.contains("still running") && done.is_empty() && h.contains("1 command was left running")),
+        "the running command's row gets a result first, then the one that finished behind it: {end:?}"
+    );
+}
+
+#[test]
+fn a_call_announced_by_name_alone_gets_its_row_when_its_command_arrives() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let first = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"run_command","kind":"execute","status":"pending"})));
+    assert!(first.is_empty(), "no row from the name alone: {first:?}");
+    let later = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","rawInput":{"CommandLine":"cargo test -q"}})));
+    assert_eq!(later, vec![Event::Tool("Bash cargo test -q".into())]);
+    let again = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"})));
+    assert_eq!(again, vec![Event::ToolResult { ok: true, text: String::new(), exit: None }], "one row per call, then its result");
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d","name":"manage_task"})));
+    let ended = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"d","status":"completed"})));
+    assert_eq!(ended, vec![Event::Tool("manage_task".into()), Event::ToolResult { ok: true, text: String::new(), exit: None }]);
+    let file = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"e","name":"view_file","rawInput":{"AbsolutePath":"/p/a.rs"}})));
+    assert_eq!(file, vec![Event::Tool("view_file /p/a.rs".into())]);
+}
+
+#[test]
+fn an_edit_announced_by_its_title_gets_its_file_from_locations_and_its_diff() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let first = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"e","title":"Edit","kind":"edit","status":"pending"})));
+    assert!(first.is_empty(), "no row until the edit names its file: {first:?}");
+    let located = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"e","locations":[{"path":"/w/src/a.rs","line":3}]})));
+    assert_eq!(located, vec![Event::Tool("Edit /w/src/a.rs".into())]);
+    let done = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"e","status":"completed",
+        "content":[{"type":"diff","path":"/w/src/a.rs","oldText":"keep\nold","newText":"keep\nnew\nmore"}]})));
+    assert_eq!(
+        done,
+        vec![
+            Event::Edit { path: "/w/src/a.rs".into(), removed: vec!["old".into()], added: vec!["new".into(), "more".into()] },
+            Event::ToolResult { ok: true, text: String::new(), exit: None },
+        ]
+    );
+}
+
+#[test]
+fn an_edit_whose_diff_comes_first_is_named_by_the_diff() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let row = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"e","title":"Edit","kind":"edit",
+        "content":[{"type":"diff","path":"/w/b.rs","oldText":null,"newText":"x"}]})));
+    assert_eq!(row, vec![Event::Tool("Edit /w/b.rs".into())]);
+}
+
+#[test]
+fn results_of_calls_that_run_at_once_follow_the_order_of_their_rows() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"a","title":"Edit","kind":"edit","locations":[{"path":"/w/a.rs"}]})));
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"b","title":"Edit","kind":"edit","locations":[{"path":"/w/b.rs"}]})));
+    let early = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed",
+        "content":[{"type":"diff","path":"/w/b.rs","oldText":"x","newText":"y"}]})));
+    assert!(early.is_empty(), "the newer call waits for the older one, whose row is first: {early:?}");
+    let both = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed",
+        "content":[{"type":"content","content":{"type":"text","text":"old string not found"}}]})));
+    assert_eq!(
+        both,
+        vec![
+            Event::ToolResult { ok: false, text: "old string not found".into(), exit: None },
+            Event::Edit { path: "/w/b.rs".into(), removed: vec!["x".into()], added: vec!["y".into()] },
+            Event::ToolResult { ok: true, text: String::new(), exit: None },
+        ],
+        "each diff and result reaches its own row"
+    );
+}
+
+#[test]
+fn a_finished_call_reports_what_it_returned_and_its_exit_code() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"run_command","kind":"execute","rawInput":{"CommandLine":"cargo test"}})));
+    let done = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed",
+        "content":[{"type":"content","content":{"type":"text","text":"test a ... FAILED"}},{"type":"content","content":{"type":"text","text":"1 failed"}}],
+        "rawOutput":{"exitCode":101}})));
+    assert_eq!(done, vec![Event::ToolResult { ok: true, text: "test a ... FAILED\n1 failed".into(), exit: Some(101) }]);
+    acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d","name":"grep_search","rawInput":{"Query":"fn main"}})));
+    let raw = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"d","status":"completed","rawOutput":{"output":"src/main.rs:1"}})));
+    assert_eq!(raw, vec![Event::ToolResult { ok: true, text: "src/main.rs:1".into(), exit: None }], "raw output when there is no content");
+}
+
+#[test]
+fn thinking_streamed_in_pieces_reaches_the_screen_as_one_block_before_what_follows() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    for piece in ["Look at ", "the tests first."] {
+        let none = acp.parse(&update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":piece}})));
+        assert!(none.is_empty(), "{none:?}");
+    }
+    let row = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"run_command","rawInput":{"CommandLine":"ls"}})));
+    assert_eq!(row, vec![Event::Thinking("Look at the tests first.".into()), Event::Tool("Bash ls".into())]);
+    acp.parse(&update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Done."}})));
+    let line = r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All good."}}}}"#;
+    assert_eq!(acp.parse_line(line), vec![Event::Thinking("Done.".into()), Event::TextDelta("All good.".into())]);
+    acp.parse(&update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"never answered"}})));
+    let end = acp.parse(&json!({"id":5,"result":{"stopReason":"end_turn"}}));
+    assert!(matches!(&end[..], [Event::Thinking(t), Event::ToolResult { .. }, Event::Text(piece), Event::Finished(f)] if t == "never answered" && piece == "All good." && f.text == "All good."), "{end:?}");
+}
+
+#[test]
+fn a_diff_leaves_out_shared_lines_as_a_line_by_line_scan_would() {
+    use super::super::tool_row::tool_row_diff;
+    let scan = |side: &str, other: &str| -> Vec<String> {
+        let other: Vec<&str> = other.lines().collect();
+        side.lines().filter(|l| !other.contains(l)).map(String::from).collect()
+    };
+    let texts = ["", "a", "a\nb\nb\nc", "b\na\n\nb\nd\n", "x\r\ny\nx", "c\nc\na", "\n\n\nz"];
+    for old in texts {
+        for new in texts {
+            let call = json!({"content":[{"type":"diff","path":"/p","oldText":old,"newText":new}]});
+            let (_, removed, added) = tool_row_diff(&call).unwrap();
+            assert_eq!((removed, added), (scan(old, new), scan(new, old)), "{old:?} -> {new:?}");
+        }
+    }
+}
+
+#[test]
+fn an_answer_chunk_reads_the_same_from_a_line_as_from_its_value() {
+    let lines = [
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"plain "}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"esc\n\"q\" é"}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"elsewhere"}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"x"}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":7}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a","text":"dup"}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hmm"}}}}"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","name":"run_command","rawInput":{"CommandLine":"ls"}}}}"#,
+        r#"{"method":"other/thing","id":9,"params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"no"}}}}"#,
+        r#"["session/update",["s",["agent_message_chunk",["text","as arrays"]]]]"#,
+        r#"{"method":"session/update","params":{"sessionId":"s","update":["agent_message_chunk",{"type":"text","text":"array"}]}}"#,
+        r#"not json"#,
+    ];
+    let (mut by_line, mut by_value) = (Acp::default(), Acp::default());
+    setup(&mut by_line, Mode::Auto, None);
+    setup(&mut by_value, Mode::Auto, None);
+    for line in lines {
+        let from_value = serde_json::from_str::<Value>(line).map(|ev| by_value.parse(&ev)).unwrap_or_default();
+        assert_eq!(by_line.parse_line(line), from_value, "{line}");
+        assert_eq!(by_line.drain(), by_value.drain(), "{line}");
+    }
+    assert_eq!(by_line.parse_line(r#"{"id":5,"result":{"stopReason":"end_turn"}}"#), by_value.parse(&json!({"id":5,"result":{"stopReason":"end_turn"}})));
+}
+
+#[test]
+fn what_the_agent_says_before_a_tool_call_is_a_piece_of_its_own() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    for text in ["I'll check ", "the news first."] {
+        acp.parse(&update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}})));
+    }
+    let row = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"run_command","rawInput":{"CommandLine":"ls"}})));
+    assert_eq!(row, vec![Event::Text("I'll check the news first.".into()), Event::Tool("Bash ls".into())]);
+    acp.parse(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":{"output":"a"}})));
+    acp.parse(&update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Here is the digest."}})));
+    let end = acp.parse(&json!({"id":5,"result":{"stopReason":"end_turn"}}));
+    assert!(
+        matches!(&end[..], [Event::Text(piece), Event::Finished(f)] if piece == "Here is the digest." && f.text.ends_with("Here is the digest.")),
+        "the last piece is its own and the answer keeps every piece: {end:?}"
+    );
+}

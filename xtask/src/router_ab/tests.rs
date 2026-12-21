@@ -1,8 +1,11 @@
 use super::check::judge;
 use super::report::render;
-use super::row::Row;
+use super::check::Verdict;
+use super::cost;
+use super::row::{Row, Spent};
 use super::stats::{sign_test, wilson};
-use super::turn::parse;
+use super::task::Task;
+use super::turn::{parse, Turn};
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -54,6 +57,8 @@ fn row(arm: &str, task: &str, passed: bool) -> Row {
         changed: true,
         passed,
         why: String::new(),
+        turns: 1,
+        spent: Vec::new(),
     }
 }
 
@@ -64,4 +69,59 @@ fn the_report_pairs_tasks_and_refuses_a_winner_on_few_of_them() {
     assert!(text.contains("| sonnet | 1/2 (50%)"), "{text}");
     assert!(text.contains("both pass 1, only sonnet 0, only auto 1, neither 0. too few paired tasks"), "{text}");
     assert!(text.contains("| 0.6k |"), "fresh input leaves the cached share out: {text}");
+}
+
+const TWO_ATTEMPTS: &str = "{\"status\":\"answered\",\"provider\":\"codex\",\"model\":\"gpt-6-astra\",\"attempts\":2,\"elapsed_ms\":1000,\"usage\":{\"input_tokens\":3000,\"cached_input_tokens\":1000,\"output_tokens\":100},\"attempts_usage\":[{\"provider\":\"claude\",\"model\":\"claude-opus-5-5\",\"input_tokens\":2000,\"cached_input_tokens\":0,\"output_tokens\":50},{\"provider\":\"codex\",\"model\":\"gpt-6-astra\",\"input_tokens\":3000,\"cached_input_tokens\":1000,\"output_tokens\":100}]}";
+
+fn task(followups: &[&str]) -> Task {
+    Task { id: "t".into(), kind: "feature".into(), commit: "abc".into(), hidden: Vec::new(), checks: Vec::new(), prompt: "first".into(), followups: names(followups) }
+}
+
+fn turn(json: &str) -> Turn {
+    Turn { report: parse(json), wall_ms: 0, progress: String::new() }
+}
+
+#[test]
+fn a_task_sends_its_prompt_then_its_follow_ups() {
+    assert_eq!(task(&["second", "third"]).messages().collect::<Vec<_>>(), vec!["first", "second", "third"]);
+    assert_eq!(task(&[]).messages().count(), 1);
+}
+
+#[test]
+fn a_failed_attempt_and_a_follow_up_turn_count_toward_the_run() {
+    let one = "{\"status\":\"answered\",\"provider\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"attempts\":1,\"elapsed_ms\":500,\"usage\":{\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":20}}";
+    let row = Row::new("auto", &task(&["more"]), 1, &[turn(TWO_ATTEMPTS), turn(one)], Verdict { passed: true, why: String::new() }, true);
+    assert_eq!((row.turns, row.attempts, row.spent.len()), (2, 3, 3));
+    assert_eq!((row.input_tokens, row.cached_input_tokens, row.output_tokens), (Some(6000), Some(1000), Some(170)), "the failed Opus attempt is counted");
+    assert_eq!(row.model.as_deref(), Some("claude-sonnet-5-5"), "the run's model is the last turn's");
+    assert!(!row.missing_usage());
+}
+
+#[test]
+fn a_kael_that_lists_only_the_answering_attempt_leaves_the_run_a_floor() {
+    let old = "{\"status\":\"answered\",\"provider\":\"codex\",\"model\":\"gpt-6-astra\",\"attempts\":2,\"usage\":{\"input_tokens\":3000,\"cached_input_tokens\":1000,\"output_tokens\":100}}";
+    let row = Row::new("auto", &task(&[]), 1, &[turn(old)], Verdict { passed: true, why: String::new() }, true);
+    assert_eq!(row.spent.len(), 1);
+    assert!(row.missing_usage(), "two models started, one listed");
+}
+
+#[test]
+fn list_price_covers_fresh_input_and_output_and_skips_what_it_cannot_price() {
+    let spent = |model: &str, input: Option<u64>| Spent { provider: "claude".into(), model: model.into(), input_tokens: input, cached_input_tokens: Some(500_000), output_tokens: Some(100_000) };
+    let sonnet = cost::usd(&spent("claude-sonnet-5-5", Some(1_500_000))).unwrap();
+    assert!((sonnet - 3.0).abs() < 1e-9, "1M fresh input at $2 and 0.1M output at $10: {sonnet}");
+    assert_eq!(cost::usd(&spent("no-such-model", Some(1_000_000))), None);
+    assert_eq!(cost::usd(&spent("claude-sonnet-5-5", None)), None, "unreported tokens are not priced as zero");
+    let (total, unpriced) = cost::total(&[spent("claude-sonnet-5-5", Some(1_500_000)), spent("no-such-model", Some(1))]);
+    assert!((total - 3.0).abs() < 1e-9 && unpriced == 1);
+}
+
+#[test]
+fn the_report_prices_each_arm_and_splits_it_by_provider() {
+    let routed = Row::new("auto", &task(&[]), 1, &[turn(TWO_ATTEMPTS)], Verdict { passed: true, why: String::new() }, true);
+    let mut unreported = row("sonnet", "t", true);
+    unreported.output_tokens = None;
+    let text = render(&[unreported, routed], None);
+    assert!(text.contains("| sonnet | 1/1 (100%)") && text.contains("| - | - | 1 | 0 |"), "a run missing its tokens is flagged: {text}");
+    assert!(text.contains("| auto | claude | 1 |") && text.contains("| auto | codex | 1 |"), "both providers of the failover show: {text}");
 }

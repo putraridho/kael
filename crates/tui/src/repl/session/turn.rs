@@ -1,24 +1,20 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
-use crate::render::Notice;
 use std::time::{Duration, Instant};
 
 use crate::render as uifmt;
 use crate::repl::session::turn_race::{run_turn, Interrupt, TurnEnd};
 use crate::repl::session::{Flow, Io, Repl};
 use crate::views::status_facts as views;
-use jev_turn::application::turn_report::TurnReport;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_turn::application::turn_report::TurnReport;
+use kael_session::domain::turn_status::TurnStatus;
 
 impl Repl {
     /// A message from the person: sent with the notes waiting for it, attachments said.
     pub async fn prompt(&mut self, text: &str, io: &mut Io<'_>) -> Flow {
         if let Some(flow) = self.auto_compact_first(io).await {
             return flow;
-        }
-        if !self.catch_up(io).await {
-            return Flow::Continue;
         }
         let typed = self.take_attachments(text);
         self.engine.read_prompt_route(&typed);
@@ -35,13 +31,13 @@ impl Repl {
     }
 
     /// Name the session with a model once it has an answer (see
-    /// [`jev_turn::application::engine::Engine::name_session`]); the front is told the new name.
+    /// [`kael_turn::application::engine::Engine::name_session`]); the front is told the new name.
     /// A failure is in the turn log and is tried again after the next turn.
     pub async fn name_session(&mut self) {
         if !self.engine.wants_session_name() {
             return;
         }
-        if let jev_turn::application::engine::Naming::Named(name) = self.engine.name_session().await {
+        if let kael_turn::application::engine::Naming::Named(name) = self.engine.name_session().await {
             if let Some(front) = self.console.front() {
                 front.send(crate::console::front::FrontMsg::SessionTitle(name));
             }
@@ -75,7 +71,7 @@ impl Repl {
     /// Add a finished turn to the session's log.
     fn record(&mut self, prompt: &str, report: &TurnReport, elapsed: Duration) {
         let record = report.log_record(prompt, elapsed.as_millis() as u64, self.now());
-        self.audit_turn(&record, &report.quality, &report.message);
+        self.audit_turn(&record, &report.quality, &report.message, self.engine.last_trial_facts());
         self.log.push(record);
     }
 
@@ -104,19 +100,21 @@ impl Repl {
         let files = report.changes.as_ref().map(views::turns::file_changes).unwrap_or_default();
         self.console.turn_end(&facts, &files);
         let outcome = if report.status == TurnStatus::Answered { "answered" } else { "failed" };
-        jev_approval::application::extension_hooks::runner::fire(self.engine.hooks(), jev_approval::application::extension_hooks::Event::TurnEnd, None, Some(outcome));
-        if bell_after(elapsed, jev_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
+        kael_approval::application::extension_hooks::runner::fire(self.engine.hooks(), kael_approval::application::extension_hooks::Event::TurnEnd, None, Some(outcome));
+        if bell_after(elapsed, kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
             self.console.bell();
         }
         let warning = report.changes.as_ref().and_then(|c| c.outside.warning());
         if let Some(w) = warning {
-            self.console.err(&format!("  {} {}\n", Notice::NeedsYou.paint(self.console.err_style()), w));
+            self.console.err(&crate::console::terminal_ui::lines::quiet_notice(&w, self.console.err_style(), self.console.width()));
         }
         self.last_summary = Some(facts);
     }
 
     /// `-p`: one turn; the answer alone on stdout (laid out for the terminal when stdout is
-    /// one), everything else on stderr. The process exit code.
+    /// one), everything else on stderr. The answer is what the model wrote after its last
+    /// tool call ([`TurnReport::deliverable`]): what it said before, such as "I'll check the
+    /// news first", narrates work nobody watched. The process exit code.
     pub async fn one_shot(&mut self, prompt: &str, interrupt: &mut dyn Interrupt) -> i32 {
         let prompt = self.take_attachments(prompt);
         self.engine.read_prompt_route(&prompt);
@@ -125,7 +123,7 @@ impl Repl {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
                 if report.status == TurnStatus::Answered {
-                    let text = uifmt::answer_text(report.text.trim_end(), self.out_style(), self.console.width());
+                    let text = uifmt::answer_text(report.deliverable().trim_end(), self.out_style(), self.console.width());
                     self.console.out(&text);
                 }
                 self.finish(&report, elapsed);
@@ -149,6 +147,5 @@ const BELL_AFTER: Duration = Duration::from_secs(15);
 
 /// Whether a turn that took `elapsed` rings the bell: long enough, and `JEV_BELL` is not off.
 pub(super) fn bell_after(elapsed: Duration, setting: Option<&str>) -> bool {
-    let off = setting.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
-    elapsed >= BELL_AFTER && !off
+    elapsed >= BELL_AFTER && !crate::tty::title::bell_off(setting)
 }

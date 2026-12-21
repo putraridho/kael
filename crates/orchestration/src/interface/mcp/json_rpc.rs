@@ -26,7 +26,7 @@ fn initialize_result(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": "jev-delegate", "version": env!("CARGO_PKG_VERSION") }
+        "serverInfo": { "name": "kael-delegate", "version": env!("CARGO_PKG_VERSION") }
     })
 }
 

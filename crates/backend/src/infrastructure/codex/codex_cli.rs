@@ -48,6 +48,24 @@ struct TurnState {
     file_changes: std::collections::HashMap<String, Vec<String>>,
     /// The server's questions waiting for an answer, by the id jev's request carries.
     pending: std::collections::HashMap<String, app_server::approvals::Pending>,
+    /// A spawned sub-agent's name, once `thread/read` resolved it, by its agent (thread) id.
+    /// Codex gives the nickname only on the agent's own thread, not on the `collabAgentToolCall`
+    /// item, so the backend asks for it once per agent id and keeps the answer (`None` once
+    /// asked and not yet back, or when the agent has none) for every later row of that agent.
+    agent_nicknames: std::collections::HashMap<String, Option<String>>,
+    /// A `thread/read` lookup in flight: jev's request id to the agent id it asks about, so the
+    /// matching response (routed by id, not by shape) can be told from `initialize`/`thread/
+    /// start`/`turn/start`'s own responses and stored under the right agent.
+    agent_lookups: std::collections::HashMap<u64, String>,
+    /// How many `thread/read` lookups this turn has sent; added to
+    /// [`app_server::FIRST_LOOKUP_ID`] for each one's id, so it never collides with jev's own
+    /// fixed-id requests.
+    next_lookup_id: u64,
+    /// Messages typed during the turn and sent as `turn/steer`, by request id, until the server
+    /// answers (see [`app_server::FIRST_STEER_ID`]).
+    steers: std::collections::HashMap<u64, String>,
+    /// How many `turn/steer` requests this turn has sent.
+    next_steer_id: u64,
 }
 
 /// `on`, `true`, `yes` or `1`, in any case.
@@ -82,9 +100,6 @@ pub struct CodexBackend {
     /// Codex's `sessions` folder, where each thread's rollout records the size of its last
     /// request (see `codex_context`). `None` leaves the context size at the turn's total.
     sessions_dir: Option<std::path::PathBuf>,
-    /// Someone can answer the model's questions (a screen that shows them): its
-    /// `request_user_input` tool is turned on outside plan mode and its questions reach jev.
-    questions: bool,
 }
 
 impl CodexBackend {
@@ -92,18 +107,18 @@ impl CodexBackend {
     /// environment so every front end (code, gateway workers) behaves the same.
     pub fn codex() -> Self {
         Self::new(
-            jev_shared::infrastructure::env_file::lookup("CODEX_BIN").unwrap_or_else(|| "codex".into()),
-            jev_shared::infrastructure::env_file::lookup("CODEX_SANDBOX").unwrap_or_else(|| DEFAULT_SANDBOX.into()),
+            kael_shared::infrastructure::env_file::lookup("CODEX_BIN").unwrap_or_else(|| "codex".into()),
+            kael_shared::infrastructure::env_file::lookup("CODEX_SANDBOX").unwrap_or_else(|| DEFAULT_SANDBOX.into()),
         )
-        .with_network(jev_shared::infrastructure::env_file::lookup("CODEX_NETWORK").is_none_or(|v| is_on(&v)))
-        .with_git_write(jev_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_some_and(|v| is_on(&v)))
-        .with_persistent(jev_shared::infrastructure::env_file::lookup("CODEX_PERSISTENT").is_some_and(|v| is_on(&v)))
+        .with_network(kael_shared::infrastructure::env_file::lookup("CODEX_NETWORK").is_none_or(|v| is_on(&v)))
+        .with_git_write(kael_shared::infrastructure::env_file::lookup("CODEX_GIT_WRITE").is_some_and(|v| is_on(&v)))
+        .with_persistent(kael_shared::infrastructure::env_file::lookup("CODEX_PERSISTENT").is_some_and(|v| is_on(&v)))
         .with_sessions_dir(super::codex_plan::codex_home().map(|h| h.join("sessions")))
     }
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: None, effort: None, persistent: false, sessions_dir: None, questions: false }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: None, effort: None, persistent: false, sessions_dir: None }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.
@@ -115,12 +130,6 @@ impl CodexBackend {
     /// Allow writing the repository's git folder inside the `workspace-write` sandbox.
     pub fn with_git_write(mut self, on: bool) -> Self {
         self.git_write = on;
-        self
-    }
-
-    /// Let the model ask the person questions; see [`CodexBackend::questions`].
-    pub fn with_questions(mut self, on: bool) -> Self {
-        self.questions = on;
         self
     }
 
@@ -179,6 +188,29 @@ impl Backend for CodexBackend {
         true
     }
 
+    /// `turn/steer` adds a typed message to the running turn, as Claude Code's stdin does.
+    fn steerable(&self) -> bool {
+        true
+    }
+
+    fn steer_line(&self, text: &str) -> Option<String> {
+        self.steer_request(text)
+    }
+
+    fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
+        let supported = crate::Capability::from_legacy(true);
+        capabilities.streaming = supported;
+        capabilities.questions = supported;
+        capabilities.elicitation = supported;
+        capabilities.session_create = supported;
+        capabilities.session_resume = supported;
+        capabilities.images = supported;
+        capabilities.effort = supported;
+        capabilities.models = supported;
+        capabilities.usage = supported;
+        capabilities.persistent_execution = crate::Capability::from_legacy(false);
+    }
+
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.permission_answer(req, decision)
     }
@@ -187,7 +219,7 @@ impl Backend for CodexBackend {
         self.elicitation_answer(req, answer)
     }
 
-    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+    fn question_response(&self, req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
         self.question_answer(req, answers)
     }
 

@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use jev_shared::{ ProviderId, Usage };
+use kael_shared::{ ProviderId, Usage };
 
 /// Characters per token before anything is measured, in thousandths (a common rule of thumb).
 pub const PRIOR_MILLI: u64 = 4_000;
@@ -64,7 +64,7 @@ impl Ratios {
     /// says how many tokens that was. Returns whether the turn taught anything.
     pub fn observe(&mut self, provider: ProviderId, chars: usize, usage: &Usage) -> bool {
         let Some(tokens) = usage.context_tokens.filter(
-            |t| *t > 0 && usage.measurement == jev_shared::Measurement::Reported
+            |t| *t > 0 && usage.measurement == kael_shared::Measurement::Reported
         ) else {
             return false;
         };
@@ -116,7 +116,7 @@ impl Outgoing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_shared::Measurement;
+    use kael_shared::Measurement;
     use ProviderId::{ Claude, Codex };
 
     fn usage(context: Option<u64>) -> Usage {

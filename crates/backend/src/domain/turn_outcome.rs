@@ -1,7 +1,7 @@
 //! A successful turn.
 
 use super::plan_usage::PlanUsage;
-use jev_shared::Usage;
+use kael_shared::Usage;
 
 /// A successful turn.
 #[derive(Debug, Clone, PartialEq)]

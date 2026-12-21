@@ -1,5 +1,5 @@
 use super::*;
-use jev_doctor::domain::diagnose as doctor;
+use kael_doctor::domain::diagnose as doctor;
 use crate::render as uifmt;
 use crate::render::Style;
 use super::super::doctor::{doctor_text, has_problem};

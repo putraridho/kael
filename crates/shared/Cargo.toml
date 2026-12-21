@@ -1,5 +1,5 @@
 [package]
-name = "jev-shared"
+name = "kael-shared"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,5 +20,5 @@ serde_json = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-jev-testkit = { path = "../testkit" }
+kael-testkit = { path = "../testkit" }
 tokio = { workspace = true, features = ["net"] }

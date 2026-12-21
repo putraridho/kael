@@ -215,7 +215,7 @@ pub fn saved_session_info_in(state_dir: &Path, project_dir: &Path, now_ms: u64) 
 /// [`saved_session_info_in`] for the default state directory and the real clock, for
 /// the UI to offer resuming at startup.
 pub fn saved_session_info(project_dir: &Path) -> Option<SessionInfo> {
-    saved_session_info_in(&jev_shared::infrastructure::jsonl_log::state_dir()?, project_dir, jev_shared::infrastructure::jsonl_log::now_ms())
+    saved_session_info_in(&kael_shared::infrastructure::jsonl_log::state_dir()?, project_dir, kael_shared::infrastructure::jsonl_log::now_ms())
 }
 
 /// The saved sessions as the use cases see them: the session database.
@@ -275,8 +275,8 @@ mod tests {
     use crate::domain::session::Sessions;
     use crate::domain::turn_record::TurnRecord;
     use crate::domain::saved_session::SAVED_REPLY_CHARS;
-    use jev_shared::infrastructure::private_file::write_atomic;
-    use jev_shared::ProviderId;
+    use kael_shared::infrastructure::private_file::write_atomic;
+    use kael_shared::ProviderId;
 
 
     fn rec(provider: ProviderId, prompt: &str, reply: &str, tools: &[&str], ok: bool) -> TurnRecord {

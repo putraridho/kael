@@ -1,7 +1,7 @@
 use super::{cell, clean, mark, tone, word, Action, McpPicker};
 use crate::render::look::{dashed, keys, list_row, menu_top, section, Look};
 use crate::render::{truncate_to_width, Style};
-use jev_backend::infrastructure::mcp_server::McpHealth;
+use kael_backend::infrastructure::mcp_server::McpHealth;
 
 impl McpPicker {
     /// A server's card: `━━ LUNA ─── http`, where it points, each provider's view of it, and

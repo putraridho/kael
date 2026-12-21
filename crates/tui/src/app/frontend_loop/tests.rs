@@ -1,6 +1,6 @@
 use super::*;
 use crossterm::event::KeyEvent;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 
 #[test]
 fn up_does_not_withdraw_a_message_already_taken_by_the_model() {
@@ -14,7 +14,7 @@ fn up_does_not_withdraw_a_message_already_taken_by_the_model() {
 
     assert_eq!(app.editor.text(), "still waiting");
     assert!(app.queue.is_empty());
-    assert!(matches!(actions.as_slice(), [Action::Unsteer(text)] if text == "still waiting"));
+    assert!(matches!(actions.as_slice(), [Action::TakeBack(text)] if text == "still waiting"));
 }
 
 #[test]

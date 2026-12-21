@@ -1,4 +1,4 @@
-//! The two lists of Claude Code's settings that jev-code edits, where the files are, and
+//! The two lists of Claude Code's settings that Kael edits, where the files are, and
 //! why one could not be read or written. The file format itself is
 //! `approval::infrastructure::settings_json`.
 

@@ -10,7 +10,7 @@ fn golden_claude_control_response() {
         id: "req-1".into(),
         tool: "Write".into(),
         summary: "unused".into(),
-        input: jev_approval::infrastructure::tool_input_wire::tool_input_from_json(&input),
+        input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input),
         blocked_path: blocked_path.map(String::from),
     };
     let full = request(json!({ "path": "/tmp/p/x.txt", "content": "a \"b\"\n", "nested": { "z": 1, "a": [1e2, 2.0] } }), Some("/tmp/p/x.txt"));

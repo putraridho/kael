@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::*;
 use crate::application::ports::SessionStore;
-use jev_shared::application::host::Host;
+use kael_shared::application::host::Host;
 
 
 /// What the sessions take on disk.

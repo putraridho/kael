@@ -2,7 +2,7 @@ use super::thresholds::SEQUENTIAL_VETO_P;
 
 /// Jev's judgment of whether a request should be orchestrated: the two raw answers and the
 /// veto they imply. The veto is a decision of its own, not a lowered score: a cutoff set
-/// at or under any cap would let a sequence through, so the gate ([`jev_orchestration::domain::orchestration_gate::orch_gate`])
+/// at or under any cap would let a sequence through, so the gate ([`kael_orchestration::domain::orchestration_gate::orch_gate`])
 /// refuses a vetoed request whatever the cutoff is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Orchestration {

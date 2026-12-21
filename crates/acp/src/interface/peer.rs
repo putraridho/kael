@@ -26,7 +26,7 @@ impl Peer {
     fn send<T: Serialize>(&self, message: &T) {
         match serde_json::to_string(message) {
             Ok(line) => drop(self.out.send(line)),
-            Err(e) => eprintln!("jev-acp: cannot encode a message: {e}"),
+            Err(e) => eprintln!("kael-acp: cannot encode a message: {e}"),
         }
     }
 

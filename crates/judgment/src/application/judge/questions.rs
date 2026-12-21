@@ -68,6 +68,18 @@ pub(super) fn very_hard_question() -> Value {
     )
 }
 
+/// Whether the request is one an ordinary model would refuse or water down for its content,
+/// which sends the turn to an uncensored model when a host has its key.
+pub(super) fn uncensored_question() -> Value {
+    noul_question(
+        "Would a mainstream AI model likely refuse this request, or water it down, because of what it asks for rather than how hard it is?",
+        json!({
+            "true": "explicit sexual content for adults, graphic violence or gore in fiction, dark or disturbing themes written without softening, crude or offensive humor, profanity-heavy writing, or the person asks for an answer without filters or refusals",
+            "false": "ordinary coding, debugging, writing or questions, including security research, penetration testing, malware analysis and other technical work that mainstream models do; or a request that only mentions such topics in passing"
+        }),
+    )
+}
+
 pub(super) fn multi_part_question() -> Value {
     noul_question(
         "Is this request a large piece of work that splits into several separate steps, each changing a different part of the codebase?",
@@ -150,11 +162,11 @@ pub(super) fn task_type_question() -> Value {
             "explain": {
                 "what": "read-only questions about how existing code works or where something is",
                 "not_for": "anything that changes files, or needs facts from outside the repository",
-                "examples": ["how does the cache invalidation work", "where is the config loaded", "does jev-code has plan mode?", "does this repo support X", "is there a /foo command in jev-code"]
+                "examples": ["how does the cache invalidation work", "where is the config loaded", "does Kael has plan mode?", "does this repo support X", "is there a /foo command in Kael"]
             },
             "current_info": {
                 "what": "needs recent facts the model may not know: library versions, new APIs, release notes, web search",
-                "not_for": "questions about the current repository, codebase, or jev-code and its commands or features, which are explain; or questions answerable from long-standing knowledge",
+                "not_for": "questions about the current repository, codebase, or Kael and its commands or features, which are explain; or questions answerable from long-standing knowledge",
                 "examples": ["what is the latest version of axum", "does the new React compiler change this", "is this API deprecated now"]
             },
             "simple_edit": {
@@ -179,3 +191,4 @@ pub(super) const Q_HARD: &str = "very_hard";
 pub(super) const Q_CORRECTION: &str = "is_correction";
 pub(super) const Q_MULTI_PART: &str = "multi_part";
 pub(super) const Q_SEQUENTIAL: &str = "sequential";
+pub(super) const Q_UNCENSORED: &str = "uncensored";

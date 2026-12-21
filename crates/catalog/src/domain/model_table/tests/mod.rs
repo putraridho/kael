@@ -1,5 +1,5 @@
 use super::*;
-use jev_shared::ProviderId::{self, Claude, Codex, DeepSeek, Gemini, Grok};
+use kael_shared::ProviderId::{self, Claude, Codex, DeepSeek, Gemini, Grok};
 
 mod catalog;
 mod overrides;

@@ -20,6 +20,14 @@ pub fn rejoin(answer: &str, segments: &[&str]) -> Option<String> {
         .then(|| segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(PIECE_BREAK))
 }
 
+/// The last piece the model wrote, after its last tool call, when the answer has more than
+/// one piece; `None` when it has one, so a caller keeps the whole answer.
+pub fn last_piece(segments: &[&str]) -> Option<String> {
+    let mut written = segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let last = written.next_back()?;
+    written.next().is_some().then(|| last.to_string())
+}
+
 fn made_of(answer: &str, pieces: &[&str]) -> bool {
     let mut remaining = answer;
     for piece in pieces {
@@ -54,6 +62,14 @@ mod tests {
     fn an_answer_already_spaced_out_is_spaced_the_same_way() {
         let pieces = ["One.", "Two."];
         assert_eq!(rejoin("One.\n\nTwo.\n", &pieces).as_deref(), Some("One.\n\nTwo."));
+    }
+
+    #[test]
+    fn the_last_piece_is_what_came_after_the_last_tool_call() {
+        assert_eq!(last_piece(&["I'll check the news first.", "", "The digest:\n\n- one"]).as_deref(), Some("The digest:\n\n- one"));
+        assert_eq!(last_piece(&["Only one piece."]), None, "a one-piece answer is kept whole");
+        assert_eq!(last_piece(&["Only one piece.", "  "]), None);
+        assert_eq!(last_piece(&[]), None);
     }
 
     #[test]

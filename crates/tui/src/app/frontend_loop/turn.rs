@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use super::tty_io::{show, text_width};
 use crate::app::screen_state::App;
 use crate::command as commands;
+use crate::command::while_working::{while_working, WhileWorking};
 use crate::console::front::Front;
 use crate::render::Style;
 use crate::repl::session::turn_race::Interrupt;
@@ -45,21 +46,24 @@ impl Confirm for CardConfirm {
 /// A finished line: the session back, its stop channel back, and what to do next.
 pub(super) type Done = (Repl, Stops, Flow);
 
-/// Start running `line` on its own task, if the session is idle. The line is printed above
-/// first, as it stays in the scrollback.
-pub(super) fn start(idle: &mut Option<(Repl, Stops)>, line: &str, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
+/// Start running `line` on its own task, if the session is idle. With `echo` the line is
+/// printed above first, as it stays in the scrollback; a setting typed during the last turn
+/// was said then, and is applied without it.
+pub(super) fn start(idle: &mut Option<(Repl, Stops)>, line: &str, echo: bool, style: Style, screen: &mut Screen<std::io::Stdout>, app: &mut App) -> Option<JoinHandle<Done>> {
     let (mut repl, mut stops) = idle.take()?;
     app.suggestion = None;
-    let first = app.sent == 0;
-    app.sent += 1;
-    if matches!(commands::parse(line), commands::Command::Shell(_)) {
-        if !first {
-            show(screen, app, "", style);
+    if echo {
+        let first = app.sent == 0;
+        app.sent += 1;
+        if matches!(commands::parse(line), commands::Command::Shell(_)) {
+            if !first {
+                show(screen, app, "", style);
+            }
+        } else {
+            let stamp = crate::render::local_clock();
+            let block = crate::render::sent_block(line, first, stamp.as_deref(), style, text_width(app));
+            show(screen, app, &block, style);
         }
-    } else {
-        let stamp = crate::render::local_clock();
-        let block = crate::render::sent_block(line, first, stamp.as_deref(), style, text_width(app));
-        show(screen, app, &block, style);
     }
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
         app.session_name = repl.engine.name_from_first_message(line).map(String::from);
@@ -67,13 +71,18 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, line: &str, style: Style, 
     if matches!(commands::parse(line), commands::Command::Prompt(_)) {
         app.conversation = Some(repl.engine.start_conversation());
     }
-    let line = line.to_string();
+    let cmd = commands::parse(line);
+    let works = while_working(&cmd) == WhileWorking::Queue;
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {
             let mut io = Io { interrupt: &mut stops, confirm: Some(&mut confirm) };
-            repl.handle(commands::parse(&line), &mut io).await
+            if works {
+                repl.keep_turn_views(&mut io);
+            }
+            repl.handle(cmd, &mut io).await
         };
+        repl.console.drop_turn_views();
         (repl, stops, flow)
     }))
 }

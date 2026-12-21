@@ -2,7 +2,7 @@
 
 use rustyline::{Cmd, ConditionalEventHandler, EventContext, Movement, RepeatCount};
 
-use jev_approval::domain::mode::SharedMode;
+use kael_approval::domain::mode::SharedMode;
 
 /// Shift-Tab: the next mode, shown at once.
 pub(super) struct CycleMode(pub(super) SharedMode);

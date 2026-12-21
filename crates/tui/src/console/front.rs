@@ -57,15 +57,19 @@ pub enum FrontMsg {
     /// and the rows of commands that are done): drawn under the conversation until the run
     /// ends and prints for good. Empty: no run is going on.
     Run(Vec<String>),
+    /// A step of a CLI's own native multi-agent feature this turn ([`kael_backend::Event::SubAgent`]):
+    /// upserted by agent id into the sub-agents rows above the box, apart from jev's own tracked
+    /// workers.
+    SubAgent(crate::app::screen_state::SubAgentChip),
     /// What the model is doing right now (the last tool call, "stopping...").
     Activity(String),
     /// A tool call waits for the person.
     Approval(Box<ApprovalAsk>),
     /// A server needs an answer while its tool call is running.
-    Elicitation { request: jev_backend::ElicitationRequest, reply: oneshot::Sender<jev_backend::ElicitationAnswer> },
+    Elicitation { request: kael_backend::ElicitationRequest, reply: oneshot::Sender<kael_backend::ElicitationAnswer> },
     ElicitationGone,
     /// The model asks questions (`AskUserQuestion`); the answers go back on `reply`, one per question.
-    Questions { request: jev_approval::domain::question::QuestionRequest, reply: oneshot::Sender<Vec<jev_approval::domain::question::Answer>> },
+    Questions { request: kael_approval::domain::question::QuestionRequest, reply: oneshot::Sender<Vec<kael_approval::domain::question::Answer>> },
     /// The pending questions were withdrawn by the CLI: take them off the screen.
     QuestionsGone,
     /// The pending approval was withdrawn by the CLI: take it off the screen.

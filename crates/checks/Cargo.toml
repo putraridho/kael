@@ -1,10 +1,10 @@
 [package]
-name = "jev-checks"
+name = "kael-checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The deterministic project checks jev-code runs and the repository's own gate uses: no non-doc `//` comments, and a feature map in sync with its source."
+description = "The deterministic project checks Kael runs and the repository's own gate uses: no non-doc `//` comments, and a feature map in sync with its source."
 
 [lib]
 doctest = false

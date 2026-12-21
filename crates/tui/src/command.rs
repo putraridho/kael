@@ -1,18 +1,19 @@
-//! What one line typed into `jev-code` means. Pure, so the REPL binary only maps
-//! each [`Command`] onto the [`jev_turn::application::engine::Engine`] and every spelling rule is a
+//! What one line typed into `kael` means. Pure, so the REPL binary only maps
+//! each [`Command`] onto the [`kael_turn::application::engine::Engine`] and every spelling rule is a
 //! unit test. The names come from the one command table in [`crate::render`], which also
 //! drives `/help` and Tab completion.
 
 pub mod typo;
+pub mod while_working;
 
 use typo::closest_command;
 use crate::permissions_command;
 use crate::repl::guard_commands::GuardCmd;
-use jev_approval::application::extensions as ext;
-use jev_approval::application::extensions::ExtCmd;
-use jev_approval::domain::mode::Mode;
+use kael_approval::application::extensions as ext;
+use kael_approval::application::extensions::ExtCmd;
+use kael_approval::domain::mode::Mode;
 use crate::permissions_command::PermissionsCmd;
-use jev_routing::domain::decide::Pin;
+use kael_routing::domain::decide::Pin;
 use crate::render as uifmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,12 +54,17 @@ pub enum Command {
     SetOrchestrate(bool),
     /// `/orchestrate` with no argument: show whether it is on.
     ShowOrchestrate,
+    /// `/settings uncensored [<model>|auto]`: the model uncensored turns go to, or `auto`;
+    /// without one, the list to pick from.
+    UncensoredModel(Option<String>),
     /// `/verify [off|auto|<command>]`: check each turn's changes; `None` shows the setting.
-    Verify(Option<jev_turn::domain::verify_mode::VerifyMode>),
+    Verify(Option<kael_turn::domain::verify_mode::VerifyMode>),
     /// `/thinking on|off`: print the model's whole reasoning, for this and later sessions.
     SetThinking(bool),
     /// `/thinking` with no argument: show whether it is on.
     ShowThinking,
+    /// `/panel`: list the panels; `/panel <name>` picks one, `/panel default` the built-in.
+    Panel(Option<String>),
     /// `/mode` with no argument: show the mode.
     ShowMode,
     /// `/mode <name>`.
@@ -67,6 +73,8 @@ pub enum Command {
     Providers { refresh: bool },
     /// `/providers probe`: the capability handshake again (no prompt, no quota).
     ProbeProviders,
+    /// `/providers <name> on|off`: let routing use a provider, or leave it out until turned on.
+    SwitchProvider { provider: kael_shared::ProviderId, on: bool },
     /// `/mcp [list | login <server>]`.
     Mcp(McpCmd),
     /// `/commit`, `/pr`, `/profile`, `/team`, `/audit`, `/history`, `/bench`, `/replay`.
@@ -81,7 +89,7 @@ pub enum Command {
     Status,
     /// `/doctor`: the setup check, inside the session.
     Doctor,
-    /// `/update`: pull the newest version of jev-code's checkout and reinstall it.
+    /// `/update`: pull the newest version of Kael's checkout and reinstall it.
     Update,
     /// `/uninstall`: remove the installed programs and the orchestrate mod; keep settings and sessions.
     Uninstall,
@@ -118,7 +126,7 @@ pub enum Command {
     /// `/cache`: cache hit rate per provider, window countdown, named misses.
     Cache,
     /// `/effort [setting]`: show or set the reasoning effort.
-    Effort(Option<jev_turn::domain::effort::EffortSetting>),
+    Effort(Option<kael_turn::domain::effort::EffortSetting>),
     /// `/persistent [on|off]`: show or set Codex's persistent mode for this session.
     Persistent(Option<bool>),
     /// `/export [file]`: the conversation as Markdown.
@@ -139,6 +147,8 @@ pub enum Command {
     Agents,
     /// `/worker [id]`: a worker's logged steps (the full screen shows them live instead).
     Worker(Option<String>),
+    /// `/agentview`: every agent and saved session on one screen (the full-screen layout).
+    AgentView(Option<String>),
     /// `/orchestration`: whether orchestration is on, and the turn as a flow diagram.
     Orchestration,
     /// `/terminal-setup [install]`: Shift-Enter for a new line.
@@ -153,6 +163,22 @@ pub enum Command {
     Unknown { typed: String, args: String, suggestion: Option<&'static str> },
     /// `/extensions`, `/recipe`, `/skill`, `/hooks`.
     Ext(ExtCmd),
+}
+
+const PROVIDERS_USAGE: &str = "usage: /providers [refresh|probe], or /providers <name> on|off";
+
+/// `/providers <name> on|off`: `rest` is everything after `/providers`.
+fn parse_switch(name: &str, rest: &str) -> Command {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let on = match words.as_slice() {
+        [_, word] => match word.to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => return Command::Invalid(PROVIDERS_USAGE.into()),
+        },
+        _ => return Command::Invalid(PROVIDERS_USAGE.into()),
+    };
+    name.parse().map_or_else(Command::Invalid, |provider| Command::SwitchProvider { provider, on })
 }
 
 fn usage_error(name: &str) -> Command {
@@ -224,6 +250,7 @@ pub fn parse(line: &str) -> Command {
         "/config" => Command::Config,
         "/agents" => Command::Agents,
         "/worker" => Command::Worker(arg.map(str::to_string)),
+        "/agentview" => Command::AgentView(rest()),
         "/orchestration" => Command::Orchestration,
         "/terminal-setup" => match (arg, extra) {
             (None, _) => Command::TerminalSetup { install: false },
@@ -271,7 +298,7 @@ pub fn parse(line: &str) -> Command {
         },
         "/verify" => match rest() {
             None => Command::Verify(None),
-            Some(r) => jev_turn::domain::verify_mode::VerifyMode::parse(&r).map_or_else(Command::Invalid, |m| Command::Verify(Some(m))),
+            Some(r) => kael_turn::domain::verify_mode::VerifyMode::parse(&r).map_or_else(Command::Invalid, |m| Command::Verify(Some(m))),
         },
         "/thinking" => match (arg, extra) {
             (None, _) => Command::ShowThinking,
@@ -279,16 +306,22 @@ pub fn parse(line: &str) -> Command {
             (Some("off"), false) => Command::SetThinking(false),
             _ => invalid("usage: /thinking on|off"),
         },
+        "/panel" => match (arg, extra) {
+            (None, _) => Command::Panel(None),
+            (Some(name), false) => Command::Panel(Some(name.to_string())),
+            _ => invalid("usage: /panel [name|default]"),
+        },
         "/mode" => match (arg, extra) {
             (None, _) => Command::ShowMode,
-            (Some(word), false) => word.parse().map_or_else(|e: jev_approval::domain::mode::UnknownMode| Command::Invalid(e.to_string()), Command::SetMode),
+            (Some(word), false) => word.parse().map_or_else(|e: kael_approval::domain::mode::UnknownMode| Command::Invalid(e.to_string()), Command::SetMode),
             _ => invalid("usage: /mode [ask|edit|plan|auto]"),
         },
         "/providers" => match (arg, extra) {
             (None, _) => Command::Providers { refresh: false },
             (Some("refresh"), false) => Command::Providers { refresh: true },
             (Some("probe"), false) => Command::ProbeProviders,
-            _ => invalid("usage: /providers [refresh|probe]"),
+            (Some(name), true) => parse_switch(name, rest().as_deref().unwrap_or_default()),
+            _ => invalid(PROVIDERS_USAGE),
         },
         "/mcp" => match (arg, extra) {
             (Some("add"), false) => Command::Mcp(McpCmd::Add(None)),
@@ -321,6 +354,11 @@ pub fn parse(line: &str) -> Command {
                 }
             }
             _ => invalid("usage: /mcp [list | login <server> | add [<name> <url | command…>] | remove <server> | reload]"),
+        },
+        "/settings" if arg == Some("uncensored") => match rest().as_deref().and_then(|r| r.strip_prefix("uncensored")).map(str::trim) {
+            Some("") | None => Command::UncensoredModel(None),
+            Some(model) if !model.contains(char::is_whitespace) => Command::UncensoredModel(Some(model.to_string())),
+            _ => invalid("usage: /settings uncensored [<host>/<model>]"),
         },
         "/extensions" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
             ext::parse_command(head, rest().as_deref()).map_or(Command::Empty, |r| r.map_or_else(Command::Invalid, Command::Ext))

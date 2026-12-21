@@ -12,9 +12,9 @@ use super::pinned::can_serve;
 use super::switch_gate::{switch_gate, CORRECTION_P};
 use super::task::TaskSource;
 use super::{Adjustment, Choice, RouteInput, RoutingState};
-use jev_catalog::domain::model_table::{models, ModelSpec, Pick, TaskType, Tier};
-use jev_judgment::domain::thresholds::TOP_THRESHOLD;
-use jev_shared::domain::wording::human_count;
+use kael_catalog::domain::model_table::{models, ModelSpec, Pick, TaskType, Tier};
+use kael_judgment::domain::thresholds::TOP_THRESHOLD;
+use kael_shared::domain::wording::human_count;
 use crate::domain::track_record::{stand_in_note, stands_in};
 use crate::domain::warm_cache as cache;
 
@@ -111,7 +111,7 @@ fn settle(
     }
     if !gate.forced && as_strong_here && cache::worth_keeping(state.warm.as_ref(), cur.provider, cur.id, input.now_ms) {
         let tokens = state.warm.as_ref().map_or(0, |w| w.tokens);
-        let why = format!("keeping {}: its {} token cache is warm and no stronger model is on offer", cur.provider, jev_shared::domain::wording::human_count(tokens));
+        let why = format!("keeping {}: its {} token cache is warm and no stronger model is on offer", cur.provider, kael_shared::domain::wording::human_count(tokens));
         return hold_within(state, &own, why);
     }
     state.held = 0;

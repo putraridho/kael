@@ -1,5 +1,5 @@
 use super::*;
-use jev_shared::domain::secrets::SecretKind;
+use kael_shared::domain::secrets::SecretKind;
 use crate::domain::privacy::outgoing::prepare;
 
 #[test]

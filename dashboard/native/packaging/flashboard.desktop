@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Flashboard
-Comment=Plan usage and multi-provider coding chat for Claude, Codex, Antigravity, Grok and DeepSeek
-Exec=flashboard
-Icon=flashboard
-Terminal=false
-Categories=Development;
-StartupWMClass=flashboard

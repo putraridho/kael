@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use super::{cooldown_ms_in, Resolver, ZoneExists};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// When each provider's usage limit resets (epoch ms).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

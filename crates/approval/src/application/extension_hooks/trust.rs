@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{parse_defs, HookDef};
-use jev_shared::domain::sha256;
+use kael_shared::application::kael_paths;
+use kael_shared::domain::sha256;
 
 pub(super) fn trusted_file(user: &Path) -> PathBuf {
     user.join("trusted-projects")
@@ -123,7 +124,7 @@ pub type TrustedWithSettings = (bool, Vec<HookDef>, Vec<(String, String)>);
 pub fn trust_project_full(user: &Path, project: &Path) -> std::io::Result<TrustedWithSettings> {
     let path = project.to_str().filter(|path| !path.contains(['\t', '\n', '\r']))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "project path cannot be stored"))?;
-    let hooks_path = project.join(".jev/hooks.json");
+    let hooks_path = kael_paths::project_file(project, "hooks.json");
     let bytes = match std::fs::read(&hooks_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),

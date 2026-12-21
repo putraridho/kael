@@ -3,16 +3,16 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jev_backend::{self as backend, Approver, Decision, Event, PermissionRequest, Questioner};
-use jev_approval::domain::question::{Answer, QuestionRequest};
-use jev_approval::application::extension_hooks as hooks;
-use jev_approval::application::extension_hooks::Hooks;
-use jev_approval::domain::mode::Mode;
-use jev_approval::domain::always_plan;
-use jev_approval::domain::permission_request;
-use jev_approval::domain::project_rename;
-use jev_approval::domain::permission_rule;
-use jev_approval::domain::grantable::Places;
+use kael_backend::{self as backend, Approver, Decision, Event, PermissionRequest, Questioner};
+use kael_approval::domain::question::{Answer, QuestionRequest};
+use kael_approval::application::extension_hooks as hooks;
+use kael_approval::application::extension_hooks::Hooks;
+use kael_approval::domain::mode::Mode;
+use kael_approval::domain::always_plan;
+use kael_approval::domain::permission_request;
+use kael_approval::domain::project_rename;
+use kael_approval::domain::permission_rule;
+use kael_approval::domain::grantable::Places;
 use crate::application::cancel::Cancel;
 use crate::application::ports::{settle, settled_decision, Ui};
 
@@ -38,10 +38,10 @@ pub(super) struct EngineApprover<'a> {
     /// `CODE_ALLOWED_TOOLS`: calls these rules allow are not asked about.
     pub(super) allowed_tools: &'a [String],
     /// The rules the person already saved, and where an "always" answer is saved.
-    pub(super) rules: &'a dyn jev_approval::application::ports::RememberedRules,
+    pub(super) rules: &'a dyn kael_approval::application::ports::RememberedRules,
     /// The project, home and temp folders and the disk they are on, for judging grants.
     pub(super) places: Places,
-    /// Set once an "always" answer saved its rule: the settings file is then jev-code's own
+    /// Set once an "always" answer saved its rule: the settings file is then Kael's own
     /// write, not the turn's change.
     pub(super) saved_rule: std::sync::atomic::AtomicBool,
     /// Set once the person or a hook refused a tool call: what the model then says it could not
@@ -88,7 +88,7 @@ impl EngineApprover<'_> {
             }
         }
         let settled = settle(self.rules, asked, &offer, self.dir);
-        if matches!(settled, jev_approval::domain::always_plan::Settled::Remembered(_)) {
+        if matches!(settled, kael_approval::domain::always_plan::Settled::Remembered(_)) {
             self.saved_rule.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         lock_ui(self.ui).permission_settled(req, &settled);

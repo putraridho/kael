@@ -40,7 +40,7 @@ pub fn local_settings_origin(code: Option<i32>, stderr: &str) -> LocalSettingsOr
 
 /// Whether the local settings may be passed to Claude Code and read for remembered rules.
 /// Outside a repository a shipped file would look just like the person's own, so there the
-/// file counts only when jev-code wrote it as it is now (`written_by_jev`, asked only then).
+/// file counts only when Kael wrote it as it is now (`written_by_jev`, asked only then).
 pub fn local_settings_trusted(origin: LocalSettingsOrigin, written_by_jev: impl FnOnce() -> bool) -> bool {
     match origin {
         LocalSettingsOrigin::Tracked => false,

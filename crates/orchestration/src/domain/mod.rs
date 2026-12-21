@@ -6,5 +6,6 @@ pub mod recovery;
 pub mod worker;
 pub mod worker_part;
 pub mod worker_pick;
+pub mod worker_pilot;
 pub mod worker_prompt;
 pub mod worker_step;

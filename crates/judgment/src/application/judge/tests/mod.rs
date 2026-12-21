@@ -2,11 +2,11 @@
 
 use serde_json::{json, Value};
 
-use jev_catalog::domain::model_table::TaskType;
+use kael_catalog::domain::model_table::TaskType;
 use crate::domain::security::Security;
 use crate::application::wire::choice_question;
 use crate::infrastructure::typesafe_http::TypeSafe;
-use jev_testkit::fake_jev::{fake_jev, stalled_jev};
+use kael_testkit::fake_jev::{fake_jev, stalled_jev};
 
 use super::provider::repo_question_task;
 use super::questions::*;
@@ -34,6 +34,7 @@ fn answer_all(req: &Value) -> (u16, String) {
                 "is_correction" => 0.55,
                 "multi_part" => 0.66,
                 "sequential" => 0.11,
+                "uncensored" => 0.77,
                 _ => 0.99,
             };
             json!({ "noul": p })

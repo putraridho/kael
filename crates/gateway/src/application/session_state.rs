@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::application::turns::Turns;
 use crate::domain::prefix_fingerprint::PrefixWatch;
-use jev_routing::domain::sticky::Sticky;
-use jev_shared::application::host::Host;
+use kael_routing::domain::sticky::Sticky;
+use kael_shared::application::host::Host;
 
 const MAX_SESSIONS: usize = 1024;
 
@@ -76,7 +76,7 @@ mod tests {
 
     #[test]
     fn sessions_evict_the_oldest_tracking_with_their_routing_state() {
-        let mut sessions = Sessions::new(Arc::new(jev_shared::infrastructure::system_host::SystemHost));
+        let mut sessions = Sessions::new(Arc::new(kael_shared::infrastructure::system_host::SystemHost));
         let evicted = Arc::downgrade(&sessions.entry("oldest", &None).tracking);
         sessions.entry("oldest", &None).touched = Instant::now() - std::time::Duration::from_secs(10);
         for index in 0..MAX_SESSIONS - 1 {

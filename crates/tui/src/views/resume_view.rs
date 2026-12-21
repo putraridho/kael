@@ -20,10 +20,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent};
-use jev_session::application::session_library::marks::Mark;
-use jev_session::domain::saved_session::SessionEntry;
-use jev_session::domain::session_meta::clean_tag;
-use jev_session::domain::turn_record::TurnRecord;
+use kael_session::application::session_library::marks::Mark;
+use kael_session::domain::saved_session::SessionEntry;
+use kael_session::domain::session_meta::clean_tag;
+use kael_session::domain::turn_record::TurnRecord;
 
 use crate::input::editor::Editor;
 use crate::render::look::{self, gutter, keys, Look};
@@ -303,8 +303,8 @@ mod tests {
     use crate::render::Style;
     use crate::views::interactive::{plain, press_all};
     use crossterm::event::KeyModifiers;
-    use jev_backend::ProviderId;
-    use jev_session::domain::saved_session::SessionInfo;
+    use kael_backend::ProviderId;
+    use kael_session::domain::saved_session::SessionInfo;
 
     const NOW: u64 = 10 * 86_400_000;
 

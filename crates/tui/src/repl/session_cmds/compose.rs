@@ -3,9 +3,9 @@
 use crate::render::Notice;
 use crate::render::look::Look;
 use crate::repl::session::{Flow, Io, Repl};
-use jev_turn::application::attach;
+use kael_turn::application::attach;
 use crate::app::host;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 
 impl Repl {
 

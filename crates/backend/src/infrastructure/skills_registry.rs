@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 /// One skill as the search returns it. `source` is `owner/repo`; `skill_id` is the folder the
-/// files install under (and the name jev-code runs it as).
+/// files install under (and the name Kael runs it as).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Skill {
     #[serde(rename = "skillId")]
@@ -67,7 +67,7 @@ pub type Client = reqwest::Client;
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("jev-code")
+        .user_agent("kael")
         .build()
         .expect("a client with a timeout and an agent always builds")
 }

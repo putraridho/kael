@@ -2,12 +2,12 @@
 //! `/workflows`.
 
 use crate::render::Notice;
-use jev_doctor::infrastructure::gather_inputs::gather;
-use jev_doctor::domain::diagnose as doctor;
-use jev_approval::infrastructure::claude_settings_file;
-use jev_approval::domain::settings_document;
+use kael_doctor::infrastructure::gather_inputs::gather;
+use kael_doctor::domain::diagnose as doctor;
+use kael_approval::infrastructure::claude_settings_file;
+use kael_approval::domain::settings_document;
 use crate::permissions_command::PermissionsCmd;
-use jev_shared::infrastructure::jsonl_log as log;
+use kael_shared::infrastructure::jsonl_log as log;
 use crate::render as uifmt;
 use crate::repl::session::Repl;
 use crate::views::status_facts as views;
@@ -23,11 +23,40 @@ impl Repl {
         let mut text = uifmt::providers_table(&rows, style, self.console.width());
         let mut notes: Vec<String> = self.engine.runtime.readiness_views(self.now()).into_iter().map(|view| view.line).collect();
         notes.extend(self.engine.runtime.overrides.notes.iter().map(|note| format!("override: {note}")));
+        notes.push(self.uncensored_note());
         for note in &notes {
             text.push_str(&format!("\n  {}", style.dim(note)));
         }
         let picker = crate::render::provider_picker::providers_picker(&rows, notes, &crate::render::look::Look::new(style));
         self.pick_out(picker, &text);
+    }
+
+    /// `/providers <name> on|off`: let routing, the planner and workers use a provider, or leave
+    /// it out until it is turned back on. Kept for the next session and the background workers.
+    pub(super) fn switch_provider(&mut self, provider: kael_shared::ProviderId, on: bool) {
+        use kael_providers::application::provider_registry::Switched;
+        let style = self.out_style();
+        let state = if on { "on" } else { "off" };
+        let outcome = self.engine.runtime.switch(provider, on, self.now());
+        let line = match &outcome {
+            Ok(Switched::Already) => format!("  {}", style.dim(&format!("{provider} is already {state}"))),
+            Ok(Switched::Changed { .. }) | Err(_) if on => format!("{} {provider} is on: routing may use it again", Notice::Done.paint(style)),
+            Ok(Switched::Changed { .. }) | Err(_) => format!(
+                "{} {provider} is off: routing, the planner and workers leave it out {}",
+                Notice::Done.paint(style),
+                style.dim(&format!("(/providers {provider} on turns it back on)"))
+            ),
+        };
+        self.console.out(&line);
+        if let Err(e) = &outcome {
+            self.console.out(&format!("{} it could not be kept for the next session: {e}", Notice::Failed.paint(style)));
+        }
+        if matches!(outcome, Ok(Switched::Changed { none_left: true })) {
+            self.console.out(&format!("{} no provider that can run is on now, so turns will fail until you turn one on", Notice::Failed.paint(style)));
+        }
+        if !on && self.engine.pin().provider() == Some(provider) {
+            self.console.out(&format!("  {}", style.dim(&format!("your /model pin is on {provider}: pick another with /model, or /model auto"))));
+        }
     }
 
     /// `/providers probe`: run the capability handshake again, then show the ladders. It sends
@@ -91,13 +120,13 @@ impl Repl {
             .state_dir
             .as_deref()
             .zip(conversation.as_deref())
-            .map(|(s, conversation)| jev_orchestration::infrastructure::worker_file::open_workers(s, &dir, conversation))
+            .map(|(s, conversation)| kael_orchestration::infrastructure::worker_file::open_workers(s, &dir, conversation))
             .unwrap_or_default()
             .into_iter()
             .map(|w| uifmt::OpenWorkerRow { id: w.worker_id, provider: w.provider, model: w.model, age_ms: now.saturating_sub(w.created_ms), running: w.running, shown: w.shown, merged: w.merged })
             .collect();
         let log = log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl");
-        let rows = log.map(|p| jev_orchestration::infrastructure::delegation_log::recent_delegations(std::path::Path::new(&p), &dir, 200)).unwrap_or_default();
+        let rows = log.map(|p| kael_orchestration::infrastructure::delegation_log::recent_delegations(std::path::Path::new(&p), &dir, 200)).unwrap_or_default();
         let day_ago = now.saturating_sub(24 * 60 * 60 * 1000);
         let today: Vec<_> = rows.iter().filter(|d| d.ts_ms >= day_ago).collect();
         let day = (today.len(), today.iter().filter(|d| d.ok).count(), today.iter().map(|d| d.wall_ms).sum());

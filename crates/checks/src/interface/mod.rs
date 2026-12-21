@@ -1,4 +1,4 @@
-//! The command line both `jev-code check` and the repository's `cargo xtask` run.
+//! The command line both `kael check` and the repository's `cargo xtask` run.
 
 pub mod comment_policy_cli;
 pub mod feature_map_cli;
@@ -35,7 +35,7 @@ impl Outcome {
 pub use crate::domain::builtin::Builtin;
 
 impl Builtin {
-    /// Run it over `project` (or the folder its arguments name) as `program` (`jev-code check`).
+    /// Run it over `project` (or the folder its arguments name) as `program` (`kael check`).
     pub fn run(self, args: &[String], project: &std::path::Path, program: &str) -> Outcome {
         match self {
             Builtin::Comments => comment_policy_cli::run(args, project, comment_policy_cli::Naming { program: &format!("{program} comments") }),
@@ -48,8 +48,8 @@ impl Builtin {
     }
 }
 
-/// How jev-code runs its shipped checks from a shell: `jev-code check <name>`.
-pub const PROGRAM: &str = "jev-code check";
+/// How Kael runs its shipped checks from a shell: `kael check <name>`.
+pub const PROGRAM: &str = "kael check";
 
 impl Builtin {
     /// The shell command that runs this check in the current folder, as a worker or `/project check` runs it.

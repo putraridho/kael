@@ -1,5 +1,5 @@
 //! MCP servers a turn names, and recognising a provider that says it cannot reach one.
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// A configured MCP server and the providers whose config lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]

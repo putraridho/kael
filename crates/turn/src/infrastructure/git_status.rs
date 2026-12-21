@@ -7,7 +7,7 @@ pub fn git_status_short(dir: &Path) -> String {
     std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(jev_shared::infrastructure::git_guard::no_repo_programs(dir))
+        .args(kael_shared::infrastructure::git_guard::no_repo_programs(dir))
         .args(["status", "--short"])
         .output()
         .ok()

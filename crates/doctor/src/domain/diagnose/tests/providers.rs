@@ -1,6 +1,6 @@
 use super::*;
-use jev_providers::domain::login_hints::{login_command, login_verified};
-use jev_shared::ALL_PROVIDERS;
+use kael_providers::domain::login_hints::{login_command, login_verified};
+use kael_shared::ALL_PROVIDERS;
 use provider_checks::provider_id;
 
 #[test]
@@ -23,7 +23,7 @@ fn provider_state_table_gives_severity_and_exact_first_fix() {
         (Grok, NotLoggedIn, Severity::Warn, "grok (first run installs it, which can take minutes)"),
         (Grok, NotInstalled, Severity::Info, "Install the Grok CLI"),
         (DeepSeek, Ready, Severity::Ok, ""),
-        (DeepSeek, NoKey, Severity::Warn, "Add DEEPSEEK_API_KEY=<key> to ~/.jev-router.env (billed per token)"),
+        (DeepSeek, NoKey, Severity::Warn, "Add DEEPSEEK_API_KEY=<key> to ~/.kael.env (billed per token)"),
         (DeepSeek, NotInstalled, Severity::Info, "Install the DeepSeek Harness (`dsh`)"),
     ];
     for (provider, state, severity, step) in table {
@@ -61,7 +61,7 @@ fn not_installed_gives_install_then_login_steps() {
 fn gemini_fix_offers_the_agy_login_or_a_key_and_says_gemini_cli_is_retired() {
     let r = diagnose(&inputs(vec![av(Gemini, State::NotLoggedIn)]));
     let fix = find(&r, "provider-gemini").fix.join("\n");
-    assert!(fix.contains("GEMINI_API_KEY=<key> in ~/.jev-router.env"));
+    assert!(fix.contains("GEMINI_API_KEY=<key> in ~/.kael.env"));
     assert!(fix.contains("Run `agy` once and sign in"), "{fix}");
     assert!(fix.contains("Gemini CLI's own login is retired"), "{fix}");
 }
@@ -88,7 +88,7 @@ fn unverified_providers_are_labelled_and_verified_ones_are_not() {
     for p in ALL_PROVIDERS {
         let r = diagnose(&inputs(vec![av(p, State::Ready)]));
         let labelled = find(&r, provider_id(p)).detail.contains("unverified");
-        assert_eq!(labelled, matches!(p, Gemini | Grok), "{p}");
+        assert_eq!(labelled, matches!(p, Gemini | Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt), "{p}");
     }
 }
 
@@ -122,7 +122,7 @@ fn login_commands_have_one_source_and_the_verified_ones_are_named() {
 
 #[test]
 fn a_ready_provider_shows_how_it_is_funded_and_is_not_called_a_plan_when_it_is_not() {
-    use jev_providers::domain::funding::{Funding, Fundings};
+    use kael_providers::domain::funding::{Funding, Fundings};
     let mut i = inputs(vec![av(Claude, State::Ready), av(Codex, State::Ready)]);
     i.fundings = Fundings::default().with(Claude, Funding::Login).with(Codex, Funding::Custom);
     let r = diagnose(&i);

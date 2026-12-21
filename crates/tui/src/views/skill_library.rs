@@ -21,8 +21,8 @@
 //! searches the whole registry, `/skill new <name>` starts one here.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use jev_approval::application::extension_library::{Entry, Origin};
-use jev_backend::infrastructure::skills_registry::Skill;
+use kael_approval::application::extension_library::{Entry, Origin};
+use kael_backend::infrastructure::skills_registry::Skill;
 
 use crate::input::editor::Editor;
 use crate::render::extension_view::compact;
@@ -211,7 +211,7 @@ impl SkillLibrary {
         }
         if let Some(offer) = &s.offer {
             rows.push(section("safety", "", width, lk));
-            rows.extend(crate::render::wrap_to_width("not installed: ⏎ saves it in .jev/skills; read it before you run it", width).iter().map(|l| lk.secondary(l)));
+            rows.extend(crate::render::wrap_to_width("not installed: ⏎ saves it in this project's skills; read it before you run it", width).iter().map(|l| lk.secondary(l)));
             rows.push(String::new());
             rows.push(section("source", "", width, lk));
             rows.push(fit(lk.secondary(&crate::render::clean(&offer.source))));

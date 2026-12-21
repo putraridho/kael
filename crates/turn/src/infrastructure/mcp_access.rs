@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use crate::domain::mcp_access::McpAccess;
-use jev_backend::infrastructure::mcp_discovery::{discover as discover_rows, McpScope};
-use jev_shared::ProviderId;
+use kael_backend::infrastructure::mcp_discovery::{discover as discover_rows, McpScope};
+use kael_shared::ProviderId;
 
 /// The providers that read a scope's servers.
 fn readers(scope: McpScope) -> &'static [ProviderId] {

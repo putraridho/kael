@@ -9,8 +9,8 @@
 
 use serde_json::{json, Value};
 
-use jev_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
-use jev_approval::infrastructure::tool_input_wire::{tool_input_from_json, tool_input_to_json};
+use kael_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
+use kael_approval::infrastructure::tool_input_wire::{tool_input_from_json, tool_input_to_json};
 
 /// The tool's name in a `can_use_tool` request.
 const TOOL: &str = "AskUserQuestion";
@@ -31,14 +31,16 @@ pub(super) fn request(ev: &Value) -> Option<QuestionRequest> {
 }
 
 fn questions(list: &Value) -> Option<Vec<Question>> {
-    list.as_array()?.iter().map(one).collect()
+    list.as_array()?.iter().enumerate().map(|(i, q)| one(i, q)).collect()
 }
 
-fn one(q: &Value) -> Option<Question> {
+fn one(index: usize, q: &Value) -> Option<Question> {
     let options = q["options"].as_array()?.iter().map(|o| {
-        Some(QuestionOption { label: o["label"].as_str()?.to_string(), description: o["description"].as_str().unwrap_or_default().to_string() })
+        Some(QuestionOption { value: o["label"].as_str()?.to_string(), label: o["label"].as_str()?.to_string(), description: o["description"].as_str().unwrap_or_default().to_string() })
     }).collect::<Option<Vec<_>>>()?;
     Some(Question {
+        id: index.to_string(),
+        allow_other: true,
         header: q["header"].as_str().unwrap_or_default().to_string(),
         text: q["question"].as_str()?.to_string(),
         options,
@@ -48,16 +50,27 @@ fn one(q: &Value) -> Option<Question> {
 
 /// The control response line (without the newline) that answers `req`.
 pub(super) fn response(req: &QuestionRequest, answers: &[Answer]) -> String {
-    let answer = match question::reply(req, answers) {
+    let mut texts = std::collections::HashSet::new();
+    let reply = if req.questions.iter().any(|q| !texts.insert(&q.text)) {
+        Reply::Declined(question::MALFORMED)
+    } else { question::reply(req, answers) };
+    let answer = match reply {
         Reply::Answered(pairs) => {
             let mut input = tool_input_to_json(&req.input);
-            let answers: serde_json::Map<String, Value> = pairs.into_iter().map(|(q, a)| (q, json!(a))).collect();
+            let answers: serde_json::Map<String, Value> = pairs.into_iter().filter_map(|a| {
+                let q = req.questions.iter().find(|q| q.id == a.id)?;
+                let labels = a.values.iter().map(|v| q.options.iter().find(|o| o.value == *v).map(|o| o.label.as_str()).unwrap_or(v));
+                let text = labels.chain(a.text.as_deref().map(str::trim)).collect::<Vec<_>>().join(", ");
+                Some((q.text.clone(), json!(text)))
+            }).collect();
             if let Some(map) = input.as_object_mut() {
                 map.insert("answers".into(), Value::Object(answers));
             }
             json!({ "behavior": "allow", "updatedInput": input })
         }
         Reply::Declined(reason) => json!({ "behavior": "deny", "message": reason }),
+        Reply::Cancelled => json!({ "behavior": "deny", "message": question::CANCELLED }),
+        Reply::Unavailable => json!({ "behavior": "deny", "message": question::NOBODY_THERE }),
     };
     json!({ "type": "control_response", "response": { "subtype": "success", "request_id": req.id, "response": answer } }).to_string()
 }

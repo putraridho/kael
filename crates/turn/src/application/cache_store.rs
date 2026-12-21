@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use jev_routing::domain::cache_facts::{ CacheBook, FILE };
-use jev_shared::application::host::Host;
+use kael_routing::domain::cache_facts::{ CacheBook, FILE };
+use kael_shared::application::host::Host;
 
 /// The facts kept from earlier sessions; none when there is no readable file. Facts older
 /// than the limit are left out.
@@ -28,9 +28,9 @@ pub fn save(host: &dyn Host, book: &CacheBook, state_dir: Option<&Path>, now_ms:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_routing::domain::cache_facts::CacheKey;
-    use jev_shared::infrastructure::system_host::SystemHost;
-    use jev_shared::{ ProviderId, Usage };
+    use kael_routing::domain::cache_facts::CacheKey;
+    use kael_shared::infrastructure::system_host::SystemHost;
+    use kael_shared::{ ProviderId, Usage };
 
     fn book(hit: u64, now: u64) -> CacheBook {
         let mut book = CacheBook::default();
@@ -46,7 +46,7 @@ mod tests {
 
     #[test]
     fn facts_survive_a_session_and_hold_no_prompt_text() {
-        let dir = jev_testkit::scratch_dir::scratch_dir("cache-store", "round");
+        let dir = kael_testkit::scratch_dir::scratch_dir("cache-store", "round");
         let now = SystemHost.now_ms();
         assert!(load(&SystemHost, Some(&dir), now).is_empty());
         let saved = save(&SystemHost, &book(900, now), Some(&dir), now);
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn saving_keeps_what_another_session_saved_and_forgets_the_expired() {
-        let dir = jev_testkit::scratch_dir::scratch_dir("cache-store", "merge");
+        let dir = kael_testkit::scratch_dir::scratch_dir("cache-store", "merge");
         let now = SystemHost.now_ms();
         save(&SystemHost, &book(900, now + 10), Some(&dir), now);
         let mine = save(&SystemHost, &book(0, now), Some(&dir), now);

@@ -7,7 +7,7 @@ use crate::domain::turn_activity::TurnActivity;
 use crate::domain::undo_report::UndoError;
 use crate::infrastructure::git_working_tree::{diff_text, snapshot, summarize, summarize_turn};
 use crate::test_support::{repo, tools};
-use jev_testkit::git_repo::git as run_git;
+use kael_testkit::git_repo::git as run_git;
 
 #[test]
 fn a_branch_switched_by_someone_else_during_a_read_only_turn_is_not_the_turns() {
@@ -145,4 +145,61 @@ fn a_permission_rule_jev_saved_during_the_turn_is_not_the_turns_and_undo_keeps_i
     undo(&GitWorkingTree, s.path(), &sum).unwrap();
     assert!(!s.exists("new.txt"));
     assert!(s.exists(".claude/settings.local.json"), "undoing the turn must not remove the person's rule");
+}
+
+#[test]
+fn files_another_conversation_claimed_during_a_shell_turn_are_outside_and_never_undone() {
+    let s = repo();
+    let before = snapshot(s.path()).unwrap();
+    s.write("mine.txt", "by my script\n");
+    s.write("a.txt", "a worker of another conversation merged this\n");
+    s.write("docs/theirs.md", "their planner wrote this\n");
+    let after = snapshot(s.path()).unwrap();
+    let mut activity = tools(&["Bash ./gen.sh"]);
+    activity.others = vec![s.path().join("a.txt").display().to_string(), s.path().join("docs/theirs.md").display().to_string()];
+    let sum = summarize_turn(s.path(), &before, &after, &activity).unwrap();
+    assert_eq!(sum.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["mine.txt"], "only this turn's file is listed");
+    let mut outside: Vec<&str> = sum.outside.files.iter().map(|f| f.path.as_str()).collect();
+    outside.sort();
+    assert_eq!(outside, ["a.txt", "docs/theirs.md"]);
+    let warning = sum.outside.warning().unwrap();
+    assert!(warning.contains("2 files changed outside this turn (another conversation in this folder)"), "{warning}");
+    let diff = diff_text(s.path(), &sum, None).unwrap();
+    assert!(diff.contains("mine.txt") && !diff.contains("a.txt") && !diff.contains("theirs.md"), "{diff}");
+    undo(&GitWorkingTree, s.path(), &sum).unwrap();
+    assert!(!s.path().join("mine.txt").exists(), "this turn's file is undone");
+    assert_eq!(s.read("a.txt"), "a worker of another conversation merged this\n", "theirs is left alone");
+    assert_eq!(s.read("docs/theirs.md"), "their planner wrote this\n");
+}
+
+#[test]
+fn a_file_this_turn_edited_stays_its_own_even_when_another_conversation_claimed_it_too() {
+    let s = repo();
+    let before = snapshot(s.path()).unwrap();
+    s.write("a.txt", "both of us\n");
+    let after = snapshot(s.path()).unwrap();
+    let abs = s.path().join("a.txt").display().to_string();
+    let mut activity = tools(&[&format!("Edit {abs}")]);
+    activity.others = vec![abs];
+    let sum = summarize_turn(s.path(), &before, &after, &activity).unwrap();
+    assert_eq!(sum.files.len(), 1);
+    assert!(sum.outside.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claim_made_through_a_symlinked_folder_still_names_the_same_file() {
+    let s = repo();
+    let link = s.path().parent().unwrap().join(format!("{}-link", s.path().file_name().unwrap().to_string_lossy()));
+    std::os::unix::fs::symlink(s.path(), &link).unwrap();
+    let before = snapshot(s.path()).unwrap();
+    s.write("mine.txt", "mine\n");
+    s.write("src/theirs.rs", "theirs\n");
+    let after = snapshot(s.path()).unwrap();
+    let mut activity = tools(&["Bash ./gen.sh"]);
+    activity.others = vec![link.join("src/theirs.rs").display().to_string()];
+    let sum = summarize_turn(s.path(), &before, &after, &activity).unwrap();
+    assert_eq!(sum.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["mine.txt"]);
+    assert_eq!(sum.outside.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["src/theirs.rs"]);
+    let _ = std::fs::remove_file(&link);
 }

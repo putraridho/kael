@@ -52,7 +52,7 @@ fn clear_starts_a_new_session_without_the_old_title(w: &World) -> R {
         p.send("/clear\r")?;
         p.expect("✓ new session", 10, "the confirmation")?;
         wait_prompt(p, 5, "the prompt")?;
-        let headers: Vec<String> = splitlines(&p.printed_since(mark)).into_iter().filter(|l| l.starts_with("JEV ──")).collect();
+        let headers: Vec<String> = splitlines(&p.printed_since(mark)).into_iter().filter(|l| l.starts_with("KAEL ──")).collect();
         if headers.last().is_none_or(|h| h.contains("Explain quick")) {
             fail!("the header after /clear should be the new session's, with no title: {headers:?}");
         }

@@ -103,3 +103,16 @@ fn ctrl_t_watches_the_newest_worker_and_goes_back() {
     a.on_key(with(KeyCode::Char('t'), KeyModifiers::CONTROL), Instant::now());
     assert!(a.worker_view.is_none());
 }
+
+#[test]
+fn choosing_a_worker_in_agents_opens_its_view_in_place() {
+    let mut a = app();
+    a.fullscreen = true;
+    a.workers = vec![crate::app::screen_state::WorkerChip { id: "w7-1".into(), provider: "codex".into(), running: true, ..Default::default() }];
+    let agents = Picker { title: "agents".into(), choices: vec![Choice::new("w7-1", "codex", true).runs("/worker w7-1")], ..Picker::default() };
+    pick(&mut a, agents);
+    let out = a.on_key(key(KeyCode::Enter), Instant::now());
+    assert!(out.is_empty(), "nothing goes to the session: {out:?}");
+    assert!(a.picker.is_none());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"));
+}

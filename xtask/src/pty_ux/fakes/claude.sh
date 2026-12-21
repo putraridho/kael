@@ -47,6 +47,8 @@ case "$prompt" in
 esac
 echo $$ > "$FAKE_PIDS/cli.pid"
 printf '%s\n' "$@" > "$FAKE_PIDS/args.txt"
+# Where the turn was pointed and with which key (uncensored mode and DeepSeek set these).
+printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" > "$FAKE_PIDS/claude-env.txt"
 printf '%s' "$prompt" > "$FAKE_PIDS/prompt.txt"
 answer="FAKE ANSWER hello"
 emit() { printf '%s\n' "$1"; }
@@ -145,6 +147,11 @@ case "$last" in
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"@LONGCMD@"}}]}}'
     sleep 5
     ;;
+  *lingering*)
+    # Long enough to type several commands while it works.
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}'
+    sleep 8
+    ;;
   *slow*)
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}'
     sleep 1.5
@@ -172,6 +179,17 @@ case "$last" in
       sleep 0.4
     fi
     answer="STREAMCHUNKONE STREAMCHUNKTWO"
+    ;;
+  *alongside*)
+    # A shell command writes mine.txt while another conversation in the same folder writes
+    # theirs.txt and writes that down in the shared record, as jev-code does.
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a1","name":"Bash","input":{"command":"./gen.sh"}}]}}'
+    echo mine > mine.txt
+    echo theirs > theirs.txt
+    mkdir -p "$XDG_STATE_HOME/kael"
+    printf '{"ts_ms":99999999999999,"conversation":"1700000000001-9","files":["%s/theirs.txt"]}\n' "$PWD" >> "$XDG_STATE_HOME/kael/claimed-changes.jsonl"
+    emit '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":"generated"}]}}'
+    answer="Generated mine.txt."
     ;;
   *offernext*)    # An answer that ends by offering the next step: the box suggests that step. The one
     # that pauses leaves time to queue a message during the turn.

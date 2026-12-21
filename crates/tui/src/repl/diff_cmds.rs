@@ -1,16 +1,16 @@
 //! `/diff` (last turn, one earlier turn, or everything; per-hunk review; patch export)
-//! and `/rewind`. The wording and layout come from [`crate::render`], the git work from [`jev_changes::application::diff_command`].
+//! and `/rewind`. The wording and layout come from [`crate::render`], the git work from [`kael_changes::application::diff_command`].
 
 use crate::repl::session::pager::page;
 use crate::repl::session::{Io, Repl};
-use jev_changes::application::ports::WorkingTree;
-use jev_changes::infrastructure::git_tree::GitWorkingTree;
-use jev_changes::domain::undo_report::UndoError;
-use jev_changes::application::diff_command as diffcmd;
+use kael_changes::application::ports::WorkingTree;
+use kael_changes::infrastructure::git_tree::GitWorkingTree;
+use kael_changes::domain::undo_report::UndoError;
+use kael_changes::application::diff_command as diffcmd;
 use super::diff_args::{self, DiffArgs};
-use jev_changes::domain::diff_parse as diffparse;
-use jev_changes::domain::change_set::ChangeSummary;
-use jev_changes::domain::diff_parse::FileDiff;
+use kael_changes::domain::diff_parse as diffparse;
+use kael_changes::domain::change_set::ChangeSummary;
+use kael_changes::domain::diff_parse::FileDiff;
 use crate::tty::terminal_guard as terminal;
 use crate::render as uifmt;
 use crate::render::diffview::{render_changes, ChangesView};

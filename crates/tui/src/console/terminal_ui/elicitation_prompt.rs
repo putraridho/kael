@@ -2,8 +2,8 @@
 
 use super::*;
 use backend::{ElicitationRequest, ElicitationAnswer, ElicitationKind};
-use jev_turn::application::ports::ElicitationReply;
-use jev_approval::domain::visible_text::visible;
+use kael_turn::application::ports::ElicitationReply;
+use kael_approval::domain::visible_text::visible;
 
 impl Console {
     pub(super) fn ask_elicitation(&self, req: &ElicitationRequest) -> ElicitationReply {

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use anyhow::{bail, Result};
-use jev_judgment::domain::security::{security_level, Security};
+use kael_judgment::domain::security::{security_level, Security};
 use crate::provider_eval::data::load_graded_items;
 
 pub fn report(root: &Path, output: &Path) -> Result<i32> {

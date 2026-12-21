@@ -1,6 +1,7 @@
-//! `jev-acp`: jev as an Agent Client Protocol agent on stdin and stdout.
+//! `kael-acp`: Kael as an Agent Client Protocol agent on stdin and stdout.
 
 #[tokio::main]
 async fn main() {
-    std::process::exit(jev_router::acp::interface::server::run().await);
+    kael::shared::infrastructure::env_file::apply_kael_names();
+    std::process::exit(kael::acp::interface::server::run().await);
 }

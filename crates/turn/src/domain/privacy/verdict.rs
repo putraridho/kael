@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{locality, Locality};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// The outcome of [`Policy::check`] for one prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]

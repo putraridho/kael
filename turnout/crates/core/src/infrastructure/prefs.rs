@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use engine::prefs::{Flag, Saved};
-use jev_embed as engine;
+use kael_embed as engine;
 
 use crate::application::Steer;
 use crate::domain::session::{Check, Effort, Mode, Pick};
@@ -140,7 +140,7 @@ mod tests {
             mode: Mode::Plan,
             pick: Pick::Model {
                 provider: "codex".into(),
-                model: "gpt-5.6-sol".into(),
+                model: "gpt-6.1-sol".into(),
             },
             effort: Effort::High,
             orchestrate: false,
@@ -159,7 +159,7 @@ mod tests {
         );
         assert_eq!(
             saved.pin.map(|p| p.to_string()).as_deref(),
-            Some("codex:gpt-5.6-sol")
+            Some("codex:gpt-6.1-sol")
         );
         assert_eq!(load(&d), steer);
         let _ = std::fs::remove_dir_all(&d);

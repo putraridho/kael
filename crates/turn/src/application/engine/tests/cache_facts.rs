@@ -2,7 +2,7 @@
 //! not change: the cache is advisory.
 
 use super::*;
-use jev_routing::domain::cache_facts::{ Basis, CacheKey };
+use kael_routing::domain::cache_facts::{ Basis, CacheKey };
 
 fn reported(input: u64, cached: u64, context: Option<u64>) -> Usage {
     Usage {
@@ -49,13 +49,13 @@ async fn a_turn_without_reported_counters_leaves_the_book_alone_and_the_cache_as
 
 #[tokio::test]
 async fn facts_are_saved_for_the_next_session_without_prompt_text() {
-    let dir = jev_testkit::scratch_dir::scratch_dir("engine-cache", "saved");
+    let dir = kael_testkit::scratch_dir::scratch_dir("engine-cache", "saved");
     let mut r = rig(&[Claude]);
     r.engine = r.engine.with_persistence(Some(dir.clone()));
     *r.usage.lock().unwrap() = reported(10_000, 9_000, Some(10_000));
     let secret = "rotate the credentials of the production database";
     r.turn(secret, new_task(TaskType::Feature)).await;
-    let text = std::fs::read_to_string(dir.join(jev_routing::domain::cache_facts::FILE)).unwrap();
+    let text = std::fs::read_to_string(dir.join(kael_routing::domain::cache_facts::FILE)).unwrap();
     assert!(text.starts_with("claude\t") && text.contains("\t10000\t9000\t1\t"), "{text}");
     assert!(!text.contains("credentials"), "{text}");
     assert_eq!(
@@ -76,9 +76,9 @@ async fn a_window_the_cli_reports_replaces_the_catalogs_only_on_that_backend() {
     let ran = catalog::find(Claude, &ran).unwrap();
     assert_eq!(r.engine.runtime.window_of(ran), 321_000);
     assert_ne!(ran.context_tokens, 321_000);
-    r.engine.runtime.fundings = jev_providers::domain::funding::Fundings
+    r.engine.runtime.fundings = kael_providers::domain::funding::Fundings
         ::default()
-        .with(Claude, jev_providers::domain::funding::Funding::Custom);
+        .with(Claude, kael_providers::domain::funding::Funding::Custom);
     assert_eq!(r.engine.runtime.window_of(ran), ran.context_tokens);
 }
 
@@ -88,9 +88,9 @@ async fn a_cache_filed_under_another_backend_is_not_warm_for_this_one() {
     *r.usage.lock().unwrap() = reported(90_000, 80_000, Some(90_000));
     r.turn(LONG, new_task(TaskType::Feature)).await;
     assert!(r.engine.warm_cache().is_some());
-    r.engine.runtime.fundings = jev_providers::domain::funding::Fundings
+    r.engine.runtime.fundings = kael_providers::domain::funding::Fundings
         ::default()
-        .with(Claude, jev_providers::domain::funding::Funding::Custom);
+        .with(Claude, kael_providers::domain::funding::Funding::Custom);
     let before = r.ui.routes.len();
     r.turn(LONG, want(TaskType::Feature)).await;
     assert!(r.ui.routes.len() > before);

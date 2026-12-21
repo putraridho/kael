@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use jev_routing::domain::prompt_route::PromptRoute;
-use jev_routing::domain::route_intent::{RouteIntent, SessionAsks};
-use jev_routing::domain::warm_cache::WarmCache;
+use kael_routing::domain::prompt_route::PromptRoute;
+use kael_routing::domain::route_intent::{RouteIntent, SessionAsks};
+use kael_routing::domain::warm_cache::WarmCache;
 use crate::domain::effort::EffortSetting;
-use jev_shared::ProviderId;
-use jev_approval::application::extension_hooks::Hooks;
-use jev_approval::domain::mode::Mode;
-use jev_routing::domain::decide::{Pin, PinOrigin};
+use kael_shared::ProviderId;
+use kael_approval::application::extension_hooks::Hooks;
+use kael_approval::domain::mode::Mode;
+use kael_routing::domain::decide::{Pin, PinOrigin};
 use crate::domain::outcomes::Outcomes;
 use crate::domain::verify_mode::VerifyMode;
 use super::Engine;
@@ -18,12 +18,12 @@ use super::Engine;
 impl Engine {
     /// The project's places for judging grants: its folder, the home and temp folders, and
     /// the disk they are on.
-    pub(super) fn places(&self) -> jev_approval::domain::grantable::Places {
-        jev_approval::domain::grantable::Places {
+    pub(super) fn places(&self) -> kael_approval::domain::grantable::Places {
+        kael_approval::domain::grantable::Places {
             project: self.dir.clone(),
             home: self.host.home().map(std::path::PathBuf::from),
             temp: self.host.temp_dir(),
-            disk: jev_approval::domain::grantable::Disk(self.path_facts.clone()),
+            disk: kael_approval::domain::grantable::Disk(self.path_facts.clone()),
         }
     }
 
@@ -78,6 +78,7 @@ impl Engine {
         if pin.provider().is_some() && pin.provider() == self.routing.steered_off {
             self.routing.steered_off = None;
         }
+        self.trial.own_pin &= pin == self.pin && self.pin_origin == PinOrigin::User;
         self.pin = pin;
         self.pin_origin = PinOrigin::User;
     }
@@ -113,6 +114,9 @@ impl Engine {
 
     /// A pin that came from the repo's team file: the person's routing rules still apply.
     pub fn set_team_pin(&mut self, pin: Pin) {
+        if self.trial.arm.is_some() {
+            return;
+        }
         self.pin = pin;
         self.pin_origin = PinOrigin::Team;
     }
@@ -141,7 +145,7 @@ impl Engine {
 
     /// The level the last attempt ran at; `None` before the first turn and under
     /// `/effort default`.
-    pub fn last_effort(&self) -> Option<jev_backend::Effort> {
+    pub fn last_effort(&self) -> Option<kael_backend::Effort> {
         self.last_effort
     }
 
@@ -162,7 +166,7 @@ impl Engine {
     }
 
     /// What counted turns showed about each prompt cache, for `/bench`.
-    pub fn cache_book(&self) -> &jev_routing::domain::cache_facts::CacheBook {
+    pub fn cache_book(&self) -> &kael_routing::domain::cache_facts::CacheBook {
         &self.cache_book
     }
 
@@ -172,7 +176,7 @@ impl Engine {
 
     /// When a turn is orchestrated: the gate settings the engine was built with (the defaults
     /// when orchestration was not set up).
-    pub fn gate(&self) -> jev_orchestration::domain::orchestration_gate::GateSettings {
+    pub fn gate(&self) -> kael_orchestration::domain::orchestration_gate::GateSettings {
         self.orch_setup.as_ref().map(|s| s.gate).unwrap_or_default()
     }
 

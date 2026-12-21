@@ -39,6 +39,7 @@ pub struct ScriptedCli {
     on_start: Option<OnStart>,
     on_fail: Option<OnFail>,
     attached: Option<Attached>,
+    steering: bool,
 }
 
 impl ScriptedCli {
@@ -54,7 +55,15 @@ impl ScriptedCli {
             on_start: None,
             on_fail: None,
             attached: None,
+            steering: false,
         }
+    }
+
+    /// Take messages mid-turn on stdin, each as a line `MSG:<text>`; the script reports one it
+    /// took by printing `ECHO:<text>`.
+    pub fn steering(mut self) -> Self {
+        self.steering = true;
+        self
     }
 
     /// The session id a finished turn reports.
@@ -134,6 +143,7 @@ impl Backend for ScriptedCli {
             Some(("RESULT", t)) => Event::ToolResult { ok: t != "failed", text: String::new(), exit: None },
             Some(("FAILED", t)) => Event::ToolResult { ok: false, text: t.into(), exit: None },
             Some(("TEXT", t)) => Event::Text(t.into()),
+            Some(("ECHO", t)) => Event::Steered(t.into()),
             Some(("SWAP", t)) => match t.split_once('|') {
                 Some((served, requested)) => Event::ModelSwap(crate::ModelSwap { served: served.into(), requested: requested.into() }),
                 None => return vec![],
@@ -145,6 +155,19 @@ impl Backend for ScriptedCli {
 
     fn classify_error(&self, message: &str) -> ErrorKind {
         classify(message)
+    }
+
+    fn steerable(&self) -> bool {
+        self.steering
+    }
+
+    fn steer_line(&self, text: &str) -> Option<String> {
+        self.steering.then(|| format!("MSG:{text}"))
+    }
+
+    /// A CLI that takes lines on stdin ends its prompt with one, as the real ones do.
+    fn stdin_payload(&self, req: &TurnRequest) -> Option<String> {
+        Some(if self.steering { format!("{}\n", req.prompt) } else { req.prompt.clone() })
     }
 
     fn supports_mcp(&self) -> bool {

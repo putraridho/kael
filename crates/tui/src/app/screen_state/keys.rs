@@ -43,7 +43,13 @@ impl App {
             return self.approval_key(k, now);
         }
         if self.menu.is_none() {
+            if let Some(actions) = self.agent_view_key(&k) {
+                return actions;
+            }
             if let Some(actions) = self.worker_view_key(&k) {
+                return actions;
+            }
+            if let Some(actions) = self.team_key(&k) {
                 return actions;
             }
         }
@@ -58,7 +64,7 @@ impl App {
         self.edit_key(k, now)
     }
 
-    /// Enter: send the text, or queue it while a turn runs.
+    /// Enter: send the text; while a turn runs, see [`App::while_working`].
     pub(super) fn submit(&mut self) -> Vec<Action> {
         let text = self.editor.take();
         self.menu = None;
@@ -70,11 +76,18 @@ impl App {
             self.history.remember(&text);
             return actions;
         }
+        if let Some(actions) = self.agent_view_command(text.trim()) {
+            self.history.remember(&text);
+            return actions;
+        }
+        if let Some(actions) = self.pilot_command(text.trim()) {
+            self.history.remember(&text);
+            return actions;
+        }
         self.suggestion = None;
         self.history.remember(&text);
         if self.working.is_some() {
-            self.queue.push_back(text.clone());
-            return vec![Action::Steer(text)];
+            return self.while_working(text);
         }
         vec![Action::Submit(text)]
     }
@@ -149,7 +162,7 @@ impl App {
                     if let Some(queued) = self.queue.pop_back() {
                         self.editor.set(&queued);
                         self.menu = None;
-                        return vec![Action::Unsteer(queued)];
+                        return vec![Action::TakeBack(queued)];
                     }
                 }
                 if let Some(older) = self.history.older(self.editor.text()) {
@@ -167,6 +180,7 @@ impl App {
             KeyCode::Right if ctrl(&k) || alt(&k) => self.editor.word_right(),
             KeyCode::Char('b') if alt(&k) => self.editor.word_left(),
             KeyCode::Char('f') if alt(&k) => self.editor.word_right(),
+            KeyCode::Left if self.may_enter_team(&k) => self.enter_team(),
             KeyCode::Left => self.editor.left(),
             KeyCode::Right if !self.accept_ghost() => self.editor.right(),
             KeyCode::Char('b') if ctrl(&k) => self.editor.left(),

@@ -1,5 +1,5 @@
 use super::word_diff::{word_diff, Piece};
-use jev_changes::domain::diff_parse::{Hunk, LineKind};
+use kael_changes::domain::diff_parse::{Hunk, LineKind};
 
 /// One line of one side of the diff.
 #[derive(Debug, Clone, PartialEq, Eq)]

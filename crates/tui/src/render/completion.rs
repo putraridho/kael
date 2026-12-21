@@ -15,6 +15,8 @@ pub struct CompleteCtx {
     pub skills: Vec<SkillChoice>,
     /// Configured MCP server names, for `/mcp login <server>`.
     pub mcp_servers: Vec<String>,
+    /// The person's panels, for `/panel <name>`.
+    pub panels: Vec<String>,
 }
 
 /// One skill as the menu shows it.
@@ -58,7 +60,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/thinking" => vec!["on", "off"],
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
-        "/providers" => vec!["refresh"],
+        "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
         "/mcp" => vec!["list", "login", "add", "remove", "reload"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
@@ -69,6 +71,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
             .chain(["sonnet", "opus", "haiku", "asks"])
             .collect(),
         "/skill" => ["list", "show", "add", "new"].into_iter().chain(ctx.skills.iter().map(|s| s.name.as_str())).collect(),
+        "/panel" => ["default"].into_iter().chain(ctx.panels.iter().map(String::as_str)).collect(),
         "/diff" => ctx.changed_files.iter().map(String::as_str).filter(|f| !f.contains(char::is_whitespace)).collect(),
         _ => Vec::new(),
     };
@@ -149,6 +152,7 @@ mod tests {
             changed_files: vec!["src/a.rs".into(), "src/b.rs".into(), "README.md".into(), "has space.txt".into()],
             skills: vec![SkillChoice { name: "db".into(), ..Default::default() }],
             mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
+            panels: vec!["team".into(), "plans-only".into()],
         }
     }
 
@@ -217,7 +221,8 @@ mod tests {
         assert_eq!(replacements("/orchestrate "), vec!["on", "off"]);
         assert_eq!(replacements("/orchestrate of"), vec!["off"]);
         assert_eq!(replacements("/providers r"), vec!["refresh"]);
-        assert_eq!(replacements("/providers "), vec!["refresh"]);
+        assert_eq!(replacements("/providers "), vec!["refresh", "probe", "claude", "deepseek", "codex", "antigravity", "grok", "oathbreaker", "nanogpt"]);
+        assert_eq!(replacements("/providers co"), vec!["codex"]);
         assert_eq!(replacements("/diff "), vec!["src/a.rs", "src/b.rs", "README.md"]);
         assert_eq!(replacements("/diff src/b"), vec!["src/b.rs"]);
         for none in ["/model auto ", "/model auto x", "/new ", "/help x", "fix the bug", "fix /model ", "", " /model ", "/nope "] {
@@ -247,7 +252,7 @@ mod tests {
             ("/model", Some(" auto|codex|claude:...")),
             ("/provider ", Some("auto|off")),
             ("/orchestrate ", Some("on|off")),
-            ("/providers ", Some("[refresh|probe]")),
+            ("/providers ", Some("[refresh|probe|<name> on|off]")),
             ("/diff ", Some("[--all|--turn N|--review] [file]")),
             ("/mode ", Some("ask|edit|plan|auto")),
             ("/mod", Some("e")),

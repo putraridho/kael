@@ -1,16 +1,16 @@
 //! Prompt-cache facts for the session: how warm each provider's cache is, what a switch
 //! would rebuild, and why a turn missed the cache. Pure (clocks and usage are passed in), so
-//! every rule is a unit test. [`jev_gateway::domain::prefix_fingerprint`] is the gateway-side counterpart: it sees
-//! request bodies and names the byte that broke the prefix; jev-code only sees the token
+//! every rule is a unit test. [`kael_gateway::domain::prefix_fingerprint`] is the gateway-side counterpart: it sees
+//! request bodies and names the byte that broke the prefix; Kael only sees the token
 //! counts each CLI reports, so causes here are the ones token counts and timing can show.
 //!
 //! The windows below are the providers' documented defaults (Anthropic's ephemeral cache
 //! lasts 5 minutes and is refreshed by every hit). They are estimates: a provider can evict
 //! earlier, and a provider that documents no window has none here.
 
-use jev_routing::domain::warm_cache::{ttl_ms, READ_COST_PERCENT};
-use jev_shared::domain::wording::human_count;
-use jev_session::domain::session_log::{SessionLog, TurnRecord};
+use kael_routing::domain::warm_cache::{ttl_ms, READ_COST_PERCENT};
+use kael_shared::domain::wording::human_count;
+use kael_session::domain::session_log::{SessionLog, TurnRecord};
 
 /// A turn whose cache hit rate is below this (percent) counts as a miss.
 const MISS_BELOW_PERCENT: u64 = 50;
@@ -144,8 +144,8 @@ pub fn cost_lines(log: &SessionLog) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::{ProviderId, Usage};
-    use jev_session::domain::turn_status::TurnStatus;
+    use kael_backend::{ProviderId, Usage};
+    use kael_session::domain::turn_status::TurnStatus;
 
     fn usage(input: u64, cached: u64) -> Usage {
         Usage { input_tokens: input, cached_input_tokens: cached, output_tokens: 1, context_tokens: None, ..Usage::default() }

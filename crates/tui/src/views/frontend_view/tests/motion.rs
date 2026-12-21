@@ -103,7 +103,7 @@ fn team_moving(t0: Instant) -> App {
     let mut a = full_app();
     a.motion = Motion::MOVING;
     let wk = |id: &str, running: bool| WorkerChip { id: id.into(), provider: "codex".into(), running, age_ms: 9_000, ..Default::default() };
-    a.providers = vec![ProviderChip { name: "claude".into(), used: Some(40), window: None, other: None, cooling: None, via: None, credit: None }];
+    a.providers = vec![ProviderChip { shared: None, name: "claude".into(), used: Some(40), window: None, other: None, cooling: None, via: None, credit: None }];
     a.set_workers(vec![wk("w1", true), wk("w0", true)], t0 - Duration::from_secs(5));
     a.observe(t0 - Duration::from_secs(5));
     a.set_workers(vec![wk("w1", true), wk("w0", false)], t0);
@@ -151,7 +151,7 @@ fn the_mode_word_is_erased_and_typed_in_the_footer() {
     a.motion = Motion::MOVING;
     let t0 = Instant::now();
     a.observe(t0);
-    a.mode = jev_approval::domain::mode::Mode::Plan;
+    a.mode = kael_approval::domain::mode::Mode::Plan;
     a.observe(t0);
     let footer = |t: Instant| strip_ansi(render(&a, 80, t, ON).rows.last().unwrap());
     assert!(footer(t0 + ms(17)).starts_with("ED "), "{:?}", footer(t0 + ms(17)));
@@ -184,9 +184,9 @@ fn the_header_rules_draw_in_from_the_left_on_the_first_frames() {
     let header = |t: Instant| plain(&a, t)[0].clone();
     let rules = |t: Instant| header(t).matches('─').count();
     assert_eq!(rules(t0), 0, "no rule yet: {:?}", header(t0));
-    assert!(header(t0).starts_with("JEV ") && header(t0).contains("main ±3"), "the words show at once: {:?}", header(t0));
+    assert!(header(t0).starts_with("KAEL ") && header(t0).contains("main ±3"), "the words show at once: {:?}", header(t0));
     let mid = header(t0 + motion::RULE_DRAW / 2);
-    assert!(mid.starts_with("JEV ── ") && rules(t0 + motion::RULE_DRAW / 2) < whole.matches('─').count(), "part drawn, from the left: {mid:?}");
+    assert!(mid.starts_with("KAEL ── ") && rules(t0 + motion::RULE_DRAW / 2) < whole.matches('─').count(), "part drawn, from the left: {mid:?}");
     let drawn: Vec<usize> = (0..=180).step_by(15).map(|t| rules(t0 + ms(t))).collect();
     assert!(drawn.windows(2).all(|p| p[0] <= p[1]), "it only grows: {drawn:?}");
     assert_eq!(render_full(&a, 140, 30, t0 + motion::RULE_DRAW, ON).0.rows[0], settled, "it lands on the still header");

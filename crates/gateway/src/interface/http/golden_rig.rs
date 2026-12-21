@@ -10,12 +10,12 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use jev_catalog::domain::model_table::MODEL_STRONG;
+use kael_catalog::domain::model_table::MODEL_STRONG;
 use crate::application::app_state::{App, Orch};
 use crate::application::session_state::Sessions;
-use jev_judgment::application::judge::Router;
-use jev_judgment::domain::thresholds::{CODE_STRONG_THRESHOLD, TOP_THRESHOLD};
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
+use kael_judgment::application::judge::Router;
+use kael_judgment::domain::thresholds::{CODE_STRONG_THRESHOLD, TOP_THRESHOLD};
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 
 use super::proxy_handler::{forward, MAX_BODY};
 
@@ -129,7 +129,7 @@ impl Rig {
             http: reqwest::Client::new(),
             upstream: upstream_url,
             downgrade_after: 2,
-            sessions: Mutex::new(Sessions::new(Arc::new(jev_shared::infrastructure::system_host::SystemHost))),
+            sessions: Mutex::new(Sessions::new(Arc::new(kael_shared::infrastructure::system_host::SystemHost))),
             auxiliary_cooldown: Mutex::default(),
             log_path: path("gateway.jsonl"),
             usage_path: path("usage.jsonl"),

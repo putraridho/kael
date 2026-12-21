@@ -5,7 +5,7 @@
 //! The state, the key decoding and the drawing are plain functions of their input so they
 //! are tested; only [`run`] touches the terminal.
 
-use jev_session::domain::saved_session::SessionEntry;
+use kael_session::domain::saved_session::SessionEntry;
 use crate::input::list_cursor::FilteredCursor;
 use crate::render::look::{caps, input_line, keys, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, Style};
@@ -285,8 +285,8 @@ pub fn numbered(entries: &[SessionEntry], now_ms: u64, width: usize, style: Styl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::ProviderId;
-    use jev_session::domain::saved_session::SessionInfo;
+    use kael_backend::ProviderId;
+    use kael_session::domain::saved_session::SessionInfo;
     use std::path::PathBuf;
 
     const NOW: u64 = 10 * 86_400_000;

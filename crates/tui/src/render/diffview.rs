@@ -1,7 +1,7 @@
 //! A diff for reading: line numbers, intra-line (word) highlighting, syntax colour in
 //! the hunks, folding of long files, and a side-by-side layout on wide terminals.
 //!
-//! Input is the parsed diff ([`jev_changes::domain::diff_parse`]); output is plain strings with no
+//! Input is the parsed diff ([`kael_changes::domain::diff_parse`]); output is plain strings with no
 //! trailing newline. A disabled [`Style`] produces zero escape bytes, and no line is
 //! wider than the width asked for.
 
@@ -16,7 +16,7 @@ pub mod word_diff;
 
 pub use screen::{by_turn, changes_title, file_list, render_changes, ChangesView, TurnRow};
 
-use jev_changes::domain::diff_parse::{FileDiff, Hunk};
+use kael_changes::domain::diff_parse::{FileDiff, Hunk};
 use crate::render::changes::line_counts;
 use crate::render::look::{dashed, Look};
 use crate::render::style::Style;
@@ -77,7 +77,7 @@ impl DiffOpts {
 /// A file's title over its diff: `src/a.rs  +2 −1 ┄┄┄┄┄┄`, the path secondary, the counts
 /// coloured, a dashed rule to the edge. `note` (may be empty) follows the path, faint.
 fn file_title(path: &str, note: &str, counts: &str, lk: &Look, width: usize) -> String {
-    let mut head = lk.secondary(&jev_shared::domain::text::one_line(path));
+    let mut head = lk.secondary(&kael_shared::domain::text::one_line(path));
     if !note.is_empty() {
         head.push_str(&lk.faint(&format!(" · {note}")));
     }

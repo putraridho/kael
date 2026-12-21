@@ -1,4 +1,4 @@
-//! The saved readiness records: `provider-readiness.json`, shared by every `jev-code` and
+//! The saved readiness records: `provider-readiness.json`, shared by every `kael` and
 //! `delegate_mcp` process, written atomically and merged with what is already there. Only
 //! labels and stamps are saved (see `ReadinessKey`), never a credential or a prompt.
 
@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::readiness::{Evidence, Failed, Readiness, ReadinessKey, Record, Rung};
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 #[derive(Serialize, Deserialize, Default)]
 struct KeyWire {
@@ -101,10 +101,10 @@ pub fn save(path: &Path, readiness: &Readiness) -> std::io::Result<Readiness> {
 mod tests {
     use super::*;
     use crate::domain::readiness::classify;
-    use jev_backend::ErrorKind;
+    use kael_backend::ErrorKind;
 
     fn dir(name: &str) -> std::path::PathBuf {
-        jev_testkit::scratch_dir::scratch_dir("readiness", name)
+        kael_testkit::scratch_dir::scratch_dir("readiness", name)
     }
 
     fn sample() -> Readiness {

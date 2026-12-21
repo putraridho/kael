@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::process::Command;
 
-use crate::infrastructure::gemini::acp::{Acp, Agent};
+use crate::infrastructure::protocol::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, PermissionRequest, PromptFiles, ProviderId, TurnRequest};
 
 mod command;
@@ -34,7 +34,7 @@ pub struct GrokBackend {
     pub bin: String,
     /// Prompt files of the current turn; one instance serves one turn.
     prompts: PromptFiles,
-    /// Variables the child needs that may live only in `~/.jev-router.env` (the API key),
+    /// Variables the child needs that may live only in `~/.kael.env` (the API key),
     /// which the child process would not otherwise see.
     extra_env: Vec<(String, String)>,
     /// `Some` when the turn runs over ACP (`grok agent stdio`, see [`GrokBackend::over_acp`]):
@@ -74,11 +74,11 @@ impl GrokBackend {
     /// Grok Build with the user's own login or `XAI_API_KEY`; the binary can be
     /// overridden with `GROK_BIN`.
     pub fn grok() -> Self {
-        Self::new(jev_shared::infrastructure::env_file::lookup("GROK_BIN").unwrap_or_else(|| "grok".into()))
+        Self::new(kael_shared::infrastructure::env_file::lookup("GROK_BIN").unwrap_or_else(|| "grok".into()))
     }
 }
 
-/// `XAI_API_KEY` when it is set in the environment OR in `~/.jev-router.env`, so a key
+/// `XAI_API_KEY` when it is set in the environment OR in `~/.kael.env`, so a key
 /// kept only in that file still reaches the CLI (and the probe agrees).
 pub fn auth_env(lookup: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     lookup(API_KEY_ENV).filter(|v| !v.trim().is_empty()).map(|v| (API_KEY_ENV.to_string(), v)).into_iter().collect()
@@ -132,12 +132,20 @@ impl Backend for GrokBackend {
         self.acp.is_some()
     }
 
+    fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
+        if let Some(acp) = self.acp() { acp.refine_capabilities(capabilities); }
+    }
+
     fn take_responses(&self) -> Vec<String> {
         self.acp().map(|mut acp| acp.drain()).unwrap_or_default()
     }
 
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.acp()?.answer(req, decision).map(|line| line.trim_end_matches('\n').to_string())
+    }
+
+    fn elicitation_response(&self, req: &crate::ElicitationRequest, answer: &crate::ElicitationAnswer) -> Option<String> {
+        self.acp()?.elicitation_answer(req, answer)
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

@@ -1,4 +1,4 @@
-//! The model's questions (Claude's `AskUserQuestion`): one card per question, in order. Never
+//! The model's questions: one card per question, in order. Never
 //! touches the message box, the queue or permission rules.
 //!
 //! A single choice is picked with its number or with the arrows and Enter. A multiple choice
@@ -6,7 +6,7 @@
 //! it takes free text. Esc declines every question.
 
 use super::*;
-use jev_approval::domain::question::{Answer, Question, QuestionRequest};
+use kael_approval::domain::question::{Answer, Question, QuestionRequest};
 
 #[derive(Debug)]
 pub struct Asking {
@@ -54,7 +54,7 @@ impl Asking {
     }
 
     fn rows(&self) -> usize {
-        self.other_row() + 1
+        self.other_row() + usize::from(self.question().allow_other)
     }
 
     /// Whether row `i` is on: a toggled option, or "Other" with text.
@@ -92,7 +92,7 @@ impl Asking {
 
     /// The labels toggled on, in the order of the options, and the "Other" text.
     fn picks(&self) -> Answer {
-        let labels = self.question().options.iter().zip(&self.picked).filter(|(_, on)| **on).map(|(o, _)| o.label.clone()).collect();
+        let labels = self.question().options.iter().zip(&self.picked).filter(|(_, on)| **on).map(|(o, _)| o.value.clone()).collect();
         Answer::Picked { labels, other: Some(self.other.clone()).filter(|t| !t.is_empty()) }
     }
 
@@ -113,7 +113,7 @@ impl Asking {
             self.picked[i] = !self.picked[i];
             return false;
         }
-        let label = self.question().options[i].label.clone();
+        let label = self.question().options[i].value.clone();
         self.answered(Answer::label(&label))
     }
 
@@ -192,7 +192,7 @@ impl App {
             return Vec::new();
         }
         let over = if stop || (key.code == KeyCode::Esc && !a.typing) {
-            a.decline();
+            if stop { a.finish(vec![Answer::Cancelled]); } else { a.decline(); }
             true
         } else if a.typing {
             a.typing_key(&key)

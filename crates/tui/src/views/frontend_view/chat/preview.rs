@@ -36,7 +36,7 @@ struct Row {
 
 impl Laid {
     fn new(width: usize, style: Style, speaker: &str) -> Self {
-        Self { width, style, speaker: speaker.to_string(), done: String::new(), layout: AnswerLayout::new(style, crate::render::look::turn_width(width).saturating_sub(GUTTER)), rows: Vec::new() }
+        Self { width, style, speaker: speaker.to_string(), done: String::new(), layout: AnswerLayout::new(style, crate::render::look::prose_width(width).saturating_sub(GUTTER)), rows: Vec::new() }
     }
 
     fn fits(&self, text: &str, width: usize, style: Style, speaker: &str) -> bool {
@@ -111,7 +111,7 @@ mod tests {
 
     /// What the pane showed before the rows were kept: the whole answer laid out again.
     fn from_scratch(text: &str, speaker: &str, style: Style, width: usize, height: usize) -> Vec<String> {
-        let laid = answer_panel(&answer_text(text, style, crate::render::look::turn_width(width).saturating_sub(GUTTER)), speaker, style, width);
+        let laid = answer_panel(&answer_text(text, style, crate::render::look::prose_width(width).saturating_sub(GUTTER)), speaker, style, width);
         let rows: Vec<String> = laid.split('\n').map(|l| truncate_to_width(l, width)).collect();
         rows[rows.len().saturating_sub(height)..].to_vec()
     }

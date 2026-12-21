@@ -1,11 +1,20 @@
-//! The alias Claude Code asks for, and the four real models the gateway can swap in for it.
+//! The aliases Claude Code asks for, and the four real models the gateway can swap in for them.
 
-use jev_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
-use jev_routing::domain::decide::Pin;
-use jev_routing::domain::route_intent::RouteIntent;
-use jev_shared::ProviderId;
+use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
+use kael_routing::domain::decide::Pin;
+use kael_routing::domain::route_intent::RouteIntent;
+use kael_shared::ProviderId;
 
-pub const ALIAS: &str = "jev-code";
+/// The model `kael-claude` selects in Claude Code.
+pub const ALIAS: &str = "kael";
+/// The same model under its name from before the rename, which a Claude Code setting or an
+/// older launcher may still select.
+pub const OLD_ALIAS: &str = "jev-code";
+
+/// Whether Claude Code asked for the gateway's model, under either name.
+pub fn is_alias(model: &str) -> bool {
+    model == ALIAS || model == OLD_ALIAS
+}
 pub const TIERS: [&str; 4] = [MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP];
 
 /// The tier of the Claude model a message asks for. Another provider's model, or a provider
@@ -31,7 +40,13 @@ pub fn allowed_tier(asked: &RouteIntent, tier: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_routing::domain::prompt_route::PromptRoute;
+    use kael_routing::domain::prompt_route::PromptRoute;
+
+    #[test]
+    fn the_model_answers_to_its_name_and_its_older_one() {
+        assert!(is_alias("kael") && is_alias("jev-code"));
+        assert!(!is_alias("kael[1m]") && !is_alias("claude-sonnet-4-5") && !is_alias(""));
+    }
 
     #[test]
     fn a_message_picks_or_rules_out_a_claude_tier() {

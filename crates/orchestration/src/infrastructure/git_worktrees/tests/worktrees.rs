@@ -65,7 +65,7 @@ fn a_real_checkout_that_is_gone_is_cleaned_by_remove_and_prune() {
 #[test]
 fn installed_dependencies_are_linked_in_and_kept_out_of_the_diff() {
     let repo = temp_dir("repo");
-    jev_testkit::git_repo::init_with_commit(
+    kael_testkit::git_repo::init_with_commit(
         &repo,
         &[(".gitignore", "node_modules/\n.venv/\n"), ("packages/a/index.js", "main a\n"), ("packages/b/index.js", "b\n")]
     );
@@ -117,7 +117,7 @@ fn installed_dependencies_are_linked_in_and_kept_out_of_the_diff() {
 #[test]
 fn links_are_kept_out_of_the_diff_even_without_an_ignore_rule_for_them() {
     let repo = temp_dir("repo");
-    jev_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "x\n")]);
+    kael_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "x\n")]);
     std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
     std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
     let wt = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
@@ -140,7 +140,7 @@ fn a_repository_without_dependencies_gets_a_plain_worktree() {
 #[test]
 fn a_node_modules_tracked_in_head_is_left_alone_and_never_deleted_by_the_diff() {
     let repo = temp_dir("repo");
-    jev_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "x\n"), ("node_modules/pkg/index.js", "tracked\n")]);
+    kael_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "x\n"), ("node_modules/pkg/index.js", "tracked\n")]);
     std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
     run_git(&repo, &["rm", "-r", "-q", "--cached", "node_modules"]);
     let wt = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
@@ -155,7 +155,7 @@ fn nothing_is_made_outside_the_worktree_through_a_symlinked_folder_in_head() {
     let outside = temp_dir("outside");
     std::fs::create_dir_all(outside.join("web")).unwrap();
     let repo = temp_dir("repo");
-    jev_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "x\n")]);
+    kael_testkit::git_repo::init_with_commit(&repo, &[("f.txt", "x\n")]);
     std::os::unix::fs::symlink(&outside, repo.join("apps")).unwrap();
     run_git(&repo, &["add", "apps"]);
     run_git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "apps link"]);

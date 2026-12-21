@@ -4,7 +4,7 @@ use super::ready;
 use crate::domain::availability::render::render;
 use crate::domain::availability::usable::usable_models;
 use crate::domain::availability::{avail, Availability, State};
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 fn catalog(p: ProviderId) -> Vec<String> {
     match p {

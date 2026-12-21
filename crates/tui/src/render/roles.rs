@@ -18,6 +18,7 @@ pub mod prose;
 pub mod result;
 pub mod sent;
 pub mod shell;
+pub mod sub_agent;
 pub mod tool;
 
 #[cfg(test)]

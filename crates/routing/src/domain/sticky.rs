@@ -1,7 +1,7 @@
 //! Session stickiness for the code-mode tiers.
 
-use jev_judgment::domain::thresholds::MAX_HOLD;
-use jev_judgment::domain::want::CodeWant;
+use kael_judgment::domain::thresholds::MAX_HOLD;
+use kael_judgment::domain::want::CodeWant;
 
 /// Session stickiness for code-mode tiers. Prompt caches are per model, so a
 /// switch rebuilds the whole context cache: upgrade at once, but step down (one
@@ -54,7 +54,7 @@ impl Sticky {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_judgment::domain::want::JevSignals;
+    use kael_judgment::domain::want::JevSignals;
 
     fn want(tier: usize, confident: bool) -> CodeWant {
         CodeWant { tier, confident, reason: String::new(), signals: JevSignals::default() }

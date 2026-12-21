@@ -1,7 +1,7 @@
 //! Spend spare subscription allowance only when a known window is near reset and every
 //! other active window has room. A reset timestamp and finite utilization are required.
 
-use jev_backend::PlanUsage;
+use kael_backend::PlanUsage;
 
 fn near_reset(name: &str, remaining: u64) -> bool {
     match name.to_ascii_lowercase().as_str() {
@@ -30,7 +30,7 @@ pub fn expiring_headroom(plan: &PlanUsage, now_s: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::PlanWindow;
+    use kael_backend::PlanWindow;
 
     #[test]
     fn both_windows_and_the_reset_must_allow_spending() {

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use jev_approval::domain::review;
+use kael_approval::domain::review;
 use crate::{Event, PermissionRequest};
 
 /// The host's question from a `can_use_tool` control request; other control requests are not ours.
@@ -12,7 +12,7 @@ pub(super) fn permission_request(ev: &Value) -> Option<PermissionRequest> {
         return None;
     }
     let tool = request["tool_name"].as_str()?;
-    let input = jev_approval::infrastructure::tool_input_wire::tool_input_from_json(&request["input"]);
+    let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&request["input"]);
     Some(PermissionRequest {
         id: ev["request_id"].as_str()?.to_string(),
         tool: tool.to_string(),

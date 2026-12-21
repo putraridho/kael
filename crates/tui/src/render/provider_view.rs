@@ -13,6 +13,8 @@ pub enum ProviderStatus {
     NotInstalled,
     NotLoggedIn,
     NoKey,
+    /// Logged in, but the plan cannot use this CLI and gives no free use of it.
+    NoPlan,
     Unknown,
 }
 
@@ -23,6 +25,7 @@ impl ProviderStatus {
             Self::NotInstalled => "not installed",
             Self::NotLoggedIn => "not logged in",
             Self::NoKey => "no key",
+            Self::NoPlan => "no plan",
             Self::Unknown => "unknown",
         }
     }
@@ -43,9 +46,16 @@ pub struct AvailRow {
     pub cooldown: Option<String>,
     /// The CLI that runs it when the ID does not say (`gemini` runs `agy` without Gemini CLI).
     pub via: Option<String>,
+    /// The person turned it off (`/providers <name> off`): routing leaves it out.
+    pub off: bool,
 }
 
 impl AvailRow {
+    /// Whether routing may use it now: ready, not cooling down and not turned off.
+    pub fn usable(&self) -> bool {
+        self.status == ProviderStatus::Ready && self.cooldown.is_none() && !self.off
+    }
+
     pub fn new(provider: &str, status: ProviderStatus) -> Self {
         Self {
             provider: provider.into(),
@@ -56,6 +66,7 @@ impl AvailRow {
             verified: true,
             cooldown: None,
             via: None,
+            off: false,
         }
     }
 }
@@ -67,10 +78,18 @@ pub(crate) fn status_mark(status: ProviderStatus, cooling: bool) -> (&'static st
     match (status, cooling) {
         (ProviderStatus::Ready, false) => ("●", Role::Ink),
         (ProviderStatus::Ready, true) => ("■", Role::Alert),
-        (ProviderStatus::NotLoggedIn | ProviderStatus::NoKey, _) => ("◌", Role::Decide),
+        (ProviderStatus::NotLoggedIn | ProviderStatus::NoKey | ProviderStatus::NoPlan, _) => ("◌", Role::Decide),
         (ProviderStatus::NotInstalled, _) => ("○", Role::Faint),
         (ProviderStatus::Unknown, _) => ("?", Role::Faint),
     }
+}
+
+/// [`status_mark`] for a row: `×` faint when the person turned it off.
+pub(crate) fn row_mark(r: &AvailRow) -> (&'static str, Role) {
+    if r.off {
+        return ("×", Role::Faint);
+    }
+    status_mark(r.status, r.cooldown.is_some())
 }
 
 /// The providers on one line, each as its mark and name: `● claude  ◌ codex  ○ gemini`
@@ -80,7 +99,7 @@ pub fn provider_glyphs(rows: &[AvailRow], style: Style, width: usize) -> String 
     let line = rows
         .iter()
         .map(|r| {
-            let (mark, role) = status_mark(r.status, r.cooldown.is_some());
+            let (mark, role) = row_mark(r);
             format!("{} {}", lk.paint(role, mark), lk.secondary(&r.provider))
         })
         .collect::<Vec<_>>()
@@ -96,7 +115,7 @@ pub(crate) fn columns(r: &AvailRow) -> [String; 3] {
         _ => one_line(r.via.as_deref().unwrap_or(&r.provider)),
     };
     let login = match r.status {
-        ProviderStatus::Ready => "yes",
+        ProviderStatus::Ready | ProviderStatus::NoPlan => "yes",
         ProviderStatus::NotLoggedIn => "no",
         ProviderStatus::Unknown => "?",
         ProviderStatus::NotInstalled | ProviderStatus::NoKey => "—",
@@ -108,6 +127,9 @@ pub(crate) fn columns(r: &AvailRow) -> [String; 3] {
 /// What the last column says: `ready` (and the models, when the login lists them), or why it
 /// is not usable.
 pub(crate) fn readiness(r: &AvailRow) -> String {
+    if r.off {
+        return format!("off — /providers {} on turns it back on", r.provider);
+    }
     if r.status == ProviderStatus::Ready {
         return r.models.as_ref().map_or("ready".to_string(), |m| format!("ready · {}", one_line(&m.join(", "))));
     }
@@ -136,7 +158,7 @@ fn providers_table_in(rows: &[AvailRow], lk: &Look, width: usize) -> String {
     let heads = ["cli", "login", "plan"];
     let name_w = rows.iter().map(|r| display_width(&r.provider)).max().unwrap_or(0);
     let col_w: Vec<usize> = (0..3).map(|i| cols.iter().map(|c| display_width(&c[i])).chain([display_width(heads[i])]).max().unwrap_or(0)).collect();
-    let ready = rows.iter().filter(|r| r.status == ProviderStatus::Ready && r.cooldown.is_none()).count();
+    let ready = rows.iter().filter(|r| r.usable()).count();
     let mut lines = vec![menu_top("providers", &format!("{ready} of {} ready", rows.len()), width, lk), String::new()];
     let mut head = format!("{}  ", " ".repeat(4 + name_w));
     for (h, w) in heads.iter().zip(&col_w) {
@@ -146,8 +168,8 @@ fn providers_table_in(rows: &[AvailRow], lk: &Look, width: usize) -> String {
     head.push_str("ready");
     lines.push(lk.faint(&truncate_to_width(&head, width)));
     for (r, c) in rows.iter().zip(&cols) {
-        let cooling = r.cooldown.is_some();
-        let (mark, role) = status_mark(r.status, cooling);
+        let cooling = r.cooldown.is_some() && !r.off;
+        let (mark, role) = row_mark(r);
         let text_role = if cooling { Role::Ink } else { role };
         let mut prefix_plain = format!("{}{mark} {}  ", marker(false), pad_to_width(&r.provider, name_w));
         for (v, w) in c.iter().zip(&col_w) {
@@ -155,7 +177,7 @@ fn providers_table_in(rows: &[AvailRow], lk: &Look, width: usize) -> String {
             prefix_plain.push_str("  ");
         }
         let unverified = if r.verified { "" } else { " (unverified)" };
-        let cool = r.cooldown.as_deref().map_or(String::new(), |left| format!(" · cooling {}", one_line(left)));
+        let cool = r.cooldown.as_deref().filter(|_| !r.off).map_or(String::new(), |left| format!(" · cooling {}", one_line(left)));
         let main_plain = readiness(r);
         let room = width.saturating_sub(display_width(&prefix_plain)).max(1);
         let suffix_w = display_width(unverified) + display_width(&cool);
@@ -166,7 +188,7 @@ fn providers_table_in(rows: &[AvailRow], lk: &Look, width: usize) -> String {
         } else {
             (truncate_to_width(&main_plain, room), false)
         };
-        let main_role = if r.status == ProviderStatus::Ready && r.models.is_some() && !cooling { Role::Secondary } else { text_role };
+        let main_role = if r.status == ProviderStatus::Ready && r.models.is_some() && !cooling && !r.off { Role::Secondary } else { text_role };
         let body = prefix_plain[marker(false).len() + mark.len()..].to_string();
         let mut line = format!("{}{}{}{}", marker(false), lk.paint(role, mark), lk.paint(text_role, &body), lk.paint(main_role, &main_fit));
         if show_suffix {

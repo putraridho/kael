@@ -1,13 +1,13 @@
 use super::{decode, page_for, McpPicker, Outcome};
-use jev_backend::infrastructure::mcp_discovery::McpScope;
-use jev_backend::infrastructure::mcp_server::McpServer;
+use kael_backend::infrastructure::mcp_discovery::McpScope;
+use kael_backend::infrastructure::mcp_server::McpServer;
 use crate::render::Style;
 
 /// Show the picker until the person picks a login or leaves. Health answers arriving on
 /// `updates` redraw it. Without a terminal, or with no servers: `None`.
 pub fn run(
     servers: Vec<McpServer>,
-    updates: std::sync::mpsc::Receiver<jev_backend::infrastructure::mcp_health_check::Answer>,
+    updates: std::sync::mpsc::Receiver<kael_backend::infrastructure::mcp_health_check::Answer>,
     style: Style,
     rows: Option<usize>,
     width: usize,

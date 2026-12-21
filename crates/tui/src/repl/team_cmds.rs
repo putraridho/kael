@@ -4,22 +4,22 @@
 
 use crate::render::Notice;
 use crate::render::provider_health;
-use jev_turn::domain::provider_day;
-use jev_turn::infrastructure::turn_log;
+use kael_turn::domain::provider_day;
+use kael_turn::infrastructure::turn_log;
 use crate::repl::session::{Flow, Io, Repl};
-use jev_shared::domain::audit as audit_log;
-use jev_turn::infrastructure::audit;
+use kael_shared::domain::audit as audit_log;
+use kael_turn::infrastructure::audit;
 use crate::repl::extended_commands::ExtCmd;
-use jev_approval::domain::mode::Mode;
-use jev_approval::domain::profile::Profile;
-use jev_routing::domain::decide::Pin;
-use jev_session::domain::session_log::TurnRecord;
-use jev_turn::application::team_rules as team;
-use jev_turn::application::team_rules::Team;
-use jev_turn::application::bench;
+use kael_approval::domain::mode::Mode;
+use kael_approval::domain::profile::Profile;
+use kael_routing::domain::decide::Pin;
+use kael_session::domain::session_log::TurnRecord;
+use kael_turn::application::team_rules as team;
+use kael_turn::application::team_rules::Team;
+use kael_turn::application::bench;
 use crate::repl::gitflow;
-use jev_turn::infrastructure::inflight;
-use jev_session::application::replay;
+use kael_turn::infrastructure::inflight;
+use kael_session::application::replay;
 use crate::render::look::{self, Look};
 use crate::repl::session_cmds::pickers::{self, Group, Row, Sheet, Tone};
 
@@ -65,7 +65,7 @@ fn mode_sheet(current: Mode, cap: Option<Profile>, width: usize, lk: &Look) -> S
 }
 
 /// `/profile`: the profiles, most to least restrictive, the current one marked.
-fn profile_sheet(current: Profile, cap: Option<Profile>, width: usize, lk: &Look) -> String {
+fn profile_sheet(current: Profile, cap: Option<Profile>, file: &str, width: usize, lk: &Look) -> String {
     let rows = Profile::ALL
         .into_iter()
         .map(|p| {
@@ -78,7 +78,7 @@ fn profile_sheet(current: Profile, cap: Option<Profile>, width: usize, lk: &Look
         title: "profile",
         right: format!("now {current}"),
         groups: vec![Group { label: Some("most to least restrictive".into()), rows }],
-        detail: vec![lk.faint(&format!("A profile sets the mode; {} can cap it.", team::FILE))],
+        detail: vec![lk.faint(&format!("A profile sets the mode; {file} can cap it."))],
         keys: vec![("/profile <name>", "switch")],
         ..Sheet::default()
     };
@@ -86,11 +86,11 @@ fn profile_sheet(current: Profile, cap: Option<Profile>, width: usize, lk: &Look
 }
 
 /// `/team`: the repo's shared rules under a titled rule.
-fn team_sheet(t: &Team, width: usize, lk: &Look) -> String {
+fn team_sheet(t: &Team, file: &str, width: usize, lk: &Look) -> String {
     let w = pickers::sheet_width(width);
-    let mut out = vec![look::menu_top("team", team::FILE, w, lk), String::new()];
+    let mut out = vec![look::menu_top("team", file, w, lk), String::new()];
     if t.is_empty() {
-        out.push(lk.secondary(&format!("No shared rules: create {} to route and limit this repo for the whole team.", team::FILE)));
+        out.push(lk.secondary(&format!("No shared rules: create {file} to route and limit this repo for the whole team.")));
         return out.into_iter().map(|l| crate::render::truncate_to_width(&l, w)).collect::<Vec<_>>().join("\n");
     }
     out.push(look::section("max profile", "", w, lk));
@@ -119,7 +119,7 @@ impl Repl {
             ExtCmd::Pr(base) => return self.pr_flow(base.as_deref(), io).await,
             ExtCmd::Profile(None) => {
                 let (cap, _) = self.cap_or_locked(true);
-                self.page_out(&profile_sheet(Profile::of_mode(self.engine.mode()), cap, self.console.width(), &self.sheet_look()));
+                self.page_out(&profile_sheet(Profile::of_mode(self.engine.mode()), cap, &self.team_file(), self.console.width(), &self.sheet_look()));
             }
             ExtCmd::Profile(Some(wanted)) => {
                 let (cap, readable) = self.cap_or_locked(true);
@@ -139,7 +139,7 @@ impl Repl {
                 self.console.out(&format!("  {} {}", lk.ink(&format!("profile: {applied}")), lk.faint(&format!("({})", applied.about()))));
             }
             ExtCmd::Team => match self.team() {
-                Ok(t) => self.page_out(&team_sheet(&t, self.console.width(), &self.sheet_look())),
+                Ok(t) => self.page_out(&team_sheet(&t, &self.team_file(), self.console.width(), &self.sheet_look())),
                 Err(e) => self.console.out(&format!("{} {e}", Notice::Failed.paint(style))),
             },
             ExtCmd::Audit(n) => self.page_out(&audit_log::audit_text(&self.audit_entries(), n)),
@@ -182,7 +182,7 @@ impl Repl {
             let text = format!("There is no session {n}; there are {}.", all.len());
             return self.console.out(&format!("  {}", style.dim(&text)));
         };
-        match jev_session::infrastructure::session_file::load_path(self.engine.dir(), &entry.path) {
+        match kael_session::infrastructure::session_file::load_path(self.engine.dir(), &entry.path) {
             Ok(saved) => match replay::replay_text(&entry.title, saved.sessions.records()) {
                 Some(text) => self.page_out(&text),
                 None => self.console.out(&format!("  {}", style.dim("That session has no turns."))),
@@ -194,6 +194,12 @@ impl Repl {
 
     fn team(&self) -> Result<Team, team::TeamError> {
         Team::load(self.engine.dir())
+    }
+
+    /// The team file's name as this repo has it: `.kael/team.json`, or `.jev/team.json` in a
+    /// repo from before the rename.
+    fn team_file(&self) -> String {
+        team::file_in(kael_shared::application::kael_paths::project_folder_name(self.engine.dir()))
     }
 
     /// `/mode` with no argument: the modes, the current one marked, those above the repo's
@@ -214,7 +220,7 @@ impl Repl {
         let (cap, readable) = self.cap_or_locked(mode != Mode::Plan);
         let allowed = Profile::of_mode(mode).capped_by(cap).mode();
         if readable && allowed != mode {
-            self.warn(&format!("{mode} mode is above this repo's limit ({}); using {allowed}", team::FILE));
+            self.warn(&format!("{mode} mode is above this repo's limit ({}); using {allowed}", self.team_file()));
         }
         (allowed, readable)
     }
@@ -247,7 +253,7 @@ impl Repl {
         }
         let Ok(team) = self.team() else { return false };
         let Some(pin) = team.pin_for(prompt).cloned() else { return false };
-        self.console.err(&format!("  {}", self.console.err_style().dim(&format!("{}: asks for {pin} (your routing rules still apply)", team::FILE))));
+        self.console.err(&format!("  {}", self.console.err_style().dim(&format!("{}: asks for {pin} (your routing rules still apply)", self.team_file()))));
         self.engine.set_team_pin(pin);
         true
     }
@@ -265,7 +271,7 @@ impl Repl {
         all
     }
 
-    /// Hold the mode a session starts in (`--mode`, the saved preference, `CODE_PERMISSION_MODE`)
+    /// Hold the mode a session starts in (`--mode`, else the saved preference)
     /// to the repo's limit, the same way a mode chosen later is.
     pub fn enforce_team_limit(&mut self) {
         let mode = self.engine.mode();
@@ -291,7 +297,7 @@ impl Repl {
         let record = TurnRecord {
             prompt: prompt.to_string(),
             answer: String::new(),
-            status: jev_session::domain::turn_status::TurnStatus::Cancelled,
+            status: kael_session::domain::turn_status::TurnStatus::Cancelled,
             model: String::new(),
             route: None,
             usage: None,
@@ -300,7 +306,7 @@ impl Repl {
             tool_calls: 0,
             verdict: None,
         };
-        self.audit_turn(&record, &Default::default(), "");
+        self.audit_turn(&record, &Default::default(), "", self.engine.trial_facts_between_turns());
     }
 
     pub(super) fn audit_event(&self, event: audit_log::Event) {
@@ -310,9 +316,9 @@ impl Repl {
         }
     }
 
-    pub(super) fn audit_turn(&self, record: &TurnRecord, quality: &jev_shared::domain::acceptance::Quality, message: &str) {
+    pub(super) fn audit_turn(&self, record: &TurnRecord, quality: &kael_shared::domain::acceptance::Quality, message: &str, trial: kael_shared::domain::trial::TrialFacts) {
         if let Some(path) = self.audit_path() {
-            audit::append(&path, &audit::turn_entry_with(self.now(), &self.engine.dir().display().to_string(), audit_log::Surface::Tui, record, quality.clone(), message));
+            audit::append(&path, &audit::turn_entry_with(self.now(), &self.engine.dir().display().to_string(), audit_log::Surface::Tui, record, quality.clone(), message, trial));
         }
     }
 
@@ -342,10 +348,10 @@ mod tests {
         std::fs::create_dir_all(r.dir.join(".jev")).unwrap();
         std::fs::write(r.dir.join(".jev/team.json"), r#"{"max_profile":"careful"}"#).unwrap();
         run(&mut r, "/profile trusted").await;
-        assert_eq!(r.repl.engine.mode(), jev_approval::domain::mode::Mode::Ask);
+        assert_eq!(r.repl.engine.mode(), kael_approval::domain::mode::Mode::Ask);
         assert!(r.err.text().contains("above this repo's limit"), "{}", r.err.text());
         run(&mut r, "/mode auto").await;
-        assert_eq!(r.repl.engine.mode(), jev_approval::domain::mode::Mode::Ask);
+        assert_eq!(r.repl.engine.mode(), kael_approval::domain::mode::Mode::Ask);
     }
 
     #[tokio::test]
@@ -354,14 +360,14 @@ mod tests {
         std::fs::create_dir_all(r.dir.join(".jev")).unwrap();
         std::fs::write(r.dir.join(".jev/team.json"), r#"{"max_profile":"careful",}"#).unwrap();
         run(&mut r, "/profile trusted").await;
-        assert_eq!(r.repl.engine.mode(), jev_approval::domain::mode::Mode::Plan, "held to plan until the file is fixed");
+        assert_eq!(r.repl.engine.mode(), kael_approval::domain::mode::Mode::Plan, "held to plan until the file is fixed");
         assert!(r.err.text().contains("fix it before changing the profile"), "{}", r.err.text());
         let seen = r.err.text().len();
-        assert_eq!(r.repl.adopt_mode(jev_approval::domain::mode::Mode::Auto), jev_approval::domain::mode::Mode::Plan);
+        assert_eq!(r.repl.adopt_mode(kael_approval::domain::mode::Mode::Auto), kael_approval::domain::mode::Mode::Plan);
         let said = r.err.text()[seen..].to_string();
         assert!(said.matches("holding to plan mode").count() == 1 && !said.contains("above this repo's limit"), "one warning: {said}");
         std::fs::write(r.dir.join(".jev/team.json"), r#"{"routing":[{"contains":"x","pin":"nosuch:m"}],"max_profile":"careful"}"#).unwrap();
-        assert_eq!(r.repl.adopt_mode(jev_approval::domain::mode::Mode::Auto), jev_approval::domain::mode::Mode::Ask);
+        assert_eq!(r.repl.adopt_mode(kael_approval::domain::mode::Mode::Auto), kael_approval::domain::mode::Mode::Ask);
     }
 
     #[tokio::test]
@@ -369,9 +375,9 @@ mod tests {
         let mut r = rig("keymode", ANSWER);
         std::fs::create_dir_all(r.dir.join(".jev")).unwrap();
         std::fs::write(r.dir.join(".jev/team.json"), r#"{"max_profile":"careful"}"#).unwrap();
-        let applied = r.repl.adopt_mode(jev_approval::domain::mode::Mode::Auto);
-        assert_eq!(applied, jev_approval::domain::mode::Mode::Ask);
-        assert_eq!(r.repl.engine.mode(), jev_approval::domain::mode::Mode::Ask);
+        let applied = r.repl.adopt_mode(kael_approval::domain::mode::Mode::Auto);
+        assert_eq!(applied, kael_approval::domain::mode::Mode::Ask);
+        assert_eq!(r.repl.engine.mode(), kael_approval::domain::mode::Mode::Ask);
     }
 
     fn state_in(name: &str) -> std::path::PathBuf {
@@ -386,14 +392,14 @@ mod tests {
         let mut r = rig("scoped", ANSWER);
         let state = state_in("scoped");
         r.repl.state_dir = Some(state.clone());
-        let entry = |project: &str, prompt: &str| jev_shared::domain::audit::Entry {
+        let entry = |project: &str, prompt: &str| kael_shared::domain::audit::Entry {
             ts_ms: 1000,
             project: project.into(),
-            event: jev_shared::domain::audit::Event::Turn { model: "m".into(), outcome: jev_shared::domain::audit::Outcome::Answered, measurement: jev_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: prompt.into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: jev_shared::domain::audit::Surface::Tui },
+            event: kael_shared::domain::audit::Event::Turn { model: "m".into(), outcome: kael_shared::domain::audit::Outcome::Answered, measurement: kael_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: prompt.into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: kael_shared::domain::audit::Surface::Tui, trial: Default::default() },
         };
-        let path = jev_turn::infrastructure::audit::path_in(&state);
-        jev_turn::infrastructure::audit::append(&path, &entry("/somewhere/else", "other project prompt"));
-        jev_turn::infrastructure::audit::append(&path, &entry(&r.dir.display().to_string(), "this project prompt"));
+        let path = kael_turn::infrastructure::audit::path_in(&state);
+        kael_turn::infrastructure::audit::append(&path, &entry("/somewhere/else", "other project prompt"));
+        kael_turn::infrastructure::audit::append(&path, &entry(&r.dir.display().to_string(), "this project prompt"));
         run(&mut r, "/audit").await;
         let text = r.out.text();
         assert!(text.contains("this project prompt") && !text.contains("other project prompt"), "{text}");
@@ -405,9 +411,9 @@ mod tests {
         let state = state_in("abandoned");
         r.repl.state_dir = Some(state.clone());
         r.repl.audit_aborted("long task", std::time::Duration::from_millis(1500));
-        let entries = jev_turn::infrastructure::audit::read(&jev_turn::infrastructure::audit::path_in(&state));
+        let entries = kael_turn::infrastructure::audit::read(&kael_turn::infrastructure::audit::path_in(&state));
         assert_eq!(entries.len(), 1);
-        assert!(matches!(&entries[0].event, jev_shared::domain::audit::Event::Turn { outcome: jev_shared::domain::audit::Outcome::Cancelled, elapsed_ms: 1500, prompt, .. } if prompt == "long task"), "{entries:?}");
+        assert!(matches!(&entries[0].event, kael_shared::domain::audit::Event::Turn { outcome: kael_shared::domain::audit::Outcome::Cancelled, elapsed_ms: 1500, prompt, .. } if prompt == "long task"), "{entries:?}");
     }
 
     #[tokio::test]
@@ -428,8 +434,8 @@ mod tests {
 
     #[test]
     fn mode_sheet_marks_the_mode_and_fades_what_the_repo_forbids() {
-        use jev_approval::domain::mode::Mode;
-        use jev_approval::domain::profile::Profile;
+        use kael_approval::domain::mode::Mode;
+        use kael_approval::domain::profile::Profile;
         let text = super::mode_sheet(Mode::Edit, Some(Profile::Standard), 72, &plain());
         let expected = "\
 ━━ MODE ─────────────────────────────────────── /mode · shift-tab cycles
@@ -448,8 +454,8 @@ mod tests {
 
     #[test]
     fn profile_and_team_sheets_open_under_a_titled_rule() {
-        use jev_approval::domain::profile::Profile;
-        let text = super::profile_sheet(Profile::Careful, None, 60, &plain());
+        use kael_approval::domain::profile::Profile;
+        let text = super::profile_sheet(Profile::Careful, None, ".kael/team.json", 60, &plain());
         let expected = "\
 ━━ PROFILE ───────────────────────────────────── now careful
 
@@ -459,14 +465,14 @@ MOST TO LEAST RESTRICTIVE
   standard  accepts edits, asks before commands
   trusted   accepts everything without asking
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
-A profile sets the mode; .jev/team.json can cap it.
+A profile sets the mode; .kael/team.json can cap it.
 
 /profile <name> switch";
         assert_eq!(text, expected);
-        let team = jev_turn::application::team_rules::Team::parse(r#"{"routing":[{"contains":"docs","pin":"codex"}],"max_profile":"standard"}"#).unwrap();
-        let text = super::team_sheet(&team, 60, &plain());
+        let team = kael_turn::application::team_rules::Team::parse(r#"{"routing":[{"contains":"docs","pin":"codex"}],"max_profile":"standard"}"#).unwrap();
+        let text = super::team_sheet(&team, ".kael/team.json", 60, &plain());
         let expected = "\
-━━ TEAM ───────────────────────────────────── .jev/team.json
+━━ TEAM ──────────────────────────────────── .kael/team.json
 
 MAX PROFILE ────────────────────────────────────────────────
 standard · accepts edits, asks before commands
@@ -481,8 +487,8 @@ prompts containing \"docs\" go to codex";
         let mut r = rig("team", ANSWER);
         run(&mut r, "/team").await;
         assert!(r.out.text().contains("No shared rules"), "{}", r.out.text());
-        std::fs::create_dir_all(r.dir.join(".jev")).unwrap();
-        std::fs::write(r.dir.join(".jev/team.json"), r#"{"routing":[{"contains":"docs","pin":"codex"}]}"#).unwrap();
+        std::fs::create_dir_all(r.dir.join(".kael")).unwrap();
+        std::fs::write(r.dir.join(".kael/team.json"), r#"{"routing":[{"contains":"docs","pin":"codex"}]}"#).unwrap();
         run(&mut r, "/team").await;
         assert!(r.out.text().contains("\"docs\" go to codex"), "{}", r.out.text());
     }
@@ -493,7 +499,7 @@ prompts containing \"docs\" go to codex";
         run(&mut r, "/health").await;
         assert!(r.out.text().contains("No turns in the last 24 hours."), "{}", r.out.text());
         let log = r.dir.join("code-turns.jsonl");
-        let now = jev_shared::infrastructure::jsonl_log::now_ms();
+        let now = kael_shared::infrastructure::jsonl_log::now_ms();
         std::fs::write(&log, format!("{{\"ts_ms\":{now},\"provider\":\"claude\",\"ok\":true,\"attempt\":1,\"wall_ms\":2000}}\n")).unwrap();
         r.repl.engine = r.repl.engine.with_turn_log(Some(log.to_string_lossy().into_owned()));
         run(&mut r, "/health").await;

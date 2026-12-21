@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
-use jev_backend::{ErrorKind, ProviderId};
-use jev_shared::domain::duration_text::format_left;
-use jev_shared::ALL_PROVIDERS;
+use kael_backend::{ErrorKind, ProviderId};
+use kael_shared::domain::duration_text::format_left;
+use kael_shared::ALL_PROVIDERS;
 
 use crate::domain::availability::State;
 use crate::domain::breaker::Admission;
@@ -31,6 +31,7 @@ fn failure_text(kind: &ErrorKind) -> &'static str {
         ErrorKind::UnusableHere => "the CLI refuses this folder (untrusted, or not a git repository)",
         ErrorKind::NotEntitled => "the model is not on the plan",
         ErrorKind::OutOfCredit => "the account has no credit left",
+        ErrorKind::PlanExcluded => "the account's plan does not include this CLI",
         _ => "failed",
     }
 }
@@ -95,6 +96,9 @@ impl Runtime {
     /// Why routing leaves `p` out, in words that name the rung; `None` when it may be used.
     /// A pinned provider gets this text as its error.
     pub fn exclusion(&self, p: ProviderId, now_ms: u64) -> Option<String> {
+        if self.switched_off(p) {
+            return Some(format!("you turned it off; /providers {p} on turns it back on"));
+        }
         if self.credit_unverified(p) {
             return Some("the account balance could not be verified; check the API key and connection, then /providers refresh".into());
         }

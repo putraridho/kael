@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::render::changes::relativize_paths;
 use crate::render::diffview::edit_lines::paint_edit_lines;
-use jev_approval::domain::always_plan::Settled;
+use kael_approval::domain::always_plan::Settled;
 use crate::render::style::Style;
 use crate::render::text::one_line;
 use crate::render::look::{self, Look};
@@ -177,7 +177,7 @@ pub fn permission_answered(settled: &Settled, style: Style) -> String {
 pub fn answered_elsewhere(line: &str, style: Style) -> String {
     let lk = Look::new(style);
     let (first, rest) = line.split_once('\n').map_or((line, None), |(a, b)| (a, Some(b)));
-    let first = format!("{first}{}", lk.secondary(&format!(" \u{b7} {}", jev_turn::domain::open_ask::FROM_FLASHBOARD)));
+    let first = format!("{first}{}", lk.secondary(&format!(" \u{b7} {}", kael_turn::domain::open_ask::FROM_FLASHBOARD)));
     match rest {
         Some(rest) => format!("{first}\n{rest}"),
         None => first,
@@ -185,20 +185,20 @@ pub fn answered_elsewhere(line: &str, style: Style) -> String {
 }
 
 /// The line for the model's questions answered in Flashboard: what was chosen, and where.
-pub fn questions_answered_elsewhere(answers: &[jev_approval::domain::question::Answer], style: Style) -> String {
-    use jev_approval::domain::question::Answer;
+pub fn questions_answered_elsewhere(answers: &[kael_approval::domain::question::Answer], style: Style) -> String {
+    use kael_approval::domain::question::Answer;
     let lk = Look::new(style);
     let said: Vec<String> = answers
         .iter()
         .map(|a| match a {
             Answer::Picked { labels, other } => labels.iter().cloned().chain(other.clone()).collect::<Vec<_>>().join(", "),
-            Answer::Declined | Answer::NobodyThere => "skipped".to_string(),
+            Answer::Declined | Answer::NobodyThere | Answer::Cancelled => "skipped".to_string(),
         })
         .collect();
-    format!("{} {}", lk.added("\u{2713}"), lk.secondary(&format!("{} \u{b7} {}", one_line(&said.join("; ")), jev_turn::domain::open_ask::FROM_FLASHBOARD)))
+    format!("{} {}", lk.added("\u{2713}"), lk.secondary(&format!("{} \u{b7} {}", one_line(&said.join("; ")), kael_turn::domain::open_ask::FROM_FLASHBOARD)))
 }
 
-pub use jev_approval::domain::permission_request::{allowed_by_setting, auto_allowed, denied_without_asking, remembered_allowed};
+pub use kael_approval::domain::permission_request::{allowed_by_setting, auto_allowed, denied_without_asking, remembered_allowed};
 
 /// One rule on the `/permissions` screen and where it comes from.
 struct RuleRow<'a> {
@@ -210,7 +210,7 @@ struct RuleRow<'a> {
 }
 
 /// The allowed rules, the project's first, then the person's own (read only).
-fn rule_rows<'a>(l: &'a jev_approval::domain::listing::Listing, project_dir: &Path) -> Vec<RuleRow<'a>> {
+fn rule_rows<'a>(l: &'a kael_approval::domain::listing::Listing, project_dir: &Path) -> Vec<RuleRow<'a>> {
     let project = relativize_paths(&l.local_path.display().to_string(), project_dir);
     let user = l.user_path.as_deref().map(|p| p.display().to_string());
     l.allow
@@ -233,7 +233,7 @@ const BINDS: [&str; 2] = ["for Claude and DeepSeek, which run through Claude Cod
 /// `/permissions` to choose from on the full screen: the Allowed and Folders tabs, ⌫ removes
 /// one of this project's rules (`/permissions remove <rule>`), `n` starts a new rule or
 /// folder in the input box, and each rule's detail says where it is saved.
-pub fn permissions_picker(l: &jev_approval::domain::listing::Listing, mode: &str, project_dir: &Path, lk: &Look) -> crate::render::picker::Picker {
+pub fn permissions_picker(l: &kael_approval::domain::listing::Listing, mode: &str, project_dir: &Path, lk: &Look) -> crate::render::picker::Picker {
     use crate::render::picker::{Binding, Choice, PickAction, PickKey, Picker};
     let rules = rule_rows(l, project_dir).into_iter().map(|r| {
         let detail = vec![format!("{}  {}", lk.ink(&r.rule), lk.secondary(&r.saved)), lk.secondary(BINDS[0]), lk.faint(BINDS[1])];
@@ -279,7 +279,7 @@ fn spread(left: String, left_w: usize, right: &str, width: usize, lk: &Look) -> 
 /// The `/permissions` screen under a bright rule: the tabs as words (the allowed rules shown,
 /// underlined in ink), each rule with where it comes from, the first rule's detail under a
 /// dashed rule, the extra folders, problems, and the subcommands as keycaps.
-pub fn permissions_text(l: &jev_approval::domain::listing::Listing, mode: &str, style: Style, width: usize, project_dir: &Path) -> String {
+pub fn permissions_text(l: &kael_approval::domain::listing::Listing, mode: &str, style: Style, width: usize, project_dir: &Path) -> String {
     let (lk, width) = (Look::new(style), clamp_width(width));
     let rows = rule_rows(l, project_dir);
 
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn answered_questions_and_the_non_interactive_hint_read_plainly() {
-        use jev_approval::domain::{always_plan::Always, settings_document::SettingsError};
+        use kael_approval::domain::{always_plan::Always, settings_document::SettingsError};
         assert_eq!(permission_answered(&Settled::Allowed, OFF), "✓ allowed");
         let always = Always { rules: vec!["Bash(ls:*)".into()], folder: None };
         assert_eq!(permission_answered(&Settled::Remembered(always), OFF), "✓ allowed, and always in this project: Bash(ls:*)");
@@ -472,8 +472,8 @@ mod tests {
         assert!(hint.starts_with("✗ denied Bash") && hint.contains("CODE_ALLOWED_TOOLS") && hint.contains("/permissions"), "{hint}");
     }
 
-    fn listing() -> jev_approval::domain::listing::Listing {
-        jev_approval::domain::listing::Listing {
+    fn listing() -> kael_approval::domain::listing::Listing {
+        kael_approval::domain::listing::Listing {
             local_path: "/proj/.claude/settings.local.json".into(),
             allow: vec!["Bash(cargo test:*)".into()],
             directories: vec!["/opt/data".into()],
@@ -510,7 +510,7 @@ mod tests {
             assert!(display_width(row) <= 60, "{row:?}");
         }
         let l = listing();
-        let empty = permissions_text(&jev_approval::domain::listing::Listing { allow: vec![], directories: vec![], user_allow: vec![], problems: vec![], ..l }, "edit", OFF, 60, Path::new("/proj"));
+        let empty = permissions_text(&kael_approval::domain::listing::Listing { allow: vec![], directories: vec![], user_allow: vec![], problems: vec![], ..l }, "edit", OFF, 60, Path::new("/proj"));
         assert!(empty.contains("Allowed 0") && empty.contains("none yet") && !empty.contains("Folders") && !empty.contains("read only"), "{empty}");
     }
 

@@ -9,6 +9,7 @@ fn ctx() -> CompleteCtx {
         changed_files: vec!["src/a.rs".into()],
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        panels: Vec::new(),
     }
 }
 

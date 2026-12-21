@@ -1,4 +1,4 @@
-//! `jev-code -p --output-format json`: the result of one turn as a single JSON object on
+//! `kael -p --output-format json`: the result of one turn as a single JSON object on
 //! stdout, for scripts, CI and other programs to read. Progress still goes to stderr.
 //!
 //! The object is a typed struct ([`JsonResult`]); nothing here builds untyped JSON.
@@ -7,9 +7,9 @@ use std::str::FromStr;
 
 use serde::Serialize;
 
-use jev_changes::domain::file_change::FileChange;
-use jev_turn::application::turn_report::TurnReport;
-use jev_session::domain::turn_status::TurnStatus;
+use kael_changes::domain::file_change::FileChange;
+use kael_turn::application::turn_report::{AttemptUsage, TurnReport};
+use kael_session::domain::turn_status::TurnStatus;
 use crate::views::status_facts as views;
 
 /// How `-p` prints its result.
@@ -63,15 +63,31 @@ struct UsageOut {
     measurement: Option<&'static str>,
 }
 
-impl From<jev_shared::Usage> for UsageOut {
-    fn from(usage: jev_shared::Usage) -> Self {
-        let reported = usage.measurement == jev_shared::Measurement::Reported;
+impl From<kael_shared::Usage> for UsageOut {
+    fn from(usage: kael_shared::Usage) -> Self {
+        let reported = usage.measurement == kael_shared::Measurement::Reported;
         Self {
             input_tokens: reported.then_some(usage.input_tokens),
             cached_input_tokens: reported.then_some(usage.cached_input_tokens),
             output_tokens: reported.then_some(usage.output_tokens),
             measurement: (!reported).then_some("unavailable"),
         }
+    }
+}
+
+/// One attempt's tokens: the model and what it used. A turn that failed over lists every
+/// attempt, so a script can add up what the whole turn cost and not only its last model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct AttemptOut {
+    provider: String,
+    model: String,
+    #[serde(flatten)]
+    usage: UsageOut,
+}
+
+impl From<&AttemptUsage> for AttemptOut {
+    fn from(a: &AttemptUsage) -> Self {
+        Self { provider: a.provider.as_str().to_string(), model: a.model.clone(), usage: a.usage.into() }
     }
 }
 
@@ -93,7 +109,8 @@ impl From<&FileChange> for FileOut {
 pub struct JsonResult {
     status: Status,
     exit_code: i32,
-    /// The answer; empty unless the turn answered.
+    /// The answer, as the text output prints it ([`TurnReport::deliverable`]); empty unless
+    /// the turn answered.
     answer: String,
     /// Why the turn did not answer; empty when it did.
     message: String,
@@ -102,6 +119,9 @@ pub struct JsonResult {
     attempts: u32,
     elapsed_ms: u64,
     usage: Option<UsageOut>,
+    /// Every attempt's tokens, failed ones included; left out when the turn started no model.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attempts_usage: Vec<AttemptOut>,
     files: Vec<FileOut>,
 }
 
@@ -110,13 +130,14 @@ impl JsonResult {
         Self {
             status: report.status.into(),
             exit_code: views::turns::exit_code(report.status),
-            answer: report.text.trim_end().to_string(),
+            answer: report.deliverable().trim_end().to_string(),
             message: report.message.clone(),
             provider: report.provider.map(|p| p.as_str().to_string()),
             model: report.model.clone(),
             attempts: report.attempts,
             elapsed_ms,
             usage: report.usage.map(UsageOut::from),
+            attempts_usage: report.attempt_usage.iter().map(AttemptOut::from).collect(),
             files: report.changes.as_ref().map(|c| c.files.iter().map(FileOut::from).collect()).unwrap_or_default(),
         }
     }
@@ -130,10 +151,11 @@ impl JsonResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::{ProviderId, Usage};
+    use kael_backend::{ProviderId, Usage};
 
     fn report(status: TurnStatus, text: &str) -> TurnReport {
         TurnReport {
+            last_piece: None,
             status,
             text: text.to_string(),
             message: String::new(),
@@ -141,6 +163,7 @@ mod tests {
             model: Some("claude-sonnet-5-5".into()),
             requested_model: None,
             usage: Some(Usage { input_tokens: 10, cached_input_tokens: 4, output_tokens: 2, context_tokens: None, ..Usage::default() }),
+            attempt_usage: Vec::new(),
             attempts: 1,
             tool_calls: 0,
             changes: None,
@@ -166,6 +189,13 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_written_in_pieces_is_its_last_piece() {
+        let mut r = report(TurnStatus::Answered, "I'll check the news first.\n\nThe digest.\n\nThe digest is sent.");
+        r.last_piece = Some("The digest is sent.".into());
+        assert!(JsonResult::of(&r, 5).line().contains("\"answer\":\"The digest is sent.\""));
+    }
+
+    #[test]
     fn a_failure_carries_its_message_and_exit_code() {
         let mut r = report(TurnStatus::Failed, "");
         r.message = "usage limit \"hit\"".into();
@@ -176,9 +206,24 @@ mod tests {
     #[test]
     fn unreported_consumption_is_null_instead_of_zero() {
         let mut report = report(TurnStatus::Answered, "done");
-        report.usage = Some(jev_shared::Usage { measurement: jev_shared::Measurement::Unavailable, context_tokens: Some(50000), ..jev_shared::Usage::default() });
+        report.usage = Some(kael_shared::Usage { measurement: kael_shared::Measurement::Unavailable, context_tokens: Some(50000), ..kael_shared::Usage::default() });
         let line = JsonResult::of(&report, 5).line();
         assert!(line.contains("\"input_tokens\":null") && line.contains("\"output_tokens\":null"), "{line}");
         assert!(line.contains("\"measurement\":\"unavailable\""), "{line}");
+    }
+
+    #[test]
+    fn a_turn_that_failed_over_lists_every_attempts_tokens() {
+        let mut r = report(TurnStatus::Answered, "done");
+        let used = |input, output| Usage { input_tokens: input, output_tokens: output, ..Usage::default() };
+        r.attempt_usage = vec![
+            AttemptUsage { provider: ProviderId::Claude, model: "claude-opus-5-5".into(), usage: used(900, 40) },
+            AttemptUsage { provider: ProviderId::Codex, model: "gpt-6-astra".into(), usage: used(1000, 60) },
+        ];
+        let line = JsonResult::of(&r, 5).line();
+        assert!(
+            line.contains("\"attempts_usage\":[{\"provider\":\"claude\",\"model\":\"claude-opus-5-5\",\"input_tokens\":900,\"cached_input_tokens\":0,\"output_tokens\":40},{\"provider\":\"codex\",\"model\":\"gpt-6-astra\",\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":60}]"),
+            "{line}"
+        );
     }
 }

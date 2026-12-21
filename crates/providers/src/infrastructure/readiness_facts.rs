@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::domain::handshake::{acp_args, decide_acp, decide_flags, decide_project, required_flags, FolderFact, Handshake};
@@ -26,6 +26,7 @@ pub fn cli_bin(provider: ProviderId) -> String {
         ProviderId::Codex => "codex".to_string(),
         ProviderId::Gemini => super::backend_factory::gemini_via().to_string(),
         ProviderId::Grok => "grok".to_string(),
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => "claude".to_string(),
     }
 }
 
@@ -44,7 +45,7 @@ fn login_path(provider: ProviderId, bin: &str) -> Option<&'static str> {
         (ProviderId::Gemini, "agy") => Some(".gemini/antigravity-cli"),
         (ProviderId::Gemini, _) => Some(".gemini/oauth_creds.json"),
         (ProviderId::Grok, _) => Some(".grok/auth.json"),
-        (ProviderId::DeepSeek, _) => None,
+        (ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored, _) => None,
     }
 }
 
@@ -132,7 +133,7 @@ pub async fn handshake(provider: ProviderId, dir: PathBuf) -> Handshake {
         return Handshake::unverified("the CLI is not installed (or is a lazy wrapper that is not run here)");
     }
     let protocol = match acp_args(provider, &bin) {
-        Some(args) => decide_acp(first_line(&bin, args, &dir, &jev_backend::infrastructure::gemini::acp::initialize_request()).await.as_deref()),
+        Some(args) => decide_acp(first_line(&bin, args, &dir, &kael_backend::infrastructure::protocol::acp::initialize_request()).await.as_deref()),
         None => {
             let version = capture(&bin, &["--version"]).await.map(|t| t.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string());
             let help = capture(&bin, &["--help"]).await;
@@ -158,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_codex_folder_inside_a_repo_passes_and_one_outside_does_not() {
-        let repo = jev_testkit::scratch_dir::scratch_dir("readiness-facts", "repo");
+        let repo = kael_testkit::scratch_dir::scratch_dir("readiness-facts", "repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("sub")).unwrap();
         assert_eq!(folder_fact(ProviderId::Codex, &repo.join("sub")), FolderFact::InGitRepo);
@@ -168,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_stamp_is_a_time_and_a_size_and_empty_for_a_missing_file() {
-        let d = jev_testkit::scratch_dir::scratch_dir("readiness-facts", "stamp");
+        let d = kael_testkit::scratch_dir::scratch_dir("readiness-facts", "stamp");
         std::fs::write(d.join("auth.json"), "secret").unwrap();
         let stamp = file_stamp(&d.join("auth.json"));
         assert!(stamp.ends_with(":6") && !stamp.contains("secret"), "{stamp}");

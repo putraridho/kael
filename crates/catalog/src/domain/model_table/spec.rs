@@ -1,4 +1,4 @@
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// Rough capability and price band. Ordered so `Light < Everyday < Top`, which lets
 /// [`pick`] tell when a fallback landed on a weaker model than the chain wanted.
@@ -7,6 +7,17 @@ pub enum Tier {
     Light,
     Everyday,
     Top,
+}
+
+impl Tier {
+    /// How a tier is written in lists and route notes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Tier::Top => "top",
+            Tier::Everyday => "everyday",
+            Tier::Light => "light",
+        }
+    }
 }
 
 /// How using a model is paid for. A model the user's plan does not cover must not be
@@ -22,7 +33,7 @@ pub enum Billing {
 }
 
 /// One model the router knows about.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSpec {
     pub provider: ProviderId,
     pub id: &'static str,
@@ -35,4 +46,7 @@ pub struct ModelSpec {
     /// The router may choose it on its own. False for a model a newer one of its line replaces:
     /// `/model` can still pick it, and it is a last fallback, never a default choice.
     pub routed: bool,
+    /// True for custom-backend models (e.g. a Codex proxy's routes) that only exist when the
+    /// provider's own advertised model list names them; never assumed on a default login.
+    pub only_when_listed: bool,
 }

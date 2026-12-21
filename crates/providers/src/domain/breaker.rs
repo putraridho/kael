@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 
 /// Consecutive counted failures that open the breaker.
 pub const TRIP_AFTER: u32 = 4;

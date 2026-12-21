@@ -8,26 +8,27 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::domain::diagnose::EnvFileFacts;
-use jev_judgment::application::ports::JevTransport;
-use jev_judgment::application::wire::{choice_question, decode_choice};
-use jev_judgment::infrastructure::typesafe_http::TypeSafe;
+use kael_judgment::application::ports::JevTransport;
+use kael_judgment::application::wire::{choice_question, decode_choice};
+use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 
 /// The Jev ping and the `git` check each get this long, so `doctor` never hangs.
 const IO_CAP: Duration = Duration::from_secs(3);
 
-/// `(key present, reachable)`. Reachable is not asked without a key.
-pub async fn jev_status() -> (bool, Option<bool>) {
-    let Ok(client) = TypeSafe::from_env() else { return (false, None) };
+/// `(key present, reachable, model asked for)`. Reachable is not asked without a key.
+pub async fn jev_status() -> (bool, Option<bool>, Option<String>) {
+    let Ok(client) = TypeSafe::from_env() else { return (false, None, None) };
+    let model = Some(client.model_name().to_string());
     let question = choice_question("Pick option a.", json!({ "a": "the only real option", "b": "never pick this" }));
     let ping = client.ask_many(json!("ping"), json!({ "q": question }));
     let ok = matches!(tokio::time::timeout(IO_CAP, ping).await, Ok(Ok(answers)) if decode_choice(&answers, "q").is_ok());
-    (true, Some(ok))
+    (true, Some(ok), model)
 }
 
 /// `Some(true/false)` from `git rev-parse`; `None` when git cannot be run at all.
 pub async fn in_git_repo(dir: &Path) -> Option<bool> {
     let run = tokio::process::Command::new("git")
-        .args(jev_shared::infrastructure::git_guard::no_repo_programs(dir))
+        .args(kael_shared::infrastructure::git_guard::no_repo_programs(dir))
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
@@ -43,7 +44,7 @@ pub async fn in_git_repo(dir: &Path) -> Option<bool> {
 
 /// Create the state directory if needed and write then remove a scratch file.
 pub fn state_dir_writable() -> bool {
-    let Some(dir) = jev_shared::infrastructure::jsonl_log::state_dir() else { return false };
+    let Some(dir) = kael_shared::infrastructure::jsonl_log::state_dir() else { return false };
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
@@ -54,7 +55,7 @@ pub fn state_dir_writable() -> bool {
 }
 
 pub fn env_file_facts() -> Option<EnvFileFacts> {
-    let path = jev_shared::infrastructure::env_file::env_file_path(std::env::var("JEV_ROUTER_ENV").ok(), std::env::var("HOME").ok())?;
+    let path = kael_shared::infrastructure::env_file::env_file_path(std::env::var("JEV_ROUTER_ENV").ok(), std::env::var("HOME").ok())?;
     let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     Some(EnvFileFacts { path, mode_bits: mode_bits(&meta), has_keys: file_has_keys(&text) })

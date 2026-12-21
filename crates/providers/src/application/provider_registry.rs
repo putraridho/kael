@@ -15,6 +15,7 @@ pub mod disk_watch;
 mod probing;
 mod react;
 mod render;
+mod switching;
 #[cfg(test)]
 mod tests;
 mod usable;
@@ -24,8 +25,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use jev_backend::{PlanUsage, ProviderId};
-use jev_catalog::domain::model_table::{Allowances, Overrides};
+use kael_backend::{PlanUsage, ProviderId};
+use kael_catalog::domain::model_table::{Allowances, Overrides};
 use crate::application::ports::ProviderHost;
 use crate::domain::window_book::WindowBook;
 use crate::domain::availability::Availability;
@@ -35,6 +36,7 @@ use crate::domain::funding::Fundings;
 use crate::domain::readiness::{Readiness, ReadinessKey};
 use crate::domain::reset_time::cooldowns::Cooldowns;
 use disk_watch::DiskWatch;
+pub use switching::Switched;
 
 /// What the router knows about providers right now. Availability comes from probes;
 /// cooldowns persist across runs; unusable models and plan utilization live only for
@@ -51,7 +53,7 @@ pub struct Runtime {
     /// Where cooldowns are saved; `None` when there is no state directory.
     pub cooldown_path: Option<PathBuf>,
     /// The last copy of the cooldown file read, so limits other processes saved
-    /// (`jev-code`, `delegate_mcp`) are seen without a restart. Behind a mutex because
+    /// (`kael`, `delegate_mcp`) are seen without a restart. Behind a mutex because
     /// [`Runtime::usable`] only has `&self`.
     disk: Mutex<DiskWatch>,
     /// Models a provider refused at run time (e.g. not entitled), so they are not retried.
@@ -66,8 +68,14 @@ pub struct Runtime {
     /// fetch (it is pay per token, so a balance is what "credit left" means there, not a plan
     /// percentage). An account that cannot pay is left out of routing (see [`plan`]).
     balance: std::sync::Arc<Mutex<Option<CreditReading>>>,
+    /// Codex's quota, filled in by a background `codex app-server` fetch when rollouts lack one.
+    codex_plan: plan::PlanSlot,
+    /// When the Codex reading in `plan` was taken (unix milliseconds; 0 for a saved one).
+    codex_noted_ms: u64,
     /// Gemini's quota, filled in by a background fetch (see [`plan`]).
-    gemini_plan: plan::GeminiPlanSlot,
+    gemini_plan: plan::PlanSlot,
+    /// Whether Antigravity's third-party (`3p-*`) quota bucket is exhausted (0% remaining).
+    gemini_third_party_exhausted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Providers that failed in a way another provider can cover and that is not a usage
     /// limit, with why. Session-only and kept out of the persisted cooldowns on purpose:
     /// a login problem or an unusable directory is not a limit, and an hour-long cooldown
@@ -96,6 +104,10 @@ pub struct Runtime {
     /// The background retry of probes that timed out at startup, until
     /// [`Runtime::absorb_late`] has folded its answers into `avail`.
     late: Option<LateProbes>,
+    /// The providers the person turned off, as last read from `switches_path`.
+    switch_watch: Mutex<switching::SwitchWatch>,
+    /// Where the switches are saved; `None` in tests and without a state directory.
+    switches_path: Option<PathBuf>,
     /// The machine: probes, probe cache, saved plan readings, Codex's plan, DeepSeek's balance.
     host: Arc<dyn ProviderHost>,
 }
@@ -170,7 +182,10 @@ impl Runtime {
             plan_path: None,
             refresh_accounts: true,
             balance: std::sync::Arc::default(),
+            codex_plan: Default::default(),
+            codex_noted_ms: 0,
             gemini_plan: Default::default(),
+            gemini_third_party_exhausted: std::sync::Arc::default(),
             blocked: HashMap::new(),
             breakers: Breakers::default(),
             breaker_path: None,
@@ -182,13 +197,15 @@ impl Runtime {
             probed_ms: host.now_ms(),
             windows: WindowBook::default(),
             late: None,
+            switch_watch: Mutex::default(),
+            switches_path: None,
             host,
         }
     }
 
     #[cfg(any(test, feature = "testing"))]
     pub fn for_tests(avail: Vec<Availability>) -> Self {
-        let allow = crate::domain::usability::allowances_for(None, &avail);
+        let allow = crate::domain::usability::allowances_for(&avail);
         let mut runtime = Self::build(avail, Cooldowns::default(), allow, Overrides::default(), None, Arc::new(crate::infrastructure::probe_facts::SystemProbes));
         runtime.fundings = Fundings::default();
         runtime.refresh_accounts = false;

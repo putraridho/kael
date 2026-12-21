@@ -39,7 +39,7 @@ pub fn haiku_body(mut req: Value, model: &str, size_hint: usize) -> serde_json::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_catalog::domain::model_table::MODEL_CHEAP;
+    use kael_catalog::domain::model_table::MODEL_CHEAP;
     use serde_json::json;
 
     #[test]

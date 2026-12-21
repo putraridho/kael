@@ -259,7 +259,7 @@ fn without_a_terminal_a_tool_that_needs_approval_is_left_to_claude_and_the_hint_
     }
     let args = cli_args(w)?;
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    if has("--permission-prompt-tool") || has("--input-format") || args.iter().any(|a| a.contains("jev-code asks the user")) {
+    if has("--permission-prompt-tool") || has("--input-format") || args.iter().any(|a| a.contains("Kael asks the user")) {
         fail!("-p must not use the host prompt protocol or the session note: {args:?}");
     }
     if !has("--permission-mode") {

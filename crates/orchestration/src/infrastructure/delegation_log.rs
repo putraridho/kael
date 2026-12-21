@@ -5,9 +5,9 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use jev_backend::infrastructure::outcome_wire::turn_row;
+use kael_backend::infrastructure::outcome_wire::turn_row;
 use crate::application::ports::{AttemptLog, DelegationLog};
-use jev_shared::infrastructure::jsonl_log as log;
+use kael_shared::infrastructure::jsonl_log as log;
 
 /// The project folder as rows and records name it: canonical when it can be.
 pub fn handoff_key(dir: &Path) -> String {
@@ -102,5 +102,9 @@ pub struct JsonlLog;
 impl DelegationLog for JsonlLog {
     fn append(&self, path: &str, planner: &str, repo: &Path, a: &AttemptLog) {
         append_attempt(path, planner, repo, a);
+    }
+
+    fn claim(&self, path: &Path, conversation: &str, files: &[std::path::PathBuf]) {
+        kael_shared::application::claimed_changes::claim(&kael_shared::infrastructure::system_host::SystemHost, path, conversation, files);
     }
 }

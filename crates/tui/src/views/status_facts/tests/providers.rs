@@ -1,5 +1,5 @@
 use super::*;
-use jev_providers::application::provider_registry::BlockReason;
+use kael_providers::application::provider_registry::BlockReason;
 use crate::render::ProviderStatus;
 use super::super::providers::{avail_rows, complete_ctx, holds, status_facts};
 

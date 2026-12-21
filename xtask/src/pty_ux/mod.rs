@@ -1,4 +1,4 @@
-//! The terminal UX suite: `jev-code` driven over a real pseudo-terminal, hermetically.
+//! The terminal UX suite: `kael` driven over a real pseudo-terminal, hermetically.
 //!
 //! Run (after `cargo build --bin code`): `cargo xtask pty [scenario-substring ...]`.
 //!

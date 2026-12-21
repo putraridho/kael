@@ -15,6 +15,9 @@ pub struct OutsideChanges {
     /// A shell command (or a write to an unknown path) ran, so files in `ChangeSummary::files`
     /// that the turn's own edit tools did not name may still be someone else's.
     pub uncertain: bool,
+    /// How many of `files` another conversation in this folder claimed (see
+    /// [`crate::domain::turn_activity::TurnActivity::others`]).
+    pub by_conversations: usize,
 }
 
 impl OutsideChanges {
@@ -29,7 +32,11 @@ impl OutsideChanges {
         match (&self.moved, n) {
             (Some(m), 1..) => Some(format!("{files} changed outside this turn ({}); not included, /undo won't touch them", m.describe())),
             (Some(m), 0) => Some(format!("{}; /undo is disabled for this turn", m.describe())),
-            (None, 1..) => Some(format!("{files} changed outside this turn (another process); not included, /undo won't touch them")),
+            (None, 1..) => {
+                let by = if self.by_conversations == n { "another conversation in this folder" } else { "another conversation or process" };
+                let by = if self.by_conversations == 0 { "another process" } else { by };
+                Some(format!("{files} changed outside this turn ({by}); not included, /undo won't touch them"))
+            }
             (None, 0) if self.uncertain => Some("a shell command ran, so the files listed may include changes from other processes".to_string()),
             (None, 0) => None,
         }
@@ -103,8 +110,8 @@ pub(in crate) fn attribute(files: Vec<FileChange>, written: &HashSet<String>, op
     let named = |f: &FileChange| written.contains(&f.path) || f.old_path.as_ref().is_some_and(|o| written.contains(o));
     if opaque && moved.is_none() {
         let uncertain = files.iter().any(|f| !named(f));
-        return (files, OutsideChanges { files: Vec::new(), moved: None, uncertain });
+        return (files, OutsideChanges { files: Vec::new(), moved: None, uncertain, by_conversations: 0 });
     }
     let (mine, outside): (Vec<FileChange>, Vec<FileChange>) = if opaque { (Vec::new(), files) } else { files.into_iter().partition(named) };
-    (mine, OutsideChanges { files: outside, moved, uncertain: false })
+    (mine, OutsideChanges { files: outside, moved, uncertain: false, by_conversations: 0 })
 }

@@ -12,7 +12,7 @@ async fn initialize_answers_version_capabilities_and_server_info() {
     assert_eq!(r["id"], 1);
     assert_eq!(r["result"]["protocolVersion"], "2025-03-26", "a version we speak is echoed");
     assert!(r["result"]["capabilities"]["tools"].is_object());
-    assert_eq!(r["result"]["serverInfo"]["name"], "jev-delegate");
+    assert_eq!(r["result"]["serverInfo"]["name"], "kael-delegate");
     let r = send(&s, json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } })).await;
     assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSIONS[0], "an unknown version gets our newest");
 }

@@ -1,7 +1,7 @@
 //! Reasoning effort: `/effort default|auto|low|medium|high`, and what each provider's CLI does
-//! with it. The levels and their CLI encoding are in [`jev_backend::domain::effort`].
+//! with it. The levels and their CLI encoding are in [`kael_backend::domain::effort`].
 //!
-//! Gemini exposes no such control through the way jev-code drives it, so for it the setting is
+//! Gemini exposes no such control through the way Kael drives it, so for it the setting is
 //! accepted and has no effect (`/effort` says so). Grok takes `--reasoning-effort` headless and
 //! the `reasoning_effort` session option over ACP.
 //!
@@ -14,10 +14,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-use jev_backend::domain::effort::Effort;
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::{TaskType, Tier};
-use jev_shared::ProviderId;
+use kael_backend::domain::effort::Effort;
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::{TaskType, Tier};
+use kael_shared::ProviderId;
 
 /// What the person asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,8 +58,8 @@ impl EffortFacts {
 /// The levels a routing adjustment adds: a model that takes work a stronger one was meant
 /// for goes to high whatever the work is, and a model moved up after rejected work gets one
 /// level more than the work alone would.
-pub fn lift_for(adjustment: jev_routing::domain::decide::Adjustment) -> u8 {
-    use jev_routing::domain::decide::Adjustment;
+pub fn lift_for(adjustment: kael_routing::domain::decide::Adjustment) -> u8 {
+    use kael_routing::domain::decide::Adjustment;
     match adjustment {
         Adjustment::None => 0,
         Adjustment::MovedUp => 1,
@@ -153,6 +153,7 @@ pub fn effect(provider: ProviderId, effort: Effort) -> String {
         ProviderId::DeepSeek => format!("reasoning effort {}", effort.deepseek_name()),
         ProviderId::Codex | ProviderId::Grok => format!("reasoning effort {}", effort.name()),
         ProviderId::Gemini => format!("thinking level {} when agy offers one", effort.name()),
+        ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => format!("thinking budget {} tokens when the host honours it", effort.thinking_tokens()),
     }
 }
 
@@ -172,7 +173,7 @@ pub fn effort_text(setting: EffortSetting, last: Option<Effort>, ready: &[Provid
                 .join(", "),
         };
         let window = catalog::models().iter().filter(|m| m.provider == *p).map(|m| m.context_tokens).max();
-        let window = window.map(|w| format!("  (context up to {})", jev_shared::domain::wording::human_count(w))).unwrap_or_default();
+        let window = window.map(|w| format!("  (context up to {})", kael_shared::domain::wording::human_count(w))).unwrap_or_default();
         lines.push(format!("    {:<9} {shown}{window}", p.as_str()));
     }
     lines.join("\n")
@@ -181,7 +182,7 @@ pub fn effort_text(setting: EffortSetting, last: Option<Effort>, ready: &[Provid
 /// The `/persistent` line: whether Codex's persistent mode is on and what that means. It is
 /// a Codex reasoning effort that replaces the `/effort` level on Codex turns only.
 pub fn persistent_text(on: bool) -> String {
-    let hours = jev_backend::PERSISTENT_TURN_BUDGET.as_secs() / 3600;
+    let hours = kael_backend::PERSISTENT_TURN_BUDGET.as_secs() / 3600;
     if on {
         format!("  persistent: on  (Codex turns may work for up to {hours} hours and replace /effort's level; other providers are unaffected)")
     } else {
@@ -266,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_model_standing_in_for_a_stronger_one_goes_to_high_and_one_moved_up_gets_a_level_more() {
-        use jev_routing::domain::decide::Adjustment;
+        use kael_routing::domain::decide::Adjustment;
         let with = |adjustment, task| automatic(&EffortFacts { lift: lift_for(adjustment), ..judged(Tier::Everyday, task) });
         assert_eq!(with(Adjustment::UpgradeWaiting, TaskType::SimpleEdit), Effort::High);
         assert_eq!(with(Adjustment::MovedUp, TaskType::SimpleEdit), Effort::Medium);

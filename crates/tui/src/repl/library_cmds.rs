@@ -1,23 +1,23 @@
 //! `/sessions`: the library of saved sessions (search, marks, export, import, disk). The
-//! rules live in [`jev_session::application::session_library`] and [`jev_session::infrastructure::session_import`]; this maps them onto
+//! rules live in [`kael_session::application::session_library`] and [`kael_session::infrastructure::session_import`]; this maps them onto
 //! the screen.
 
 use std::path::{Path, PathBuf};
 
 use crate::repl::session_cmds::resolve;
 use crate::repl::session::Repl;
-use jev_session::infrastructure::session_file::{self, DbSessions};
+use kael_session::infrastructure::session_file::{self, DbSessions};
 use crate::repl::library_command::SessionsCmd;
-use jev_session::infrastructure::session_import as sessionimport;
-use jev_session::infrastructure::session_import::Found;
-use jev_session::application::session_library as sessionlib;
-use jev_session::application::session_library::marks::{self, Mark};
-use jev_session::application::session_library::query::Query;
-use jev_session::application::session_library::search as lsearch;
-use jev_session::application::session_library::transfer;
-use jev_session::application::session_library::upkeep::{self, human_bytes};
-use jev_shared::domain::utc::utc_stamp;
-use jev_shared::infrastructure::system_host::SystemHost;
+use kael_session::infrastructure::session_import as sessionimport;
+use kael_session::infrastructure::session_import::Found;
+use kael_session::application::session_library as sessionlib;
+use kael_session::application::session_library::marks::{self, Mark};
+use kael_session::application::session_library::query::Query;
+use kael_session::application::session_library::search as lsearch;
+use kael_session::application::session_library::transfer;
+use kael_session::application::session_library::upkeep::{self, human_bytes};
+use kael_shared::domain::utc::utc_stamp;
+use kael_shared::infrastructure::system_host::SystemHost;
 use crate::views::status_facts::startup::human_ago;
 use crate::render::look::{dashed, menu_top, Look};
 use crate::render::truncate_to_width;
@@ -115,7 +115,7 @@ impl Repl {
         };
         let dest = match file {
             Some(f) => resolve(f, self.engine.dir(), self.home.as_deref()),
-            None => self.engine.dir().join(format!("jev-session-{}.json", utc_stamp(self.now()).1)),
+            None => self.engine.dir().join(format!("kael-session-{}.json", utc_stamp(self.now()).1)),
         };
         match transfer::export_to(&DbSessions, &SystemHost, &entry, &dest) {
             Ok(()) => self.console.out(&format!("{} exported \u{201c}{}\u{201d} to {} {}", lk.ink("✓"), entry.title(), dest.display(), lk.faint("· /sessions import <file> reads it back"))),
@@ -189,17 +189,17 @@ impl Repl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_session::domain::saved_session::SavedSession;
-    use jev_providers::domain::availability::{Availability, State};
-    use jev_backend::ProviderId;
-    use jev_testkit::capture::Buf;
+    use kael_session::domain::saved_session::SavedSession;
+    use kael_providers::domain::availability::{Availability, State};
+    use kael_backend::ProviderId;
+    use kael_testkit::capture::Buf;
     use crate::console::terminal_ui::{Console, ConsoleConfig};
-    use jev_session::domain::session::Sessions;
-    use jev_session::domain::turn_record::TurnRecord;
-    use jev_providers::application::provider_registry::Runtime;
-    use jev_judgment::application::judge::Router;
-    use jev_turn::application::engine::Engine;
-    use jev_judgment::infrastructure::typesafe_http::TypeSafe;
+    use kael_session::domain::session::Sessions;
+    use kael_session::domain::turn_record::TurnRecord;
+    use kael_providers::application::provider_registry::Runtime;
+    use kael_judgment::application::judge::Router;
+    use kael_turn::application::engine::Engine;
+    use kael_judgment::infrastructure::typesafe_http::TypeSafe;
     use crate::render::Style;
 
     struct Rig {
@@ -215,7 +215,7 @@ mod tests {
         let (state, project) = (root.join("state"), root.join("project"));
         std::fs::create_dir_all(&project).unwrap();
         let avail = vec![Availability { provider: ProviderId::Claude, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true }];
-        let engine = Engine::new(Runtime::for_tests(avail), Router::new(TypeSafe::with_url("k", "http://127.0.0.1:1"), 1.0), project.clone(), jev_turn::infrastructure::engine_adapters::real())
+        let engine = Engine::new(Runtime::for_tests(avail), Router::new(TypeSafe::with_url("k", "http://127.0.0.1:1"), 1.0), project.clone(), kael_turn::infrastructure::engine_adapters::real())
             .with_turn_log(None)
             .with_persistence(Some(state.clone()));
         let out = Buf::default();
@@ -229,7 +229,7 @@ mod tests {
     fn save(r: &Rig, prompt: &str, reply: &str) {
         let mut sessions = Sessions::new();
         sessions.record(TurnRecord { prompt: prompt.into(), provider: ProviderId::Codex, model: "m".into(), reply: reply.into(), tools: vec![], ok: true, shown: Default::default() });
-        let now = jev_shared::infrastructure::jsonl_log::now_ms();
+        let now = kael_shared::infrastructure::jsonl_log::now_ms();
         let saved = SavedSession { project: session_file::project_key(&r.project), saved_ms: now, sessions, current: None };
         let path = session_file::new_session_file(&r.state, &r.project, now + prompt.len() as u64);
         session_file::save(&r.state, &path, &saved, None).unwrap();

@@ -1,4 +1,4 @@
-//! Keeping the repository's own config from running programs when jev-code calls git by
+//! Keeping the repository's own config from running programs when Kael calls git by
 //! itself. No other module of this crate is needed here.
 
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 /// (`post-checkout` on `worktree add`, `post-merge`; a hooks path with no hooks in it).
 const NO_FIXED_PROGRAMS: [&str; 4] = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"];
 
-/// Put before the subcommand of every git call jev-code makes by itself, so a file edit the
+/// Put before the subcommand of every git call Kael makes by itself, so a file edit the
 /// person allowed cannot become a command they did not: an agent that may edit files could
 /// name a program in `.git/config` that git then runs. Besides [`NO_FIXED_PROGRAMS`], every
 /// filter driver in the repository's own config (a `.gitattributes` line switches it on, and
@@ -21,7 +21,7 @@ const NO_FIXED_PROGRAMS: [&str; 4] = ["-c", "core.fsmonitor=", "-c", "core.hooks
 /// asks for them, and ours pass `--no-textconv --no-ext-diff`.
 ///
 /// This is a narrow guard, not a sandbox: merge and credential programs still run, and only
-/// the calls jev-code makes on its own are covered.
+/// the calls Kael makes on its own are covered.
 pub fn no_repo_programs(dir: &Path) -> Vec<String> {
     no_repo_programs_with(dir, &on_path)
 }
@@ -250,7 +250,7 @@ filter.mixed.clean\ngit-lfs clean -- %f\0filter.mixed.smudge\nsh -c x\0extension
         std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let (ours_wt, plain_wt) = (repo.path.join("wt-ours"), repo.path.join("wt-plain"));
         assert!(repo.runs(&ours(&repo), &["worktree", "add", "-q", "--detach", &ours_wt.to_string_lossy()]));
-        assert!(!marker.exists(), "jev-code's git must not run the repo's hooks");
+        assert!(!marker.exists(), "Kael's git must not run the repo's hooks");
         assert!(repo.runs::<&str>(&[], &["worktree", "add", "-q", "--detach", &plain_wt.to_string_lossy()]));
         assert!(marker.exists(), "without the override the hook runs (the test is real)");
         std::fs::remove_file(&marker).unwrap();
@@ -260,7 +260,7 @@ filter.mixed.clean\ngit-lfs clean -- %f\0filter.mixed.smudge\nsh -c x\0extension
         std::fs::write(repo.path.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
         std::fs::write(repo.path.join("a.txt"), "two\n").unwrap();
         assert!(repo.runs(&ours(&repo), &["add", "a.txt"]), "an emptied filter is no filter, even when required");
-        assert!(!marker.exists(), "jev-code's git must not run the repo's filter");
+        assert!(!marker.exists(), "Kael's git must not run the repo's filter");
         std::fs::write(repo.path.join("a.txt"), "three\n").unwrap();
         assert!(repo.runs::<&str>(&[], &["add", "a.txt"]));
         assert!(marker.exists(), "without the override the configured filter runs (the test is real)");

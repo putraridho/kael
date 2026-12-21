@@ -32,7 +32,7 @@ fn a_drag_in_the_chat_copies_the_chat_only_when_a_panel_stands_beside_it() {
     use crate::views::screen_selection::Pane;
     let mut a = app();
     a.fullscreen = true;
-    a.screen_rows = vec!["JEV ── header".into(), "  first answer   ┊ TEAM ──".into(), "  second line    ┊ codex 71%".into()];
+    a.screen_rows = vec!["KAEL ── header".into(), "  first answer   ┊ TEAM ──".into(), "  second line    ┊ codex 71%".into()];
     a.screen_panes = vec![Pane { top: 1, bottom: 3, left: 0, right: 16 }, Pane { top: 1, bottom: 3, left: 19, right: usize::MAX }];
     let now = Instant::now();
     a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1, 2), now);
@@ -124,4 +124,174 @@ fn left_and_right_go_to_the_other_workers_when_the_box_is_empty() {
     a.editor.take();
     a.on_key(key(KeyCode::Left), now);
     assert!(a.worker_view.is_none(), "← from the first worker goes back to the chat");
+}
+
+#[test]
+fn what_is_typed_in_a_running_workers_view_goes_to_that_worker() {
+    use kael_orchestration::domain::worker_pilot::{PilotMessage, PilotQuestion};
+    let mut a = app();
+    screen(&mut a);
+    a.open_worker("w7-1");
+    let now = Instant::now();
+    typed(&mut a, "use the old parser");
+    let out = a.on_key(key(KeyCode::Enter), now);
+    assert!(matches!(out.as_slice(), [Action::Pilot { worker, message: PilotMessage::Say(t) }] if worker == "w7-1" && t == "use the old parser"), "{out:?}");
+    typed(&mut a, "/restart");
+    let out = a.on_key(key(KeyCode::Enter), now);
+    assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Restart, .. }]), "{out:?}");
+    typed(&mut a, "/stop");
+    assert!(a.on_key(key(KeyCode::Enter), now).is_empty(), "the first /stop only asks, since the work is thrown away");
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("send /stop again")), "{:?}", a.notice);
+    typed(&mut a, "/stop");
+    let out = a.on_key(key(KeyCode::Enter), now);
+    assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Stop, .. }]), "the second one stops it: {out:?}");
+    typed(&mut a, "/worker");
+    assert!(!matches!(a.on_key(key(KeyCode::Enter), now).as_slice(), [Action::Pilot { .. }]), "other commands still run as commands");
+
+    a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 4, tool: "Bash".into(), detail: "rm -rf target".into() });
+    let out = a.on_key(key(KeyCode::Char('y')), now);
+    assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Answer { question: 4, allow: true }, .. }]), "{out:?}");
+    assert!(a.worker_view.as_ref().unwrap().question.is_none());
+    assert_eq!(a.worker_view.as_ref().unwrap().answered, Some(4), "kept off the screen until the worker takes the question away");
+
+    a.workers[0].running = false;
+    typed(&mut a, "too late");
+    assert!(a.on_key(key(KeyCode::Enter), now).is_empty(), "a finished worker gets nothing");
+    assert_eq!(a.editor.text(), "too late", "and the text is kept");
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("not running")));
+}
+
+#[test]
+fn careless_typing_in_a_workers_view_still_does_what_was_meant() {
+    use kael_orchestration::domain::worker_pilot::{PilotMessage, PilotQuestion};
+    let mut a = app();
+    screen(&mut a);
+    a.open_worker("w7-1");
+    let now = Instant::now();
+    for line in ["/Stop", "/STOP", "  /stop  ", "/stop now please"] {
+        typed(&mut a, line);
+        assert!(a.on_key(key(KeyCode::Enter), now).is_empty(), "{line:?} asks first");
+        typed(&mut a, line);
+        let out = a.on_key(key(KeyCode::Enter), now);
+        assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Stop, .. }]), "{line:?}: {out:?}");
+    }
+    typed(&mut a, "/stop");
+    a.on_key(key(KeyCode::Enter), now);
+    a.worker_view.as_mut().unwrap().stop_asked = Some(now - Duration::from_secs(60));
+    typed(&mut a, "/stop");
+    assert!(a.on_key(key(KeyCode::Enter), now).is_empty(), "a /stop long after the first asks again");
+    a.worker_view.as_mut().unwrap().stop_asked = None;
+    typed(&mut a, "/Restart and focus on the tests");
+    let out = a.on_key(key(KeyCode::Enter), now);
+    assert!(
+        matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Say(t), .. }, Action::Pilot { message: PilotMessage::Restart, .. }] if t == "and focus on the tests"),
+        "words after /restart go with it: {out:?}"
+    );
+
+    typed(&mut a, "/src/parser.rs is the one to change");
+    let out = a.on_key(key(KeyCode::Enter), now);
+    assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Say(t), .. }] if t.starts_with("/src/parser.rs")), "a path is a message, not a command: {out:?}");
+
+    typed(&mut a, "/stpo");
+    assert!(a.on_key(key(KeyCode::Enter), now).is_empty(), "a typo reaches nobody");
+    assert_eq!(a.editor.text(), "/stpo", "and stays to fix");
+    assert!(a.worker_view.is_some() && a.notice.as_ref().is_some_and(|(n, _)| n.contains("unknown command /stpo") && n.contains("/stop")), "{:?}", a.notice);
+    a.editor.take();
+
+    typed(&mut a, "/help");
+    let out = a.on_key(key(KeyCode::Enter), now);
+    assert!(a.worker_view.is_none(), "a chat command goes back to the chat, where its answer shows");
+    assert!(matches!(out.as_slice(), [Action::Submit(t)] if t == "/help"), "{out:?}");
+
+    a.open_worker("w7-1");
+    a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 2, tool: "Bash".into(), detail: "rm -rf target".into() });
+    let out = a.on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), now);
+    assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Answer { question: 2, allow: false }, .. }]), "caps or shift still answers: {out:?}");
+
+    let paste = "x".repeat(40 * 1024);
+    a.editor.set(&paste);
+    assert!(a.on_key(key(KeyCode::Enter), now).is_empty(), "a pasted log too big to send reaches nobody");
+    assert_eq!(a.editor.text(), paste, "and stays to cut down");
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("40 KB") && n.contains("32 KB")), "{:?}", a.notice);
+    a.editor.take();
+
+    a.workers[0].running = false;
+    typed(&mut a, "/stop");
+    a.on_key(key(KeyCode::Enter), now);
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("not running") && n.contains("esc goes back")), "the way out is named: {:?}", a.notice);
+}
+
+#[test]
+fn ctrl_t_and_slash_worker_open_the_worker_that_waits_on_a_question_first() {
+    let mut a = app();
+    a.fullscreen = true;
+    let wk = |id: &str, asks: bool| WorkerChip { id: id.into(), provider: "codex".into(), running: true, asks: asks.then(|| crate::app::screen_state::Asked { tool: "Bash".into(), detail: "rm -rf target".into(), answers_in_ms: None }), ..Default::default() };
+    a.workers = vec![wk("w7-1", true), wk("w7-2", false)];
+    typed(&mut a, "/worker");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"));
+}
+
+#[test]
+fn slash_worker_opens_only_this_conversations_workers() {
+    let mut a = app();
+    screen(&mut a);
+    a.collected = vec!["w5-2".into()];
+    typed(&mut a, "/worker w9-9");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert!(a.worker_view.is_none(), "another conversation's worker is not opened");
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("no worker w9-9 in this conversation") && n.contains("/agents")), "{:?}", a.notice);
+    typed(&mut a, "/worker w5-2");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w5-2"), "a collected worker of this conversation still opens");
+}
+
+#[test]
+fn a_short_id_two_workers_share_opens_neither_and_their_whole_ids_still_open_each() {
+    let mut a = app();
+    a.fullscreen = true;
+    let wk = |id: &str| WorkerChip { id: id.into(), provider: "codex".into(), running: true, ..Default::default() };
+    a.workers = vec![wk("wa1_b2_0-1"), wk("wc3_d4_0-1"), wk("wc3_d4_0-2")];
+    for name in ["w1", "1"] {
+        typed(&mut a, &format!("/worker {name}"));
+        a.on_key(key(KeyCode::Enter), Instant::now());
+        assert!(a.worker_view.is_none(), "{name} is not guessed between two workers");
+        assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains(&format!("{name} names 2 workers here")) && n.contains("/agents")), "{:?}", a.notice);
+    }
+    typed(&mut a, "/worker w2");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("wc3_d4_0-2"), "a short id only one worker has still opens it");
+    a.worker_view = None;
+    typed(&mut a, "/worker wa1_b2_0-1");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("wa1_b2_0-1"));
+}
+
+#[test]
+fn opening_a_worker_clears_its_while_away_mark_for_good() {
+    let mut a = app();
+    screen(&mut a);
+    a.workers[0].away = Some(crate::app::screen_state::Away::KeptRunning);
+    let id = a.workers[0].id.clone();
+    a.open_worker(&id);
+    assert_eq!(a.workers[0].away, None);
+    let mut again = a.workers.clone();
+    again[0].away = Some(crate::app::screen_state::Away::KeptRunning);
+    a.set_workers(again, Instant::now());
+    assert_eq!(a.workers[0].away, None, "a later read does not bring it back");
+}
+
+#[test]
+fn a_conversation_started_here_was_never_away_and_a_resumed_one_was() {
+    let mut a = app();
+    a.opened_ms = 1_000;
+    a.take_up("2000-77", 5_000, None);
+    assert_eq!(a.taken_up.as_ref().map(|t| t.at_ms), Some(2_000), "started in this terminal: taken up when it started");
+    a.take_up("2000-77", 9_000, None);
+    assert_eq!(a.taken_up.as_ref().map(|t| t.at_ms), Some(2_000), "the same conversation is taken up once");
+    a.take_up("500-12", 9_000, Some(600));
+    let t = a.taken_up.clone().unwrap();
+    assert_eq!((t.key.as_str(), t.at_ms, t.left_ms), ("500-12", 9_000, Some(600)), "an older one, resumed: taken up now");
+    a.take_up("not-a-time", 9_500, None);
+    assert_eq!(a.taken_up.as_ref().map(|t| t.at_ms), Some(9_500));
 }

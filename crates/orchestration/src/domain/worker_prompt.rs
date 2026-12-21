@@ -1,6 +1,6 @@
 //! What a worker is told before the brief, and where a read-only worker may run.
 
-use jev_backend::ProviderId;
+use kael_backend::ProviderId;
 
 /// What a worker is told before the brief: where it may work and how to report.
 pub fn worker_prompt(brief: &str, files: &[String], read_only: bool) -> String {
@@ -29,7 +29,7 @@ pub fn worker_prompt(brief: &str, files: &[String], read_only: bool) -> String {
 /// approval mode, which is not a guarantee, so their read-only workers get a worktree.
 pub fn plan_mode_enforced(provider: ProviderId) -> bool {
     match provider {
-        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek => true,
+        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => true,
         ProviderId::Gemini | ProviderId::Grok => false,
     }
 }
@@ -37,7 +37,7 @@ pub fn plan_mode_enforced(provider: ProviderId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_backend::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
+    use kael_backend::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 
     const PROVIDERS: [ProviderId; 5] = [Claude, DeepSeek, Codex, Gemini, Grok];
 

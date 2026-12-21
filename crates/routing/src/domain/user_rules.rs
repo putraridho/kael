@@ -1,7 +1,7 @@
 //! Routing rules the user writes: "migrations go to codex", "never deepseek for security".
 //!
 //! One rule per line of `routing.rules` (user file in the state folder, then the project's
-//! `.jev/routing.rules`; `#` starts a comment):
+//! `.kael/routing.rules`; `#` starts a comment):
 //!
 //! ```text
 //! prefer codex,claude when prompt contains "migration"
@@ -16,9 +16,9 @@
 //! strict: when none of those providers can serve, the turn is refused and says why. Rules
 //! apply in file order, each to what the earlier ones left. A `/model` pin skips them.
 
-use jev_shared::ProviderId;
-use jev_catalog::domain::model_table::{TaskType, Usable};
-use jev_shared::domain::path_text::{glob_matches, mentioned_paths};
+use kael_shared::ProviderId;
+use kael_catalog::domain::model_table::{TaskType, Usable};
+use kael_shared::domain::path_text::{glob_matches, mentioned_paths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -50,7 +50,7 @@ pub struct Facts<'a> {
     pub prompt: &'a str,
     /// Jev's task type, when it judged the turn.
     pub task: Option<TaskType>,
-    /// Paths the prompt names, see [`jev_shared::domain::path_text::mentioned_paths`].
+    /// Paths the prompt names, see [`kael_shared::domain::path_text::mentioned_paths`].
     pub paths: Vec<String>,
 }
 
@@ -110,9 +110,12 @@ impl Rules {
         (Self { rules }, errors)
     }
 
-    /// Where the rule files are, in the order they apply: the user's, then the project's.
-    pub fn file_paths(state_dir: Option<&std::path::Path>, project: &std::path::Path) -> Vec<std::path::PathBuf> {
-        [state_dir.map(|d| d.join("routing.rules")), Some(project.join(".jev/routing.rules"))].into_iter().flatten().collect()
+    /// Where the rule files are, in the order they apply: the user's, then the project's
+    /// (`.kael/routing.rules`, or `.jev/routing.rules` in a project from before the rename;
+    /// `exists` answers which is there).
+    pub fn file_paths(state_dir: Option<&std::path::Path>, project: &std::path::Path, exists: &dyn Fn(&std::path::Path) -> bool) -> Vec<std::path::PathBuf> {
+        let project_file = kael_shared::domain::kael_names::project_file_with(project, "routing.rules", exists);
+        [state_dir.map(|d| d.join("routing.rules")), Some(project_file)].into_iter().flatten().collect()
     }
 
     /// The rules of several files' texts, in order; later rules apply after earlier ones.
@@ -217,7 +220,7 @@ mod tests {
     }
 
     fn providers(u: &Usable) -> Vec<ProviderId> {
-        let mut v: Vec<ProviderId> = jev_shared::ALL_PROVIDERS.into_iter().filter(|p| !u.filter(|q, _| q == *p).is_empty()).collect();
+        let mut v: Vec<ProviderId> = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !u.filter(|q, _| q == *p).is_empty()).collect();
         v.sort();
         v
     }

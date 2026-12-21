@@ -1,8 +1,8 @@
 //! Why an attempt failed over, or why nothing could be started, as the UI is told.
 
-use jev_backend::{ErrorKind, ProviderId};
+use kael_backend::{ErrorKind, ProviderId};
 
-use jev_shared::domain::text::one_line;
+use kael_shared::domain::text::one_line;
 
 use crate::domain::scoreboard::failure_label;
 

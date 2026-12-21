@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn reads_the_last_request_not_the_turn_total() {
-        let root = jev_testkit::scratch_dir::unique_scratch_dir("codex-context", "t");
+        let root = kael_testkit::scratch_dir::unique_scratch_dir("codex-context", "t");
         let day = root.join("2026/11/21");
         fs::create_dir_all(&day).unwrap();
         let rollout = format!(
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn a_rollout_without_token_counts_says_nothing() {
-        let root = jev_testkit::scratch_dir::unique_scratch_dir("codex-context", "t");
+        let root = kael_testkit::scratch_dir::unique_scratch_dir("codex-context", "t");
         let day = root.join("2026/11/21");
         fs::create_dir_all(&day).unwrap();
         fs::write(day.join(format!("rollout-x-{ID}.jsonl")), "{\"type\":\"session_meta\"}\n").unwrap();

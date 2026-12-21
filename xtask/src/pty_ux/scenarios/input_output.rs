@@ -243,7 +243,7 @@ fn a_turn_every_model_failed_names_each_one_and_the_session_goes_on(w: &World) -
     p.expect("No model could finish this turn", 15, "the error title")?;
     p.expect("(error: segmentation fault)", 5, "each model tried, with the CLI's message")?;
     p.expect("/providers", 5, "where to see what can run")?;
-    p.expect("jev-code doctor", 5, "a next step")?;
+    p.expect("kael doctor", 5, "a next step")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     let shown = p.visible();
     if shown.contains("Other") || shown.contains("Err(") || shown.contains("{ ") {
@@ -259,7 +259,7 @@ fn the_first_run_hint_shows_once_per_machine(w: &World) -> R {
     let mut first = Pty::new(w, &[&w.repo], "first-run-1")?;
     prompt_ready(&mut first, 15)?;
     let shown = first.visible();
-    if !shown.contains("Only one provider is ready") || !shown.contains("/doctor") {
+    if !shown.contains("Only one AI account is connected") || !shown.contains("/doctor") {
         fail!("the first start should show the hint and point at /doctor:\n{}", first.tail());
     }
     if !exists(&marker) {
@@ -269,7 +269,7 @@ fn the_first_run_hint_shows_once_per_machine(w: &World) -> R {
     drop(first);
     let mut second = Pty::new(w, &[&w.repo], "first-run-2")?;
     prompt_ready(&mut second, 15)?;
-    if second.visible().contains("Only one provider is ready") {
+    if second.visible().contains("Only one AI account is connected") {
         fail!("the hint must never be shown twice");
     }
     second.send("/doctor\r")?;
@@ -310,7 +310,7 @@ fn print_mode_exit_codes(w: &World) -> R {
     if r.code != 1 || !r.stdout.is_empty() {
         fail!("a failed one-shot should exit 1 with an empty stdout, got {} {:?}", r.code, r.stdout);
     }
-    if !r.stderr.contains("No model could finish this turn") || !r.stderr.contains("segmentation fault") || !r.stderr.contains("jev-code doctor") {
+    if !r.stderr.contains("No model could finish this turn") || !r.stderr.contains("segmentation fault") || !r.stderr.contains("kael doctor") {
         fail!("the failure should be explained on stderr:\n{}", r.stderr);
     }
     let empty = run_cli(w, &["-p", "  "])?;
@@ -407,7 +407,7 @@ fn piped_stdin_still_works_line_by_line(w: &World) -> R {
     if r.stdout.matches(ANSWER).count() != 2 {
         fail!("both piped prompts should be answered:\n{}", r.stdout);
     }
-    if !r.stdout.contains("jev-code") || !r.stdout.contains("Routing") {
+    if !r.stdout.contains("Kael") || !r.stdout.contains("Routing") {
         fail!("the banner and /status belong on stdout:\n{}", r.stdout);
     }
     if r.stderr.replace("\r\n", "\n").contains('\r') {

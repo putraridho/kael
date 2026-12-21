@@ -1,4 +1,4 @@
-//! jev-gateway: a local Anthropic-format gateway that adds a "jev-code" model
+//! kael-gateway: a local Anthropic-format gateway that adds a "jev-code" model
 //! to the normal Claude Code interface.
 //!
 //! Claude Code points `ANTHROPIC_BASE_URL` here. Every request is forwarded to
@@ -12,11 +12,11 @@
 //! the conversation and compaction stay on the turn's model; subagents run on Sonnet. Three JSON-lines logs: routing decisions, one usage
 //! record per /v1/messages request, and one record per user turn (see docs/guide.md, "Usage log").
 //!
-//!   jev-gateway        (normally started by the `jev-claude` launcher)
+//!   kael-gateway       (normally started by the `kael-claude` launcher)
 //!
 //! Env: JEV_GATEWAY_ADDR (127.0.0.1:18780), JEV_GATEWAY_UPSTREAM
 //! (https://api.anthropic.com), CODE_STRONG_THRESHOLD (0.85), DOWNGRADE_AFTER (2),
-//! JEV_GATEWAY_LOG (~/.local/state/jev-router/gateway.jsonl), JEV_USAGE_LOG
+//! JEV_GATEWAY_LOG (~/.local/state/kael/gateway.jsonl), JEV_USAGE_LOG
 //! (usage.jsonl), JEV_TURNS_LOG (turns.jsonl). WORKER_CHEAP_P (unset: workers never get Haiku), ORCH_REQUIRE_OPUS (on). Fable tier: JEV_FABLE (on; "off" disables),
 //! FABLE_THRESHOLD (0.90). Orchestrate mode (docs/guide.md): JEV_ORCH
 //! (on; "off" disables), ORCH_TRIGGER_P (0.70), ORCH_PLANNER (claude-opus-5-5),
@@ -25,6 +25,7 @@
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    jev_router::shared::infrastructure::platform::ensure_home();
-    jev_router::gateway::interface::http::compose::run().await
+    kael::shared::infrastructure::platform::ensure_home();
+    kael::shared::infrastructure::env_file::apply_kael_names();
+    kael::gateway::interface::http::compose::run().await
 }

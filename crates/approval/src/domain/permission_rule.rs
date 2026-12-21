@@ -55,7 +55,7 @@ pub fn split_rules(list: &str) -> Vec<String> {
 }
 
 /// Whether `rules` (Claude Code's allow-rule syntax, e.g. from `CODE_ALLOWED_TOOLS`) allow this
-/// call without asking. Claude Code applies such rules itself; a CLI that asks jev-code about
+/// call without asking. Claude Code applies such rules itself; a CLI that asks Kael about
 /// every call instead (Antigravity) gets the same answer here. Only forms whose meaning is
 /// certain match: a bare tool name (`Edit`), and for Bash an exact command (`Bash(cargo test)`),
 /// a prefix (`Bash(git status:*)`) or a `*` wildcard (`Bash(python3 *)`). Every simple command

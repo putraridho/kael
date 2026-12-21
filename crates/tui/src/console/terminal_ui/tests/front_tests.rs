@@ -71,7 +71,7 @@ fn edits_join_the_run_with_their_lines_and_a_worker_call_stands_alone() {
     c.event(&Event::Tool("Edit src/a.rs".into()));
     c.event(&Event::Edit { path: "/p/src/a.rs".into(), removed: vec!["x".into()], added: vec!["y".into(), "z".into()] });
     c.event(&Event::ToolResult { ok: true, text: "updated".into(), exit: None });
-    c.event(&Event::Tool("mcp__jev__delegate write the tests".into()));
+    c.event(&Event::Tool("mcp__kael__delegate write the tests".into()));
     c.event(&Event::Text("done".into()));
     c.end_turn();
     let e = printed(&mut heard);
@@ -187,6 +187,22 @@ fn a_message_taken_back_out_of_the_queue_is_not_also_sent_to_the_turn() {
 }
 
 #[test]
+fn a_message_the_turn_already_sent_on_cannot_be_taken_back() {
+    let (front, _heard) = Front::channel();
+    let (c, _, _) = console(false, Style::off(), true);
+    let mut c = c.with_front(front);
+    let _turn = c.steering().unwrap();
+    let wanted = c.steer_wanted().unwrap();
+    assert!(c.steer("update the plans"));
+    assert!(wanted("update the plans"), "the turn writes it to the CLI");
+    assert!(!c.withdraw_steer("update the plans"), "too late: the CLI has it");
+    c.event(&Event::Steered("update the plans".into()));
+    assert!(c.withdraw_steer("update the plans"), "once taken it is no longer pending");
+    let _fresh = c.steering().unwrap();
+    assert!(c.withdraw_steer("anything"), "a new turn starts with nothing sent");
+}
+
+#[test]
 fn clearing_the_queue_withdraws_every_pending_copy_from_the_turn() {
     let (front, _heard) = Front::channel();
     let (c, _, _) = console(false, Style::off(), true);
@@ -227,4 +243,56 @@ fn the_line_editor_queue_drops_a_message_the_model_took() {
     assert_eq!(c.queued_len(), 1);
     assert_eq!(c.take_queued().as_deref(), Some("second"));
     assert!(err.text().contains("(taken into the running turn)"), "{}", err.text());
+}
+
+#[test]
+fn commands_that_went_well_fold_into_one_row_and_a_failed_one_keeps_its_own() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    for call in ["Bash perl -pi -e 's/a/b/' x.rs", "Bash cargo test -p watch", "Bash git commit -q -m one"] {
+        c.event(&Event::Tool(call.into()));
+        c.event(&Event::ToolResult { ok: true, text: "ok".into(), exit: Some(0) });
+    }
+    c.event(&Event::Tool("Bash cargo clippy".into()));
+    c.event(&Event::ToolResult { ok: false, text: "error: nope".into(), exit: Some(101) });
+    c.event(&Event::Tool("Bash git add -A".into()));
+    c.event(&Event::ToolResult { ok: true, text: String::new(), exit: Some(0) });
+    c.event(&Event::Text("done".into()));
+    c.end_turn();
+    let e = printed(&mut heard);
+    let rows: Vec<&str> = e.lines().collect();
+    let first = rows.iter().position(|r| r.starts_with("       → run    3 commands")).unwrap_or_else(|| panic!("the three that went well are one row: {e}"));
+    assert!(rows[first].ends_with("✓ all exit 0"), "{e}");
+    assert!(rows[first + 1].starts_with("       $ cargo clippy") && rows[first + 1].contains("✗ exit 101 · "), "the failed one keeps its row, in order: {e}");
+    assert!(rows[first + 2].starts_with("       → run    1 command"), "what ran after it starts a new row: {e}");
+    assert_eq!(e.matches("$ ").count(), 1, "no row for a command that went well: {e}");
+}
+
+#[test]
+fn a_turn_that_stays_on_its_model_gets_no_route_row_and_one_that_moves_does() {
+    use kael_turn::domain::route_facts::RouteFacts;
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    let facts = |provider: &str, model: &str, reason: &str| RouteFacts { provider: provider.into(), model: model.into(), reason: reason.into(), ..Default::default() };
+    c.route_facts(&facts("claude", "sonnet-5-5", "task: explain (0.91) → claude sonnet-5-5; first turn"));
+    c.route_facts(&facts("claude", "sonnet-5-5", "task: explain (0.91) → claude sonnet-5-5; same task, warm session (same provider)"));
+    c.route_facts(&facts("claude", "sonnet-5-5", "task: explain (0.91) → claude sonnet-5-5; same task, warm session; steered off antigravity (plan 100%)"));
+    c.route_facts(&facts("codex", "gpt-6.1-sol", "task: feature (0.9) → codex gpt-6.1-sol; switched from claude (new task, confident)"));
+    let e = printed(&mut heard);
+    assert_eq!(e.matches("→ route").count(), 3, "the first, the steered one and the switch; not the warm repeat: {e}");
+}
+
+#[test]
+fn a_compaction_hint_is_a_quiet_aside_with_room_around_it() {
+    let (c, _, _) = console(false, Style::off(), true);
+    let (front, mut heard) = Front::channel();
+    let mut c = c.with_front(front);
+    c.event(&Event::Tool("Bash cargo test".into()));
+    c.event(&Event::ToolResult { ok: true, text: "ok".into(), exit: Some(0) });
+    c.event(&Event::Hint("Claude auto-compacted this conversation at 666K tokens; later turns send its summary instead".into()));
+    let e = printed(&mut heard);
+    assert!(e.contains("\n\n  · Claude auto-compacted this conversation at 666K tokens"), "a blank row above, a quiet dot: {e}");
+    assert!(!e.contains('◆') && !e.contains('⚠'), "{e}");
 }

@@ -19,7 +19,7 @@ fn credits_note_appears_only_for_ready_non_max_claude_without_opt_in() {
     let r = diagnose(&i);
     let c = find(&r, "credits");
     assert_eq!(c.severity, Severity::Info);
-    assert_eq!(c.fix, vec!["export JEV_ALLOW_CREDITS=1".to_string()]);
+    assert!(c.fix.is_empty(), "nothing turns them on outside a Max or Ultra plan");
 }
 
 #[test]
@@ -31,4 +31,17 @@ fn cooldowns_become_one_info_check_with_the_durations() {
     assert_eq!(c.severity, Severity::Info);
     assert!(c.detail.contains("claude cooling for 12m") && c.detail.contains("codex cooling for 3h 5m"));
     assert!(!has_check(&diagnose(&inputs(vec![])), "cooldowns"));
+}
+
+#[test]
+fn a_retired_setting_still_set_is_named_with_what_replaces_it() {
+    assert!(!has_check(&diagnose(&inputs(vec![])), "retired"));
+    let mut i = inputs(vec![]);
+    i.retired = kael_shared::domain::retired_settings::still_set(|name| matches!(name, "JEV_PROVIDERS" | "JEV_ALLOW_CREDITS"));
+    let r = diagnose(&i);
+    let c = find(&r, "retired");
+    assert_eq!(c.severity, Severity::Warn);
+    assert_eq!(c.title, "No longer read: JEV_PROVIDERS, JEV_ALLOW_CREDITS");
+    assert!(c.detail.contains("JEV_PROVIDERS: /provider on|off") && c.detail.contains("Max or Ultra"), "{}", c.detail);
+    assert_eq!(c.fix, vec!["Remove them from ~/.kael.env or your shell".to_string()]);
 }

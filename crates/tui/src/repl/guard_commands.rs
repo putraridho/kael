@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
-use jev_turn::domain::{budget, budget_report};
-use jev_turn::domain::budget::Cap;
-use jev_turn::application::guards::Guards;
-use jev_shared::infrastructure::system_host::SystemHost;
+use kael_turn::domain::{budget, budget_report};
+use kael_turn::domain::budget::Cap;
+use kael_turn::application::guards::Guards;
+use kael_shared::infrastructure::system_host::SystemHost;
 
 use crate::render::look::{menu_top, Look};
 
@@ -110,21 +110,21 @@ fn outcome(cmd: GuardCmd, guards: &mut Guards, state_dir: Option<&Path>, plans: 
         }
         GuardCmd::BudgetSet(cap) => {
             guards.budget.cap = Some(cap);
-            saved(lk, state_dir, |d| jev_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), "Paid models stop being picked once the cap is used up.")
+            saved(lk, state_dir, |d| kael_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), "Paid models stop being picked once the cap is used up.")
         }
         GuardCmd::BudgetDaily(cap) => {
             guards.budget.daily = cap;
             let done = if cap.is_some() { "Paid models stop being admitted once the day's paid use over every session reaches the cap." } else { "No daily cap on paid use." };
-            saved(lk, state_dir, |d| jev_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), done)
+            saved(lk, state_dir, |d| kael_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), done)
         }
         GuardCmd::BudgetAllowance(tokens) => {
             guards.budget.allowance = tokens.map(|tokens| budget::Allowance { tokens });
             let done = if tokens.is_some() { "A subscription provider past the allowance is warned about; it is never refused." } else { "No subscription allowance." };
-            saved(lk, state_dir, |d| jev_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), done)
+            saved(lk, state_dir, |d| kael_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), done)
         }
         GuardCmd::BudgetClear => {
             guards.budget.cap = None;
-            saved(lk, state_dir, |d| jev_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), "No cap on paid use.")
+            saved(lk, state_dir, |d| kael_turn::application::guard_store::save_budget(&SystemHost, &guards.budget, d), "No cap on paid use.")
         }
         GuardCmd::PrivacyShow => privacy_text(guards, lk),
         GuardCmd::LocalOnly(on) => match guards.privacy.set_local_only(on) {
@@ -149,7 +149,7 @@ fn outcome(cmd: GuardCmd, guards: &mut Guards, state_dir: Option<&Path>, plans: 
         ]
         .join("\n"),
         GuardCmd::FailoverSet { key, value } => match guards.failover.set(&key, &value) {
-            Ok(()) => saved(lk, state_dir, |d| jev_turn::application::guard_store::save_failover(&SystemHost, &guards.failover, d), "Failover policy changed."),
+            Ok(()) => saved(lk, state_dir, |d| kael_turn::application::guard_store::save_failover(&SystemHost, &guards.failover, d), "Failover policy changed."),
             Err(e) => format!("  {}", lk.secondary(&e.to_string())),
         },
         GuardCmd::Health => {
@@ -263,9 +263,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut g = Guards::default();
         run(GuardCmd::BudgetSet(Cap::Usd(3.0)), &mut g, Some(&dir), &[], &plain(), 60);
-        assert_eq!(Guards::load(&SystemHost, std::sync::Arc::new(jev_turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(&dir), &dir).budget.cap, Some(Cap::Usd(3.0)));
+        assert_eq!(Guards::load(&SystemHost, std::sync::Arc::new(kael_turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(&dir), &dir).budget.cap, Some(Cap::Usd(3.0)));
         run(GuardCmd::BudgetClear, &mut g, Some(&dir), &[], &plain(), 60);
-        assert_eq!(Guards::load(&SystemHost, std::sync::Arc::new(jev_turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(&dir), &dir).budget.cap, None);
+        assert_eq!(Guards::load(&SystemHost, std::sync::Arc::new(kael_turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(&dir), &dir).budget.cap, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

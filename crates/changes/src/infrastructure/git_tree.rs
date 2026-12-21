@@ -18,7 +18,7 @@ pub struct GitWorkingTree;
 
 impl WorkingTree for GitWorkingTree {
     fn no_repo_programs(&self, dir: &Path) -> Vec<String> {
-        jev_shared::infrastructure::git_guard::no_repo_programs(dir)
+        kael_shared::infrastructure::git_guard::no_repo_programs(dir)
     }
 
     fn snapshot(&self, dir: &Path) -> Option<Snapshot> {

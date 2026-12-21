@@ -14,7 +14,7 @@ fn the_hint_is_dim_only_when_styled() {
 
 #[test]
 fn an_empty_line_hints_the_mode_and_a_typed_one_does_not() {
-    use jev_approval::domain::mode::Mode;
+    use kael_approval::domain::mode::Mode;
     let h = JevHelper::new(Style::off(), SharedMode::new(Mode::Auto));
     let history = DefaultHistory::new();
     let ctx = Context::new(&history);

@@ -1,6 +1,6 @@
 //! The decision card: why a prompt was or was not orchestrated.
 
-use jev_orchestration::domain::orchestration_gate::{Gate, TeamVerdict};
+use kael_orchestration::domain::orchestration_gate::{Gate, TeamVerdict};
 use crate::render::gauge::score_meter;
 use crate::render::look::Look;
 use crate::render::Style;
@@ -100,7 +100,7 @@ pub fn decision_card(d: &DecisionFacts, width: usize, style: Style) -> String {
 
 /// The decision card for a routed turn that was given a team, as the chat shows it under the
 /// route row; `None` for a solo turn (its route row says enough, and `/why` has the rest).
-pub fn team_route_card(f: &jev_turn::domain::route_facts::RouteFacts, style: Style, width: usize) -> Option<String> {
+pub fn team_route_card(f: &kael_turn::domain::route_facts::RouteFacts, style: Style, width: usize) -> Option<String> {
     let t = f.team.filter(|t| t.verdict == TeamVerdict::Team)?;
     let planner = if f.model.is_empty() { f.provider.clone() } else { format!("{} {}", f.provider, f.model) };
     Some(decision_card(&DecisionFacts { decision: Decision::Orchestrated, multi_part: t.multi_part, cutoff: t.cutoff, would_use_opus: !t.planner_moved, planner: Some(planner) }, width, style))

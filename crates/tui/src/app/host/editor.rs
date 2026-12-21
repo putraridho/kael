@@ -15,7 +15,7 @@ pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> (String, Ve
 
 /// Open `path` in the editor and wait for it to close. The error is for the user.
 pub fn edit_file(path: &Path) -> Result<(), String> {
-    let (program, args) = editor_command(jev_shared::infrastructure::env_file::lookup("VISUAL").as_deref(), jev_shared::infrastructure::env_file::lookup("EDITOR").as_deref());
+    let (program, args) = editor_command(kael_shared::infrastructure::env_file::lookup("VISUAL").as_deref(), kael_shared::infrastructure::env_file::lookup("EDITOR").as_deref());
     let status = Command::new(&program).args(&args).arg(path).status().map_err(|e| format!("cannot start the editor `{program}`: {e}"))?;
     if status.success() {
         Ok(())

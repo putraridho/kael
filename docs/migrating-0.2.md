@@ -10,7 +10,7 @@ What is new on disk, all in the state folder and all created on first use:
 - `inflight-<pid>.json`: present only while a turn runs (or after a crash, until the next start
   in the same project reports it).
 
-In a project (optional, commit it to share it): `.jev/team.json`.
+In a project (optional, commit it to share it): `.kael/team.json`.
 
 ```json
 {

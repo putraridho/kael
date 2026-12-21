@@ -1,8 +1,8 @@
 //! A provider's ladder in words: the rung reached, when it was last proven, when it is tried
 //! again, and what to do about a rung that failed. Shared by `/providers` and `doctor`.
 
-use jev_backend::ProviderId;
-use jev_shared::domain::duration_text::format_left;
+use kael_backend::ProviderId;
+use kael_shared::domain::duration_text::format_left;
 
 use super::breaker::Admission;
 use super::readiness::{fix_steps, Ladder, Rung, RungState};
@@ -81,7 +81,7 @@ mod tests {
     use super::*;
     use crate::domain::availability::{Availability, State};
     use crate::domain::readiness::{classify, Readiness, ReadinessKey};
-    use jev_backend::ErrorKind;
+    use kael_backend::ErrorKind;
 
     const NOW: u64 = 1_760_000_000_000;
 

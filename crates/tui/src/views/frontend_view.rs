@@ -10,6 +10,7 @@
 //! area by counting rows).
 
 mod activity;
+mod agent_screen;
 mod approval;
 mod arrive;
 mod asking;
@@ -42,10 +43,10 @@ use theme::Theme;
 pub use activity::{doing, working_line};
 pub use chat::AnswerPreview;
 pub use worker_view::worker_log_text;
-pub use side_panel::{chat_width, has_panel};
+pub use side_panel::{chat_width, has_panel, panel_width};
 pub use overlay::page as sheet_page;
 pub use overlay::sheet_room;
-use activity::{working_row, workers_rows};
+use activity::{sub_agents_rows, working_row, workers_rows};
 
 /// The most rows of typed text the box shows; longer text scrolls with the cursor.
 pub const INPUT_ROWS: usize = 8;
@@ -111,7 +112,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
     let mut rows: Vec<String> = Vec::new();
     let mut cursor = None;
     if place == Place::Inline {
-        rows.push(header_row(app, w, &th));
+        rows.push(header_row(app, w, &th, false));
     }
 
     if place == Place::Inline && app.working.is_some() {
@@ -122,6 +123,9 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
     }
     if place == Place::Inline {
         rows.extend(workers_rows(app, w, now, style));
+    }
+    if place == Place::Inline {
+        rows.extend(sub_agents_rows(app, w, style));
     }
     for (i, queued) in app.queue.iter().take(3).enumerate() {
         let first = queued.lines().next().unwrap_or_default();
@@ -184,23 +188,27 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
     };
     arrive::strips(app, &mut team, now, &lk);
     arrive::strips(app, &mut plans, now, &lk);
-    let fold = arrive::panel_fold(app, side_panel::PANEL, now);
+    let pw = side_panel::panel_width(cols);
+    let fold = arrive::panel_fold(app, pw, now);
     let chat_h = room - team.len() - plans.len();
     let cw = side_panel::chat_width(cols);
     let mut rows = Vec::with_capacity(height);
     if header == 1 {
-        rows.push(arrive::header(app, header_row(app, w, &Theme::new(style)), w, now));
+        rows.push(arrive::header(app, header_row(app, w, &Theme::new(style), wide), w, now));
     }
     rows.extend(team);
-    let chat = match &app.worker_view {
-        Some(view) => worker_view::worker_rows(app, view, cw, chat_h, style),
-        None => chat_rows(app, cw, chat_h, now, style),
+    let draw_chat = |width: usize| match &app.worker_view {
+        Some(view) => worker_view::worker_rows(app, view, width, chat_h, style),
+        None => chat_rows(app, width, chat_h, now, style),
     };
     let mut panes = Vec::new();
-    if wide || fold.is_some() {
-        let mut chat = chat;
+    if let Some((body, body_panes)) = agent_screen::body(app, w, rows.len(), chat_h, &lk, &draw_chat) {
+        rows.extend(body);
+        panes = body_panes;
+    } else if wide || fold.is_some() {
+        let mut chat = draw_chat(cw);
         chat.resize(chat_h, String::new());
-        let panel = side_panel::panel_rows(app, now, chat_h, &lk);
+        let panel = side_panel::panel_rows(app, now, chat_h, pw, &lk);
         let chat_cols = fold.map_or(cw, |shown| side_panel::folding_chat_width(shown, w));
         panes.extend(side_panel::panes(rows.len(), chat_h, chat_cols));
         rows.extend(match fold {
@@ -208,7 +216,7 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
             None => side_panel::beside(chat, &panel, cw, &lk),
         });
     } else {
-        rows.extend(chat);
+        rows.extend(draw_chat(cw));
     }
     rows.extend(plans);
     let top = rows.len();

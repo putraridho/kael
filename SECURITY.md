@@ -8,10 +8,10 @@ Use GitHub's private advisory flow: open the repository's **Security** tab and c
 **Report a vulnerability**. This opens a draft security advisory that only you and the
 maintainers can see. Include:
 
-- the affected component (`jev-code`, `jev-claude`, `jev-gateway`, or the routing core),
+- the affected component (`kael`, `kael-claude`, `kael-gateway`, or the routing core),
 - what an attacker can do with it,
 - a minimal repro if you have one, and
-- the version you tested (`jev-code --version`).
+- the version you tested (`kael --version`).
 
 We aim to acknowledge within a few days and to fix confirmed issues promptly. If you would
 rather not use the GitHub flow, say so in the report and we will agree on another channel.
@@ -19,23 +19,23 @@ rather not use the GitHub flow, say so in the report and we will agree on anothe
 <!-- The project has no dedicated security email yet. If one is created, add it here and drop
      the "another channel" line above. -->
 
-## What jev-router does not do
+## What Kael does not do
 
 Two things matter enough to state plainly, because they change how you can trust the tool:
 
-- **jev-router does not copy, store or send your provider logins.** To learn what it can route
+- **Kael does not copy, store or send your provider logins.** To learn what it can route
   to, it reads `~/.codex/auth.json` (to find the sign-in type and the plan in its ID token),
   checks that the other CLIs' login files exist, and reads the CLIs' MCP config files to list
-  your MCP servers. `jev-claude` runs a local gateway that relays Claude Code's own requests,
+  your MCP servers. `kael-claude` runs a local gateway that relays Claude Code's own requests,
   including its login headers, to the Anthropic API, as Claude Code itself would. Keys you give
-  jev-router live only in `~/.jev-router.env` (or your shell).
+  Kael live only in `~/.kael.env` (or your shell).
 - **There is no telemetry.** No analytics or crash reporting phones home. Besides the provider CLI
   a turn is routed to, the network calls are: the optional judgment service (`api.typesafe.ai`),
   only when `JEV_API_KEY` or `TYPESAFE_API_KEY` is set; an update check at most once a day
-  (`JEV_UPDATE_CHECK=off`); the DeepSeek balance, only if `DEEPSEEK_API_KEY` is set; and the
+  (`KAEL_UPDATE_CHECK=off`); the DeepSeek balance, only if `DEEPSEEK_API_KEY` is set; and the
   skill registry, only when you browse `/skill`. See the README's "Data flow & privacy" section.
 
 ## Scope
 
-Report vulnerabilities in jev-router itself here. A vulnerability in a provider CLI (Claude Code,
+Report vulnerabilities in Kael itself here. A vulnerability in a provider CLI (Claude Code,
 Codex, Antigravity, Grok, DeepSeek) or in the Jev judgment service belongs with that vendor.

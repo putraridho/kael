@@ -142,7 +142,7 @@ pub fn truncate_with_note(text: &str, max: usize, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jev_testkit::unified_patch::{big_patch, file_patch};
+    use kael_testkit::unified_patch::{big_patch, file_patch};
 
     #[test]
     fn patch_paths_lists_each_touched_file_once() {

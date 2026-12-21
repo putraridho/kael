@@ -285,7 +285,7 @@ pub(crate) fn answer_card(p: &mut Pty, key: &str) -> R {
     p.send(key)
 }
 
-/// The control response the host (jev-code) sent the fake CLI (`reply.json`): the message's `response` member.
+/// The control response the host (Kael) sent the fake CLI (`reply.json`): the message's `response` member.
 pub(crate) fn host_reply(w: &World) -> R<serde_json::Value> {
     let text = std::fs::read_to_string(Path::new(&w.pids).join("reply.json"))?;
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| Fail(format!("reply.json: {e}")))?;

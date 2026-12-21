@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::CodexBackend;
 use crate::infrastructure::claude::claude_cli::tool_summary::tool_summary;
-use crate::{Event, Usage};
+use crate::{Event, SubAgentKind, SubAgentStep, Usage};
 
 impl CodexBackend {
     /// Messages are remembered (the last one is the answer) and shown; file changes
@@ -59,6 +59,7 @@ impl CodexBackend {
                 let text = item["result"].as_str().or(item["output"].as_str()).unwrap_or("").to_string();
                 vec![Event::ToolResult { ok, text, exit: None }]
             }
+            Some("collab_agent_tool_call") => collab_agent_completed(item).into_iter().collect(),
             _ => vec![],
         }
     }
@@ -79,10 +80,10 @@ impl CodexBackend {
 }
 
 /// Said once per turn when a command seems to have hit the Codex sandbox's network wall.
-const SANDBOX_HINT: &str = "codex's sandbox blocks the network and local ports, so this command may have failed because of it; set CODEX_NETWORK=on in ~/.jev-router.env to allow them, or use another model for this";
+const SANDBOX_HINT: &str = "codex's sandbox blocks the network and local ports, so this command may have failed because of it; set CODEX_NETWORK=on in ~/.kael.env to allow them, or use another model for this";
 
 /// Said once per turn when a command seems to have hit Codex's read-only `.git`.
-const GIT_WRITE_HINT: &str = "codex's sandbox keeps the git folder read-only, so git add and git commit fail; set CODEX_GIT_WRITE=on in ~/.jev-router.env to allow them (this also lets codex change git hooks, which run outside the sandbox), or use another model for this";
+const GIT_WRITE_HINT: &str = "codex's sandbox keeps the git folder read-only, so git add and git commit fail; set CODEX_GIT_WRITE=on in ~/.kael.env to allow them (this also lets codex change git hooks, which run outside the sandbox), or use another model for this";
 
 /// Whether a failed command's output looks like Codex refusing a write to the git folder
 /// (seen as `fatal: Unable to create '.../.git/index.lock': Read-only file system`).
@@ -159,6 +160,52 @@ pub(super) fn started_events(item: &Value) -> Vec<Event> {
             let desc = item["description"].as_str().or(item["prompt"].as_str()).unwrap_or("");
             vec![Event::Tool(format!("spawn_agent {desc}"))]
         }
+        Some("collab_agent_tool_call") => collab_agent_started(item).into_iter().collect(),
         _ => vec![],
     }
+}
+
+/// The agent a `collabAgentToolCall` names, when it names one (not every call does: a
+/// `spawnAgent` call's own `item/started` is before its new agent exists). `wait` and
+/// `closeAgent` already know the agent id when they start.
+fn agent_id(item: &Value) -> Option<&str> {
+    item["agent_id"].as_str()
+}
+
+/// Everything about a known agent this item's `agentsStates` entry says, built the same way
+/// whichever call (`spawnAgent`, `wait`, `closeAgent`, ...) reported it: one row per agent,
+/// not per call, is for the UI to decide (it tells calls on the same agent apart by
+/// `agent_id`, carried on every one of them).
+fn collab_agent_step(item: &Value, id: &str) -> SubAgentStep {
+    let kind = match item["agent_status"].as_str() {
+        Some("completed") => SubAgentKind::Done { message: item["agent_message"].as_str().unwrap_or("").to_string() },
+        Some("interrupted" | "errored" | "shutdown" | "notFound") => {
+            SubAgentKind::Stopped { message: item["agent_message"].as_str().map(String::from) }
+        }
+        Some("pendingInit") => SubAgentKind::Spawned,
+        _ if item["status"] == "failed" => SubAgentKind::Stopped { message: item["agent_message"].as_str().map(String::from) },
+        _ => SubAgentKind::Running,
+    };
+    SubAgentStep {
+        agent_id: id.to_string(),
+        nickname: item["nickname"].as_str().map(String::from),
+        model: item["model"].as_str().filter(|m| !m.is_empty()).map(String::from),
+        prompt: item["prompt"].as_str().map(String::from),
+        kind,
+    }
+}
+
+/// A call's `item/started`: only `wait` and `closeAgent` already know the agent (see
+/// [`agent_id`]), shown as still running until the matching `item/completed` says otherwise.
+fn collab_agent_started(item: &Value) -> Option<Event> {
+    let id = agent_id(item)?;
+    Some(Event::SubAgent(SubAgentStep { kind: SubAgentKind::Running, ..collab_agent_step(item, id) }))
+}
+
+/// A call's `item/completed`: `spawnAgent`'s is the first point its agent id, model and
+/// prompt are known at all (its own `item/started` names no agent yet); every call's
+/// completion carries the agent's latest known state.
+fn collab_agent_completed(item: &Value) -> Option<Event> {
+    let id = agent_id(item)?;
+    Some(Event::SubAgent(collab_agent_step(item, id)))
 }

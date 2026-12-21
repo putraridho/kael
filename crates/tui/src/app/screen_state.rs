@@ -17,7 +17,7 @@ use crate::input::menu::{Menu, Then};
 use crate::console::front::{ApprovalAsk, FrontMsg};
 use crate::input::line_editor::approval::AnswerKey;
 use crate::input::line_editor::interrupt::INTERRUPT_WINDOW;
-use jev_approval::domain::mode::Mode;
+use kael_approval::domain::mode::Mode;
 use crate::render::CompleteCtx;
 use crate::input::keymap::{Keymap, UserAction};
 use crate::input::vim;
@@ -29,14 +29,17 @@ mod elicitation;
 pub use asking::Asking;
 pub use elicitation::Elicitation;
 mod front;
+mod agent_view;
 mod keys;
 mod mouse;
+mod team_focus;
 mod completion;
 mod picker;
 mod sheet;
 pub use sheet::OpenSheet;
 mod view;
 mod stop_menu;
+mod while_working;
 mod moments;
 pub use moments::Moments;
 use crate::render::motion::Motion;
@@ -57,11 +60,16 @@ pub enum Action {
     Submit(String),
     /// Offer this queued message to the running turn.
     Steer(String),
-    /// The person took this message back out of the queue to edit it: the turn must not
-    /// send the copy it was offered.
+    /// The turn must not send the copy of this message it was offered (the queue was dropped).
     Unsteer(String),
+    /// The person took this message back out of the queue to edit it (↑): the turn must not
+    /// send it, and if it already has, the message goes back to the queue and they are told.
+    TakeBack(String),
     /// Stop the running turn.
     Stop,
+    /// Show at once what this command shows while the session works: help, a usage line,
+    /// or the view the session laid out when the turn started.
+    RunNow(String),
     /// End the program.
     Quit,
     /// Put finished output above the live area.
@@ -80,6 +88,9 @@ pub enum Action {
     Copy(String),
     /// Open this link in the browser.
     Open(String),
+    /// Send a running worker something from its view: a message, a stop, a restart or the
+    /// answer to its question.
+    Pilot { worker: String, message: kael_orchestration::domain::worker_pilot::PilotMessage },
 }
 
 /// A worker watched in the chat pane's place (`/worker`, or a click on its id): every step
@@ -87,9 +98,15 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerView {
     pub id: String,
-    pub steps: Vec<jev_orchestration::domain::worker_step::WorkerStep>,
+    pub steps: Vec<kael_orchestration::domain::worker_step::WorkerStep>,
     /// Rows scrolled back from the newest step; 0 follows the worker.
     pub scroll: usize,
+    /// The tool call the worker asks the person about, read again while it runs.
+    pub question: Option<kael_orchestration::domain::worker_pilot::PilotQuestion>,
+    /// The question last answered here, kept off the screen until the worker takes it away.
+    pub answered: Option<u64>,
+    /// When `/stop` was first typed here: a second one soon after stops the worker.
+    pub stop_asked: Option<Instant>,
 }
 
 /// A tool call waiting for the person: the card that replaces the input box.
@@ -179,12 +196,65 @@ pub struct WorkerChip {
     pub tools: usize,
     pub activity: Option<String>,
     /// The part of the plan it carries (title empty when its record predates parts).
-    pub part: jev_orchestration::domain::worker_part::Part,
-    pub state: jev_orchestration::domain::worker_part::WorkerState,
+    pub part: kael_orchestration::domain::worker_part::Part,
+    pub state: kael_orchestration::domain::worker_part::WorkerState,
     /// Why a failed worker failed, in one line.
     pub failure: Option<String>,
     /// The files a finished worker changed (from the orchestration log).
     pub files: Vec<String>,
+    /// The question a running worker waits on the person for.
+    pub asks: Option<Asked>,
+    /// It worked on while nobody watched: started before this terminal took the
+    /// conversation up (a resume, or a new terminal on it).
+    pub away: Option<Away>,
+}
+
+/// The conversation this terminal has, and since when (see [`App::take_up`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenUp {
+    pub key: String,
+    /// When this terminal took it up: workers that started before worked while it was away.
+    pub at_ms: u64,
+    /// When it was last saved before that, about when the person left it: a worker that
+    /// finished earlier finished while they were still here.
+    pub left_ms: Option<u64>,
+}
+
+/// A worker's question for the person, as the panel shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// The tool (`Bash`) and what it would do (`rm -rf target`).
+    pub tool: String,
+    pub detail: String,
+    /// How long, when it was read, until its rules answer no if nobody opens the worker.
+    pub answers_in_ms: Option<u64>,
+}
+
+/// A worker waiting on the person (see [`App::needs_you`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need<'a> {
+    /// It waits on the answer to a question.
+    Asks(&'a WorkerChip, &'a Asked),
+    /// It ran on, or finished, while the conversation was away, and has not been opened since.
+    Away(&'a WorkerChip, Away),
+}
+
+impl<'a> Need<'a> {
+    /// The worker that waits.
+    pub fn worker(&self) -> &'a WorkerChip {
+        match self {
+            Need::Asks(w, _) | Need::Away(w, _) => w,
+        }
+    }
+}
+
+/// What a worker did while the conversation was away (see [`WorkerChip::away`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Away {
+    /// It started before and still runs.
+    KeptRunning,
+    /// It finished before this terminal took the conversation up.
+    Finished,
 }
 
 impl WorkerChip {
@@ -194,8 +264,8 @@ impl WorkerChip {
     }
 
     /// Its state as drawn: a chip that is not running is never drawn as live.
-    pub fn status(&self) -> jev_orchestration::domain::worker_part::WorkerState {
-        use jev_orchestration::domain::worker_part::WorkerState;
+    pub fn status(&self) -> kael_orchestration::domain::worker_part::WorkerState {
+        use kael_orchestration::domain::worker_part::WorkerState;
         if !self.running && self.state.live() { WorkerState::Done } else { self.state }
     }
 
@@ -206,6 +276,31 @@ impl WorkerChip {
 }
 
 pub use crate::render::text::short_worker_id;
+
+/// One agent of a CLI's own native multi-agent feature (Codex's `spawn_agent`), as the rows
+/// above the box show it, built fresh from this turn's [`kael_backend::Event::SubAgent`] steps
+/// (not read from disk: unlike [`WorkerChip`], the CLI alone keeps this agent's own state,
+/// and jev remembers only what it was told this turn).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentChip {
+    /// The CLI's own id for the agent (stable across its spawn/wait/close calls).
+    pub agent_id: String,
+    pub nickname: Option<String>,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub kind: kael_backend::SubAgentKind,
+}
+
+impl SubAgentChip {
+    pub fn from_step(step: &kael_backend::SubAgentStep) -> Self {
+        Self { agent_id: step.agent_id.clone(), nickname: step.nickname.clone(), model: step.model.clone(), prompt: step.prompt.clone(), kind: step.kind.clone() }
+    }
+
+    /// The agent's name as a row names it: its nickname once resolved, else its short id.
+    pub fn who(&self) -> String {
+        self.nickname.clone().unwrap_or_else(|| crate::render::roles::sub_agent::short_agent_id(&self.agent_id).to_string())
+    }
+}
 
 /// The working row while a turn runs.
 #[derive(Debug, Clone)]
@@ -229,12 +324,19 @@ pub struct App {
     pub asking: Option<Asking>,
     /// Messages typed during a turn, run after it in order.
     pub queue: VecDeque<String>,
+    /// Setting commands typed during a turn (`/model codex`): said at once, applied before
+    /// the next turn and before the queue.
+    pub after_turn: VecDeque<String>,
+    /// `/quit` was typed during a turn: the turn was stopped, and the program ends once it has.
+    pub quit_after_turn: bool,
+    /// The last answer, for `/copy` while a turn works.
+    pub last_answer: Option<String>,
     pub mode: Mode,
     /// The pin or routing state, shown in the footer: `auto`, `codex`, `by tier`.
     pub route: String,
     pub ctx: CompleteCtx,
     project: PathBuf,
-    /// The project folder as the header shows it: `~/Playground/jev-switch`.
+    /// The project folder as the header shows it: `~/Playground/kael`.
     pub place: String,
     tracked: Vec<String>,
     last_ctrl_c: Option<Instant>,
@@ -262,6 +364,24 @@ pub struct App {
     pub orchestrate: bool,
     /// The workers the planner has open, oldest first, for the workers rows above the box.
     pub workers: Vec<WorkerChip>,
+    /// This conversation's workers whose work is over and collected (merged, discarded),
+    /// from the orchestration log: `/worker` still opens their steps.
+    pub collected: Vec<String>,
+    /// The conversation this terminal took up, when (ms since the epoch), and when it was
+    /// last saved before that (about when the person left it), so the workers that ran on
+    /// meanwhile are marked ([`WorkerChip::away`]).
+    pub taken_up: Option<TakenUp>,
+    /// Workers whose [`WorkerChip::away`] mark the person has seen by opening them: it
+    /// shows no more.
+    pub away_seen: std::collections::HashSet<String>,
+    /// When this terminal's session began (ms since the epoch; 0 in tests): a conversation
+    /// that started later started here, and nothing of it went on while it was away.
+    pub opened_ms: u64,
+    /// Agents a CLI's own native multi-agent feature has spawned this turn (Codex's
+    /// `spawn_agent`), oldest first. Not [`WorkerChip`]: these are not jev's tracked workers
+    /// (no worktree, merge or cost tracking; jev only shows what the CLI reports), so they are
+    /// kept and shown apart from `workers`, never merged into it.
+    pub sub_agents: Vec<SubAgentChip>,
     /// When each worker in `workers` became ready to review, so its mark blinks once, on the
     /// change, and not on every frame after. Kept by [`App::set_workers`].
     pub ready_since: HashMap<String, Instant>,
@@ -302,12 +422,37 @@ pub struct App {
     dragging: bool,
     /// The last press and where, to tell a double-click.
     last_press: Option<(Instant, (usize, usize))>,
+    /// The worker the list of workers has selected (the side panel's TEAM, or the team strip):
+    /// `←` on an empty box puts the selection there. While a worker opened from the list is
+    /// watched it stays set, so Esc comes back to the list.
+    pub team_focus: Option<String>,
     /// The worker being watched, if any.
     pub worker_view: Option<WorkerView>,
+    /// Agent View: the list of every agent and saved session, when open.
+    pub agent_view: Option<crate::views::agent_view::State>,
+    /// The saved sessions as Agent View rows; `None` until the loop has read them.
+    pub agent_saved: Option<Vec<crate::views::agent_view::Row>>,
+    /// The question each asking worker waits on, so `1` and `2` in Agent View can answer it.
+    pub agent_questions: HashMap<String, kael_orchestration::domain::worker_pilot::PilotQuestion>,
+    /// The question last answered from Agent View for each worker, so it is not offered twice.
+    pub agent_answered: HashMap<String, u64>,
+    /// The latest step of the selected row, read when `Space` asked for it: (row key, text).
+    pub agent_preview: Option<(String, String)>,
     /// The last finished turn, how it was routed and the context it filled, for the side panel.
     pub last_turn: Option<crate::render::SummaryFacts>,
     pub last_route: Option<crate::render::RouteFacts>,
     pub context_tokens: Option<u64>,
+    /// The panel picked with `/panel` (from the session), the pick the running panel was
+    /// started for, the running panel, and why the picked one could not start.
+    pub panel_pick: crate::app::panel_mod::PanelPick,
+    pub panel_applied: Option<crate::app::panel_mod::PanelPick>,
+    pub panel_mod: Option<crate::app::panel_mod::PanelMod>,
+    pub panel_missing: Option<String>,
+    /// The percent of the context window at which the conversation compacts itself before a
+    /// message (`JEV_AUTOCOMPACT`), or `None` when that is off.
+    pub compact_at: Option<u8>,
+    /// The next message is sent only after the conversation compacts itself.
+    pub compacts_next: bool,
     /// A report or setting sheet open over the full screen; Esc closes it.
     pub sheet: Option<OpenSheet>,
     /// An interactive view a command opened over the full screen, and when it appeared.
@@ -344,6 +489,9 @@ pub struct ProviderChip {
     pub via: Option<String>,
     /// Account credit left, for a pay-per-token provider: `$12.34 left`.
     pub credit: Option<String>,
+    /// The product this plan's allowance is shared with (`ChatGPT` for Codex on Plus, Pro and
+    /// Business), whose use also moves the meter.
+    pub shared: Option<&'static str>,
 }
 
 /// How long a footer notice stays.
@@ -370,14 +518,57 @@ impl App {
         approval.or(question).or(asking).or(self.confirm.as_ref().map(|c| c.shown_at))
     }
 
+    /// Note that this terminal has conversation `key` now (`now_ms`), last saved at
+    /// `left_ms`: when it took it up, for [`WorkerChip::away`]. A conversation that started in
+    /// this terminal was taken up when it started (its key begins with that time), so none of
+    /// its workers were away.
+    pub fn take_up(&mut self, key: &str, now_ms: u64, left_ms: Option<u64>) {
+        if self.has_taken_up(key) {
+            return;
+        }
+        let started = key.split('-').next().and_then(|ms| ms.parse::<u64>().ok());
+        let at_ms = match started {
+            Some(ms) if self.opened_ms > 0 && ms >= self.opened_ms => ms,
+            _ => now_ms,
+        };
+        self.taken_up = Some(TakenUp { key: key.to_string(), at_ms, left_ms });
+    }
+
+    /// Whether `key` is the conversation already taken up.
+    pub fn has_taken_up(&self, key: &str) -> bool {
+        self.taken_up.as_ref().is_some_and(|t| t.key == key)
+    }
+
+    /// The workers waiting on the person, most pressing first: those with a question (the one
+    /// whose rules answer soonest first), then those that ran on or finished while the
+    /// conversation was away. The worker being watched is not among them: its view already
+    /// shows its question. `ctrl t` opens the first.
+    pub fn needs_you(&self) -> Vec<Need<'_>> {
+        let watched = self.worker_view.as_ref().map(|v| v.id.as_str());
+        let others = || self.workers.iter().filter(move |w| Some(w.id.as_str()) != watched);
+        let mut asking: Vec<Need<'_>> = others().filter(|w| w.running).filter_map(|w| w.asks.as_ref().map(|q| Need::Asks(w, q))).collect();
+        asking.sort_by_key(|n| match n {
+            Need::Asks(_, q) => q.answers_in_ms.unwrap_or(u64::MAX),
+            Need::Away(..) => u64::MAX,
+        });
+        let away = others().filter(|w| !(w.running && w.asks.is_some())).filter_map(|w| w.away.map(|a| Need::Away(w, a)));
+        asking.into_iter().chain(away).collect()
+    }
+
     /// Take the workers as read at `now`, noting when each became ready to review. Workers
     /// that are gone or running again are forgotten, so a later change blinks again.
-    pub fn set_workers(&mut self, workers: Vec<WorkerChip>, now: Instant) {
+    pub fn set_workers(&mut self, mut workers: Vec<WorkerChip>, now: Instant) {
+        for w in workers.iter_mut().filter(|w| self.away_seen.contains(&w.id)) {
+            w.away = None;
+        }
         self.ready_since.retain(|id, _| workers.iter().any(|w| &w.id == id && !w.running));
         for w in workers.iter().filter(|w| !w.running) {
             self.ready_since.entry(w.id.clone()).or_insert(now);
         }
         self.workers = workers;
+        if self.team_focus.as_ref().is_some_and(|id| !self.workers.iter().any(|w| &w.id == id)) {
+            self.team_focus = None;
+        }
     }
 
     pub fn new(project: PathBuf, history: History, mode: Mode, route: String, tracked: Vec<String>) -> Self {
@@ -394,6 +585,9 @@ impl App {
             elicitation: None,
             asking: None,
             queue: VecDeque::new(),
+            after_turn: VecDeque::new(),
+            quit_after_turn: false,
+            last_answer: None,
             mode,
             route,
             ctx: CompleteCtx::default(),
@@ -411,6 +605,11 @@ impl App {
             providers: Vec::new(),
             orchestrate: false,
             workers: Vec::new(),
+            collected: Vec::new(),
+            taken_up: None,
+            opened_ms: 0,
+            away_seen: std::collections::HashSet::new(),
+            sub_agents: Vec::new(),
             ready_since: HashMap::new(),
             vim: vim::enabled_from(std::env::var("JEV_VIM").ok().as_deref()).then(Vim::default),
             keymap: Keymap::default(),
@@ -428,10 +627,22 @@ impl App {
             selection: None,
             dragging: false,
             last_press: None,
+            team_focus: None,
             worker_view: None,
+            agent_view: None,
+            agent_saved: None,
+            agent_questions: HashMap::new(),
+            agent_answered: HashMap::new(),
+            agent_preview: None,
             last_turn: None,
             last_route: None,
             context_tokens: None,
+            panel_pick: crate::app::panel_mod::PanelPick::default(),
+            panel_applied: None,
+            panel_mod: None,
+            panel_missing: None,
+            compact_at: Some(kael_session::domain::context_intelligence::DEFAULT_AT),
+            compacts_next: false,
             sheet: None,
             view: None,
             turn_started_ms: None,
@@ -496,6 +707,7 @@ impl App {
     pub fn needs_ticks(&self) -> bool {
         self.moments.busy()
             || self.working.is_some() || self.notice.is_some() || self.scroll_pending != 0 || self.workers.iter().any(|w| w.running) || self.worker_view.is_some()
+            || self.panel_mod.as_ref().is_some_and(crate::app::panel_mod::PanelMod::waiting)
     }
 
     /// Something moves between frames at `now` (a turn's meter, a notice, an eased scroll, a

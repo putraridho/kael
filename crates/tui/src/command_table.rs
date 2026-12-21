@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 64] = [
+pub const COMMANDS: [Cmd; 66] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/orchestrate", args: "[on|off]", group: Group::Model, about: "Let a planner split a big task across cheaper workers", short: "Orchestration: planner and workers", example: "/orchestrate on", hint: "on|off" },
@@ -59,6 +59,7 @@ pub const COMMANDS: [Cmd; 64] = [
     Cmd { name: "/undo", args: "", group: Group::Session, about: "Undo the file changes of the last turn", short: "Undo the last turn's file changes", example: "", hint: "" },
     Cmd { name: "/rewind", args: "[turn]", group: Group::Session, about: "Put the files back to before an earlier turn (no number: list the turns)", short: "Go back to before an earlier turn", example: "/rewind 2", hint: "[turn]" },
     Cmd { name: "/mode", args: "[ask|edit|plan|auto]", group: Group::Session, about: "Set how much the agent may do without asking (Shift-Tab cycles it)", short: "How much the agent may do unasked", example: "/mode auto", hint: "ask|edit|plan|auto" },
+    Cmd { name: "/panel", args: "[name|default]", group: Group::Session, about: "List your side panels, or pick one (`default` is the built-in); kept for the next session", short: "Pick the side panel", example: "/panel team", hint: "[name|default]" },
     Cmd { name: "/permissions", args: "[allow|remove|dir <x>]", group: Group::Session, about: "Show or change which tool calls are allowed without asking", short: "Tool calls allowed without asking", example: "/permissions allow Bash(cargo test:*)", hint: "allow|remove|dir" },
     Cmd { name: "/quit", args: "", group: Group::Session, about: "Exit (also /exit, or Ctrl-D)", short: "Quit", example: "", hint: "" },
     Cmd { name: "/compact", args: "[focus]", group: Group::Context, about: "Summarise the conversation and go on from the summary (frees context)", short: "Compact the conversation", example: "/compact keep the API decisions", hint: "[what to keep]" },
@@ -76,7 +77,7 @@ pub const COMMANDS: [Cmd; 64] = [
     Cmd { name: "/settings", args: "[files]", group: Group::Info, about: "Browse settings controls, or show file settings and profiles", short: "Settings and controls", example: "", hint: "[files]" },
     Cmd { name: "/commit", args: "[hint]", group: Group::Project, about: "Have the agent commit the changes, in this repo's message style", short: "Commit the changes", example: "/commit the parser fix", hint: "[what changed]" },
     Cmd { name: "/pr", args: "[base]", group: Group::Project, about: "Have the agent prepare (and with gh, open) a pull request", short: "Prepare a pull request", example: "/pr develop", hint: "[base branch]" },
-    Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .jev/team.json", short: "The repo's shared team rules", example: "", hint: "" },
+    Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .kael/team.json", short: "The repo's shared team rules", example: "", hint: "" },
     Cmd { name: "/profile", args: "[name]", group: Group::Session, about: "Set a permission profile: locked, careful, standard or trusted", short: "Set a permission profile", example: "/profile careful", hint: "locked|careful|standard|trusted" },
     Cmd { name: "/audit", args: "[n]", group: Group::Info, about: "Show the audit log: what was run, with which model, when", short: "What was run, with which model", example: "/audit 10", hint: "[n]" },
     Cmd { name: "/history", args: "", group: Group::Info, about: "Show turns and tokens per day", short: "Turns and tokens per day", example: "", hint: "" },
@@ -87,6 +88,7 @@ pub const COMMANDS: [Cmd; 64] = [
     Cmd { name: "/cost", args: "", group: Group::Info, about: "Show tokens and time used this session, by model (also /usage)", short: "Tokens and time used, by model", example: "", hint: "" },
     Cmd { name: "/cache", args: "", group: Group::Info, about: "Show cache hit rate per provider, when it expires, and why a turn missed", short: "Cache hit rate per provider", example: "", hint: "" },
     Cmd { name: "/worker", args: "[id]", group: Group::Info, about: "Watch a worker live: every tool call, what it returned, what it wrote (Esc goes back)", short: "Watch a worker", example: "/worker w3-1", hint: "id" },
+    Cmd { name: "/agentview", args: "[filter]", group: Group::Info, about: "Every agent and saved session on one screen, grouped by what needs you (Alt+[ and Alt+] change the layout)", short: "All agents on one screen", example: "/agentview s:needs", hint: "filter" },
     Cmd { name: "/agents", args: "", group: Group::Info, about: "Show the workers a planner handed pieces to, and their state", short: "The workers and their state", example: "", hint: "" },
     Cmd { name: "/orchestration", args: "", group: Group::Info, about: "Show whether orchestration is on and draw the turn as a flow", short: "Orchestration state and flow", example: "", hint: "" },
     Cmd { name: "/budget", args: "[usd <n> | tokens <n> | daily <cap> | allowance <n> | off]", group: Group::Info, about: "Show spend by model, paid money and subscription quota; set a hard cap on paid models or a soft subscription allowance", short: "Spend, quota and caps", example: "/budget usd 5", hint: "[usd <n>|tokens <n>|daily <cap>|allowance <n>|off]" },
@@ -94,24 +96,25 @@ pub const COMMANDS: [Cmd; 64] = [
     Cmd { name: "/failover", args: "[max-attempts all|<n> | paid-fallback on|off]", group: Group::Info, about: "Show or change how a turn fails over to another model (by default every usable one)", short: "How a turn fails over", example: "/failover paid-fallback off", hint: "[max-attempts all|<n>|paid-fallback on|off]" },
     Cmd { name: "/scoreboard", args: "", group: Group::Info, about: "Show how each provider did this session: answers, failures, speed", short: "How each provider did", example: "", hint: "" },
     Cmd { name: "/config", args: "", group: Group::Info, about: "Show the effective settings and where to change them", short: "Effective settings", example: "/config", hint: "" },
-    Cmd { name: "/providers", args: "[refresh|probe]", group: Group::Info, about: "Show what was detected and how far each provider is proven; `refresh` probes again, `probe` runs the capability check (no quota)", short: "Providers and what was detected", example: "/providers probe", hint: "[refresh|probe]" },
+    Cmd { name: "/providers", args: "[refresh|probe|<name> on|off]", group: Group::Info, about: "Show what was detected and how far each provider is proven; `refresh` probes again, `probe` runs the capability check (no quota), `<name> off` leaves a provider out of routing until `<name> on`", short: "Providers and what was detected", example: "/providers codex off", hint: "[refresh|probe|<name> on|off]" },
     Cmd { name: "/mcp", args: "[list|login <server>|add [name target]|remove <server>|reload]", group: Group::Info, about: "Browse MCP servers: status, details, log in, add, remove, reload", short: "MCP servers", example: "/mcp login lunagraph-remote", hint: "[list|login <server>|add|remove <server>|reload]" },
-    Cmd { name: "/tips", args: "", group: Group::Info, about: "Show short tips for getting more out of jev-code", short: "Tips", example: "", hint: "" },
+    Cmd { name: "/tips", args: "", group: Group::Info, about: "Show short tips for getting more out of Kael", short: "Tips", example: "", hint: "" },
     Cmd { name: "/keys", args: "", group: Group::Info, about: "Show the key cheat sheet (also ? on an empty box)", short: "Key cheat sheet", example: "", hint: "" },
     Cmd { name: "/whatsnew", args: "[all]", group: Group::Info, about: "Show what changed in this version, or in every version", short: "What changed in this version", example: "/whatsnew all", hint: "[all]" },
     Cmd { name: "/doctor", args: "", group: Group::Info, about: "Check the setup and show how to fix problems", short: "Check the setup", example: "", hint: "" },
-    Cmd { name: "/update", args: "", group: Group::Info, about: "Update jev-code to the newest version on main and reinstall it", short: "Update jev-code", example: "", hint: "" },
-    Cmd { name: "/uninstall", args: "", group: Group::Info, about: "Remove the installed jev-code programs; your settings, API key, sessions and audit log stay", short: "Uninstall jev-code", example: "", hint: "" },
+    Cmd { name: "/update", args: "", group: Group::Info, about: "Update Kael to the newest version on main and reinstall it", short: "Update Kael", example: "", hint: "" },
+    Cmd { name: "/uninstall", args: "", group: Group::Info, about: "Remove the installed Kael programs; your settings, API key, sessions and audit log stay", short: "Uninstall Kael", example: "", hint: "" },
     Cmd { name: "/terminal-setup", args: "[install]", group: Group::Info, about: "Make Shift-Enter insert a new line in your terminal", short: "Make Shift-Enter add a new line", example: "/terminal-setup install", hint: "[install]" },
 ];
 
-pub const KEYS: [(&str, &str); 20] = [
-    ("Enter", "send; while a turn runs, queue it for after the turn"),
+pub const KEYS: [(&str, &str); 21] = [
+    ("Enter", "send; while a turn runs, a message waits for it and a command runs at once"),
     ("Shift-Enter", "new line inside your message (also Alt-Enter, Ctrl-J, or \\ then Enter)"),
     ("/", "open the command menu: ↑↓ choose, Tab complete, Enter run, Esc close"),
     ("Ctrl-P", "open the command menu (on an empty box, as / does)"),
     ("Ctrl-N", "start a new session (as /new does)"),
-    ("Ctrl-T", "full screen: watch the newest worker; again to go back"),
+    ("←", "full screen, on an empty box: go to the list of workers; ↑↓ choose, Enter open, Esc back"),
+    ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
     ("@", "pick a file or folder to point the agent at"),
     ("Esc", "stop the running turn; what you typed is sent right after (queue kept)"),
     ("Ctrl-C", "stop the running turn and drop the queue; on the box, clear it; twice on an empty box to exit"),

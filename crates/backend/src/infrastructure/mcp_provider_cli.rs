@@ -8,7 +8,7 @@ use std::process::{Command, ExitStatus};
 
 use super::mcp_discovery::McpScope;
 use super::mcp_project_file::{self, McpSpec};
-use jev_shared::infrastructure::env_file;
+use kael_shared::infrastructure::env_file;
 
 /// The provider CLI that manages `scope`'s servers (`$CLAUDE_BIN` / `$CODEX_BIN` or the
 /// plain name); `None` for a scope without such a command.
@@ -114,14 +114,14 @@ pub fn add_local_command(project_dir: &Path, server: &str, spec: &McpSpec) -> Re
 
 /// Adds `server`: to the project's `.mcp.json`, or, when it carries environment values (keys,
 /// tokens), to Claude's local config through `run`, so no secret is written into the project.
-/// The person's approvals are kept in their jev-code folder. On failure nothing changes.
+/// The person's approvals are kept in their Kael folder. On failure nothing changes.
 pub fn add(
     project_dir: &Path,
     server: &str,
     spec: &McpSpec,
     run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>,
 ) -> Result<Added, String> {
-    let user = jev_approval::application::extensions::Places::from_env(project_dir).user;
+    let user = kael_approval::application::extensions::Places::from_env(project_dir).user;
     add_in(project_dir, server, spec, user.as_deref(), run)
 }
 
@@ -188,7 +188,7 @@ mod tests {
         let login = login_command(McpScope::Codex, "luna").unwrap();
         let args: Vec<_> = login.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["mcp", "login", "luna"]);
-        assert!(remove_command(McpScope::Orchestrate, Path::new("/"), "jev").unwrap_err().contains("built in"));
+        assert!(remove_command(McpScope::Orchestrate, Path::new("/"), "kael").unwrap_err().contains("built in"));
         assert!(remove_command(McpScope::Gemini, Path::new("/"), "g").unwrap_err().contains("gemini"));
         let rm = remove_command(McpScope::Claude, Path::new("/tmp"), "luna").unwrap();
         assert_eq!(rm.get_current_dir(), Some(Path::new("/tmp")));

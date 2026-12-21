@@ -2,7 +2,7 @@
 //! list, the changes grouped `BY TURN`, then the diff and the keys that act on it.
 
 use super::{render_diff, DiffOpts};
-use jev_changes::domain::diff_parse::FileDiff;
+use kael_changes::domain::diff_parse::FileDiff;
 use crate::render::changes::line_counts;
 use crate::render::look::{header, keys, list_row, section, Look};
 use crate::render::style::Style;

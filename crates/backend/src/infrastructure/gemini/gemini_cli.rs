@@ -16,8 +16,8 @@ use crate::{classify_common, Backend, Decision, ErrorKind, Event, PermissionRequ
 
 pub mod auth;
 mod command;
-pub(super) mod errors;
-pub(super) mod stream_events;
+pub(in crate::infrastructure) mod errors;
+pub(in crate::infrastructure) mod stream_events;
 
 use command::{bin_from_env, gemini_args};
 use errors::{classify_text, is_third_party_quota, reset_after};
@@ -58,8 +58,8 @@ pub struct GeminiBackend {
     pub flavor: Flavor,
     pub bin: String,
     pending: Mutex<Pending>,
-    acp: Mutex<super::acp::Acp>,
-    /// Variables the child needs that may live only in `~/.jev-router.env` (an API key),
+    acp: Mutex<crate::infrastructure::protocol::acp::Acp>,
+    /// Variables the child needs that may live only in `~/.kael.env` (an API key),
     /// which the child process would not otherwise see.
     extra_env: Vec<(String, String)>,
     /// Antigravity only: where the model's `ask_user` questions arrive (see
@@ -172,6 +172,12 @@ impl Backend for GeminiBackend {
         self.flavor == Flavor::Antigravity
     }
 
+    fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
+        if self.flavor == Flavor::Antigravity {
+            self.acp.lock().unwrap_or_else(PoisonError::into_inner).refine_capabilities(capabilities);
+        }
+    }
+
     fn take_responses(&self) -> Vec<String> {
         self.acp.lock().unwrap_or_else(PoisonError::into_inner).drain()
     }
@@ -181,7 +187,7 @@ impl Backend for GeminiBackend {
             .map(|line| line.trim_end_matches('\n').to_string())
     }
 
-    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+    fn question_response(&self, req: &kael_approval::domain::question::QuestionRequest, answers: &[kael_approval::domain::question::Answer]) -> Option<String> {
         if let Some(channel) = &self.ask {
             channel.answer(req, answers);
         }
@@ -194,6 +200,10 @@ impl Backend for GeminiBackend {
 
     fn has_side_questions(&self) -> bool {
         self.ask.is_some()
+    }
+
+    fn elicitation_response(&self, req: &crate::ElicitationRequest, answer: &crate::ElicitationAnswer) -> Option<String> {
+        self.acp.lock().unwrap_or_else(PoisonError::into_inner).elicitation_answer(req, answer)
     }
 
     /// Antigravity sets it over ACP when its session advertises an effort option; Gemini CLI has

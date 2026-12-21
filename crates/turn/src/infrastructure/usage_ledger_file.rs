@@ -1,4 +1,4 @@
-//! The usage ledger as a JSON file in the state folder, shared by every jev-code and
+//! The usage ledger as a JSON file in the state folder, shared by every Kael and
 //! `delegate_mcp` process. A change is a locked read-modify-write: the process takes an
 //! exclusive lock on `<file>.lock` (`flock`, released by the system if the process dies),
 //! reads the file, changes it, and replaces it with a rename, so a reader never sees half a
@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use jev_backend::{ProviderId, Usage};
-use jev_shared::Measurement;
+use kael_backend::{ProviderId, Usage};
+use kael_shared::Measurement;
 
 use crate::application::ports::UsageLedger;
 use crate::domain::usage_ledger::{Book, Held, Session, Spent};

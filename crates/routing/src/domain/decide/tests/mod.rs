@@ -1,11 +1,11 @@
 //! Tests for [`super`], grouped by subject. Shared fixtures live here.
 
 use super::*;
-use jev_catalog::domain::model_table as catalog;
-use jev_catalog::domain::model_table::{Billing, allowed_for, default_chain};
-use jev_judgment::domain::thresholds::MAX_HOLD;
+use kael_catalog::domain::model_table as catalog;
+use kael_catalog::domain::model_table::{Billing, allowed_for, default_chain};
+use kael_judgment::domain::thresholds::MAX_HOLD;
 use super::switch_gate::SHORT_FOLLOW_UP_WORDS;
-use jev_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
+use kael_shared::ProviderId::{Claude, Codex, DeepSeek, Gemini, Grok};
 
 mod evidence;
 mod evidence_rules;
@@ -35,7 +35,7 @@ pub(super) fn sig(task: TaskType) -> Signals {
 
 /// A cache the provider reported reading `tokens` of for `model`, ended at time 0.
 pub(super) fn warm_of(provider: ProviderId, model: &str, tokens: u64) -> WarmCache {
-    let usage = jev_shared::Usage {
+    let usage = kael_shared::Usage {
         input_tokens: tokens,
         cached_input_tokens: tokens,
         output_tokens: 1,

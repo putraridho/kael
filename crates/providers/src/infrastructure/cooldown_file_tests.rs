@@ -1,14 +1,14 @@
 use super::{CooldownFile, Cooldowns};
 use crate::application::provider_registry::disk_watch::DiskWatch;
 use crate::infrastructure::probe_facts::SystemProbes;
-use jev_shared::ProviderId;
+use kael_shared::ProviderId;
 use ProviderId::{Claude, Codex};
 
 const NOW: u64 = 1_760_000_000_000;
 
 fn never(_: &str, _: Option<&str>) -> Option<u64> { panic!("resolver must not be called") }
 fn unresolvable(_: &str, _: Option<&str>) -> Option<u64> { None }
-fn temp_dir(name: &str) -> std::path::PathBuf { jev_testkit::scratch_dir::scratch_dir("cooldown", name) }
+fn temp_dir(name: &str) -> std::path::PathBuf { kael_testkit::scratch_dir::scratch_dir("cooldown", name) }
 
 trait TestFile {
     fn load(path: &std::path::Path) -> Self;

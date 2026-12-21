@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use jev_backend::{ErrorKind, ProviderId};
+use kael_backend::{ErrorKind, ProviderId};
 
 use super::availability::{Availability, State};
 use super::login_hints::{install_hint, login_instruction};
@@ -111,7 +111,7 @@ pub fn classify(kind: &ErrorKind) -> Option<FailureClass> {
     let (rung, policy, scope) = match kind {
         ErrorKind::Auth => (Rung::Authenticated, RetryPolicy::UntilChanged, Scope::Provider),
         ErrorKind::NotEntitled => (Rung::Entitled, RetryPolicy::UntilChanged, Scope::Model),
-        ErrorKind::OutOfCredit => (Rung::Entitled, RetryPolicy::UntilChanged, Scope::Provider),
+        ErrorKind::OutOfCredit | ErrorKind::PlanExcluded => (Rung::Entitled, RetryPolicy::UntilChanged, Scope::Provider),
         ErrorKind::Unsupported => (Rung::ProtocolCompatible, RetryPolicy::UntilChanged, Scope::Provider),
         ErrorKind::UnusableHere => (Rung::ValidatedForProject, RetryPolicy::UntilChanged, Scope::Provider),
         ErrorKind::Empty | ErrorKind::Stalled => (Rung::ProtocolCompatible, RetryPolicy::Breaker, Scope::Provider),
@@ -317,6 +317,8 @@ impl Ladder {
                     (Rung::Installed, _) => seen("found".to_string()),
                     (Rung::Authenticated, State::Ready) => seen(a.detail.clone()),
                     (Rung::Authenticated, State::NotLoggedIn | State::NoKey) => RungState::Failed(Failed { rung, what: a.detail.clone(), at_ms: probed_ms, until_ms: 0 }),
+                    (Rung::Authenticated, State::NoPlan) => seen("logged in".to_string()),
+                    (Rung::Entitled, State::NoPlan) => RungState::Failed(Failed { rung, what: a.detail.clone(), at_ms: probed_ms, until_ms: 0 }),
                     (Rung::Authenticated, _) => saved(rung),
                     (Rung::Entitled, State::Ready) if a.plan.is_some() => seen(format!("plan: {}", a.plan.clone().unwrap_or_default())),
                     _ => saved(rung),

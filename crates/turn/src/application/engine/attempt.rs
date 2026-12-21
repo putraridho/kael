@@ -1,8 +1,8 @@
 //! The model chosen for one attempt, and one started attempt with what came of it.
 
-use jev_backend::{BlockedBy, McpAttachment, ModelSwap, TurnError, TurnOutcome};
-use jev_catalog::domain::model_table::ModelSpec;
-use jev_routing::domain::decide::RoutingState;
+use kael_backend::{BlockedBy, McpAttachment, ModelSwap, TurnError, TurnOutcome};
+use kael_catalog::domain::model_table::ModelSpec;
+use kael_routing::domain::decide::RoutingState;
 use crate::domain::effort::EffortFacts;
 use crate::domain::route_facts::RouteFacts;
 use crate::domain::turn_check::ToolStep;
@@ -38,7 +38,7 @@ pub(super) struct Attempt {
     pub(super) tools: Vec<String>,
     /// What it showed besides its answer (thinking, what each tool call returned, the edits),
     /// to show again when the session is reopened.
-    pub(super) seen: jev_session::domain::turn_record::TurnShown,
+    pub(super) seen: kael_session::domain::turn_record::TurnShown,
     /// The tool calls and their results in the order they came, to tell whether the turn
     /// already ran the check.
     pub(super) steps: Vec<ToolStep>,
@@ -65,14 +65,17 @@ pub(super) struct Attempt {
     /// The backend served a different model than requested (the AI Controller's swap notice).
     pub(super) swap: Option<ModelSwap>,
     /// The attempt answered, but the answer says its environment stopped it (see
-    /// [`jev_backend::domain::blocked_answer`]); another provider may do the work.
+    /// [`kael_backend::domain::blocked_answer`]); another provider may do the work.
     pub(super) blocked: Option<BlockedBy>,
     /// A blocked answer's events, not shown yet: shown if the answer is kept after all.
-    pub(super) unshown: Vec<jev_backend::Event>,
+    pub(super) unshown: Vec<kael_backend::Event>,
     /// Text of this attempt already reached the screen as it streamed.
     pub(super) shown_live: bool,
     /// The blocked answer, kept after the turn moved on, in case nothing else can do it.
     pub(super) kept_answer: Option<TurnOutcome>,
+    /// The answer's last piece, when the model wrote it in pieces with tool calls between
+    /// (see [`crate::domain::answer_segments::last_piece`]).
+    pub(super) last_piece: Option<String>,
 }
 
 impl Attempt {
@@ -87,7 +90,7 @@ impl Attempt {
     /// work. Text already streamed to the screen counts as discarded.
     pub(super) fn set_aside(&mut self, by: BlockedBy) {
         if let Ok(out) = &self.result {
-            let err = TurnError::new(jev_backend::ErrorKind::Blocked(by), out.text.clone()).with_usage(out.usage);
+            let err = TurnError::new(kael_backend::ErrorKind::Blocked(by), out.text.clone()).with_usage(out.usage);
             self.kept_answer = std::mem::replace(&mut self.result, Err(err)).ok();
             self.discarded = self.shown_live;
         }

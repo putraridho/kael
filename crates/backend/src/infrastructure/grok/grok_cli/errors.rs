@@ -44,11 +44,23 @@ fn is_self_cancel(lower: &str) -> bool {
     matches!(lower.trim().trim_end_matches('.'), "cancelled" | "canceled")
 }
 
+/// A free login's allowance for one model is used up (HTTP 429
+/// `subscription:free-usage-exhausted: You've used all the included free usage for model
+/// grok-4.7 for now. Usage resets over a rolling 24-hour window`). The login's other models
+/// still have theirs, so only this one is left out. Checked before the shared rules, which
+/// would read the 429 as a limit on all of Grok.
+fn is_free_model_exhausted(lower: &str) -> bool {
+    lower.contains("free-usage-exhausted") && lower.contains("for model")
+}
+
 pub(super) fn classify(message: &str) -> ErrorKind {
+    let lower = message.to_lowercase();
+    if is_free_model_exhausted(&lower) {
+        return ErrorKind::ModelQuota { resets_at: crate::resets_tail(message).map(Into::into) };
+    }
     if let Some(kind) = classify_common(message) {
         return kind;
     }
-    let lower = message.to_lowercase();
     if is_self_cancel(&lower) {
         ErrorKind::Stalled
     } else if is_entitlement_text(&lower) || is_unknown_model(&lower) {

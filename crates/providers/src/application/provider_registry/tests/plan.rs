@@ -1,7 +1,7 @@
 //! Plan utilization readings and their persistence.
 
 use super::*;
-use jev_backend::PlanUsage;
+use kael_backend::PlanUsage;
 
 #[test]
 fn fixture_turns_keep_supplied_account_readings() {
@@ -36,6 +36,23 @@ fn fixture_turns_keep_supplied_account_readings() {
     }
 
     #[test]
+    fn a_background_codex_reading_counts_at_once() {
+        let mut rt = runtime();
+        rt.note_plan(Codex, PlanUsage::single("43200m", 0.13, Some(1)));
+        assert_eq!(rt.plan_utilization(Codex), None, "expired saved reading is ignored");
+        *rt.codex_plan.reading.lock().unwrap() = Some(PlanUsage::single("43200m", 0.05, None));
+        assert_eq!(rt.plan_utilization(Codex), Some(0.05));
+    }
+
+    #[test]
+    fn jitera_codex_models_report_a_jitera_plan_label() {
+        let mut rt = runtime();
+        assert_eq!(rt.plan_label(Codex), None);
+        rt.avail.iter_mut().find(|a| a.provider == Codex).unwrap().models = Some(vec!["jitera".into(), "jitera-small".into()]);
+        assert_eq!(rt.plan_label(Codex).as_deref(), Some("jitera"));
+    }
+
+    #[test]
     fn new_readings_are_saved_and_a_restart_loads_them() {
         let dir = std::env::temp_dir().join(format!("jev-plan-rt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -49,3 +66,42 @@ fn fixture_turns_keep_supplied_account_readings() {
         assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+#[test]
+fn the_newest_codex_reading_counts_and_an_old_one_is_asked_again() {
+    use crate::application::provider_registry::plan::codex_reading_choice;
+    let min = 60_000;
+    let at = |u: f64, ms: u64| Some((PlanUsage::single("five_hour", u, None), ms));
+    let (newest, ask) = codex_reading_choice(at(0.2, 100 * min), at(0.3, 98 * min), 101 * min);
+    assert_eq!((newest.map(|(p, _)| p.utilization), ask), (Some(0.2), false), "a fetch a minute old beats an older session file");
+    let (newest, ask) = codex_reading_choice(at(0.2, 90 * min), at(0.3, 98 * min), 101 * min);
+    assert_eq!((newest.map(|(p, _)| p.utilization), ask), (Some(0.3), false), "a session file written since the fetch wins");
+    let (newest, ask) = codex_reading_choice(None, at(0.3, 60 * min), 101 * min);
+    assert_eq!((newest.map(|(p, _)| p.utilization), ask), (Some(0.3), true), "an hour-old reading still shows, and is asked again");
+    assert_eq!(codex_reading_choice(None, None, 101 * min), (None, true));
+}
+
+#[test]
+fn a_codex_session_file_dated_in_the_future_is_shown_but_does_not_stop_asking() {
+    use crate::application::provider_registry::plan::codex_reading_choice;
+    let min = 60_000;
+    let at = |u: f64, ms: u64| Some((PlanUsage::single("five_hour", u, None), ms));
+    let (newest, ask) = codex_reading_choice(None, at(0.3, 200 * min), 101 * min);
+    assert_eq!((newest.map(|(p, _)| p.utilization), ask), (Some(0.3), true), "shown, but its age cannot be trusted");
+    let (newest, _) = codex_reading_choice(at(0.2, 99 * min), at(0.3, 200 * min), 101 * min);
+    assert_eq!(newest.map(|(p, _)| p.utilization), Some(0.2), "a fetch with a real time wins");
+    let (newest, ask) = codex_reading_choice(at(0.2, 99 * min), at(0.3, 101 * min + 30_000), 101 * min);
+    assert_eq!((newest.map(|(p, at)| (p.utilization, at)), ask), (Some((0.3, 101 * min)), false), "half a minute ahead is a clock that rounds: read as now");
+}
+
+#[test]
+fn a_fetched_codex_reading_older_than_the_noted_one_does_not_hide_it() {
+    let mut rt = runtime();
+    *rt.codex_plan.reading.lock().unwrap() = Some(PlanUsage::single("five_hour", 0.05, None));
+    rt.codex_plan.answered_ms.store(1_000, std::sync::atomic::Ordering::Relaxed);
+    rt.note_plan(Codex, PlanUsage::single("five_hour", 0.4, None));
+    rt.codex_noted_ms = 2_000;
+    assert_eq!(rt.plan_utilization(Codex), Some(0.4));
+    rt.codex_plan.answered_ms.store(3_000, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(rt.plan_utilization(Codex), Some(0.05));
+}

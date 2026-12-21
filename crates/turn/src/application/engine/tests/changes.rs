@@ -23,7 +23,7 @@ async fn a_turn_reports_what_it_changed_and_the_engine_can_diff_and_undo_it() {
     let sum = report.changes.clone().expect("a git repo");
     let mut paths: Vec<_> = sum.files.iter().map(|f| (f.path.as_str(), f.status)).collect();
     paths.sort_by_key(|p| p.0);
-    use jev_changes::domain::file_change::ChangeStatus::{Added, Deleted, Modified};
+    use kael_changes::domain::file_change::ChangeStatus::{Added, Deleted, Modified};
     assert_eq!(paths, [("a.txt", Modified), ("b.txt", Deleted), ("new.txt", Added)], "ignored files are not changes");
     assert_eq!(r.engine.last_changes(), Some(&sum));
     let diff = r.engine.last_diff(None).unwrap();
@@ -225,4 +225,35 @@ async fn the_turns_a_rewind_took_can_go_on_in_a_fork() {
     assert_eq!((r.engine.sessions.turns(), r.engine.sessions.name()), (2, Some("work (fork)")));
     assert_eq!(repo.read("a.txt"), files, "the files stay rewound");
     assert!(!r.engine.can_restore());
+}
+
+/// A fake turn that edits a.txt while another conversation in the same folder writes
+/// theirs.txt and writes that down in the shared record (kept inside `.git` here).
+const ALONGSIDE: &str = "echo three >> a.txt; echo theirs > theirs.txt; \
+    printf '{\"ts_ms\":99999999999999,\"conversation\":\"other\",\"files\":[\"%s/theirs.txt\"]}\\n' \"$PWD\" >> .git/jev-state/claimed-changes.jsonl; \
+    printf 'FIN:edited\\n'";
+
+#[tokio::test]
+async fn files_another_conversation_changed_during_the_turn_are_not_this_turns_and_this_turns_are_written_down() {
+    let repo = Repo::new("alongside", true);
+    let mut r = tracked(&repo, &[Claude]);
+    let state = repo.0.join(".git/jev-state");
+    std::fs::create_dir_all(&state).unwrap();
+    r.engine.set_state_dir(Some(state.clone()));
+    r.script(Claude, ALONGSIDE);
+    let report = r.turn("edit things", want(TaskType::Feature)).await;
+    let sum = report.changes.clone().expect("a git repo");
+    assert_eq!(sum.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"], "theirs.txt is the other conversation's");
+    assert_eq!(sum.outside.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["theirs.txt"]);
+    assert!(sum.outside.warning().unwrap().contains("another conversation in this folder"));
+    assert!(!r.engine.last_diff(None).unwrap().contains("theirs"));
+    r.engine.undo_last().unwrap();
+    assert_eq!(repo.read("a.txt"), "one\ntwo\n");
+    assert_eq!(repo.read("theirs.txt"), "theirs\n", "an undo never touches another conversation's file");
+
+    let record = std::fs::read_to_string(state.join("claimed-changes.jsonl")).unwrap();
+    let mine = r.engine.conversation_key().unwrap();
+    let own: Vec<&str> = record.lines().filter(|l| l.contains(&format!("\"conversation\":\"{mine}\""))).collect();
+    assert_eq!(own.len(), 2, "the turn's change and the undo are both written down: {record}");
+    assert!(own.iter().all(|l| l.contains("a.txt") && !l.contains("theirs")), "{record}");
 }

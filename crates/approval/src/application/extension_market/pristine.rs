@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::manifest::{checked_path, hash_file, read_manifest};
-use super::{Manifest, MANIFEST};
+use super::{Manifest, MANIFEST, OLD_MANIFEST};
 
 pub(super) fn contains_only_manifest_files(dir: &Path, base: &Path, allowed: &BTreeSet<PathBuf>) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
@@ -45,5 +45,6 @@ pub(super) fn is_pristine_copy(dir: &Path, name: &str) -> bool {
     }
     let Ok(mut allowed) = manifest.files.keys().map(|rel| checked_path(rel)).collect::<Result<BTreeSet<_>, _>>() else { return false };
     allowed.insert(PathBuf::from(MANIFEST));
+    allowed.insert(PathBuf::from(OLD_MANIFEST));
     contains_only_manifest_files(dir, dir, &allowed) && changed_files(dir, &manifest).is_empty()
 }

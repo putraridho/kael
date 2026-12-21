@@ -1,11 +1,11 @@
 //! Claude Code's own effort limits: a managed `lockedEffortLevel`, or a `maxEffortLevel` cap
-//! in any settings file, overrides the effort jev-code passes with `--effort`.
+//! in any settings file, overrides the effort Kael passes with `--effort`.
 
 use super::{check, steps, Check, Severity};
 
 /// Claude Code's effort levels, lowest first. `max` sets no cap.
 const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-/// The highest effort jev-code ever asks Claude for; a cap at or above it changes nothing.
+/// The highest effort Kael ever asks Claude for; a cap at or above it changes nothing.
 const JEV_HIGHEST: &str = "high";
 
 /// The effort keys one Claude Code settings file sets, as found on disk.
@@ -24,14 +24,14 @@ fn rank(level: &str) -> Option<usize> {
     LEVELS.iter().position(|l| *l == level)
 }
 
-/// A lock in managed settings wins; otherwise the lowest cap below what jev-code may ask for.
+/// A lock in managed settings wins; otherwise the lowest cap below what Kael may ask for.
 pub(super) fn claude_effort_check(files: &[ClaudeEffortSettings]) -> Option<Check> {
     if let Some((file, level)) = files.iter().filter(|f| f.managed).find_map(|f| f.locked.as_deref().filter(|l| rank(l).is_some()).map(|l| (f, l))) {
         return Some(check(
             "claude-effort",
             format!("Claude Code's effort is locked at {level}"),
             Severity::Warn,
-            format!("Your organization's settings ({}) lock it, so the effort jev-code picks (/effort, auto) does not reach Claude turns.", file.source),
+            format!("Your organization's settings ({}) lock it, so the effort Kael picks (/effort, auto) does not reach Claude turns.", file.source),
             steps(&["ask your Claude Code admin to lift lockedEffortLevel if you need another level"]),
         ));
     }
@@ -46,7 +46,7 @@ pub(super) fn claude_effort_check(files: &[ClaudeEffortSettings]) -> Option<Chec
         "claude-effort",
         format!("Claude Code caps effort at {level}"),
         Severity::Info,
-        format!("{} sets maxEffortLevel, so Claude turns jev-code asks to think harder run at {level}.", file.source),
+        format!("{} sets maxEffortLevel, so Claude turns Kael asks to think harder run at {level}.", file.source),
         fix,
     ))
 }
