@@ -5,6 +5,7 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Stop and approvals never wait.** Approving, answering or stopping a turn now works at once, even after you rename or reopen the session while it runs.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
   step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
