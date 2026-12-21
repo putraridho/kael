@@ -285,7 +285,7 @@ fn commands_from_real_sessions_get_rules_or_a_reason() {
         ("cat > src/a.rs <<'EOF'\nx\nEOF", Refusal::ShellSyntax),
         (r#"grep "a$(rm x)" f"#, Refusal::ShellSyntax),
         (r#"grep "a\"; rm x; echo "b" f"#, Refusal::ShellSyntax),
-        (r#"echo "a\$(id)""#, Refusal::ShellSyntax),
+        (r#"echo "a\\$(id)""#, Refusal::ShellSyntax),
         ("echo 'a\nb' ; echo c\nrm -rf x", Refusal::TooBroad),
     ];
     for (command, why) in asked {
