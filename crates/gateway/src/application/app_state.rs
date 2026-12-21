@@ -23,8 +23,6 @@ pub struct App {
 
 /// Orchestrate mode settings (see docs/guide.md, "Orchestrate mode").
 pub struct Orch {
-    /// `JEV_ORCH=off` turns the trigger off for every session.
-    pub enabled: bool,
     /// `ORCH_TRIGGER_P`: Jev's raw `multi_part` at or above which a prompt triggers. A
     /// sequence (the `sequential` veto) never triggers, whatever the cutoff.
     pub cutoff: f64,

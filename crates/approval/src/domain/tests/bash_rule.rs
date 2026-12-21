@@ -9,6 +9,7 @@ fn safe_commands_still_get_a_narrow_rule() {
         ("ls -la", "Bash(ls:*)"),
         ("ls", "Bash(ls:*)"),
         ("grep -rn foo src", "Bash(grep:*)"),
+        ("kael-grep -i foo src", "Bash(kael-grep:*)"),
         ("cargo   build", "Bash(cargo build:*)"),
         ("/usr/bin/cargo test", "Bash(/usr/bin/cargo test:*)"),
         ("npm test", "Bash(npm test:*)"),

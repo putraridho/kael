@@ -24,8 +24,8 @@ dest="${1:-$HOME/.local/bin}"
 mods="${XDG_DATA_HOME:-$HOME/.local/share}/kael/mods"
 # Where installs from before the rename put the mod, as jev-orchestrate.
 old_mods="${XDG_DATA_HOME:-$HOME/.local/share}/jev-router/mods"
-programs="kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude"
-old_programs="jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude"
+programs="kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude kael-grep"
+old_programs="jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude jev-grep"
 
 if [ "$mode" = uninstall ]; then
   pkill -x kael-gateway 2>/dev/null || true
@@ -42,7 +42,7 @@ if [ "$mode" = uninstall ]; then
 fi
 # The `local` profile is release with incremental builds: a reinstall after a small change
 # takes seconds instead of a full optimised rebuild.
-cargo build --profile local --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp
+cargo build --profile local --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp --bin kael-grep
 # Each program is written beside its place and renamed over it, so a link left there by an
 # earlier install (kael used to point at jev-code) is replaced, not written through.
 put() {
@@ -54,6 +54,7 @@ put target/local/ask kael-ask
 put target/local/delegate_mcp kael-delegate-mcp
 put target/local/chat kael-chat
 put target/local/gateway kael-gateway
+put target/local/kael-grep kael-grep
 put scripts/kael-claude kael-claude
 set -- $programs
 for old in $old_programs; do
@@ -71,7 +72,7 @@ rm -rf "$old_mods/jev-orchestrate"
 # Restart a running gateway so it picks up the new binary.
 pkill -x kael-gateway 2>/dev/null || true
 pkill -x jev-gateway 2>/dev/null || true
-echo "installed kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway and kael-claude in $dest (each also under its older jev-* name), and the kael-orchestrate mod in $mods"
+echo "installed kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway, kael-claude and kael-grep in $dest (each also under its older jev-* name), and the kael-orchestrate mod in $mods"
 case ":$PATH:" in
   *":$dest:"*) ;;
   *) echo "note: $dest is not on your PATH; add it to run kael from anywhere" ;;

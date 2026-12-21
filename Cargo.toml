@@ -132,6 +132,12 @@ path = "src/bin/orch_tune.rs"
 name = "delegate_mcp"
 path = "src/bin/delegate_mcp.rs"
 
+[[bin]]
+name = "kael-grep"
+path = "src/bin/kael_grep.rs"
+# Tests live in `crates/shared/src/infrastructure/grep.rs`.
+test = false
+
 # Debug builds keep file and line numbers for backtraces but not variable-level debug info:
 # a cold `cargo build --all-targets` is about a quarter faster and `target/` smaller.
 [profile.dev]
