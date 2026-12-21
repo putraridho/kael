@@ -78,6 +78,16 @@ impl std::fmt::Debug for ElicitationAnswer {
 }
 
 impl ElicitationField {
+    /// The (value, label) pairs a single-choice field offers, empty for any other kind.
+    pub fn options(&self) -> Vec<(String, String)> {
+        match &self.kind {
+            FieldKind::Boolean => vec![("false".into(), "false".into()), ("true".into(), "true".into())],
+            FieldKind::Choice(v) => v.iter().map(|c| (c.clone(), c.clone())).collect(),
+            FieldKind::LabeledChoice(v) => v.iter().map(|c| (c.value.clone(), c.label.clone())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Empty optional fields are omitted. An answer must satisfy the field's scalar type
     /// and bounds; the server remains responsible for additional format validation.
     pub fn parse(&self, text: &str) -> Result<Option<ElicitationValue>, String> {

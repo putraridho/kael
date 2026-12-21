@@ -89,6 +89,15 @@ impl Elicitation {
         Some(ElicitationAnswer::Accept(content))
     }
 
+    /// A digit on a choice field selects that numbered option; false when it is not one.
+    fn pick(&mut self, digit: char) -> bool {
+        let options = self.fields()[self.field].options();
+        let Some((value, _)) = digit.to_digit(10).and_then(|n| options.get(n as usize - 1)) else { return false };
+        self.editor.set(value);
+        self.error = None;
+        true
+    }
+
     fn cycle(&mut self, forward: bool) {
         let choices = match &self.fields()[self.field].kind {
             FieldKind::Boolean => vec!["false".into(), "true".into()],
@@ -130,6 +139,7 @@ impl App {
                 let len = e.choices().len();
                 e.selected = (e.selected + if key.code == KeyCode::Up { len - 1 } else { 1 }) % len;
             }
+            KeyCode::Char(c @ '1'..='9') if e.editing() && e.pick(c) => {},
             KeyCode::Char(c) if e.editing() && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !c.is_control() => { e.editor.insert_char(c); e.error = None; }
             KeyCode::Backspace if e.editing() => e.editor.backspace(),
             KeyCode::Delete if e.editing() => e.editor.delete(),

@@ -79,11 +79,19 @@ fn card_in(e: &Elicitation, width: usize, t: Tight, th: &Theme, lk: &Look) -> (V
         let required = if field.required { "required" } else { "optional · leave blank to omit" };
         let detail = format!("{}/{} · {required}", e.field + 1, e.fields().len());
         rows.push(label(&visible(&field.title), &detail, width, lk));
-        rows.extend(t.aside(wrap_to_width(&visible(&field.description), inner).iter().map(|l| lk.secondary(l)).collect(), width));
+        rows.extend(t.aside(wrap_to_width(&visible(&field.description), inner).iter().map(|l| lk.ink(l)).collect(), width));
+        let options = field.options();
+        if !options.is_empty() {
+            let current = e.editor.text();
+            let list = options.iter().enumerate().map(|(i, (value, label))| {
+                let on = value == current;
+                let text = truncate_to_width(&format!("{} {}. {}", if on { "›" } else { " " }, i + 1, visible(label)), width);
+                if on { lk.ink(&text) } else { lk.secondary(&text) }
+            }).collect();
+            rows.extend(t.aside(list, width));
+        }
         let hint = match &field.kind {
-            FieldKind::Boolean => "true / false · ↑↓ to choose".into(),
-            FieldKind::Choice(choices) => format!("{} · ↑↓ to choose", choices.iter().map(|c| visible(c)).collect::<Vec<_>>().join(" / ")),
-            FieldKind::LabeledChoice(choices) => format!("{} · ↑↓ to choose", choices.iter().map(|c| format!("{} ({})", visible(&c.label), visible(&c.value))).collect::<Vec<_>>().join(" / ")),
+            FieldKind::Boolean | FieldKind::Choice(_) | FieldKind::LabeledChoice(_) => "↑↓ or a number to choose".into(),
             FieldKind::MultiChoice { choices, .. } => format!("{} · enter numbers separated by spaces", choices.iter().enumerate().map(|(i, c)| format!("{}: {}", i + 1, visible(&c.label))).collect::<Vec<_>>().join(" / ")),
             FieldKind::Number => "Enter a number".into(), FieldKind::Integer => "Enter a whole number".into(),
             FieldKind::Text => String::new(),
