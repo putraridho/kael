@@ -732,11 +732,18 @@ fn providers(eng: &engine::Engine) -> Vec<Provider> {
         .collect()
 }
 
+/// Each provider's plan reading as the engine itself reads it: the freshest one it has (a
+/// Codex or Antigravity reading taken during a turn before the saved one), and none whose window
+/// has reset since, so a reading from before a reset never shows as today's use.
 fn plans(eng: &engine::Engine) -> Vec<PlanRow> {
-    let mut rows: Vec<PlanRow> = eng
-        .runtime
-        .plan
-        .iter()
+    let mut providers: Vec<engine::ProviderId> = eng.runtime.plan.keys().copied().collect();
+    providers.extend([engine::ProviderId::Codex, engine::ProviderId::Gemini]);
+    providers.sort_by_key(|p| p.as_str());
+    providers.dedup();
+    let now = now_ms();
+    let mut rows: Vec<PlanRow> = providers
+        .into_iter()
+        .filter_map(|p| Some((p, eng.runtime.plan_usage(p)?)))
         .map(|(p, u)| PlanRow {
             provider: provider_name(p.as_str()),
             window: u.window.clone(),
@@ -748,6 +755,7 @@ fn plans(eng: &engine::Engine) -> Vec<PlanRow> {
                 resets_ms: o.resets_at.map(|s| s.saturating_mul(1000)),
             }),
         })
+        .filter_map(|row| row.as_of(now))
         .collect();
     rows.sort_by(|a, b| a.provider.cmp(&b.provider));
     rows

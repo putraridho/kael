@@ -183,7 +183,7 @@ impl Workspace {
             .border_1()
             .border_color(Palette::line())
             .text_color(Palette::text2())
-            .child("Ask for anything in this folder. Turnout runs on jev-code, so the terminal sees this session too.")
+            .child("Ask for anything in this folder. Turnout runs on Kael, so the terminal sees this session too.")
             .when(!self.providers.is_empty(), |d| d.child(list))
     }
 
@@ -322,9 +322,15 @@ impl Workspace {
             col = col.child(self.steps_box(index, turn, t, cx));
         }
 
-        // The answer.
-        if !turn.answer.is_empty() {
-            col = col.child(self.answer_body(index, &turn.answer, running, t, cx));
+        // The answer, shown a little more each frame while it comes in.
+        let (answer, revealing) = match self.reveal {
+            Some((i, shown)) if i == index && shown < turn.answer.len() => {
+                (turn.answer.get(..shown).unwrap_or(&turn.answer), true)
+            }
+            _ => (turn.answer.as_str(), false),
+        };
+        if !answer.is_empty() {
+            col = col.child(self.answer_body(index, answer, running || revealing, t, cx));
         }
 
         // Files it changed.
@@ -449,6 +455,7 @@ impl Workspace {
                     .steps
                     .iter()
                     .rposition(|s| s.state == StepState::Running)
+                    .filter(|&i| self.step_settled(index, i))
                 {
                     // The AI shared its plan: say where it is in that, then what it's running.
                     Some(i) if turn.plan().is_some_and(|(_, all, _)| all > 0) => {
@@ -477,14 +484,25 @@ impl Workspace {
                 },
             );
         if failed > 0 {
+            let all_moved_past = turn
+                .steps
+                .iter()
+                .enumerate()
+                .all(|(i, s)| s.state != StepState::Failed || turn.moved_past(i));
             head = head.child(
                 div()
-                    .text_color(Palette::failed())
+                    .text_color(if all_moved_past {
+                        Palette::muted()
+                    } else {
+                        Palette::failed()
+                    })
                     .child(format!("{failed} failed")),
             );
         }
         head = head.child(div().flex_1());
-        if total > turnout_core::domain::transcript::OPEN_STEPS + 1 {
+        // One expand control at a time: the folded row opens the list, and only an open list
+        // has a control up here, to fold it again.
+        if open && total > turnout_core::domain::transcript::OPEN_STEPS + 1 {
             head = head.child(
                 div()
                     .id(("toggle-steps", index))
@@ -493,7 +511,7 @@ impl Workspace {
                     .gap(t.len(4.0))
                     .cursor_pointer()
                     .hover(|s| s.text_color(Palette::text()))
-                    .child(if open { "Fold steps" } else { "Show all" })
+                    .child("Fold steps")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.open_steps.remove(&index) {
                             this.open_steps.insert(index);
@@ -505,31 +523,36 @@ impl Workspace {
         let mut rows = div().flex().flex_col().gap(t.len(2.0));
         if fold.folded > 0 {
             rows = rows.child(
-                div()
-                    .id(("folded-steps", index))
-                    .flex()
-                    .items_center()
-                    .gap(t.len(10.0))
-                    .h(t.len(28.0))
-                    .text_color(Palette::muted())
-                    .cursor_pointer()
-                    .child(Icon::Done.view(t.icon(), Palette::muted()))
-                    .child(div().flex_1().child(format!("{} steps done", fold.folded)))
-                    .child(
+                step_line(
+                    Icon::Done.view(t.icon(), Palette::muted()).into_any_element(),
+                    String::new(),
+                    div()
+                        .text_color(Palette::muted())
+                        .child(format!("{} steps done", fold.folded)),
+                    Some(
                         div()
                             .text_color(Palette::text2())
                             .hover(|s| s.text_color(Palette::text()))
-                            .child("Show"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_steps.insert(index);
-                        cx.notify();
-                    })),
+                            .child("Show")
+                            .into_any_element(),
+                    ),
+                    t,
+                )
+                .id(("folded-steps", index))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_steps.insert(index);
+                    cx.notify();
+                })),
             );
         }
         for &i in &fold.shown {
             if let Some(step) = turn.steps.get(i) {
-                rows = rows.child(step_row(i + 1, step, t));
+                rows = rows.child(enter(
+                    ("step", index * 100_000 + i),
+                    step_row(i + 1, step, turn.moved_past(i), t),
+                    0.0,
+                ));
             }
         }
         div()
@@ -601,105 +624,117 @@ fn step_label(label: &str, color: Hsla, t: Type) -> Div {
         })
 }
 
-fn step_row(number: usize, step: &Step, t: Type) -> Div {
-    let (mark, color): (gpui::AnyElement, Hsla) = match step.state {
-        StepState::Running => (
-            crate::ui::dot(Some(Palette::text().into())).into_any_element(),
-            Palette::text().into(),
-        ),
-        StepState::Done => (
-            Icon::Done
-                .view(t.icon(), Palette::muted())
-                .into_any_element(),
-            Palette::text2().into(),
-        ),
-        StepState::Failed => (
-            Icon::Failed
-                .view(t.icon(), Palette::failed())
-                .into_any_element(),
-            Palette::failed().into(),
-        ),
-    };
-    let mut line = div()
+/// One row of the step list: its mark, its number, what it did, and what sits at its right
+/// end. Every row, the folded one included, uses these same columns, so they line up.
+fn step_line(
+    mark: gpui::AnyElement,
+    number: String,
+    body: impl IntoElement,
+    trailing: Option<gpui::AnyElement>,
+    t: Type,
+) -> Div {
+    div()
         .flex()
-        .items_start()
+        .items_center()
         .gap(t.len(10.0))
         .min_h(t.len(28.0))
-        .py(t.len(4.0))
         .child(
             div()
                 .flex()
                 .flex_none()
                 .justify_center()
                 .w(t.icon())
-                .mt(px(2.0))
                 .child(mark),
         )
         .child(
             div()
                 .flex_none()
-                .w(t.len(28.0))
-                .mt(px(1.0))
+                .w(t.len(STEP_NUMBER_WIDTH))
                 .font_family(face::MONO)
                 .text_size(t.mono())
                 .text_color(Palette::faint())
-                .child(number.to_string()),
+                .child(number),
         )
-        .child(
-            div()
-                .flex_1()
+        .child(div().flex_1().min_w_0().child(body))
+        .children(trailing)
+}
+
+/// The number column's width, at the default text size.
+const STEP_NUMBER_WIDTH: f32 = 28.0;
+
+/// One step: the same row for every state, with only the mark telling them apart (a diamond while
+/// it runs, a check when done, a cross when it failed, all from the same dot glyphs). A failed step adds the last lines of its
+/// output under its words, in the same mono face, with no box; once the turn has moved past it
+/// (the AI fixed its mistake and went on) only the last line stays.
+fn step_row(number: usize, step: &Step, moved_past: bool, t: Type) -> Div {
+    let mark = match step.state {
+        StepState::Running => Icon::Running
+            .view(t.icon(), Palette::text())
+            .into_any_element(),
+        StepState::Done => Icon::Done
+            .view(t.icon(), Palette::muted())
+            .into_any_element(),
+        StepState::Failed => Icon::Failed
+            .view(t.icon(), Palette::failed())
+            .into_any_element(),
+    };
+    let words = if step.state == StepState::Running {
+        Palette::text().into()
+    } else {
+        Palette::text2().into()
+    };
+    let counts = step
+        .edit
+        .as_ref()
+        .map(|edit| counts(edit.added, edit.removed, t).into_any_element());
+    let mut row = div().flex().flex_col().child(step_line(
+        mark,
+        number.to_string(),
+        step_label(&step.label, words, t),
+        counts,
+        t,
+    ));
+    if step.state == StepState::Failed {
+        let lines = failure_lines(&step.output, if moved_past { 1 } else { 4 });
+        if !lines.is_empty() {
+            let mut out = div()
+                .flex()
+                .flex_col()
+                .ml(t.icon() + t.len(10.0) * 2.0 + t.len(STEP_NUMBER_WIDTH))
+                .pb(t.len(4.0))
                 .min_w_0()
-                .child(step_label(&step.label, color, t)),
-        );
-    if let Some(edit) = &step.edit {
-        line = line.child(counts(edit.added, edit.removed, t));
-    }
-    let mut row = div().flex().flex_col().child(line);
-    if step.state == StepState::Failed && !step.output.is_empty() {
-        row = row.child(log_block(&step.output, true, t));
+                .font_family(face::MONO)
+                .text_size(t.mono())
+                .text_color(Palette::muted());
+            let last = lines.len() - 1;
+            for (i, line) in lines.into_iter().enumerate() {
+                out = out.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(i == last && !moved_past, |d| d.text_color(Palette::failed()))
+                        .child(line),
+                );
+            }
+            row = row.child(out);
+        }
     }
     row
 }
 
-/// Command output in DM Mono on the well, red-edged when it failed.
-pub fn log_block(text: &str, failed: bool, t: Type) -> Div {
-    let mut lines = div().flex().flex_col();
-    for line in text.lines() {
-        let lower = line.trim_start().to_ascii_lowercase();
-        let color = if lower.starts_with("ok") {
-            Palette::added()
-        } else if lower.starts_with("fail")
-            || lower.contains("panicked")
-            || lower.starts_with("error")
-            || lower.contains(": failed")
-        {
-            Palette::failed()
-        } else {
-            Palette::text2()
-        };
-        lines = lines.child(
-            div()
-                .min_h(t.len(16.0))
-                .text_color(color)
-                .child(line.to_owned()),
-        );
-    }
-    div()
-        .ml(t.len(54.0))
-        .mt(t.len(4.0))
-        .px(t.len(12.0))
-        .py(t.len(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if failed {
-            Palette::failed_line()
-        } else {
-            Palette::line()
+/// The last `n` lines of a failed step's output worth reading: blank lines and the runner's own
+/// "Command exited with code 1." and "Command output:" headings left out.
+fn failure_lines(output: &str, n: usize) -> Vec<String> {
+    let kept: Vec<String> = output
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| {
+            let l = l.trim();
+            !l.is_empty() && l != "Command output:" && !l.starts_with("Command exited with code")
         })
-        .bg(Palette::chrome())
-        .font_family(face::MONO)
-        .text_size(t.mono())
-        .child(lines)
+        .map(str::to_owned)
+        .collect();
+    kept[kept.len().saturating_sub(n)..].to_vec()
 }
 
 impl Workspace {
@@ -884,10 +919,16 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
     let mut text = line.text.clone();
     // Marks can overlap (a link inside bold), so cut the text at every mark edge and give each
     // piece the styles of all the marks that cover it.
+    let fade = if cursor && !crate::theme::still() {
+        crate::prose::fading_tail(&line.text)
+    } else {
+        Vec::new()
+    };
     let mut edges: Vec<usize> = line
         .marks
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
+        .chain(fade.iter().flat_map(|(r, _)| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
     edges.dedup();
@@ -923,6 +964,14 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
                     });
                 }
             }
+        }
+        if let Some((_, alpha)) = fade
+            .iter()
+            .find(|(r, _)| r.start <= piece.start && piece.end <= r.end)
+        {
+            let base: gpui::Hsla = style.color.unwrap_or_else(|| Palette::text().into());
+            style.color = Some(base.alpha(*alpha));
+            covered = true;
         }
         if covered {
             highlights.push((piece, style));
@@ -1063,7 +1112,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut col = div().flex().flex_col().min_w_0().gap(t.len(10.0));
-        let blocks = blocks(text);
+        // While it streams, the last line can stop inside a marker (`**[QAD-204](https://lin`);
+        // close it for now so the words show, not the half-written marks.
+        let blocks = if streaming {
+            blocks(&crate::prose::closed_for_now(text))
+        } else {
+            blocks(text)
+        };
         let last = blocks.len().saturating_sub(1);
         let caret_inline =
             streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item { .. }));
@@ -1188,9 +1243,6 @@ impl Workspace {
                 Block::Image { alt, src } => self.inline_image(&alt, &src, t, cx),
             });
         }
-        if streaming && !caret_inline {
-            col = col.child(div().w(t.len(7.0)).h(t.len(16.0)).bg(Palette::text2()));
-        }
         col
     }
 }
@@ -1228,6 +1280,17 @@ fn fetch_image_to_cache(url: &str) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_step_shows_its_last_lines_without_the_runner_headings() {
+        let out = "Command exited with code 128.\n\nCommand output:\nfatal: Needed a single revision\n";
+        assert_eq!(
+            super::failure_lines(out, 4),
+            vec!["fatal: Needed a single revision".to_owned()]
+        );
+        assert_eq!(super::failure_lines("a\nb\nc", 2), vec!["b".to_owned(), "c".to_owned()]);
+        assert!(super::failure_lines("", 4).is_empty());
+    }
+
     #[test]
     fn clocks_read_like_a_stopwatch() {
         assert_eq!(super::clock(42_000), "0:42");

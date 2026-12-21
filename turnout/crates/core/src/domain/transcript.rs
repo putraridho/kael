@@ -40,9 +40,17 @@ pub struct Step {
 
 /// A step's label split for showing: what it does in plain words, and what it acted on.
 /// The engine names a step by its tool and the tool's main input ("Bash cargo test",
-/// "Read src/lib.rs"); a label that starts with no known tool comes back whole.
+/// "Read src/lib.rs"); a label that starts with no known tool comes back whole. A call to a
+/// connected tool reads as "Use" and the server and tool ("linear \u{b7} list_issues"), whether
+/// the provider names it `mcp__linear__list_issues` (Claude) or `call_mcp_tool linear
+/// list_issues` (Antigravity). Each part is one line: a long script reads as one line, cut by
+/// the view.
 pub fn step_words(label: &str) -> (String, String) {
-    let (tool, rest) = label.split_once(' ').unwrap_or((label, ""));
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (tool, rest) = label.split_once(char::is_whitespace).unwrap_or((label, ""));
+    if let Some(call) = connected_tool(tool, rest) {
+        return ("Use".to_owned(), one_line(&call));
+    }
     let verb = match tool {
         "Bash" | "Shell" | "shell" | "run_command" | "exec" | "exec_command" => "Run",
         "Read" | "read_file" | "NotebookRead" => "Read",
@@ -54,9 +62,45 @@ pub fn step_words(label: &str) -> (String, String) {
         "WebSearch" | "web_search" => "Search the web for",
         "Task" | "Agent" => "Hand off",
         "TodoWrite" | "update_plan" => return ("Update the plan".to_owned(), String::new()),
-        _ => return (label.to_owned(), String::new()),
+        _ => return (one_line(label), String::new()),
     };
-    (verb.to_owned(), rest.trim().to_owned())
+    (verb.to_owned(), one_line(rest))
+}
+
+/// "linear \u{b7} list_issues" for a call to a connected (MCP) tool, and what follows it.
+fn connected_tool(tool: &str, rest: &str) -> Option<String> {
+    let (server, name, rest) = match tool.strip_prefix("mcp__") {
+        Some(full) => {
+            let (server, name) = full.split_once("__")?;
+            (server, name, rest)
+        }
+        None if matches!(tool, "call_mcp_tool" | "mcp_tool" | "use_mcp_tool") => {
+            let mut words = rest.split_whitespace();
+            match (words.next(), words.next()) {
+                (Some(server), Some(name)) => {
+                    let after = rest.trim_start()[server.len()..].trim_start()[name.len()..].trim();
+                    (server, name, after)
+                }
+                // An older engine names no server: say so plainly.
+                _ => return Some("a connected tool".to_owned()),
+            }
+        }
+        None => return None,
+    };
+    let rest = rest.trim();
+    Some(if rest.is_empty() {
+        format!("{server} \u{b7} {name}")
+    } else {
+        format!("{server} \u{b7} {name} {rest}")
+    })
+}
+
+/// Whether an engine note only says that a tool call was allowed without asking
+/// ("\u{2713} auto-allowed \u{2026}", "\u{2713} allowed (remembered) \u{2026}"). The step list
+/// already shows the call, so the conversation leaves these out.
+pub fn is_allowed_unasked(note: &str) -> bool {
+    let note = note.trim_start();
+    note.starts_with("\u{2713} auto-allowed ") || note.starts_with("\u{2713} allowed (")
 }
 
 /// A file a step changed.
@@ -276,6 +320,7 @@ impl Turn {
                 switch.at_step = self.steps.len();
                 self.switches.push(switch);
             }
+            TurnEvent::Note(note) if is_allowed_unasked(&note) => {}
             TurnEvent::Note(note) => self.notes.push(note),
             TurnEvent::Thinking(text) => {
                 self.thinking = true;
@@ -289,6 +334,11 @@ impl Turn {
             }
             TurnEvent::StepStarted(label) => {
                 self.thinking = false;
+                // What the AI says after a step is a new paragraph, as in the saved answer and
+                // the terminal, not glued onto the sentence before the step.
+                if !self.answer.is_empty() && !self.answer.ends_with('\n') {
+                    self.answer.push_str("\n\n");
+                }
                 self.finish_running(true, String::new());
                 self.steps.push(Step {
                     label,
@@ -306,6 +356,8 @@ impl Turn {
             TurnEvent::Context { .. } | TurnEvent::Spent(_) => {}
             TurnEvent::Ended(end) => {
                 self.thinking = false;
+                let kept = self.answer.trim_end().len();
+                self.answer.truncate(kept);
                 let ok = !matches!(end, TurnEnd::Failed(_));
                 self.finish_running(ok, String::new());
                 self.took_ms = Some(now_ms.saturating_sub(self.asked_ms));
@@ -359,6 +411,14 @@ impl Turn {
         files
     }
 
+    /// Whether the turn moved past a failed step: a later step finished. Its output then
+    /// says less than it did while the turn was stuck on it.
+    pub fn moved_past(&self, index: usize) -> bool {
+        self.steps
+            .get(index + 1..)
+            .is_some_and(|later| later.iter().any(|s| s.state == StepState::Done))
+    }
+
     /// The steps that failed.
     pub fn failed_steps(&self) -> usize {
         self.steps
@@ -380,6 +440,23 @@ impl Turn {
             Some((done.parse().ok()?, all.parse().ok()?, now.to_owned()))
         })
     }
+}
+
+/// How much of an answer that is still coming in to show on the next frame, from `shown`
+/// bytes now: a few characters more each frame, and more the further behind, so a burst of text
+/// eases in over about half a second instead of landing all at once, and a steady stream reads
+/// at its own pace. Always on a character boundary; `text.len()` once caught up.
+pub fn reveal_step(text: &str, shown: usize) -> usize {
+    let mut shown = shown.min(text.len());
+    while !text.is_char_boundary(shown) {
+        shown -= 1;
+    }
+    let behind = text[shown..].chars().count();
+    let step = (behind / 8).max(2);
+    text[shown..]
+        .char_indices()
+        .nth(step)
+        .map_or(text.len(), |(i, _)| shown + i)
 }
 
 /// The last `n` lines of `text`.
@@ -442,6 +519,104 @@ mod tests {
             step_words("TodoWrite"),
             ("Update the plan".to_owned(), String::new())
         );
+    }
+
+    #[test]
+    fn a_script_reads_as_one_line() {
+        assert_eq!(
+            step_words("Bash python3 -c '\nimport json\n    print(1)'"),
+            (
+                "Run".to_owned(),
+                "python3 -c ' import json print(1)'".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn connected_tools_name_their_server_and_tool() {
+        let used = |arg: &str| ("Use".to_owned(), arg.to_owned());
+        assert_eq!(
+            step_words("call_mcp_tool linear list_issues"),
+            used("linear \u{b7} list_issues")
+        );
+        assert_eq!(
+            step_words("mcp__linear__list_issues"),
+            used("linear \u{b7} list_issues")
+        );
+        assert_eq!(
+            step_words("mcp__github__get_file src/lib.rs"),
+            used("github \u{b7} get_file src/lib.rs")
+        );
+        assert_eq!(step_words("call_mcp_tool"), used("a connected tool"));
+    }
+
+    #[test]
+    fn a_failed_step_is_moved_past_once_a_later_one_finishes() {
+        let mut turn = Turn::new("hi", vec![], 0);
+        turn.apply(TurnEvent::StepStarted("Bash python3 -c x".into()), 0);
+        turn.apply(
+            TurnEvent::StepFinished {
+                ok: false,
+                output: "SyntaxError".into(),
+            },
+            0,
+        );
+        assert!(!turn.moved_past(0));
+        turn.apply(TurnEvent::StepStarted("Bash python3 -c y".into()), 0);
+        assert!(!turn.moved_past(0), "still running");
+        turn.apply(
+            TurnEvent::StepFinished {
+                ok: true,
+                output: String::new(),
+            },
+            0,
+        );
+        assert!(turn.moved_past(0));
+    }
+
+    #[test]
+    fn a_burst_of_text_eases_in_and_catches_up() {
+        let text = "x".repeat(800);
+        let mut shown = 0;
+        let mut frames = 0;
+        while shown < text.len() {
+            let next = reveal_step(&text, shown);
+            assert!(next > shown, "always moves on");
+            shown = next;
+            frames += 1;
+        }
+        assert!((20..=60).contains(&frames), "about half a second at 60 frames: {frames}");
+        assert_eq!(reveal_step("ab", 0), 2, "a short tail shows at once");
+        assert_eq!(reveal_step("héllo wörld", 2), 4, "never inside a character");
+        assert_eq!(reveal_step("abc", 9), 3);
+    }
+
+    #[test]
+    fn text_after_a_step_starts_a_new_paragraph() {
+        let mut turn = Turn::new("hi", vec![], 0);
+        turn.apply(TurnEvent::Text("I'll read it first.".into()), 0);
+        turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 0);
+        turn.apply(TurnEvent::StepFinished { ok: true, output: String::new() }, 0);
+        turn.apply(TurnEvent::StepStarted("Read b.rs".into()), 0);
+        turn.apply(TurnEvent::Text("Eleven tests is thin.".into()), 0);
+        assert_eq!(turn.answer, "I'll read it first.\n\nEleven tests is thin.");
+        turn.apply(TurnEvent::StepStarted("Bash cargo test".into()), 0);
+        turn.apply(TurnEvent::Ended(TurnEnd::Done), 0);
+        assert_eq!(turn.answer, "I'll read it first.\n\nEleven tests is thin.", "no break left at the end");
+    }
+
+    #[test]
+    fn notes_that_a_call_was_allowed_are_left_out() {
+        let mut turn = Turn::new("hi", vec![], 0);
+        for note in [
+            "\u{2713} auto-allowed Arguments={} ServerName=linear ToolName=whoami",
+            "\u{2713} allowed (remembered) cargo test",
+            "\u{2713} allowed (CODE_ALLOWED_TOOLS) ls",
+            "Verified: tests pass",
+        ] {
+            turn.apply(TurnEvent::Note(note.into()), 0);
+        }
+        assert_eq!(turn.notes, vec!["Verified: tests pass".to_owned()]);
     }
 
     #[test]

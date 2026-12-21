@@ -102,7 +102,7 @@ pub fn two_places(place: Place, t: Type) -> Div {
         )
 }
 
-/// Opens a terminal window in `folder` running `jev-code -c`, which takes up the folder's latest
+/// Opens a terminal window in `folder` running `kael -c`, which takes up the folder's latest
 /// session. Uses `$TERMINAL` when set, then the common terminals in turn.
 pub fn open_terminal(folder: &str) -> Result<(), String> {
     use std::process::Command;
@@ -112,7 +112,7 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
     }
     let spawned = if cfg!(target_os = "macos") {
         let quoted = format!("'{}'", folder.replace('\'', r"'\''"));
-        let script = format!("cd {quoted} && jev-code -c")
+        let script = format!("cd {quoted} && kael -c")
             .replace('\\', r"\\")
             .replace('"', "\\\"");
         Command::new("osascript")
@@ -125,9 +125,7 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
             .spawn()
     } else if cfg!(target_os = "windows") {
         Command::new("cmd")
-            .args([
-                "/C", "start", "", "/D", folder, "cmd", "/K", "jev-code", "-c",
-            ])
+            .args(["/C", "start", "", "/D", folder, "cmd", "/K", "kael", "-c"])
             .spawn()
     } else {
         let named = std::env::var("TERMINAL")
@@ -153,7 +151,7 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
             .ok_or("no terminal found; set $TERMINAL to yours")?;
         Command::new(pick.0)
             .args(pick.1)
-            .args(["jev-code", "-c"])
+            .args(["kael", "-c"])
             .current_dir(dir)
             .spawn()
     };

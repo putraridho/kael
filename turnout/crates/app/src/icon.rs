@@ -32,6 +32,7 @@ pub enum Icon {
     More,
     Pin,
     Done,
+    Running,
     Failed,
     NeedsYou,
     PanelRight,
@@ -64,7 +65,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 50] = [
+    pub const ALL: [Icon; 51] = [
         Icon::Plus,
         Icon::Search,
         Icon::Attach,
@@ -87,6 +88,7 @@ impl Icon {
         Icon::More,
         Icon::Pin,
         Icon::Done,
+        Icon::Running,
         Icon::Failed,
         Icon::NeedsYou,
         Icon::PanelRight,
@@ -142,6 +144,7 @@ impl Icon {
             Icon::More => "more",
             Icon::Pin => "pin",
             Icon::Done => "done",
+            Icon::Running => "running",
             Icon::Failed => "failed",
             Icon::NeedsYou => "needs-you",
             Icon::PanelRight => "panel-right",
@@ -197,7 +200,8 @@ impl Icon {
             Icon::PanelLeft => "#######..###..###..######",
             Icon::More => "..........#.#.#..........",
             Icon::Pin => ".###..###.#####..#....#..",
-            Icon::Done => ".........#...#.#.#...#...",
+            Icon::Done => ".........##..#..##.......",
+            Icon::Running => ".......#...###...#.......",
             Icon::Failed => "#...#.#.#...#...#.#.#...#",
             Icon::NeedsYou => "..#....#....#.........#..",
             Icon::PanelRight => "######..###..###..#######",

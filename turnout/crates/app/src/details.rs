@@ -41,6 +41,16 @@ fn turns(n: u32) -> String {
     }
 }
 
+/// What the Cost fold says while folded: the tokens spent ("48k tokens"), which is what a
+/// plan counts; the time stays inside, where it is labelled. With no counts reported, the
+/// turns.
+fn cost_summary(spent: turnout_core::domain::session::Spent) -> String {
+    match spent.input.saturating_add(spent.output) {
+        0 => turns(spent.turns),
+        n => format!("{} tokens", tokens(n)),
+    }
+}
+
 /// "resets in 3h" for a time in ms since the epoch.
 pub fn resets(at_ms: u64, now: u64) -> String {
     let mins = at_ms.saturating_sub(now) / 60_000;
@@ -143,8 +153,11 @@ impl Workspace {
             );
 
         // Usage: every active model's plan, with 5h and 7d windows when reported.
+        // A reading whose window has reset since it came in is left out, as the engine does:
+        // its share is from before the reset.
+        let plans: Vec<_> = self.plans.iter().filter_map(|p| p.as_of(now)).collect();
         let mut usage = div();
-        for p in &self.plans {
+        for p in &plans {
             let id = p.provider.to_lowercase();
             let mut windows: Vec<(&str, u8, Option<u64>)> =
                 vec![(p.window.as_str(), p.used, p.resets_ms)];
@@ -208,7 +221,7 @@ impl Workspace {
             }
             usage = usage.child(block);
         }
-        if !self.plans.is_empty() {
+        if !plans.is_empty() {
             pane = pane.child(self.fold("Usage", true, String::new(), usage, t, cx));
         }
 
@@ -320,7 +333,7 @@ impl Workspace {
                     t,
                 ));
             }
-            pane = pane.child(self.fold("Cost", false, clock(spent.ms), body, t, cx));
+            pane = pane.child(self.fold("Cost", false, cost_summary(spent), body, t, cx));
         }
         pane
     }
@@ -380,6 +393,15 @@ pub(crate) fn relative_path(folder: &str, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cost_reads_as_tokens_not_as_a_time() {
+        use turnout_core::domain::session::Spent;
+        let spent = Spent { turns: 1, input: 40_000, output: 8_000, unreported: 0, ms: 28_000 };
+        assert_eq!(super::cost_summary(spent), "48k tokens");
+        let none = Spent { turns: 2, input: 0, output: 0, unreported: 2, ms: 28_000 };
+        assert_eq!(super::cost_summary(none), "2 turns");
+    }
+
     #[test]
     fn reset_times_read_short() {
         assert_eq!(super::resets(0, 10), "resets now");

@@ -48,6 +48,7 @@ pub fn activity_words(label: &str) -> String {
         "Fetch" => "Fetching",
         "Search the web for" => "Searching the web for",
         "Hand off" => "Handing off",
+        "Use" => "Using",
         "Update the plan" => return "Updating the plan".into(),
         _ => return label.to_owned(),
     };

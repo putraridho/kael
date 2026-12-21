@@ -7,6 +7,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{px, rgb, Global, Pixels, Rgba};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static STILL: AtomicBool = AtomicBool::new(false);
+
+/// Whether motion is reduced: what moves or fades changes at once instead.
+pub fn still() -> bool {
+    STILL.load(Ordering::Relaxed)
+}
+
+/// Turns reduced motion on or off for everything drawn after this.
+pub fn set_still(on: bool) {
+    STILL.store(on, Ordering::Relaxed);
+}
 
 /// Draws everything after this with the light palette, or the dark one.
 pub fn set_light(on: bool) {
@@ -188,6 +199,8 @@ pub struct Type {
     pub theme: Theme,
     /// Lists and the conversation pack tighter.
     pub compact: bool,
+    /// No easing or fading: panels, new text and scrolling change at once.
+    pub reduce_motion: bool,
 }
 
 impl Global for Type {}
