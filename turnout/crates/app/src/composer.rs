@@ -99,13 +99,15 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(if i == 0 {
                                 Palette::text()
                             } else {
                                 Palette::text2()
                             })
-                            .child(text.clone()),
+                            .child(one_line(text)),
                     )
                     .child(
                         div()
@@ -975,6 +977,22 @@ impl Workspace {
 
 /// Attachments in the message box before they go to one sideways row.
 const MANY: usize = 6;
+
+/// A queued message on one line: a newline would draw a second line outside the row's fixed height.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::one_line;
+
+    #[test]
+    fn queued_text_collapses_to_one_line() {
+        assert_eq!(one_line("a\n\nb  c\r\n d"), "a b c d");
+        assert_eq!(one_line("  "), "");
+    }
+}
 
 const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 

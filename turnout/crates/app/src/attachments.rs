@@ -350,8 +350,10 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(gpui::relative(0.72))
-                .h(gpui::relative(0.82))
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
                 .p(t.len(8.0))
                 .rounded(px(12.0))
                 .border_1()
@@ -360,6 +362,8 @@ impl Workspace {
                 .child(
                     img(PathBuf::from(&path))
                         .size_full()
+                        .min_w_0()
+                        .min_h_0()
                         .object_fit(ObjectFit::Contain),
                 ),
             Kind::Text => {
@@ -384,8 +388,9 @@ impl Workspace {
                 }
                 div()
                     .flex()
-                    .w(gpui::relative(0.72))
-                    .h(gpui::relative(0.82))
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
                     .rounded(px(12.0))
                     .overflow_hidden()
                     .border_1()
@@ -456,9 +461,14 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_1()
+                    .min_w_0()
+                    .min_h_0()
                     .h_full()
                     .items_center()
                     .justify_center()
+                    .overflow_hidden()
+                    .px(t.len(16.0))
+                    .py(t.len(12.0))
                     .child(body),
             )
             .child(side(
