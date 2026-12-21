@@ -18,8 +18,7 @@
 //! (https://api.anthropic.com), CODE_STRONG_THRESHOLD (0.85), DOWNGRADE_AFTER (2),
 //! JEV_GATEWAY_LOG (~/.local/state/kael/gateway.jsonl), JEV_USAGE_LOG
 //! (usage.jsonl), JEV_TURNS_LOG (turns.jsonl). WORKER_CHEAP_P (unset: workers never get Haiku), ORCH_REQUIRE_OPUS (on). Fable tier: JEV_FABLE (on; "off" disables),
-//! FABLE_THRESHOLD (0.90). Orchestrate mode (docs/guide.md): JEV_ORCH
-//! (on; "off" disables), ORCH_TRIGGER_P (0.70), ORCH_PLANNER (claude-opus-5-5),
+//! FABLE_THRESHOLD (0.90). Orchestrate mode (docs/guide.md): ORCH_TRIGGER_P (0.70), ORCH_PLANNER (claude-opus-5-5),
 //! JEV_ORCH_LOG (orch.jsonl). JEV_GATEWAY_MAX_INFLIGHT (32),
 //! JEV_GATEWAY_ALLOW_REMOTE (1 to allow non-loopback binding).
 
