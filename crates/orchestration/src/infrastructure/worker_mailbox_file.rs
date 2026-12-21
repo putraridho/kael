@@ -78,7 +78,7 @@ impl MailboxFiles {
 
 fn ends_a_line(f: &mut fs::File) -> bool {
     let len = f.metadata().map_or(0, |m| m.len());
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     len == 0 || (f.seek(SeekFrom::Start(len - 1)).is_ok() && f.read_exact(&mut last).is_ok() && last[0] == b'\n')
 }
 

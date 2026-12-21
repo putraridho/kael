@@ -364,7 +364,7 @@ impl Delegator {
                 } else {
                     let _ = self.forget(&id).await;
                 }
-                return Err(AttemptOutcome::Failed(AttemptFailure { id, spec, err }));
+                return Err(AttemptOutcome::Failed(Box::new(AttemptFailure { id, spec, err })));
             }
             Ok(out) => out,
         };

@@ -7,7 +7,8 @@ pub mod host;
 pub mod key_setup;
 pub mod layered_settings;
 pub mod panel_mod;
-pub mod preferences;
+/// What the last session left, kept in the state folder; shared with Turnout.
+pub use kael_turn::infrastructure::preferences;
 pub mod screen_state;
 pub mod release_update;
 pub mod self_update;

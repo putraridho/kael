@@ -78,5 +78,5 @@ pub(super) enum AttemptOutcome {
     /// The budget refused this model (a hard paid cap would be passed): try another.
     Refused { spec: &'static ModelSpec, why: String },
     /// The worker failed; [`Runtime::react`] says whether another model may try.
-    Failed(AttemptFailure),
+    Failed(Box<AttemptFailure>),
 }
