@@ -177,3 +177,14 @@ fn what_the_agent_says_before_a_tool_call_is_a_piece_of_its_own() {
         "the last piece is its own and the answer keeps every piece: {end:?}"
     );
 }
+
+#[test]
+fn a_call_to_a_connected_tool_names_its_server_and_tool() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let row = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"m","name":"call_mcp_tool",
+        "rawInput":{"ServerName":"linear","ToolName":"list_issues","Arguments":{"assignee":"me","limit":250}}})));
+    assert_eq!(row, vec![Event::Tool("call_mcp_tool linear list_issues".into())]);
+    let bare = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"n","name":"call_mcp_tool","rawInput":{"Arguments":{}}})));
+    assert_eq!(bare, vec![Event::Tool("call_mcp_tool".into())], "no server named: the name alone, as before");
+}
