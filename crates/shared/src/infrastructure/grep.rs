@@ -149,7 +149,6 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             s if s.starts_with("--max-total=") => opts.max_total = parse_usize(&s["--max-total=".len()..], "--max-total")?,
             s if s.starts_with("--max-line=") => opts.max_line_chars = parse_usize(&s["--max-line=".len()..], "--max-line")?,
             s if s.starts_with('-') && s.len() > 1 && !s.starts_with("--") => {
-                // Handle clustered short flags like -rn, -in, -ri, or -A3 / -B2 / -C2 / -m5.
                 let chars: Vec<char> = s[1..].chars().collect();
                 let mut idx = 0;
                 while idx < chars.len() {

@@ -711,6 +711,7 @@ name = "kael-shared"
 version = "1.64.0"
 dependencies = [
  "libc",
+ "regex",
  "serde",
  "serde_json",
 ]

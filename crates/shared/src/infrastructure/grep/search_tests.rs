@@ -45,8 +45,6 @@ fn pattern_opts(pattern: &str) -> GrepOptions {
     GrepOptions { pattern: pattern.to_string(), ..GrepOptions::default() }
 }
 
-// ---- glob_matches -------------------------------------------------------------------------
-
 #[test]
 fn star_matches_within_one_path_segment() {
     assert!(glob_matches("*.rs", "a.rs"));
@@ -123,8 +121,6 @@ fn globs_work_on_characters_not_bytes() {
     assert!(glob_matches("?", "é"));
 }
 
-// ---- path_allowed_by_globs ----------------------------------------------------------------
-
 fn allowed(root: &str, path: &str, globs: &[&str]) -> bool {
     let globs: Vec<String> = globs.iter().map(|g| g.to_string()).collect();
     path_allowed_by_globs(Path::new(root), Path::new(path), &globs)
@@ -177,8 +173,6 @@ fn dot_slash_roots_are_normalised() {
     assert!(!allowed(".", "./lib/a.rs", &["src/*.rs"]));
 }
 
-// ---- truncate_line / format_path ----------------------------------------------------------
-
 #[test]
 fn truncate_line_zero_means_unlimited() {
     assert_eq!(truncate_line("abcdef", 0), "abcdef");
@@ -212,8 +206,6 @@ fn format_path_strips_one_leading_dot_slash_only() {
     assert_eq!(format_path(Path::new(".hidden")), ".hidden");
 }
 
-// ---- compile_regex ------------------------------------------------------------------------
-
 #[test]
 fn fixed_strings_are_escaped() {
     let re = compile_regex(&GrepOptions { fixed_strings: true, ..pattern_opts("a.c") }).unwrap();
@@ -242,8 +234,6 @@ fn invalid_regex_error_names_the_pattern() {
     let err = compile_regex(&pattern_opts("(")).unwrap_err();
     assert!(err.contains("invalid pattern `(`"), "{err}");
 }
-
-// ---- file discovery -----------------------------------------------------------------------
 
 fn tree(dir: &Path) {
     for (name, body) in [
@@ -331,8 +321,6 @@ fn collect_files_dedupes_overlapping_roots() {
     let opts = GrepOptions { paths: vec![s.clone(), s.clone(), s.join("a.txt")], ..pattern_opts("x") };
     assert_eq!(names(&s, collect_files(&opts)), ["a.txt"]);
 }
-
-// ---- search: matching ---------------------------------------------------------------------
 
 #[test]
 fn reports_one_based_line_numbers_for_each_match() {
@@ -475,8 +463,6 @@ fn ignore_case_is_unicode_aware() {
     assert!(!search(&["école"], &s).0);
 }
 
-// ---- search: paths ------------------------------------------------------------------------
-
 #[test]
 fn a_missing_path_is_simply_no_match() {
     let s = scratch_dir("grep", "missing_path");
@@ -547,8 +533,6 @@ fn hidden_files_are_searched_by_default() {
     assert_eq!(out, ".env:1:SECRET=1\n");
 }
 
-// ---- search: git --------------------------------------------------------------------------
-
 #[test]
 fn a_gitignored_directory_is_skipped() {
     let s = scratch_dir("grep", "git_dir_rule");
@@ -592,8 +576,6 @@ fn searching_a_subdirectory_of_a_repo_stays_inside_it() {
     let (_, out) = run_opts(&opts, &s);
     assert_eq!(out, "sub/in.txt:1:needle\n");
 }
-
-// ---- search: globs ------------------------------------------------------------------------
 
 #[test]
 fn several_positive_globs_are_ored() {
@@ -648,8 +630,6 @@ fn doublestar_globs_match_files_at_the_root_and_deep_down() {
     let (_, out) = search(&["-g", "**/*.rs", "hit"], &s);
     assert_eq!(out, "a/b/c/deep.rs:1:hit\ntop.rs:1:hit\n");
 }
-
-// ---- search: caps and truncation ----------------------------------------------------------
 
 fn hit_lines(out: &str) -> usize {
     out.lines().filter(|l| l.contains(":hit")).count()
@@ -775,8 +755,6 @@ fn max_line_zero_keeps_long_lines_whole() {
     assert_eq!(out.trim_end().strip_prefix("a.txt:1:").unwrap().chars().count(), 503);
     assert!(!out.contains('…'));
 }
-
-// ---- search: context ----------------------------------------------------------------------
 
 #[test]
 fn after_context_alone() {
