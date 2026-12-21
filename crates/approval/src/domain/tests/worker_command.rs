@@ -122,6 +122,40 @@ fn a_worker_filters_a_pipe_and_enters_a_subfolder() {
 }
 
 #[test]
+fn a_worker_negates_and_groups_find_tests() {
+    for command in [
+        "find packages/editor/src/shell -type f ! -name '*.test.*' | sort",
+        "find node_modules packages -maxdepth 5 -name \"*.d.ts\" \\( -path \"*cursor*\" -o -path \"*codex*\" \\)",
+        "find . \\( -name '*.rs' -o -name '*.toml' \\) ! -path './target/*'",
+        "rg -n foo my\\ dir",
+        "rg -n \"2026-01-30|persistence_name|localStorage\\+cookie|\\$stored_person_properties\" apps/web/node_modules/posthog-js 2>/dev/null || find . -path '*posthog-js*' -maxdepth 4",
+        "rg -n \"say \\\"hi\\\" or \\`x\\` or a\\\\b\" src",
+    ] {
+        assert!(worker_may_run(command), "{command}");
+    }
+    for command in [
+        "! rm -rf src",
+        "ls && ! rm x",
+        "find . !-name x",
+        "echo !x",
+        "find . ! -name x -exec rm {} \\;",
+        "find . \\( -delete \\)",
+        "\\rm -rf src",
+        "find \\/etc -name x",
+        "find \\~ -name x",
+        "find .\\./x",
+        "ls \\\nrm x",
+        "ls \\",
+        "rg \"\\\\$HOME\" src",
+        "rg \"\\\\`id`\" src",
+        "rg \"x\\",
+        "find . ! -name x | sh",
+    ] {
+        assert!(!worker_may_run(command), "{command}");
+    }
+}
+
+#[test]
 fn a_filter_that_writes_a_file_and_a_cd_that_leaves_the_worktree_stay_refused() {
     for command in [
         "ls | sort -o out",
