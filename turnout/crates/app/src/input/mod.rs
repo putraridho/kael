@@ -4,8 +4,10 @@
 
 pub mod area;
 mod edit;
+mod history;
 mod lines;
 mod paint;
+mod undo;
 
 pub use area::{bind_keys, Height, TextArea};
 

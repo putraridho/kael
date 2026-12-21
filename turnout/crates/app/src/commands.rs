@@ -82,14 +82,48 @@ impl Workspace {
         Some((items, arg))
     }
 
-    /// ⌘K: starts a command or session search in the composer.
+    /// ⌘K: starts a command or session search in the composer. A draft there is put aside and
+    /// comes back when the menu shuts or its command has run; a "/" already typed just shows
+    /// the menu again.
     pub(crate) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.centre = Centre::Conversation;
         self.commands_hidden = false;
-        self.composer.update(cx, |a, cx| a.set_text("/", cx));
+        self.composer.update(cx, |a, cx| {
+            if !a.text().starts_with('/') {
+                a.set_aside("/", cx);
+            }
+        });
         let area = self.composer.read(cx).focus_handle(cx);
         window.focus(&area, cx);
         cx.notify();
+    }
+
+    /// Esc or a click elsewhere: shuts the command menu, and puts back the draft ⌘K set aside.
+    pub(crate) fn close_commands(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| {
+            a.bring_back(cx);
+        });
+        self.commands_hidden = true;
+        cx.notify();
+    }
+
+    /// The composer's text stopped being a command: with the "/" deleted the draft ⌘K set aside
+    /// comes back; with other words in its place, those are the draft now.
+    pub(crate) fn left_commands(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| {
+            if text.is_empty() {
+                a.bring_back(cx);
+            } else {
+                a.drop_aside();
+            }
+        });
+    }
+
+    /// After a command from the menu ran: the draft ⌘K set aside comes back.
+    fn bring_back_draft(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| {
+            a.bring_back(cx);
+        });
     }
 
     /// Moves the highlight up or down, wrapping.
@@ -134,6 +168,7 @@ impl Workspace {
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
+        self.bring_back_draft(cx);
         self.command_at = 0;
         self.open(folder, Some(key), cx);
     }
@@ -149,12 +184,14 @@ impl Workspace {
             self.composer.update(cx, |a, cx| {
                 a.take(window, cx);
             });
+            self.bring_back_draft(cx);
             self.start_rename(window, cx);
             return;
         }
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
+        self.bring_back_draft(cx);
         self.command_at = 0;
         self.notice = None;
         match action {
@@ -497,10 +534,7 @@ impl Workspace {
             .bg(Palette::surface())
             .shadow_md()
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.commands_hidden = true;
-                cx.notify();
-            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_commands(cx)))
             .child(head)
             .child(list)
             .child(foot);

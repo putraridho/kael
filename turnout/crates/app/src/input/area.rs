@@ -18,8 +18,10 @@ use gpui::{
     Style, TextRun, UTF16Selection, Window, WrappedLine,
 };
 
+use super::history::Recall;
 use super::ink::{Ink, Mode};
 use super::lines::{Lines, Rows};
+use super::undo::{EditKind, Undo as Steps};
 use super::{paint, FieldEvent};
 
 #[allow(clippy::disallowed_types, missing_docs)]
@@ -65,7 +67,9 @@ mod keys {
             Copy,
             Newline,
             Submit,
-            Escape
+            Escape,
+            Undo,
+            Redo
         ]
     );
 }
@@ -131,6 +135,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-enter", Newline, c),
         KeyBinding::new("enter", Submit, c),
         KeyBinding::new("escape", Escape, c),
+        KeyBinding::new(crate::secondary!("z"), Undo, c),
+        KeyBinding::new(crate::secondary!("shift-z"), Redo, c),
+        KeyBinding::new(crate::secondary!("y"), Redo, c),
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
@@ -188,13 +195,14 @@ pub struct TextArea {
     marks: Vec<Range<usize>>,
     /// Faint words after the text's end (the argument a command takes).
     ghost: Option<SharedString>,
-    /// Messages sent before, oldest first: Up on the first row walks back through them, as
-    /// in a terminal.
-    sent: Vec<String>,
-    /// Which of `sent` is on screen, while walking through them.
-    recalling: Option<usize>,
-    /// What was typed before the walk began, back on Down past the newest.
-    draft: String,
+    /// Messages sent before: Up on the first row walks back through them, as in a terminal,
+    /// and Down past the newest brings back what was being written.
+    recall: Recall,
+    /// What Undo and Redo go back and forth through.
+    steps: Steps,
+    /// Text put aside while the field shows something else for a moment (the command menu's
+    /// "/"), for the owner to bring back.
+    aside: Option<String>,
     /// Whether pasted files (and images) are handed to the owner instead of pasted as text.
     takes_files: bool,
     /// Files pasted and not yet collected.
@@ -240,7 +248,7 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             lines: Lines::default(),
             shown: SharedString::default(),
             placeholder: placeholder.into(),
@@ -254,9 +262,9 @@ impl TextArea {
             selecting: false,
             marks: Vec::new(),
             ghost: None,
-            sent: Vec::new(),
-            recalling: None,
-            draft: String::new(),
+            recall: Recall::default(),
+            steps: Steps::default(),
+            aside: None,
             takes_files: false,
             files: Vec::new(),
         }
@@ -275,12 +283,7 @@ impl TextArea {
 
     /// Notes a message that was sent, for Up to bring back.
     pub fn remember(&mut self, text: &str) {
-        let text = text.trim();
-        if !text.is_empty() && self.sent.last().map(String::as_str) != Some(text) {
-            self.sent.push(text.to_owned());
-        }
-        self.recalling = None;
-        self.draft.clear();
+        self.recall.remember(text);
     }
 
     /// Up on the first row or Down on the last walks through sent messages. False when the
@@ -296,24 +299,19 @@ impl TextArea {
             }
             None => (true, true),
         };
-        let (index, text) = match (down, self.recalling) {
-            (false, _) if !first || self.sent.is_empty() => return false,
-            (false, None) => {
-                self.draft = self.lines.text().to_owned();
-                let i = self.sent.len() - 1;
-                (Some(i), self.sent[i].clone())
-            }
-            (false, Some(0)) => return true,
-            (false, Some(i)) => (Some(i - 1), self.sent[i - 1].clone()),
-            (true, Some(i)) if last && i + 1 < self.sent.len() => {
-                (Some(i + 1), self.sent[i + 1].clone())
-            }
-            (true, Some(_)) if last => (None, std::mem::take(&mut self.draft)),
-            _ => return false,
+        let now = self.lines.text().to_owned();
+        let text = match down {
+            false if first => self.recall.back(&now),
+            true if last => self.recall.forward(&now),
+            _ => None,
         };
+        let Some(text) = text else {
+            // At the oldest message, Up stays put instead of moving the caret.
+            return !down && first && self.recall.walking();
+        };
+        self.steps.before(self.lines.snapshot(), EditKind::Other);
         self.lines.set(&text);
         self.changed(window, cx);
-        self.recalling = index;
         true
     }
 
@@ -325,12 +323,19 @@ impl TextArea {
     /// Takes the text out and empties the area (a message sent).
     pub fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
         let text = self.lines.take();
+        self.recall.end();
+        self.steps.clear();
         self.changed(window, cx);
         text
     }
 
-    /// Replaces the text, the caret at its end (a command picked from a key).
+    /// Replaces the text, the caret at its end (a command picked from a key). Undo brings back
+    /// what it replaced.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.lines.text().is_empty() && self.lines.text() != text {
+            self.steps.before(self.lines.snapshot(), EditKind::Other);
+        }
+        self.recall.end();
         self.lines.set(text);
         self.shown = SharedString::from(self.lines.text().to_owned());
         self.goal_x = None;
@@ -360,8 +365,47 @@ impl TextArea {
         }
     }
 
+    /// Shows `text` for a moment, putting what was written aside until [`Self::bring_back`].
+    /// Text already aside stays: the first draft is the one to keep.
+    pub fn set_aside(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.aside.is_none() && !self.lines.text().trim().is_empty() {
+            self.aside = Some(self.lines.text().to_owned());
+        }
+        self.set_text(text, cx);
+    }
+
+    /// Puts the text set aside back, in place of what is shown. False with nothing aside.
+    pub fn bring_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.aside.take() else {
+            return false;
+        };
+        self.set_text(&text, cx);
+        true
+    }
+
+    /// Forgets the text set aside: what is written now is the draft.
+    pub fn drop_aside(&mut self) {
+        self.aside = None;
+    }
+
+    /// Undo (`back`) or Redo: the text as it was before the last step, or after it again.
+    fn undo(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+        let now = self.lines.snapshot();
+        let to = if back {
+            self.steps.undo(now)
+        } else {
+            self.steps.redo(now)
+        };
+        if let Some(to) = to {
+            self.lines.restore(to);
+            self.changed(window, cx);
+        }
+    }
+
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recalling = None;
         self.shown = SharedString::from(self.lines.text().to_owned());
         self.goal_x = None;
         self.reveal = true;
@@ -376,18 +420,37 @@ impl TextArea {
         cx.notify();
     }
 
+    /// An edit of `kind` (any but typing and Backspace or Delete: [`Self::edit`]); noted for
+    /// undo when it changed something.
+    fn edit_as(
+        &mut self,
+        kind: EditKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Lines) -> bool,
+    ) {
+        if self.disabled {
+            return;
+        }
+        let was = self.lines.snapshot();
+        if edit(&mut self.lines) {
+            self.steps.before(was, kind);
+            self.changed(window, cx);
+        }
+    }
+
+    /// An edit that is a step of its own for undo (a paste, a cut, a word deleted).
     fn edit(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Lines) -> bool,
     ) {
-        if !self.disabled && edit(&mut self.lines) {
-            self.changed(window, cx);
-        }
+        self.edit_as(EditKind::Other, window, cx, edit);
     }
 
     fn step(&mut self, window: &mut Window, cx: &mut Context<Self>, step: impl FnOnce(&mut Lines)) {
+        self.steps.break_run();
         step(&mut self.lines);
         self.goal_x = None;
         self.moved(window, cx);
@@ -677,7 +740,14 @@ impl EntityInputHandler for TextArea {
         cx: &mut Context<Self>,
     ) {
         let range = range.map(|r| self.lines.range_from_utf16(&r));
-        self.edit(window, cx, |l| {
+        // A line break typed through the input method (or a paste of several words) is a step
+        // of its own; letters run together.
+        let kind = if new.chars().count() == 1 && !new.contains('\n') {
+            EditKind::Typing
+        } else {
+            EditKind::Other
+        };
+        self.edit_as(kind, window, cx, |l| {
             l.replace(range, new);
             true
         });
@@ -692,7 +762,7 @@ impl EntityInputHandler for TextArea {
         cx: &mut Context<Self>,
     ) {
         let range = range.map(|r| self.lines.range_from_utf16(&r));
-        self.edit(window, cx, |l| {
+        self.edit_as(EditKind::Typing, window, cx, |l| {
             l.replace_and_mark(range, new, selected);
             true
         });
@@ -757,8 +827,14 @@ impl Render for TextArea {
         } else {
             area.track_focus(&self.focus)
         };
-        area.on_action(cx.listener(|a, _: &Backspace, w, cx| a.edit(w, cx, Lines::backspace)))
-            .on_action(cx.listener(|a, _: &Delete, w, cx| a.edit(w, cx, Lines::delete)))
+        area.on_action(cx.listener(|a, _: &Backspace, w, cx| {
+            a.edit_as(EditKind::Deleting, w, cx, Lines::backspace)
+        }))
+            .on_action(cx.listener(|a, _: &Delete, w, cx| {
+                a.edit_as(EditKind::Deleting, w, cx, Lines::delete)
+            }))
+            .on_action(cx.listener(|a, _: &Undo, w, cx| a.undo(true, w, cx)))
+            .on_action(cx.listener(|a, _: &Redo, w, cx| a.undo(false, w, cx)))
             .on_action(cx.listener(|a, _: &DeleteWordBack, w, cx| {
                 a.edit(w, cx, |l| {
                     if !l.selected().is_empty() {

@@ -96,7 +96,30 @@ impl Page {
     }
 }
 
+/// The theme the sun and moon button switches to: the other of dark and light from the one
+/// showing now (a System theme counts as whichever the system shows).
+pub(crate) fn flipped(showing_light: bool) -> Theme {
+    if showing_light {
+        Theme::Dark
+    } else {
+        Theme::Light
+    }
+}
+
 impl Workspace {
+    /// The sun and moon button: switches between dark and light and remembers it, as Settings'
+    /// Theme does.
+    pub(crate) fn flip_theme(&mut self, cx: &mut Context<Self>) {
+        let t = Self::t(cx);
+        self.set_look(
+            Type {
+                theme: flipped(crate::theme::light()),
+                ..t
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn settings_view(
         &self,
         t: Type,
@@ -628,5 +651,11 @@ mod tests {
         assert!(t.compact);
         assert!(!t.reduce_motion);
         assert!(parse(r#"{"motion":"Reduced"}"#).reduce_motion);
+    }
+
+    #[test]
+    fn the_theme_button_flips_what_shows() {
+        assert_eq!(flipped(true), Theme::Dark);
+        assert_eq!(flipped(false), Theme::Light);
     }
 }

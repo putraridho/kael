@@ -42,6 +42,12 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A file chip or an edit step was clicked: the changes view, that file's diff in full.
+    pub(crate) fn show_file_changes(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.diff_open.insert(path.to_owned());
+        self.show_changes(cx);
+    }
+
     pub(crate) fn changes(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
         let files = self.changed_files();
         let busy = self.session.busy();
