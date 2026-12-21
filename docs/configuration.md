@@ -213,8 +213,7 @@ shell; a line in the file alone has no effect.
 ### Gateway (`kael-claude`, `kael-gateway`)
 
 Export these before starting the gateway; a running gateway keeps its startup settings.
-`KAEL_ORCH` is separate from Kael's `/orchestrate`, and the Claude mod starts with it off
-unless `KAEL_ORCH_DEFAULT` is on.
+The Claude mod starts with orchestrate mode off unless `KAEL_ORCH_DEFAULT` is on.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -223,7 +222,6 @@ unless `KAEL_ORCH_DEFAULT` is on.
 | `KAEL_GATEWAY_MAX_INFLIGHT` | `32` | Most requests in flight at once. |
 | `KAEL_GATEWAY_UPSTREAM` | `https://api.anthropic.com` | Where the gateway forwards requests. |
 | `KAEL_DELEGATE` | `on` | `off` starts `kael-claude` without the delegate tool (the MCP server `kael`). |
-| `KAEL_ORCH` | `on` | Orchestrate mode in the gateway. `off` disables it. |
 | `KAEL_ORCH_DEFAULT` | `off` | `on` starts a `kael-claude` session with orchestrate mode on. |
 | `ORCH_TRIGGER_P` | `0.70` | The gateway orchestrates a prompt Jev scores multi-part at this cutoff or above. |
 | `ORCH_PLANNER` | `claude-opus-5-5` | The gateway's planner model. |

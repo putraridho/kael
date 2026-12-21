@@ -28,12 +28,9 @@ pub(super) struct OrchCheck {
 /// submitted: should this prompt be orchestrated? Never fails the caller: if Jev is
 /// down the answer is no.
 pub(super) async fn orchestrate_check(State(app): State<Arc<App>>, Json(c): Json<OrchCheck>) -> Json<Value> {
-    if !app.orch.enabled {
-        return Json(json!({ "trigger": false, "enabled": false }));
-    }
     let words = if is_harness_message(&c.prompt) { None } else { user_words(&c.prompt) };
     let Some(words) = words else {
-        return Json(json!({ "trigger": false, "enabled": true, "skipped": "not typed" }));
+        return Json(json!({ "trigger": false, "skipped": "not typed" }));
     };
     let check = app.router.orchestration_p(&words, &c.context);
     let judgment = match tokio::time::timeout(std::time::Duration::from_secs(10), check).await {
@@ -81,7 +78,7 @@ pub(super) async fn orchestrate_check(State(app): State<Arc<App>>, Json(c): Json
     }
     Json(check_record(
         judgment.as_ref(),
-        json!({ "trigger": trigger, "enabled": true, "cutoff": app.orch.cutoff, "planner": planner, "skipped": skipped }),
+        json!({ "trigger": trigger, "cutoff": app.orch.cutoff, "planner": planner, "skipped": skipped }),
     ))
 }
 
@@ -112,11 +109,8 @@ pub(super) struct WorkerCheck {
 
 /// `POST /kael/worker`, called by the mod as the planner spawns a worker: which model
 /// does this worker's task need? `model` is null (leave the planner's choice) when
-/// orchestration is off or Jev is down. Never fails the caller.
+/// Jev is down. Never fails the caller.
 pub(super) async fn worker_check(State(app): State<Arc<App>>, Json(c): Json<WorkerCheck>) -> Json<Value> {
-    if !app.orch.enabled {
-        return Json(json!({ "model": null }));
-    }
     let (planner, prompt_id) = {
         let mut sessions = app.sessions.lock().await;
         let st = sessions.get(&c.session);

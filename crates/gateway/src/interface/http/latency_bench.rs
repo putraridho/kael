@@ -77,7 +77,7 @@ async fn latency_bench_added_time_on_a_1_5_mb_stream() {
         log_path: path("gateway.jsonl"),
         usage_path: path("usage.jsonl"),
         turns_path: path("turns.jsonl"),
-        orch: Orch { enabled: true, cutoff: 0.5, planner: MODEL_STRONG, planner_pinned: false, require_opus: true, log_path: path("orch.jsonl") },
+        orch: Orch { cutoff: 0.5, planner: MODEL_STRONG, planner_pinned: false, require_opus: true, log_path: path("orch.jsonl") },
     });
     let body = big_request();
     eprintln!("request bytes: {}", body.len());

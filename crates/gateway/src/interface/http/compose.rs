@@ -72,7 +72,6 @@ pub async fn run() -> Result<()> {
         usage_path,
         turns_path: log::path_from_env("JEV_TURNS_LOG", "turns.jsonl"),
         orch: Orch {
-            enabled: std::env::var("JEV_ORCH").map_or(true, |v| v != "off"),
             cutoff: env_f64("ORCH_TRIGGER_P", ORCH_TRIGGER_P),
             planner: Box::leak(std::env::var("ORCH_PLANNER").unwrap_or_else(|_| MODEL_STRONG.into()).into_boxed_str()),
             planner_pinned: std::env::var("ORCH_PLANNER").is_ok(),

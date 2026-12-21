@@ -178,7 +178,6 @@ strong model and carried out by Sonnet subagents. Everything else routes as abov
 - **Toggle.** `/orchestrate` toggles it for the current session; `/orchestrate on` and
   `/orchestrate off` set it. New sessions start off. The status line shows
   `orchestrate: on`, `orchestrate: off`, or `orchestrating` during a triggered turn.
-  `KAEL_ORCH=off` in the gateway's environment turns it off everywhere.
 - **Failure is a normal prompt.** If the gateway is down, slow (5 s) or Jev fails, the
   prompt goes through unchanged. Other models, slash commands and messages delivered
   into a running turn are never checked.
@@ -195,8 +194,7 @@ strong model and carried out by Sonnet subagents. Everything else routes as abov
   - A hard gateway-concurrency redesign that normal routing sent to Opus: orchestrated cost
     ~21% less and finished 35% faster (Opus planner, Sonnet workers).
     The Fable-planner and Opus-worker path is unmeasured. `cargo xtask orch-report` prices real
-    tasks. Turn it on per session with `/orchestrate on`; `KAEL_ORCH=off` in the gateway's
-    environment disables the check everywhere.
+    tasks. Turn it on per session with `/orchestrate on`.
 - **Sequences are not orchestrated.** The same Jev request also asks whether the prompt is
   a sequence of dependent steps ("run the tests, then check the report, then refactor",
   "do 1 -> 2 -> 3"); at `sequential_p` 0.70 or more the check is vetoed, because parallel
