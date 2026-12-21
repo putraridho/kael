@@ -50,6 +50,7 @@ mod persistence;
 mod review;
 mod ids_and_logs;
 mod pilot;
+mod mailbox;
 
 const PROVIDERS: [ProviderId; 5] = [Claude, DeepSeek, Codex, Gemini, Grok];
 const NOW: u64 = 1_760_000_000_000;

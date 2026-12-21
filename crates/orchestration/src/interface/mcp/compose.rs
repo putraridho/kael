@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, OnceCell};
 use tokio::task::JoinSet;
 
 use super::daemon::{self, Hello, Hosted, IdleRule, Make};
-use super::json_rpc::{handle, Server};
+use super::json_rpc::{handle, Role, Server};
 use super::lazy_delegator::{Lazy, Plan, PolicyFor};
 use super::proxy;
 use crate::application::delegator::TaskCounts;
@@ -36,9 +36,11 @@ pub(super) struct Args {
     pub(super) conversation: Option<String>,
     /// Be the daemon that hosts every planner's workers.
     pub(super) daemon: bool,
+    /// Serve only the messaging tools, as this worker.
+    pub(super) worker: Option<String>,
 }
 
-const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] | delegate_mcp --daemon";
+const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] [--worker <id>] | delegate_mcp --daemon";
 
 /// `--dir`, `--planner`, `--avoid` and `--conversation` from the command line.
 pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args> {
@@ -49,6 +51,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
             "--dir" => parsed.dir = Some(PathBuf::from(it.next().context("--dir needs a value")?)),
             "--planner" => parsed.planner = it.next().context("--planner needs a value")?,
             "--daemon" => parsed.daemon = true,
+            "--worker" => parsed.worker = Some(it.next().context("--worker needs a value")?).filter(|s| !s.is_empty()),
             "--conversation" => parsed.conversation = Some(it.next().context("--conversation needs a value")?).filter(|s| !s.is_empty()),
             "--avoid" => {
                 for pair in it.next().context("--avoid needs a value")?.split(',').filter(|p| !p.is_empty()) {
@@ -85,7 +88,7 @@ fn plan_of(hello: &Hello) -> Plan {
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
 /// state directory and the project.
 pub async fn run(policy_for: PolicyFor) -> Result<()> {
-    let Args { dir, planner, avoid, conversation, daemon } = parse_args(std::env::args().skip(1))?;
+    let Args { dir, planner, avoid, conversation, daemon, worker } = parse_args(std::env::args().skip(1))?;
     let policy_for = Arc::new(policy_for);
     let state = log::state_dir();
     if daemon {
@@ -101,7 +104,7 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
         if daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref()) {
             let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
             let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
-            let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), ..Hello::default() };
+            let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), ..Hello::default() };
             if let Some(linked) = proxy::connect(state, &hello, || proxy::start_daemon(state)).await {
                 return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
             }
@@ -111,7 +114,8 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
     if state.is_some_and(|s| has_leftovers(&s)) {
         warm(&lazy);
     }
-    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy }, Ending::FinishAll).await;
+    let role = worker.map_or(Role::Planner, Role::Worker);
+    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy.clone(), mail: lazy, role }, Ending::FinishAll).await;
     Ok(())
 }
 

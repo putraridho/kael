@@ -4,6 +4,7 @@ pub mod file_patch;
 pub mod orchestration_gate;
 pub mod recovery;
 pub mod worker;
+pub mod worker_mailbox;
 pub mod worker_part;
 pub mod worker_pick;
 pub mod worker_pilot;

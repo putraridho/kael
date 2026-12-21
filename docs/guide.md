@@ -94,7 +94,7 @@ without being routed, at most `KAEL_GATEWAY_MAX_INFLIGHT` (32) requests run at o
 non-loopback `KAEL_GATEWAY_ADDR` is refused unless `KAEL_GATEWAY_ALLOW_REMOTE=1`.
 
 **Delegate tool.** When `kael-delegate-mcp` is installed, `kael-claude` also attaches it to Claude
-Code as the MCP server `kael` (`mcp__kael__list_models`, `delegate`, `wait`, `show_diff`, `merge`, `discard`, `undo`): Claude can
+Code as the MCP server `kael` (`mcp__kael__list_models`, `delegate`, `wait`, `show_diff`, `merge`, `discard`, `undo`, and `send_message`, `read_messages`, `peers` when messaging is on): Claude can
 hand a self-contained piece of work to a worker on your other subscriptions (Codex, Antigravity,
 Grok and DeepSeek); edits run in their own git worktree and are auto-merged when the project's tests pass
 (otherwise Claude reads the diff and merges it), exactly as in `kael`
@@ -1471,6 +1471,21 @@ planner; with no planner available the turn runs normally and the
 `cargo xtask orch-report` sums them up: attempts, how each landed (tests passed,
 sent back for review, report only), failures by kind, worker models and the median time. Codex attaches the tool through `-c mcp_servers...` overrides of
 `codex app-server`.
+
+**Messages between agents (experimental).** With `send_message(to, text)`, `read_messages()` and
+`peers()`, the planner and the workers of one conversation can message each other: `to` is
+`planner` or a worker id such as `w2`, a message goes at once without waiting for a reply, and a
+read returns what arrived since the last one, each framed as another agent's words and not the
+user's instruction. A message is up to 8 KB and a sender may send 20 per conversation; an unknown
+recipient or a message to yourself is refused with the reason. Every message goes through the
+background process and is kept in a log the planner can read; `wait` tells the planner of them, and
+a message that changes a shared interface, a name or the scope must also go to the planner.
+Messages are untrusted like any worker's output and get the same secret scan and privacy policy as
+briefs. Messaging is off unless the planner's brief enables it (a swarm, or an orchestration with
+`part`s that share files), so a small task does not pay for it, and the caps bound the cost: it is a
+measured experiment, not a default. Workers on Claude Code and Codex get the tools; other CLIs get
+them where the worker's CLI takes an MCP server. [The delegate server](delegate-server.md#messages-between-agents)
+lists the details.
 
 **Workers outlive their terminal.** The `delegate_mcp` a planner starts does not run workers
 itself: it hands the planner's calls to a background process (`delegate_mcp --daemon`, started

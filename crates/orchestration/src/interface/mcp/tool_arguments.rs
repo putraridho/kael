@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use kael_backend::Effort;
 
-use super::json_rpc::Server;
+use super::json_rpc::{Role, Server};
 use crate::domain::delegation::DelegateRequest;
 
 fn optional_str(args: &Value, key: &str) -> Result<Option<String>, String> {
@@ -53,7 +53,7 @@ pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
     refuse_worker_choice(args)?;
     let effort = parse_effort(args)?;
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort })
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort, messaging: flag("messaging") })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.
@@ -121,6 +121,9 @@ fn text_result(text: impl Into<String>, is_error: bool) -> Value {
 pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, String> {
     let name = params["name"].as_str().ok_or("tools/call needs a tool `name`")?;
     let args = &params["arguments"];
+    if matches!(server.role, Role::Worker(_)) && PLANNER_ONLY.contains(&name) {
+        return Err(format!("`{name}` is the planner's tool; a worker has send_message, read_messages and peers"));
+    }
     match name {
         "list_models" => Ok(outcome(server.api.list_models().await)),
         "delegate" => Ok(outcome(server.api.start(parse_delegate(args)?).await.map(|id| started_text(&id)))),
@@ -138,8 +141,23 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
         }
         "discard" => Ok(outcome(server.api.discard(worker_id_arg(args)?).await)),
         "undo" => Ok(outcome(server.api.undo(worker_id_arg(args)?).await)),
-        other => Err(format!("unknown tool `{other}` (list_models, delegate, wait, show_diff, merge, discard, undo)")),
+        "send_message" => {
+            let to = required_str(args, "to")?;
+            let text = required_str(args, "text")?;
+            Ok(outcome(server.mail.send_message(server.role.mailbox_name().to_string(), to, text).await))
+        }
+        "read_messages" => Ok(outcome(server.mail.read_messages(server.role.mailbox_name().to_string()).await)),
+        "peers" => Ok(outcome(server.mail.peers(server.role.mailbox_name().to_string()).await)),
+        other => Err(format!("unknown tool `{other}` ({TOOL_NAMES})")),
     }
+}
+
+const TOOL_NAMES: &str = "list_models, delegate, wait, show_diff, merge, discard, undo, send_message, read_messages, peers";
+
+const PLANNER_ONLY: [&str; 7] = ["list_models", "delegate", "wait", "show_diff", "merge", "discard", "undo"];
+
+fn required_str(args: &Value, key: &str) -> Result<String, String> {
+    args[key].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from).ok_or_else(|| format!("`{key}` is required: a non-empty string"))
 }
 
 fn outcome(r: Result<String, String>) -> Value {

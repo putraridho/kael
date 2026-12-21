@@ -178,6 +178,9 @@ impl Delegator {
             let waited = timeout.map_or(String::new(), |t| format!(" after {}", kael_shared::domain::wording::human_duration(t.as_millis() as u64)));
             blocks.push(format!("Still running{waited}: {}. Call wait again to collect them.", running.join(", ")));
         }
+        if let Some(notice) = self.mail_notice().await {
+            blocks.push(notice);
+        }
         blocks.join("\n\n")
     }
 
