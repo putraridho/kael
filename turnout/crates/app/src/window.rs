@@ -2,9 +2,10 @@
 //! pane. It holds the open [`Session`] and folds the engine's [`Update`]s into it; every turn
 //! runs on jev-code's engine through the [`EngineHost`].
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -193,8 +194,12 @@ pub struct Workspace {
     pub(crate) diffs: Option<turnout_core::infrastructure::diff::Diffs>,
     /// Files whose whole diff is showing.
     pub(crate) diff_open: HashSet<String>,
-    /// Cached remote images downloaded for inline Markdown rendering.
-    pub(crate) image_cache: Arc<Mutex<HashMap<String, Option<PathBuf>>>>,
+    /// Each turn's answer read as blocks, kept between frames.
+    pub(crate) answers: RefCell<crate::answers::Answers>,
+    /// What is known of files on disk, read off the UI thread.
+    pub(crate) files: crate::file_facts::FileFacts,
+    /// Pictures from the web in answers that the person asked to load, by address.
+    pub(crate) web_images: HashMap<String, crate::web_image::WebImage>,
     /// Which of the AI's questions is showing.
     pub(crate) page: usize,
     pub(crate) notice: Option<String>,
@@ -342,7 +347,9 @@ impl Workspace {
             page: 0,
             diffs: None,
             diff_open: HashSet::new(),
-            image_cache: Arc::new(Mutex::new(HashMap::new())),
+            answers: RefCell::default(),
+            files: crate::file_facts::FileFacts::default(),
+            web_images: HashMap::new(),
             notice: None,
             scroll: ScrollHandle::new(),
             glide: None,
@@ -933,9 +940,62 @@ impl Workspace {
     /// Adds files dropped, pasted or picked to the next message, each once. Folders are
     /// skipped: only files can be attached.
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // A file attached again may have changed: read its size anew.
+        let named: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        self.files.forget(named.iter().map(String::as_str));
         if add_files(&mut self.attachments, paths) {
             cx.notify();
         }
+    }
+
+    /// Reads in the background the file facts drawing asked for, and redraws once they're in.
+    fn read_wanted_files(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.files.take_wanted();
+        if wanted.is_empty() {
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::file_facts::read(wanted) });
+        cx.spawn(async move |this, cx| {
+            let learned = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.files.learn(learned);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Fetches a picture from the web that the person asked to see, off the UI thread.
+    pub(crate) fn load_web_image(&mut self, url: String, cx: &mut Context<Self>) {
+        use crate::web_image::WebImage;
+        if matches!(
+            self.web_images.get(&url),
+            Some(WebImage::Loading | WebImage::Loaded(_))
+        ) {
+            return;
+        }
+        self.web_images.insert(url.clone(), WebImage::Loading);
+        let fetch = url.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::web_image::fetch(&fetch) });
+        cx.spawn(async move |this, cx| {
+            let got = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.web_images.insert(
+                    url,
+                    match got {
+                        Ok(path) => WebImage::Loaded(path),
+                        Err(why) => WebImage::Failed(why),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn new_session(&mut self, _: &NewSession, _: &mut Window, cx: &mut Context<Self>) {
@@ -1006,7 +1066,15 @@ impl Render for Workspace {
         let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
-            Centre::Conversation => self.conversation(t, cx).into_any_element(),
+            Centre::Conversation => {
+                self.answers.get_mut().keep_first(self.session.turns.len());
+                let read = self.answers.get_mut().reads().bytes;
+                let started = std::time::Instant::now();
+                let view = self.conversation(t, cx).into_any_element();
+                let read = self.answers.get_mut().reads().bytes - read;
+                crate::redraw::frame(started.elapsed(), read);
+                view
+            }
             Centre::Changes => self.changes(t, cx).into_any_element(),
             Centre::Settings => div().into_any_element(),
         };
@@ -1014,6 +1082,7 @@ impl Render for Workspace {
         let settings = (!self.welcome && self.centre == Centre::Settings)
             .then(|| self.settings_view(t, viewport_w, cx));
         let preview = self.preview_view(t, cx);
+        self.read_wanted_files(cx);
         div()
             .id("turnout")
             .key_context("Turnout")

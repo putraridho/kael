@@ -18,8 +18,6 @@ use crate::window::Workspace;
 const TILES: usize = 4;
 /// Chips shown in a sent message before the rest go behind the count.
 const CHIPS: usize = 3;
-/// The most of a text file the preview reads.
-const TEXT_LIMIT: u64 = 256 * 1024;
 
 /// "4:38 PM" for a moment in ms since the epoch, in the computer's own time zone.
 pub fn wall_clock(ms: u64) -> String {
@@ -44,10 +42,6 @@ fn mark(kind: Kind, path: &str) -> Icon {
         Kind::Text => Icon::FileText,
         Kind::Other => Icon::File,
     }
-}
-
-fn size_of(path: &str) -> Option<String> {
-    std::fs::metadata(path).ok().map(|m| size_label(m.len()))
 }
 
 /// A tile for a picture or a video.
@@ -85,7 +79,8 @@ fn tile(path: &str, kind: Kind, w: f32, h: f32, t: Type) -> Div {
 }
 
 /// A one-line chip for any other file; one from the session's folder goes by its path there.
-pub(crate) fn chip(path: &str, kind: Kind, folder: &str, t: Type) -> Div {
+/// `size` is the file's size once known (see [`crate::file_facts`]): drawing never reads it.
+pub(crate) fn chip(path: &str, kind: Kind, folder: &str, size: Option<u64>, t: Type) -> Div {
     let shown = label(path, folder);
     let in_folder = inside(path, folder).is_some();
     div()
@@ -113,7 +108,7 @@ pub(crate) fn chip(path: &str, kind: Kind, folder: &str, t: Type) -> Div {
                 .child(shown.to_owned()),
         )
         .children(
-            size_of(path)
+            size.map(size_label)
                 .filter(|_| kind != Kind::Folder && !in_folder)
                 .map(|s| {
                     div()
@@ -183,13 +178,19 @@ impl Workspace {
             for &i in &chips[..shown_chips] {
                 let path = paths[i].clone();
                 row = row.child(
-                    chip(&path, kind_of(&path), &self.session.folder, t)
-                        .id(("sent-chip", turn * 1000 + i))
-                        .tooltip(crate::tooltip::text(name(&path).to_owned()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.preview = Some((turn, i));
-                            cx.notify();
-                        })),
+                    chip(
+                        &path,
+                        kind_of(&path),
+                        &self.session.folder,
+                        self.files.size(&path),
+                        t,
+                    )
+                    .id(("sent-chip", turn * 1000 + i))
+                    .tooltip(crate::tooltip::text(name(&path).to_owned()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.preview = Some((turn, i));
+                        cx.notify();
+                    })),
                 );
             }
             if hidden > 0 {
@@ -251,9 +252,9 @@ impl Workspace {
                     _ => ClipboardItem::new_string(path.to_owned()),
                 }
             }
-            Kind::Text => {
-                ClipboardItem::new_string(read_text(path).unwrap_or_else(|| path.to_owned()))
-            }
+            Kind::Text => ClipboardItem::new_string(
+                crate::file_facts::read_text(path).unwrap_or_else(|| path.to_owned()),
+            ),
             _ => ClipboardItem::new_string(path.to_owned()),
         };
         cx.write_to_clipboard(item);
@@ -274,8 +275,8 @@ impl Workspace {
         let at = order.iter().position(|&j| j == i).unwrap_or(0);
 
         let mut meta = Vec::new();
-        if let Some(size) = size_of(&path).filter(|_| kind != Kind::Folder) {
-            meta.push(size);
+        if let Some(size) = self.files.size(&path).filter(|_| kind != Kind::Folder) {
+            meta.push(size_label(size));
         }
         meta.push(format!("{} of {}", at + 1, order.len()));
         let when = wall_clock(turn.asked_ms);
@@ -367,7 +368,11 @@ impl Workspace {
                         .object_fit(ObjectFit::Contain),
                 ),
             Kind::Text => {
-                let text = read_text(&path).unwrap_or_default();
+                // Read in the background the first time it opens; "Reading…" until then.
+                let text = match self.files.text(&path) {
+                    Some(text) => text.unwrap_or_default(),
+                    None => "Reading…".into(),
+                };
                 let mut lines = div()
                     .id("preview-text")
                     .flex()
@@ -560,13 +565,4 @@ impl Workspace {
                 .child(strip),
         )
     }
-}
-
-/// The start of a text file, as long as it reads as text.
-fn read_text(path: &str) -> Option<String> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    file.take(TEXT_LIMIT).read_to_end(&mut bytes).ok()?;
-    String::from_utf8(bytes).ok()
 }
