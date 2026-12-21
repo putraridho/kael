@@ -76,6 +76,7 @@ impl Engine {
     }
 
     pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
+        self.turn_route = Some(chosen.route.clone());
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);

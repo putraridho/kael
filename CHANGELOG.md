@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Each turn records why it went to its model.** The audit log's line for a turn now keeps the rule that picked the model (`first_turn`, `warm_session`, `switched`, `steered_off`, `pinned_model` and so on), what shaped the chain (a plan steered off, your accepted work, a failover), the task and Jev's confidence, and every provider's plan usage, reset time and cooldown as the router saw them at that moment. With the outcome on the same line, a good routing rule can be told from a lucky week. `/audit` names the rule on each turn. Older lines read as before.
 - **`kael-grep` (also linked as `jev-grep`) for fast, token-capped code search.** It respects `.gitignore`, skips binary files, caps matches per file and overall (`-m`, `--max-total`), and truncates long lines (`--max-line`), with a single safe `Bash(kael-grep:*)` allow rule across every provider and worker.
 - **Antigravity's calls to connected tools say which tool.** A call to an MCP server through Antigravity used to show only as `call_mcp_tool`, so a turn that read Linear five times showed five identical rows. The row now names the server and the tool, as in `call_mcp_tool linear list_issues`.
 

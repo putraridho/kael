@@ -306,7 +306,7 @@ impl Repl {
             tool_calls: 0,
             verdict: None,
         };
-        self.audit_turn(&record, &Default::default(), "", self.engine.trial_facts_between_turns());
+        self.audit_turn(&record, &Default::default(), "", self.engine.trial_facts_between_turns(), None);
     }
 
     pub(super) fn audit_event(&self, event: audit_log::Event) {
@@ -316,9 +316,9 @@ impl Repl {
         }
     }
 
-    pub(super) fn audit_turn(&self, record: &TurnRecord, quality: &kael_shared::domain::acceptance::Quality, message: &str, trial: kael_shared::domain::trial::TrialFacts) {
+    pub(super) fn audit_turn(&self, record: &TurnRecord, quality: &kael_shared::domain::acceptance::Quality, message: &str, trial: kael_shared::domain::trial::TrialFacts, route: Option<kael_shared::domain::route_note::RouteNote>) {
         if let Some(path) = self.audit_path() {
-            audit::append(&path, &audit::turn_entry_with(self.now(), &self.engine.dir().display().to_string(), audit_log::Surface::Tui, record, quality.clone(), message, trial));
+            audit::append(&path, &audit::turn_entry_with(self.now(), &self.engine.dir().display().to_string(), audit_log::Surface::Tui, record, quality.clone(), message, trial, route));
         }
     }
 
@@ -395,7 +395,7 @@ mod tests {
         let entry = |project: &str, prompt: &str| kael_shared::domain::audit::Entry {
             ts_ms: 1000,
             project: project.into(),
-            event: kael_shared::domain::audit::Event::Turn { model: "m".into(), outcome: kael_shared::domain::audit::Outcome::Answered, measurement: kael_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: prompt.into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: kael_shared::domain::audit::Surface::Tui, trial: Default::default() },
+            event: kael_shared::domain::audit::Event::Turn { model: "m".into(), outcome: kael_shared::domain::audit::Outcome::Answered, measurement: kael_shared::Measurement::Reported, elapsed_ms: 1, in_tokens: 1, out_tokens: 1, prompt: prompt.into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: kael_shared::domain::audit::Surface::Tui, trial: Default::default(), route: None },
         };
         let path = kael_turn::infrastructure::audit::path_in(&state);
         kael_turn::infrastructure::audit::append(&path, &entry("/somewhere/else", "other project prompt"));

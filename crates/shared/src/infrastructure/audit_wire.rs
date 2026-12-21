@@ -6,6 +6,7 @@ use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::domain::acceptance::{Acceptance, Quality, Rejection, Rework};
 use crate::domain::audit::{Entry, Event, Outcome, Surface, Verdict};
+use crate::domain::route_note::{QuotaSeen, RouteNote};
 use crate::domain::trial::{Arm, Judge, Override, TrialFacts};
 use crate::Measurement;
 use super::token_usage_wire::MeasurementWire;
@@ -314,6 +315,60 @@ impl From<TrialWire> for TrialFacts {
     }
 }
 
+/// A turn's route as written: `"route":{"rule":…,"task":…,"confidence":0.64,"quota":[…]}`, each
+/// empty part left out so a line stays short.
+#[derive(Serialize, Deserialize, Default)]
+struct RouteWire {
+    #[serde(default)]
+    rule: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    by: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quota: Vec<QuotaWire>,
+}
+
+/// One quota row: `{"provider":"codex","window":"five_hour","used":91,"resets_at":1766451600}`.
+#[derive(Serialize, Deserialize, Default)]
+struct QuotaWire {
+    provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resets_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cooldown_s: Option<u64>,
+}
+
+impl From<RouteNote> for RouteWire {
+    fn from(r: RouteNote) -> Self {
+        Self {
+            rule: r.rule,
+            by: r.shaped_by,
+            task: r.task,
+            confidence: r.confidence.map(|c| f64::from(c) / 100.0),
+            quota: r.quota.into_iter().map(|q| QuotaWire { provider: q.provider, window: q.window, used: q.used_pct, resets_at: q.resets_at_s, cooldown_s: q.cooldown_s }).collect(),
+        }
+    }
+}
+
+impl From<RouteWire> for RouteNote {
+    fn from(r: RouteWire) -> Self {
+        Self {
+            rule: r.rule,
+            shaped_by: r.by,
+            task: r.task,
+            confidence: r.confidence.map(crate::domain::route_note::hundredths),
+            quota: r.quota.into_iter().map(|q| QuotaSeen { provider: q.provider, window: q.window, used_pct: q.used, resets_at_s: q.resets_at, cooldown_s: q.cooldown_s }).collect(),
+        }
+    }
+}
+
 /// Written as an internally tagged enum flattened into [`EntryWire`]; read through the flat
 /// [`LineWire`] instead (see there). Built for one line and dropped, so the turn's size beside
 /// the small variants costs nothing worth a box.
@@ -346,6 +401,8 @@ enum EventWire {
         surface: SurfaceWire,
         #[serde(flatten)]
         trial: TrialWire,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<RouteWire>,
     },
     Export { path: String },
     Profile { name: String },
@@ -354,7 +411,7 @@ enum EventWire {
 impl From<Event> for EventWire {
     fn from(value: Event) -> Self {
         match value {
-            Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface, trial } => {
+            Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface, trial, route } => {
                 let reported = measurement == Measurement::Reported;
                 Self::Turn {
                     model,
@@ -372,6 +429,7 @@ impl From<Event> for EventWire {
                     why,
                     surface: surface.into(),
                     trial: trial.into(),
+                    route: route.map(Into::into),
                 }
             }
             Event::Export { path } => Self::Export { path },
@@ -383,8 +441,8 @@ impl From<Event> for EventWire {
 impl From<EventWire> for Event {
     fn from(value: EventWire) -> Self {
         match value {
-            EventWire::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface, trial } =>
-                Self::Turn { model, outcome: outcome.into(), measurement: measurement.into(), elapsed_ms, in_tokens: in_tokens.unwrap_or_default(), out_tokens: out_tokens.unwrap_or_default(), prompt, cached_tokens: cached_tokens.unwrap_or_default(), context_tokens, tool_calls, verdict: verdict.map(Into::into), quality: quality.into(), why, surface: surface.into(), trial: trial.into() },
+            EventWire::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface, trial, route } =>
+                Self::Turn { model, outcome: outcome.into(), measurement: measurement.into(), elapsed_ms, in_tokens: in_tokens.unwrap_or_default(), out_tokens: out_tokens.unwrap_or_default(), prompt, cached_tokens: cached_tokens.unwrap_or_default(), context_tokens, tool_calls, verdict: verdict.map(Into::into), quality: quality.into(), why, surface: surface.into(), trial: trial.into(), route: route.map(Into::into) },
             EventWire::Export { path } => Self::Export { path },
             EventWire::Profile { name } => Self::Profile { name },
         }
@@ -465,6 +523,8 @@ struct LineWire<'a> {
     overridden: Option<OverrideWire>,
     #[serde(default)]
     measured: Option<bool>,
+    #[serde(default)]
+    route: Option<RouteWire>,
     #[serde(borrow, default)]
     path: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
@@ -502,6 +562,7 @@ impl<'a> LineWire<'a> {
                     overridden: self.overridden,
                     measured: self.measured,
                 },
+                route: self.route,
             },
             "export" => EventWire::Export { path: need(self.path, "path")?.into_owned() },
             "profile" => EventWire::Profile { name: need(self.name, "name")?.into_owned() },
@@ -526,7 +587,7 @@ mod tests {
         Entry {
             ts_ms: 1,
             project: "/p".into(),
-            event: Event::Turn { model: "m".into(), outcome: Outcome::Answered, measurement: Measurement::Reported, elapsed_ms: 5, in_tokens: 1, out_tokens: 1, prompt: "x".into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality, why: None, surface: Surface::Tui, trial: TrialFacts::default() },
+            event: Event::Turn { model: "m".into(), outcome: Outcome::Answered, measurement: Measurement::Reported, elapsed_ms: 5, in_tokens: 1, out_tokens: 1, prompt: "x".into(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality, why: None, surface: Surface::Tui, trial: TrialFacts::default(), route: None },
         }
     }
 
@@ -558,7 +619,7 @@ mod tests {
         let Event::Turn { surface, .. } = Entry::from(serde_json::from_str::<EntryWire>(old).unwrap()).event else { panic!() };
         assert_eq!(surface, Surface::Tui);
         let Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, .. } = turn(Quality::default()).event else { panic!() };
-        let acp = Entry { ts_ms: 1, project: "/p".into(), event: Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface: Surface::Acp, trial: TrialFacts::default() } };
+        let acp = Entry { ts_ms: 1, project: "/p".into(), event: Event::Turn { model, outcome, measurement, elapsed_ms, in_tokens, out_tokens, prompt, cached_tokens, context_tokens, tool_calls, verdict, quality, why, surface: Surface::Acp, trial: TrialFacts::default(), route: None } };
         let line = serde_json::to_string(&EntryWire::from(&acp)).unwrap();
         assert!(line.contains(r#""surface":"acp""#), "{line}");
         assert_eq!(Entry::from(serde_json::from_str::<EntryWire>(&line).unwrap()), acp);

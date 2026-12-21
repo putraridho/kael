@@ -11,7 +11,7 @@ use std::cmp::Reverse;
 use super::pinned::can_serve;
 use super::switch_gate::{switch_gate, CORRECTION_P};
 use super::task::TaskSource;
-use super::{Adjustment, Choice, RouteInput, RoutingState};
+use super::{Adjustment, Choice, RouteInput, RoutingState, Rule};
 use kael_catalog::domain::model_table::{models, ModelSpec, Pick, TaskType, Tier};
 use kael_judgment::domain::thresholds::TOP_THRESHOLD;
 use kael_shared::domain::wording::human_count;
@@ -37,13 +37,13 @@ pub(super) fn sticky(
 ) -> Choice {
     let Some(cur) = current else {
         state.held = 0;
-        let why = match &state.current {
-            None => "first turn".to_string(),
-            Some((_, id)) => format!("{id} cannot serve this turn any more"),
+        let (rule, why) = match &state.current {
+            None => (Rule::FirstTurn, "first turn".to_string()),
+            Some((_, id)) => (Rule::CurrentUnavailable, format!("{id} cannot serve this turn any more")),
         };
         return match earned(best.spec, task, input) {
-            Some((spec, note)) => Choice::plain(spec, format!("{why}; {note}"), false),
-            None => Choice::plain(best.spec, why, best.dropped_tier),
+            Some((spec, note)) => Choice::plain(Rule::Earned, spec, format!("{why}; {note}"), false),
+            None => Choice::plain(rule, best.spec, why, best.dropped_tier),
         };
     };
     let against = evidence_against(input);
@@ -78,7 +78,7 @@ fn settle(
 ) -> Choice {
     let own: Vec<_> = chain.iter().copied().filter(|s| s.provider == cur.provider && can_serve(s, task, input)).collect();
     let gate = switch_gate(input, task, source);
-    let hold_within = |state: &mut RoutingState, own: &[&'static ModelSpec], note: String| {
+    let hold_within = |state: &mut RoutingState, own: &[&'static ModelSpec], kept: Rule, note: String| {
         let waits = |target: &'static ModelSpec| (!pressed).then(|| upgrade_waits(state.warm.as_ref(), input, task, source, cur, target)).flatten();
         let waiting = own.first().filter(|target| target.tier > cur.tier).and_then(|target| waits(target));
         match waiting {
@@ -86,41 +86,41 @@ fn settle(
                 state.held = 0;
                 choice
             }
-            None => hold_within(state, input, task, cur, own, note),
+            None => hold_within(state, input, task, cur, own, kept, note),
         }
     };
     if cur.tier < task.needed_tier() && !best.dropped_tier
         && gate.as_ref().is_none_or(|gate| !gate.confident && !gate.forced)
     {
         if let Some(target) = own.iter().copied().find(|spec| spec.tier >= task.needed_tier()) {
-            return hold_within(state, &[target], "task quality floor".into());
+            return hold_within(state, &[target], Rule::QualityFloor, "task quality floor".into());
         }
         state.held = 0;
-        return stay(best.spec, format!("switched from {} to meet the task quality floor", cur.provider), best.dropped_tier);
+        return stay(Rule::QualityFloor, best.spec, format!("switched from {} to meet the task quality floor", cur.provider), best.dropped_tier);
     }
     if best.spec.provider == cur.provider {
-        return hold_within(state, &own, "same provider".into());
+        return hold_within(state, &own, Rule::WarmSession, "same provider".into());
     }
     let Some(gate) = gate else {
-        return stay(cur, "same task, warm session".into(), cur.tier < task.needed_tier());
+        return stay(Rule::WarmSession, cur, "same task, warm session".into(), cur.tier < task.needed_tier());
     };
     let as_strong_here = own.first().is_some_and(|k| k.tier >= best.spec.tier);
     if !gate.confident && as_strong_here {
         let why = format!("not confident enough to switch from {} ({})", cur.provider, gate.why);
-        return hold_within(state, &own, why);
+        return hold_within(state, &own, Rule::NotConfident, why);
     }
     if !gate.forced && as_strong_here && cache::worth_keeping(state.warm.as_ref(), cur.provider, cur.id, input.now_ms) {
         let tokens = state.warm.as_ref().map_or(0, |w| w.tokens);
         let why = format!("keeping {}: its {} token cache is warm and no stronger model is on offer", cur.provider, kael_shared::domain::wording::human_count(tokens));
-        return hold_within(state, &own, why);
+        return hold_within(state, &own, Rule::WarmCache, why);
     }
     state.held = 0;
     let why = format!("switched from {} ({})", cur.provider, gate.why);
-    Choice::plain(best.spec, why, best.dropped_tier)
+    Choice::plain(Rule::Switched, best.spec, why, best.dropped_tier)
 }
 
-pub(super) fn stay(spec: &'static ModelSpec, why: String, dropped_tier: bool) -> Choice {
-    Choice::plain(spec, why, dropped_tier)
+pub(super) fn stay(rule: Rule, spec: &'static ModelSpec, why: String, dropped_tier: bool) -> Choice {
+    Choice::plain(rule, spec, why, dropped_tier)
 }
 
 /// The user's own evidence, unless they wrote the chain for this kind of work themselves.
@@ -158,7 +158,7 @@ fn upgrade_waits(
     target: &'static ModelSpec,
 ) -> Option<Choice> {
     if let Some(note) = earned_note(cur, target, task, input) {
-        return Some(Choice::plain(cur, note, false));
+        return Some(Choice::plain(Rule::Earned, cur, note, false));
     }
     let very_hard = input.signals.is_some_and(|s| s.very_hard_p >= TOP_THRESHOLD);
     let tokens = warm.filter(|_| cache::worth_keeping(warm, cur.provider, cur.id, input.now_ms)).map_or(0, |w| w.tokens);
@@ -169,6 +169,8 @@ fn upgrade_waits(
         && cur.tier >= Tier::Everyday
         && tokens >= UPGRADE_WAITS_FROM_TOKENS;
     waits.then(|| Choice {
+        rule: Rule::UpgradeWaits,
+        shaped_by: Vec::new(),
         spec: cur,
         why: format!(
             "{} takes this at full effort: its {} token cache is warm, and it moves up if the check fails or you correct it",
@@ -200,6 +202,8 @@ fn move_up(
         .min_by_key(|m| (m.tier, !on_chain(m)))?;
     state.held = 0;
     Some(Choice {
+        rule: Rule::MovedUp,
+        shaped_by: Vec::new(),
         spec: up,
         why: format!("moved up from {} after {why}", cur.id),
         dropped_tier: up.tier < task.needed_tier(),
@@ -218,6 +222,7 @@ fn hold_within(
     task: TaskType,
     cur: &'static ModelSpec,
     own: &[&'static ModelSpec],
+    kept: Rule,
     note: String,
 ) -> Choice {
     let target = own[0];
@@ -225,23 +230,23 @@ fn hold_within(
     if target.tier >= cur.tier {
         let upgrade = target.tier > cur.tier;
         state.held = 0;
-        let (spec, why) = if upgrade {
-            (target, format!("upgrade within {}", cur.provider))
+        let (rule, spec, why) = if upgrade {
+            (Rule::Upgrade, target, format!("upgrade within {}", cur.provider))
         } else {
-            (cur, format!("same task, warm session ({note})"))
+            (kept, cur, format!("same task, warm session ({note})"))
         };
-        return Choice::plain(spec, why, dropped(spec));
+        return Choice::plain(rule, spec, why, dropped(spec));
     }
     state.held += 1;
     let max_hold = crate::domain::switch_cost::downgrade_after(state.warm.as_ref(), cur, target, input.now_ms);
     if state.held < max_hold {
         let why = format!("holding {} for the cache, easier turn {}/{} (rebuild versus holding premium)", cur.id, state.held, max_hold - 1);
-        return Choice::plain(cur, why, dropped(cur));
+        return Choice::plain(Rule::HeldForCache, cur, why, dropped(cur));
     }
     state.held = 0;
     let spec = one_step_down(cur, target, own);
     let why = format!("stepped down after {} easier turns", max_hold - 1);
-    Choice::plain(spec, why, dropped(spec))
+    Choice::plain(Rule::SteppedDown, spec, why, dropped(spec))
 }
 
 /// The highest-tier entry of `own` that is still below `cur`: one step down, never

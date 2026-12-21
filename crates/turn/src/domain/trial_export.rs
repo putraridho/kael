@@ -262,6 +262,7 @@ mod tests {
                 why: Some("SECRET reason".into()),
                 surface: Surface::Tui,
                 trial,
+                route: None,
             },
         }
     }

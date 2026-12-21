@@ -204,7 +204,7 @@ mod tests {
     use kael_shared::domain::acceptance::{Acceptance, Quality, Rejection, Rework};
 
     fn turn(model: &str, outcome: Outcome, ms: u64, out: u64) -> Entry {
-        Entry { ts_ms: 0, project: "/p".into(), event: Event::Turn { model: model.into(), outcome, measurement: kael_shared::Measurement::Reported, elapsed_ms: ms, in_tokens: 1, out_tokens: out, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: Default::default(), trial: Default::default() } }
+        Entry { ts_ms: 0, project: "/p".into(), event: Event::Turn { model: model.into(), outcome, measurement: kael_shared::Measurement::Reported, elapsed_ms: ms, in_tokens: 1, out_tokens: out, prompt: String::new(), cached_tokens: 0, context_tokens: 0, tool_calls: 0, verdict: None, quality: Default::default(), why: None, surface: Default::default(), trial: Default::default(), route: None } }
     }
 
     #[test]
