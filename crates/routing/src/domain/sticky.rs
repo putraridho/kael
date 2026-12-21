@@ -2,6 +2,7 @@
 
 use kael_judgment::domain::thresholds::MAX_HOLD;
 use kael_judgment::domain::want::CodeWant;
+use crate::domain::decide::Rule;
 
 /// Session stickiness for code-mode tiers. Prompt caches are per model, so a
 /// switch rebuilds the whole context cache: upgrade at once, but step down (one
@@ -19,35 +20,41 @@ impl Sticky {
     /// The tier for this turn given Jev's `want`. Callers set `tier` once the
     /// turn runs on it.
     pub fn decide(&mut self, w: &CodeWant, downgrade_after: u32) -> (usize, String) {
+        let (tier, reason, _) = self.decide_with_rule(w, downgrade_after);
+        (tier, reason)
+    }
+
+    /// [`Sticky::decide`] and the rule that picked the tier, for the turn's record.
+    pub fn decide_with_rule(&mut self, w: &CodeWant, downgrade_after: u32) -> (usize, String, Rule) {
         let Some(cur) = self.tier else {
-            return (w.tier, w.reason.clone());
+            return (w.tier, w.reason.clone(), Rule::FirstTurn);
         };
         if w.tier > cur {
             self.lower_streak = 0;
             self.held = 0;
-            return (w.tier, format!("upgrade: {}", w.reason));
+            return (w.tier, format!("upgrade: {}", w.reason), Rule::Upgrade);
         }
         if w.tier == cur {
             self.lower_streak = 0;
             self.held = 0;
-            return (cur, format!("stay (warm cache): {}", w.reason));
+            return (cur, format!("stay (warm cache): {}", w.reason), Rule::WarmSession);
         }
         self.held += 1;
         if self.held >= MAX_HOLD && cur > 1 {
             self.lower_streak = 0;
             self.held = 0;
-            return (cur - 1, format!("downgrade after holding {MAX_HOLD} easier turns: {}", w.reason));
+            return (cur - 1, format!("downgrade after holding {MAX_HOLD} easier turns: {}", w.reason), Rule::SteppedDown);
         }
         if !w.confident {
-            return (cur, format!("stay (warm cache): {}", w.reason));
+            return (cur, format!("stay (warm cache): {}", w.reason), Rule::HeldForCache);
         }
         self.lower_streak += 1;
         if self.lower_streak >= downgrade_after {
             self.lower_streak = 0;
             self.held = 0;
-            return ((cur - 1).max(1), format!("downgrade after {downgrade_after} easier turns: {}", w.reason));
+            return ((cur - 1).max(1), format!("downgrade after {downgrade_after} easier turns: {}", w.reason), Rule::SteppedDown);
         }
-        (cur, format!("stay ({}/{} toward downgrade): {}", self.lower_streak, downgrade_after, w.reason))
+        (cur, format!("stay ({}/{} toward downgrade): {}", self.lower_streak, downgrade_after, w.reason), Rule::HeldForCache)
     }
 }
 
@@ -58,6 +65,18 @@ mod tests {
 
     fn want(tier: usize, confident: bool) -> CodeWant {
         CodeWant { tier, confident, reason: String::new(), signals: JevSignals::default() }
+    }
+
+    #[test]
+    fn each_tier_choice_names_its_rule() {
+        let mut s = Sticky::default();
+        assert_eq!(s.decide_with_rule(&want(2, true), 2).2, Rule::FirstTurn);
+        s.tier = Some(2);
+        assert_eq!(s.decide_with_rule(&want(2, true), 2).2, Rule::WarmSession);
+        assert_eq!(s.decide_with_rule(&want(3, true), 2).2, Rule::Upgrade);
+        assert_eq!(s.decide_with_rule(&want(1, false), 2).2, Rule::HeldForCache);
+        assert_eq!(s.decide_with_rule(&want(1, true), 2).2, Rule::HeldForCache);
+        assert_eq!(s.decide_with_rule(&want(1, true), 2), (1, "downgrade after 2 easier turns: ".to_string(), Rule::SteppedDown));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
+use crate::application::quota_watch::QuotaWatch;
 use crate::domain::request_signals::{project_of, similarity};
 use crate::domain::stop_source::StopSource;
 use kael_shared::application::host::Host;
@@ -84,11 +85,18 @@ pub struct Turns {
     inner: Mutex<TurnsInner>,
     /// The log writer and clock, shared with this session's usage taps.
     pub(super) host: Arc<dyn Host>,
+    /// The account's latest quota, shared by every session: responses refresh it, routed turns record it.
+    pub quota: Arc<QuotaWatch>,
 }
 
 impl Turns {
     pub fn new(path: Option<String>, host: Arc<dyn Host>) -> Arc<Self> {
-        Arc::new(Self { path, inner: Mutex::new(TurnsInner::default()), host })
+        Self::sharing_quota(path, host, Arc::default())
+    }
+
+    /// A session's turns that read and refresh the account-wide `quota`.
+    pub fn sharing_quota(path: Option<String>, host: Arc<dyn Host>, quota: Arc<QuotaWatch>) -> Arc<Self> {
+        Arc::new(Self { path, inner: Mutex::new(TurnsInner::default()), host, quota })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, TurnsInner> {

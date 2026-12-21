@@ -17,3 +17,5 @@ mod latency_bench;
 mod golden_tests;
 #[cfg(test)]
 mod reroute_tests;
+#[cfg(test)]
+mod quota_tests;

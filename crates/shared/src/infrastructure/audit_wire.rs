@@ -369,6 +369,12 @@ impl From<RouteWire> for RouteNote {
     }
 }
 
+/// A route record as JSON, in the same shape the audit log writes it, for logs that build their
+/// lines as JSON values (kael-claude's turn log).
+pub fn route_json(route: &RouteNote) -> serde_json::Value {
+    serde_json::to_value(RouteWire::from(route.clone())).unwrap_or_default()
+}
+
 /// Written as an internally tagged enum flattened into [`EntryWire`]; read through the flat
 /// [`LineWire`] instead (see there). Built for one line and dropped, so the turn's size beside
 /// the small variants costs nothing worth a box.

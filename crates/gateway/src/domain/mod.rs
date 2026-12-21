@@ -5,5 +5,6 @@ pub mod model_reroute;
 pub mod orchestration_brief;
 pub mod prefix_fingerprint;
 pub mod prompt_text;
+pub mod quota_headers;
 pub mod request_signals;
 pub mod stop_source;
