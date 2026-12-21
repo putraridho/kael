@@ -6,6 +6,7 @@ fn a_worker_runs_read_only_and_project_commands_inside_its_folder() {
         "ls -la src",
         "cat Cargo.toml",
         "grep -rn TODO src",
+        "kael-grep -g '*.rs' TODO src",
         "git status",
         "git diff",
         "git log --oneline -5",

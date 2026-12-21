@@ -31,6 +31,8 @@ const LOOKING: &[(&str, ToolKind)] = &[
     ("grep", ToolKind::Search),
     ("egrep", ToolKind::Search),
     ("fgrep", ToolKind::Search),
+    ("kael-grep", ToolKind::Search),
+    ("jev-grep", ToolKind::Search),
     ("ag", ToolKind::Search),
     ("find", ToolKind::Search),
     ("fd", ToolKind::Search),

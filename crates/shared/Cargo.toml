@@ -13,6 +13,7 @@ doctest = false
 testing = []
 
 [dependencies]
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

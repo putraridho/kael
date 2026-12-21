@@ -1,0 +1,710 @@
+//! `kael-grep`: fast, gitignore-aware, token-capped code search for models and humans.
+//!
+//! Respects `.gitignore` (via `git ls-files` inside a git repo, or skipping `.git`, `target`,
+//! `node_modules`, and hidden directories outside one), skips binary files, caps matches per
+//! file and overall, and truncates long lines so minified files never flood a model's context.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use regex::{Regex, RegexBuilder};
+
+pub const DEFAULT_MAX_PER_FILE: usize = 20;
+pub const DEFAULT_MAX_TOTAL: usize = 100;
+pub const DEFAULT_MAX_LINE_CHARS: usize = 240;
+
+const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
+const BINARY_PROBE_LEN: usize = 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrepOptions {
+    pub pattern: String,
+    pub paths: Vec<PathBuf>,
+    pub ignore_case: bool,
+    pub fixed_strings: bool,
+    pub files_with_matches: bool,
+    pub count_only: bool,
+    pub quiet: bool,
+    pub globs: Vec<String>,
+    pub before: usize,
+    pub after: usize,
+    pub max_per_file: usize,
+    pub max_total: usize,
+    pub max_line_chars: usize,
+    pub no_ignore: bool,
+}
+
+impl Default for GrepOptions {
+    fn default() -> Self {
+        Self {
+            pattern: String::new(),
+            paths: vec![PathBuf::from(".")],
+            ignore_case: false,
+            fixed_strings: false,
+            files_with_matches: false,
+            count_only: false,
+            quiet: false,
+            globs: Vec::new(),
+            before: 0,
+            after: 0,
+            max_per_file: DEFAULT_MAX_PER_FILE,
+            max_total: DEFAULT_MAX_TOTAL,
+            max_line_chars: DEFAULT_MAX_LINE_CHARS,
+            no_ignore: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliAction {
+    Run(GrepOptions),
+    Help,
+    Version,
+}
+
+pub fn help_text() -> &'static str {
+    "\
+kael-grep — gitignore-aware, token-capped code search
+
+USAGE:
+    kael-grep [OPTIONS] <PATTERN> [PATH...]
+
+OPTIONS:
+    -i, --ignore-case         Case-insensitive search
+    -F, --fixed-strings       Treat PATTERN as a literal substring
+    -l, --files-with-matches  Print only paths of files with matches
+    -c, --count               Print match count per file
+    -q, --quiet               Suppress output; exit 0 on match, 1 otherwise
+    -g, --glob <GLOB>         Include or exclude (!glob) files
+    -A <N>                    Print N lines after each match
+    -B <N>                    Print N lines before each match
+    -C <N>                    Print N lines before and after each match
+    -m, --max-count <N>       Max matches per file (default: 20, 0 = unlimited)
+        --max-total <N>       Max total matches (default: 100, 0 = unlimited)
+        --max-line <N>        Max chars per output line (default: 240, 0 = unlimited)
+        --no-ignore           Include .gitignored and hidden directories
+    -e <PATTERN>              Explicit pattern (useful when starting with '-')
+    -n, --line-number         Show line numbers (default, accepted for compatibility)
+    -r, -R, --recursive       Search recursively (default, accepted for compatibility)
+    -h, --help                Print help
+    -V, --version             Print version"
+}
+
+fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
+    *i += 1;
+    args.get(*i).map(String::as_str).ok_or_else(|| format!("missing value for {flag}"))
+}
+
+fn parse_usize(val: &str, flag: &str) -> Result<usize, String> {
+    val.parse::<usize>().map_err(|_| format!("invalid number for {flag}: {val}"))
+}
+
+/// Parse CLI arguments (without argv[0]).
+pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
+    let mut opts = GrepOptions::default();
+    let mut pattern: Option<String> = None;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut after_double_dash = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = &args[i];
+        if after_double_dash {
+            if pattern.is_none() {
+                pattern = Some(arg.clone());
+            } else {
+                paths.push(PathBuf::from(arg));
+            }
+            i += 1;
+            continue;
+        }
+        match arg.as_str() {
+            "--" => after_double_dash = true,
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "-i" | "--ignore-case" => opts.ignore_case = true,
+            "-F" | "--fixed-strings" => opts.fixed_strings = true,
+            "-l" | "--files-with-matches" => opts.files_with_matches = true,
+            "-c" | "--count" => opts.count_only = true,
+            "-q" | "--quiet" => opts.quiet = true,
+            "-n" | "--line-number" | "-r" | "-R" | "--recursive" => {}
+            "--no-ignore" => opts.no_ignore = true,
+            "-e" => pattern = Some(next_val(args, &mut i, "-e")?.to_string()),
+            "-g" | "--glob" => opts.globs.push(next_val(args, &mut i, arg)?.to_string()),
+            "-A" => opts.after = parse_usize(next_val(args, &mut i, "-A")?, "-A")?,
+            "-B" => opts.before = parse_usize(next_val(args, &mut i, "-B")?, "-B")?,
+            "-C" => {
+                let n = parse_usize(next_val(args, &mut i, "-C")?, "-C")?;
+                opts.before = n;
+                opts.after = n;
+            }
+            "-m" | "--max-count" => opts.max_per_file = parse_usize(next_val(args, &mut i, arg)?, arg)?,
+            "--max-total" => opts.max_total = parse_usize(next_val(args, &mut i, "--max-total")?, "--max-total")?,
+            "--max-line" => opts.max_line_chars = parse_usize(next_val(args, &mut i, "--max-line")?, "--max-line")?,
+            s if s.starts_with("--glob=") => opts.globs.push(s["--glob=".len()..].to_string()),
+            s if s.starts_with("--max-count=") => opts.max_per_file = parse_usize(&s["--max-count=".len()..], "--max-count")?,
+            s if s.starts_with("--max-total=") => opts.max_total = parse_usize(&s["--max-total=".len()..], "--max-total")?,
+            s if s.starts_with("--max-line=") => opts.max_line_chars = parse_usize(&s["--max-line=".len()..], "--max-line")?,
+            s if s.starts_with('-') && s.len() > 1 && !s.starts_with("--") => {
+                // Handle clustered short flags like -rn, -in, -ri, or -A3 / -B2 / -C2 / -m5.
+                let chars: Vec<char> = s[1..].chars().collect();
+                let mut idx = 0;
+                while idx < chars.len() {
+                    match chars[idx] {
+                        'i' => opts.ignore_case = true,
+                        'F' => opts.fixed_strings = true,
+                        'l' => opts.files_with_matches = true,
+                        'c' => opts.count_only = true,
+                        'q' => opts.quiet = true,
+                        'n' | 'r' | 'R' => {}
+                        c @ ('A' | 'B' | 'C' | 'm') => {
+                            let rest: String = chars[idx + 1..].iter().collect();
+                            let val = if rest.is_empty() {
+                                next_val(args, &mut i, &format!("-{c}"))?.to_string()
+                            } else {
+                                rest
+                            };
+                            let n = parse_usize(&val, &format!("-{c}"))?;
+                            match c {
+                                'A' => opts.after = n,
+                                'B' => opts.before = n,
+                                'C' => {
+                                    opts.before = n;
+                                    opts.after = n;
+                                }
+                                'm' => opts.max_per_file = n,
+                                _ => unreachable!(),
+                            }
+                            break;
+                        }
+                        other => return Err(format!("unknown option: -{other}")),
+                    }
+                    idx += 1;
+                }
+            }
+            s if s.starts_with("--") => return Err(format!("unknown option: {s}")),
+            positional => {
+                if pattern.is_none() {
+                    pattern = Some(positional.to_string());
+                } else {
+                    paths.push(PathBuf::from(positional));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let Some(pat) = pattern else {
+        return Err("missing PATTERN (run with --help for usage)".to_string());
+    };
+    opts.pattern = pat;
+    if !paths.is_empty() {
+        opts.paths = paths;
+    }
+    Ok(CliAction::Run(opts))
+}
+
+fn compile_regex(opts: &GrepOptions) -> Result<Regex, String> {
+    let source = if opts.fixed_strings {
+        regex::escape(&opts.pattern)
+    } else {
+        opts.pattern.clone()
+    };
+    RegexBuilder::new(&source)
+        .case_insensitive(opts.ignore_case)
+        .build()
+        .map_err(|e| format!("invalid pattern `{}`: {e}", opts.pattern))
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    glob_rec(&p, &t)
+}
+
+fn glob_rec(p: &[char], t: &[char]) -> bool {
+    if p.is_empty() {
+        return t.is_empty();
+    }
+    if p.len() >= 2 && p[0] == '*' && p[1] == '*' {
+        let mut rest = &p[2..];
+        if rest.first() == Some(&'/') {
+            rest = &rest[1..];
+        }
+        for i in 0..=t.len() {
+            if glob_rec(rest, &t[i..]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    match p[0] {
+        '*' => {
+            for i in 0..=t.len() {
+                if glob_rec(&p[1..], &t[i..]) {
+                    return true;
+                }
+                if i < t.len() && t[i] == '/' {
+                    break;
+                }
+            }
+            false
+        }
+        '?' => !t.is_empty() && t[0] != '/' && glob_rec(&p[1..], &t[1..]),
+        c => !t.is_empty() && t[0] == c && glob_rec(&p[1..], &t[1..]),
+    }
+}
+
+fn path_allowed_by_globs(root: &Path, path: &Path, globs: &[String]) -> bool {
+    if globs.is_empty() {
+        return true;
+    }
+    let rel_path = path.strip_prefix(root).unwrap_or(path);
+    let rel = rel_path.to_string_lossy().replace('\\', "/");
+    let rel = rel.strip_prefix("./").unwrap_or(&rel);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+
+    let mut has_positive = false;
+    let mut matched_positive = false;
+    for raw in globs {
+        let (neg, pat) = match raw.strip_prefix('!') {
+            Some(p) => (true, p),
+            None => (false, raw.as_str()),
+        };
+        let target = if pat.contains('/') { rel } else { file_name };
+        let hit = glob_matches(pat, target);
+        if neg {
+            if hit {
+                return false;
+            }
+        } else {
+            has_positive = true;
+            if hit {
+                matched_positive = true;
+            }
+        }
+    }
+    !has_positive || matched_positive
+}
+
+fn git_ls_files(dir: &Path) -> Option<Vec<PathBuf>> {
+    let probe = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .ok()?;
+    if !probe.status.success() {
+        return None;
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut files = Vec::new();
+    for entry in out.stdout.split(|b| *b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let s = String::from_utf8_lossy(entry);
+        let full = if dir == Path::new(".") {
+            PathBuf::from(s.as_ref())
+        } else {
+            dir.join(s.as_ref())
+        };
+        if full.is_file() {
+            files.push(full);
+        }
+    }
+    Some(files)
+}
+
+fn walk_dir(dir: &Path, no_ignore: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    children.sort();
+    for path in children {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if !no_ignore && (SKIP_DIRS.contains(&name) || name.starts_with('.')) {
+                continue;
+            }
+            walk_dir(&path, no_ignore, out);
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+fn collect_files(opts: &GrepOptions) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    for root in &opts.paths {
+        if root.is_file() {
+            let parent = root.parent().unwrap_or_else(|| Path::new(""));
+            if path_allowed_by_globs(parent, root, &opts.globs) {
+                seen.insert(root.clone());
+            }
+            continue;
+        }
+        if !root.is_dir() {
+            continue;
+        }
+        let files = if !opts.no_ignore {
+            git_ls_files(root).unwrap_or_else(|| {
+                let mut v = Vec::new();
+                walk_dir(root, false, &mut v);
+                v
+            })
+        } else {
+            let mut v = Vec::new();
+            walk_dir(root, true, &mut v);
+            v
+        };
+        for file in files {
+            if path_allowed_by_globs(root, &file, &opts.globs) {
+                seen.insert(file);
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+fn truncate_line(line: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return line.to_string();
+    }
+    let mut chars = line.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn format_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix("./").unwrap_or(&s).to_string()
+}
+
+/// Run `opts`, writing formatted matches to `out`.
+/// Returns `Ok(true)` if at least one match was found, `Ok(false)` if none.
+pub fn run_to_writer<W: Write>(opts: &GrepOptions, out: &mut W) -> Result<bool, String> {
+    let re = compile_regex(opts)?;
+    let files = collect_files(opts);
+
+    let mut total_shown = 0usize;
+    let mut total_matches = 0usize;
+    let mut matched_files = 0usize;
+    let mut truncated = false;
+
+    for file in files {
+        let Ok(bytes) = fs::read(&file) else { continue };
+        let probe_len = bytes.len().min(BINARY_PROBE_LEN);
+        if bytes[..probe_len].contains(&0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        let match_indices: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| re.is_match(line).then_some(idx))
+            .collect();
+
+        if match_indices.is_empty() {
+            continue;
+        }
+        matched_files += 1;
+        total_matches += match_indices.len();
+
+        if opts.quiet {
+            return Ok(true);
+        }
+
+        let display_path = format_path(&file);
+        if opts.files_with_matches {
+            if opts.max_total > 0 && total_shown >= opts.max_total {
+                truncated = true;
+                continue;
+            }
+            writeln!(out, "{display_path}").map_err(|e| e.to_string())?;
+            total_shown += 1;
+            continue;
+        }
+
+        if opts.count_only {
+            if opts.max_total > 0 && total_shown >= opts.max_total {
+                truncated = true;
+                continue;
+            }
+            writeln!(out, "{display_path}:{}", match_indices.len()).map_err(|e| e.to_string())?;
+            total_shown += 1;
+            continue;
+        }
+
+        let per_file_cap = if opts.max_per_file == 0 {
+            match_indices.len()
+        } else {
+            opts.max_per_file
+        };
+        let remaining_total = if opts.max_total == 0 {
+            usize::MAX
+        } else {
+            opts.max_total.saturating_sub(total_shown)
+        };
+        if remaining_total == 0 {
+            truncated = true;
+            continue;
+        }
+
+        let take_n = match_indices.len().min(per_file_cap).min(remaining_total);
+        if take_n < match_indices.len() {
+            truncated = true;
+        }
+        let chosen = &match_indices[..take_n];
+        total_shown += chosen.len();
+
+        if opts.before == 0 && opts.after == 0 {
+            for &idx in chosen {
+                let line = truncate_line(lines[idx], opts.max_line_chars);
+                writeln!(out, "{display_path}:{}:{line}", idx + 1).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let mut printed = vec![false; lines.len()];
+            let mut is_match = vec![false; lines.len()];
+            for &idx in chosen {
+                is_match[idx] = true;
+                let start = idx.saturating_sub(opts.before);
+                let end = (idx + opts.after + 1).min(lines.len());
+                for flag in &mut printed[start..end] {
+                    *flag = true;
+                }
+            }
+            let mut prev_printed: Option<usize> = None;
+            for (idx, line) in lines.iter().enumerate() {
+                if !printed[idx] {
+                    continue;
+                }
+                if let Some(prev) = prev_printed {
+                    if idx > prev + 1 {
+                        writeln!(out, "--").map_err(|e| e.to_string())?;
+                    }
+                }
+                let sep = if is_match[idx] { ':' } else { '-' };
+                let shown = truncate_line(line, opts.max_line_chars);
+                writeln!(out, "{display_path}{sep}{}{sep}{shown}", idx + 1).map_err(|e| e.to_string())?;
+                prev_printed = Some(idx);
+            }
+        }
+    }
+
+    if truncated && !opts.quiet {
+        writeln!(
+            out,
+            "... truncated (showing {total_shown} of {total_matches} matches across {matched_files} files; pass --max-total 0 or narrow the path)"
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    Ok(matched_files > 0)
+}
+
+#[cfg(test)]
+mod parse_tests;
+#[cfg(test)]
+mod search_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kael_testkit::scratch_dir::scratch_dir;
+
+    fn run_str(args: &[&str], dir: &Path) -> (bool, String) {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let CliAction::Run(mut opts) = parse_args(&owned).unwrap() else {
+            panic!("expected Run");
+        };
+        opts.paths = vec![dir.to_path_buf()];
+        let mut buf = Vec::new();
+        let found = run_to_writer(&opts, &mut buf).unwrap();
+        (found, String::from_utf8(buf).unwrap())
+    }
+
+    #[test]
+    fn parses_common_grep_and_rg_flags() {
+        let args: Vec<String> = ["-rin", "-g", "*.rs", "-C2", "--max-total=50", "fn main", "crates/"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let CliAction::Run(opts) = parse_args(&args).unwrap() else { panic!() };
+        assert!(opts.ignore_case);
+        assert_eq!(opts.globs, vec!["*.rs"]);
+        assert_eq!(opts.before, 2);
+        assert_eq!(opts.after, 2);
+        assert_eq!(opts.max_total, 50);
+        assert_eq!(opts.pattern, "fn main");
+        assert_eq!(opts.paths, vec![PathBuf::from("crates/")]);
+    }
+
+    #[test]
+    fn searches_files_skips_binary_and_caps_lines() {
+        let s = scratch_dir("grep", "basic");
+        fs::write(s.join("a.rs"), "fn main() {}\nlet x = 1;\n").unwrap();
+        fs::write(s.join("long.txt"), format!("match {}\n", "a".repeat(300))).unwrap();
+        fs::write(s.join("bin.dat"), b"match\x00binary").unwrap();
+
+        let (found, out) = run_str(&["--max-line", "20", "match"], &s);
+        assert!(found);
+        assert!(out.contains("long.txt:1:match aaaaaaaaaaaaaa…"), "{out}");
+        assert!(!out.contains("bin.dat"), "binary file must be skipped: {out}");
+    }
+
+    #[test]
+    fn respects_globs_and_max_total_truncation() {
+        let s = scratch_dir("grep", "globs");
+        fs::write(s.join("a.rs"), "hit 1\nhit 2\nhit 3\n").unwrap();
+        fs::write(s.join("b.txt"), "hit 4\n").unwrap();
+
+        let (found, out) = run_str(&["-g", "*.rs", "--max-total", "2", "hit"], &s);
+        assert!(found);
+        assert!(out.contains("a.rs:1:hit 1"), "{out}");
+        assert!(out.contains("a.rs:2:hit 2"), "{out}");
+        assert!(!out.contains("hit 3"), "{out}");
+        assert!(!out.contains("b.txt"), "{out}");
+        assert!(out.contains("... truncated (showing 2 of 3 matches"), "{out}");
+    }
+
+    #[test]
+    fn fixed_strings_and_context_lines_work() {
+        let s = scratch_dir("grep", "ctx");
+        fs::write(s.join("f.txt"), "one\na[0]\nthree\nfour\nfive\n").unwrap();
+
+        let (found, out) = run_str(&["-F", "-C1", "a[0]"], &s);
+        assert!(found);
+        assert!(out.contains("f.txt-1-one"), "{out}");
+        assert!(out.contains("f.txt:2:a[0]"), "{out}");
+        assert!(out.contains("f.txt-3-three"), "{out}");
+    }
+
+    #[test]
+    fn returns_false_when_no_matches() {
+        let s = scratch_dir("grep", "empty");
+        fs::write(s.join("a.txt"), "hello\n").unwrap();
+        let (found, out) = run_str(&["absent"], &s);
+        assert!(!found);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn files_with_matches_count_and_quiet_modes() {
+        let s = scratch_dir("grep", "modes");
+        fs::write(s.join("a.rs"), "needle\nother\nneedle\n").unwrap();
+        fs::write(s.join("b.rs"), "needle\n").unwrap();
+
+        let (found, files_out) = run_str(&["-l", "needle"], &s);
+        assert!(found);
+        assert!(files_out.contains("a.rs\n") && files_out.contains("b.rs\n"), "{files_out}");
+        assert!(!files_out.contains("needle"), "{files_out}");
+
+        let (found, count_out) = run_str(&["-c", "needle"], &s);
+        assert!(found);
+        assert!(count_out.contains("a.rs:2\n") && count_out.contains("b.rs:1\n"), "{count_out}");
+
+        let (found, quiet_out) = run_str(&["-q", "needle"], &s);
+        assert!(found);
+        assert!(quiet_out.is_empty());
+    }
+
+    #[test]
+    fn ignore_case_dash_e_and_double_dash() {
+        let s = scratch_dir("grep", "flags");
+        fs::write(s.join("a.txt"), "Hello\n--flag\n").unwrap();
+
+        let (found, out) = run_str(&["-i", "hello"], &s);
+        assert!(found);
+        assert!(out.contains("a.txt:1:Hello"), "{out}");
+
+        let (found, out) = run_str(&["-e", "--flag"], &s);
+        assert!(found);
+        assert!(out.contains("a.txt:2:--flag"), "{out}");
+
+        let (found, out) = run_str(&["--", "--flag"], &s);
+        assert!(found);
+        assert!(out.contains("a.txt:2:--flag"), "{out}");
+    }
+
+    #[test]
+    fn negated_and_recursive_globs_filter_paths() {
+        let s = scratch_dir("grep", "neg_glob");
+        fs::create_dir_all(s.join("src/sub")).unwrap();
+        fs::create_dir_all(s.join("tests")).unwrap();
+        fs::write(s.join("src/sub/mod.rs"), "token\n").unwrap();
+        fs::write(s.join("tests/it.rs"), "token\n").unwrap();
+
+        let (found, out) = run_str(&["-g", "*.rs", "-g", "!tests/**", "token"], &s);
+        assert!(found);
+        assert!(out.contains("mod.rs:1:token"), "{out}");
+        assert!(!out.contains("it.rs"), "{out}");
+    }
+
+    #[test]
+    fn per_file_cap_unlimited_and_context_separator() {
+        let s = scratch_dir("grep", "caps");
+        fs::write(s.join("a.txt"), "hit 1\nmid\nmid\nmid\nhit 2\nhit 3\n").unwrap();
+
+        let (found, out) = run_str(&["-m", "2", "-A", "0", "-B", "0", "hit"], &s);
+        assert!(found);
+        assert!(out.contains("hit 1") && out.contains("hit 2") && !out.contains("hit 3"), "{out}");
+        assert!(out.contains("... truncated (showing 2 of 3"), "{out}");
+
+        let (found, out) = run_str(&["-m", "0", "--max-total", "0", "--max-line", "0", "-C", "1", "hit"], &s);
+        assert!(found);
+        assert!(out.contains("--\n"), "non-adjacent context blocks should be separated: {out}");
+        assert!(out.contains("hit 3"), "{out}");
+        assert!(!out.contains("truncated"), "{out}");
+    }
+
+    #[test]
+    fn respects_gitignore_unless_no_ignore_is_set() {
+        let s = scratch_dir("grep", "gitignore");
+        assert!(Command::new("git").arg("-C").arg(&s).args(["init", "-q"]).status().unwrap().success());
+        fs::write(s.join(".gitignore"), "ignored.txt\n").unwrap();
+        fs::write(s.join("tracked.txt"), "secret_needle\n").unwrap();
+        fs::write(s.join("ignored.txt"), "secret_needle\n").unwrap();
+
+        let (found, out) = run_str(&["secret_needle"], &s);
+        assert!(found);
+        assert!(out.contains("tracked.txt:1:secret_needle"), "{out}");
+        assert!(!out.contains("ignored.txt"), "gitignored file must be skipped: {out}");
+
+        let (found, out) = run_str(&["--no-ignore", "secret_needle"], &s);
+        assert!(found);
+        assert!(out.contains("ignored.txt:1:secret_needle"), "{out}");
+    }
+
+    #[test]
+    fn invalid_cli_and_regex_errors_are_reported() {
+        let parse = |items: &[&str]| {
+            let owned: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+            parse_args(&owned)
+        };
+        assert!(parse(&[]).unwrap_err().contains("missing PATTERN"));
+        assert!(parse(&["--bogus", "x"]).unwrap_err().contains("unknown option"));
+        assert!(parse(&["-Z", "x"]).unwrap_err().contains("unknown option"));
+        assert!(parse(&["-g"]).unwrap_err().contains("missing value"));
+        assert!(parse(&["-m", "abc", "x"]).unwrap_err().contains("invalid number"));
+
+        let opts = GrepOptions { pattern: "[unclosed".into(), ..GrepOptions::default() };
+        let mut buf = Vec::new();
+        assert!(run_to_writer(&opts, &mut buf).unwrap_err().contains("invalid pattern"));
+    }
+}

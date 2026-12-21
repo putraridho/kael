@@ -1089,6 +1089,7 @@ version = "1.64.0"
 dependencies = [
  "kael-testkit",
  "libc",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
