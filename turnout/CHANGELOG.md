@@ -5,6 +5,7 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Forms from connected tools work by clicking.** Picking a labelled or multi-choice answer sends what the tool asked for, each answer is checked as you give it with the reason beside it, a wrong answer no longer clears the others, Skip skips just that question, and a form that had to be cancelled says why.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
   step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
