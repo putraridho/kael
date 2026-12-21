@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Antigravity's calls to connected tools say which tool.** A call to an MCP server through Antigravity used to show only as `call_mcp_tool`, so a turn that read Linear five times showed five identical rows. The row now names the server and the tool, as in `call_mcp_tool linear list_issues`.
+
 ## 1.64.0
 
 Swarm mode via `delegate_mcp`, worker mailbox messaging, and per-attempt token reporting.

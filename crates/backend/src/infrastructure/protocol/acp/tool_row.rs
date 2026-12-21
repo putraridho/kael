@@ -8,7 +8,8 @@ use serde_json::Value;
 /// raw input names it by (`command`, Antigravity's `CommandLine`), so it reads as any other
 /// provider's; else the tool's name and its most telling input, or the file its `locations`
 /// or diff content names (Antigravity announces an edit by its title, "Edit", and says the
-/// file only there). `None` while the call has said nothing beyond its name, and while an
+/// file only there). A call to a connected tool reads as its name, server and tool
+/// (`call_mcp_tool linear list_issues`). `None` while the call has said nothing beyond its name, and while an
 /// unfinished edit has named no file yet (it comes in a later update). Display only:
 /// approval never reads a command from here.
 pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
@@ -17,6 +18,9 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
     let name = call["name"].as_str().or(call["title"].as_str()).unwrap_or("tool");
     if let Some(command) = raw["command"].as_str().or(raw["CommandLine"].as_str()).filter(|c| !c.trim().is_empty()) {
         return Some(format!("Bash {}", short(command)));
+    }
+    if let Some((server, tool)) = connected_tool(raw) {
+        return Some(format!("{name} {server} {tool}"));
     }
     let telling = ["TargetFile", "AbsolutePath", "SearchPath", "DirectoryPath", "Query", "Url", "file_path", "path", "pattern", "url", "query"]
         .iter()
@@ -35,6 +39,14 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
         return Some(name.to_string());
     }
     call["title"].as_str().filter(|t| !t.trim().is_empty() && Some(*t) != call["name"].as_str()).map(|t| format!("{name} {}", short(t)))
+}
+
+/// The server and tool of a call to a connected (MCP) tool, when its raw input names them:
+/// Antigravity's `call_mcp_tool` carries `ServerName` and `ToolName` beside its `Arguments`,
+/// and says nothing else that tells one call from another.
+fn connected_tool(raw: &Value) -> Option<(&str, &str)> {
+    let field = |keys: [&str; 3]| keys.iter().find_map(|k| raw[*k].as_str()).map(str::trim).filter(|v| !v.is_empty() && !v.contains(char::is_whitespace));
+    Some((field(["ServerName", "server_name", "serverName"])?, field(["ToolName", "tool_name", "toolName"])?))
 }
 
 /// The file a call names outside its raw input: its first `locations` entry, else the path
