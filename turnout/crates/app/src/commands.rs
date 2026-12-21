@@ -10,7 +10,7 @@ use turnout_core::application::{Canned, Command};
 use turnout_core::domain::palette::{matching, Action, Entry, Group};
 use turnout_core::domain::session::SessionMark;
 
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{cmd, kbd, menu_label};
 use crate::window::{Centre, Menu, Workspace};
 
@@ -207,7 +207,10 @@ impl Workspace {
                     "Helpers are off for the next turn.".into()
                 });
             }
-            Action::Why => self.right_open = true,
+            Action::Why => {
+                self.folds.insert("Why this model");
+                self.show_details();
+            }
             Action::Diff => self.show_changes(cx),
             Action::Undo => {
                 if self.session.busy() {
@@ -383,11 +386,12 @@ impl Workspace {
                         div()
                             .id(("command", i))
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(t.len(12.0))
                             .h(t.len(30.0))
                             .px(t.len(8.0))
-                            .rounded(px(6.0))
+                            .rounded(Radius::ROW)
                             .cursor_pointer()
                             .when(i == at, |d| d.bg(Palette::hover()))
                             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -427,11 +431,12 @@ impl Workspace {
                         div()
                             .id(("command-session", i))
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(t.len(12.0))
                             .h(t.len(30.0))
                             .px(t.len(8.0))
-                            .rounded(px(6.0))
+                            .rounded(Radius::ROW)
                             .cursor_pointer()
                             .when(i == at, |d| d.bg(Palette::hover()))
                             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -481,9 +486,11 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .child("Compact, commit and pull request ask the AI. The rest runs here."),
             )
-            .child("Also opens with")
+            .child(div().flex_none().child("Also opens with"))
             .child(kbd(cmd(), t))
             .child(kbd("K", t));
         let panel = div()
@@ -491,11 +498,11 @@ impl Workspace {
             .flex_col()
             .w(t.len(520.0))
             .mb(t.len(8.0))
-            .rounded(px(10.0))
+            .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line_strong())
             .bg(Palette::surface())
-            .shadow_md()
+            .shadow(crate::ui::elevation())
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.commands_hidden = true;

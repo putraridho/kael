@@ -6,14 +6,14 @@ use gpui::{
     div, prelude::*, px, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText,
 };
 use turnout_core::domain::transcript::{
-    failed_models, fold_steps, step_words, Step, StepState, Turn, TurnEnd,
+    failed_models, fold_steps, no_route_words, step_words, Failed, Step, StepState, Turn, TurnEnd,
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
 use crate::icon::{self, Icon};
 use crate::prose::{blocks, Block, Line, Mark};
 use crate::sessions::folder_name;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, enter, Button, Kind};
 use crate::window::Workspace;
 
@@ -52,7 +52,7 @@ impl Workspace {
                         Some((field, _)) => title
                             .px(t.len(6.0))
                             .mx(-t.len(6.0))
-                            .rounded(px(6.0))
+                            .rounded(Radius::ROW)
                             .border_1()
                             .border_color(Palette::line_strong())
                             .bg(Palette::well())
@@ -75,7 +75,7 @@ impl Workspace {
                     div()
                         .flex_none()
                         .px(t.len(6.0))
-                        .rounded(px(6.0))
+                        .rounded(Radius::ROW)
                         .border_1()
                         .border_color(Palette::line())
                         .text_size(t.small())
@@ -179,7 +179,7 @@ impl Workspace {
             .overflow_hidden()
             .gap(t.len(12.0))
             .p(t.len(16.0))
-            .rounded(px(14.0))
+            .rounded(Radius::PANEL)
             .border_1()
             .border_color(Palette::line())
             .text_color(Palette::text2())
@@ -203,7 +203,7 @@ impl Workspace {
                     .max_w(gpui::relative(0.8))
                     .px(t.len(14.0))
                     .py(t.len(8.0))
-                    .rounded(px(14.0))
+                    .rounded(Radius::PANEL)
                     .bg(Palette::surface())
                     .child(turn.prompt.clone()),
             );
@@ -218,14 +218,25 @@ impl Workspace {
         }
         col = col.child(sent);
 
-        // Where it went, and why.
+        // Where it went, in plain words; the engine's own reason is in Details.
         if let Some(route) = &turn.route {
             if !route.reason.is_empty() {
-                col = col.child(note_line(Some(&route.provider), route.reason.clone(), t));
+                let plain = route.plain(&provider_name(&route.provider));
+                col = col.child(note_line(Some(&route.provider), plain, t));
             }
         }
-        col = col.children(self.switch_block(index, turn, t, cx));
+        // A turn that no model could finish says so once, in its card: the switch line and the
+        // engine's error note would only repeat it.
+        let carded = matches!(&turn.end, Some(TurnEnd::Failed(_) | TurnEnd::NoRoute(_)));
+        let no_route_card = matches!(&turn.end, Some(TurnEnd::NoRoute(_)))
+            && turn.switches.last().is_some_and(|s| s.to.is_none());
+        if !no_route_card {
+            col = col.children(self.switch_block(index, turn, t, cx));
+        }
         for n in &turn.notes {
+            if carded && n.starts_with("[error]") {
+                continue;
+            }
             col = col.child(note_line(None, n.clone(), t));
         }
 
@@ -354,19 +365,25 @@ impl Workspace {
                 )
             }
             Some(TurnEnd::NoRoute(why)) => {
-                let failed = failed_models(&turn.switches);
-                let (title, why) = if failed.is_empty() {
-                    ("No model could take this turn", plain(why))
+                let mut failed = failed_models(&turn.switches);
+                let title = if failed.is_empty() {
+                    "No model could take this turn"
                 } else {
-                    (
-                        "No model could finish this turn",
-                        if files.is_empty() {
-                            "Every AI that could take this turn failed.".to_owned()
-                        } else {
-                            "Every AI that could take this turn failed. Your changes so far are saved."
-                                .to_owned()
-                        },
-                    )
+                    "No model could finish this turn"
+                };
+                // Nothing tried because a model is still past a limit an earlier turn hit:
+                // say so, and when it's back, instead of the engine's own words.
+                if failed.is_empty() && !why.contains("pinned") {
+                    failed.extend(self.limit_in_effect(index));
+                }
+                let why = if failed.is_empty() {
+                    plain(why)
+                } else {
+                    let mut words = no_route_words(&failed, self.skipped(&failed).count());
+                    if !files.is_empty() {
+                        words.push_str(" Your changes so far are saved.");
+                    }
+                    words
                 };
                 col = col.child(
                     problem_box(title, &why, t)
@@ -560,7 +577,7 @@ impl Workspace {
             .flex_col()
             .gap(t.len(8.0))
             .p(t.len(14.0))
-            .rounded(px(14.0))
+            .rounded(Radius::PANEL)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well())
@@ -741,7 +758,7 @@ impl Workspace {
     /// Under a failed last turn: try it again, see the models, or undo what it changed.
     /// Under "No model could finish": each model that failed and why, then the ones that
     /// were skipped because they aren't ready. Nothing when no model was tried.
-    fn failed_list(&self, failed: &[(String, String)], t: Type) -> Option<Div> {
+    fn failed_list(&self, failed: &[Failed], t: Type) -> Option<Div> {
         if failed.is_empty() {
             return None;
         }
@@ -790,26 +807,53 @@ impl Workspace {
             .mt(t.len(8.0))
             .px(t.len(14.0))
             .py(t.len(6.0))
-            .rounded(px(10.0))
+            .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well())
             .text_size(t.small());
-        for (name, why) in failed {
-            list = list.child(row(name.clone(), why.clone(), false));
+        for f in failed {
+            let why = match f.back.as_deref().and_then(|b| back_at(b, now_ms())) {
+                Some(back) => format!("{}, {back}", f.what),
+                None => f.what.clone(),
+            };
+            list = list.child(row(f.name.clone(), why, false));
         }
-        for p in self
-            .providers
-            .iter()
-            .filter(|p| !p.ready && !failed.iter().any(|f| f.0 == p.name))
-        {
+        for p in self.skipped(failed) {
             list = list.child(row(
                 p.name.clone(),
-                format!("skipped, {}", p.detail.to_lowercase().trim_end_matches('.')),
+                format!("Skipped · {}", sentence(p.detail.trim_end_matches('.'))),
                 true,
             ));
         }
         Some(list)
+    }
+
+    /// A model an earlier turn than `index` found past its usage limit and that isn't back
+    /// yet, worded for the card of a turn nothing could take.
+    fn limit_in_effect(&self, index: usize) -> Option<Failed> {
+        let now = now_ms();
+        self.session
+            .turns
+            .get(..index)?
+            .iter()
+            .rev()
+            .flat_map(|turn| failed_models(&turn.switches))
+            .find(|f| f.back.as_deref().and_then(|b| back_at(b, now)).is_some())
+            .map(|f| Failed {
+                how: "is still past its usage limit".into(),
+                ..f
+            })
+    }
+
+    /// The AIs a turn didn't try because they aren't ready.
+    fn skipped<'a>(
+        &'a self,
+        failed: &'a [Failed],
+    ) -> impl Iterator<Item = &'a turnout_core::application::Provider> + 'a {
+        self.providers
+            .iter()
+            .filter(move |p| !p.ready && !failed.iter().any(|f| f.name == p.name))
     }
 
     fn problem_actions(
@@ -836,7 +880,7 @@ impl Workspace {
                         .kind(Kind::Secondary)
                         .render(t)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.right_open = true;
+                            this.show_details();
                             cx.notify();
                         })),
                 )
@@ -855,6 +899,42 @@ impl Workspace {
     }
 }
 
+/// When a provider that hit a limit can take turns again, from what its CLI said: "back at
+/// 5:30 PM" for seconds since the epoch, "back at 5pm" or "back Nov 24" for its own words.
+/// Nothing for a time already past.
+fn back_at(said: &str, now_ms: u64) -> Option<String> {
+    let said = said.trim();
+    if said.is_empty() {
+        return None;
+    }
+    if said.chars().all(|c| c.is_ascii_digit()) {
+        let at_ms = said.parse::<u64>().ok()?.checked_mul(1000)?;
+        if at_ms <= now_ms {
+            return None;
+        }
+        let clock = crate::attachments::wall_clock(at_ms);
+        return Some(if at_ms - now_ms < 20 * 3_600_000 {
+            format!("back at {clock}")
+        } else {
+            format!("back in {}", crate::details::resets(at_ms, now_ms).trim_start_matches("resets in "))
+        });
+    }
+    Some(if said.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("back at {said}")
+    } else {
+        format!("back {said}")
+    })
+}
+
+/// `words` with a capital first letter, as a hint starts.
+fn sentence(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// The engine's message without its "[error] " mark.
 fn plain(why: &str) -> String {
     why.strip_prefix("[error] ").unwrap_or(why).to_owned()
@@ -866,7 +946,7 @@ fn problem_box(title: &str, why: &str, t: Type) -> Div {
         .flex_col()
         .gap(t.len(4.0))
         .p(t.len(14.0))
-        .rounded(px(14.0))
+        .rounded(Radius::PANEL)
         .border_1()
         .border_color(Palette::failed_line())
         .bg(Palette::removed_wash())
@@ -898,7 +978,7 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
         .h(t.control())
         .max_w(t.len(320.0))
         .px(t.len(10.0))
-        .rounded(px(8.0))
+        .rounded(Radius::CONTROL)
         .border_1()
         .border_color(Palette::line())
         .child(Icon::FileText.view(t.icon(), Palette::text2()))
@@ -1070,7 +1150,7 @@ impl Workspace {
                     gpui::img(path)
                         .max_w_full()
                         .max_h(t.len(360.0))
-                        .rounded(px(10.0))
+                        .rounded(Radius::CARD)
                         .border_1()
                         .border_color(Palette::line())
                         .object_fit(gpui::ObjectFit::Contain),
@@ -1092,7 +1172,7 @@ impl Workspace {
                 .gap(t.len(8.0))
                 .px(t.len(10.0))
                 .py(t.len(6.0))
-                .rounded(px(8.0))
+                .rounded(Radius::CONTROL)
                 .border_1()
                 .border_color(Palette::line())
                 .bg(Palette::well())
@@ -1168,7 +1248,7 @@ impl Workspace {
                     .min_w_0()
                     .px(t.len(14.0))
                     .py(t.len(10.0))
-                    .rounded(px(8.0))
+                    .rounded(Radius::CONTROL)
                     .border_1()
                     .border_color(Palette::line())
                     .bg(Palette::well())
@@ -1207,7 +1287,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .min_w_0()
-                        .rounded(px(8.0))
+                        .rounded(Radius::CONTROL)
                         .border_1()
                         .border_color(Palette::line())
                         .overflow_hidden()
@@ -1296,5 +1376,30 @@ mod tests {
         assert_eq!(super::clock(42_000), "0:42");
         assert_eq!(super::clock(725_000), "12:05");
         assert_eq!(super::clock(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn a_limit_says_when_the_provider_is_back() {
+        let now = 1_794_850_000_000;
+        let soon = super::back_at("1794853451", now).unwrap_or_default();
+        assert!(soon.starts_with("back at ") && soon.ends_with('M'), "{soon}");
+        assert_eq!(
+            super::back_at("1795250000", now).as_deref(),
+            Some("back in 4d")
+        );
+        assert_eq!(super::back_at("1794000000", now), None, "already past");
+        assert_eq!(super::back_at("5pm", now).as_deref(), Some("back at 5pm"));
+        assert_eq!(super::back_at("Nov 24", now).as_deref(), Some("back Nov 24"));
+        assert_eq!(super::back_at(" ", now), None);
+    }
+
+    #[test]
+    fn hints_start_with_a_capital_and_keep_the_rest() {
+        assert_eq!(
+            super::sentence("set DEEPSEEK_API_KEY (environment)"),
+            "Set DEEPSEEK_API_KEY (environment)"
+        );
+        assert_eq!(super::sentence("`codex` not found"), "`codex` not found");
+        assert_eq!(super::sentence(""), "");
     }
 }

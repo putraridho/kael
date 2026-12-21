@@ -1,11 +1,11 @@
 //! The session open in the terminal too: who typed a turn, the turn running there with the
 //! step it is on, and one line on how the two places share the session.
 
-use gpui::{div, prelude::*, px, Div};
+use gpui::{div, prelude::*, Div};
 use turnout_core::domain::elsewhere::{Place, RunningThere};
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 
 /// "Typed in the terminal · 6:52 PM", above a message typed there.
 pub fn typed_label(place: Place, asked_ms: u64, t: Type) -> Div {
@@ -59,7 +59,7 @@ pub fn running_there(there: &RunningThere, t: Type) -> Div {
                         .max_w(gpui::relative(0.8))
                         .px(t.len(14.0))
                         .py(t.len(8.0))
-                        .rounded(px(14.0))
+                        .rounded(Radius::PANEL)
                         .bg(Palette::surface())
                         .child(there.prompt.clone()),
                 ),
@@ -76,7 +76,7 @@ pub fn two_places(place: Place, t: Type) -> Div {
         .gap(t.len(10.0))
         .px(t.len(16.0))
         .py(t.len(12.0))
-        .rounded(px(10.0))
+        .rounded(Radius::CARD)
         .border_1()
         .border_color(Palette::line())
         .text_size(t.small())

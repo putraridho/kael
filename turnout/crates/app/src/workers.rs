@@ -1,13 +1,13 @@
-//! The planner's workers, in a panel attached to the top of the message box while a team
-//! works: each worker's part, its model, what it's doing and for how long.
+//! The planner's workers, in a card over the message box while a team works, as wide as the
+//! box: each worker's part, its model, what it's doing and for how long.
 
-use gpui::{div, prelude::*, px, Context, Div};
+use gpui::{div, prelude::*, Context, Div};
 use turnout_core::domain::team::{summary, Worker, WorkerState};
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::conversation::clock;
 use crate::icon::{self, Icon};
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::window::Workspace;
 
 /// Rows shown before the panel scrolls.
@@ -24,6 +24,7 @@ impl Workspace {
         let head = div()
             .id("workers-head")
             .flex()
+            .flex_none()
             .items_center()
             .gap(t.len(10.0))
             .h(t.len(40.0))
@@ -52,15 +53,17 @@ impl Workspace {
                 this.workers_open = !this.workers_open;
                 cx.notify();
             }));
+        // Its own card, never shrunk by the conversation above: every row it shows is whole.
         let mut panel = div()
             .flex()
             .flex_col()
-            .mx(t.len(16.0))
-            .rounded_t(px(12.0))
+            .flex_none()
+            .mb(t.len(8.0))
+            .rounded(Radius::CARD)
+            .overflow_hidden()
             .border_1()
-            .border_b_0()
             .border_color(Palette::line())
-            .bg(Palette::chrome())
+            .bg(Palette::surface())
             .child(head);
         if open {
             let mut rows = div()
@@ -108,6 +111,7 @@ fn row(w: &Worker, all: &[Worker], t: Type) -> Div {
     };
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap(t.len(12.0))
         .h(t.len(36.0))
@@ -185,7 +189,7 @@ fn row(w: &Worker, all: &[Worker], t: Type) -> Div {
 fn dot(color: gpui::Rgba, t: Type) -> gpui::AnyElement {
     div()
         .size(t.len(6.0))
-        .rounded(t.len(3.0))
+        .rounded_full()
         .bg(color)
         .into_any_element()
 }

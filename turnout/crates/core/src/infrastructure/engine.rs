@@ -839,6 +839,16 @@ fn failure_words(kind: &engine::ErrorKind) -> (&'static str, &'static str) {
     }
 }
 
+/// When a provider that hit a limit can take turns again, as its CLI said it.
+fn back_at(kind: &engine::ErrorKind) -> Option<String> {
+    use engine::ErrorKind as K;
+    match kind {
+        K::Quota { resets_at } => resets_at.clone(),
+        K::ModelQuota { resets_at } => resets_at.as_deref().map(str::to_owned),
+        _ => None,
+    }
+}
+
 /// The first line of what the CLI said, at most 120 characters.
 fn short_said(message: &str) -> String {
     let line = message
@@ -992,6 +1002,7 @@ impl engine::Ui for TurnoutUi {
             said: short_said(f.message),
             dropped: f.discarded,
             retry: f.will_retry,
+            back: back_at(f.kind),
             ..Switch::default()
         }));
     }
@@ -1129,6 +1140,25 @@ mod tests {
 
     async fn settle_a_little() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    #[test]
+    fn a_limit_keeps_when_the_provider_is_back() {
+        use engine::ErrorKind as K;
+        assert_eq!(
+            back_at(&K::Quota {
+                resets_at: Some("1794853451".into())
+            }),
+            Some("1794853451".to_owned())
+        );
+        assert_eq!(
+            back_at(&K::ModelQuota {
+                resets_at: Some("5pm".into())
+            }),
+            Some("5pm".to_owned())
+        );
+        assert_eq!(back_at(&K::Quota { resets_at: None }), None);
+        assert_eq!(back_at(&K::Network), None);
     }
 
     #[tokio::test]
