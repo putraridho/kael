@@ -287,15 +287,7 @@ impl Workspace {
                         }
                         if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
-                            let trimmed = text.trim().to_owned();
-                            if !trimmed.is_empty() && !qs.questions.get(qi).is_some_and(|q| q.multi) {
-                                if let Some(l) = picks.labels.get_mut(qi) {
-                                    l.clear();
-                                }
-                            }
-                            if let Some(other) = picks.other.get_mut(qi) {
-                                *other = trimmed;
-                            }
+                            picks.type_other(qs, qi, &text);
                         }
                         cx.notify();
                     }
@@ -455,8 +447,14 @@ impl Workspace {
             }
             Update::Questions(questions) => {
                 self.picks = Some(Picks::for_questions(&questions));
-                self.page = 0;
+                // A card shown again opens on the answer that didn't fit, its typed text back in
+                // the box to fix.
+                let retry = questions.retry.is_some();
+                self.page = questions.retry.as_ref().map_or(0, |r| r.question);
                 self.session.questions = Some(questions);
+                if retry {
+                    self.show_typed(cx);
+                }
             }
             Update::QuestionsGone(id) => {
                 if self.session.questions.as_ref().is_some_and(|q| q.id == id) {
@@ -699,9 +697,10 @@ impl Workspace {
             return;
         }
         if self.session.questions.is_some() {
-            let typed = self.composer.update(cx, |a, cx| a.take(window, cx));
-            if let Some(other) = self.picks.as_mut().and_then(|p| p.other.get_mut(self.page)) {
-                *other = typed.trim().to_owned();
+            // The box keeps the text until the answer fits, so a wrong one can be fixed.
+            let typed = self.composer.read(cx).text().to_owned();
+            if let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) {
+                picks.type_other(qs, self.page, &typed);
             }
             self.next_question(cx);
             return;
@@ -839,37 +838,82 @@ impl Workspace {
         self.approve(ApprovalAnswer::No(reason.trim().to_owned()), cx);
     }
 
-    /// Moves to the next of the AI's questions once this one is answered; sends them all after
-    /// the last.
+    /// Moves to the next of the AI's questions once this one is answered and its answer fits
+    /// (a form field says what is wrong next to it instead); sends them all after the last.
     pub(crate) fn next_question(&mut self, cx: &mut Context<Self>) {
-        let (Some(qs), Some(picks)) = (&self.session.questions, &self.picks) else {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
             return;
         };
-        let answered = picks.labels.get(self.page).is_some_and(|l| !l.is_empty())
-            || picks
-                .other
-                .get(self.page)
-                .is_some_and(|o| !o.trim().is_empty());
-        if !answered {
+        let fits = picks.check(qs, self.page);
+        cx.notify();
+        if !fits {
             return;
         }
+        self.advance(cx);
+    }
+
+    /// Skip: skips this question only, keeping the others' answers. A form can't be sent
+    /// without a needed field, so skipping one declines the whole form.
+    pub(crate) fn skip_question(&mut self, cx: &mut Context<Self>) {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
+            return;
+        };
+        if !click_counts(qs.shown_ms, now_ms()) {
+            return;
+        }
+        if qs.needed(self.page) {
+            self.answer(true, cx);
+            return;
+        }
+        picks.skip(self.page);
+        cx.notify();
+        self.advance(cx);
+    }
+
+    /// The next question, or, after the last, the answers sent (or the first question that
+    /// still needs an answer shown).
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
+            return;
+        };
         if self.page + 1 < qs.questions.len() {
             self.page += 1;
-            cx.notify();
-        } else {
-            self.answer(false, cx);
+            self.show_typed(cx);
+            return;
+        }
+        let open = picks.first_open(qs);
+        let decline = picks.all_skipped();
+        match open {
+            Some(q) => {
+                self.page = q;
+                self.show_typed(cx);
+            }
+            None => self.answer(decline, cx),
         }
     }
 
-    /// Sends the picks for the AI's questions; `skip` declines them all.
-    pub(crate) fn answer(&mut self, skip: bool, cx: &mut Context<Self>) {
+    /// Puts the shown question's typed answer in the message box (empty when it has none), so
+    /// the box always holds the answer of the question on screen.
+    fn show_typed(&mut self, cx: &mut Context<Self>) {
+        let typed = self
+            .picks
+            .as_ref()
+            .and_then(|p| p.other.get(self.page))
+            .cloned()
+            .unwrap_or_default();
+        self.composer.update(cx, |a, cx| a.set_text(&typed, cx));
+        cx.notify();
+    }
+
+    /// Sends the picks for the AI's questions; `decline` declines them all.
+    pub(crate) fn answer(&mut self, decline: bool, cx: &mut Context<Self>) {
         let (Some(questions), Some(picks)) = (&self.session.questions, &self.picks) else {
             return;
         };
-        if !click_counts(questions.shown_ms, now_ms()) || (!skip && !picks.complete()) {
+        if !click_counts(questions.shown_ms, now_ms()) || (!decline && !picks.complete()) {
             return;
         }
-        let replies = if skip {
+        let replies = if decline {
             vec![turnout_core::domain::asks::Reply::Skipped; questions.questions.len()]
         } else {
             picks.replies()
@@ -880,6 +924,8 @@ impl Workspace {
         });
         self.session.questions = None;
         self.picks = None;
+        // The box held the answers' typed text; it is sent with them.
+        self.composer.update(cx, |a, cx| a.set_text("", cx));
         cx.notify();
     }
 

@@ -5,6 +5,7 @@ pub mod attachment;
 pub mod changelog;
 pub mod diff;
 pub mod elsewhere;
+pub mod form;
 pub mod palette;
 pub mod session;
 pub mod team;

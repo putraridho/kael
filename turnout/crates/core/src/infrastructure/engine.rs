@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Mutex};
 
 use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
-use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply};
+use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Retry};
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
 use crate::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent};
 use crate::infrastructure::history::place_of;
@@ -609,6 +609,7 @@ fn relay(
                         })
                         .collect(),
                     multi: q.multi,
+                    field: None,
                 })
                 .collect();
             let note = match place {
@@ -619,7 +620,16 @@ fn relay(
                     "Asked in another Turnout window. The first answer, here or there, counts."
                 }
             };
-            let rx = show_questions(updates, waits, &key, questions, None, Some(note.to_owned()));
+            let rx = show_questions(
+                updates,
+                waits,
+                &key,
+                Questions {
+                    questions,
+                    note: Some(note.to_owned()),
+                    ..Questions::default()
+                },
+            );
             tokio::spawn(async move {
                 if let Ok(answers) = rx.await {
                     let _ = engine::live::give(
@@ -718,6 +728,48 @@ fn answer(reply: Reply) -> engine::QuestionAnswer {
         Reply::Picked { labels, other } => engine::QuestionAnswer::Picked { labels, other },
         Reply::Skipped => engine::QuestionAnswer::Declined,
     }
+}
+
+/// What the AI is told for a question the person skipped while answering others: the engine
+/// takes only a whole set of answers, so the skip goes as this typed answer and the other
+/// answers stand.
+const SKIPPED: &str = "No answer: the user skipped this question.";
+
+/// The AI's `asked` questions answered with the card's `answers`: each clicked label becomes
+/// its option's value, and a question skipped among answered ones says so in words (where the
+/// question takes typed answers). Skipping them all declines them.
+fn question_answers(
+    asked: &[engine::Question],
+    answers: Vec<engine::QuestionAnswer>,
+) -> Vec<engine::QuestionAnswer> {
+    if answers
+        .iter()
+        .all(|a| matches!(a, engine::QuestionAnswer::Declined))
+    {
+        return answers;
+    }
+    answers
+        .into_iter()
+        .zip(asked)
+        .map(|(answer, q)| match answer {
+            engine::QuestionAnswer::Picked { labels, other } => engine::QuestionAnswer::Picked {
+                labels: labels
+                    .into_iter()
+                    .map(|l| {
+                        q.options
+                            .iter()
+                            .find(|o| o.label == l)
+                            .map_or(l, |o| o.value.clone())
+                    })
+                    .collect(),
+                other,
+            },
+            engine::QuestionAnswer::Declined if q.allow_other => {
+                engine::QuestionAnswer::other(SKIPPED)
+            }
+            other => other,
+        })
+        .collect()
 }
 
 fn providers(eng: &engine::Engine) -> Vec<Provider> {
@@ -873,29 +925,23 @@ impl TurnoutUi {
     }
 }
 
-/// Put `questions` on the card for the engine's request `request` and wait for the answers.
+/// Put `card` on the screen for the engine's request `request` and wait for the answers. The
+/// card's id and the time it appeared are set here.
 fn show_questions(
     updates: &UnboundedSender<Update>,
     waits: &Shared<Waits>,
     request: &str,
-    questions: Vec<Question>,
-    from: Option<String>,
-    note: Option<String>,
+    mut card: Questions,
 ) -> oneshot::Receiver<Vec<engine::QuestionAnswer>> {
     let (tx, rx) = oneshot::channel();
-    let id = {
+    card.id = {
         let mut waits = lock(waits);
         let id = waits.id_for(request);
         waits.questions.insert(id, tx);
         id
     };
-    let _ = updates.send(Update::Questions(Questions {
-        id,
-        questions,
-        shown_ms: now_ms(),
-        from,
-        note,
-    }));
+    card.shown_ms = now_ms();
+    let _ = updates.send(Update::Questions(card));
     rx
 }
 
@@ -1053,12 +1099,24 @@ impl engine::Ui for TurnoutUi {
                     })
                     .collect(),
                 multi: q.multi_select,
+                field: None,
             })
             .collect();
-        let rx = show_questions(&self.updates, &self.waits, &req.id, questions, None, None);
+        let rx = show_questions(
+            &self.updates,
+            &self.waits,
+            &req.id,
+            Questions {
+                questions,
+                ..Questions::default()
+            },
+        );
+        let asked = req.questions.clone();
         Box::pin(async move {
-            rx.await
-                .unwrap_or_else(|_| vec![engine::QuestionAnswer::Declined])
+            rx.await.map_or_else(
+                |_| vec![engine::QuestionAnswer::Declined],
+                |answers| question_answers(&asked, answers),
+            )
         })
     }
 
@@ -1066,22 +1124,25 @@ impl engine::Ui for TurnoutUi {
         withdraw_questions(&self.updates, &self.waits, &req.id);
     }
 
-    /// An MCP server's form, on the same card as the AI's questions. An answer that does not
-    /// fit the form is asked again, saying what was wrong.
+    /// An MCP server's form, on the same card as the AI's questions. The card checks each
+    /// answer as it is given; an answer that still does not fit is asked again with every other
+    /// answer kept, and when the form is cancelled the transcript says why.
     fn elicit(&mut self, req: &engine::ElicitationRequest) -> engine::ElicitationReply {
-        let Some(card) = forms::card(req) else {
-            return Box::pin(std::future::ready(engine::ElicitationAnswer::Cancel));
+        let card = match forms::card(req) {
+            Ok(card) => card,
+            Err(why) => {
+                self.turn(TurnEvent::Note(forms::cannot_show(&req.server, &why)));
+                return Box::pin(std::future::ready(engine::ElicitationAnswer::Cancel));
+            }
         };
         let (updates, waits, req) = (self.updates.clone(), self.waits.clone(), req.clone());
-        let from = Some(req.server.clone());
-        let mut rx = show_questions(
-            &updates,
-            &waits,
-            &req.id,
-            card.questions.clone(),
-            from.clone(),
-            Some(card.note.clone()),
-        );
+        let shown = Questions {
+            questions: card.questions,
+            from: Some(req.server.clone()),
+            note: Some(card.note),
+            ..Questions::default()
+        };
+        let mut rx = show_questions(&updates, &waits, &req.id, shown.clone());
         Box::pin(async move {
             for tried in 1..=FORM_TRIES {
                 let Ok(answers) = rx.await else {
@@ -1089,16 +1150,21 @@ impl engine::Ui for TurnoutUi {
                 };
                 match forms::answer(&req, &answers) {
                     Ok(answer) => return answer,
-                    Err(_) if tried == FORM_TRIES => break,
-                    Err(problem) => {
-                        rx = show_questions(
-                            &updates,
-                            &waits,
-                            &req.id,
-                            card.questions.clone(),
-                            from.clone(),
-                            Some(problem),
-                        );
+                    Err((_, problem)) if tried == FORM_TRIES => {
+                        let note = forms::gave_up(&req.server, &problem, FORM_TRIES);
+                        let _ = updates.send(Update::Turn(TurnEvent::Note(note)));
+                        break;
+                    }
+                    Err((question, problem)) => {
+                        let again = Questions {
+                            retry: Some(Retry {
+                                replies: forms::replies(&answers),
+                                question,
+                                problem,
+                            }),
+                            ..shown.clone()
+                        };
+                        rx = show_questions(&updates, &waits, &req.id, again);
                     }
                 }
             }
@@ -1115,6 +1181,42 @@ impl engine::Ui for TurnoutUi {
 mod tests {
     use super::*;
 
+    fn asked(id: &str, allow_other: bool) -> engine::Question {
+        engine::Question {
+            id: id.into(),
+            header: String::new(),
+            text: format!("Question {id}?"),
+            options: vec![engine::QuestionOption {
+                value: format!("{id}-value"),
+                label: "Pick me".into(),
+                description: String::new(),
+            }],
+            multi_select: false,
+            allow_other,
+        }
+    }
+
+    #[test]
+    fn a_skipped_question_keeps_the_other_answers_and_clicks_send_option_values() {
+        let asked = [asked("a", true), asked("b", true), asked("c", false)];
+        let picked = engine::QuestionAnswer::label("Pick me");
+        let declined = engine::QuestionAnswer::Declined;
+        assert_eq!(
+            question_answers(&asked, vec![picked.clone(), declined.clone(), declined.clone()]),
+            vec![
+                engine::QuestionAnswer::label("a-value"),
+                engine::QuestionAnswer::other(SKIPPED),
+                declined.clone(),
+            ],
+            "a question that takes no typed answer stays declined"
+        );
+        assert_eq!(
+            question_answers(&asked, vec![declined.clone(); 3]),
+            vec![declined; 3],
+            "skipping them all declines them"
+        );
+    }
+
     fn post(state: &Path, stem: &str, body: &serde_json::Value) {
         let dir = state.join("asks");
         let _ = std::fs::create_dir_all(&dir);
@@ -1129,6 +1231,107 @@ mod tests {
 
     async fn settle_a_little() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    fn copies_form() -> engine::ElicitationRequest {
+        engine::ElicitationRequest {
+            id: "e1".into(),
+            server: "deploy".into(),
+            message: "How many?".into(),
+            kind: engine::ElicitationKind::Form(vec![
+                engine::ElicitationField {
+                    name: "name".into(),
+                    title: "Name".into(),
+                    description: String::new(),
+                    required: true,
+                    kind: engine::FieldKind::Text,
+                    default: String::new(),
+                    min: None,
+                    max: None,
+                    min_length: None,
+                    max_length: None,
+                },
+                engine::ElicitationField {
+                    name: "copies".into(),
+                    title: "Copies".into(),
+                    description: String::new(),
+                    required: true,
+                    kind: engine::FieldKind::Integer,
+                    default: String::new(),
+                    min: None,
+                    max: Some(5.0),
+                    min_length: None,
+                    max_length: None,
+                },
+            ]),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_form_asked_again_keeps_the_answers_and_giving_up_says_so() {
+        use engine::Ui as _;
+        let (updates, mut seen) = unbounded_channel();
+        let waits: Shared<Waits> = Arc::default();
+        let mut ui = TurnoutUi {
+            updates,
+            waits: waits.clone(),
+            answering: false,
+            steps: None,
+        };
+        let reply = tokio::spawn(ui.elicit(&copies_form()));
+        let wrong = vec![
+            engine::QuestionAnswer::other("web"),
+            engine::QuestionAnswer::other("9"),
+        ];
+        for tried in 1..=FORM_TRIES {
+            settle_a_little().await;
+            let Ok(Update::Questions(card)) = seen.try_recv() else {
+                panic!("try {tried} shows the card");
+            };
+            if tried > 1 {
+                let Some(retry) = &card.retry else {
+                    panic!("a card shown again carries the last answers")
+                };
+                assert_eq!(
+                    (retry.question, retry.problem.as_str()),
+                    (1, "It must be 5 or less.")
+                );
+                assert_eq!(retry.replies.len(), 2, "the right answer is kept too");
+            }
+            let answer = lock(&waits).questions.remove(&card.id);
+            let Some(answer) = answer else {
+                panic!("the card waits for an answer")
+            };
+            let _ = answer.send(wrong.clone());
+        }
+        let Ok(answer) = reply.await else {
+            panic!("the form settles")
+        };
+        assert_eq!(answer, engine::ElicitationAnswer::Cancel);
+        let Ok(Update::Turn(TurnEvent::Note(note))) = seen.try_recv() else {
+            panic!("the cancel is told, not silent")
+        };
+        assert!(note.starts_with("deploy's form was cancelled"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn a_form_the_card_cannot_show_is_cancelled_with_a_note() {
+        use engine::Ui as _;
+        let (updates, mut seen) = unbounded_channel();
+        let mut ui = TurnoutUi {
+            updates,
+            waits: Arc::default(),
+            answering: false,
+            steps: None,
+        };
+        let mut req = copies_form();
+        req.kind =
+            engine::ElicitationKind::Unsupported("The field x uses an unsupported schema".into());
+        assert_eq!(ui.elicit(&req).await, engine::ElicitationAnswer::Cancel);
+        let Ok(Update::Turn(TurnEvent::Note(note))) = seen.try_recv() else {
+            panic!("the cancel is told, not silent")
+        };
+        assert!(note.contains("can't show (the field x"), "{note}");
     }
 
     #[tokio::test]
