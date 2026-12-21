@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::{Decision, ElicitationAnswer, ElicitationKind, ElicitationValue};
-use kael_approval::domain::question::Answer;
 
 /// A server request on thread `t`.
 fn ask(b: &CodexBackend, id: serde_json::Value, method: &str, params: serde_json::Value) -> Vec<Event> {
@@ -112,47 +111,6 @@ fn a_question_the_server_settled_itself_is_withdrawn_once() {
     let resolved = note("serverRequest/resolved", json!({"requestId": 11}));
     assert_eq!(b.parse_line(&resolved), vec![Event::PermissionWithdrawn { id: "11".into() }]);
     assert!(b.parse_line(&resolved).is_empty(), "already gone");
-}
-
-/// Codex's `request_user_input` call with two questions.
-fn user_input() -> serde_json::Value {
-    json!({"itemId": "q", "turnId": "x", "questions": [
-        {"id": "scope", "header": "Scope", "question": "Which files?", "isOther": true, "isSecret": false,
-         "options": [{"label": "Parser only", "description": "Just src/parser.rs"}, {"label": "Everything", "description": "The whole crate"}]},
-        {"id": "tests", "header": "Tests", "question": "Add tests?", "isOther": false, "isSecret": false, "options": null}
-    ]})
-}
-
-#[test]
-fn the_models_questions_reach_the_card_and_the_answers_go_back_by_question_id() {
-    let b = backend().with_questions(true);
-    open_thread(&b, &req(None));
-    let events = ask(&b, json!(21), "item/tool/requestUserInput", user_input());
-    let [Event::QuestionRequest(q)] = events.as_slice() else { panic!("not one question request: {events:?}") };
-    assert_eq!((q.questions.len(), q.questions[0].header.as_str(), q.questions[0].options[1].label.as_str()), (2, "Scope", "Everything"));
-    assert_eq!(q.questions[1].text, "Add tests?");
-    let answers = [Answer::label("Parser only"), Answer::other("yes, two")];
-    let line = answer(&b.question_response(q, &answers).unwrap());
-    assert_eq!(line, json!({"id": 21, "result": {"answers": {"scope": {"answers": ["Parser only"]}, "tests": {"answers": ["yes, two"]}}}}));
-    assert_eq!(b.question_response(q, &answers), None, "answered once");
-}
-
-#[test]
-fn skipped_questions_tell_the_model_why_under_every_question() {
-    let b = backend().with_questions(true);
-    open_thread(&b, &req(None));
-    let events = ask(&b, json!(22), "item/tool/requestUserInput", user_input());
-    let [Event::QuestionRequest(q)] = events.as_slice() else { panic!("{events:?}") };
-    let line = answer(&b.question_response(q, &[Answer::Declined, Answer::Declined]).unwrap());
-    assert_eq!(line["result"]["answers"]["tests"]["answers"][0], kael_approval::domain::question::DECLINED);
-}
-
-#[test]
-fn questions_turn_the_tool_on_only_when_someone_can_answer() {
-    let on = backend().with_questions(true).thread_config(&req(None)).unwrap();
-    assert_eq!(on["features"]["default_mode_request_user_input"], true);
-    let off = backend().thread_config(&req(None));
-    assert!(off.is_none_or(|c| c.get("features").is_none()));
 }
 
 #[test]

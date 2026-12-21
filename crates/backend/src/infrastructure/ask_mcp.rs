@@ -113,7 +113,8 @@ impl AskChannel {
         Some(McpAttachment { name: SERVER.to_string(), command: exe, args: vec![FLAG.to_string(), self.dir.to_string_lossy().into_owned()], config_path: self.dir.join("mcp.json") })
     }
 
-    /// Questions the server wrote since the last poll, oldest first. Each comes once.
+    /// Questions the server wrote since the last poll, oldest first. Each comes once. A call
+    /// with no question the card can show is answered at once, so the model hears why.
     pub fn poll(&self) -> Vec<QuestionRequest> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return Vec::new() };
         let mut found: Vec<(std::time::SystemTime, String, Value)> = Vec::new();
@@ -134,7 +135,6 @@ impl AskChannel {
         found.into_iter().map(|(_, id, args)| match request(id.clone(), &args) {
             Some(req) => req,
             None => {
-                // A call with no question the card can show: the model hears why at once.
                 let req = QuestionRequest { id, questions: Vec::new(), input: kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&args) };
                 self.answer(&req, &[]);
                 req

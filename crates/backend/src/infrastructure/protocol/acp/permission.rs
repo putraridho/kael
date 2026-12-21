@@ -6,6 +6,9 @@ use super::Acp;
 use crate::{Decision, Event, PermissionRequest};
 
 impl Acp {
+    /// A permission request. The `ask_user` tool is allowed unasked: asking the person is what
+    /// it is for, and its questions reach the card, so asking first whether it may ask would only
+    /// put a second card before the first.
     pub(super) fn permission(&mut self, ev: &Value) -> Vec<Event> {
         let params = &ev["params"];
         if params["sessionId"].as_str() != self.session.as_deref() {
@@ -40,8 +43,6 @@ impl Acp {
         let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input);
         let summary = kael_approval::domain::review::describe(&tool, &input);
         let req = PermissionRequest { id, tool, input, summary, blocked_path: None };
-        // Asking the person is what the `ask_user` tool is for: its questions reach the card,
-        // so asking first whether it may ask would only put a second card before the first.
         if req.tool == crate::infrastructure::ask_mcp::TOOL_NAME {
             if let Some(line) = self.answer(&req, &Decision::Allow) {
                 self.outbound.push(line);

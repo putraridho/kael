@@ -153,7 +153,9 @@ pub fn posted(state_dir: &Path, pid: u32) -> Vec<OpenAsk> {
 }
 
 /// Answer the posted question `id`. Only the first answer exists: `false` when one was already
-/// given (here or by another app) or the question is gone. The turn that asked settles it.
+/// given (here or by another app) or the question is gone. The turn that asked settles it. The
+/// answer is written whole beside it, then linked into place: the link fails when an answer is
+/// there, so the first answer stays and a reader never sees half of one.
 pub fn give(state_dir: &Path, id: &AskId, answer: &RemoteAnswer) -> bool {
     let dir = state_dir.join(FOLDER);
     if !dir.join(format!("{}.json", id.stem())).exists() {
@@ -174,8 +176,6 @@ pub fn give(state_dir: &Path, id: &AskId, answer: &RemoteAnswer) -> bool {
         },
     };
     let Ok(text) = serde_json::to_string(&wire) else { return false };
-    // Written whole beside it, then linked into place: the link fails when an answer is there,
-    // so the first answer stays and a reader never sees half of one.
     let tmp = dir.join(format!(".{}.{}.answer.tmp", id.stem(), std::process::id()));
     if write_atomic(&tmp, &text).is_err() {
         return false;
