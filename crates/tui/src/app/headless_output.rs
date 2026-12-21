@@ -169,6 +169,7 @@ mod tests {
             changes: None,
             verification: None,
             quality: Default::default(),
+            route: None,
         }
     }
 

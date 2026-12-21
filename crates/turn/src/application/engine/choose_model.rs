@@ -291,7 +291,14 @@ impl Engine {
             lift: if spec.tier < decision.task.needed_tier() { 2 } else { lift_for(decision.adjustment) },
             previous: self.last_effort,
         };
-        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, swarm: swarm && mcp.is_some(), mcp, notice: set_aside.filter(|_| attempts == 0), effort })
+        let shaped_by: Vec<&str> = decision.shaped_by.iter().map(|s| s.as_str())
+            .chain((attempts > 0).then_some("failover"))
+            .chain((team_pin_reachable.is_some() || team_pin_failed).then_some("team_pin"))
+            .chain(mcp_preferred.as_ref().filter(|preferred| preferred.contains(spec)).map(|_| "mcp"))
+            .chain(mcp.is_some().then_some("orchestrated"))
+            .collect();
+        let route = self.route_note(decision.rule.as_str(), &shaped_by, decision.task.as_str(), super::route_note::confidence_in(decision.task, signals), now);
+        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, swarm: swarm && mcp.is_some(), mcp, notice: set_aside.filter(|_| attempts == 0), effort, route })
     }
 
     /// Per usable provider, the tokens its request adds to the session's size `shared_tokens`
@@ -385,7 +392,8 @@ impl Engine {
             reason: reason.clone(),
             ..RouteFacts::default()
         };
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, swarm: false, notice: None, effort: EffortFacts::of_tier(spec.tier) })
+        let route = self.route_note(super::route_note::LEGACY_RULE, &[], "", None, (self.now)());
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, swarm: false, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
     }
 
 }

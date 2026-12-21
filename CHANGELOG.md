@@ -4,6 +4,12 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.65.0
+
+A record of why each turn was routed, `kael-grep`, and named Antigravity tool calls.
+
+- **kael-claude records why each turn got its model, too.** Each turn's `decision` in `turns.jsonl`, `usage.jsonl` and `gateway.jsonl` now has a `route` with the rule that picked the tier (`first_turn`, `upgrade`, `warm_session`, `held_for_cache`, `stepped_down`, `asked` or `orchestrated`) and the Claude quota the account's last response reported before the turn: each window's use and reset time on a subscription, or the used share of each limit on an API key. It is the same shape as `kael`'s audit log, so both can be read the same way.
+- **Each turn records why it went to its model.** The audit log's line for a turn now keeps the rule that picked the model (`first_turn`, `warm_session`, `switched`, `steered_off`, `pinned_model` and so on), what shaped the chain (a plan steered off, your accepted work, a failover), the task and Jev's confidence, and every provider's plan usage, reset time and cooldown as the router saw them at that moment. With the outcome on the same line, a good routing rule can be told from a lucky week. `/audit` names the rule on each turn. Older lines read as before.
 - **`kael-grep` (also linked as `jev-grep`) for fast, token-capped code search.** It respects `.gitignore`, skips binary files, caps matches per file and overall (`-m`, `--max-total`), and truncates long lines (`--max-line`), with a single safe `Bash(kael-grep:*)` allow rule across every provider and worker.
 - **Antigravity's calls to connected tools say which tool.** A call to an MCP server through Antigravity used to show only as `call_mcp_tool`, so a turn that read Linear five times showed five identical rows. The row now names the server and the tool, as in `call_mcp_tool linear list_issues`.
 

@@ -30,6 +30,7 @@ fn the_summary_comes_from_the_report() {
             ..ChangeSummary::default()
         }),
         verification: None,
+        route: None,
         quality: Default::default(),
     };
     let f = summary_facts(&report, 14_000, &rt);

@@ -71,7 +71,7 @@ impl Repl {
     /// Add a finished turn to the session's log.
     fn record(&mut self, prompt: &str, report: &TurnReport, elapsed: Duration) {
         let record = report.log_record(prompt, elapsed.as_millis() as u64, self.now());
-        self.audit_turn(&record, &report.quality, &report.message, self.engine.last_trial_facts());
+        self.audit_turn(&record, &report.quality, &report.message, self.engine.last_trial_facts(), report.route.clone());
         self.log.push(record);
     }
 

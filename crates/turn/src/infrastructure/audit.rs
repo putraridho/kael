@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kael_shared::domain::acceptance::Quality;
 use kael_shared::domain::audit::{preview, reason, Entry, Event, Outcome, Surface};
+use kael_shared::domain::route_note::RouteNote;
 use kael_shared::domain::trial::TrialFacts;
 use kael_shared::infrastructure::audit_wire::EntryWire;
 use kael_shared::Measurement;
@@ -28,13 +29,14 @@ fn outcome_of(s: TurnStatus) -> Outcome {
 
 /// The log entry for a finished turn, with nothing recorded about its quality.
 pub fn turn_entry(ts_ms: u64, project: &str, t: &TurnRecord) -> Entry {
-    turn_entry_with(ts_ms, project, Surface::Tui, t, Quality::default(), "", TrialFacts::default())
+    turn_entry_with(ts_ms, project, Surface::Tui, t, Quality::default(), "", TrialFacts::default(), None)
 }
 
 /// The log entry for a finished turn, how its work fared, and `message`: what the user was
-/// told, kept as the entry's `why` when the turn failed or found no route, and the trial's
-/// facts about it.
-pub fn turn_entry_with(ts_ms: u64, project: &str, surface: Surface, t: &TurnRecord, quality: Quality, message: &str, trial: TrialFacts) -> Entry {
+/// told, kept as the entry's `why` when the turn failed or found no route, the trial's
+/// facts about it, and why it went to its model (the report's `route`).
+#[allow(clippy::too_many_arguments)]
+pub fn turn_entry_with(ts_ms: u64, project: &str, surface: Surface, t: &TurnRecord, quality: Quality, message: &str, trial: TrialFacts, route: Option<RouteNote>) -> Entry {
     let failed = matches!(t.status, TurnStatus::Failed | TurnStatus::NoRoute);
     let why = (failed && !message.trim().is_empty()).then(|| reason(message));
     let usage = t.usage.unwrap_or_default();
@@ -58,6 +60,7 @@ pub fn turn_entry_with(ts_ms: u64, project: &str, surface: Surface, t: &TurnReco
             why,
             surface,
             trial,
+            route,
         },
     }
 }
@@ -79,7 +82,7 @@ pub fn record_report(state_dir: &Path, ts_ms: u64, project: &str, surface: Surfa
 #[allow(clippy::too_many_arguments)]
 pub fn record_report_in_trial(state_dir: &Path, ts_ms: u64, project: &str, surface: Surface, prompt: &str, report: &TurnReport, elapsed_ms: u64, trial: TrialFacts) {
     let record = report.log_record(prompt, elapsed_ms, ts_ms);
-    append(&path_in(state_dir), &turn_entry_with(ts_ms, project, surface, &record, report.quality.clone(), &report.message, trial));
+    append(&path_in(state_dir), &turn_entry_with(ts_ms, project, surface, &record, report.quality.clone(), &report.message, trial, report.route.clone()));
 }
 
 /// Append `entry`; never fails the caller (an audit line is not worth a lost turn).
@@ -140,6 +143,7 @@ mod tests {
             changes: None,
             verification: None,
             quality: Quality::default(),
+            route: Some(RouteNote { rule: "first_turn".into(), task: "bugfix".into(), confidence: Some(88), ..RouteNote::default() }),
         };
         record_report(&dir, 7, "/p", Surface::Acp, "fix the bug", &report, 1500);
         let line = std::fs::read_to_string(path_in(&dir)).unwrap();
@@ -149,21 +153,49 @@ mod tests {
         let Event::Turn { model, surface, elapsed_ms, tool_calls, outcome, .. } = &entries[0].event else { panic!("{line}") };
         assert_eq!((model.as_str(), *surface, *elapsed_ms, *tool_calls, *outcome), ("claude · claude-sonnet-5-5", Surface::Acp, 1500, 2, Outcome::Answered));
         assert_eq!(entries[0].ts_ms, 7);
+        let Event::Turn { route, .. } = &entries[0].event else { panic!() };
+        assert_eq!(route, &report.route, "the route is kept beside the turn: {line}");
+    }
+
+    #[test]
+    fn a_turn_line_keeps_its_route_and_quota_compactly_and_an_older_line_has_none() {
+        let route = RouteNote {
+            rule: "steered_off".into(),
+            shaped_by: vec!["learned".into()],
+            task: "unclear".into(),
+            confidence: Some(64),
+            quota: kael_shared::domain::route_note::quota_rows("codex", &[("five_hour", 0.91, Some(1_766_451_600))], None)
+                .into_iter()
+                .chain(kael_shared::domain::route_note::quota_rows("gemini", &[], Some(120_000)))
+                .collect(),
+        };
+        let e = turn_entry_with(1, "/p", Surface::Tui, &record("x", "m", TurnStatus::Answered), Quality::default(), "", TrialFacts::default(), Some(route));
+        let line = serde_json::to_string(&EntryWire::from(&e)).unwrap();
+        assert!(
+            line.contains(r#""route":{"rule":"steered_off","by":["learned"],"task":"unclear","confidence":0.64,"quota":[{"provider":"codex","window":"five_hour","used":91,"resets_at":1766451600},{"provider":"gemini","cooldown_s":120}]}"#),
+            "{line}"
+        );
+        assert_eq!(Entry::from(serde_json::from_str::<EntryWire>(&line).unwrap()), e, "it reads back as written");
+        assert!(audit_text(std::slice::from_ref(&e), 1).contains("· steered off"), "/audit names the rule");
+        let older = serde_json::to_string(&EntryWire::from(&turn_entry(1, "/p", &record("x", "m", TurnStatus::Answered)))).unwrap();
+        assert!(!older.contains("route"), "{older}");
+        let Event::Turn { route, .. } = Entry::from(serde_json::from_str::<EntryWire>(&older).unwrap()).event else { panic!() };
+        assert_eq!(route, None);
     }
 
     #[test]
     fn a_turn_that_did_not_answer_keeps_why_redacted_and_an_answered_one_does_not() {
         let message = "[error] Nothing usable for explain.\nReady providers: none. XAI_API_KEY=hunter2hunter2";
-        let e = turn_entry_with(1, "/p", Surface::Tui, &record("x", "", TurnStatus::NoRoute), Quality::default(), message, TrialFacts::default());
+        let e = turn_entry_with(1, "/p", Surface::Tui, &record("x", "", TurnStatus::NoRoute), Quality::default(), message, TrialFacts::default(), None);
         let value = serde_json::to_value(EntryWire::from(&e)).unwrap();
         let why = value["why"].as_str().unwrap();
         assert!(why.starts_with("[error] Nothing usable for explain. Ready providers: none."), "{why}");
         assert!(!why.contains("hunter2"), "{why}");
         assert_eq!(Entry::from(serde_json::from_value::<EntryWire>(value).unwrap()), e);
 
-        let answered = turn_entry_with(1, "/p", Surface::Tui, &record("x", "m", TurnStatus::Answered), Quality::default(), message, TrialFacts::default());
+        let answered = turn_entry_with(1, "/p", Surface::Tui, &record("x", "m", TurnStatus::Answered), Quality::default(), message, TrialFacts::default(), None);
         assert!(serde_json::to_value(EntryWire::from(&answered)).unwrap().get("why").is_none());
-        let long = turn_entry_with(1, "/p", Surface::Tui, &record("x", "m", TurnStatus::Failed), Quality::default(), &"e".repeat(500), TrialFacts::default());
+        let long = turn_entry_with(1, "/p", Surface::Tui, &record("x", "m", TurnStatus::Failed), Quality::default(), &"e".repeat(500), TrialFacts::default(), None);
         let Event::Turn { why: Some(why), .. } = long.event else { panic!() };
         assert_eq!(why.chars().count(), kael_shared::domain::audit::REASON_CHARS + 1);
     }
