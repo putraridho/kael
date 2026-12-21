@@ -175,17 +175,23 @@ pub fn marker_alive(marker: &Marker) -> bool {
 /// Whether process `pid`, which wrote something at `written_ms`, is still running: its pid
 /// exists and is not a newer process that was given the same number.
 pub fn written_by_live(pid: u32, written_ms: u64) -> bool {
-    if !process_alive(pid) {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        let out = std::process::Command::new("ps").args(["-o", "etime=", "-p", &pid.to_string()]).output();
-        if let Some(elapsed) = out.ok().and_then(|o| parse_etime(&String::from_utf8_lossy(&o.stdout))) {
-            return !started_after(elapsed, kael_shared::infrastructure::jsonl_log::now_ms(), written_ms);
-        }
-    }
-    true
+    process_alive(pid) && !started_since(pid, written_ms)
+}
+
+/// Whether the process now running as `pid` started after `written_ms`, so it is not the one
+/// that wrote then. Read from `ps`; false when `ps` can't tell.
+#[cfg(unix)]
+fn started_since(pid: u32, written_ms: u64) -> bool {
+    let out = std::process::Command::new("ps").args(["-o", "etime=", "-p", &pid.to_string()]).output();
+    out.ok()
+        .and_then(|o| parse_etime(&String::from_utf8_lossy(&o.stdout)))
+        .is_some_and(|elapsed| started_after(elapsed, kael_shared::infrastructure::jsonl_log::now_ms(), written_ms))
+}
+
+/// Without `ps` a reused pid can't be told apart, so the process counts as the writer.
+#[cfg(not(unix))]
+fn started_since(_pid: u32, _written_ms: u64) -> bool {
+    false
 }
 
 /// The interrupted turns of `project`: markers whose process is gone (by `alive`), removed
