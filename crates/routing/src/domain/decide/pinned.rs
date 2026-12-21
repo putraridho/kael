@@ -1,6 +1,6 @@
 //! Pinned models and providers: served exactly or reported, never swapped.
 
-use super::{Choice, NoRoute, RouteInput};
+use super::{Choice, NoRoute, RouteInput, Rule};
 use kael_catalog::domain::model_table::{ModelSpec, TaskType, allowed_for, find, models, pick};
 use kael_shared::ProviderId;
 
@@ -33,7 +33,7 @@ pub(super) fn pin_model(provider: ProviderId, id: &str, input: &RouteInput, task
         let why = why_unusable(spec, task, input);
         return Err(NoRoute::PinUnusable { what: format!("pinned model {provider}:{id} cannot be used: {why}") });
     }
-    Ok(Choice::plain(spec, "pinned model".into(), false))
+    Ok(Choice::plain(Rule::PinnedModel, spec, "pinned model".into(), false))
 }
 
 /// A pinned provider serves with its best model for the task: the task's chain order
@@ -48,5 +48,5 @@ pub(super) fn pin_provider(provider: ProviderId, input: &RouteInput, task: TaskT
         .collect();
     let picked = pick(&candidates, task, input.usable, input.allow, input.context_tokens)
         .ok_or_else(|| NoRoute::PinUnusable { what: format!("pinned provider {provider} has no usable model for {task} work") })?;
-    Ok(Choice::plain(picked.spec, format!("pinned provider {provider}"), false))
+    Ok(Choice::plain(Rule::PinnedProvider, picked.spec, format!("pinned provider {provider}"), false))
 }

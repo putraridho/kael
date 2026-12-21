@@ -250,6 +250,7 @@ mod tests {
                 why: None,
                 surface: Surface::Tui,
                 trial: Default::default(),
+                route: None,
             };
             audit::append(&path, &Entry { ts_ms: 1_700_000_000_000 + i * 60_000, project: "/home/someone/project".into(), event });
         }

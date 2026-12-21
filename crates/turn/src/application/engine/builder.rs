@@ -102,6 +102,7 @@ impl Engine {
             trial,
             trial_coin: Box::new(super::trial::fresh_draw),
             turn_trial: Default::default(),
+            turn_route: None,
             surface: Default::default(),
         }
     }

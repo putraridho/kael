@@ -49,6 +49,7 @@ mod run_attempts;
 mod run_turn;
 mod quality;
 mod quality_retry;
+mod route_note;
 mod session_commands;
 mod session_naming;
 mod trial;
@@ -194,6 +195,8 @@ pub struct Engine {
     trial_coin: trial::Coin,
     /// The trial facts of the turn in progress, as it started.
     turn_trial: kael_shared::domain::trial::TrialFacts,
+    /// Why this turn's latest started attempt went to its model; the report carries it.
+    turn_route: Option<kael_shared::domain::route_note::RouteNote>,
     /// The front end running this engine, for the turn log.
     surface: kael_shared::domain::audit::Surface,
 }

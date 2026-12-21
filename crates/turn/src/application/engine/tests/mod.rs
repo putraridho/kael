@@ -13,6 +13,7 @@ mod persistence;
 mod quality;
 mod reporting;
 mod routing;
+mod route_note;
 mod turn_log;
 mod bench_turn;
 mod trial;

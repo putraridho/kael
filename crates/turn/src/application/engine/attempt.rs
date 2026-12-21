@@ -26,6 +26,8 @@ pub(super) struct Chosen {
     pub(super) notice: Option<String>,
     /// What `/effort auto` reads to pick the turn's reasoning effort.
     pub(super) effort: EffortFacts,
+    /// Why this model, and the quota it was chosen against, for the turn's record.
+    pub(super) route: kael_shared::domain::route_note::RouteNote,
 }
 
 /// The prompt with what the person added while the turn ran, as the turn (and a retry of it)

@@ -49,6 +49,9 @@ pub struct TurnReport {
     pub verification: Option<Verification>,
     /// Whether the work was accepted, and what it took (see [`Quality`]).
     pub quality: Quality,
+    /// Why the last attempt went to its model and the quota it was chosen against; `None` when
+    /// no model was started.
+    pub route: Option<kael_shared::domain::route_note::RouteNote>,
 }
 
 impl TurnReport {
@@ -79,6 +82,6 @@ impl TurnReport {
     }
 
     pub(super) fn ended(status: TurnStatus, message: String, attempts: u32) -> Self {
-        Self { status, text: String::new(), last_piece: None, message, provider: None, model: None, requested_model: None, usage: None, attempt_usage: Vec::new(), attempts, tool_calls: 0, changes: None, verification: None, quality: Quality::default() }
+        Self { status, text: String::new(), last_piece: None, message, provider: None, model: None, requested_model: None, usage: None, attempt_usage: Vec::new(), attempts, tool_calls: 0, changes: None, verification: None, quality: Quality::default(), route: None }
     }
 }

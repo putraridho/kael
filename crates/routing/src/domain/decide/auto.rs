@@ -7,7 +7,7 @@ use super::pinned::can_serve;
 use super::situation::situation;
 use super::stickiness::{stay, sticky};
 use super::task::TaskSource;
-use super::{Choice, NoRoute, RouteInput, RoutingState};
+use super::{Choice, NoRoute, RouteInput, RoutingState, Rule, Shaping};
 use kael_catalog::domain::evidence::{rank, standing, Basis, Situation, Standing, Unmeasured};
 use kael_catalog::domain::model_table::{ModelSpec, TaskType, pick};
 use crate::domain::track_record::order_by_evidence;
@@ -29,7 +29,7 @@ pub(super) fn auto_choice(
     let steer = steered(chain, task, input, state.steered_off);
     let steering_current = steer.excluded.iter().any(|p| current.is_some_and(|c| c.provider == *p));
     if let (TaskSource::NoSignals, Some(cur), false) = (source, current, steering_current) {
-        return Ok(stay(cur, "Jev unavailable, keeping the current model".into(), false));
+        return Ok(stay(Rule::NoJudgment, cur, "Jev unavailable, keeping the current model".into(), false));
     }
     let chain = steer.chain.as_deref().unwrap_or(chain);
     let static_best = pick(chain, task, input.usable, input.allow, input.context_tokens).ok_or(NoRoute::NothingUsable { task })?;
@@ -52,10 +52,10 @@ pub(super) fn auto_choice(
     let mut choice = if steering_current {
         state.held = 0;
         let who = steer.excluded.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ");
-        stay(best.spec, format!("leaving {who} for an eligible alternative"), best.dropped_tier)
+        stay(Rule::SteeredOff, best.spec, format!("leaving {who} for an eligible alternative"), best.dropped_tier)
     } else if favoured == Some(Situation::Video) && situation_led {
         state.held = 0;
-        stay(best.spec, "best placed for this turn".into(), best.dropped_tier)
+        stay(Rule::Situation, best.spec, "best placed for this turn".into(), best.dropped_tier)
     } else {
         sticky(state, input, task, source, chain, best, current)
     };
@@ -68,12 +68,18 @@ pub(super) fn auto_choice(
             m.provider == choice.spec.provider && m.routed && !m.very_hard_only && m.tier > choice.spec.tier
                 && m.billing == kael_catalog::domain::model_table::Billing::Subscription && can_serve(m, task, input)
         }) {
-            choice = Choice::plain(up, format!("using spare {} plan allowance before its window resets", up.provider), false);
+            choice = Choice::plain(Rule::SpareAllowance, up, format!("using spare {} plan allowance before its window resets", up.provider), false);
             state.held = 0;
         }
     }
     if let Some(note) = steer.note.filter(|_| !steer.excluded.contains(&choice.spec.provider)) {
         choice.why = format!("{}; {note}", choice.why);
+        choice.shaped_by.push(Shaping::SteeredOff);
+    }
+    if choice.spec == best.spec {
+        let learned = learned_note.is_some().then_some(Shaping::Learned);
+        let situation = situation_led.then_some(Shaping::Situation);
+        choice.shaped_by.extend(learned.into_iter().chain(situation));
     }
     for note in [situation_note, learned_note, task_note].into_iter().flatten() {
         if choice.spec == best.spec {

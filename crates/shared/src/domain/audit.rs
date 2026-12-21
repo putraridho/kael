@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::acceptance::Quality;
 use crate::domain::redact::redact;
+use crate::domain::route_note::RouteNote;
 use crate::domain::utc::utc_stamp;
 use crate::domain::token_usage::Measurement;
 use crate::domain::trial::TrialFacts;
@@ -46,8 +47,10 @@ pub enum Verdict {
     Failed,
 }
 
-/// What happened.
+/// What happened. Nearly every entry is a turn, so the turn's size beside the two small
+/// variants costs nothing worth a box.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     Turn {
         model: String,
@@ -74,6 +77,9 @@ pub enum Event {
         surface: Surface,
         /// The routing trial's facts about the turn (see [`crate::domain::trial`]). Older lines: empty.
         trial: TrialFacts,
+        /// Why the turn's last attempt went to its model and the quota it was decided against
+        /// (see [`crate::domain::route_note`]). `None` when no model was started, and in older lines.
+        route: Option<RouteNote>,
     },
     Export { path: String },
     Profile { name: String },
@@ -139,9 +145,10 @@ pub fn history(entries: &[Entry]) -> Vec<Day> {
 fn describe(e: &Entry) -> String {
     let when = utc_stamp(e.ts_ms).0;
     match &e.event {
-        Event::Turn { model, outcome, elapsed_ms, prompt, .. } => {
+        Event::Turn { model, outcome, elapsed_ms, prompt, route, .. } => {
             let who = if model.is_empty() { "-" } else { model.as_str() };
-            format!("{when}  turn    {outcome:?} · {who} · {:.1}s  {prompt}", *elapsed_ms as f64 / 1000.0)
+            let rule = route.as_ref().map(|r| format!(" · {}", r.rule.replace('_', " "))).unwrap_or_default();
+            format!("{when}  turn    {outcome:?} · {who} · {:.1}s{rule}  {prompt}", *elapsed_ms as f64 / 1000.0)
         }
         Event::Export { path } => format!("{when}  export  {path}"),
         Event::Profile { name } => format!("{when}  profile {name}"),

@@ -1665,6 +1665,19 @@ text.
 - `/audit`, `/history`, `/bench` and `/replay` read the audit log and saved sessions;
   `/export file.html` or `.md` and `/sessions export` share a session. Secrets are masked in all
   of them, and a turn that was cut short by a crash is reported at the next start.
+- Each turn's line in the audit log (`~/.local/state/kael/audit.jsonl`) keeps why it went to its
+  model: the rule that picked it (`first_turn`, `warm_session`, `switched`, `steered_off`,
+  `pinned_model`, …), what shaped the chain (`steered_off`, `learned`, `failover`, …), the task
+  and Jev's confidence, and every provider's quota as the router read it then. With the turn's
+  outcome on the same line, a rule that works can be told from a lucky week:
+
+  ```json
+  "route":{"rule":"switched","by":["steered_off"],"task":"feature","confidence":0.9,
+    "quota":[{"provider":"claude","window":"five_hour","used":93,"resets_at":1766451600},
+             {"provider":"codex","window":"five_hour","used":41}]}
+  ```
+
+  `/audit` names the rule on each turn.
 - More: `CHANGELOG.md`, `docs/changelog-guide.md`, `docs/shortcuts.md`, `docs/platforms.md`, `docs/bridge.md`.
 
 ## Editors over ACP (`kael-acp`, experimental)

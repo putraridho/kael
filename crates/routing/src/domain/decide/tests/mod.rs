@@ -11,6 +11,7 @@ mod evidence;
 mod evidence_rules;
 mod holding;
 mod pins;
+mod rules;
 mod properties;
 mod switching;
 mod task_rules;
@@ -112,6 +113,7 @@ impl Fixture {
                 minimum_tier: None,
             },
         )
+        .inspect(rules::assert_named_as_said)
     }
 }
 

@@ -124,8 +124,10 @@ impl Engine {
             past.records = past.outcomes.records();
         }
         self.turn_trial = self.begin_trial_turn(&judged);
+        self.turn_route = None;
         self.tell_check_context();
         let mut report = self.run_attempts(prompt, judged, ui, cancel, &mut before).await;
+        report.route = self.turn_route.take();
         report.attempt_usage = std::mem::take(&mut self.quality.attempt_usage);
         self.end_check_context(report.attempts > 0);
         if report.attempts > 0 {

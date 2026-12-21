@@ -245,6 +245,10 @@ pub struct RouteDecision {
     pub very_hard: bool,
     /// A plain continuation of the previous turn with no task of its own ("ok", "go on").
     pub follow_up: bool,
+    /// The rule that picked the model, for the turn's record.
+    pub rule: Rule,
+    /// What changed the chain before the rule picked from it.
+    pub shaped_by: Vec<Shaping>,
 }
 
 /// Why no model can be chosen; the caller tells the user instead of guessing.
@@ -275,15 +279,17 @@ impl std::error::Error for NoRoute {}
 
 /// The chosen model before it is wrapped into a [`RouteDecision`].
 struct Choice {
+    rule: Rule,
     spec: &'static ModelSpec,
     why: String,
     dropped_tier: bool,
     adjustment: Adjustment,
+    shaped_by: Vec<Shaping>,
 }
 
 impl Choice {
-    fn plain(spec: &'static ModelSpec, why: String, dropped_tier: bool) -> Self {
-        Self { spec, why, dropped_tier, adjustment: Adjustment::None }
+    fn plain(rule: Rule, spec: &'static ModelSpec, why: String, dropped_tier: bool) -> Self {
+        Self { rule, spec, why, dropped_tier, adjustment: Adjustment::None, shaped_by: Vec::new() }
     }
 }
 
@@ -301,7 +307,7 @@ pub fn decide(state: &mut RoutingState, input: &RouteInput) -> Result<RouteDecis
         }
         floor => chain_with(task, very_hard, input.overrides).into_iter().filter(|m| floor.is_none_or(|floor| m.tier >= floor)).collect(),
     };
-    let choice = match input.pin {
+    let mut choice = match input.pin {
         Pin::Auto => auto_choice(state, input, task, source, &chain)?,
         Pin::Provider(p) => {
             state.held = 0;
@@ -312,6 +318,12 @@ pub fn decide(state: &mut RoutingState, input: &RouteInput) -> Result<RouteDecis
             pin_model(*p, id, input, task)?
         }
     };
+    if input.minimum_tier.is_some() {
+        choice.shaped_by.push(Shaping::RetryFloor);
+    }
+    if input.overrides.get(task).is_some() {
+        choice.shaped_by.push(Shaping::OwnChain);
+    }
     let switched_provider = state.current.as_ref().is_some_and(|(p, _)| *p != choice.spec.provider);
     let reason = format!(
         "task: {} → {} {}; {}",
@@ -330,6 +342,8 @@ pub fn decide(state: &mut RoutingState, input: &RouteInput) -> Result<RouteDecis
         judged: source != task::TaskSource::NoSignals,
         very_hard,
         follow_up: task == TaskType::Unclear && input.signals.is_some_and(switch_gate::continues),
+        rule: choice.rule,
+        shaped_by: choice.shaped_by,
     })
 }
 
@@ -345,6 +359,8 @@ pub fn record_turn(state: &mut RoutingState, spec: &ModelSpec) {
 
 mod auto;
 mod pinned;
+mod rule;
+pub use rule::{Rule, Shaping};
 mod stickiness;
 pub mod situation;
 mod switch_gate;
