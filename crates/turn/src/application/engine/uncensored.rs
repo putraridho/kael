@@ -177,7 +177,7 @@ impl Engine {
         };
         let facts = RouteFacts { provider: spec.provider.to_string(), model: spec.id.to_string(), reason: reason.clone(), ..RouteFacts::default() };
         let effort = EffortFacts { previous: self.last_effort, ..EffortFacts::of_tier(spec.tier) };
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier: None, mcp: None, notice: None, effort })
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier: None, mcp: None, swarm: false, notice: None, effort })
     }
 }
 

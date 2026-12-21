@@ -281,6 +281,8 @@ test('"swarm" in a prompt gets the swarm brief with no gateway check, even with 
 
   expect(r.context).toContain(SWARM_BRIEF)
   expect(r.context ?? []).not.toContain(BRIEF)
+  expect(SWARM_BRIEF).toContain('mcp__kael__delegate')
+  expect(SWARM_BRIEF).toContain('messaging: true')
   expect(sent.length).toBe(0)
 })
 
