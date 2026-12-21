@@ -8,7 +8,9 @@ sign-ins and settings, so the terminal and the window work on the same things.
 - **Calmer turns.** An answer coming in now eases onto the screen a few characters a frame, its
   newest words fading in, instead of landing in bursts. The conversation glides down to the newest
   line instead of jumping a line at a time, new steps fade in, and the caret no longer pops in and
-  out as its own block. Settings > Appearance > Motion: Reduced shows everything at once with no
+  out as its own block. A step that starts and ends at once no longer flips the steps header for a
+  single frame, and what the AI says after a step starts its own paragraph instead of running on
+  from the sentence before. Settings > Appearance > Motion: Reduced shows everything at once with no
   fading or gliding.
 - **A streaming line cut off inside a marker shows its words.** While an answer streams, a last
   line that stops inside bold text, code or a link (`**[QAD-204](https://lin`) shows the words

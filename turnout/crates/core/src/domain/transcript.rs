@@ -334,6 +334,11 @@ impl Turn {
             }
             TurnEvent::StepStarted(label) => {
                 self.thinking = false;
+                // What the AI says after a step is a new paragraph, as in the saved answer and
+                // the terminal, not glued onto the sentence before the step.
+                if !self.answer.is_empty() && !self.answer.ends_with('\n') {
+                    self.answer.push_str("\n\n");
+                }
                 self.finish_running(true, String::new());
                 self.steps.push(Step {
                     label,
@@ -351,6 +356,8 @@ impl Turn {
             TurnEvent::Context { .. } | TurnEvent::Spent(_) => {}
             TurnEvent::Ended(end) => {
                 self.thinking = false;
+                let kept = self.answer.trim_end().len();
+                self.answer.truncate(kept);
                 let ok = !matches!(end, TurnEnd::Failed(_));
                 self.finish_running(ok, String::new());
                 self.took_ms = Some(now_ms.saturating_sub(self.asked_ms));
@@ -582,6 +589,20 @@ mod tests {
         assert_eq!(reveal_step("ab", 0), 2, "a short tail shows at once");
         assert_eq!(reveal_step("héllo wörld", 2), 4, "never inside a character");
         assert_eq!(reveal_step("abc", 9), 3);
+    }
+
+    #[test]
+    fn text_after_a_step_starts_a_new_paragraph() {
+        let mut turn = Turn::new("hi", vec![], 0);
+        turn.apply(TurnEvent::Text("I'll read it first.".into()), 0);
+        turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 0);
+        turn.apply(TurnEvent::StepFinished { ok: true, output: String::new() }, 0);
+        turn.apply(TurnEvent::StepStarted("Read b.rs".into()), 0);
+        turn.apply(TurnEvent::Text("Eleven tests is thin.".into()), 0);
+        assert_eq!(turn.answer, "I'll read it first.\n\nEleven tests is thin.");
+        turn.apply(TurnEvent::StepStarted("Bash cargo test".into()), 0);
+        turn.apply(TurnEvent::Ended(TurnEnd::Done), 0);
+        assert_eq!(turn.answer, "I'll read it first.\n\nEleven tests is thin.", "no break left at the end");
     }
 
     #[test]

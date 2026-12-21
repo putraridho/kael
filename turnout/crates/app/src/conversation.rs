@@ -455,6 +455,7 @@ impl Workspace {
                     .steps
                     .iter()
                     .rposition(|s| s.state == StepState::Running)
+                    .filter(|&i| self.step_settled(index, i))
                 {
                     // The AI shared its plan: say where it is in that, then what it's running.
                     Some(i) if turn.plan().is_some_and(|(_, all, _)| all > 0) => {

@@ -204,6 +204,9 @@ pub struct Workspace {
     glide: Option<Pixels>,
     /// How much of the last turn's answer shows while it comes in: its turn and the bytes.
     pub(crate) reveal: Option<(usize, usize)>,
+    /// The step running now (its turn and index) and since when: the steps header names it only
+    /// once it has run a moment, so a step that starts and ends in a frame doesn't flash.
+    step_since: Option<(usize, usize, std::time::Instant)>,
     focus: FocusHandle,
     _pump: Task<()>,
     _tick: Option<Task<()>>,
@@ -344,6 +347,7 @@ impl Workspace {
             scroll: ScrollHandle::new(),
             glide: None,
             reveal: None,
+            step_since: None,
             focus: cx.focus_handle(),
             _pump: pump,
             _tick: None,
@@ -526,6 +530,15 @@ impl Workspace {
         }
     }
 
+    /// Whether step `step` of turn `turn` has been running long enough (a third of a second) to
+    /// name in the steps header. A step that starts and finishes at once never is, so the header
+    /// doesn't flip for a single frame.
+    pub(crate) fn step_settled(&self, turn: usize, step: usize) -> bool {
+        self.step_since.is_some_and(|(t, i, at)| {
+            (t, i) == (turn, step) && at.elapsed() >= std::time::Duration::from_millis(350)
+        })
+    }
+
     /// Whether the conversation shows its end, or nearly.
     fn at_bottom(&self) -> bool {
         let (offset, most) = (self.scroll.offset().y, self.scroll.max_offset().y);
@@ -536,6 +549,24 @@ impl Workspace {
     /// coming in. Asks for another frame while either has further to go. A scroll by the person
     /// stops the easing.
     fn ease(&mut self, window: &mut Window) {
+        // Note when the running step changed; ask for frames until it has run long enough to name.
+        let running = self.session.turns.len().checked_sub(1).and_then(|last| {
+            let steps = &self.session.turns[last].steps;
+            steps
+                .iter()
+                .rposition(|s| s.state == turnout_core::domain::transcript::StepState::Running)
+                .map(|i| (last, i))
+        });
+        self.step_since = match (running, self.step_since) {
+            (Some((t, i)), Some((st, si, at))) if (t, i) == (st, si) => Some((t, i, at)),
+            (Some((t, i)), _) => Some((t, i, std::time::Instant::now())),
+            (None, _) => None,
+        };
+        if let Some((t, i, _)) = self.step_since {
+            if !self.step_settled(t, i) {
+                window.request_animation_frame();
+            }
+        }
         if crate::theme::still() {
             self.glide = None;
             self.reveal = None;
