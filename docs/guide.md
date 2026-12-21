@@ -225,14 +225,19 @@ every `/v1/messages` request, including ones you send to Sonnet or Opus directly
 (`routed: false`), which gives you a baseline to compare routing against.
 
 - `gateway.jsonl`: one line per routing decision: `ts`, `session`, `prompt_id`,
-  `model`, `reason`, `signals`, and the first 200 characters of the prompt. It is the
+  `model`, `reason`, `signals`, `route`, and the first 200 characters of the prompt. It is the
   only file with any prompt text.
 - `usage.jsonl`: one line per request.
   - **Who/where:** `ts_ms`, `session`, `prompt_id`, `class` (`main`, `auxiliary`,
     subagent…), `cwd`, `project`, `client`.
   - **Routing:** `requested_model`, `model`, `routed`, `adapted`, `new_turn`, `decision` (`tier`,
     `reason`, `confident`, Jev's `signals`: `choice`, `confidence`, `edit_p`, `sec_p`,
-    `security`; the same for every request of a turn).
+    `security`; the same for every request of a turn). `decision.route` names the rule that
+    picked the tier (`first_turn`, `upgrade`, `warm_session`, `held_for_cache`,
+    `stepped_down`, `asked` or `orchestrated`; `by: ["asked"]` when your message capped it) and
+    the Claude quota the account's last response reported before the turn, in the same shape as
+    `kael`'s audit log: `"quota":[{"provider":"claude","window":"five_hour","used":42,"resets_at":1766451600}]`.
+    `turns.jsonl` carries the same `decision`, so each turn's outcome sits beside its rule.
   - **Request shape:** `params` (`max_tokens`, `thinking`, `context_management`, …),
     `beta`, `stream`, `messages`, `tools`, `req_bytes`.
   - **Result:** `status`, `request_id`, `message_id`, `response_model`, `stop_reason`,

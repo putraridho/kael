@@ -115,6 +115,8 @@ impl UsageTap {
                 }
             }
         }
+        let headers = self.ratelimit.iter().filter_map(|(k, v)| Some((k.as_str(), v.as_str()?)));
+        self.turns.quota.note(crate::domain::quota_headers::claude_quota(headers));
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {

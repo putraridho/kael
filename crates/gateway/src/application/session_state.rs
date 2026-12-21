@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::application::quota_watch::QuotaWatch;
 use crate::application::turns::Turns;
 use crate::domain::prefix_fingerprint::PrefixWatch;
 use kael_routing::domain::sticky::Sticky;
@@ -35,12 +36,13 @@ pub struct SessionTracking {
     pub prefix: PrefixWatch,
 }
 
-/// The sessions by id, and the host each one's turn log writes through.
-pub struct Sessions(HashMap<String, SessionState>, Arc<dyn Host>);
+/// The sessions by id, the host each one's turn log writes through, and the account's quota
+/// they share.
+pub struct Sessions(HashMap<String, SessionState>, Arc<dyn Host>, Arc<QuotaWatch>);
 
 impl Sessions {
     pub fn new(host: Arc<dyn Host>) -> Self {
-        Self(HashMap::new(), host)
+        Self(HashMap::new(), host, Arc::default())
     }
 
     pub fn entry(&mut self, id: &str, turns_path: &Option<String>) -> &mut SessionState {
@@ -51,7 +53,7 @@ impl Sessions {
         }
         let state = self.0.entry(id.to_string()).or_insert_with(|| SessionState {
             touched: Instant::now(),
-            tracking: Arc::new(SessionTracking { turns: Turns::new(turns_path.clone(), self.1.clone()), prefix: PrefixWatch::new() }),
+            tracking: Arc::new(SessionTracking { turns: Turns::sharing_quota(turns_path.clone(), self.1.clone(), self.2.clone()), prefix: PrefixWatch::new() }),
             sticky: Sticky::default(),
             prompt_id: None,
             model: None,

@@ -1,8 +1,8 @@
 # masked: the values of ts, ts_ms, end_ms, wall_ms, latency_ms, ttfb_ms and gap_ms (each becomes <key>)
 === bare
-{"model":"claude-opus-5-5","prompt":"fix the login bug in the settings page","prompt_id":"p1","reason":"changes auth/session code (frontend 0.80, edit p 0.62, sec p 0.33)","session":"s-bare","signals":{"choice":"frontend","confidence":0.8,"edit_p":0.62,"hard_p":0.44,"sec_p":0.33,"security":"weak"},"ts":"<ts>"}
+{"model":"claude-opus-5-5","prompt":"fix the login bug in the settings page","prompt_id":"p1","reason":"changes auth/session code (frontend 0.80, edit p 0.62, sec p 0.33)","route":{"rule":"first_turn"},"session":"s-bare","signals":{"choice":"frontend","confidence":0.8,"edit_p":0.62,"hard_p":0.44,"sec_p":0.33,"security":"weak"},"ts":"<ts>"}
 === full
-{"model":"claude-opus-5-5","prompt":"fix the login bug in the settings page","prompt_id":"p1","reason":"changes auth/session code (frontend 0.80, edit p 0.62, sec p 0.33)","session":"s-full","signals":{"choice":"frontend","confidence":0.8,"edit_p":0.62,"hard_p":0.44,"sec_p":0.33,"security":"weak"},"ts":"<ts>"}
-{"model":"claude-opus-5-5","prompt":"now make the button blue","prompt_id":"p2","reason":"stay (warm cache): everyday (frontend 0.80, edit p 0.62, sec p 0.33)","session":"s-full","signals":{"choice":"frontend","confidence":0.8,"edit_p":0.62,"sec_p":0.33,"security":"none"},"ts":"<ts>"}
+{"model":"claude-opus-5-5","prompt":"fix the login bug in the settings page","prompt_id":"p1","reason":"changes auth/session code (frontend 0.80, edit p 0.62, sec p 0.33)","route":{"rule":"first_turn"},"session":"s-full","signals":{"choice":"frontend","confidence":0.8,"edit_p":0.62,"hard_p":0.44,"sec_p":0.33,"security":"weak"},"ts":"<ts>"}
+{"model":"claude-opus-5-5","prompt":"now make the button blue","prompt_id":"p2","reason":"stay (warm cache): everyday (frontend 0.80, edit p 0.62, sec p 0.33)","route":{"rule":"held_for_cache"},"session":"s-full","signals":{"choice":"frontend","confidence":0.8,"edit_p":0.62,"sec_p":0.33,"security":"none"},"ts":"<ts>"}
 === orchestrated
-{"model":"claude-opus-5-5","prompt":"build the feature","prompt_id":"p1","reason":"orchestrate","session":"s-orch","signals":null,"ts":"<ts>"}
+{"model":"claude-opus-5-5","prompt":"build the feature","prompt_id":"p1","reason":"orchestrate","route":{"rule":"orchestrated"},"session":"s-orch","signals":null,"ts":"<ts>"}
