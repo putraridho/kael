@@ -5,6 +5,7 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Your draft is safe.** Ctrl+K and arrowing through past messages no longer wipe what you're typing, Ctrl+Z and Ctrl+Shift+Z undo and redo, and typing always lands in the message box after a click, closing Settings or a new session; Tab moves between controls. Stop stops the text at once, Esc cancels a rename, file chips and failed steps open what they name, code blocks have a Copy button, and the sun/moon button switches light and dark.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
   step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
