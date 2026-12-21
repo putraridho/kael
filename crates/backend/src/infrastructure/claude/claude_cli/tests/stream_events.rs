@@ -175,6 +175,18 @@ fn tool_summary_picks_the_telling_field() {
 }
 
 #[test]
+fn a_plan_update_reads_as_items_done_of_all_and_the_one_in_progress() {
+    let todos = json!({"todos": [
+        {"content": "Add tests", "activeForm": "Adding tests", "status": "completed"},
+        {"content": "Run the tests", "activeForm": "Running the tests", "status": "in_progress"},
+        {"content": "Update the docs", "status": "pending"}
+    ]});
+    assert_eq!(tool_summary("TodoWrite", &todos), "TodoWrite 1/3 Running the tests");
+    let plan = json!({"plan": [{"step": "Read", "status": "completed"}, {"step": "Fix", "status": "completed"}]});
+    assert_eq!(tool_summary("update_plan", &plan), "update_plan 2/2");
+}
+
+#[test]
 fn classifies_common_errors() {
     assert!(matches!(backend().classify_error("You've hit your limit"), ErrorKind::Quota { .. }));
     assert_eq!(backend().classify_error("weird"), ErrorKind::Other);

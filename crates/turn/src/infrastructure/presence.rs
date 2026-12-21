@@ -1,0 +1,120 @@
+//! Which programs have a saved session open: while jev-code or Turnout holds a session, a
+//! small file in the state folder names it (`open-<pid>.json`), so the other can say the
+//! session is also open there. A file whose process is gone counts for nothing and is
+//! removed by whoever reads it.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::infrastructure::inflight::written_by_live;
+
+const PREFIX: &str = "open-";
+
+/// One program holding a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Open {
+    pub pid: u32,
+    /// When the file was written, in ms since 1970.
+    pub since_ms: u64,
+    /// [`crate::infrastructure::inflight::TERMINAL`] or [`crate::infrastructure::inflight::DESKTOP`].
+    pub surface: String,
+    /// The saved session it holds.
+    pub session: String,
+}
+
+fn path(state_dir: &Path, pid: u32) -> PathBuf {
+    state_dir.join(format!("{PREFIX}{pid}.json"))
+}
+
+/// Say that this process holds `session` (none: holds no saved session). Written only when
+/// it changed, so calling it before every prompt costs a read.
+pub fn announce(state_dir: &Path, surface: &str, session: Option<&Path>, now_ms: u64) {
+    let pid = std::process::id();
+    let file = path(state_dir, pid);
+    let Some(session) = session else {
+        let _ = std::fs::remove_file(file);
+        return;
+    };
+    let session = session.to_string_lossy().into_owned();
+    if read(&file).is_some_and(|o| o.session == session && o.surface == surface) {
+        return;
+    }
+    let open = Open { pid, since_ms: now_ms, surface: surface.to_string(), session };
+    if let Ok(text) = serde_json::to_string(&open) {
+        let _ = jev_shared::infrastructure::private_file::write_atomic(&file, &text);
+    }
+}
+
+/// This process is closing: it holds nothing.
+pub fn leave(state_dir: &Path) {
+    let _ = std::fs::remove_file(path(state_dir, std::process::id()));
+}
+
+fn read(file: &Path) -> Option<Open> {
+    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Every other live program holding a session, by `alive`; files of gone processes are removed.
+pub fn others(state_dir: &Path, alive: &dyn Fn(&Open) -> bool) -> Vec<Open> {
+    let own = std::process::id();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(state_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(PREFIX) || !name.ends_with(".json") {
+            continue;
+        }
+        let Some(open) = read(&entry.path()) else { continue };
+        if open.pid == own {
+            continue;
+        }
+        if alive(&open) {
+            found.push(open);
+        } else {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    found.sort_by_key(|o| (o.since_ms, o.pid));
+    found
+}
+
+/// [`others`] that hold `session`.
+pub fn open_elsewhere(state_dir: &Path, session: &Path, alive: &dyn Fn(&Open) -> bool) -> Vec<Open> {
+    let session = session.to_string_lossy();
+    others(state_dir, alive).into_iter().filter(|o| o.session == session).collect()
+}
+
+/// Whether the process that wrote `open` is still running.
+pub fn open_alive(open: &Open) -> bool {
+    written_by_live(open.pid, open.since_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("jev-presence-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn another_program_with_the_session_open_is_found_and_a_gone_one_is_cleared() {
+        let state = dir("found");
+        let session = Path::new("/s/sessions/abc/1-2.json");
+        let other = Open { pid: 777, since_ms: 5, surface: "terminal".into(), session: session.display().to_string() };
+        std::fs::write(path(&state, 777), serde_json::to_string(&other).unwrap()).unwrap();
+        std::fs::write(path(&state, 778), serde_json::to_string(&Open { pid: 778, session: "/elsewhere.json".into(), ..other.clone() }).unwrap()).unwrap();
+        announce(&state, "desktop", Some(session), 9);
+        assert_eq!(open_elsewhere(&state, session, &|_: &Open| true), vec![other], "this process is not elsewhere");
+        assert!(open_elsewhere(&state, session, &|o: &Open| o.pid != 777).is_empty());
+        assert!(!path(&state, 777).exists(), "a gone process's file is removed");
+        announce(&state, "desktop", None, 10);
+        assert!(!path(&state, std::process::id()).exists(), "holding nothing writes nothing");
+        announce(&state, "desktop", Some(session), 11);
+        leave(&state);
+        assert!(!path(&state, std::process::id()).exists());
+    }
+}

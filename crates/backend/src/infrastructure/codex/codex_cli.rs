@@ -82,6 +82,9 @@ pub struct CodexBackend {
     /// Codex's `sessions` folder, where each thread's rollout records the size of its last
     /// request (see `codex_context`). `None` leaves the context size at the turn's total.
     sessions_dir: Option<std::path::PathBuf>,
+    /// Someone can answer the model's questions (a screen that shows them): its
+    /// `request_user_input` tool is turned on outside plan mode and its questions reach jev.
+    questions: bool,
 }
 
 impl CodexBackend {
@@ -100,7 +103,7 @@ impl CodexBackend {
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: None, effort: None, persistent: false, sessions_dir: None }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: None, effort: None, persistent: false, sessions_dir: None, questions: false }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.
@@ -112,6 +115,12 @@ impl CodexBackend {
     /// Allow writing the repository's git folder inside the `workspace-write` sandbox.
     pub fn with_git_write(mut self, on: bool) -> Self {
         self.git_write = on;
+        self
+    }
+
+    /// Let the model ask the person questions; see [`CodexBackend::questions`].
+    pub fn with_questions(mut self, on: bool) -> Self {
+        self.questions = on;
         self
     }
 
@@ -176,6 +185,10 @@ impl Backend for CodexBackend {
 
     fn elicitation_response(&self, req: &ElicitationRequest, answer: &ElicitationAnswer) -> Option<String> {
         self.elicitation_answer(req, answer)
+    }
+
+    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+        self.question_answer(req, answers)
     }
 
     fn take_responses(&self) -> Vec<String> {

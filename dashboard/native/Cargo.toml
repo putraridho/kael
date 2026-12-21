@@ -36,7 +36,7 @@ serde_json = "=1.0.157"
 png = "=0.18.1"
 regex = "=1.13.2"
 # The tray icon and its menu on Linux (StatusNotifierItem over D-Bus, no GTK), macOS and Windows.
-tray-icon = { version = "=0.27.0", default-features = false, features = ["ksni"] }
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
 # Asking the session bus whether a tray host is there (Linux).
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 # The dock badge on macOS (NSDockTile's badge label: safe calls, no Objective-C shim).
@@ -45,9 +45,9 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
 # Agent notifications that can be taken back once answered (Linux; the same pin as jev-usage-io's).
 notify-rust = { version = "=4.19.0", default-features = false, features = ["z"] }
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "sync", "macros", "signal", "time"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "macros", "signal", "time"] }
 unicode-segmentation = "=1.14.0"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"] }
 # The PDF preview: pdfium loaded at run time from a shared library (never linked: without the library the preview says so).
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 # The terminal dock: a pseudo-terminal per tab (Linux, macOS, Windows) and the screen its output draws.
@@ -63,7 +63,7 @@ hyper-util = { version = "=0.1.22", default-features = false, features = ["tokio
 http-body-util = { version = "=0.1.5", default-features = false }
 sha2 = { version = "=0.11.3", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
-getrandom = { version = "=0.3.4", default-features = false, features = ["std"] }
+getrandom = { version = "=0.4.4", default-features = false, features = ["std"] }
 qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 flashboard-sidepane = { path = "crates/sidepane" }
 # The preview's screencast frames arrive as base64 JPEG over DevTools (the same base64 the lockfile already has).

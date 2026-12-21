@@ -8,11 +8,19 @@ impl Ui for Console {
     }
 
     fn route_facts(&mut self, facts: &RouteFacts) {
-        self.lock().route(facts);
+        let mut g = self.lock();
+        if let Some(dir) = &g.steps_dir {
+            jev_turn::infrastructure::inflight::routed(dir, &facts.provider);
+        }
+        g.route(facts);
     }
 
     fn event(&mut self, e: &Event) {
         let mut g = self.lock();
+        if let (Event::Tool(summary), Some(dir)) = (e, &g.steps_dir) {
+            let step = uifmt::relativize_paths(&uifmt::strip_ansi(summary), &g.cfg.project);
+            jev_turn::infrastructure::inflight::doing(dir, &step);
+        }
         if g.front.is_some() {
             g.front_event(e);
             return;

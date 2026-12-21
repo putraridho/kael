@@ -72,3 +72,37 @@ async fn withdrawal_abandons_the_questions_without_writing_an_answer() {
     assert_eq!(out.text, "done");
     assert_eq!(*person.log.lock().unwrap(), ["asked a1", "withdrawn a1"]);
 }
+
+/// An agent whose questions come through the `ask_user` tool's folder, not stdout.
+struct AskingBeside(String, crate::infrastructure::ask_mcp::AskChannel);
+impl Backend for AskingBeside {
+    fn provider(&self) -> ProviderId { ProviderId::Gemini }
+    fn command(&self, _: &TurnRequest) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new("sh"); c.args(["-c", &self.0]).env("ASK_DIR", self.1.dir()); c
+    }
+    fn stdin_payload(&self, _: &TurnRequest) -> Option<String> { Some("prompt\n".into()) }
+    fn interactive(&self) -> bool { true }
+    fn parse_line(&self, line: &str) -> Vec<Event> {
+        line.trim_end().strip_prefix("FIN:").map(|text| vec![Event::Finished(Finish { text: text.into(), session_id: None, usage: Usage::default() })]).unwrap_or_default()
+    }
+    fn question_response(&self, req: &QuestionRequest, answers: &[Answer]) -> Option<String> {
+        self.1.answer(req, answers);
+        None
+    }
+    fn side_questions(&self) -> Vec<Event> { crate::infrastructure::ask_mcp::side_questions(Some(&self.1)) }
+    fn has_side_questions(&self) -> bool { true }
+    fn classify_error(&self, _: &str) -> ErrorKind { ErrorKind::Other }
+}
+
+#[tokio::test]
+async fn a_question_asked_beside_stdout_reaches_the_person_while_the_agent_prints_nothing() {
+    let dir = std::env::temp_dir().join(format!("jev-ask-pump-{}", std::process::id()));
+    let channel = crate::infrastructure::ask_mcp::AskChannel::in_dir(dir).unwrap();
+    let script = r#"read p; printf '%s' '{"questions":[{"question":"Which?","header":"H","options":[{"label":"A"},{"label":"B"}]}]}' > "$ASK_DIR/q-1-1.json"; while [ ! -f "$ASK_DIR/q-1-1.answer.json" ]; do sleep 0.05; done; echo "FIN:$(cat "$ASK_DIR/q-1-1.answer.json")""#;
+    let person = Person { wait: Duration::from_millis(1500), ..Person::default() };
+    let out = run_turn_with(&AskingBeside(script.into(), channel), &req(), Duration::from_secs(1), &mut |_| {}, &person).await.unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+    assert_eq!(reply["isError"], false, "{reply}");
+    assert!(reply["text"].as_str().unwrap().contains(r#""Which?" = "B""#), "{reply}");
+    assert_eq!(*person.log.lock().unwrap(), ["asked q-1-1"], "asked once, though the agent was silent past the idle timeout");
+}

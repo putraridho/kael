@@ -1,0 +1,480 @@
+//! The changes view: the diff of every file the session's turns changed, read from git, with
+//! Open in editor per file and Undo for the last turn's edits; and the files list beside it.
+
+use gpui::{div, prelude::*, px, Context, Div, Hsla};
+use turnout_core::application::{Canned, Command};
+use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
+use turnout_core::infrastructure::diff::{diffs, Diffs};
+
+use crate::icon::Icon;
+use crate::theme::{face, Palette, Type};
+use crate::ui::{counts, pane_header, Button, Kind};
+use crate::window::{Centre, Workspace};
+
+/// "Commit 2 files".
+fn commit_label(n: usize) -> String {
+    match n {
+        1 => "Commit 1 file".into(),
+        n => format!("Commit {n} files"),
+    }
+}
+
+/// Lines shown per file before "Show N more lines".
+const FIRST_LINES: usize = 40;
+
+impl Workspace {
+    /// Opens the changes view and reads the diff from git in the background.
+    pub(crate) fn show_changes(&mut self, cx: &mut Context<Self>) {
+        self.centre = Centre::Changes;
+        let folder = self.session.folder.clone();
+        let paths: Vec<String> = self.changed_files().into_iter().map(|e| e.path).collect();
+        let task = cx
+            .background_executor()
+            .spawn(async move { diffs(&folder, &paths) });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.diffs = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn changes(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+        let files = self.changed_files();
+        let busy = self.session.busy();
+        let who = self.asker();
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(t.len(10.0))
+            .px(t.len(32.0))
+            .py(t.len(18.0))
+            .border_b_1()
+            .border_color(Palette::line())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(face::SERIF)
+                            .text_size(t.headline())
+                            .line_height(gpui::relative(1.2))
+                            .child("Changes"),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.small())
+                            .text_color(Palette::muted())
+                            .child(format!("Made by {who} in this session")),
+                    ),
+            )
+            .child(
+                Button::new("back", "Back")
+                    .icon(Icon::ArrowLeft)
+                    .kind(Kind::Quiet)
+                    .render(t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.centre = Centre::Conversation;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("undo", "Undo the last turn")
+                    .icon(Icon::Rewind)
+                    .kind(Kind::Danger)
+                    .disabled(busy || files.is_empty())
+                    .render(t)
+                    .tooltip(crate::tooltip::text(
+                        "Puts back the files the last turn changed",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.session.busy() {
+                            this.host.send(Command::Undo);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("pr", "Open PR")
+                    .icon(Icon::Branch)
+                    .kind(Kind::Secondary)
+                    .disabled(busy)
+                    .render(t)
+                    .tooltip(crate::tooltip::text(
+                        "The agent commits on a branch and opens a pull request with gh",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ask_canned(Canned::PullRequest, cx);
+                    })),
+            )
+            .child(
+                Button::new("commit", commit_label(files.len()))
+                    .kind(Kind::Primary)
+                    .disabled(busy || files.is_empty())
+                    .render(t)
+                    .tooltip(crate::tooltip::text(
+                        "The agent commits in this repo's message style, without pushing",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ask_canned(Canned::Commit, cx);
+                    })),
+            );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(t.len(16.0))
+            .px(t.len(32.0))
+            .py(t.len(20.0));
+        if let Some(n) = self.notice.clone() {
+            body = body.child(
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::text2())
+                    .child(n),
+            );
+        }
+        match &self.diffs {
+            _ if files.is_empty() => {
+                body = body.child(
+                    div()
+                        .text_color(Palette::muted())
+                        .child("Nothing changed yet."),
+                )
+            }
+            None => {
+                body = body.child(
+                    div()
+                        .text_color(Palette::muted())
+                        .child("Reading the changes…"),
+                )
+            }
+            Some(Diffs::NotGit) => {
+                body = body.child(
+                    div()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(
+                            "This folder isn't in a git repository, so only the counts are shown.",
+                        ),
+                );
+                for f in &files {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.len(10.0))
+                            .h(t.len(36.0))
+                            .border_b_1()
+                            .border_color(Palette::line())
+                            .child(Icon::FileText.view(t.icon(), Palette::text2()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(face::MONO)
+                                    .text_size(t.mono())
+                                    .child(f.path.clone()),
+                            )
+                            .child(counts(f.added, f.removed, t)),
+                    );
+                }
+            }
+            Some(Diffs::Files(diffs)) if diffs.is_empty() => {
+                body = body.child(div().text_color(Palette::muted()).child("Git shows no difference from the last commit: the changes may be committed or undone already."));
+            }
+            Some(Diffs::Files(diffs)) => {
+                for (i, d) in diffs.iter().enumerate() {
+                    body = body.child(self.file_diff(i, d, t, cx));
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(head)
+            .child(div().id("changes").flex_1().overflow_y_scroll().child(body))
+    }
+
+    fn file_diff(&self, index: usize, d: &FileDiff, t: Type, cx: &mut Context<Self>) -> Div {
+        let open = self.diff_open.contains(&d.path);
+        let shown = if open {
+            d.lines.len()
+        } else {
+            d.lines.len().min(FIRST_LINES)
+        };
+        let path = std::path::Path::new(&self.session.folder).join(&d.path);
+        let mut head = div()
+            .flex()
+            .items_center()
+            .gap(t.len(8.0))
+            .h(t.len(40.0))
+            .px(t.len(14.0))
+            .border_b_1()
+            .border_color(Palette::line())
+            .child(Icon::FileText.view(t.icon(), Palette::text2()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .child(d.path.clone()),
+            );
+        if d.new_file {
+            head = head.child(tag("new", Palette::added().into(), t));
+        }
+        if d.deleted {
+            head = head.child(tag("deleted", Palette::failed().into(), t));
+        }
+        head = head
+            .child(counts(d.added, d.removed, t))
+            .child(div().flex_1());
+        if !d.deleted {
+            head = head.child(
+                Button::new(("open-file", index), "Open in editor")
+                    .kind(Kind::Quiet)
+                    .render(t)
+                    .on_click(move |_, _, _| open_in_editor(&path)),
+            );
+        }
+        let mut lines = div()
+            .flex()
+            .flex_col()
+            .py(t.len(4.0))
+            .font_family(face::MONO)
+            .text_size(t.mono());
+        for line in &d.lines[..shown] {
+            lines = lines.child(diff_line(line, t));
+        }
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(Palette::line())
+            .bg(Palette::well())
+            .child(head)
+            .child(lines);
+        if shown < d.lines.len() {
+            let more = d.lines.len() - shown;
+            let key = d.path.clone();
+            card = card.child(
+                div()
+                    .id(("more-lines", index))
+                    .flex()
+                    .items_center()
+                    .gap(t.len(8.0))
+                    .h(t.len(34.0))
+                    .px(t.len(14.0))
+                    .border_t_1()
+                    .border_color(Palette::line())
+                    .text_size(t.small())
+                    .text_color(Palette::text2())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(Palette::text()))
+                    .child(Icon::ChevronDown.view(t.icon(), Palette::muted()))
+                    .child(format!(
+                        "Show {more} more {}",
+                        if more == 1 { "line" } else { "lines" }
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.diff_open.insert(key.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        card
+    }
+
+    /// The files list beside the changes view.
+    pub(crate) fn changes_files_pane(&self, t: Type) -> impl IntoElement {
+        let files: Vec<(String, bool, u32, u32)> = match &self.diffs {
+            Some(Diffs::Files(d)) if !d.is_empty() => d
+                .iter()
+                .map(|f| (f.path.clone(), f.new_file, f.added, f.removed))
+                .collect(),
+            _ => self
+                .changed_files()
+                .into_iter()
+                .map(|e| (e.path, false, e.added, e.removed))
+                .collect(),
+        };
+        let mut list = div().flex().flex_col().gap(t.len(2.0)).p(t.len(8.0));
+        for (path, new, added, removed) in &files {
+            let (dir, name) = match path.rsplit_once('/') {
+                Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
+                None => (String::new(), path.clone()),
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.len(10.0))
+                    .px(t.len(8.0))
+                    .py(t.len(6.0))
+                    .rounded(px(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(t.len(12.0))
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(if *new {
+                                Palette::added()
+                            } else {
+                                Palette::muted()
+                            })
+                            .child(if *new { "A" } else { "M" }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(name))
+                            .when(!dir.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .font_family(face::MONO)
+                                        .text_size(t.mono())
+                                        .text_color(Palette::muted())
+                                        .child(dir),
+                                )
+                            }),
+                    )
+                    .child(counts(*added, *removed, t)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(t.len(300.0))
+            .h_full()
+            .bg(Palette::chrome())
+            .border_l_1()
+            .border_color(Palette::line())
+            .child(pane_header(
+                "Files",
+                Some(files.len().to_string().into()),
+                t,
+            ))
+            .child(
+                div()
+                    .id("changed-files")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .child(
+                div()
+                    .p(t.len(14.0))
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(
+                        "Nothing here is committed for you. The terminal shows the same changes.",
+                    ),
+            )
+    }
+}
+
+fn tag(label: &'static str, color: Hsla, t: Type) -> Div {
+    div()
+        .px(t.len(6.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(color.opacity(0.5))
+        .text_size(t.small())
+        .text_color(color)
+        .child(label)
+}
+
+fn diff_line(line: &DiffLine, t: Type) -> Div {
+    let number = |n: Option<u32>| {
+        div()
+            .flex_none()
+            .w(t.len(40.0))
+            .pr(t.len(8.0))
+            .text_right()
+            .text_color(Palette::faint())
+            .child(n.map(|n| n.to_string()).unwrap_or_default())
+    };
+    let (bg, mark, fg): (Option<Hsla>, &str, Hsla) = match line.kind {
+        LineKind::Added => (
+            Some(Palette::added_wash().into()),
+            "+",
+            Palette::text().into(),
+        ),
+        LineKind::Removed => (
+            Some(Palette::removed_wash().into()),
+            "−",
+            Palette::text().into(),
+        ),
+        LineKind::Context => (None, "", Palette::text2().into()),
+        LineKind::Hunk => (None, "", Palette::muted().into()),
+    };
+    let mark_color: Hsla = match line.kind {
+        LineKind::Added => Palette::added().into(),
+        LineKind::Removed => Palette::failed().into(),
+        _ => Palette::faint().into(),
+    };
+    let text = if line.kind == LineKind::Hunk {
+        if line.text.is_empty() {
+            "⋯".to_string()
+        } else {
+            format!("⋯  {}", line.text)
+        }
+    } else {
+        line.text.replace('\t', "    ")
+    };
+    div()
+        .flex()
+        .min_h(t.len(22.0))
+        .items_center()
+        .when_some(bg, |d, bg| d.bg(bg))
+        .child(number(line.old))
+        .child(number(line.new))
+        .child(
+            div()
+                .flex_none()
+                .w(t.len(20.0))
+                .text_color(mark_color)
+                .child(mark),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pr(t.len(14.0))
+                .text_color(fg)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(text),
+        )
+}
+
+/// Opens a file in the system's default editor for it.
+fn open_in_editor(path: &std::path::Path) {
+    let mut cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let _ = cmd.arg(path).spawn();
+}

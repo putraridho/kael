@@ -95,14 +95,14 @@ fn build_backend(provider: ProviderId, run: Run) -> Box<dyn Backend> {
     };
     match provider {
         ProviderId::Claude => claude_code(ClaudeBackend::claude()),
-        ProviderId::Codex => Box::new(CodexBackend::codex()),
+        ProviderId::Codex => Box::new(CodexBackend::codex().with_questions(matches!(run, Run::Questioning))),
         ProviderId::Grok => Box::new(grok_backend()),
         ProviderId::Gemini => Box::new(match detect_gemini_flavor() {
             Flavor::GeminiCli => GeminiBackend::gemini_cli().with_env(gemini_env(&envfile::lookup)),
-            Flavor::Antigravity => GeminiBackend::antigravity().with_env(gemini_env(&envfile::lookup)),
+            Flavor::Antigravity => GeminiBackend::antigravity().with_env(gemini_env(&envfile::lookup)).with_questions(matches!(run, Run::Questioning)),
         }),
         ProviderId::DeepSeek => match detect_deepseek_flavor() {
-            DeepSeekFlavor::Dsh => Box::new(DeepSeekBackend::dsh().with_env(deepseek_auth_env())),
+            DeepSeekFlavor::Dsh => Box::new(DeepSeekBackend::dsh().with_env(deepseek_auth_env()).with_questions(matches!(run, Run::Questioning))),
             DeepSeekFlavor::Claude => {
                 let key = envfile::lookup("DEEPSEEK_API_KEY").unwrap_or_default();
                 claude_code(ClaudeBackend::with_profile(ProviderId::DeepSeek, deepseek_env(&key)))

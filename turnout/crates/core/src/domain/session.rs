@@ -1,0 +1,491 @@
+//! One session as Turnout holds it: the conversation, the messages queued behind the running
+//! turn, what the turn waits on, and the choices that steer the next turn.
+
+use super::asks::{Approval, Questions};
+use super::elsewhere::{Elsewhere, Place};
+use super::transcript::{Turn, TurnEnd, TurnEvent};
+
+/// How much the AI may do without asking: jev-code's modes, with the same meaning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Asks before every change. Where Turnout starts when nothing is kept.
+    #[default]
+    Ask,
+    /// Edits files, asks before commands (jev-code's default).
+    Edit,
+    /// Plans only, changes nothing.
+    Plan,
+    /// Does everything without asking. Shown in amber.
+    Auto,
+}
+
+impl Mode {
+    /// Every mode, in the picker's order.
+    pub const ALL: [Mode; 4] = [Mode::Ask, Mode::Edit, Mode::Plan, Mode::Auto];
+
+    /// The mode's name in the picker.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Ask => "Ask",
+            Mode::Edit => "Edit",
+            Mode::Plan => "Plan",
+            Mode::Auto => "Auto",
+        }
+    }
+
+    /// One line on what it means.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Mode::Ask => "Asks before every change",
+            Mode::Edit => "Edits files, asks before commands",
+            Mode::Plan => "Plans only, changes nothing",
+            Mode::Auto => "Runs everything without asking",
+        }
+    }
+}
+
+/// Which model the next turn may use.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Pick {
+    /// jev-code routes each turn.
+    #[default]
+    Auto,
+    /// Any model of one provider.
+    Provider(String),
+    /// One model.
+    Model { provider: String, model: String },
+}
+
+impl Pick {
+    /// The picker's label.
+    pub fn label(&self) -> String {
+        match self {
+            Pick::Auto => "Auto".to_owned(),
+            Pick::Provider(p) => p.clone(),
+            Pick::Model { model, .. } => model.clone(),
+        }
+    }
+}
+
+/// How hard the model should think.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effort {
+    /// The model's own default.
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+}
+
+/// A mark on a saved session, shared with the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionMark {
+    /// Keep it at the top of the list, or stop.
+    Pin(bool),
+    /// Take it off the list, or bring it back.
+    Archive(bool),
+    /// Add a tag, one word, the same tags as jev-code's `/sessions tag`.
+    Tag(String),
+}
+
+/// How a turn that changed files is checked, as jev-code's `/verify` sets it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Check {
+    /// Never.
+    Off,
+    /// With the project's cheapest check (`cargo check`, `npm test`).
+    #[default]
+    Auto,
+    /// With this command, set in jev-code.
+    Command(String),
+}
+
+impl Check {
+    /// How it reads in the menu.
+    pub fn label(&self) -> String {
+        match self {
+            Check::Off => "Off".into(),
+            Check::Auto => "Auto".into(),
+            Check::Command(c) => c.clone(),
+        }
+    }
+}
+
+/// A row of the sessions list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    /// The engine's key for the session.
+    pub key: String,
+    /// Its title.
+    pub title: String,
+    /// The folder it works in.
+    pub folder: String,
+    /// When it was last saved, in ms since the epoch.
+    pub saved_ms: u64,
+    /// How many turns it has.
+    pub turns: usize,
+    /// Whether it's pinned.
+    pub pinned: bool,
+    /// Its tags.
+    pub tags: Vec<String>,
+    /// Another program that has it open too.
+    pub also_open: Option<Place>,
+}
+
+/// What the session is doing, for its row and the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Nothing running.
+    Idle,
+    /// A turn is running.
+    Working,
+    /// A turn waits on the person.
+    NeedsYou,
+    /// The last turn failed.
+    Failed,
+}
+
+/// An open session.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Session {
+    /// The workers the running or last turn's planner started.
+    pub workers: Vec<crate::domain::team::Worker>,
+    /// The engine's key, once saved.
+    pub key: Option<String>,
+    /// The folder.
+    pub folder: String,
+    /// Its title.
+    pub title: String,
+    /// The turns so far; the last may be running.
+    pub turns: Vec<Turn>,
+    /// Messages waiting for the running turn to end, sent in order.
+    pub queue: Vec<String>,
+    /// The approval the running turn waits on.
+    pub approval: Option<Approval>,
+    /// The questions the running turn waits on.
+    pub questions: Option<Questions>,
+    /// Mode for the next turn.
+    pub mode: Mode,
+    /// Model pick for the next turn.
+    pub pick: Pick,
+    /// Effort for the next turn.
+    pub effort: Effort,
+    /// Whether the next turn may orchestrate helpers.
+    pub orchestrate: bool,
+    /// Whether the model's reasoning is shown.
+    pub reasoning: bool,
+    /// How a turn's changes are checked.
+    pub check: Check,
+    /// Context tokens used and the window, after the last turn.
+    pub context: Option<(u64, u64)>,
+    /// The same session open in another program, and the turn running there.
+    pub elsewhere: Elsewhere,
+    /// What this window's turns in the session spent.
+    pub spent: Spent,
+}
+
+/// Tokens and time this window's turns spent, as `/cost` counts them in jev-code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Spent {
+    pub turns: u32,
+    pub input: u64,
+    pub output: u64,
+    /// Turns whose provider reported no token counts.
+    pub unreported: u32,
+    pub ms: u64,
+}
+
+impl Session {
+    /// A new, empty session in `folder`.
+    pub fn new(folder: impl Into<String>) -> Self {
+        Self {
+            folder: folder.into(),
+            title: "New session".into(),
+            ..Self::default()
+        }
+    }
+
+    /// The running turn.
+    pub fn running(&self) -> Option<&Turn> {
+        self.turns.last().filter(|t| t.running())
+    }
+
+    /// Whether a turn runs here.
+    pub fn busy(&self) -> bool {
+        self.running().is_some()
+    }
+
+    /// Whether a message has to wait: a turn runs here or in the other program.
+    pub fn must_wait(&self) -> bool {
+        self.busy() || self.elsewhere.turn.is_some()
+    }
+
+    /// Takes in where else the session is open now. When the turn there just ended and
+    /// nothing runs here, the next queued message is returned to start.
+    pub fn elsewhere_now(&mut self, now: Elsewhere, now_ms: u64) -> Option<String> {
+        let ended = self.elsewhere.turn.is_some() && now.turn.is_none();
+        self.elsewhere = now;
+        if !ended || self.busy() || self.queue.is_empty() {
+            return None;
+        }
+        let next = self.queue.remove(0);
+        self.turns.push(Turn::new(next.clone(), vec![], now_ms));
+        Some(next)
+    }
+
+    /// Takes in turns the other program saved into the session, typed in `place`.
+    pub fn followed(&mut self, turns: Vec<Turn>, place: Place) {
+        let at = if self.busy() {
+            self.turns.len().saturating_sub(1)
+        } else {
+            self.turns.len()
+        };
+        let came = turns.into_iter().map(|mut t| {
+            t.typed_in = Some(place);
+            t
+        });
+        self.turns.splice(at..at, came);
+    }
+
+    /// What the session is doing.
+    pub fn status(&self) -> Status {
+        if self.approval.is_some() || self.questions.is_some() {
+            Status::NeedsYou
+        } else if self.busy() {
+            Status::Working
+        } else if matches!(
+            self.turns.last().and_then(|t| t.end.as_ref()),
+            Some(TurnEnd::Failed(_) | TurnEnd::NoRoute(_))
+        ) {
+            Status::Failed
+        } else {
+            Status::Idle
+        }
+    }
+
+    /// What to do with a message the person sends: start a turn now, or queue it behind the
+    /// running one. Empty messages do nothing.
+    pub fn submit(&mut self, text: &str, attachments: Vec<String>, now_ms: u64) -> Submitted {
+        let text = text.trim();
+        if text.is_empty() && attachments.is_empty() {
+            return Submitted::Nothing;
+        }
+        if self.must_wait() {
+            self.queue.push(text.to_owned());
+            return Submitted::Queued;
+        }
+        if self.turns.is_empty() && self.title == "New session" {
+            self.title = title_from(text);
+        }
+        self.turns.push(Turn::new(text, attachments, now_ms));
+        Submitted::Started(text.to_owned())
+    }
+
+    /// Takes in one event of the running turn. When it ends, the next queued message is
+    /// returned to start; the answer to a running wait is dropped with the turn.
+    pub fn apply(&mut self, event: TurnEvent, now_ms: u64) -> Option<String> {
+        if let TurnEvent::Context { used, window } = event {
+            self.context = Some((used, window));
+            return None;
+        }
+        if let TurnEvent::Spent(tokens) = event {
+            let s = &mut self.spent;
+            s.turns = s.turns.saturating_add(1);
+            match tokens {
+                Some((input, output)) => {
+                    s.input = s.input.saturating_add(input);
+                    s.output = s.output.saturating_add(output);
+                }
+                None => s.unreported = s.unreported.saturating_add(1),
+            }
+            return None;
+        }
+        let ended = matches!(event, TurnEvent::Ended(_));
+        let turn = self.turns.last_mut().filter(|t| t.running())?;
+        turn.apply(event, now_ms);
+        if !ended {
+            return None;
+        }
+        self.approval = None;
+        self.questions = None;
+        let took = self.turns.last().and_then(|t| t.took_ms).unwrap_or(0);
+        self.spent.ms = self.spent.ms.saturating_add(took);
+        if self.queue.is_empty() {
+            None
+        } else {
+            let next = self.queue.remove(0);
+            self.turns.push(Turn::new(next.clone(), vec![], now_ms));
+            Some(next)
+        }
+    }
+
+    /// How full the context is, 0 to 100.
+    pub fn context_percent(&self) -> Option<u8> {
+        let (used, window) = self.context?;
+        if window == 0 {
+            return None;
+        }
+        let pct = used.saturating_mul(100) / window;
+        Some(u8::try_from(pct.min(100)).unwrap_or(100))
+    }
+}
+
+/// What [`Session::submit`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Submitted {
+    /// Nothing to send.
+    Nothing,
+    /// A turn starts with this text.
+    Started(String),
+    /// It waits behind the running turn.
+    Queued,
+}
+
+/// A title from a first message: its first line, cut at a word near 48 characters.
+pub fn title_from(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= 48 {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(48).collect();
+    match cut.rfind(' ') {
+        Some(i) if i > 20 => format!("{}…", cut.get(..i).unwrap_or(&cut)),
+        _ => format!("{cut}…"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_turns_spend_adds_up_and_turns_without_counts_are_named() {
+        let mut s = Session::new("/src");
+        let _ = s.submit("first", vec![], 0);
+        s.apply(TurnEvent::Spent(Some((1_000, 200))), 10);
+        s.apply(TurnEvent::Ended(TurnEnd::Done), 4_000);
+        let _ = s.submit("second", vec![], 5_000);
+        s.apply(TurnEvent::Spent(None), 6_000);
+        s.apply(TurnEvent::Ended(TurnEnd::Done), 7_000);
+        assert_eq!(
+            s.spent,
+            Spent {
+                turns: 2,
+                input: 1_000,
+                output: 200,
+                unreported: 1,
+                ms: 6_000,
+            }
+        );
+    }
+
+    #[test]
+    fn a_message_during_a_turn_queues_and_starts_when_it_ends() {
+        let mut s = Session::new("/src");
+        assert_eq!(
+            s.submit("first", vec![], 0),
+            Submitted::Started("first".into())
+        );
+        assert_eq!(s.submit("second", vec![], 1), Submitted::Queued);
+        assert_eq!(s.status(), Status::Working);
+        let next = s.apply(TurnEvent::Ended(TurnEnd::Done), 2);
+        assert_eq!(next.as_deref(), Some("second"));
+        assert_eq!(s.turns.len(), 2);
+        assert!(s.queue.is_empty());
+        assert!(s.busy());
+    }
+
+    #[test]
+    fn the_first_message_names_a_new_session() {
+        let mut s = Session::new("/src");
+        s.submit(
+            "Fix the empty input error in the parser please, it crashes on blank lines",
+            vec![],
+            0,
+        );
+        assert_eq!(s.title, "Fix the empty input error in the parser please,…");
+    }
+
+    #[test]
+    fn a_failed_turn_marks_the_session_failed_and_a_wait_marks_it_needs_you() {
+        let mut s = Session::new("/src");
+        s.submit("go", vec![], 0);
+        s.questions = Some(super::super::asks::Questions {
+            id: 1,
+            ..Default::default()
+        });
+        assert_eq!(s.status(), Status::NeedsYou);
+        s.apply(TurnEvent::Ended(TurnEnd::Failed("boom".into())), 1);
+        assert_eq!(s.status(), Status::Failed);
+        assert!(s.questions.is_none());
+    }
+
+    #[test]
+    fn context_fullness_is_a_percentage() {
+        let mut s = Session::new("/src");
+        s.apply(
+            TurnEvent::Context {
+                used: 124_000,
+                window: 200_000,
+            },
+            0,
+        );
+        assert_eq!(s.context_percent(), Some(62));
+    }
+
+    #[test]
+    fn a_message_waits_for_a_turn_in_the_terminal_and_goes_when_it_ends() {
+        use crate::domain::elsewhere::RunningThere;
+        let mut s = Session::new("/src");
+        let there = Elsewhere {
+            open_in: Some(Place::Terminal),
+            turn: Some(RunningThere {
+                place: Place::Terminal,
+                prompt: "speed up the lexer".into(),
+                doing: "Edit src/lexer.rs".into(),
+                started_ms: 1,
+                by: String::new(),
+            }),
+        };
+        assert_eq!(s.elsewhere_now(there, 2), None);
+        assert_eq!(s.submit("then this", vec![], 3), Submitted::Queued);
+        assert!(!s.busy() && s.must_wait());
+        let mut saved = Turn::new("speed up the lexer", vec![], 1);
+        saved.end = Some(crate::domain::transcript::TurnEnd::Done);
+        s.followed(vec![saved], Place::Terminal);
+        assert_eq!(s.turns[0].typed_in, Some(Place::Terminal));
+        let idle = Elsewhere {
+            open_in: Some(Place::Terminal),
+            turn: None,
+        };
+        assert_eq!(
+            s.elsewhere_now(idle.clone(), 4).as_deref(),
+            Some("then this")
+        );
+        assert_eq!(s.turns.len(), 2);
+        assert!(s.busy() && s.queue.is_empty());
+        assert_eq!(
+            s.elsewhere_now(idle, 5),
+            None,
+            "only when the turn there ends"
+        );
+    }
+
+    #[test]
+    fn turns_that_come_in_during_a_turn_here_go_before_it() {
+        let mut s = Session::new("/src");
+        s.submit("mine", vec![], 0);
+        s.followed(vec![Turn::new("theirs", vec![], 0)], Place::Terminal);
+        let prompts: Vec<&str> = s.turns.iter().map(|t| t.prompt.as_str()).collect();
+        assert_eq!(prompts, ["theirs", "mine"]);
+        assert!(s.busy());
+    }
+
+    #[test]
+    fn blank_messages_do_nothing() {
+        let mut s = Session::new("/src");
+        assert_eq!(s.submit("  \n ", vec![], 0), Submitted::Nothing);
+        assert!(s.turns.is_empty());
+    }
+}

@@ -16,15 +16,7 @@ use jev_session::domain::turn_status::TurnStatus;
 use jev_shared::infrastructure::git_guard::no_repo_programs;
 use std::process::{Command, Stdio};
 
-/// The branches a pull request is never opened from.
-const TRUNKS: [&str; 3] = ["main", "master", "trunk"];
-
-/// The checked-out branch of `dir`; `None` outside a repository or on a detached head.
-pub fn current_branch(dir: &Path) -> Option<String> {
-    let out = Command::new("git").args(no_repo_programs(dir)).args(["symbolic-ref", "--short", "-q", "HEAD"]).current_dir(dir).stderr(Stdio::null()).output().ok()?;
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (out.status.success() && !name.is_empty()).then_some(name)
-}
+pub use jev_turn::infrastructure::canned::{branch_slug, commit_prompt, current_branch, is_trunk, pr_prompt};
 
 /// The paths `git status` reports as changed in `dir` (staged, unstaged or untracked); empty
 /// outside a repository.
@@ -196,67 +188,6 @@ impl Repl {
         let width = sheet::sheet_width(self.console.width());
         self.show_card(&pr_card(base, branch, task, width, &Look::new(self.out_style())));
     }
-}
-
-pub fn is_trunk(branch: &str) -> bool {
-    TRUNKS.contains(&branch)
-}
-
-/// A branch name made of a task's words: `jev/fix-the-parser`. Lowercase ASCII words joined
-/// by dashes, at most 40 characters, never ending in a dash; `jev/work` for a task with no
-/// usable words.
-pub fn branch_slug(task: &str) -> String {
-    let mut slug = String::new();
-    for word in task.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
-        let next = if slug.is_empty() { word.to_ascii_lowercase() } else { format!("{slug}-{}", word.to_ascii_lowercase()) };
-        if next.len() > 40 {
-            break;
-        }
-        slug = next;
-    }
-    if slug.is_empty() {
-        slug = "work".to_string();
-    }
-    format!("jev/{slug}")
-}
-
-/// `/commit [message hint]`.
-pub fn commit_prompt(hint: Option<&str>) -> String {
-    let mut prompt = "Commit the current changes in this repository. Run `git status` and `git diff HEAD` to see them, and \
-`git log -n 10 --oneline` to learn how this repository words its commit messages. Stage files by name (never `git add -A` \
-blindly) and leave out anything that looks like a secret, a key, a `.env` file or a build artifact; say so if you left \
-something out. If the changes are about more than one thing, make one commit per thing. Write each message in the \
-repository's own style: a short subject saying what changed, and a body saying why when it is not obvious. Do not push, \
-do not amend or rewrite earlier commits, and do not skip hooks. Finish by showing `git log -n 3 --oneline`."
-        .to_string();
-    if let Some(h) = hint {
-        prompt.push_str(&format!(" The person says about the change: {h}."));
-    }
-    prompt
-}
-
-/// `/pr [base]`: `branch` is where the repository is now, `task` the person's latest request.
-pub fn pr_prompt(base: Option<&str>, branch: Option<&str>, task: Option<&str>) -> String {
-    let base = base.unwrap_or("the default branch (main or master)");
-    let mut prompt = format!(
-        "Prepare a pull request against {base}. Run `git status`, `git log {base}..HEAD --oneline` and `git diff {base}...HEAD` \
-to see what the branch changes (use `git merge-base` if the range fails). "
-    );
-    match branch {
-        Some(b) if is_trunk(b) => {
-            let name = task.map_or_else(|| "jev/work".to_string(), branch_slug);
-            prompt.push_str(&format!("The repository is on `{b}`, which a pull request cannot come from: create the branch `{name}` first (`git switch -c {name}`), carrying the uncommitted changes onto it, and commit them there. "));
-        }
-        Some(_) => prompt.push_str("Commit any uncommitted work on this branch first, in the repository's commit style. "),
-        None => prompt.push_str("The repository is on a detached head: create a branch for it first. "),
-    }
-    prompt.push_str(
-        "Then write the pull request: a title under 70 characters, and a body with a short summary of what changed and why, \
-how it was tested, and anything a reviewer should look at first. Never put secrets or local paths in it. If the `gh` \
-command is available and signed in, push the branch and open the pull request with `gh pr create`, and print its URL. \
-If it is not, do not push: print the title and body so the person can open it themselves.",
-    );
-    prompt
 }
 
 #[cfg(test)]

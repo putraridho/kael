@@ -31,6 +31,7 @@ impl Console {
             show_thinking: show_thinking_from_env(),
             thoughts: 0,
             answered_elsewhere: false,
+            steps_dir: None,
         };
         Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -318,6 +319,11 @@ impl Console {
     /// Redraw the status line as if `elapsed` had passed (for tests).
     pub fn tick_at(&self, elapsed: Duration) {
         self.lock().draw(elapsed);
+    }
+
+    /// Note each step of a turn in `dir` too, for whoever has the session open elsewhere.
+    pub fn note_steps_in(&self, dir: Option<std::path::PathBuf>) {
+        self.lock().steps_dir = dir;
     }
 
     /// Say what the status line shows besides the model: "stopping..." after Ctrl-C.

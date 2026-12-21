@@ -1,4 +1,4 @@
 [toolchain]
-# GPUI 0.3.0 uses library features stabilised after the root workspace's 1.95.0.
+# GPUI 0.3.0 needs Rust 1.97 or newer; the root workspace is on the same toolchain.
 channel = "1.100.1"
 components = ["clippy"]

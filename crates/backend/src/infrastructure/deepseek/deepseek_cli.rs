@@ -13,6 +13,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::process::Command;
 
+use crate::infrastructure::ask_mcp::{self, AskChannel};
 use crate::infrastructure::gemini::acp::{Acp, Agent};
 use crate::{Backend, Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnRequest};
 
@@ -29,11 +30,26 @@ pub struct DeepSeekBackend {
     /// Variables the child needs that may live only in `~/.jev-router.env` (the API key),
     /// which the child process would not otherwise see.
     extra_env: Vec<(String, String)>,
+    /// Where the model's `ask_user` questions arrive (see [`DeepSeekBackend::with_questions`]).
+    ask: Option<AskChannel>,
 }
 
 impl DeepSeekBackend {
     pub fn new(bin: impl Into<String>) -> Self {
-        Self { bin: bin.into(), acp: Mutex::new(Acp::for_agent(Agent::DeepSeek)), extra_env: Vec::new() }
+        Self { bin: bin.into(), acp: Mutex::new(Acp::for_agent(Agent::DeepSeek)), extra_env: Vec::new(), ask: None }
+    }
+
+    /// Give the model the `ask_user` tool, whose questions reach the question card, when
+    /// someone can answer them (`on`) and this program can serve the tool: the harness has no
+    /// question tool of its own.
+    pub fn with_questions(mut self, on: bool) -> Self {
+        if on {
+            if let Some((channel, mcp)) = ask_mcp::mount() {
+                self.acp.get_mut().unwrap_or_else(PoisonError::into_inner).attach_mcp(&mcp);
+                self.ask = Some(channel);
+            }
+        }
+        self
     }
 
     /// Pass these variables to the CLI (see `extra_env`).
@@ -104,6 +120,21 @@ impl Backend for DeepSeekBackend {
 
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.acp().answer(req, decision).map(|line| line.trim_end_matches('\n').to_string())
+    }
+
+    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+        if let Some(channel) = &self.ask {
+            channel.answer(req, answers);
+        }
+        None
+    }
+
+    fn side_questions(&self) -> Vec<Event> {
+        ask_mcp::side_questions(self.ask.as_ref())
+    }
+
+    fn has_side_questions(&self) -> bool {
+        self.ask.is_some()
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

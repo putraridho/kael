@@ -1,0 +1,1078 @@
+//! The main window: the sessions list, the conversation with its composer, and the details
+//! pane. It holds the open [`Session`] and folds the engine's [`Update`]s into it; every turn
+//! runs on jev-code's engine through the [`EngineHost`].
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, Window, WindowAppearance,
+};
+use tokio::sync::mpsc::UnboundedReceiver;
+use turnout_core::application::{
+    Canned, Command, EnginePort, HistoryPort, PlanRow, Provider, Steer, Update,
+};
+use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
+use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
+use turnout_core::infrastructure::engine::now_ms;
+
+use crate::input::{FieldEvent, Height, TextArea};
+use crate::theme::{face, Palette, TextSize, Theme, Type};
+
+actions!(
+    turnout,
+    [
+        NewSession,
+        OpenSettings,
+        StopTurn,
+        TextLarger,
+        TextSmaller,
+        AllowOnce,
+        OpenCommands
+    ]
+);
+
+/// Binds the window's keys: Cmd-N, Cmd-, Esc, and Cmd-+ / Cmd-- for the text size (Enter and
+/// Shift-Enter belong to the composer).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(crate::secondary!("n"), NewSession, None),
+        KeyBinding::new(crate::secondary!(","), OpenSettings, None),
+        KeyBinding::new(crate::secondary!("k"), OpenCommands, None),
+        KeyBinding::new("escape", StopTurn, None),
+        KeyBinding::new(crate::secondary!("enter"), AllowOnce, None),
+        KeyBinding::new(crate::secondary!("="), TextLarger, None),
+        KeyBinding::new(crate::secondary!("+"), TextLarger, None),
+        KeyBinding::new(crate::secondary!("-"), TextSmaller, None),
+    ]);
+}
+
+/// What the centre shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Centre {
+    /// The conversation and composer.
+    Conversation,
+    /// Every file the session changed, with Undo.
+    Changes,
+    /// Settings.
+    Settings,
+}
+
+/// Which composer menu is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Menu {
+    /// Model: Auto, or a provider.
+    Model,
+    /// A provider's models.
+    Models(String),
+    /// Effort and orchestration.
+    Effort,
+    /// The text size, on the welcome.
+    TextSize,
+    /// The session's own actions, beside its title.
+    Session,
+    /// How each turn's changes are checked, beside the session's actions.
+    Check,
+    /// Code text size, in Settings.
+    CodeSize,
+}
+
+/// Below this width the details pane folds by itself.
+const NARROW: f32 = 1100.0;
+
+/// The main window.
+pub struct Workspace {
+    pub(crate) host: Box<dyn EnginePort>,
+    pub(crate) history: Arc<dyn HistoryPort + Send + Sync>,
+    pub(crate) session: Session,
+    pub(crate) saved: Vec<SessionRow>,
+    pub(crate) providers: Vec<Provider>,
+    pub(crate) plans: Vec<PlanRow>,
+    pub(crate) models: Vec<(String, String)>,
+    pub(crate) composer: Entity<TextArea>,
+    pub(crate) attachments: Vec<String>,
+    pub(crate) left_open: bool,
+    /// Sessions, when the window is narrow: folded until opened.
+    pub(crate) left_narrow: bool,
+    pub(crate) right_open: bool,
+    pub(crate) centre: Centre,
+    pub(crate) settings_page: crate::settings::Page,
+    /// The first window, until it's left.
+    pub(crate) welcome: bool,
+    pub(crate) menu: Option<Menu>,
+    /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
+    pub(crate) commands_hidden: bool,
+    /// The highlighted command.
+    pub(crate) command_at: usize,
+    /// The title while it's being renamed, and its listener.
+    pub(crate) title_edit: Option<(Entity<TextArea>, gpui::Subscription)>,
+    /// The title field takes a tag, not a new name.
+    pub(crate) tagging: bool,
+    /// The field that narrows the sessions list, while it's open.
+    pub(crate) session_search: Option<(Entity<TextArea>, gpui::Subscription)>,
+    /// The attachment open in the preview: its turn and its place among that turn's files.
+    pub(crate) preview: Option<(usize, usize)>,
+    /// Whether the workers panel shows its rows.
+    pub(crate) workers_open: bool,
+    pub(crate) open_steps: HashSet<usize>,
+    /// The details pane's folds turned over from how they start.
+    pub(crate) folds: HashSet<&'static str>,
+    /// Turns whose switch details are open.
+    pub(crate) open_switches: HashSet<usize>,
+    pub(crate) picks: Option<Picks>,
+    /// The diff the changes view shows, once read.
+    pub(crate) diffs: Option<turnout_core::infrastructure::diff::Diffs>,
+    /// Files whose whole diff is showing.
+    pub(crate) diff_open: HashSet<String>,
+    /// Which of the AI's questions is showing.
+    pub(crate) page: usize,
+    pub(crate) notice: Option<String>,
+    pub(crate) scroll: ScrollHandle,
+    focus: FocusHandle,
+    _pump: Task<()>,
+    _tick: Option<Task<()>>,
+    /// Looks each second whether a session was saved anywhere, to keep the list current.
+    _watch: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Workspace {
+    /// A window on `folder`, with a new session open in it: commands go to `host`, its answers
+    /// come back on `updates`, and the sessions list reads `history`.
+    pub fn new(
+        folder: String,
+        host: Box<dyn EnginePort>,
+        mut updates: UnboundedReceiver<Update>,
+        history: Arc<dyn HistoryPort + Send + Sync>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pump = cx.spawn(async move |this, cx| {
+            while let Some(update) = updates.recv().await {
+                if this.update(cx, |this, cx| this.take(update, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let composer = cx.new(|cx| {
+            let mut area = TextArea::new("Ask anything…", None, cx);
+            area.set_height(
+                Height {
+                    min: px(20.0),
+                    max_rows: 10,
+                },
+                cx,
+            );
+            area
+        });
+        let me = window.window_handle();
+        let weak = cx.entity().downgrade();
+        // Arrow keys reach the composer's own bindings before any listener, so the open
+        // command menu and the attachment preview take them here first.
+        let arrows = cx.intercept_keystrokes(move |e, window, cx| {
+            if window.window_handle() != me || e.keystroke.modifiers.modified() {
+                return;
+            }
+            let key = e.keystroke.key.clone();
+            let took = weak
+                .update(cx, |this, cx| this.arrow(&key, cx))
+                .unwrap_or(false);
+            if took {
+                cx.stop_propagation();
+            }
+        });
+        let subs = vec![
+            arrows,
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &FieldEvent, window, cx| match event {
+                    FieldEvent::Submit => this.submit(window, cx),
+                    FieldEvent::Escape => this.stop(cx),
+                    FieldEvent::Changed => {
+                        this.command_at = 0;
+                        if !this.composer.read(cx).text().starts_with('/') {
+                            this.commands_hidden = false;
+                        }
+                        cx.notify();
+                    }
+                },
+            ),
+            // A System theme follows the system's own switch.
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+        ];
+        host.send(Command::Open {
+            folder: folder.clone(),
+            resume: None,
+        });
+        let mut this = Self {
+            host,
+            history,
+            session: Session::new(folder),
+            saved: Vec::new(),
+            providers: Vec::new(),
+            plans: Vec::new(),
+            models: Vec::new(),
+            composer,
+            attachments: Vec::new(),
+            left_open: true,
+            left_narrow: false,
+            right_open: true,
+            centre: Centre::Conversation,
+            settings_page: crate::settings::Page::default(),
+            welcome: crate::settings::first_run(),
+            preview: None,
+            workers_open: true,
+            menu: None,
+            commands_hidden: false,
+            command_at: 0,
+            title_edit: None,
+            tagging: false,
+            session_search: None,
+            open_steps: HashSet::new(),
+            folds: HashSet::new(),
+            open_switches: HashSet::new(),
+            picks: None,
+            page: 0,
+            diffs: None,
+            diff_open: HashSet::new(),
+            notice: None,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            _pump: pump,
+            _tick: None,
+            _watch: None,
+            _subs: subs,
+        };
+        this.reload_saved(cx);
+        this._watch = Some(this.watch_saved(cx));
+        let area = this.composer.read(cx).focus_handle(cx);
+        window.focus(&area, cx);
+        this
+    }
+
+    /// The type sizes in use.
+    pub(crate) fn t(cx: &App) -> Type {
+        cx.try_global::<Type>().copied().unwrap_or_default()
+    }
+
+    /// Reloads the sessions list within about a second of a session being started or saved in
+    /// either program. The look is one small read; nothing redraws unless something changed.
+    fn watch_saved(&self, cx: &mut Context<Self>) -> Task<()> {
+        let history = self.history.clone();
+        cx.spawn(async move |this, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let history = history.clone();
+                let stamp = cx
+                    .background_executor()
+                    .spawn(async move { history.stamp() })
+                    .await;
+                if last.is_some_and(|l| l != stamp)
+                    && this.update(cx, |this, cx| this.reload_saved(cx)).is_err()
+                {
+                    break;
+                }
+                last = Some(stamp);
+            }
+        })
+    }
+
+    /// Reads the saved sessions off the UI thread.
+    pub(crate) fn reload_saved(&mut self, cx: &mut Context<Self>) {
+        let history = self.history.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { history.sessions(200) });
+        cx.spawn(async move |this, cx| {
+            let rows = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.saved = rows;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn take(&mut self, update: Update, cx: &mut Context<Self>) {
+        let now = now_ms();
+        match update {
+            Update::Opened {
+                key,
+                title,
+                folder,
+                turns,
+            } => {
+                let keep = std::mem::take(&mut self.session);
+                self.session = Session {
+                    key,
+                    title,
+                    folder,
+                    turns,
+                    ..Session::new("")
+                };
+                self.session.mode = keep.mode;
+                self.session.pick = keep.pick;
+                self.session.effort = keep.effort;
+                self.session.orchestrate = keep.orchestrate;
+                self.session.reasoning = keep.reasoning;
+                self.session.check = keep.check;
+                self.open_steps.clear();
+                self.open_switches.clear();
+                self.scroll.scroll_to_bottom();
+            }
+            Update::Turn(event) => {
+                if let Some(next) = self.session.apply(event, now) {
+                    self.host.send(Command::Send {
+                        text: next,
+                        attachments: Vec::new(),
+                        steer: self.steer(),
+                    });
+                }
+                if !self.session.busy() {
+                    self._tick = None;
+                }
+                self.follow();
+            }
+            Update::Approval(approval) => {
+                self.session.approval = Some(approval);
+            }
+            Update::ApprovalGone(id) => {
+                if self.session.approval.as_ref().is_some_and(|a| a.id == id) {
+                    self.session.approval = None;
+                }
+            }
+            Update::Questions(questions) => {
+                self.picks = Some(Picks::for_questions(&questions));
+                self.page = 0;
+                self.session.questions = Some(questions);
+            }
+            Update::QuestionsGone(id) => {
+                if self.session.questions.as_ref().is_some_and(|q| q.id == id) {
+                    self.session.questions = None;
+                    self.picks = None;
+                }
+            }
+            Update::Saved(key) => {
+                let first = self.session.key.is_none();
+                self.session.key = Some(key);
+                if first {
+                    let title = self.session.title.clone();
+                    self.host.send(Command::Rename(title));
+                }
+                self.reload_saved(cx);
+            }
+            Update::Providers(p) => self.providers = p,
+            Update::Steer(steer) => {
+                self.session.mode = steer.mode;
+                self.session.pick = steer.pick;
+                self.session.effort = steer.effort;
+                self.session.orchestrate = steer.orchestrate;
+                self.session.reasoning = steer.reasoning;
+                self.session.check = steer.check;
+            }
+            Update::Plans(p) => self.plans = p,
+            Update::Models(m) => self.models = m,
+            Update::Undone(line) => self.notice = Some(line),
+            Update::Problem(line) => self.notice = Some(line),
+            Update::Compacted { turns } => {
+                let summary = self.session.turns.pop();
+                self.session.turns = summary.into_iter().collect();
+                self.session.key = None;
+                self.session.context = None;
+                let noun = if turns == 1 { "turn" } else { "turns" };
+                self.notice = Some(format!(
+                    "Compacted {turns} {noun}. Your next message starts a fresh session from this summary."
+                ));
+            }
+            Update::Workers(w) => self.session.workers = w,
+            Update::Elsewhere(now) => {
+                if let Some(next) = self.session.elsewhere_now(now, now_ms()) {
+                    self.host.send(Command::Send {
+                        text: next,
+                        attachments: Vec::new(),
+                        steer: self.steer(),
+                    });
+                    self.start_tick(cx);
+                }
+                self.follow();
+            }
+            Update::Followed { turns, place } => {
+                self.session.followed(turns, place);
+                self.reload_saved(cx);
+                self.follow();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keeps the newest text in view while the person is at the bottom.
+    fn follow(&self) {
+        let (offset, most) = (self.scroll.offset().y, self.scroll.max_offset().y);
+        if -offset >= most - px(120.0) {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    pub(crate) fn steer(&self) -> Steer {
+        Steer {
+            mode: self.session.mode,
+            pick: self.session.pick.clone(),
+            effort: self.session.effort,
+            orchestrate: self.session.orchestrate,
+            reasoning: self.session.reasoning,
+            check: self.session.check.clone(),
+        }
+    }
+
+    /// Keep the mode, model, effort and helpers for the next session here and in jev-code.
+    pub(crate) fn keep_steer(&self) {
+        self.host.send(Command::Keep(self.steer()));
+    }
+
+    /// Asks the agent to commit or open a pull request, with jev-code's own prompts.
+    pub(crate) fn ask_canned(&mut self, ask: Canned, cx: &mut Context<Self>) {
+        self.run_canned(
+            ask.label(),
+            Command::Canned {
+                ask,
+                steer: self.steer(),
+            },
+            cx,
+        );
+    }
+
+    /// Summarises the session so the next message starts fresh from the summary.
+    pub(crate) fn compact(&mut self, cx: &mut Context<Self>) {
+        if self.session.turns.is_empty() {
+            self.notice = Some("Nothing to compact yet.".into());
+            return;
+        }
+        self.run_canned("Compact the chat", Command::Compact, cx);
+    }
+
+    fn run_canned(&mut self, label: &str, command: Command, cx: &mut Context<Self>) {
+        if self.session.busy() {
+            self.notice = Some("Wait for the running turn to finish first.".into());
+            return;
+        }
+        self.session
+            .turns
+            .push(turnout_core::domain::transcript::Turn::new(
+                label,
+                vec![],
+                now_ms(),
+            ));
+        self.host.send(command);
+        self.start_tick(cx);
+        self.centre = Centre::Conversation;
+        self.notice = None;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Sends the last turn's message again.
+    pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.session.turns.last() else {
+            return;
+        };
+        let (text, attachments) = (last.prompt.clone(), last.attachments.clone());
+        if let Submitted::Started(text) = self.session.submit(&text, attachments.clone(), now_ms())
+        {
+            self.host.send(Command::Send {
+                text,
+                attachments,
+                steer: self.steer(),
+            });
+            self.start_tick(cx);
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    /// Enter: start a turn, or queue the message behind the running one.
+    pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_highlighted(window, cx) {
+            return;
+        }
+        if self.session.approval.is_some() {
+            if !self.composer.read(cx).text().trim().is_empty() {
+                self.refuse(window, cx);
+            }
+            return;
+        }
+        if self.session.questions.is_some() {
+            let typed = self.composer.update(cx, |a, cx| a.take(window, cx));
+            if let Some(other) = self.picks.as_mut().and_then(|p| p.other.get_mut(self.page)) {
+                *other = typed.trim().to_owned();
+            }
+            self.next_question(cx);
+            return;
+        }
+        let text = self.composer.read(cx).text().to_owned();
+        let attachments = self.attachments.clone();
+        match self.session.submit(&text, attachments.clone(), now_ms()) {
+            Submitted::Nothing => return,
+            Submitted::Started(text) => {
+                self.host.send(Command::Send {
+                    text,
+                    attachments,
+                    steer: self.steer(),
+                });
+                self.start_tick(cx);
+            }
+            Submitted::Queued => {}
+        }
+        self.attachments.clear();
+        self.notice = None;
+        self.centre = Centre::Conversation;
+        self.composer.update(cx, |a, cx| {
+            a.take(window, cx);
+        });
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Redraws once a second while a turn runs, for its clock; nothing runs when idle.
+    fn start_tick(&mut self, cx: &mut Context<Self>) {
+        self._tick = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }));
+    }
+
+    /// An arrow key for the attachment preview or the command menu; true when one took it.
+    fn arrow(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let by = match key {
+            "left" | "up" => -1,
+            "right" | "down" => 1,
+            _ => return false,
+        };
+        if self.preview.is_some() && matches!(key, "left" | "right") {
+            self.preview_step(by, cx);
+            true
+        } else if self.preview.is_none()
+            && matches!(key, "up" | "down")
+            && self.commands(cx).is_some()
+        {
+            self.command_step(by, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Esc or Stop: ends the running turn.
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.commands(cx).is_some() {
+            self.commands_hidden = true;
+            cx.notify();
+            return;
+        }
+        if self.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.session.busy() {
+            self.host.send(Command::Stop);
+        }
+    }
+
+    /// Takes a queued message back into the composer to change it; anything already typed
+    /// stays after it.
+    pub(crate) fn edit_queued(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.session.queue.len() {
+            return;
+        }
+        let queued = self.session.queue.remove(index);
+        let typed = self.composer.read(cx).text().trim().to_owned();
+        let text = if typed.is_empty() {
+            queued
+        } else {
+            format!("{queued}\n{typed}")
+        };
+        self.composer.update(cx, |a, cx| a.set_text(&text, cx));
+        let area = self.composer.read(cx).focus_handle(cx);
+        window.focus(&area, cx);
+        cx.notify();
+    }
+
+    /// Drops a queued message.
+    pub(crate) fn unqueue(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.session.queue.len() {
+            self.session.queue.remove(index);
+            cx.notify();
+        }
+    }
+
+    /// Answers the approval, if the click came after the guard.
+    pub(crate) fn approve(&mut self, answer: ApprovalAnswer, cx: &mut Context<Self>) {
+        let Some(approval) = &self.session.approval else {
+            return;
+        };
+        if !click_counts(approval.shown_ms, now_ms()) {
+            return;
+        }
+        self.host.send(Command::Approve {
+            id: approval.id,
+            answer,
+        });
+        self.session.approval = None;
+        cx.notify();
+    }
+
+    /// No, with whatever is typed in the composer as what to do instead.
+    pub(crate) fn refuse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(approval) = &self.session.approval else {
+            return;
+        };
+        if !click_counts(approval.shown_ms, now_ms()) {
+            return;
+        }
+        let reason = self.composer.update(cx, |a, cx| a.take(window, cx));
+        self.approve(ApprovalAnswer::No(reason.trim().to_owned()), cx);
+    }
+
+    /// Moves to the next of the AI's questions once this one is answered; sends them all after
+    /// the last.
+    pub(crate) fn next_question(&mut self, cx: &mut Context<Self>) {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &self.picks) else {
+            return;
+        };
+        let answered = picks.labels.get(self.page).is_some_and(|l| !l.is_empty())
+            || picks
+                .other
+                .get(self.page)
+                .is_some_and(|o| !o.trim().is_empty());
+        if !answered {
+            return;
+        }
+        if self.page + 1 < qs.questions.len() {
+            self.page += 1;
+            cx.notify();
+        } else {
+            self.answer(false, cx);
+        }
+    }
+
+    /// Sends the picks for the AI's questions; `skip` declines them all.
+    pub(crate) fn answer(&mut self, skip: bool, cx: &mut Context<Self>) {
+        let (Some(questions), Some(picks)) = (&self.session.questions, &self.picks) else {
+            return;
+        };
+        if !click_counts(questions.shown_ms, now_ms()) || (!skip && !picks.complete()) {
+            return;
+        }
+        let replies = if skip {
+            vec![turnout_core::domain::asks::Reply::Skipped; questions.questions.len()]
+        } else {
+            picks.replies()
+        };
+        self.host.send(Command::Answer {
+            id: questions.id,
+            replies,
+        });
+        self.session.questions = None;
+        self.picks = None;
+        cx.notify();
+    }
+
+    /// Opens a saved session, or a new one in the same folder.
+    pub(crate) fn open(&mut self, folder: String, resume: Option<String>, cx: &mut Context<Self>) {
+        if self.session.busy() {
+            self.notice = Some("Stop the running turn before you switch sessions.".into());
+            cx.notify();
+            return;
+        }
+        self.host.send(Command::Open { folder, resume });
+        self.centre = Centre::Conversation;
+        cx.notify();
+    }
+
+    /// Picks another folder and opens a new session there.
+    pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let folder = path.display().to_string();
+                    let _ = this.update(cx, |this, cx| this.open(folder, None, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Adds files to the next message.
+    pub(crate) fn attach(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await {
+                let _ = this.update(cx, |this, cx| {
+                    for p in paths {
+                        let p = p.display().to_string();
+                        if !this.attachments.contains(&p) {
+                            this.attachments.push(p);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn new_session(&mut self, _: &NewSession, _: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.session.folder.clone();
+        self.open(folder, None, cx);
+    }
+
+    fn settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.centre = if self.centre == Centre::Settings {
+            Centre::Conversation
+        } else {
+            Centre::Settings
+        };
+        cx.notify();
+    }
+
+    fn escape(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.take().is_some() {
+            cx.notify();
+        } else if self.centre != Centre::Conversation {
+            self.centre = Centre::Conversation;
+            cx.notify();
+        } else {
+            self.stop(cx);
+        }
+    }
+
+    /// Sets the text size for every window.
+    pub(crate) fn set_text_size(&mut self, size: TextSize, cx: &mut Context<Self>) {
+        self.set_look(
+            Type {
+                size,
+                ..Self::t(cx)
+            },
+            cx,
+        );
+    }
+
+    /// Sets the look for every window and remembers it.
+    pub(crate) fn set_look(&mut self, look: Type, cx: &mut Context<Self>) {
+        cx.set_global(look);
+        crate::settings::save(look);
+        cx.notify();
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Self::t(cx);
+        crate::theme::set_light(match t.theme {
+            Theme::Light => true,
+            Theme::Dark => false,
+            Theme::System => matches!(
+                window.appearance(),
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            ),
+        });
+        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let right = self.right_open && !narrow;
+        let centre = match self.centre {
+            Centre::Conversation => self.conversation(t, cx).into_any_element(),
+            Centre::Changes => self.changes(t, cx).into_any_element(),
+            Centre::Settings => div().into_any_element(),
+        };
+        let welcome = self.welcome.then(|| self.welcome_view(t, cx));
+        let settings =
+            (!self.welcome && self.centre == Centre::Settings).then(|| self.settings_view(t, cx));
+        let preview = self.preview_view(t, cx);
+        div()
+            .id("turnout")
+            .key_context("Turnout")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::new_session))
+            .on_action(cx.listener(Self::settings))
+            .on_action(cx.listener(Self::escape))
+            .on_action(
+                cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &AllowOnce, _, cx| {
+                if this.session.approval.is_some() {
+                    this.approve(ApprovalAnswer::Once, cx);
+                } else {
+                    this.next_question(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TextLarger, _, cx| {
+                this.set_text_size(Self::t(cx).size.larger(), cx)
+            }))
+            .on_action(cx.listener(|this, _: &TextSmaller, _, cx| {
+                this.set_text_size(Self::t(cx).size.smaller(), cx)
+            }))
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(Palette::bg())
+            .font_family(face::SANS)
+            .text_size(t.body())
+            .line_height(gpui::relative(1.5))
+            .text_color(Palette::text())
+            .child(self.title_bar(t, narrow, cx))
+            .children(welcome)
+            .children(settings)
+            .when(!self.welcome && self.centre != Centre::Settings, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(crate::ui::slide(
+                            true,
+                            "left-pane",
+                            if narrow {
+                                self.left_narrow
+                            } else {
+                                self.left_open
+                            },
+                            t.len(260.0),
+                            self.sessions_pane(t, cx),
+                        ))
+                        .child(crate::ui::enter(
+                            ("centre", self.centre as usize),
+                            div().flex().flex_col().flex_1().min_w_0().child(centre),
+                            0.0,
+                        ))
+                        .child(crate::ui::slide(
+                            false,
+                            "right-pane",
+                            right,
+                            t.len(300.0),
+                            if self.centre == Centre::Changes {
+                                self.changes_files_pane(t).into_any_element()
+                            } else {
+                                self.details_pane(t, cx).into_any_element()
+                            },
+                        )),
+                )
+            })
+            .children(preview)
+    }
+}
+
+impl Workspace {
+    fn title_bar(&self, t: Type, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::icon::Icon;
+        use crate::ui::{counts, icon_button};
+        let files = self.changed_files();
+        let (added, removed) = files
+            .iter()
+            .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        let in_settings = self.centre == Centre::Settings || self.welcome;
+        let title: SharedString = if self.welcome {
+            "Turnout".into()
+        } else if in_settings {
+            "Settings".into()
+        } else {
+            self.session.title.clone().into()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.len(8.0))
+            .h(t.len(44.0))
+            .px(t.len(10.0))
+            .bg(Palette::chrome())
+            .border_b_1()
+            .border_color(Palette::line())
+            .when(!in_settings, |d| {
+                d.child(
+                    icon_button(
+                        "toggle-sessions",
+                        Icon::PanelLeft,
+                        if narrow {
+                            self.left_narrow
+                        } else {
+                            self.left_open
+                        },
+                        t,
+                    )
+                    .tooltip(crate::tooltip::text("Sessions"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if narrow {
+                            this.left_narrow = !this.left_narrow;
+                        } else {
+                            this.left_open = !this.left_open;
+                        }
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(t.len(10.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .when(in_settings, |d| d.flex_1().text_center().pl(t.control()))
+                            .child(title),
+                    )
+                    // With the sessions folded away, say that this one waits on the person.
+                    .when(
+                        narrow && !in_settings && self.session.status() == Status::NeedsYou,
+                        |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(t.small())
+                                    .text_color(Palette::needs())
+                                    .child("Needs you"),
+                            )
+                        },
+                    ),
+            )
+            .when_some(
+                self.session.elsewhere.place().filter(|_| !in_settings),
+                |d, place| {
+                    let running = self.session.elsewhere.turn.is_some();
+                    d.child(
+                        div()
+                            .id("elsewhere-pill")
+                            .flex()
+                            .items_center()
+                            .gap(t.len(6.0))
+                            .h(t.control())
+                            .px(t.len(10.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(Palette::line_strong())
+                            .text_size(t.small())
+                            .text_color(Palette::text2())
+                            .tooltip(crate::tooltip::text(if running {
+                                format!(
+                                    "A turn is running {}. Messages you send wait for it.",
+                                    place.phrase()
+                                )
+                            } else {
+                                format!(
+                                    "This session is open {} too. Turns from either show in both.",
+                                    place.phrase()
+                                )
+                            }))
+                            .child(div().size(t.len(6.0)).rounded_full().bg(if running {
+                                Palette::text()
+                            } else {
+                                Palette::faint()
+                            }))
+                            .child(Icon::Terminal.view(t.icon(), Palette::text2()))
+                            .child(format!("Also open {}", place.short())),
+                    )
+                },
+            )
+            .when(!files.is_empty() && !in_settings, |d| {
+                d.child(
+                    div()
+                        .id("files-pill")
+                        .flex()
+                        .items_center()
+                        .gap(t.len(6.0))
+                        .h(t.control())
+                        .px(t.len(10.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(Palette::line_strong())
+                        .text_size(t.small())
+                        .text_color(Palette::text2())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Palette::hover()))
+                        .child(Icon::Changes.view(t.icon(), Palette::text2()))
+                        .child(format!(
+                            "{} {}",
+                            files.len(),
+                            if files.len() == 1 { "file" } else { "files" }
+                        ))
+                        .child(counts(added, removed, t))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.centre == Centre::Changes {
+                                this.centre = Centre::Conversation;
+                                cx.notify();
+                            } else {
+                                this.show_changes(cx);
+                            }
+                        })),
+                )
+            })
+            .when(!self.welcome, |d| {
+                d.child(
+                    icon_button(
+                        "open-settings",
+                        Icon::Settings,
+                        self.centre == Centre::Settings,
+                        t,
+                    )
+                    .tooltip(crate::tooltip::text("Settings"))
+                    .on_click(cx.listener(|this, _, w, cx| this.settings(&OpenSettings, w, cx))),
+                )
+            })
+            .when(!narrow && !in_settings, |d| {
+                d.child(
+                    icon_button("toggle-details", Icon::PanelRight, self.right_open, t)
+                        .tooltip(crate::tooltip::text("Details"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.right_open = !this.right_open;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
+    /// Every file the session's turns changed, summed per path.
+    pub(crate) fn changed_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
+        let mut out: Vec<turnout_core::domain::transcript::Edit> = Vec::new();
+        for edit in self.session.turns.iter().flat_map(|t| t.files()) {
+            match out.iter_mut().find(|e| e.path == edit.path) {
+                Some(e) => {
+                    e.added += edit.added;
+                    e.removed += edit.removed;
+                }
+                None => out.push(edit),
+            }
+        }
+        out
+    }
+}

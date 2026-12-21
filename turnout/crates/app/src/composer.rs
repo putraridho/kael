@@ -1,0 +1,1069 @@
+//! The composer and what sits on it: the AI's questions and the approval the turn waits on,
+//! messages queued behind the running turn, attachments, the mode picker, the model, effort
+//! and orchestration menus, the context ring, and Stop beside Send.
+
+use gpui::{
+    anchored, deferred, div, prelude::*, px, Anchor, Context, Div, Focusable, FontWeight, Hsla,
+    SharedString,
+};
+use turnout_core::domain::asks::ApprovalAnswer;
+use turnout_core::domain::session::{Effort, Mode, Pick};
+use turnout_core::infrastructure::engine::provider_name;
+
+use crate::icon::{self, Icon};
+use crate::theme::{face, Palette, Type};
+use crate::ui::{divider, enter, menu, menu_label, Button, Kind, MenuRow};
+use crate::window::{Menu, Workspace};
+
+fn effort_label(e: Effort) -> &'static str {
+    match e {
+        Effort::Default => "Default",
+        Effort::Low => "Low",
+        Effort::Medium => "Medium",
+        Effort::High => "High",
+    }
+}
+
+impl Workspace {
+    pub(crate) fn composer_dock(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let dock = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .px(t.len(32.0))
+            .pb(t.len(20.0))
+            .gap(t.len(8.0));
+        dock.child(
+            div()
+                .flex()
+                .flex_col()
+                .children(self.command_menu(t, cx))
+                .children(self.workers_panel(t, cx))
+                .child(self.composer_box(t, cx)),
+        )
+    }
+
+    /// Messages queued behind the running turn, in a well at the top of the composer.
+    fn queue_view(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(t.len(2.0))
+            .p(t.len(6.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(Palette::line())
+            .bg(Palette::well());
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t.len(6.0))
+                .px(t.len(6.0))
+                .h(t.len(26.0))
+                .text_size(t.small())
+                .child(div().text_color(Palette::text2()).child("Queued"))
+                .child(
+                    div()
+                        .text_color(Palette::faint())
+                        .child(format!("{}", self.session.queue.len())),
+                )
+                .child(div().flex_1())
+                .child(div().text_color(Palette::muted()).child(format!(
+                    "{} reads these in order when this turn ends",
+                    self.asker()
+                ))),
+        );
+        for (i, text) in self.session.queue.iter().enumerate() {
+            col = col.child(
+                div()
+                    .id(("queued", i))
+                    .group(SharedString::from(format!("queued-row-{i}")))
+                    .flex()
+                    .items_center()
+                    .gap(t.len(10.0))
+                    .h(t.len(32.0))
+                    .px(t.len(6.0))
+                    .rounded(px(6.0))
+                    .when(i == 0, |d| d.bg(Palette::raised()))
+                    .hover(|s| s.bg(Palette::raised()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(Palette::faint())
+                            .child(format!("{}", i + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if i == 0 {
+                                Palette::text()
+                            } else {
+                                Palette::text2()
+                            })
+                            .child(text.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(t.len(2.0))
+                            .when(i > 0, |d| {
+                                d.invisible().group_hover(
+                                    SharedString::from(format!("queued-row-{i}")),
+                                    |s| s.visible(),
+                                )
+                            })
+                            .child(
+                                crate::ui::icon_button(("requeue", i), Icon::Edit, false, t)
+                                    .tooltip(crate::tooltip::text("Edit this message"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_queued(i, window, cx)
+                                    })),
+                            )
+                            .child(
+                                crate::ui::icon_button(("unqueue", i), Icon::Close, false, t)
+                                    .tooltip(crate::tooltip::text("Remove from the queue"))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.unqueue(i, cx)),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+        col
+    }
+
+    fn composer_box(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let busy = self.session.busy();
+        let asking = self.session.approval.is_some() || self.session.questions.is_some();
+        let mut outer = div()
+            .flex()
+            .flex_col()
+            .rounded(px(14.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(if asking {
+                Palette::needs()
+            } else {
+                Palette::line_strong()
+            })
+            .bg(Palette::surface());
+        if self.session.approval.is_some() {
+            outer = outer.child(enter("approval", self.approval_bar(t, cx), 6.0));
+        } else if self.session.questions.is_some() {
+            outer = outer.child(enter("question", self.question_panel(t, cx), 6.0));
+        }
+        let mut boxed = div().flex().flex_col().gap(t.len(8.0)).p(t.len(12.0));
+        if !self.session.queue.is_empty()
+            && self.session.approval.is_none()
+            && self.session.questions.is_none()
+        {
+            boxed = boxed.child(self.queue_view(t, cx));
+        }
+        if !self.attachments.is_empty() {
+            // Past six, chips go to one line each in one row that scrolls sideways, so the box
+            // doesn't grow.
+            let many = self.attachments.len() > MANY;
+            let mut cards = if many {
+                div()
+                    .id("attachments")
+                    .flex()
+                    .gap(t.len(6.0))
+                    .pb(t.len(6.0))
+                    .overflow_x_scroll()
+            } else {
+                div().id("attachments").flex().flex_wrap().gap(t.len(8.0))
+            };
+            for (i, path) in self.attachments.iter().enumerate() {
+                let detach = div()
+                    .id(("detach", i))
+                    .flex_none()
+                    .cursor_pointer()
+                    .child(Icon::Close.view(t.icon(), Palette::muted()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if i < this.attachments.len() {
+                            this.attachments.remove(i);
+                        }
+                        cx.notify();
+                    }));
+                let card = if many {
+                    crate::attachments::chip(
+                        path,
+                        turnout_core::domain::attachment::kind_of(path),
+                        &self.session.folder,
+                        t,
+                    )
+                } else {
+                    attachment_card(path, &self.session.folder, t)
+                };
+                cards = cards.child(
+                    card.id(("attachment", i))
+                        .tooltip(crate::tooltip::text(path.clone()))
+                        .child(detach),
+                );
+            }
+            if many {
+                let bytes: u64 = self
+                    .attachments
+                    .iter()
+                    .filter_map(|p| std::fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .sum();
+                boxed = boxed.child(
+                    div()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(format!(
+                            "{} attachments · {}",
+                            self.attachments.len(),
+                            turnout_core::domain::attachment::size_label(bytes)
+                        )),
+                );
+            }
+            boxed = boxed.child(cards);
+        }
+        let placeholder = match &self.session.approval {
+            Some(a) => format!(
+                "Or tell {} what to do instead…",
+                self.approval_words(&a.tool).0
+            ),
+            None if self.session.questions.is_some() => "Or reply in your own words…".to_string(),
+            None if busy
+                && self.session.workers.iter().any(|w| {
+                    matches!(
+                        w.state,
+                        turnout_core::domain::team::WorkerState::Running
+                            | turnout_core::domain::team::WorkerState::Starting
+                    )
+                }) =>
+            {
+                "Queue a message for when the team finishes…".to_string()
+            }
+            None if busy => format!(
+                "Queue a message for when {} finishes this turn…",
+                self.asker().replace("The AI", "the AI")
+            ),
+            None if !busy && self.session.elsewhere.turn.is_some() => format!(
+                "Queue a message for when the turn {} finishes…",
+                self.session
+                    .elsewhere
+                    .turn
+                    .as_ref()
+                    .map_or("elsewhere", |r| r.place.phrase())
+            ),
+            None if matches!(
+                self.session.status(),
+                turnout_core::domain::session::Status::Failed
+            ) =>
+            {
+                "Tell the AI what to do next…".to_string()
+            }
+            None => match self.session.elsewhere.place() {
+                Some(place) => format!("Ask anything. It also shows {}.", place.phrase()),
+                None => "Ask anything…".to_string(),
+            },
+        };
+        self.composer
+            .update(cx, |a, cx| a.set_placeholder(placeholder, cx));
+        boxed = boxed.child(
+            div()
+                .px(t.len(2.0))
+                .text_size(t.body())
+                .line_height(t.len(20.0))
+                .child(self.composer.clone()),
+        );
+
+        // The toolbar.
+        let mut bar = div().flex().items_center().gap(t.len(6.0));
+        bar = bar.child(
+            crate::ui::icon_button("attach", Icon::Plus, false, t)
+                .tooltip(crate::tooltip::text("Attach files"))
+                .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
+        );
+        bar = bar.child(self.mode_picker(t, cx));
+        bar = bar.child(self.model_trigger(t, cx));
+        bar = bar.child(div().flex_1());
+        if let Some(pct) = self.session.context_percent() {
+            bar = bar.child(
+                div()
+                    .id("context")
+                    .tooltip(crate::tooltip::text(format!(
+                        "{pct}% of the context window used"
+                    )))
+                    .child(crate::ui::usage_ring(pct, t)),
+            );
+        }
+        if busy && !asking {
+            bar = bar.child(
+                Button::new("stop", "Stop")
+                    .icon(Icon::Stop)
+                    .key("Esc")
+                    .render(t)
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            );
+        }
+        bar = bar.child(
+            Button::new(
+                "send",
+                if self.session.questions.is_some() {
+                    "Reply"
+                } else if asking {
+                    "Tell it"
+                } else if busy || self.session.must_wait() {
+                    "Queue"
+                } else {
+                    "Send"
+                },
+            )
+            .icon(Icon::Send)
+            .kind(Kind::Primary)
+            .render(t)
+            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
+        );
+        outer.child(boxed.child(bar))
+    }
+
+    fn mode_picker(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let mut seg = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(t.control())
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(Palette::line());
+        for mode in Mode::ALL {
+            let on = self.session.mode == mode;
+            let color: Hsla = if mode == Mode::Auto && on {
+                Palette::needs().into()
+            } else if on {
+                Palette::text().into()
+            } else {
+                Palette::text2().into()
+            };
+            seg = seg.child(
+                div()
+                    .id(("mode", mode as usize))
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .px(t.len(8.0))
+                    .rounded(px(6.0))
+                    .text_size(t.small())
+                    .text_color(color)
+                    .when(on, |d| {
+                        d.bg(Palette::raised()).font_weight(FontWeight::MEDIUM)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Palette::hover()))
+                    .tooltip(crate::tooltip::text(mode.meaning()))
+                    .child(mode.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.mode = mode;
+                        this.keep_steer();
+                        cx.notify();
+                    })),
+            );
+        }
+        seg
+    }
+
+    pub(crate) fn trigger(
+        id: &'static str,
+        lead: gpui::AnyElement,
+        label: String,
+        open: bool,
+        t: Type,
+    ) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.len(6.0))
+            .h(t.control())
+            .px(t.len(8.0))
+            .rounded(px(8.0))
+            .text_size(t.small())
+            .text_color(Palette::text2())
+            .when(open, |d| d.bg(Palette::raised()))
+            .cursor_pointer()
+            .hover(|s| s.bg(Palette::hover()))
+            .child(lead)
+            .child(label)
+    }
+
+    fn model_trigger(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+        let (lead, label) = match &self.session.pick {
+            Pick::Auto => (
+                Icon::Auto
+                    .view(t.icon(), Palette::text2())
+                    .into_any_element(),
+                "Auto".to_owned(),
+            ),
+            Pick::Provider(p) => (
+                icon::provider(p, t.icon(), Palette::text2()).into_any_element(),
+                provider_name(p),
+            ),
+            Pick::Model { provider, model } => (
+                icon::provider(provider, t.icon(), Palette::text2()).into_any_element(),
+                model.clone(),
+            ),
+        };
+        let mut label = label;
+        if self.session.effort != Effort::Default {
+            label = format!("{label} \u{b7} {}", effort_label(self.session.effort));
+        }
+        if self.session.orchestrate {
+            label = format!("{label} \u{b7} helpers");
+        }
+        let open = matches!(
+            self.menu,
+            Some(Menu::Model | Menu::Models(_) | Menu::Effort)
+        );
+        let mut el = Self::trigger("model", lead, label, open, t)
+            .tooltip(crate::tooltip::text("Model, effort and helpers"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = if matches!(
+                    this.menu,
+                    Some(Menu::Model | Menu::Models(_) | Menu::Effort)
+                ) {
+                    None
+                } else {
+                    Some(Menu::Model)
+                };
+                cx.notify();
+            }));
+        if open {
+            el = el.child(self.popover(self.model_menu(t, cx), t, cx));
+        }
+        el
+    }
+
+    fn model_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let pick = self.session.pick.clone();
+        let mut m = menu(t).child(
+            MenuRow::new("pick-auto", "Auto")
+                .lead(Icon::Auto.view(t.icon(), Palette::text2()))
+                .hint("Best model for each turn")
+                .checked(pick == Pick::Auto)
+                .render(t)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.pick = Pick::Auto;
+                    this.keep_steer();
+                    this.menu = None;
+                    cx.notify();
+                })),
+        );
+        for (i, p) in self.providers.iter().enumerate() {
+            let id = p.id.clone();
+            let chosen = matches!(&pick, Pick::Provider(x) if *x == id)
+                || matches!(&pick, Pick::Model { provider, .. } if *provider == id);
+            let showing = matches!(&self.menu, Some(Menu::Models(x)) if *x == id);
+            let mut row = MenuRow::new(("pick-provider", i), p.name.clone())
+                .lead(icon::provider(
+                    &p.id,
+                    t.icon(),
+                    if p.ready {
+                        Palette::text2()
+                    } else {
+                        Palette::faint()
+                    },
+                ))
+                .checked(chosen && !matches!(&pick, Pick::Model { .. }))
+                .dim(!p.ready)
+                .submenu(true);
+            if !p.ready {
+                row = row.hint(p.detail.clone());
+            } else if let Pick::Model { provider, model } = &pick {
+                if *provider == id {
+                    row = row.hint(model.clone());
+                }
+            }
+            let mut el = row.render(t).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = Some(Menu::Models(id.clone()));
+                cx.notify();
+            }));
+            if showing {
+                el = el.child(self.submenu(self.models_menu(&p.id, t, cx), t));
+            }
+            m = m.child(el);
+        }
+        let mut effort = MenuRow::new("effort-row", "Effort")
+            .lead(Icon::Effort.view(t.icon(), Palette::text2()))
+            .hint(effort_label(self.session.effort))
+            .submenu(true)
+            .render(t)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = Some(Menu::Effort);
+                cx.notify();
+            }));
+        if self.menu == Some(Menu::Effort) {
+            effort = effort.child(self.submenu(self.effort_menu(t, cx), t));
+        }
+        m.child(divider()).child(effort).child(
+            MenuRow::new("orchestrate", "Use helpers")
+                .lead(Icon::Orchestrate.view(t.icon(), Palette::text2()))
+                .toggle(self.session.orchestrate)
+                .render(t)
+                .tooltip(crate::tooltip::text("Split big work across models"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.orchestrate = !this.session.orchestrate;
+                    this.keep_steer();
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn models_menu(&self, provider: &str, t: Type, cx: &mut Context<Self>) -> Div {
+        let pick = self.session.pick.clone();
+        let p = provider.to_owned();
+        let mut m = menu(t).child(menu_label(provider_name(provider), t)).child(
+            MenuRow::new("any-model", "Any model")
+                .hint("jev-code picks")
+                .checked(pick == Pick::Provider(p.clone()))
+                .render(t)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.session.pick = Pick::Provider(p.clone());
+                    this.keep_steer();
+                    this.menu = None;
+                    cx.notify();
+                })),
+        );
+        for (i, (_, model)) in self
+            .models
+            .iter()
+            .filter(|(id, _)| id == provider)
+            .enumerate()
+        {
+            let chosen = matches!(&pick, Pick::Model { model: m, .. } if m == model);
+            let (provider, model) = (provider.to_owned(), model.clone());
+            m = m.child(
+                MenuRow::new(("model", i), model.clone())
+                    .checked(chosen)
+                    .render(t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.pick = Pick::Model {
+                            provider: provider.clone(),
+                            model: model.clone(),
+                        };
+                        this.keep_steer();
+                        this.menu = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        m
+    }
+
+    fn effort_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let mut m = menu(t).child(menu_label("Effort", t));
+        for e in [Effort::Default, Effort::Low, Effort::Medium, Effort::High] {
+            m = m.child(
+                MenuRow::new(("effort", e as usize), effort_label(e))
+                    .hint(match e {
+                        Effort::Default => "Each model's own",
+                        Effort::Low => "Quick edits",
+                        Effort::Medium => "Most work",
+                        Effort::High => "Hard bugs, reviews",
+                    })
+                    .checked(self.session.effort == e)
+                    .render(t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.effort = e;
+                        this.keep_steer();
+                        this.menu = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        m
+    }
+
+    /// A menu that opens upward from its trigger and closes on a click elsewhere.
+    pub(crate) fn popover(
+        &self,
+        content: Div,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .mb(t.len(36.0))
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        }))
+                        .child(enter("popover", content, 6.0)),
+                ),
+        )
+        .with_priority(1)
+    }
+
+    /// A submenu beside its row.
+    fn submenu(&self, content: Div, t: Type) -> impl IntoElement {
+        deferred(
+            anchored()
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    div()
+                        .ml(t.len(210.0))
+                        .occlude()
+                        .child(enter("submenu", content, 0.0)),
+                ),
+        )
+        .with_priority(2)
+    }
+
+    /// Who is asking and what for: "Codex wants to run", and the label of the yes button.
+    fn approval_words(&self, tool: &str) -> (String, String, &'static str) {
+        let who = self.asker();
+        let (verb, yes) = match tool {
+            "Bash" | "Shell" | "run_command" | "exec" => ("run".to_string(), "Run"),
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => {
+                ("change".to_string(), "Allow")
+            }
+            other => (format!("use {other} for"), "Allow"),
+        };
+        (who, verb, yes)
+    }
+
+    /// The approval the turn waits on, as a strip across the top of the composer: what the AI
+    /// wants to do, Not now, and the yes button; then the command and Always allow.
+    fn approval_bar(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let Some(a) = &self.session.approval else {
+            return div();
+        };
+        let (who, verb, yes) = self.approval_words(&a.tool);
+        let strip = div()
+            .flex()
+            .items_center()
+            .gap(t.len(10.0))
+            .px(t.len(14.0))
+            .py(t.len(8.0))
+            .bg(Palette::needs_wash())
+            .border_b_1()
+            .border_color(Palette::line())
+            .child(crate::ui::dot(Some(Palette::needs().into())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(t.len(5.0))
+                    .child(div().flex_none().child(format!("{who} wants to {verb}")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .child(a.summary.clone()),
+                    ),
+            )
+            .child(
+                Button::new("not-now", "Not now")
+                    .kind(Kind::Quiet)
+                    .render(t)
+                    .tooltip(crate::tooltip::text(
+                        "Say no. Type in the box below to tell it what to do instead.",
+                    ))
+                    .on_click(cx.listener(|this, _, w, cx| this.refuse(w, cx))),
+            )
+            .child(
+                Button::new("allow-once", yes)
+                    .kind(Kind::Needs)
+                    .key(crate::ui::cmd_enter())
+                    .render(t)
+                    .on_click(cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx))),
+            );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(t.len(10.0))
+            .px(t.len(14.0))
+            .pt(t.len(12.0));
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t.len(4.0))
+                .px(t.len(12.0))
+                .py(t.len(8.0))
+                .rounded(px(8.0))
+                .bg(Palette::well())
+                .border_1()
+                .border_color(Palette::line())
+                .child(
+                    div()
+                        .flex()
+                        .gap(t.len(8.0))
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .child(div().text_color(Palette::faint()).child(if yes == "Run" {
+                            "$"
+                        } else {
+                            "›"
+                        }))
+                        .child(div().min_w_0().child(a.summary.clone())),
+                )
+                .child(
+                    div()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(format!(
+                            "in {}",
+                            crate::sessions::tilde(&self.session.folder)
+                        )),
+                ),
+        );
+        let mut row = div().flex().items_center().gap(t.len(8.0));
+        if let Some(always) = &a.always {
+            row = row.child(
+                Button::new("allow-always", format!("Always allow {always} here"))
+                    .render(t)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Always, cx)),
+                    ),
+            );
+        }
+        row = row.child(div().flex_1());
+        if let Some(why) = &a.no_always {
+            row = row.child(
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(why.clone()),
+            );
+        }
+        div().flex().flex_col().child(strip).child(body.child(row))
+    }
+
+    /// The AI's questions, one at a time, as a panel across the top of the composer: the
+    /// question, its choices, Skip, and Next (Answer on the last one).
+    fn question_panel(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &self.picks) else {
+            return div();
+        };
+        let total = qs.questions.len();
+        let qi = self.page.min(total.saturating_sub(1));
+        let Some(q) = qs.questions.get(qi) else {
+            return div();
+        };
+        let title = match &qs.from {
+            Some(server) => format!("{server} needs your answer"),
+            None => format!("{} has a question", self.asker()),
+        };
+        let mut head = div()
+            .flex()
+            .items_center()
+            .gap(t.len(10.0))
+            .child(crate::ui::dot(Some(Palette::needs().into())))
+            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title));
+        if total > 1 {
+            let mut pager = div().flex().items_center().gap(t.len(3.0));
+            for i in 0..total {
+                pager = pager.child(div().w(t.len(10.0)).h(px(2.0)).rounded(px(1.0)).bg(
+                    if i == qi {
+                        Palette::text2()
+                    } else {
+                        Palette::line_strong()
+                    },
+                ));
+            }
+            head = head.child(pager).child(
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(format!("{} of {total}", qi + 1)),
+            );
+        }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(t.len(8.0))
+            .px(t.len(14.0))
+            .pt(t.len(14.0))
+            .child(head);
+        if let Some(note) = qs
+            .note
+            .as_ref()
+            .filter(|n| !n.trim().is_empty() && **n != q.text)
+        {
+            panel = panel.child(
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::text2())
+                    .child(note.clone()),
+            );
+        }
+        let typed_only = q.choices.is_empty();
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap(t.len(8.0))
+                .child(q.text.clone())
+                .child(
+                    div()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(if typed_only {
+                            "Type it below"
+                        } else if q.multi {
+                            "Pick any"
+                        } else {
+                            "Pick one"
+                        }),
+                ),
+        );
+        let chosen = picks.labels.get(qi).cloned().unwrap_or_default();
+        for (ci, c) in q.choices.iter().enumerate() {
+            let on = chosen.contains(&c.label);
+            let label = c.label.clone();
+            panel = panel.child(
+                div()
+                    .id(("choice", qi * 100 + ci))
+                    .flex()
+                    .items_center()
+                    .gap(t.len(10.0))
+                    .h(t.len(34.0))
+                    .px(t.len(12.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if on {
+                        Palette::text2()
+                    } else {
+                        Palette::line()
+                    })
+                    .when(on, |d| d.bg(Palette::raised()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Palette::hover()))
+                    .child(tick(on, q.multi, t))
+                    .child(div().flex_none().child(c.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .text_size(t.small())
+                            .text_color(Palette::muted())
+                            .child(c.description.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks)
+                        {
+                            picks.pick(qs, qi, &label);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let typed = picks.other.get(qi).is_some_and(|o| !o.trim().is_empty());
+        panel = panel.child(
+            div()
+                .id("choice-other")
+                .flex()
+                .items_center()
+                .gap(t.len(10.0))
+                .h(t.len(34.0))
+                .px(t.len(12.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_dashed()
+                .border_color(Palette::line())
+                .text_color(if typed {
+                    Palette::text()
+                } else {
+                    Palette::muted()
+                })
+                .cursor_pointer()
+                .child(tick(typed, q.multi, t))
+                .child(div().min_w_0().truncate().child(if typed {
+                    picks.other[qi].clone()
+                } else if typed_only {
+                    "Your answer, type it below…".to_string()
+                } else {
+                    "Something else, type it below…".to_string()
+                }))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let focus = this.composer.read(cx).focus_handle(cx);
+                    w.focus(&focus, cx);
+                })),
+        );
+        let answered = picks.labels.get(qi).is_some_and(|l| !l.is_empty()) || typed;
+        let last = qi + 1 >= total;
+        panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t.len(6.0))
+                .pt(t.len(2.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child("Never answered for you. Skip lets it carry on without an answer."),
+                )
+                .child(
+                    Button::new("skip-questions", "Skip")
+                        .kind(Kind::Quiet)
+                        .render(t)
+                        .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                )
+                .child(
+                    Button::new("answer", if last { "Answer" } else { "Next" })
+                        .kind(Kind::Needs)
+                        .key(crate::ui::cmd_enter())
+                        .disabled(!answered)
+                        .render(t)
+                        .on_click(cx.listener(|this, _, _, cx| this.next_question(cx))),
+                ),
+        )
+    }
+
+    /// Who is asking: the provider the running turn is on.
+    pub(crate) fn asker(&self) -> String {
+        self.session
+            .turns
+            .last()
+            .and_then(|t| t.route.as_ref())
+            .map_or_else(
+                || "The AI".to_string(),
+                |r| provider_name(&r.provider).to_string(),
+            )
+    }
+}
+
+/// Attachments in the message box before they go to one sideways row.
+const MANY: usize = 6;
+
+const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// An attachment waiting in the composer: a preview or a type mark, its name, and what it is.
+fn attachment_card(path: &str, folder: &str, t: Type) -> Div {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let image = IMAGES.contains(&ext.as_str());
+    let size = std::fs::metadata(path).ok().map(|m| m.len());
+    let size = size.map(|b| {
+        if b >= 1_048_576 {
+            format!("{:.1} MB", b as f64 / 1_048_576.0)
+        } else {
+            format!("{:.1} KB", b as f64 / 1024.0)
+        }
+    });
+    let in_folder = !folder.is_empty() && path.starts_with(folder);
+    let kind = if image {
+        "Image".to_string()
+    } else if in_folder {
+        "File in this folder".to_string()
+    } else {
+        "Sent as a path".to_string()
+    };
+    let line = match size {
+        Some(size) if !in_folder || image => format!("{kind} · {size}"),
+        _ => kind,
+    };
+    let tile = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(t.len(34.0))
+        .rounded(px(6.0))
+        .overflow_hidden()
+        .bg(Palette::raised());
+    let tile = if image {
+        tile.child(
+            gpui::img(std::path::PathBuf::from(path))
+                .size_full()
+                .object_fit(gpui::ObjectFit::Cover),
+        )
+    } else {
+        let mark = match ext.as_str() {
+            "log" | "txt" => Icon::Log,
+            "mp4" | "mov" | "webm" => Icon::Video,
+            "md" => Icon::FileText,
+            _ => Icon::File,
+        };
+        tile.child(mark.view(t.icon(), Palette::text2()))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t.len(10.0))
+        .h(t.len(48.0))
+        .max_w(t.len(300.0))
+        .pl(t.len(6.0))
+        .pr(t.len(10.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(Palette::line())
+        .bg(Palette::surface())
+        .child(tile)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .when(!image, |d| d.font_family(face::MONO).text_size(t.mono()))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(line),
+                ),
+        )
+}
+
+/// A choice's box: a square for pick-any, a round one for pick-one, filled when chosen.
+pub(crate) fn tick(on: bool, multi: bool, t: Type) -> Div {
+    let size = t.len(14.0);
+    let d = div()
+        .flex_none()
+        .size(size)
+        .flex()
+        .items_center()
+        .justify_center();
+    let d = if multi {
+        d.rounded(px(3.0))
+    } else {
+        d.rounded(size / 2.0)
+    };
+    if on {
+        d.bg(Palette::text()).child(
+            div()
+                .size(t.len(6.0))
+                .rounded(if multi { px(1.0) } else { t.len(3.0) })
+                .bg(Palette::bg()),
+        )
+    } else {
+        d.border_1().border_color(Palette::line_strong())
+    }
+}

@@ -18,6 +18,7 @@ use jev_session::domain::session_log::SessionLog;
 mod commands;
 mod handle;
 mod saved_session;
+mod shared_session;
 mod turn;
 mod undo;
 pub mod pager;
@@ -101,6 +102,7 @@ impl Repl {
 
     /// Keep scratch files (the message `/edit` composes) in the state folder.
     pub fn with_state_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.console.note_steps_in(dir.clone());
         self.state_dir = dir;
         self
     }

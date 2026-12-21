@@ -62,6 +62,9 @@ pub struct GeminiBackend {
     /// Variables the child needs that may live only in `~/.jev-router.env` (an API key),
     /// which the child process would not otherwise see.
     extra_env: Vec<(String, String)>,
+    /// Antigravity only: where the model's `ask_user` questions arrive (see
+    /// [`GeminiBackend::with_questions`]).
+    ask: Option<crate::infrastructure::ask_mcp::AskChannel>,
 }
 
 impl GeminiBackend {
@@ -72,7 +75,22 @@ impl GeminiBackend {
             pending: Mutex::new(Pending::default()),
             acp: Mutex::default(),
             extra_env: Vec::new(),
+            ask: None,
         }
+    }
+
+    /// Antigravity: give the model the `ask_user` tool, whose questions reach the question card,
+    /// when someone can answer them (`on`) and this program can serve the tool. Antigravity has
+    /// no question tool of its own. Gemini CLI's headless mode takes no MCP server, so it stays
+    /// without one.
+    pub fn with_questions(mut self, on: bool) -> Self {
+        if on && self.flavor == Flavor::Antigravity {
+            if let Some((channel, mcp)) = crate::infrastructure::ask_mcp::mount() {
+                self.acp.get_mut().unwrap_or_else(PoisonError::into_inner).attach_mcp(&mcp);
+                self.ask = Some(channel);
+            }
+        }
+        self
     }
 
     /// Pass these variables to the CLI (see `extra_env`).
@@ -161,6 +179,21 @@ impl Backend for GeminiBackend {
     fn permission_response(&self, req: &PermissionRequest, decision: &Decision) -> Option<String> {
         self.acp.lock().unwrap_or_else(PoisonError::into_inner).answer(req, decision)
             .map(|line| line.trim_end_matches('\n').to_string())
+    }
+
+    fn question_response(&self, req: &jev_approval::domain::question::QuestionRequest, answers: &[jev_approval::domain::question::Answer]) -> Option<String> {
+        if let Some(channel) = &self.ask {
+            channel.answer(req, answers);
+        }
+        None
+    }
+
+    fn side_questions(&self) -> Vec<Event> {
+        crate::infrastructure::ask_mcp::side_questions(self.ask.as_ref())
+    }
+
+    fn has_side_questions(&self) -> bool {
+        self.ask.is_some()
     }
 
     /// Antigravity sets it over ACP when its session advertises an effort option; Gemini CLI has

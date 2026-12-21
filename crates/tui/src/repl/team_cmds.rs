@@ -318,7 +318,7 @@ impl Repl {
 
     pub(super) fn mark_turn_started(&self, prompt: &str) {
         if let Some(dir) = &self.state_dir {
-            inflight::begin(dir, self.engine.dir(), prompt, self.now());
+            inflight::begin_in(dir, self.engine.dir(), self.engine.session_path(), inflight::TERMINAL, prompt, self.now());
         }
     }
 

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Turnout
+Comment=jev-code in a window: coding chat across Claude, Codex, Antigravity, Grok and DeepSeek
+Exec=turnout
+Icon=turnout
+Terminal=false
+Categories=Development;
+StartupWMClass=turnout

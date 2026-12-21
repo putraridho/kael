@@ -278,6 +278,31 @@ async fn two_programs_on_one_session_never_overwrite_each_other() {
 }
 
 #[tokio::test]
+async fn a_program_that_follows_the_session_takes_turns_without_splitting_it() {
+    let (repo, state) = (Repo::new("persist-follow", false), StateDir::new("persist-follow"));
+    let first = session_of(&repo, &state, &["shared start"], NOW).await;
+    let key = first.engine.session_path().unwrap().to_path_buf();
+    let mut terminal = persisting(&repo, &state, &[Claude]);
+    let mut desktop = persisting(&repo, &state, &[Claude]);
+    terminal.engine.resume_from(&key).unwrap();
+    desktop.engine.resume_from(&key).unwrap();
+    assert!(desktop.engine.follow().is_none(), "nothing changed yet");
+    terminal.turn("from the terminal", want(TaskType::Feature)).await;
+    let came = desktop.engine.follow().expect("the terminal's turn comes in");
+    assert_eq!(came.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(), ["from the terminal"]);
+    assert!(desktop.engine.follow().is_none(), "once");
+    desktop.turn("from the desktop", want(TaskType::Feature)).await;
+    assert_eq!(desktop.engine.session_path(), Some(key.as_path()), "it continued in the same session");
+    let came = terminal.engine.follow().unwrap();
+    assert_eq!(came.len(), 1);
+    assert_eq!(terminal.engine.sessions.turns(), 3);
+    terminal.turn("again", want(TaskType::Feature)).await;
+    assert_eq!(terminal.engine.session_path(), Some(key.as_path()));
+    let kept = session_file::load_path(&repo.0, &key).unwrap();
+    assert_eq!(kept.sessions.log().iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(), ["shared start", "from the terminal", "from the desktop", "again"]);
+}
+
+#[tokio::test]
 async fn old_sessions_are_not_resumed_and_projects_do_not_see_each_other() {
     let (repo, other, state) = (Repo::new("persist-age", false), Repo::new("persist-other", false), StateDir::new("persist-age"));
     let mut r = persisting(&repo, &state, &[Claude]);

@@ -9,8 +9,11 @@
 //!   judged as `mcp__<server>__<tool>` like Claude's MCP tools; any other elicitation is the
 //!   server asking the person for information.
 //!
-//! Anything else (`item/tool/requestUserInput`, dynamic tools, auth refresh) is refused, as
-//! `codex exec` refuses it.
+//! - `item/tool/requestUserInput`: the model's own questions (its `request_user_input`
+//!   tool), as jev's question card, when the backend asks questions (see
+//!   [`CodexBackend::with_questions`]); refused otherwise.
+//!
+//! Anything else (dynamic tools, auth refresh) is refused, as `codex exec` refuses it.
 
 use serde_json::{json, Value};
 
@@ -18,11 +21,13 @@ use super::super::stream_events::shell_script;
 use super::{line, CodexBackend};
 use crate::infrastructure::mcp_elicitation_wire;
 use crate::{Decision, ElicitationAnswer, ElicitationRequest, Event, PermissionRequest};
+use jev_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest};
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
 const FILE_CHANGE: &str = "item/fileChange/requestApproval";
 const PERMISSIONS: &str = "item/permissions/requestApproval";
 const ELICITATION: &str = "mcpServer/elicitation/request";
+const USER_INPUT: &str = "item/tool/requestUserInput";
 
 /// The `_meta` key and value Codex marks an MCP tool approval with.
 const APPROVAL_KIND_KEY: &str = "codex_approval_kind";
@@ -43,6 +48,7 @@ impl CodexBackend {
             FILE_CHANGE => Some((FILE_CHANGE, Event::PermissionRequest(self.file_change_request(key.clone(), params)))),
             PERMISSIONS => Some((PERMISSIONS, Event::PermissionRequest(permissions_request(key.clone(), params)))),
             ELICITATION => Some((ELICITATION, elicitation(key.clone(), params))),
+            USER_INPUT if self.questions => questions(key.clone(), params).map(|q| (USER_INPUT, Event::QuestionRequest(q))),
             _ => None,
         };
         let mut state = self.state();
@@ -95,6 +101,30 @@ impl CodexBackend {
         Some(reply(&pending.id, mcp_elicitation_wire::result(&req.kind, answer)))
     }
 
+    /// The reply to the model's questions; `None` when it is no longer waiting. Each answer
+    /// goes under its question's id. Codex has no way to decline, so a skipped set answers
+    /// every question with the reason, which the model reads.
+    pub(in super::super) fn question_answer(&self, req: &QuestionRequest, answers: &[Answer]) -> Option<String> {
+        let pending = self.state().pending.remove(&req.id)?;
+        let ids: Vec<&str> = pending.params["questions"].as_array().into_iter().flatten().map(|q| q["id"].as_str().unwrap_or("")).collect();
+        let declined = match question::reply(req, answers) {
+            question::Reply::Answered(_) => None,
+            question::Reply::Declined(why) => Some(why),
+        };
+        let mut by_id = serde_json::Map::new();
+        for (i, id) in ids.iter().enumerate() {
+            let said: Vec<String> = match (declined, answers.get(i)) {
+                (Some(why), _) => vec![why.to_string()],
+                (None, Some(Answer::Picked { labels, other })) => {
+                    labels.iter().cloned().chain(other.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from)).collect()
+                }
+                (None, _) => Vec::new(),
+            };
+            by_id.insert((*id).to_string(), json!({"answers": said}));
+        }
+        Some(reply(&pending.id, json!({"answers": by_id})))
+    }
+
     /// A patch: one file is an `Edit` of it, judged by the edit rules; several are one
     /// question naming them all. The files come from the patch's `item/started`.
     fn file_change_request(&self, id: String, params: &Value) -> PermissionRequest {
@@ -134,6 +164,32 @@ fn command_request(id: String, params: &Value) -> PermissionRequest {
 
 fn permissions_request(id: String, params: &Value) -> PermissionRequest {
     permission(id, "codex_permissions", json!({"permissions": params["permissions"], "reason": params["reason"]}), None)
+}
+
+/// The model's questions as jev's: header, question and choices. Codex has no multi-select;
+/// its "other" answer is the card's own box. `None` when it asked nothing, which is refused.
+fn questions(id: String, params: &Value) -> Option<QuestionRequest> {
+    let questions: Vec<Question> = params["questions"]
+        .as_array()?
+        .iter()
+        .map(|q| Question {
+            header: q["header"].as_str().unwrap_or("").to_string(),
+            text: q["question"].as_str().unwrap_or("").to_string(),
+            options: q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| QuestionOption { label: o["label"].as_str().unwrap_or("").to_string(), description: o["description"].as_str().unwrap_or("").to_string() })
+                .collect(),
+            multi_select: false,
+        })
+        .filter(|q| !q.text.is_empty())
+        .collect();
+    if questions.is_empty() {
+        return None;
+    }
+    let input = jev_approval::infrastructure::tool_input_wire::tool_input_from_json(params);
+    Some(QuestionRequest { id, questions, input })
 }
 
 /// An MCP tool approval as a permission request for `mcp__<server>__<tool>` with the call's

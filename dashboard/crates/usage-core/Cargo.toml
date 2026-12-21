@@ -33,6 +33,10 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+# Checks added by Rust 1.100 that this older code predates.
+assert_is_empty = "allow"
+map_unwrap_or = "allow"
+unused_async_trait_impl = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

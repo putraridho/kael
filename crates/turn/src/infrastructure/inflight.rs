@@ -5,6 +5,9 @@
 //! prompt, so it is not lost.
 //!
 //! The marker keeps only the redacted first line of the prompt (see [`jev_shared::domain::audit::preview`]).
+//!
+//! The same marker tells another jev-code or Turnout with the session open that a turn is
+//! running in it, where, and what it is doing now, so only one of them sends at a time.
 
 use std::path::{Path, PathBuf};
 
@@ -15,13 +18,31 @@ use jev_shared::domain::utc::utc_stamp;
 const PREFIX: &str = "inflight-";
 
 /// What a running turn leaves behind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
     pub pid: u32,
     pub started_ms: u64,
     pub project: String,
     pub prompt: String,
+    /// The saved session the turn runs in; empty before its first save, and in markers
+    /// written before this was kept.
+    #[serde(default)]
+    pub session: String,
+    /// Where it was sent from: [`TERMINAL`] or [`DESKTOP`]. Empty in older markers.
+    #[serde(default)]
+    pub surface: String,
+    /// The step it is on now, e.g. `Edit src/parser.rs`; empty until the first.
+    #[serde(default)]
+    pub doing: String,
+    /// The provider running it, e.g. `codex`; empty until the turn is routed.
+    #[serde(default)]
+    pub by: String,
 }
+
+/// [`Marker::surface`] of a turn sent from jev-code in a terminal.
+pub const TERMINAL: &str = "terminal";
+/// [`Marker::surface`] of a turn sent from Turnout.
+pub const DESKTOP: &str = "desktop";
 
 fn marker_path(state_dir: &Path, pid: u32) -> PathBuf {
     state_dir.join(format!("{PREFIX}{pid}.json"))
@@ -29,10 +50,74 @@ fn marker_path(state_dir: &Path, pid: u32) -> PathBuf {
 
 /// Note that a turn started. Failing to write is not worth a lost turn, so it is ignored.
 pub fn begin(state_dir: &Path, project: &Path, prompt: &str, now_ms: u64) {
-    let marker = Marker { pid: std::process::id(), started_ms: now_ms, project: project.to_string_lossy().into_owned(), prompt: jev_shared::domain::audit::preview(prompt) };
-    if let Ok(text) = serde_json::to_string(&marker) {
+    begin_in(state_dir, project, None, TERMINAL, prompt, now_ms);
+}
+
+/// [`begin`] for a turn of the saved `session`, sent from `surface`.
+pub fn begin_in(state_dir: &Path, project: &Path, session: Option<&Path>, surface: &str, prompt: &str, now_ms: u64) {
+    let marker = Marker {
+        pid: std::process::id(),
+        started_ms: now_ms,
+        project: project.to_string_lossy().into_owned(),
+        prompt: jev_shared::domain::audit::preview(prompt),
+        session: session.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        surface: surface.to_string(),
+        doing: String::new(),
+        by: String::new(),
+    };
+    write(state_dir, &marker);
+}
+
+fn write(state_dir: &Path, marker: &Marker) {
+    if let Ok(text) = serde_json::to_string(marker) {
         let _ = jev_shared::infrastructure::private_file::write_atomic(&marker_path(state_dir, marker.pid), &text);
     }
+}
+
+fn read(path: &Path) -> Option<Marker> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Marker>(&t).ok())
+}
+
+/// Note the step this process's running turn is on, for whoever follows the session
+/// elsewhere. Nothing happens when no turn of this process is marked.
+pub fn doing(state_dir: &Path, step: &str) {
+    let path = marker_path(state_dir, std::process::id());
+    if let Some(mut marker) = read(&path) {
+        let step = jev_shared::domain::audit::preview(step);
+        if marker.doing != step {
+            marker.doing = step;
+            write(state_dir, &marker);
+        }
+    }
+}
+
+/// Notes the provider this process's turn was routed to.
+pub fn routed(state_dir: &Path, provider: &str) {
+    let path = marker_path(state_dir, std::process::id());
+    if let Some(mut marker) = read(&path) {
+        if marker.by != provider {
+            marker.by = provider.to_owned();
+            write(state_dir, &marker);
+        }
+    }
+}
+
+/// The turn another process is running in the saved `session`, when there is one (by
+/// `alive`). Only one of jev-code and Turnout sends in a session at a time.
+pub fn running_elsewhere(state_dir: &Path, session: &Path, alive: &dyn Fn(&Marker) -> bool) -> Option<Marker> {
+    let session = session.to_string_lossy();
+    let own = std::process::id();
+    std::fs::read_dir(state_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with(PREFIX) && name.ends_with(".json")
+        })
+        .filter_map(|e| read(&e.path()))
+        .filter(|m| m.pid != own && !m.session.is_empty() && m.session == session && alive(m))
+        .max_by_key(|m| m.started_ms)
 }
 
 /// Note that the turn of this process ended.
@@ -84,14 +169,20 @@ fn parse_etime(text: &str) -> Option<u64> {
 /// Whether the process that wrote `marker` is still running: its pid exists and is not a
 /// newer process that was given the same number.
 pub fn marker_alive(marker: &Marker) -> bool {
-    if !process_alive(marker.pid) {
+    written_by_live(marker.pid, marker.started_ms)
+}
+
+/// Whether process `pid`, which wrote something at `written_ms`, is still running: its pid
+/// exists and is not a newer process that was given the same number.
+pub fn written_by_live(pid: u32, written_ms: u64) -> bool {
+    if !process_alive(pid) {
         return false;
     }
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("ps").args(["-o", "etime=", "-p", &marker.pid.to_string()]).output();
+        let out = std::process::Command::new("ps").args(["-o", "etime=", "-p", &pid.to_string()]).output();
         if let Some(elapsed) = out.ok().and_then(|o| parse_etime(&String::from_utf8_lossy(&o.stdout))) {
-            return !started_after(elapsed, jev_shared::infrastructure::jsonl_log::now_ms(), marker.started_ms);
+            return !started_after(elapsed, jev_shared::infrastructure::jsonl_log::now_ms(), written_ms);
         }
     }
     true
@@ -107,7 +198,7 @@ pub fn take_interrupted(state_dir: &Path, project: &Path, alive: &dyn Fn(&Marker
         if !name.starts_with(PREFIX) || !name.ends_with(".json") {
             continue;
         }
-        let Some(marker) = std::fs::read_to_string(entry.path()).ok().and_then(|t| serde_json::from_str::<Marker>(&t).ok()) else {
+        let Some(marker) = read(&entry.path()) else {
             continue;
         };
         if marker.project == project && !alive(&marker) {
@@ -147,7 +238,7 @@ mod tests {
     }
 
     fn write(state: &Path, pid: u32, project: &str, started_ms: u64, prompt: &str) {
-        let m = Marker { pid, started_ms, project: project.into(), prompt: prompt.into() };
+        let m = Marker { pid, started_ms, project: project.into(), prompt: prompt.into(), ..Marker::default() };
         std::fs::write(marker_path(state, pid), serde_json::to_string(&m).unwrap()).unwrap();
     }
 
@@ -182,7 +273,7 @@ mod tests {
     #[test]
     fn the_notice_names_the_newest_and_counts_the_rest() {
         assert_eq!(notice(&[]), None);
-        let m = |t, p: &str| Marker { pid: 1, started_ms: t, project: "/p".into(), prompt: p.into() };
+        let m = |t, p: &str| Marker { pid: 1, started_ms: t, project: "/p".into(), prompt: p.into(), ..Marker::default() };
         let text = notice(&[m(2000, "newest"), m(1000, "older")]).unwrap();
         assert!(text.contains("\"newest\"") && text.contains("(and 1 earlier)") && text.contains("1970-01-01"), "{text}");
     }
@@ -197,10 +288,35 @@ mod tests {
         #[cfg(unix)]
         {
             let now = jev_shared::infrastructure::jsonl_log::now_ms();
-            let own = |started_ms| Marker { pid: std::process::id(), started_ms, project: "/p".into(), prompt: String::new() };
+            let own = |started_ms| Marker { pid: std::process::id(), started_ms, project: "/p".into(), ..Marker::default() };
             assert!(marker_alive(&own(now)), "a marker this process wrote is alive");
             assert!(!marker_alive(&own(0)), "a marker from long before this process started is not");
         }
+    }
+
+    #[test]
+    fn a_turn_in_the_same_session_elsewhere_is_found_with_its_step() {
+        let state = dir("elsewhere");
+        let session = Path::new("/s/sessions/abc/1-2.json");
+        let other = Marker { pid: 4242, started_ms: 9, project: "/p".into(), prompt: "speed up the lexer".into(), session: session.display().to_string(), surface: TERMINAL.into(), doing: "Edit src/lexer.rs".into(), by: String::new() };
+        super::write(&state, &other);
+        super::write(&state, &Marker { pid: 4343, session: "/s/sessions/abc/other.json".into(), ..other.clone() });
+        let found = running_elsewhere(&state, session, &|_: &Marker| true).unwrap();
+        assert_eq!((found.pid, found.surface.as_str(), found.doing.as_str()), (4242, TERMINAL, "Edit src/lexer.rs"));
+        assert!(running_elsewhere(&state, session, &|_: &Marker| false).is_none(), "a dead process runs nothing");
+        begin_in(&state, Path::new("/p"), Some(session), DESKTOP, "mine", 10);
+        doing(&state, "Read src/a.rs");
+        routed(&state, "codex");
+        let own = read(&marker_path(&state, std::process::id())).unwrap();
+        assert_eq!((own.surface.as_str(), own.doing.as_str(), own.by.as_str()), (DESKTOP, "Read src/a.rs", "codex"));
+        assert_eq!(running_elsewhere(&state, session, &|_: &Marker| true).unwrap().pid, 4242, "this process's own turn is not elsewhere");
+        end(&state);
+    }
+
+    #[test]
+    fn an_older_marker_without_a_session_still_reads() {
+        let old: Marker = serde_json::from_str(r#"{"pid":1,"started_ms":2,"project":"/p","prompt":"x"}"#).unwrap();
+        assert_eq!((old.session.as_str(), old.surface.as_str(), old.doing.as_str()), ("", "", ""));
     }
 
     #[test]

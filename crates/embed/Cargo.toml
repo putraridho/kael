@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 jev-approval = { path = "../approval" }
 jev-backend = { path = "../backend" }
+jev-orchestration = { path = "../orchestration" }
 jev-providers = { path = "../providers" }
 jev-routing = { path = "../routing" }
 jev-session = { path = "../session" }

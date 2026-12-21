@@ -156,21 +156,26 @@ pub fn saved_chat(key: &Path) -> Option<SavedChat> {
 
 /// The turns of the session `engine` holds, oldest first.
 pub fn saved_turns(engine: &Engine) -> Vec<SavedTurn> {
-    engine
-        .sessions
-        .log()
-        .iter()
-        .map(|r| SavedTurn {
-            prompt: r.prompt.clone(),
-            provider: r.provider,
-            model: r.model.clone(),
-            reply: r.reply.clone(),
-            tools: r.tools.clone(),
-            ok: r.ok,
-            shown: r.shown.clone(),
-            note: r.is_note(),
-        })
-        .collect()
+    engine.sessions.log().iter().map(saved_turn).collect()
+}
+
+/// The turns another jev-code saved into the session `engine` holds since it last read it,
+/// oldest first, now part of it (see [`Engine::follow`]); `None` when nothing changed.
+pub fn follow_session(engine: &mut Engine) -> Option<Vec<SavedTurn>> {
+    engine.follow().map(|came| came.iter().map(saved_turn).collect())
+}
+
+fn saved_turn(r: &jev_session::domain::turn_record::TurnRecord) -> SavedTurn {
+    SavedTurn {
+        prompt: r.prompt.clone(),
+        provider: r.provider,
+        model: r.model.clone(),
+        reply: r.reply.clone(),
+        tools: r.tools.clone(),
+        ok: r.ok,
+        shown: r.shown.clone(),
+        note: r.is_note(),
+    }
 }
 
 /// The person names the session `engine` holds (shown in every history list), or with `None`

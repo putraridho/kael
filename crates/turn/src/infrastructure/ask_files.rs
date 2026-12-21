@@ -57,7 +57,7 @@ struct WireAsk {
     kind: WireKind,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum WireQuestionAnswer {
     Picked {
@@ -69,7 +69,7 @@ enum WireQuestionAnswer {
     Declined(#[allow(dead_code)] String),
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 enum WireAnswer {
     AllowOnce,
@@ -113,6 +113,76 @@ pub fn parse_answer(text: &str) -> Option<RemoteAnswer> {
                 .collect(),
         ),
     })
+}
+
+/// `ask` as posted, or `None` for a file this version cannot read.
+fn from_wire(ask: WireAsk) -> Option<OpenAsk> {
+    if ask.v != VERSION {
+        return None;
+    }
+    let kind = match ask.kind {
+        WireKind::Approval { tool, summary, mode, blocked_path, always } => {
+            let mode = jev_approval::domain::mode::Mode::ALL.into_iter().find(|m| m.name() == mode)?;
+            AskKind::Approval { tool, summary, mode, blocked_path, always }
+        }
+        WireKind::Questions { questions } => AskKind::Questions(questions.into_iter().map(|q| crate::domain::open_ask::AskedQuestion { text: q.text, choices: q.choices, multi: q.multi }).collect()),
+    };
+    Some(OpenAsk { id: AskId { pid: ask.pid, n: ask.n }, kind, asked_ms: ask.asked_ms })
+}
+
+/// The questions the turn in process `pid` has posted in `<state>/asks` and nobody has answered
+/// yet, oldest first: what another app may show and answer with [`give`].
+pub fn posted(state_dir: &Path, pid: u32) -> Vec<OpenAsk> {
+    let dir = state_dir.join(FOLDER);
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let prefix = format!("{pid}-");
+    let mut asks: Vec<OpenAsk> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".json").filter(|s| s.starts_with(&prefix) && !s.contains('.'))?.to_owned();
+            if dir.join(format!("{stem}.answer.json")).exists() {
+                return None;
+            }
+            let ask: WireAsk = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
+            from_wire(ask).filter(|a| a.id.pid == pid)
+        })
+        .collect();
+    asks.sort_by_key(|a| (a.asked_ms, a.id.n));
+    asks
+}
+
+/// Answer the posted question `id`. Only the first answer exists: `false` when one was already
+/// given (here or by another app) or the question is gone. The turn that asked settles it.
+pub fn give(state_dir: &Path, id: &AskId, answer: &RemoteAnswer) -> bool {
+    let dir = state_dir.join(FOLDER);
+    if !dir.join(format!("{}.json", id.stem())).exists() {
+        return false;
+    }
+    let wire = match answer {
+        RemoteAnswer::AllowOnce => WireAnswer::AllowOnce,
+        RemoteAnswer::AllowAlways => WireAnswer::AllowAlways,
+        RemoteAnswer::Deny { note } => WireAnswer::Deny { note: note.clone() },
+        RemoteAnswer::Questions(answers) => WireAnswer::Questions {
+            answers: answers
+                .iter()
+                .map(|a| match a {
+                    QuestionAnswer::Picked { labels, other } => WireQuestionAnswer::Picked { labels: labels.clone(), other: other.clone() },
+                    QuestionAnswer::Declined | QuestionAnswer::NobodyThere => WireQuestionAnswer::Declined("declined".into()),
+                })
+                .collect(),
+        },
+    };
+    let Ok(text) = serde_json::to_string(&wire) else { return false };
+    // Written whole beside it, then linked into place: the link fails when an answer is there,
+    // so the first answer stays and a reader never sees half of one.
+    let tmp = dir.join(format!(".{}.{}.answer.tmp", id.stem(), std::process::id()));
+    if write_atomic(&tmp, &text).is_err() {
+        return false;
+    }
+    let linked = std::fs::hard_link(&tmp, dir.join(format!("{}.answer.json", id.stem()))).is_ok();
+    let _ = std::fs::remove_file(&tmp);
+    linked
 }
 
 /// The board in `<state>/asks`.
@@ -187,6 +257,28 @@ impl AskBoard for AskFiles {
 mod tests {
     use super::*;
     use crate::domain::open_ask::AskedQuestion;
+
+    #[test]
+    fn another_app_reads_a_turns_asks_and_only_the_first_answer_counts() {
+        let state = scratch("give");
+        let board = AskFiles::new(&state);
+        assert!(board.post(&ask()));
+        let mut other = ask();
+        other.id.pid += 1;
+        assert!(board.post(&other));
+        let shown = posted(&state, ask().id.pid);
+        assert_eq!(shown, vec![ask()], "only the asking turn's questions, read back as posted");
+        let first = RemoteAnswer::AllowAlways;
+        assert!(give(&state, &ask().id, &first));
+        assert!(!give(&state, &ask().id, &RemoteAnswer::Questions(vec![QuestionAnswer::Declined])), "a second answer is refused");
+        assert_eq!(board.answer(&ask().id), Some(first));
+        assert!(posted(&state, ask().id.pid).is_empty(), "an answered question is no longer shown");
+        board.settle(&ask().id, AnsweredBy::Flashboard);
+        assert!(!give(&state, &ask().id, &RemoteAnswer::AllowOnce), "a settled question takes no answer");
+        let picked = RemoteAnswer::Questions(vec![QuestionAnswer::Picked { labels: vec!["B".into()], other: Some("and C".into()) }, QuestionAnswer::Declined]);
+        assert!(give(&state, &other.id, &picked));
+        assert_eq!(board.answer(&other.id), Some(picked), "picks and a skipped question read back as given");
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("jev-ask-files-{name}-{}", std::process::id()));

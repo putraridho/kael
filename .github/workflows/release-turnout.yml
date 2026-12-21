@@ -1,0 +1,315 @@
+name: release-turnout
+
+# Builds Turnout's installers for Linux, macOS and Windows and publishes them as their own
+# GitHub release (`turnout-vX.Y.Z`), apart from jev-code's (`vX.Y.Z`) and Flashboard's.
+# Three ways to start it:
+#   - pushing a tag turnout-vX.Y.Z, which must match turnout/Cargo.toml [workspace.package];
+#   - "Run workflow" on the Actions page (once this file is on main), on main: releases the
+#     version in turnout/Cargo.toml from the newest commit, creating its tag;
+#   - a push to the `turnout` branch that changes the packaging or this file, or "Run workflow"
+#     with "dry_run" ticked: every installer is built and kept as the run's artifacts, and
+#     nothing is tagged or published.
+#
+# What is built, from turnout/ (binary `turnout`), with cargo-packager (turnout/packaging/
+# package.sh; cargo-generate-rpm for the .rpm): Linux x86_64 and ARM64 .deb, .rpm and
+# .AppImage; macOS Intel and Apple Silicon .dmg; Windows 64-bit NSIS .exe and .msi. Each has a
+# .sha256. The Apple Silicon app is cross-compiled on the Intel Mac runner, as Flashboard's is
+# (see release-flashboard.yml for why). The .app and .dmg are signed and notarized when the
+# APPLE_* secrets release.yml describes are set; ad hoc otherwise.
+#
+# Turnout is not part of ci yet, so the release runs Turnout's own lint and tests first.
+on:
+  push:
+    tags: ["turnout-v*"]
+    branches: [turnout]
+    paths:
+      - turnout/packaging/**
+      - turnout/crates/app/Cargo.toml
+      - .github/workflows/release-turnout.yml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build every installer as workflow artifacts; tag and publish nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-turnout-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      tag: ${{ steps.tag.outputs.tag }}
+      dry_run: ${{ steps.tag.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        name: The Turnout version and tag, from turnout/Cargo.toml
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version/{print $2; exit}' turnout/Cargo.toml)
+          test -n "$version" || { echo "no version in turnout/Cargo.toml"; exit 1; }
+          tag="turnout-v$version"
+          dry=false
+          if [ "${{ inputs.dry_run }}" = "true" ] || { [ "$GITHUB_REF_TYPE" = branch ] && [ "$GITHUB_EVENT_NAME" = push ]; }; then
+            dry=true
+            echo "::notice title=Dry run of $tag::Every installer is built and kept as this run's artifacts; nothing is tagged or published."
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$GITHUB_REF" = "refs/heads/main" || { echo "run it on main, not $GITHUB_REF_NAME"; exit 1; }
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::error title=$tag is released already::Bump the version in turnout/Cargo.toml (and turnout/CHANGELOG.md)."
+              exit 1
+            fi
+          else
+            test "$tag" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME is not $tag"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry" >> "$GITHUB_OUTPUT"
+
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: turnout
+          key: checks
+      - name: Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev
+      - name: Lint
+        working-directory: turnout
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo clippy --locked -p turnout -p turnout-core --all-targets
+          cargo clippy --locked -p turnout -p turnout-core --all-targets --features turnout/demo
+      - name: Tests
+        working-directory: turnout
+        run: cargo test --locked -p turnout -p turnout-core
+
+  build:
+    name: build (${{ matrix.platform }})
+    needs: [prepare, checks]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HAVE_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      BUNDLES: turnout/target/bundles
+      TURNOUT_TARGET: ${{ matrix.target }}
+      APP_BIN: turnout/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}dist/turnout
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned: a Linux binary needs the glibc of the runner that built it.
+          - { os: ubuntu-24.04, platform: linux-x86_64, bundles: "deb,rpm,appimage" }
+          - { os: ubuntu-24.04-arm, platform: linux-aarch64, bundles: "deb,rpm,appimage" }
+          - { os: macos-15-intel, platform: macos-aarch64, bundles: "app,dmg", target: aarch64-apple-darwin }
+          - { os: macos-15-intel, platform: macos-x86_64, bundles: "app,dmg" }
+          - { os: windows-latest, platform: windows-x86_64, bundles: "nsis,wix" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: turnout
+          key: ${{ matrix.platform }}
+      - name: The cross-compile target
+        if: matrix.target != ''
+        working-directory: turnout
+        run: |
+          toolchain="$(awk -F'"' '/^channel/{print $2; exit}' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup target add --toolchain "$toolchain" "$TURNOUT_TARGET"
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev rpm
+      - name: A virtual X server and a software Vulkan driver (smoke test)
+        if: matrix.platform == 'linux-x86_64'
+        run: sudo apt-get install -y --no-install-recommends xvfb mesa-vulkan-drivers
+      - name: Cache the bundlers
+        id: bundlers
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-packager*
+            ~/.cargo/bin/cargo-generate-rpm*
+          key: bundlers-${{ runner.os }}-${{ runner.arch }}-packager-0.11.8-rpm-0.21.1
+      - name: Install the bundlers
+        if: steps.bundlers.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          cargo packager --version 2>/dev/null | grep -q '0\.11\.8' || cargo install cargo-packager --locked --force --version =0.11.8
+          if [ "$RUNNER_OS" = Linux ]; then cargo generate-rpm --version 2>/dev/null | grep -q '0\.21\.1' || cargo install cargo-generate-rpm --locked --force --version =0.21.1; fi
+      - name: macOS signing identity
+        if: runner.os == 'macOS' && env.HAVE_APPLE_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || continue
+            { echo "$v<<__END_$v"; printf '%s\n' "${!v}"; echo "__END_$v"; } >> "$GITHUB_ENV"
+          done
+          echo "TURNOUT_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+      - name: Build the app
+        working-directory: turnout
+        run: cargo build --profile dist --locked -p turnout ${TURNOUT_TARGET:+--target "$TURNOUT_TARGET"}
+      # A build without its system's text system opens windows but draws no letter.
+      - name: The app draws letters with its fonts
+        if: matrix.target == ''
+        run: |
+          "$APP_BIN" --check-text
+      - name: The cross-compiled app is arm64 and has macOS's text system
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          archs="$(lipo -archs "$APP_BIN")"
+          test "$archs" = arm64 || { echo "::error::$APP_BIN is built for $archs, not arm64"; exit 1; }
+          if grep -aq 'compiled without the `font-kit` feature' "$APP_BIN"; then
+            echo "::error::$APP_BIN was built without GPUI's macOS text system (font-kit)"
+            exit 1
+          fi
+      - name: The app starts on Ubuntu 24.04's glibc
+        if: runner.os == 'Linux'
+        run: scripts/check-glibc.sh "$APP_BIN"
+      # Window ready and idle CPU, on a shared runner that draws in software: looser budgets
+      # than packaging/smoke.sh's own.
+      - name: Smoke test on a virtual X server
+        if: matrix.platform == 'linux-x86_64'
+        env:
+          SMOKE_WINDOW_BUDGET_MS: "3000"
+          SMOKE_IDLE_BUDGET_PCT: "2.0"
+        run: turnout/packaging/smoke.sh "$APP_BIN"
+      - name: Build the installers
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          # hdiutil on the macOS runners now and then fails to eject the .dmg it is making.
+          for attempt in 1 2 3; do
+            if turnout/packaging/package.sh dist "${{ matrix.bundles }}" "$BUNDLES"; then
+              break
+            fi
+            if [ "$RUNNER_OS" != macOS ] || [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::bundling failed on attempt $attempt; trying again"
+            sleep 15
+          done
+      - name: Collect installers and checksums
+        run: |
+          mkdir -p dist
+          shopt -s nullglob
+          for f in "$BUNDLES"/*.deb "$BUNDLES"/*.rpm "$BUNDLES"/*.AppImage "$BUNDLES"/*.dmg "$BUNDLES"/*-setup.exe "$BUNDLES"/*.msi; do
+            cp "$f" dist/
+          done
+          (
+            cd dist
+            for f in *; do
+              case "$f" in *.sha256) continue ;; esac
+              if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+            done
+          )
+          ls -la dist
+      - name: Check the installers
+        run: |
+          shopt -s nullglob
+          case "${{ matrix.platform }}" in
+            linux-*)
+              for f in dist/*.deb; do dpkg-deb --info "$f"; dpkg-deb --contents "$f" | grep -E 'bin/turnout|\.desktop'; done
+              for f in dist/*.rpm; do rpm -qip "$f"; rpm -qlp "$f" | grep -E 'bin/turnout|\.desktop'; done
+              for f in dist/*.AppImage; do
+                out="$RUNNER_TEMP/appimage-check"; rm -rf "$out"; mkdir -p "$out"
+                (cd "$out" && "$GITHUB_WORKSPACE/$f" --appimage-extract >/dev/null)
+                test -x "$out/squashfs-root/usr/bin/turnout"
+                test -f "$out/squashfs-root/turnout.desktop"
+              done
+              want="deb rpm AppImage" ;;
+            macos-*)
+              for f in dist/*.dmg; do scripts/check-dmg.sh "$f" Turnout turnout/packaging/packager.json; done
+              want="dmg" ;;
+            windows-*) want="-setup.exe msi" ;;
+          esac
+          for ext in $want; do
+            files=(dist/*"$ext")
+            [ ${#files[@]} -gt 0 ] || { echo "::error::no *$ext was built for ${{ matrix.platform }}"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turnout-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  dry-run-summary:
+    if: needs.prepare.outputs.dry_run == 'true'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Files and download table
+        run: |
+          {
+            echo "## Dry run of ${{ needs.prepare.outputs.tag }}"
+            echo
+            echo '```'
+            (cd dist && ls -l)
+            echo '```'
+            echo
+            scripts/release-downloads.sh dist "${{ needs.prepare.outputs.tag }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    if: needs.prepare.outputs.dry_run != 'true'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from turnout/CHANGELOG.md
+        run: |
+          awk -v v="## $VERSION" '$0 == v {on=1; next} /^## / {on=0} on' turnout/CHANGELOG.md > notes.md
+          test -s notes.md || echo "Turnout $VERSION" > notes.md
+          { echo; scripts/release-downloads.sh dist "$TAG"; } >> notes.md
+      - name: Tag the release (when started from the Actions page)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Turnout $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/* --title "Turnout $VERSION" --notes-file notes.md --verify-tag --latest=false

@@ -28,6 +28,13 @@ const PERSISTENT_EFFORT: &str = "persistent";
 /// feature in 0.150.0, 0.160.0, 0.167.0, 0.175.0 and 0.177.1: an unknown name fails the run.
 const DISABLED_FEATURES: [&str; 1] = ["goals"];
 
+/// The feature that offers the model its `request_user_input` tool outside plan mode, set in
+/// the thread's `config` (`features.<name>`) when someone can answer. UNVERIFIED against a
+/// running codex: the name is the one people set under `[features]` in `config.toml`, and an
+/// unknown name in that table is warned about rather than failing the run as `--enable`
+/// would. Plan mode offers the tool without it.
+const QUESTIONS_FEATURE: &str = "default_mode_request_user_input";
+
 impl CodexBackend {
     /// `--disable <feature>` for each of [`DISABLED_FEATURES`].
     pub(super) fn feature_overrides(&self) -> Vec<String> {
@@ -78,6 +85,9 @@ impl CodexBackend {
         }
         if let Some(server) = self.mcp_config(req.mode) {
             config.insert("mcp_servers".into(), server);
+        }
+        if self.questions {
+            config.insert("features".into(), json!({QUESTIONS_FEATURE: true}));
         }
         (!config.is_empty()).then_some(Value::Object(config))
     }

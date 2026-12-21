@@ -123,3 +123,43 @@ fn a_call_to_the_delegate_tool_is_judged_as_the_same_mcp_tool_whatever_the_agent
     let [Event::PermissionRequest(req)] = &acp.parse(&other)[..] else { panic!() };
     assert_eq!(req.tool, "jevelin/delegate", "another server's tool is not taken for ours");
 }
+
+fn ask_server() -> crate::McpAttachment {
+    let s = crate::infrastructure::ask_mcp::SERVER;
+    crate::McpAttachment { name: s.into(), command: "/bin/turnout".into(), args: vec!["--jev-ask-mcp".into(), "/tmp/q".into()], config_path: "/tmp/q/mcp.json".into() }
+}
+
+#[test]
+fn the_question_tool_runs_without_a_card_asking_whether_it_may_ask() {
+    let mut acp = Acp::default();
+    acp.attach_mcp(&ask_server());
+    setup(&mut acp, Mode::Edit, None);
+    for name in ["mcp__jevask__ask_user", "jevask__ask_user", "jevask/ask_user"] {
+        let ask = json!({"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"s",
+            "toolCall":{"toolCallId":"q","name":name,"kind":"other","rawInput":{"questions":[]}},
+            "options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}});
+        assert!(acp.parse(&ask).is_empty(), "{name}: no card for the tool itself");
+        let sent: Value = serde_json::from_str(&acp.drain()[0]).unwrap();
+        assert_eq!(sent["id"], 9);
+        assert_eq!(sent["result"]["outcome"], json!({"outcome":"selected","optionId":"yes"}), "{name}");
+    }
+}
+
+#[test]
+fn an_agent_that_refuses_only_the_question_tool_is_not_told_about_workers() {
+    let mut acp = Acp::default();
+    acp.attach_mcp(&ask_server());
+    acp.start(&request(Mode::Auto, None));
+    acp.parse(&json!({"id":1,"result":{"protocolVersion":1}}));
+    acp.drain();
+    let refused = acp.parse(&json!({"id":2,"error":{"code":-32602,"message":"Invalid params"}}));
+    assert!(matches!(&refused[..], [Event::Hint(h)] if h.contains("refused the question tool") && !h.contains("workers")), "{refused:?}");
+    acp.drain();
+    acp.parse(&json!({"id":2,"result":{"sessionId":"s","modes":{"availableModes":[{"id":"accept-edits"}]}}}));
+    acp.drain();
+    acp.parse(&json!({"id":3,"result":{}}));
+    acp.drain();
+    acp.parse(&json!({"id":4,"result":{}}));
+    let prompt: Value = serde_json::from_str(&acp.drain()[0]).unwrap();
+    assert!(!prompt["params"]["prompt"][0]["text"].as_str().unwrap().contains("do every part of the task yourself"));
+}

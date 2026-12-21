@@ -16,7 +16,7 @@ use jev_orchestration::domain::orchestration_gate::{self, Setup};
 use jev_orchestration::infrastructure::worker_check::ProjectChecks;
 use jev_providers::application::provider_registry::{ProbeCache, Runtime};
 use jev_providers::domain::availability::State as ProviderState;
-use jev_providers::infrastructure::backend_factory::run_backends;
+use jev_providers::infrastructure::backend_factory::run_backends_with_questions;
 use jev_providers::infrastructure::probe_cache as probecache;
 use jev_providers::infrastructure::probe_facts::SystemProbes;
 use jev_routing::domain::decide::Pin;
@@ -48,13 +48,27 @@ pub struct ProviderReadiness {
     pub plan: Option<String>,
 }
 
-/// Build an interactive, streaming [`Engine`] rooted at `dir`.
+/// Build an interactive, streaming [`Engine`] rooted at `dir`, with the AI's own questions
+/// off (a window that can't show a question card).
 pub async fn build_desktop_engine(
     dir: PathBuf,
     mode: Mode,
     orchestrate: bool,
     pin: Pin,
     routing_enabled: bool,
+) -> DesktopEngine {
+    build_desktop_engine_asking(dir, mode, orchestrate, pin, routing_enabled, false).await
+}
+
+/// [`build_desktop_engine`] for a window that shows the AI's questions: with `questions`, a
+/// turn may ask the person through [`crate::application::ports::Ui::ask_questions`].
+pub async fn build_desktop_engine_asking(
+    dir: PathBuf,
+    mode: Mode,
+    orchestrate: bool,
+    pin: Pin,
+    routing_enabled: bool,
+    questions: bool,
 ) -> DesktopEngine {
     let cache = if probecache::disabled(envfile::lookup("JEV_PROBE_CACHE").as_deref()) {
         None
@@ -95,7 +109,7 @@ pub async fn build_desktop_engine(
 
     let mut engine = Engine::new(runtime, router, dir, engine_adapters::real())
         .with_working_tree(Arc::new(GitWorkingTree))
-        .with_backend_factory(Box::new(run_backends(true)))
+        .with_backend_factory(Box::new(run_backends_with_questions(true, questions)))
         .with_streaming()
         .with_enabled(routing_enabled)
         .with_mode(mode)

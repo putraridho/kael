@@ -117,6 +117,19 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// Questions the model asked through a channel beside stdout (the `ask_user` tool's MCP
+    /// server, see [`crate::infrastructure::ask_mcp`]), read while the turn waits for output.
+    /// Their answers go back through [`Backend::question_response`], which then writes nothing
+    /// to stdin.
+    fn side_questions(&self) -> Vec<Event> {
+        Vec::new()
+    }
+
+    /// Whether [`Backend::side_questions`] can give anything, so the reader looks for them.
+    fn has_side_questions(&self) -> bool {
+        false
+    }
+
     /// The line (without the newline) that adds `text` as a message from the person to the turn
     /// that is running, or `None` when this CLI cannot take one mid-turn. Only a backend that is
     /// [`Backend::interactive`] can: its stdin stays open. The CLI answers with

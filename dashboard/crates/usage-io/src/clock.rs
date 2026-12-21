@@ -72,7 +72,7 @@ mod fake {
             let step = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
             let _ = self
                 .ms
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
                     Some(now.saturating_add(step))
                 });
             self.changed.send_replace(ClockMove::Advanced);

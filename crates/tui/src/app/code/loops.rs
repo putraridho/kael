@@ -39,8 +39,9 @@ pub(super) async fn edit_loop(repl: &mut Repl, term: &Term, console: &Console, s
         helper.set_project(repl.engine.dir());
     }
     let mut guard = InterruptGuard::default();
-    loop {
+    let code = loop {
         settle_late_probes(repl);
+        repl.announce();
         shared_mode.set(repl.engine.mode());
         let label = views::prompt::prompt_label(repl.engine.pin(), repl.engine.enabled());
         let plain = views::prompt::plain_prompt(label.as_deref());
@@ -67,24 +68,26 @@ pub(super) async fn edit_loop(repl: &mut Repl, term: &Term, console: &Console, s
                 }
                 match flow {
                     Flow::Continue => {}
-                    Flow::Quit => return 0,
-                    Flow::Aborted => return 130,
+                    Flow::Quit => break 0,
+                    Flow::Aborted => break 130,
                 }
             }
             Input::Interrupted => match guard.on_interrupt(Instant::now()) {
                 lineedit::interrupt::Interrupt::Warn => console.err(&format!("\n{}", term.err_style.dim(lineedit::interrupt::EXIT_HINT))),
-                lineedit::interrupt::Interrupt::Exit => return 0,
+                lineedit::interrupt::Interrupt::Exit => break 0,
             },
             Input::Eof => {
                 console.out("");
-                return 0;
+                break 0;
             }
             Input::Failed(message) => {
                 console.err(&format!("jev-code: {message}"));
-                return 1;
+                break 1;
             }
         }
-    }
+    };
+    repl.leave();
+    code
 }
 
 /// One line from the person (typed, or queued during a turn), with `/undo` able to ask.

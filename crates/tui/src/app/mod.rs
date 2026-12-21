@@ -5,7 +5,8 @@ pub mod frontend_loop;
 pub mod headless_output;
 pub mod host;
 pub mod layered_settings;
-pub mod preferences;
+/// What the last session left, kept in the state folder; shared with Turnout.
+pub use jev_turn::infrastructure::preferences;
 pub mod screen_state;
 pub mod release_update;
 pub mod self_update;

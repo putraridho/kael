@@ -13,6 +13,7 @@
 
 #[tokio::main]
 async fn main() {
+    jev_router::backend::infrastructure::ask_mcp::serve_if_asked();
     jev_router::shared::infrastructure::platform::ensure_home();
     let code = jev_router::tui::app::code::entry::run().await;
     std::process::exit(code);

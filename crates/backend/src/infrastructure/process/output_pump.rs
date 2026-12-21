@@ -110,6 +110,17 @@ async fn next_steer(steer: Option<&mut mpsc::UnboundedReceiver<String>>) -> Stri
     }
 }
 
+/// The next look for questions asked beside stdout ([`Backend::side_questions`]); never, for a
+/// backend that has none. A model waiting on its question prints nothing, so the look cannot
+/// wait for the next line.
+async fn side_tick(looks: bool) {
+    if looks {
+        tokio::time::sleep(crate::infrastructure::ask_mcp::POLL).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// What a line did to the wait it arrived in.
 enum Signal {
     Failed(String),
@@ -168,6 +179,7 @@ impl Pump<'_> {
         }
         let wait = if self.finished.is_some() { self.idle.min(AFTER_ANSWER_WAIT) } else { self.idle };
         let deadline = tokio::time::Instant::now() + wait;
+        let backend = self.backend;
         loop {
             let Self { reader, raw, steer, .. } = &mut *self;
             let steer = steer.as_mut().map(|s| &mut s.rx);
@@ -177,6 +189,13 @@ impl Pump<'_> {
                     Err(_) => return Line::Idle,
                 },
                 typed = next_steer(steer) => typed,
+                () = side_tick(backend.has_side_questions()) => {
+                    let asked = backend.side_questions();
+                    if !asked.is_empty() {
+                        return Line::Events(asked);
+                    }
+                    continue;
+                }
             };
             self.steer_in(typed);
         }

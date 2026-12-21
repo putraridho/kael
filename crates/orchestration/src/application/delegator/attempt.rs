@@ -79,6 +79,7 @@ impl Delegator {
     /// One attempt: pick and claim, create the worktree, run. `Err` is the failure to react
     /// to. If the future is dropped on the way (the planner cancelled the call) the
     /// [`Reservation`] removes the placeholder, its record and any worktree already made.
+    #[allow(clippy::result_large_err)]
     pub(super) async fn attempt(
         &self,
         req: &DelegateRequest,
@@ -102,7 +103,7 @@ impl Delegator {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     pub(super) async fn run_attempt(
         &self,
         req: &DelegateRequest,

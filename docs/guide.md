@@ -1085,8 +1085,13 @@ window cannot appear here, and typing “I approve” after that app's timeout c
 
 #### Questions from the model
 
-On Claude, the model can ask you to choose with its `AskUserQuestion` tool (one to four
-questions, two to four options each). In the full-screen UI jev-code shows a card under the same
+The model can ask you to choose: Claude with its `AskUserQuestion` tool, Codex with its
+`request_user_input` tool, and Antigravity and the DeepSeek harness (`dsh`) with an `ask_user`
+tool that jev-code mounts for them (one to four questions, two to four options each). The tool
+is a small MCP server: jev-code and Turnout start themselves with `--jev-ask-mcp` to serve it,
+and its call runs without an approval card of its own. Codex's switch for its tool,
+`default_mode_request_user_input`, is still marked as unchecked in the code. Grok and Gemini CLI
+take no MCP server here, so they cannot ask. In the full-screen UI and in Turnout jev-code shows a card under the same
 amber rule as an approval, one question at a time, in the order asked: the header, the question,
 numbered options with their descriptions, and an **Other…** row that takes free text. For one
 choice press its number, or use ↑/↓ and Enter. For several, press Space (or a number) to toggle
@@ -1094,8 +1099,8 @@ rows and Enter to send them; the labels and any Other text go back joined with `
 the questions (the model is told you declined) and Ctrl-C also stops the turn. Permission modes
 and saved rules never answer them, and the idle timeout does not run while a card waits.
 
-Where nobody can answer (the classic UI, `jev-acp`, the desktop app) a session still runs with
-`--disallowedTools AskUserQuestion`; `-p`, piped input and orchestration workers run plain
+Where nobody can answer (the classic UI, `jev-acp`, Flashboard) a session still runs with
+`--disallowedTools AskUserQuestion`, and the other providers get no question tool; `-p`, piped input and orchestration workers run plain
 `claude -p`, which has no host prompt to ask through. A request that still arrives is refused
 with a message saying no one is there to answer.
 

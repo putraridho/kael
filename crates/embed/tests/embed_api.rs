@@ -48,3 +48,14 @@ fn rewind_redo_and_fork_keep_their_signatures() {
     let _ = |eng: &mut jev_embed::Engine| -> Rewound<Vec<String>> { eng.redo_last().map(|report| report.restored) };
     let _: fn(&jev_embed::Engine) -> bool = jev_embed::Engine::can_redo;
 }
+
+#[test]
+fn the_ai_can_ask_through_a_desktop_window() {
+    let _ = jev_embed::build_desktop_engine_asking;
+    let option = jev_embed::QuestionOption { label: "Yes".into(), description: String::new() };
+    let question = jev_embed::Question { header: "h".into(), text: "t".into(), options: vec![option], multi_select: false };
+    let _: fn(&jev_embed::QuestionRequest) -> &[jev_embed::Question] = |request| &request.questions;
+    assert_eq!(question.options.len(), 1);
+    let answer = jev_embed::QuestionAnswer::Picked { labels: vec!["Yes".into()], other: None };
+    let _: jev_embed::QuestionReply = Box::pin(async move { vec![answer] });
+}

@@ -1,0 +1,11 @@
+//! Pure model: no files, processes or clocks (time comes in as an argument).
+
+pub mod asks;
+pub mod attachment;
+pub mod changelog;
+pub mod diff;
+pub mod elsewhere;
+pub mod palette;
+pub mod session;
+pub mod team;
+pub mod transcript;

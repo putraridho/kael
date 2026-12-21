@@ -169,6 +169,9 @@ struct Inner {
     thoughts: usize,
     /// The approval on screen was answered in Flashboard: its answer line says so.
     answered_elsewhere: bool,
+    /// The state folder, where each step is noted for Turnout or another jev-code that has
+    /// the session open ([`jev_turn::infrastructure::inflight::doing`]).
+    steps_dir: Option<std::path::PathBuf>,
 }
 
 /// The terminal output. Cheap to clone; every clone writes through the same lock.

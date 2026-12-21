@@ -1,0 +1,468 @@
+//! The command menu: "/" in the composer, or ⌘K. Most entries Turnout does itself; Compact,
+//! Commit and Pull request run a turn.
+
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::*;
+use gpui::Focusable;
+use gpui::{anchored, deferred, div, px, Anchor, ClipboardItem, Context, FontWeight, Window};
+use turnout_core::application::{Canned, Command};
+use turnout_core::domain::palette::{matching, Action, Entry, Group};
+use turnout_core::domain::session::SessionMark;
+
+use crate::theme::{face, Palette, Type};
+use crate::ui::{cmd, kbd, menu_label};
+use crate::window::{Centre, Menu, Workspace};
+
+impl Workspace {
+    /// The entries the composer's text asks for, and the words after the command; `None` while
+    /// the menu is shut.
+    pub(crate) fn commands(&self, cx: &Context<Self>) -> Option<(Vec<Entry>, String)> {
+        if self.commands_hidden
+            || self.centre != Centre::Conversation
+            || self.session.approval.is_some()
+            || self.session.questions.is_some()
+        {
+            return None;
+        }
+        let text = self.composer.read(cx).text();
+        matching(text).map(|(found, arg)| (found, arg.to_owned()))
+    }
+
+    /// ⌘K: starts a command in the composer.
+    pub(crate) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.centre = Centre::Conversation;
+        self.commands_hidden = false;
+        self.composer.update(cx, |a, cx| a.set_text("/", cx));
+        let area = self.composer.read(cx).focus_handle(cx);
+        window.focus(&area, cx);
+        cx.notify();
+    }
+
+    /// Moves the highlight up or down, wrapping.
+    pub(crate) fn command_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some((found, _)) = self.commands(cx) else {
+            return;
+        };
+        if found.is_empty() {
+            return;
+        }
+        let n = found.len() as isize;
+        let at = (self.command_at.min(found.len() - 1) as isize + by).rem_euclid(n);
+        self.command_at = usize::try_from(at).unwrap_or(0);
+        cx.notify();
+    }
+
+    /// Enter with the menu open: runs the highlighted entry. False when nothing matches, so the
+    /// text goes as a message.
+    pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((found, arg)) = self.commands(cx) else {
+            return false;
+        };
+        let Some(entry) = found.get(self.command_at.min(found.len().saturating_sub(1))) else {
+            return false;
+        };
+        self.run_command(entry.action, arg, window, cx);
+        true
+    }
+
+    fn run_command(
+        &mut self,
+        action: Action,
+        arg: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action == Action::Rename && arg.is_empty() {
+            self.composer.update(cx, |a, cx| {
+                a.take(window, cx);
+            });
+            self.start_rename(window, cx);
+            return;
+        }
+        self.composer.update(cx, |a, cx| {
+            a.take(window, cx);
+        });
+        self.command_at = 0;
+        self.notice = None;
+        match action {
+            Action::Context => {
+                self.notice = Some(match self.session.context {
+                    Some((used, size)) if size > 0 => format!(
+                        "The chat is {}% full: {} of {} tokens.",
+                        self.session.context_percent().unwrap_or(0),
+                        tokens(used),
+                        tokens(size)
+                    ),
+                    _ => "How full the chat is shows once a turn finishes.".into(),
+                });
+            }
+            Action::Compact => self.compact(cx),
+            Action::Cost => self.notice = Some(spent_line(&self.session.spent)),
+            Action::Commit => self.ask_canned(Canned::Commit, cx),
+            Action::PullRequest => self.ask_canned(Canned::PullRequest, cx),
+            Action::Copy => self.copy_last_answer(cx),
+            Action::Export => self.export(cx),
+            Action::Rename => self.rename(arg, cx),
+            Action::New => {
+                let folder = self.session.folder.clone();
+                self.open(folder, None, cx);
+            }
+            Action::Pin => {
+                if self.session.key.is_some() {
+                    self.mark_session(SessionMark::Pin(!self.pinned()), cx);
+                } else {
+                    self.notice = Some("You can pin a session after its first turn.".into());
+                }
+            }
+            Action::Archive => {
+                if self.session.key.is_none() {
+                    self.notice = Some("You can archive a session after its first turn.".into());
+                } else if self.session.busy() {
+                    self.notice = Some("Stop the running turn before you archive.".into());
+                } else {
+                    self.mark_session(SessionMark::Archive(true), cx);
+                }
+            }
+            Action::Model => self.menu = Some(Menu::Model),
+            Action::Effort => self.menu = Some(Menu::Effort),
+            Action::Orchestrate => {
+                self.session.orchestrate = !self.session.orchestrate;
+                self.keep_steer();
+                self.notice = Some(if self.session.orchestrate {
+                    "Helpers are on for the next turn.".into()
+                } else {
+                    "Helpers are off for the next turn.".into()
+                });
+            }
+            Action::Why => self.right_open = true,
+            Action::Diff => self.show_changes(cx),
+            Action::Undo => {
+                if self.session.busy() {
+                    self.notice = Some("Stop the running turn before you undo.".into());
+                } else {
+                    self.host.send(Command::Undo);
+                }
+            }
+            Action::Settings => self.centre = Centre::Settings,
+        }
+        if self.notice.is_some() {
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    /// Copies the newest answer, or says there is none.
+    pub(crate) fn copy_last_answer(&mut self, cx: &mut Context<Self>) {
+        let last = self
+            .session
+            .turns
+            .iter()
+            .rev()
+            .find(|t| !t.answer.trim().is_empty());
+        self.notice = Some(match last {
+            Some(turn) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(turn.answer.clone()));
+                "Copied the last answer.".into()
+            }
+            None => "There's no answer to copy yet.".into(),
+        });
+    }
+
+    /// Renames the session, here and in the store once it's saved.
+    pub(crate) fn rename(&mut self, title: String, cx: &mut Context<Self>) {
+        let title = title.trim().to_owned();
+        if title.is_empty() || title == self.session.title {
+            return;
+        }
+        self.session.title.clone_from(&title);
+        if self.session.key.is_some() {
+            self.host.send(Command::Rename(title));
+        }
+        self.reload_saved(cx);
+    }
+
+    /// Writes the chat to a Markdown file in Downloads (else home) and shows it.
+    pub(crate) fn export(&mut self, cx: &mut Context<Self>) {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let Some(home) = home else {
+            self.notice = Some("Couldn't find your home folder to save the chat in.".into());
+            return;
+        };
+        let downloads = home.join("Downloads");
+        let dir = if downloads.is_dir() { downloads } else { home };
+        let path = free_name(&dir, &file_stem(&self.session.title));
+        match std::fs::write(&path, self.markdown()) {
+            Ok(()) => {
+                self.notice = Some(format!("Saved the chat to {}.", path.display()));
+                cx.reveal_path(&path);
+            }
+            Err(e) => self.notice = Some(format!("Couldn't save the chat: {e}.")),
+        }
+    }
+
+    fn markdown(&self) -> String {
+        let mut out = format!("# {}\n\n", self.session.title);
+        for turn in &self.session.turns {
+            out.push_str("**You:** ");
+            out.push_str(turn.prompt.trim());
+            out.push_str("\n\n");
+            for path in &turn.attachments {
+                out.push_str(&format!("- Attached `{path}`\n"));
+            }
+            if !turn.attachments.is_empty() {
+                out.push('\n');
+            }
+            if !turn.answer.trim().is_empty() {
+                out.push_str(turn.answer.trim());
+                out.push_str("\n\n");
+            }
+        }
+        out
+    }
+
+    /// The menu over the composer, or nothing while it's shut.
+    pub(crate) fn command_menu(&self, t: Type, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (found, _) = self.commands(cx)?;
+        let at = self.command_at.min(found.len().saturating_sub(1));
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(t.len(8.0))
+            .h(t.len(40.0))
+            .px(t.len(12.0))
+            .border_b_1()
+            .border_color(Palette::line())
+            .child(
+                div()
+                    .text_size(t.body())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(Palette::text())
+                    .child("Commands"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child("Type to filter"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(t.len(4.0))
+                    .child(kbd("↑", t))
+                    .child(kbd("↓", t)),
+            )
+            .child(kbd("Enter", t))
+            .child(kbd("Esc", t));
+        let mut list = div()
+            .id("command-list")
+            .flex()
+            .flex_col()
+            .max_h(t.len(440.0))
+            .overflow_y_scroll()
+            .p(t.len(4.0));
+        if found.is_empty() {
+            list = list.child(
+                div()
+                    .px(t.len(8.0))
+                    .py(t.len(10.0))
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child("No command by that name. Enter sends it as a message."),
+            );
+        }
+        let mut group: Option<Group> = None;
+        for (i, e) in found.iter().enumerate() {
+            if group != Some(e.group) {
+                group = Some(e.group);
+                list = list.child(menu_label(e.group.label(), t));
+            }
+            let mut words = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_baseline()
+                .gap(t.len(8.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(t.body())
+                        .text_color(Palette::text())
+                        .child(e.label),
+                );
+            if !e.hint.is_empty() {
+                words = words.child(
+                    div()
+                        .truncate()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(e.hint),
+                );
+            }
+            let action = e.action;
+            list = list.child(
+                div()
+                    .id(("command", i))
+                    .flex()
+                    .items_center()
+                    .gap(t.len(12.0))
+                    .h(t.len(30.0))
+                    .px(t.len(8.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(i == at, |d| d.bg(Palette::hover()))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if *over && this.command_at != i {
+                            this.command_at = i;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let arg = this.commands(cx).map(|(_, a)| a).unwrap_or_default();
+                        this.run_command(action, arg, window, cx);
+                    }))
+                    .child(words)
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(Palette::muted())
+                            .child(format!("/{}", e.slug)),
+                    ),
+            );
+        }
+        let foot = div()
+            .flex()
+            .items_center()
+            .gap(t.len(6.0))
+            .h(t.len(36.0))
+            .px(t.len(12.0))
+            .border_t_1()
+            .border_color(Palette::line())
+            .text_size(t.small())
+            .text_color(Palette::muted())
+            .child(
+                div()
+                    .flex_1()
+                    .child("Compact, commit and pull request ask the AI. The rest runs here."),
+            )
+            .child("Also opens with")
+            .child(kbd(cmd(), t))
+            .child(kbd("K", t));
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(t.len(520.0))
+            .mb(t.len(8.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(Palette::line_strong())
+            .bg(Palette::surface())
+            .shadow_md()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.commands_hidden = true;
+                cx.notify();
+            }))
+            .child(head)
+            .child(list)
+            .child(foot);
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(panel),
+            )
+            .with_priority(1),
+        )
+    }
+}
+
+/// "124k", "1.2M".
+/// What this window's turns spent, as `/cost` says it.
+pub(crate) fn spent_line(s: &turnout_core::domain::session::Spent) -> String {
+    if s.turns == 0 {
+        return "Nothing spent yet in this window.".into();
+    }
+    let turns = if s.turns == 1 {
+        "1 turn".into()
+    } else {
+        format!("{} turns", s.turns)
+    };
+    let mut line = format!(
+        "{turns}: {} tokens in, {} out, {}.",
+        tokens(s.input),
+        tokens(s.output),
+        crate::conversation::clock(s.ms)
+    );
+    if s.unreported > 0 {
+        line.push_str(&format!(" {} reported no token counts.", s.unreported));
+    }
+    line
+}
+
+pub(crate) fn tokens(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{}k", n / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+/// A file name from the title: letters, digits, spaces and dashes.
+fn file_stem(title: &str) -> String {
+    let stem: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if stem.is_empty() {
+        "Turnout chat".into()
+    } else {
+        stem
+    }
+}
+
+/// `dir/stem.md`, or `dir/stem 2.md` and on if taken.
+fn free_name(dir: &Path, stem: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.md"));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| dir.join(format!("{stem} {n}.md")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_counts_read_short() {
+        assert_eq!(tokens(640), "640");
+        assert_eq!(tokens(124_300), "124k");
+        assert_eq!(tokens(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn titles_make_safe_file_names() {
+        assert_eq!(file_stem("Empty input: error?"), "Empty input error");
+        assert_eq!(file_stem("///"), "Turnout chat");
+    }
+}

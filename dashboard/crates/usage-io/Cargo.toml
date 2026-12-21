@@ -17,15 +17,15 @@ test-support = []
 [dependencies]
 jev-usage-core = { path = "../usage-core" }
 jev-engine = { package = "jev-embed", path = "../../../crates/embed" }
-tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process", "io-util", "net"] }
-rusqlite = { version = "=0.43.0", features = ["bundled"] }
+tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process", "io-util", "net"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 flate2 = "=1.1.11"
 sha2 = "=0.11.3"
 zeroize = "=1.9.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock"] }
 notify-rust = { version = "=4.19.0", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
@@ -37,7 +37,7 @@ inotify = { version = "=0.11.5", default-features = false }
 
 [dev-dependencies]
 jev-usage-io = { path = ".", features = ["test-support"] }
-tokio = { version = "=1.54.1", features = ["test-util"] }
+tokio = { version = "=1.54.2", features = ["test-util"] }
 tempfile = "=3.27.0"
 proptest = "=1.12.0"
 
@@ -49,6 +49,10 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+# Checks added by Rust 1.100 that this older code predates.
+assert_is_empty = "allow"
+map_unwrap_or = "allow"
+unused_async_trait_impl = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

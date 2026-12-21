@@ -178,6 +178,11 @@ impl Acp {
         }));
     }
 
+    /// Whether a server other than the `ask_user` tool's is mounted: the delegate tool.
+    fn delegates(&self) -> bool {
+        self.mcp_servers.iter().any(|m| m["name"] != crate::infrastructure::ask_mcp::SERVER)
+    }
+
     pub fn start(&mut self, req: &TurnRequest) -> String {
         *self = Self {
             agent: self.agent,
@@ -256,7 +261,12 @@ impl Acp {
                 if let Some(req) = self.request.clone() {
                     self.mcp_refused = Some(format!("{message}{detail}"));
                     self.open_session(&req);
-                    return vec![Event::Hint(format!("[orchestrate] {label} refused the delegate tool ({message}{detail}); this turn runs without workers"))];
+                    let hint = if self.delegates() {
+                        format!("[orchestrate] {label} refused the delegate tool ({message}{detail}); this turn runs without workers")
+                    } else {
+                        format!("{label} refused the question tool ({message}{detail}); it cannot ask you questions this turn")
+                    };
+                    return vec![Event::Hint(hint)];
                 }
             }
             return vec![Event::Failed { message: format!("{label}: {message}{detail}") }];
@@ -404,7 +414,7 @@ impl Acp {
         } else {
             (Vec::new(), crate::prompt_with_images(req))
         };
-        if self.mcp_refused.is_some() {
+        if self.mcp_refused.is_some() && self.delegates() {
             text.push_str(&format!("\n\n(jev-code: {MCP_REFUSED_NOTE})"));
         }
         let mut blocks: Vec<Value> = images.into_iter().map(|i| json!({"type":"image","mimeType":i.media_type.mime(),"data":i.data})).collect();

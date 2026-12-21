@@ -4,36 +4,28 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Turnout: jev-code in a native GPUI window."
-
-[lib]
-name = "turnout_app"
-path = "src/lib.rs"
-doctest = false
+description = "Turnout: jev-code as a desktop app."
 
 [[bin]]
 name = "turnout"
 path = "src/main.rs"
-test = false
 
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
-png.workspace = true
+turnout-core.workspace = true
 tokio.workspace = true
-turnout-kit.workspace = true
-turnout-sessions.workspace = true
-turnout-conversation.workspace = true
-turnout-details.workspace = true
-turnout-settings.workspace = true
-jev-usage-core.workspace = true
-jev-usage-io.workspace = true
-jev-chat-core.workspace = true
-jev-chat-io.workspace = true
+serde_json.workspace = true
+unicode-segmentation = "=1.14.0"
+jiff = "=0.2.46"
 
 [features]
-# Enables `Window::render_to_image()` for frame capture without screen-recording permissions.
-capture = ["gpui_platform/test-support", "gpui/test-support"]
+# Sample screens for checking the window: `TURNOUT_DEMO=<scene> turnout`.
+demo = []
 
 [lints]
 workspace = true
+
+# The .rpm's settings are in packaging/rpm.toml; cargo-generate-rpm needs this table to merge
+# them into.
+[package.metadata.generate-rpm]

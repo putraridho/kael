@@ -91,6 +91,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Catch up with turns another jev-code or Turnout saved into the session this one
+    /// holds, so the next save builds on them instead of splitting off under a new key.
+    /// Call it between turns. Returns the turns that came in, oldest first; `None` when the
+    /// session didn't change elsewhere.
+    pub fn follow(&mut self) -> Option<Vec<jev_session::domain::turn_record::TurnRecord>> {
+        let path = self.session_file.clone()?;
+        let theirs = self.session_store.revision(&path)?;
+        if self.session_rev.is_some_and(|mine| theirs <= mine) {
+            return None;
+        }
+        let saved = self.session_store.load_path(&self.dir, &path).ok()?;
+        let known = self.sessions.log().len();
+        let mut current = std::mem::take(&mut self.routing);
+        self.adopt(path, saved);
+        current.current = self.routing.current.take();
+        self.routing = current;
+        Some(self.sessions.log().iter().skip(known).cloned().collect())
+    }
+
     /// A failed save never fails a turn.
     pub(super) fn save_quietly(&mut self) {
         let _ = self.save_now();

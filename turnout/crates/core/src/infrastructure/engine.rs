@@ -1,0 +1,1241 @@
+//! The adapter onto jev-code's engine: every turn runs on `jev_embed::Engine`, in the same
+//! session store as the terminal. Commands arrive on a channel; a turn runs as its own task,
+//! so Stop and the answers to its waits get through while it runs.
+
+/// Call first thing in `main`: an agent may start the program as its question tool's server.
+pub use jev_embed::serve_question_tool_if_asked;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use jev_embed as engine;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{oneshot, Mutex};
+
+use crate::application::{Canned, Command, EnginePort, PlanRow, Provider, Steer, Update};
+use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply};
+use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
+use crate::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent};
+use crate::infrastructure::history::place_of;
+use crate::infrastructure::{forms, prefs};
+
+/// Milliseconds since the epoch.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A provider's name as people write it.
+pub fn provider_name(id: &str) -> String {
+    match id {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "deepseek" => "DeepSeek",
+        "grok" => "Grok",
+        other => other,
+    }
+    .to_owned()
+}
+
+/// The engine, behind a channel.
+#[derive(Clone)]
+pub struct EngineHost {
+    commands: UnboundedSender<Command>,
+}
+
+impl EnginePort for EngineHost {
+    fn send(&self, command: Command) {
+        // The host lives as long as the runtime; a closed channel means the app is quitting.
+        let _ = self.commands.send(command);
+    }
+}
+
+impl EngineHost {
+    /// Starts the host on `runtime`. `questions` lets the AI ask the person things.
+    pub fn start(runtime: &Handle, questions: bool) -> (Self, UnboundedReceiver<Update>) {
+        let (commands, inbox) = unbounded_channel();
+        let (updates, outbox) = unbounded_channel();
+        let host = Host {
+            engine: Arc::new(Mutex::new(None)),
+            updates,
+            waits: Arc::default(),
+            cancel: None,
+            questions,
+            carry: Arc::default(),
+        };
+        runtime.spawn(watch_elsewhere(
+            host.engine.clone(),
+            host.updates.clone(),
+            host.waits.clone(),
+        ));
+        runtime.spawn(host.run(inbox));
+        (Self { commands }, outbox)
+    }
+}
+
+/// The answers the running turn waits for, by Turnout's id.
+#[derive(Default)]
+struct Waits {
+    next: u64,
+    permissions: HashMap<u64, oneshot::Sender<Option<engine::Decision>>>,
+    questions: HashMap<u64, oneshot::Sender<Vec<engine::QuestionAnswer>>>,
+    /// The engine's request id for each of ours, to tell the window when one is withdrawn.
+    by_request: HashMap<String, u64>,
+}
+
+impl Waits {
+    fn id_for(&mut self, request: &str) -> u64 {
+        self.next = self.next.saturating_add(1);
+        self.by_request.insert(request.to_owned(), self.next);
+        self.next
+    }
+}
+
+type Shared<T> = Arc<StdMutex<T>>;
+
+struct Host {
+    engine: Arc<Mutex<Option<engine::Engine>>>,
+    updates: UnboundedSender<Update>,
+    waits: Shared<Waits>,
+    cancel: Option<engine::Cancel>,
+    questions: bool,
+    /// A `/compact` summary, sent ahead of the next message.
+    carry: Shared<Option<String>>,
+}
+
+impl Host {
+    async fn run(mut self, mut inbox: UnboundedReceiver<Command>) {
+        while let Some(command) = inbox.recv().await {
+            match command {
+                Command::Open { folder, resume } => self.open(folder, resume).await,
+                Command::Keep(steer) => {
+                    if let Some(state) = engine::state_dir() {
+                        prefs::keep(&state, &steer);
+                    }
+                }
+                Command::Send {
+                    text,
+                    attachments,
+                    steer,
+                } => self.send(text, None, attachments, steer),
+                Command::Canned { ask, steer } => {
+                    let prompt = self.canned(ask).await;
+                    self.send(ask.label().to_owned(), Some(prompt), Vec::new(), steer);
+                }
+                Command::Compact => self.compact(),
+                Command::Stop => {
+                    if let Some(cancel) = &self.cancel {
+                        cancel.cancel();
+                    }
+                }
+                Command::Approve { id, answer } => {
+                    let sender = lock(&self.waits).permissions.remove(&id);
+                    if let Some(sender) = sender {
+                        let _ = sender.send(Some(decision(answer)));
+                    }
+                }
+                Command::Answer { id, replies } => {
+                    let sender = lock(&self.waits).questions.remove(&id);
+                    if let Some(sender) = sender {
+                        let _ = sender.send(replies.into_iter().map(answer).collect());
+                    }
+                }
+                Command::Undo => self.undo().await,
+                Command::Rename(name) => {
+                    if let Some(eng) = self.engine.lock().await.as_mut() {
+                        engine::name_session(eng, Some(&name));
+                    }
+                }
+            }
+        }
+    }
+
+    fn tell(&self, update: Update) {
+        let _ = self.updates.send(update);
+    }
+
+    async fn open(&mut self, folder: String, resume: Option<String>) {
+        let dir = PathBuf::from(&folder);
+        let built = engine::build_desktop_engine_asking(
+            dir.clone(),
+            engine::Mode::Edit,
+            false,
+            engine::Pin::Auto,
+            true,
+            self.questions,
+        )
+        .await;
+        let mut eng = built.engine;
+        if let Some(key) = &resume {
+            let path = Path::new(key);
+            let resumed = if dir.is_dir() {
+                eng.resume_from(path).map(|_| ())
+            } else {
+                eng.resume_moved(path).map(|_| ())
+            };
+            if let Err(error) = resumed {
+                self.tell(Update::Problem(format!(
+                    "Couldn't open that session: {error}"
+                )));
+            }
+        }
+        let title = resume
+            .as_deref()
+            .and_then(|k| engine::saved_chat(Path::new(k)))
+            .map_or_else(|| "New session".to_owned(), |c| c.title);
+        let turns = engine::saved_turns(&eng)
+            .into_iter()
+            .filter(|t| !t.note)
+            .map(saved_turn)
+            .collect();
+        self.tell(Update::Opened {
+            key: resume,
+            title,
+            folder,
+            turns,
+        });
+        self.tell(Update::Providers(providers(&eng)));
+        self.tell(Update::Plans(plans(&eng)));
+        self.tell(Update::Models(
+            engine::catalog_models()
+                .into_iter()
+                .map(|(p, m)| (p.to_string(), m.to_owned()))
+                .collect(),
+        ));
+        *self.engine.lock().await = Some(eng);
+    }
+
+    /// The `/commit` or `/pr` prompt for the open folder.
+    async fn canned(&self, ask: Canned) -> String {
+        let guard = self.engine.lock().await;
+        match ask {
+            Canned::Commit => engine::canned::commit_prompt(None),
+            Canned::PullRequest => {
+                let branch = guard
+                    .as_ref()
+                    .and_then(|e| engine::canned::current_branch(e.dir()));
+                let task = guard
+                    .as_ref()
+                    .and_then(|e| engine::saved_turns(e).into_iter().find(|t| !t.note))
+                    .map(|t| t.prompt);
+                engine::canned::pr_prompt(None, branch.as_deref(), task.as_deref())
+            }
+        }
+    }
+
+    /// `/compact`: a read-only turn summarises the session; when a summary comes back, the
+    /// engine starts a fresh session and the summary goes ahead of the next message.
+    fn compact(&mut self) {
+        let cancel = engine::Cancel::new();
+        self.cancel = Some(cancel.clone());
+        let (slot, updates, waits, carry) = (
+            self.engine.clone(),
+            self.updates.clone(),
+            self.waits.clone(),
+            self.carry.clone(),
+        );
+        tokio::spawn(async move {
+            let mut guard = slot.lock().await;
+            let Some(eng) = guard.as_mut() else { return };
+            let turns = engine::saved_turns(eng).iter().filter(|t| !t.note).count();
+            let prompt = engine::canned::compact_prompt(None, &eng.sessions);
+            let mut ui = TurnoutUi {
+                updates: updates.clone(),
+                waits,
+                answering: false,
+                steps: None,
+            };
+            let report = {
+                let context = eng.summary_context();
+                context
+                    .engine
+                    .run_cancellable(&prompt, &mut ui, &cancel)
+                    .await
+            };
+            let _ = updates.send(Update::Turn(TurnEvent::Spent(spent(&report))));
+            let summary = report.text.trim();
+            if report.status != engine::TurnStatus::Answered || summary.is_empty() {
+                let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
+                    "No summary came back, so the session is as it was.".into(),
+                ))));
+                return;
+            }
+            eng.new_session();
+            *lock(&carry) = Some(engine::canned::compact_note(summary));
+            let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
+            let _ = updates.send(Update::Compacted { turns });
+        });
+    }
+
+    fn send(
+        &mut self,
+        text: String,
+        prompt: Option<String>,
+        attachments: Vec<String>,
+        steer: Steer,
+    ) {
+        let cancel = engine::Cancel::new();
+        self.cancel = Some(cancel.clone());
+        let slot = self.engine.clone();
+        let updates = self.updates.clone();
+        let waits = self.waits.clone();
+        let carry = self.carry.clone();
+        tokio::spawn(async move {
+            let mut guard = slot.lock().await;
+            let Some(eng) = guard.as_mut() else {
+                let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
+                    "No folder is open.".into(),
+                ))));
+                return;
+            };
+            apply_steer(eng, &steer);
+            // Watch the planner's workers while the turn runs.
+            let watching = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let team = eng.state_dir().map(Path::to_path_buf).map(|state| {
+                let conversation = eng.start_conversation();
+                let project = eng.dir().to_path_buf();
+                (state, project, conversation, now_ms())
+            });
+            if let Some((state, project, conversation, since)) = team.clone() {
+                let updates = updates.clone();
+                let watching = watching.clone();
+                tokio::spawn(async move {
+                    let mut last = None;
+                    while watching.load(std::sync::atomic::Ordering::Relaxed) {
+                        let (state, project, conversation) =
+                            (state.clone(), project.clone(), conversation.clone());
+                        let now = tokio::task::spawn_blocking(move || {
+                            crate::infrastructure::team::read(
+                                &state,
+                                &project,
+                                &conversation,
+                                since,
+                                now_ms(),
+                            )
+                        })
+                        .await
+                        .unwrap_or_default();
+                        if last.as_ref() != Some(&now) {
+                            let _ = updates.send(Update::Workers(now.clone()));
+                            last = Some(now);
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                });
+            }
+            if let Some(turns) = engine::follow_session(eng) {
+                followed(&updates, turns, Place::Terminal);
+            }
+            let state = eng.state_dir().map(Path::to_path_buf);
+            if let Some(state) = &state {
+                engine::live::begin_in(
+                    state,
+                    eng.dir(),
+                    eng.session_path(),
+                    engine::live::DESKTOP,
+                    &text,
+                    now_ms(),
+                );
+            }
+            eng.read_prompt_route(&text);
+            let images: Vec<PathBuf> = attachments
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| is_image(p))
+                .collect();
+            eng.attach_images(images);
+            let prompt = prompt.unwrap_or_else(|| with_files(&text, &attachments));
+            let prompt = match lock(&carry).take() {
+                Some(note) => format!("{note}\n\n---\n\n{prompt}"),
+                None => prompt,
+            };
+            let mut ui = TurnoutUi {
+                updates: updates.clone(),
+                waits,
+                answering: false,
+                steps: state.clone(),
+            };
+            let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
+            if let Some(state) = &state {
+                engine::live::end(state);
+                engine::live::announce(state, engine::live::DESKTOP, eng.session_path(), now_ms());
+            }
+            if let Some(usage) = &report.usage {
+                if let (Some(used), Some(window)) = (usage.context_tokens, usage.window_tokens) {
+                    let _ = updates.send(Update::Turn(TurnEvent::Context {
+                        used,
+                        window: u64::from(window),
+                    }));
+                }
+            }
+            let _ = updates.send(Update::Turn(TurnEvent::Spent(spent(&report))));
+            watching.store(false, std::sync::atomic::Ordering::Relaxed);
+            if let Some((state, project, conversation, since)) = team {
+                let workers = crate::infrastructure::team::read(
+                    &state,
+                    &project,
+                    &conversation,
+                    since,
+                    now_ms(),
+                );
+                let _ = updates.send(Update::Workers(workers));
+            }
+            let _ = updates.send(Update::Turn(TurnEvent::Ended(end_of(&report))));
+            if let Some(path) = eng.session_path() {
+                let _ = updates.send(Update::Saved(path.display().to_string()));
+            }
+            let _ = updates.send(Update::Plans(plans(eng)));
+        });
+    }
+
+    async fn undo(&mut self) {
+        let mut guard = self.engine.lock().await;
+        let Some(eng) = guard.as_mut() else { return };
+        let line = match eng.undo_last() {
+            Ok(report) => {
+                let n = report
+                    .restored
+                    .len()
+                    .saturating_add(report.removed.len())
+                    .saturating_add(report.recreated.len());
+                format!(
+                    "Undid the last turn's edits to {n} file{}.",
+                    if n == 1 { "" } else { "s" }
+                )
+            }
+            Err(error) => format!("Nothing was undone: {error}"),
+        };
+        self.tell(Update::Undone(line));
+    }
+}
+
+/// How often Turnout looks at the session in the other program.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// While no turn runs here: says which session this window holds, takes in the turns the
+/// terminal saved into it, and tells the window where else it is open and what runs there.
+async fn watch_elsewhere(
+    slot: Arc<Mutex<Option<engine::Engine>>>,
+    updates: UnboundedSender<Update>,
+    waits: Shared<Waits>,
+) {
+    let mut last: Option<Elsewhere> = None;
+    let mut relayed = Relayed::default();
+    let mut kept: Option<Steer> = None;
+    loop {
+        if let Some(state) = engine::state_dir() {
+            let now = prefs::load(&state);
+            if kept.as_ref() != Some(&now) {
+                let _ = updates.send(Update::Steer(now.clone()));
+                kept = Some(now);
+            }
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+        if updates.is_closed() {
+            return;
+        }
+        let Ok(mut guard) = slot.try_lock() else {
+            continue;
+        };
+        let Some(eng) = guard.as_mut() else { continue };
+        let (Some(state), Some(key)) = (
+            eng.state_dir().map(Path::to_path_buf),
+            eng.session_path().map(Path::to_path_buf),
+        ) else {
+            continue;
+        };
+        engine::live::announce(&state, engine::live::DESKTOP, Some(&key), now_ms());
+        let alive = |pid: u32| engine::live::process_alive(pid);
+        let holders = engine::live::open_elsewhere(&state, &key, &|o| alive(o.pid));
+        let running = engine::live::running_elsewhere(&state, &key, &|m| alive(m.pid));
+        let came = engine::follow_session(eng);
+        drop(guard);
+        let asking = running.as_ref().map(|m| (m.pid, place_of(&m.surface)));
+        relayed.look(&state, asking, &waits, &updates);
+        let now = Elsewhere {
+            open_in: holders.first().map(|o| place_of(&o.surface)),
+            turn: running.map(|m| RunningThere {
+                place: place_of(&m.surface),
+                prompt: m.prompt,
+                doing: m.doing,
+                started_ms: m.started_ms,
+                by: if m.by.is_empty() {
+                    String::new()
+                } else {
+                    provider_name(&m.by)
+                },
+            }),
+        };
+        if let Some(turns) = came {
+            followed(&updates, turns, now.place().unwrap_or(Place::Terminal));
+        }
+        if last.as_ref() != Some(&now) {
+            let _ = updates.send(Update::Elsewhere(now.clone()));
+            last = Some(now);
+        }
+    }
+}
+
+/// What a turn running elsewhere asks the person, shown here too: the terminal posts each
+/// approval and each set of the model's questions on the ask board, and whichever answer
+/// reaches that turn first, here or there, counts. Keyed by the board's file stem.
+#[derive(Default)]
+struct Relayed {
+    shown: HashMap<String, Shown>,
+}
+
+/// One relayed ask: Turnout's id for its card, and which kind of card it is.
+#[derive(Clone, Copy)]
+struct Shown {
+    id: u64,
+    question: bool,
+}
+
+impl Relayed {
+    /// Show what the turn in process `asking` has posted and nobody has answered, and take
+    /// down what was answered or settled since. No turn elsewhere takes everything down.
+    fn look(
+        &mut self,
+        state: &Path,
+        asking: Option<(u32, Place)>,
+        waits: &Shared<Waits>,
+        updates: &UnboundedSender<Update>,
+    ) {
+        let asks = asking.map_or_else(Vec::new, |(pid, _)| engine::live::posted(state, pid));
+        let open: std::collections::HashSet<String> = asks.iter().map(|a| a.id.stem()).collect();
+        self.shown.retain(|stem, shown| {
+            if open.contains(stem) {
+                return true;
+            }
+            let mut w = lock(waits);
+            w.by_request.remove(&board_key(stem));
+            if shown.question {
+                w.questions.remove(&shown.id);
+                drop(w);
+                let _ = updates.send(Update::QuestionsGone(shown.id));
+            } else {
+                w.permissions.remove(&shown.id);
+                drop(w);
+                let _ = updates.send(Update::ApprovalGone(shown.id));
+            }
+            false
+        });
+        let place = asking.map_or(Place::Terminal, |(_, place)| place);
+        for ask in asks {
+            let stem = ask.id.stem();
+            if self.shown.contains_key(&stem) {
+                continue;
+            }
+            let shown = relay(state, ask, place, waits, updates);
+            self.shown.insert(stem, shown);
+        }
+    }
+}
+
+/// The wait key of a relayed ask, apart from the engine's own request ids.
+fn board_key(stem: &str) -> String {
+    format!("board:{stem}")
+}
+
+/// Put `ask` on a card here; the answer given here goes back on the board.
+fn relay(
+    state: &Path,
+    ask: engine::live::OpenAsk,
+    place: Place,
+    waits: &Shared<Waits>,
+    updates: &UnboundedSender<Update>,
+) -> Shown {
+    let (state, ask_id) = (state.to_path_buf(), ask.id.clone());
+    let key = board_key(&ask.id.stem());
+    match ask.kind {
+        engine::live::AskKind::Approval {
+            tool,
+            summary,
+            always,
+            ..
+        } => {
+            let (tx, rx) = oneshot::channel();
+            let id = {
+                let mut w = lock(waits);
+                let id = w.id_for(&key);
+                w.permissions.insert(id, tx);
+                id
+            };
+            let _ = updates.send(Update::Approval(Approval {
+                id,
+                tool,
+                summary,
+                always,
+                no_always: None,
+                shown_ms: now_ms(),
+            }));
+            tokio::spawn(async move {
+                let answer = match rx.await {
+                    Ok(Some(engine::Decision::Allow)) => engine::live::RemoteAnswer::AllowOnce,
+                    Ok(Some(engine::Decision::AllowAlways)) => {
+                        engine::live::RemoteAnswer::AllowAlways
+                    }
+                    Ok(Some(engine::Decision::Deny { reason })) => {
+                        engine::live::RemoteAnswer::Deny { note: reason }
+                    }
+                    Ok(None) | Err(_) => return,
+                };
+                let _ = engine::live::give(&state, &ask_id, &answer);
+            });
+            Shown {
+                id,
+                question: false,
+            }
+        }
+        engine::live::AskKind::Questions(asked) => {
+            let questions = asked
+                .into_iter()
+                .map(|q| Question {
+                    header: String::new(),
+                    text: q.text,
+                    choices: q
+                        .choices
+                        .into_iter()
+                        .map(|label| Choice {
+                            label,
+                            description: String::new(),
+                        })
+                        .collect(),
+                    multi: q.multi,
+                })
+                .collect();
+            let note = match place {
+                Place::Terminal => {
+                    "Asked in the terminal. The first answer, here or there, counts."
+                }
+                Place::Turnout => {
+                    "Asked in another Turnout window. The first answer, here or there, counts."
+                }
+            };
+            let rx = show_questions(updates, waits, &key, questions, None, Some(note.to_owned()));
+            tokio::spawn(async move {
+                if let Ok(answers) = rx.await {
+                    let _ = engine::live::give(
+                        &state,
+                        &ask_id,
+                        &engine::live::RemoteAnswer::Questions(answers),
+                    );
+                }
+            });
+            let id = lock(waits)
+                .by_request
+                .get(&key)
+                .copied()
+                .unwrap_or_default();
+            Shown { id, question: true }
+        }
+    }
+}
+
+/// Tells the window about turns another program saved into the session.
+fn followed(updates: &UnboundedSender<Update>, turns: Vec<engine::SavedTurn>, place: Place) {
+    let turns: Vec<Turn> = turns
+        .into_iter()
+        .filter(|t| !t.note)
+        .map(saved_turn)
+        .collect();
+    if !turns.is_empty() {
+        let _ = updates.send(Update::Followed { turns, place });
+    }
+}
+
+fn lock<T>(shared: &Shared<T>) -> std::sync::MutexGuard<'_, T> {
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn apply_steer(eng: &mut engine::Engine, steer: &Steer) {
+    eng.set_mode(prefs::engine_mode(steer.mode));
+    eng.set_pin(prefs::pin(&steer.pick));
+    eng.set_effort(prefs::effort(steer.effort));
+    eng.set_orchestrate(steer.orchestrate);
+    eng.set_verify_mode(prefs::verify(&steer.check));
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp"
+        )
+    })
+}
+
+/// The prompt with the attached files that aren't images named, so the model reads them.
+fn with_files(text: &str, attachments: &[String]) -> String {
+    let files: Vec<&String> = attachments
+        .iter()
+        .filter(|a| !is_image(Path::new(a)))
+        .collect();
+    if files.is_empty() {
+        return text.to_owned();
+    }
+    let list: Vec<String> = files.iter().map(|f| format!("- {f}")).collect();
+    format!("{text}\n\nAttached files:\n{}", list.join("\n"))
+}
+
+/// The tokens a turn spent, when its provider reported them.
+fn spent(report: &engine::TurnReport) -> Option<(u64, u64)> {
+    report
+        .usage
+        .as_ref()
+        .filter(|u| u.measurement == engine::Measurement::Reported)
+        .map(|u| (u.input_tokens, u.output_tokens))
+}
+
+fn end_of(report: &engine::TurnReport) -> TurnEnd {
+    match report.status {
+        engine::TurnStatus::Answered => TurnEnd::Done,
+        engine::TurnStatus::Cancelled => TurnEnd::Stopped,
+        engine::TurnStatus::NoRoute => TurnEnd::NoRoute(report.message.clone()),
+        engine::TurnStatus::Failed => TurnEnd::Failed(report.message.clone()),
+    }
+}
+
+fn decision(answer: ApprovalAnswer) -> engine::Decision {
+    match answer {
+        ApprovalAnswer::Once => engine::Decision::Allow,
+        ApprovalAnswer::Always => engine::Decision::AllowAlways,
+        ApprovalAnswer::No(reason) => engine::Decision::Deny { reason },
+    }
+}
+
+fn answer(reply: Reply) -> engine::QuestionAnswer {
+    match reply {
+        Reply::Picked { labels, other } => engine::QuestionAnswer::Picked { labels, other },
+        Reply::Skipped => engine::QuestionAnswer::Declined,
+    }
+}
+
+fn providers(eng: &engine::Engine) -> Vec<Provider> {
+    engine::provider_readiness(eng)
+        .into_iter()
+        .map(|r| Provider {
+            id: r.provider.to_string(),
+            name: provider_name(r.provider.as_str()),
+            ready: r.ready,
+            detail: r.plan.unwrap_or(r.detail),
+        })
+        .collect()
+}
+
+fn plans(eng: &engine::Engine) -> Vec<PlanRow> {
+    let mut rows: Vec<PlanRow> = eng
+        .runtime
+        .plan
+        .iter()
+        .map(|(p, u)| PlanRow {
+            provider: provider_name(p.as_str()),
+            used: percent(u.utilization),
+            resets_ms: u.resets_at.map(|s| s.saturating_mul(1000)),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.provider.cmp(&b.provider));
+    rows
+}
+
+/// A share from 0.0 to 1.0 as a whole percentage.
+fn percent(share: f64) -> u8 {
+    let pct = (share * 100.0).round().clamp(0.0, 100.0);
+    // In range after the clamp.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pct = pct as u8;
+    pct
+}
+
+fn saved_turn(t: engine::SavedTurn) -> Turn {
+    let steps = t
+        .shown
+        .steps
+        .iter()
+        .map(|s| Step {
+            label: s.preview.clone(),
+            state: if s.ok == Some(false) {
+                StepState::Failed
+            } else {
+                StepState::Done
+            },
+            output: String::new(),
+            edit: s.edit.as_ref().map(|e| Edit {
+                path: e.path.clone(),
+                added: e.counts.1,
+                removed: e.counts.0,
+            }),
+        })
+        .collect();
+    Turn {
+        prompt: t.prompt,
+        attachments: vec![],
+        route: Some(Route {
+            provider: provider_name(t.provider.as_str()),
+            model: t.model,
+            reason: t.shown.route.clone(),
+            switched: false,
+        }),
+        switches: vec![],
+        notes: vec![],
+        thinking: false,
+        reasoning: String::new(),
+        steps,
+        answer: t.reply,
+        end: Some(if t.ok {
+            TurnEnd::Done
+        } else {
+            TurnEnd::Failed(String::new())
+        }),
+        asked_ms: t.shown.asked_ms,
+        took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
+        typed_in: None,
+    }
+}
+
+/// A failure as a row label and as what the provider did.
+fn failure_words(kind: &engine::ErrorKind) -> (&'static str, &'static str) {
+    use engine::ErrorKind as K;
+    match kind {
+        K::Quota { .. } => ("Usage limit", "hit its usage limit"),
+        K::ModelQuota { .. } => ("Model limit", "hit the model's usage limit"),
+        K::NotEntitled => ("Not on your plan", "isn't on your plan for this model"),
+        K::Auth => ("Signed out", "needs you to sign in again"),
+        K::OutOfCredit => ("Out of credit", "ran out of credit"),
+        K::Empty => ("Empty answer", "gave an empty answer"),
+        K::Stalled => ("No reply", "stopped replying"),
+        K::UnusableHere => ("Won't run here", "won't run in this folder"),
+        K::Unsupported => ("Outdated CLI", "has a CLI that's too old"),
+        K::Network => ("Server error", "hit a server error"),
+        K::Denied => ("Refused", "refused the request"),
+        K::ToolDenied => ("Tool not allowed", "was stopped by a tool rule"),
+        K::FolderGone => ("Folder gone", "couldn't find the folder"),
+        K::Blocked(_) => ("Blocked", "was blocked by its own setup"),
+        K::Other => ("Error", "hit an error"),
+    }
+}
+
+/// The first line of what the CLI said, at most 120 characters.
+fn short_said(message: &str) -> String {
+    let line = message
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if line.chars().count() > 120 {
+        format!("{}…", line.chars().take(119).collect::<String>())
+    } else {
+        line.to_owned()
+    }
+}
+
+fn count(n: impl TryInto<u32>) -> u32 {
+    n.try_into().unwrap_or(u32::MAX)
+}
+
+/// The engine's view of the window during one turn.
+struct TurnoutUi {
+    updates: UnboundedSender<Update>,
+    waits: Shared<Waits>,
+    /// Whether answer text has started (the whole text arrives again at the end).
+    answering: bool,
+    /// The state folder, where each step is noted for a terminal with the session open.
+    steps: Option<PathBuf>,
+}
+
+impl TurnoutUi {
+    fn turn(&self, event: TurnEvent) {
+        let _ = self.updates.send(Update::Turn(event));
+    }
+}
+
+/// Put `questions` on the card for the engine's request `request` and wait for the answers.
+fn show_questions(
+    updates: &UnboundedSender<Update>,
+    waits: &Shared<Waits>,
+    request: &str,
+    questions: Vec<Question>,
+    from: Option<String>,
+    note: Option<String>,
+) -> oneshot::Receiver<Vec<engine::QuestionAnswer>> {
+    let (tx, rx) = oneshot::channel();
+    let id = {
+        let mut waits = lock(waits);
+        let id = waits.id_for(request);
+        waits.questions.insert(id, tx);
+        id
+    };
+    let _ = updates.send(Update::Questions(Questions {
+        id,
+        questions,
+        shown_ms: now_ms(),
+        from,
+        note,
+    }));
+    rx
+}
+
+/// Take the card for the engine's request `request` down: the CLI withdrew it.
+fn withdraw_questions(updates: &UnboundedSender<Update>, waits: &Shared<Waits>, request: &str) {
+    let id = {
+        let mut waits = lock(waits);
+        let id = waits.by_request.remove(request);
+        if let Some(id) = id {
+            waits.questions.remove(&id);
+        }
+        id
+    };
+    if let Some(id) = id {
+        let _ = updates.send(Update::QuestionsGone(id));
+    }
+}
+
+/// How many times a form whose answer does not fit is shown again before it is cancelled.
+const FORM_TRIES: usize = 3;
+
+impl engine::Ui for TurnoutUi {
+    fn route(&mut self, line: &str) {
+        self.turn(TurnEvent::Note(line.to_owned()));
+    }
+
+    fn route_facts(&mut self, facts: &engine::RouteFacts) {
+        if let Some(state) = &self.steps {
+            engine::live::routed(state, &facts.provider);
+        }
+        self.turn(TurnEvent::Routed(Route {
+            provider: provider_name(&facts.provider),
+            model: facts.model.clone(),
+            reason: facts.reason.clone(),
+            switched: facts.switched_provider,
+        }));
+    }
+
+    fn event(&mut self, e: &engine::Event) {
+        match e {
+            engine::Event::Tool(summary) => {
+                if let Some(state) = &self.steps {
+                    engine::live::doing(state, summary);
+                }
+                self.turn(TurnEvent::StepStarted(summary.clone()));
+            }
+            engine::Event::Thinking(text) => self.turn(TurnEvent::Thinking(text.clone())),
+            engine::Event::ToolResult { ok, text, exit } => {
+                let ok = *ok && exit.is_none_or(|code| code == 0);
+                self.turn(TurnEvent::StepFinished {
+                    ok,
+                    output: text.clone(),
+                });
+            }
+            engine::Event::Edit {
+                path,
+                removed,
+                added,
+            } => {
+                self.turn(TurnEvent::Edited(Edit {
+                    path: path.clone(),
+                    added: count(added.len()),
+                    removed: count(removed.len()),
+                }));
+            }
+            engine::Event::TextDelta(piece) => {
+                self.answering = true;
+                self.turn(TurnEvent::Text(piece.clone()));
+            }
+            engine::Event::Text(text) if !self.answering => {
+                self.turn(TurnEvent::Text(text.clone()))
+            }
+            engine::Event::Failed { message } => self.turn(TurnEvent::Note(message.clone())),
+            engine::Event::ModelSwap(swap) => self.turn(TurnEvent::Note(format!(
+                "{} served the turn instead of {}",
+                swap.served, swap.requested
+            ))),
+            engine::Event::Hint(hint) => self.turn(TurnEvent::Note(hint.clone())),
+            _ => {}
+        }
+    }
+
+    fn note(&mut self, line: &str) {
+        self.turn(TurnEvent::Note(line.to_owned()));
+    }
+
+    fn failover(&mut self, f: &engine::Failover) {
+        let (what, how) = failure_words(f.kind);
+        self.turn(TurnEvent::Switched(Switch {
+            from: provider_name(f.provider.as_str()),
+            model: f.model.to_owned(),
+            what: what.to_owned(),
+            how: how.to_owned(),
+            said: short_said(f.message),
+            dropped: f.discarded,
+            retry: f.will_retry,
+            ..Switch::default()
+        }));
+    }
+
+    fn ask_permission(
+        &mut self,
+        req: &engine::PermissionRequest,
+        offer: &engine::Offer,
+    ) -> engine::Answer {
+        let (tx, rx) = oneshot::channel();
+        let id = {
+            let mut waits = lock(&self.waits);
+            let id = waits.id_for(&req.id);
+            waits.permissions.insert(id, tx);
+            id
+        };
+        let (always, no_always) = match offer {
+            Ok(always) => (Some(always.label()).filter(|l| !l.is_empty()), None),
+            Err(refusal) => (None, Some(refusal.line())),
+        };
+        let _ = self.updates.send(Update::Approval(Approval {
+            id,
+            tool: req.tool.clone(),
+            summary: req.summary.clone(),
+            always,
+            no_always,
+            shown_ms: now_ms(),
+        }));
+        Box::pin(async move { rx.await.ok().flatten() })
+    }
+
+    fn permission_withdrawn(&mut self, req: &engine::PermissionRequest) {
+        let id = {
+            let mut waits = lock(&self.waits);
+            let id = waits.by_request.remove(&req.id);
+            if let Some(id) = id {
+                waits.permissions.remove(&id);
+            }
+            id
+        };
+        if let Some(id) = id {
+            let _ = self.updates.send(Update::ApprovalGone(id));
+        }
+    }
+
+    fn ask_questions(&mut self, req: &engine::QuestionRequest) -> engine::QuestionReply {
+        let questions = req
+            .questions
+            .iter()
+            .map(|q| Question {
+                header: q.header.clone(),
+                text: q.text.clone(),
+                choices: q
+                    .options
+                    .iter()
+                    .map(|o| Choice {
+                        label: o.label.clone(),
+                        description: o.description.clone(),
+                    })
+                    .collect(),
+                multi: q.multi_select,
+            })
+            .collect();
+        let rx = show_questions(&self.updates, &self.waits, &req.id, questions, None, None);
+        Box::pin(async move {
+            rx.await
+                .unwrap_or_else(|_| vec![engine::QuestionAnswer::Declined])
+        })
+    }
+
+    fn questions_withdrawn(&mut self, req: &engine::QuestionRequest) {
+        withdraw_questions(&self.updates, &self.waits, &req.id);
+    }
+
+    /// An MCP server's form, on the same card as the AI's questions. An answer that does not
+    /// fit the form is asked again, saying what was wrong.
+    fn elicit(&mut self, req: &engine::ElicitationRequest) -> engine::ElicitationReply {
+        let Some(card) = forms::card(req) else {
+            return Box::pin(std::future::ready(engine::ElicitationAnswer::Cancel));
+        };
+        let (updates, waits, req) = (self.updates.clone(), self.waits.clone(), req.clone());
+        let from = Some(req.server.clone());
+        let mut rx = show_questions(
+            &updates,
+            &waits,
+            &req.id,
+            card.questions.clone(),
+            from.clone(),
+            Some(card.note.clone()),
+        );
+        Box::pin(async move {
+            for tried in 1..=FORM_TRIES {
+                let Ok(answers) = rx.await else {
+                    return engine::ElicitationAnswer::Cancel;
+                };
+                match forms::answer(&req, &answers) {
+                    Ok(answer) => return answer,
+                    Err(_) if tried == FORM_TRIES => break,
+                    Err(problem) => {
+                        rx = show_questions(
+                            &updates,
+                            &waits,
+                            &req.id,
+                            card.questions.clone(),
+                            from.clone(),
+                            Some(problem),
+                        );
+                    }
+                }
+            }
+            engine::ElicitationAnswer::Cancel
+        })
+    }
+
+    fn elicitation_withdrawn(&mut self, req: &engine::ElicitationRequest) {
+        withdraw_questions(&self.updates, &self.waits, &req.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(state: &Path, stem: &str, body: &serde_json::Value) {
+        let dir = state.join("asks");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(format!("{stem}.json")), body.to_string());
+    }
+
+    fn answer_of(state: &Path, stem: &str) -> serde_json::Value {
+        let text = std::fs::read_to_string(state.join(format!("asks/{stem}.answer.json")))
+            .unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    async fn settle_a_little() {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn the_terminals_asks_show_here_and_the_answer_given_here_goes_back() {
+        let state = std::env::temp_dir().join(format!("turnout-relay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        post(
+            &state,
+            "77-1",
+            &serde_json::json!({"v":1,"pid":77,"n":1,"asked_ms":1,"kind":"approval",
+                "tool":"Bash","summary":"cargo test","mode":"ask","always":"Bash(cargo test:*)"}),
+        );
+        post(
+            &state,
+            "77-2",
+            &serde_json::json!({"v":1,"pid":77,"n":2,"asked_ms":2,"kind":"questions",
+                "questions":[{"text":"Which branch?","choices":["main","turnout"]}]}),
+        );
+        let (updates, mut seen) = unbounded_channel();
+        let waits: Shared<Waits> = Arc::default();
+        let mut relayed = Relayed::default();
+        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+
+        let Ok(Update::Approval(card)) = seen.try_recv() else {
+            panic!("the approval shows first");
+        };
+        assert_eq!(
+            (card.tool.as_str(), card.always.as_deref()),
+            ("Bash", Some("Bash(cargo test:*)"))
+        );
+        let Ok(Update::Questions(asked)) = seen.try_recv() else {
+            panic!("then the questions");
+        };
+        assert_eq!(asked.questions[0].choices.len(), 2);
+        assert!(asked
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("terminal")));
+
+        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        assert!(
+            seen.try_recv().is_err(),
+            "an ask already shown is not shown again"
+        );
+
+        let allow = lock(&waits).permissions.remove(&card.id);
+        let Some(allow) = allow else {
+            panic!("the approval waits for an answer");
+        };
+        let _ = allow.send(Some(engine::Decision::AllowAlways));
+        let pick = lock(&waits).questions.remove(&asked.id);
+        let Some(pick) = pick else {
+            panic!("the questions wait for an answer");
+        };
+        let _ = pick.send(vec![engine::QuestionAnswer::Picked {
+            labels: vec!["turnout".into()],
+            other: None,
+        }]);
+        settle_a_little().await;
+        assert_eq!(answer_of(&state, "77-1")["answer"], "allow_always");
+        assert_eq!(
+            answer_of(&state, "77-2")["answers"][0]["labels"][0],
+            "turnout"
+        );
+
+        // The terminal settles both: the cards come down here.
+        let _ = std::fs::remove_file(state.join("asks/77-1.json"));
+        let _ = std::fs::remove_file(state.join("asks/77-2.json"));
+        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        let gone: Vec<Update> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+        assert!(matches!(
+            gone.as_slice(),
+            [Update::ApprovalGone(_), Update::QuestionsGone(_)]
+                | [Update::QuestionsGone(_), Update::ApprovalGone(_)]
+        ));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn an_ask_the_terminal_answered_first_comes_down_without_an_answer_from_here() {
+        let state =
+            std::env::temp_dir().join(format!("turnout-relay-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        post(
+            &state,
+            "78-1",
+            &serde_json::json!({"v":1,"pid":78,"n":1,"asked_ms":1,"kind":"approval",
+                "tool":"Edit","summary":"src/lib.rs","mode":"ask"}),
+        );
+        let (updates, mut seen) = unbounded_channel();
+        let waits: Shared<Waits> = Arc::default();
+        let mut relayed = Relayed::default();
+        relayed.look(&state, Some((78, Place::Terminal)), &waits, &updates);
+        let Ok(Update::Approval(card)) = seen.try_recv() else {
+            panic!("the approval shows");
+        };
+        let _ = std::fs::remove_file(state.join("asks/78-1.json"));
+        relayed.look(&state, None, &waits, &updates);
+        assert!(matches!(seen.try_recv(), Ok(Update::ApprovalGone(id)) if id == card.id));
+        assert!(
+            lock(&waits).permissions.is_empty(),
+            "nothing waits for an answer here"
+        );
+        assert!(!state.join("asks/78-1.answer.json").exists());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn files_that_are_not_images_are_named_in_the_prompt() {
+        let prompt = with_files("look", &["/a/shot.PNG".into(), "/a/notes.md".into()]);
+        assert_eq!(prompt, "look\n\nAttached files:\n- /a/notes.md");
+        assert_eq!(with_files("look", &[]), "look");
+    }
+
+    #[test]
+    fn shares_become_whole_percentages() {
+        assert_eq!(percent(0.624), 62);
+        assert_eq!(percent(1.7), 100);
+        assert_eq!(percent(-0.2), 0);
+    }
+
+    #[test]
+    fn provider_names_read_as_people_write_them() {
+        assert_eq!(provider_name("deepseek"), "DeepSeek");
+        assert_eq!(provider_name("antigravity"), "Antigravity");
+    }
+}

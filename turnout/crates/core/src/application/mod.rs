@@ -1,0 +1,165 @@
+//! What the window asks of the engine and what it hears back. The window never touches the
+//! engine itself: it sends [`Command`]s through an [`EnginePort`] and folds the [`Update`]s it
+//! receives into its [`Session`](crate::domain::session::Session).
+
+use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
+use crate::domain::session::{Check, Effort, Mode, Pick, SessionMark, SessionRow};
+use crate::domain::transcript::{Turn, TurnEvent};
+
+/// How the next turn is steered, sent with every message.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Steer {
+    pub mode: Mode,
+    pub pick: Pick,
+    pub effort: Effort,
+    pub orchestrate: bool,
+    /// Show the model's reasoning; kept as jev-code's `/thinking`.
+    pub reasoning: bool,
+    /// How the turn's changes are checked; kept as jev-code's `/verify`.
+    pub check: Check,
+}
+
+/// Git work the agent does with jev-code's own `/commit` and `/pr` prompts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Canned {
+    Commit,
+    PullRequest,
+}
+
+impl Canned {
+    /// What the turn shows as the person's message.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Commit => "Commit the changes",
+            Self::PullRequest => "Open a pull request",
+        }
+    }
+}
+
+/// Something the window asks the engine to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Open a folder: a new session, or a saved one by its key.
+    Open {
+        folder: String,
+        resume: Option<String>,
+    },
+    /// Keep the mode, model, effort and helpers for the next session, here and in jev-code.
+    Keep(Steer),
+    /// Run a turn.
+    Send {
+        text: String,
+        attachments: Vec<String>,
+        steer: Steer,
+    },
+    /// Run a turn that does git work.
+    Canned { ask: Canned, steer: Steer },
+    /// Summarise the session; the next message starts a fresh one from the summary.
+    Compact,
+    /// Stop the running turn.
+    Stop,
+    /// Answer the approval the turn waits on.
+    Approve { id: u64, answer: ApprovalAnswer },
+    /// Answer the AI's questions.
+    Answer { id: u64, replies: Vec<Reply> },
+    /// Undo the last turn's edits.
+    Undo,
+    /// Rename the session.
+    Rename(String),
+}
+
+/// A provider jev-code can route to, and whether it's ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provider {
+    /// Its id ("claude").
+    pub id: String,
+    /// Its name ("Claude").
+    pub name: String,
+    /// Whether a turn can run on it now.
+    pub ready: bool,
+    /// Why not, or its plan.
+    pub detail: String,
+}
+
+/// How much of a plan's window is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRow {
+    /// The provider's name.
+    pub provider: String,
+    /// Share used, 0 to 100.
+    pub used: u8,
+    /// When it resets, in ms since the epoch.
+    pub resets_ms: Option<u64>,
+}
+
+/// Something the engine tells the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    /// A session is open: its key once saved, title, folder and the turns it already has.
+    Opened {
+        key: Option<String>,
+        title: String,
+        folder: String,
+        turns: Vec<Turn>,
+    },
+    /// An event of the running turn.
+    Turn(TurnEvent),
+    /// The turn waits for an approval.
+    Approval(Approval),
+    /// The approval isn't needed any more (answered elsewhere, or the turn moved on).
+    ApprovalGone(u64),
+    /// The kept mode, model, effort and helpers: at start, and when jev-code changes them.
+    Steer(Steer),
+    /// The AI asks questions.
+    Questions(Questions),
+    /// The questions aren't needed any more.
+    QuestionsGone(u64),
+    /// The session was saved under this key.
+    Saved(String),
+    /// The providers and whether each is ready.
+    Providers(Vec<Provider>),
+    /// Plan use per provider.
+    Plans(Vec<PlanRow>),
+    /// The models jev-code knows, per provider id.
+    Models(Vec<(String, String)>),
+    /// The last turn's edits were undone; a line saying what changed.
+    Undone(String),
+    /// Something went wrong outside a turn.
+    Problem(String),
+    /// The session was summarised: the next message starts a fresh one from the summary.
+    Compacted { turns: usize },
+    /// The workers the turn's planner started, as they are now.
+    Workers(Vec<crate::domain::team::Worker>),
+    /// Where else the session is open now, and what runs there.
+    Elsewhere(crate::domain::elsewhere::Elsewhere),
+    /// Turns another program saved into the session, typed there.
+    Followed {
+        turns: Vec<Turn>,
+        place: crate::domain::elsewhere::Place,
+    },
+}
+
+/// The engine, as the window sees it.
+pub trait EnginePort {
+    /// Sends a command; the answer comes back as [`Update`]s.
+    fn send(&self, command: Command);
+}
+
+/// The saved sessions, as the sessions list sees them.
+pub trait HistoryPort {
+    /// The newest sessions of every folder, pinned first.
+    fn sessions(&self, limit: usize) -> Vec<SessionRow>;
+
+    /// Pins or archives the session saved under `key`, in the store the terminal's
+    /// `/sessions` uses too.
+    ///
+    /// # Errors
+    /// The store's reason, in words, when the mark couldn't be saved.
+    fn mark(&self, key: &str, mark: SessionMark) -> Result<(), String>;
+
+    /// Changes whenever a session is saved, started or removed, in either program: cheap to
+    /// read, so the list can look often and reload only when it changed.
+    fn stamp(&self) -> u64 {
+        0
+    }
+}
