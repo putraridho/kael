@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **The word `swarm` in a prompt orchestrates that turn wide.** In `kael-claude`, a prompt that says `swarm` ("swarm: rename this field everywhere") skips the gateway's multi-part check and works even while `/orchestrate` is off. The planner is told to cut the work into the smallest independent steps, launch them all at once, and review the diffs as usual; Jev still picks each worker's model. It costs more than plain orchestration, so it suits wide, independent work. "docker swarm" does not count.
 - **`kael -p --output-format json` reports the tokens of every attempt.** Its `usage` field has only the model that ended the turn, so a turn that failed over to another provider looked cheaper than it was. A new `attempts_usage` list gives each attempt's provider, model and tokens, failed ones included.
 - **`cargo xtask router-ab` measures cost across providers fairly.** It counts the tokens of every attempt and every turn, prices them at each model's listed API price so arms that mix Claude, Codex and Gemini compare on one scale, splits each arm's spend by provider, and flags runs whose tokens are only partly known. Its default arms are now Sonnet, Opus and the router, and three tasks now come in a two-message version, so a router that switches provider mid-conversation pays for it in the test too. It and `cargo xtask baseline` now run `kael` instead of the old `jev-code` name; `KAEL_BIN` picks another program (`JEV_CODE_BIN` still works).
 

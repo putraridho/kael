@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { isHarnessPrompt, recentContext } from './harness'
-import { BRIEF, parseArgs, statusText } from './register'
+import { BRIEF, SWARM_BRIEF, parseArgs, statusText, wantsSwarm } from './register'
 
 type Setup = {
   model?: string
@@ -272,6 +272,34 @@ test('with no answer from Jev the planner\'s model stands', async ($, on) => {
   await $.prompt.submit(typed(BIG))
   await $.agent.spawn({ prompt: 'rename the field', model: 'sonnet' } as never)
   expect(received).toEqual(['sonnet'])
+})
+
+test('"swarm" in a prompt gets the swarm brief with no gateway check, even with orchestrate off', async ($, on) => {
+  const sent = engine(on, { trigger: false })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const r = await $.prompt.submit(typed('swarm: rename the config field everywhere'))
+
+  expect(r.context).toContain(SWARM_BRIEF)
+  expect(r.context ?? []).not.toContain(BRIEF)
+  expect(sent.length).toBe(0)
+})
+
+test('swarm is never applied to other models or to harness prompts', async ($, on) => {
+  engine(on, { model: 'claude-sonnet-5-5' })
+  await start($)
+  expect((await $.prompt.submit(typed('swarm this'))).context ?? []).not.toContain(SWARM_BRIEF)
+
+  const note = '<task-notification>\n<task-id>a1</task-id>\nswarm\n</task-notification>'
+  expect((await $.prompt.submit(typed(note))).context ?? []).not.toContain(SWARM_BRIEF)
+})
+
+test('the swarm keyword matches the word only, and not docker swarm', () => {
+  expect(wantsSwarm('swarm this')).toBe(true)
+  expect(wantsSwarm('Please SWARM the migration')).toBe(true)
+  expect(wantsSwarm('add swarm.')).toBe(true)
+  expect(wantsSwarm('swarming')).toBe(false)
+  expect(wantsSwarm('deploy to docker swarm')).toBe(false)
+  expect(wantsSwarm('add audit logging')).toBe(false)
 })
 
 test('argument parsing', () => {

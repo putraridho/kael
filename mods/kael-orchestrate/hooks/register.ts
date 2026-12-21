@@ -8,8 +8,8 @@
 // Off by default: in a benchmark it cost ~5x a Sonnet-only run for ~10% less wall time
 // (README, Orchestrate mode). `/orchestrate on` turns it on for this session,
 // `/orchestrate off` back off, `/orchestrate` toggles; KAEL_ORCH_DEFAULT=on (or JEV_ORCH_DEFAULT) starts a
-// session with it on. Any failure falls through to a
-// normal prompt.
+// session with it on. The word "swarm" in a prompt orchestrates that turn wide, whatever the toggle
+// says. Any failure falls through to a normal prompt.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
@@ -39,6 +39,22 @@ Orchestrate mode (Kael): you are running on the expensive planner model, so plan
 2. Delegate: one Agent call per step, so never bundle unrelated steps into one subagent. Give each a complete brief (the files involved, what to change, how to verify it, what to report back). Don't choose the worker's model: it is picked for you from the task. Run the steps in parallel: put every step that doesn't depend on another and edits different files into ONE message as several Agent calls, never one call per message. Only a step that needs another's result, or edits the same file, waits for it.
 3. Review: don't take a worker's report on trust. When the steps report back, check the result against the request yourself (read the diffs, run the tests or the build), send any step that fell short back out as a new Agent call with what was wrong, and only then report to the user. Look hardest at steps that touch security (auth, permissions, secrets, crypto, untrusted input): their workers may run on a cheaper model than yours, so read those diffs line by line.
 </kael-orchestrate>`
+
+/// The brief for a prompt that says "swarm": same planner and workers as orchestrate mode, but
+/// fanned out as wide as the work allows. It keeps the marker, so the gateway runs the main thread
+/// on the planner model.
+export const SWARM_BRIEF = `<kael-orchestrate>
+Swarm mode (Kael): the user asked for a swarm, so fan this out as wide as the work allows. You are running on the expensive planner model, so plan and review, and leave all file edits to cheaper subagents. Don't use Write, Edit or NotebookEdit yourself in this turn, however small the change.
+1. Split: read only what you need, then cut the work into the smallest self-contained steps you can, each checkable on its own. Prefer many small steps to a few big ones. Steps that edit the same file are one step.
+2. Fan out: one Agent call per step, and launch every step that doesn't depend on another in ONE message as several Agent calls, never one call per message. Give each a complete brief (the files involved, what to change, how to verify it, what to report back). Don't choose the worker's model: it is picked for you from the task. Only a step that needs another's result waits for it.
+3. Review: don't take a worker's report on trust. Read the diffs, run the tests or the build, send any step that fell short back out as a new Agent call with what was wrong, and only then report to the user. Look hardest at steps that touch security (auth, permissions, secrets, crypto, untrusted input): read those diffs line by line.
+</kael-orchestrate>`
+
+/// Whether a prompt says "swarm" as a word ("swarm this", "Swarm: add X"). "docker swarm" is the
+/// container tool, not a request.
+export function wantsSwarm(text: string): boolean {
+  return /(?<!docker\s)\bswarm\b/i.test(text)
+}
 
 type Mode = 'toggle' | 'on' | 'off' | 'usage'
 
@@ -164,16 +180,22 @@ export const register: Register = on => {
     // Slash commands, prompts the user didn't type (including task notifications and
     // subagent hand-backs, which arrive unflagged), and prompts delivered into a
     // running turn are left alone.
-    if (e.command || e.isMeta || e.turnId || isHarnessPrompt(e.text) || !(await read($, enabled)) || !(await isKael($))) {
+    if (e.command || e.isMeta || e.turnId || isHarnessPrompt(e.text) || !(await isKael($))) {
       return next(e)
     }
-    if (!(await shouldOrchestrate($, e.text))) {
+    // "swarm" in a prompt is an explicit ask: it orchestrates that turn, wide, with no gate check
+    // and even while /orchestrate is off.
+    const swarm = wantsSwarm(e.text)
+    if (!swarm && !(await read($, enabled))) {
+      return next(e)
+    }
+    if (!swarm && !(await shouldOrchestrate($, e.text))) {
       return next(e)
     }
     await update($, active, () => true)
     await update($, workers, () => NO_WORKERS)
     await showStatus($)
-    return next({ ...e, context: [...(e.context ?? []), BRIEF] })
+    return next({ ...e, context: [...(e.context ?? []), swarm ? SWARM_BRIEF : BRIEF] })
   }).catch(($, e, next) => next(e))
 
   // A worker the planner starts while orchestrating: Jev picks its model from its task

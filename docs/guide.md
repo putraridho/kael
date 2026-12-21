@@ -170,6 +170,11 @@ strong model and carried out by Sonnet subagents. Everything else routes as abov
   `claude-fable-5-2` also works). Subagents name their own model, so they pass through.
 - **Cache-safe.** The brief is part of Claude Code's own transcript, so later requests
   carry it unchanged; the gateway never edits a request to orchestrate.
+- **Swarm.** Put the word `swarm` in a prompt ("swarm: rename this field everywhere") to
+  orchestrate that one turn wide. It skips the gateway check and works even while
+  `/orchestrate` is off. The planner gets a brief that splits the work into the smallest
+  independent steps and launches them all at once, then reviews the diffs as usual. Workers
+  are still picked by Jev. "docker swarm" does not count. Only on the Kael model.
 - **Toggle.** `/orchestrate` toggles it for the current session; `/orchestrate on` and
   `/orchestrate off` set it. New sessions start off. The status line shows
   `orchestrate: on`, `orchestrate: off`, or `orchestrating` during a triggered turn.
