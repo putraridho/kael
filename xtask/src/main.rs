@@ -16,6 +16,7 @@ mod move_check;
 mod orch_report;
 mod parity;
 mod provider_eval;
+mod pty_fuzz;
 mod pty_ux;
 mod router_ab;
 mod task_type_accuracy;
@@ -38,6 +39,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "move-check", about: "check that a commit only moves code", run: move_check::main },
     Command { name: "parity", about: "compare the working tree's binaries with a revision", run: parity::main },
     Command { name: "pty", about: "the terminal UX suite: Kael over a real pseudo-terminal", run: pty_ux::main },
+    Command { name: "pty-fuzz", about: "property-based TUI fuzzing over a real pseudo-terminal", run: pty_fuzz::main },
     Command { name: "drive", about: "drive Kael's TUI over a real PTY and print the screen", run: drive::main },
     Command { name: "acp-test", about: "drive the real kael-acp binary as an editor would", run: acp_test::main },
     Command { name: "bench", about: "the audit log's quality metrics", run: bench::main },
