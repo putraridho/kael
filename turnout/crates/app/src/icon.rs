@@ -32,6 +32,7 @@ pub enum Icon {
     More,
     Pin,
     Done,
+    Running,
     Failed,
     NeedsYou,
     PanelRight,
@@ -64,7 +65,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 50] = [
+    pub const ALL: [Icon; 51] = [
         Icon::Plus,
         Icon::Search,
         Icon::Attach,
@@ -87,6 +88,7 @@ impl Icon {
         Icon::More,
         Icon::Pin,
         Icon::Done,
+        Icon::Running,
         Icon::Failed,
         Icon::NeedsYou,
         Icon::PanelRight,
@@ -142,6 +144,7 @@ impl Icon {
             Icon::More => "more",
             Icon::Pin => "pin",
             Icon::Done => "done",
+            Icon::Running => "running",
             Icon::Failed => "failed",
             Icon::NeedsYou => "needs-you",
             Icon::PanelRight => "panel-right",
@@ -197,7 +200,8 @@ impl Icon {
             Icon::PanelLeft => "#######..###..###..######",
             Icon::More => "..........#.#.#..........",
             Icon::Pin => ".###..###.#####..#....#..",
-            Icon::Done => ".........#...#.#.#...#...",
+            Icon::Done => ".........##..#..##.......",
+            Icon::Running => ".......#...###...#.......",
             Icon::Failed => "#...#.#.#...#...#.#.#...#",
             Icon::NeedsYou => "..#....#....#.........#..",
             Icon::PanelRight => "######..###..###..#######",
@@ -265,7 +269,8 @@ const DEEPSEEK: &str = "M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094
 const GROK: &str = "M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815";
 const CODEX: &str = "M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z";
 const OATHBREAKER: &str = "M12 4l7 4v5.5l-3.5-2V10L12 8l-3.5 2v4l3.5 2 3.5-2 3.5 2-7 4-7-4V8l7-4ZM11 10l4 2.25-4 2.25V10Z";
-const NANOGPT: &str = "M4 20V4h3.2l9.6 11.2V4H20v16h-3.2L7.2 8.8V20H4Z";
+/// NanoGPT's iceberg mark: its six facets, traced from the logo on nano-gpt.com into one flat shape.
+const NANOGPT: &str = "M13.96 1.02 18.79 8.49 6.31 12.4 9.53 4.06ZM6.31 13.21 18.79 9.24 12.35 22.98ZM4.58 5.85 7.51 7.05 5.5 12.35 1.25 10.22ZM2.46 11.77 5.33 12.57 5.9 13.5 8.95 19.25ZM16.77 3.78 17.35 3.2 22.12 9.36 19.53 8.61ZM19.59 9.24 22.7 10.62 14.36 20.86Z";
 
 /// The SVG for a glyph: dots of radius 1.5 on a 4-unit grid in a 20-unit box, padded by 20/14.
 pub fn glyph_svg(glyph: &str) -> String {
@@ -289,11 +294,16 @@ pub fn glyph_svg(glyph: &str) -> String {
 }
 
 fn mark_svg(path: &str) -> String {
+    mark_svg_scaled(path, 1.0)
+}
+
+/// A mark grown about the centre of the 24-unit grid, for glyphs drawn smaller than the grid.
+fn mark_svg_scaled(path: &str, scale: f32) -> String {
     let pad = 1.7;
     let side = 24.0 + pad * 2.0;
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}"><path d="{}" fill="black" fill-rule="evenodd" clip-rule="evenodd"/></svg>"#,
-        -pad, -pad, side, side, path
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}"><path transform="translate(12 12) scale({}) translate(-12 -12)" d="{}" fill="black" fill-rule="evenodd" clip-rule="evenodd"/></svg>"#,
+        -pad, -pad, side, side, scale, path
     )
 }
 
@@ -314,7 +324,7 @@ impl AssetSource for Assets {
                 "provider/antigravity.svg" => Some(mark_svg(ANTIGRAVITY)),
                 "provider/deepseek.svg" => Some(mark_svg(DEEPSEEK)),
                 "provider/grok.svg" => Some(mark_svg(GROK)),
-                "provider/oathbreaker.svg" => Some(mark_svg(OATHBREAKER)),
+                "provider/oathbreaker.svg" => Some(mark_svg_scaled(OATHBREAKER, 1.5)),
                 "provider/nanogpt.svg" => Some(mark_svg(NANOGPT)),
                 _ => None,
             }

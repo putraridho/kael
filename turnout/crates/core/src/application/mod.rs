@@ -107,6 +107,31 @@ pub struct PlanRow {
     pub other: Option<PlanWindow>,
 }
 
+impl PlanRow {
+    /// The reading as it stands at `now_ms`. A window whose reset time has passed says nothing
+    /// about now (its share is from before the reset), so it is left out, and the plan's other
+    /// window takes its place. `None` when no window is current. A window with no reset time
+    /// is always current.
+    #[must_use]
+    pub fn as_of(&self, now_ms: u64) -> Option<PlanRow> {
+        let current = |resets: Option<u64>| resets.is_none_or(|at| at > now_ms);
+        let other = self.other.clone().filter(|o| current(o.resets_ms));
+        if current(self.resets_ms) {
+            return Some(PlanRow {
+                other,
+                ..self.clone()
+            });
+        }
+        other.map(|o| PlanRow {
+            provider: self.provider.clone(),
+            window: o.window,
+            used: o.used,
+            resets_ms: o.resets_ms,
+            other: None,
+        })
+    }
+}
+
 /// Something the engine tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
@@ -176,5 +201,55 @@ pub trait HistoryPort {
     /// read, so the list can look often and reload only when it changed.
     fn stamp(&self) -> u64 {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(resets_ms: Option<u64>, other: Option<PlanWindow>) -> PlanRow {
+        PlanRow {
+            provider: "Codex".into(),
+            window: "5h".into(),
+            used: 13,
+            resets_ms,
+            other,
+        }
+    }
+
+    fn week(resets_ms: Option<u64>) -> PlanWindow {
+        PlanWindow {
+            window: "7d".into(),
+            used: 40,
+            resets_ms,
+        }
+    }
+
+    #[test]
+    fn a_window_that_has_reset_is_left_out() {
+        assert_eq!(row(Some(1_000), None).as_of(2_000), None);
+        assert_eq!(
+            row(Some(3_000), None).as_of(2_000),
+            Some(row(Some(3_000), None))
+        );
+        assert_eq!(
+            row(None, None).as_of(2_000),
+            Some(row(None, None)),
+            "no reset time: current"
+        );
+    }
+
+    #[test]
+    fn the_other_window_stays_or_takes_over() {
+        assert_eq!(
+            row(Some(3_000), Some(week(Some(1_000)))).as_of(2_000),
+            Some(row(Some(3_000), None))
+        );
+        let took_over = row(Some(1_000), Some(week(Some(9_000)))).as_of(2_000);
+        assert_eq!(
+            took_over.map(|r| (r.window, r.used, r.other)),
+            Some(("7d".into(), 40, None))
+        );
     }
 }

@@ -1,7 +1,38 @@
 # Turnout changelog
 
-Turnout is jev-code in a desktop window. It uses jev-code's engine, sessions, sign-ins and
-settings, so the terminal and the window work on the same things.
+Turnout is Kael (formerly jev-code) in a desktop window. It uses Kael's engine, sessions,
+sign-ins and settings, so the terminal and the window work on the same things.
+
+## Unreleased
+
+- **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
+  included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
+  step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
+  A failed step's words no longer turn orange; its last output lines sit under it in the same
+  mono text instead of a bordered box, without the "Command exited" and "Command output:"
+  headings, and its last line is red until the AI moves past it. The list has one expand control
+  at a time: the folded row opens it, and "Fold steps" closes it.
+- **Calmer turns.** An answer coming in now eases onto the screen a few characters a frame, its
+  newest words fading in, instead of landing in bursts. The conversation glides down to the newest
+  line instead of jumping a line at a time, new steps fade in, and the caret no longer pops in and
+  out as its own block. A step that starts and ends at once no longer flips the steps header for a
+  single frame, and what the AI says after a step starts its own paragraph instead of running on
+  from the sentence before. Settings > Appearance > Motion: Reduced shows everything at once with no
+  fading or gliding.
+- **A streaming line cut off inside a marker shows its words.** While an answer streams, a last
+  line that stops inside bold text, code or a link (`**[QAD-204](https://lin`) shows the words
+  so far, formatted, instead of the half-written marks.
+- **Quieter steps.** The "auto-allowed" lines that repeated each tool call's whole input (a JSON
+  object or a whole Python script) are gone, since the step list shows the call. A call to a
+  connected tool reads as "Use linear · list_issues" when the engine names the server and tool,
+  and a long script shows on one line. A failed step the AI then moved past keeps only its last
+  line, in grey, and the "1 failed" count turns grey with it.
+- **Says Kael, not jev-code.** The new-session card, settings, the session menu and the
+  installers' descriptions use the new name, and "Open in terminal" runs `kael -c`.
+- **Plan use is never from before a reset.** A plan reading whose window has reset since it came
+  in (which showed as "resets now" beside an old share) is left out, and Turnout asks the engine
+  for its freshest reading. The Cost fold shows the tokens spent ("48k tokens") instead of the
+  time, which read like a cost.
 
 ## 0.1.0
 

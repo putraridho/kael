@@ -1,5 +1,5 @@
 //! The answer's text as blocks: paragraphs with inline marks, list items, quotes, headings,
-//! tables, images and fenced code. Only what jev-code's models write; everything else shows as
+//! tables, images and fenced code. Only what Kael's models write; everything else shows as
 //! plain text.
 
 use std::ops::Range;
@@ -248,6 +248,145 @@ fn parse_image_line(line: &str) -> Option<(String, String)> {
     let after = rest[mid + 2..].strip_suffix(')')?;
     let src = after.split_whitespace().next()?.trim().to_owned();
     (!src.is_empty()).then_some((alt, src))
+}
+
+/// The last words of a line still coming in, in bands that grow fainter toward the end, so new
+/// text arrives gently instead of popping in: (bytes, alpha) from the oldest band to the newest.
+pub fn fading_tail(text: &str) -> Vec<(Range<usize>, f32)> {
+    const BAND: usize = 6;
+    const ALPHAS: [f32; 3] = [0.75, 0.5, 0.25];
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let n = starts.len();
+    let at = |chars_from_end: usize| {
+        n.checked_sub(chars_from_end)
+            .and_then(|i| starts.get(i).copied())
+            .unwrap_or(0)
+    };
+    ALPHAS
+        .iter()
+        .enumerate()
+        .map(|(k, alpha)| {
+            let from = at(BAND * (ALPHAS.len() - k));
+            let to = if k + 1 == ALPHAS.len() {
+                text.len()
+            } else {
+                at(BAND * (ALPHAS.len() - k - 1))
+            };
+            (from..to, *alpha)
+        })
+        .filter(|(r, _)| !r.is_empty())
+        .collect()
+}
+
+/// An answer still streaming, with its last line's open markers closed for now: an open
+/// `**`, `*`, `~~` or `` ` `` is closed at the end, a link whose address is still coming shows
+/// its label, and a marker the model has only started (`**` or `[` at the very end) is held back
+/// until its words come. Only the last line changes, and nothing inside an open fence: an
+/// answer that has finished is read as written.
+pub fn closed_for_now(text: &str) -> String {
+    let fences = text
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("```") || t.starts_with("~~~")
+        })
+        .count();
+    let start = text.rfind('\n').map_or(0, |i| i + 1);
+    if fences % 2 == 1 {
+        return text.to_owned();
+    }
+    let (before, last) = text.split_at(start);
+    let last = last.trim_end_matches(['*', '~', '`', '[', '_']);
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Open {
+        Code,
+        Bold,
+        Italic,
+        Strike,
+        /// A `[` at this byte, its label not closed yet.
+        Label(usize),
+        /// A label closed at `]` (its `[` at the first byte) whose `(address` is coming.
+        Address(usize, usize),
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let bytes = last.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &last[i..];
+        let next_is_word = |w: usize| rest[w..].starts_with(|c: char| !c.is_whitespace());
+        let step = match (open.last().copied(), bytes[i]) {
+            (Some(Open::Code), b'`') => {
+                open.pop();
+                1
+            }
+            (Some(Open::Code), _) => 1,
+            (Some(Open::Address(..)), b')') => {
+                open.pop();
+                1
+            }
+            (Some(Open::Address(..)), _) => 1,
+            (_, b'`') => {
+                open.push(Open::Code);
+                1
+            }
+            (_, b'[') => {
+                open.push(Open::Label(i));
+                1
+            }
+            (Some(Open::Label(at)), b']') => {
+                open.pop();
+                if rest.starts_with("](") {
+                    open.push(Open::Address(at, i));
+                    2
+                } else {
+                    1
+                }
+            }
+            (top, b'*' | b'~') => {
+                let c = bytes[i];
+                let double = bytes.get(i + 1) == Some(&c);
+                let mark = match (c, double) {
+                    (b'~', true) => Some(Open::Strike),
+                    (b'*', true) => Some(Open::Bold),
+                    (b'*', false) => Some(Open::Italic),
+                    _ => None,
+                };
+                let width = if double { 2 } else { 1 };
+                match mark {
+                    Some(m) if top == Some(m) => {
+                        open.pop();
+                    }
+                    Some(m) if next_is_word(width) && !open.contains(&m) => open.push(m),
+                    _ => {}
+                }
+                width
+            }
+            _ => rest.chars().next().map_or(1, char::len_utf8),
+        };
+        i += step;
+    }
+    // A link whose address is still coming: its label alone, without the brackets.
+    let mut shown = last.to_owned();
+    if let Some(cut) = open.iter().position(|o| matches!(o, Open::Label(_) | Open::Address(..))) {
+        let (at, end) = match open[cut] {
+            Open::Label(at) => (at, shown.len()),
+            Open::Address(at, close) => (at, close),
+            _ => (shown.len(), shown.len()),
+        };
+        shown = format!("{}{}", &shown[..at], &shown[at + 1..end]);
+        open.truncate(cut);
+    }
+    for o in open.iter().rev() {
+        shown.push_str(match o {
+            Open::Code => "`",
+            Open::Bold => "**",
+            Open::Italic => "*",
+            Open::Strike => "~~",
+            Open::Label(_) | Open::Address(..) => "",
+        });
+    }
+    format!("{before}{shown}")
 }
 
 /// Takes out the `code`, **bold**, *italic*, ~~strike~~ and `[label](url)` markers, noting where
@@ -672,5 +811,44 @@ mod tests {
             }
             other => panic!("expected para, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_line_cut_off_while_streaming_shows_its_words_not_its_marks() {
+        let shown = |t: &str| inline(&closed_for_now(t));
+        let cut = shown("**[QAD-204](https://linear");
+        assert_eq!(cut.text, "QAD-204");
+        assert!(cut.marks.contains(&(0..7, Mark::Bold)), "{:?}", cut.marks);
+        assert_eq!(shown("Done: **half").text, "Done: half");
+        assert_eq!(shown("See [QAD-204").text, "See QAD-204");
+        assert_eq!(shown("Then *(Product").text, "Then (Product");
+        assert_eq!(shown("Run `cargo te").text, "Run cargo te");
+        assert_eq!(shown("Almost **").text, "Almost ");
+        assert_eq!(shown("2 ** 3 is 8").text, "2 ** 3 is 8");
+    }
+
+    #[test]
+    fn only_the_last_line_is_closed_and_never_inside_a_fence() {
+        assert_eq!(closed_for_now("**open\nnext"), "**open\nnext");
+        assert_eq!(closed_for_now("```\nlet a = **b"), "```\nlet a = **b");
+        assert_eq!(
+            closed_for_now("**[A](https://a.b)** and **[B](https://li"),
+            "**[A](https://a.b)** and **B**"
+        );
+    }
+
+    #[test]
+    fn the_newest_words_fade_in_bands_that_never_overlap() {
+        let text = "Here are all the tickets assigned to you";
+        let bands = fading_tail(text);
+        assert_eq!(bands.len(), 3);
+        assert_eq!(bands.last().map(|(r, _)| r.end), Some(text.len()));
+        for w in bands.windows(2) {
+            assert_eq!(w[0].0.end, w[1].0.start);
+            assert!(w[0].1 > w[1].1, "fainter toward the end");
+        }
+        let short = fading_tail("Hé!");
+        assert_eq!(short, vec![(0..4, 0.25)]);
+        assert!(fading_tail("").is_empty());
     }
 }
