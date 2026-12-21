@@ -40,12 +40,15 @@ pub fn new_private_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// already, a symlink included, so a folder another user made in its place is never used.
 /// The folders above it must exist.
 pub fn new_private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     builder.create(path)
 }
 
