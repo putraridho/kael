@@ -20,7 +20,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
-use turnout_core::domain::transcript::reveal_step;
+use turnout_core::domain::transcript::{reveal_step, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::input::{FieldEvent, Height, TextArea};
@@ -189,8 +189,11 @@ pub struct Workspace {
     /// Turns whose switch details are open.
     pub(crate) open_switches: HashSet<usize>,
     pub(crate) picks: Option<Picks>,
-    /// The diff the changes view shows, once read.
+    /// The git diff of the files the session's turns edited, once read: the changes view
+    /// shows it, and the changed-line counts come from it.
     pub(crate) diffs: Option<turnout_core::infrastructure::diff::Diffs>,
+    /// Which read of the diff is the latest; an older one that ends later is dropped.
+    pub(crate) diffs_asked: u64,
     /// Files whose whole diff is showing.
     pub(crate) diff_open: HashSet<String>,
     /// Cached remote images downloaded for inline Markdown rendering.
@@ -341,6 +344,7 @@ impl Workspace {
             picks: None,
             page: 0,
             diffs: None,
+            diffs_asked: 0,
             diff_open: HashSet::new(),
             image_cache: Arc::new(Mutex::new(HashMap::new())),
             notice: None,
@@ -413,15 +417,10 @@ impl Workspace {
                 title,
                 folder,
                 turns,
+                context,
             } => {
                 let keep = std::mem::take(&mut self.session);
-                self.session = Session {
-                    key,
-                    title,
-                    folder,
-                    turns,
-                    ..Session::new("")
-                };
+                self.session = Session::reopened(key, title, folder, turns, context);
                 self.session.mode = keep.mode;
                 self.session.pick = keep.pick;
                 self.session.effort = keep.effort;
@@ -431,8 +430,11 @@ impl Workspace {
                 self.open_steps.clear();
                 self.open_switches.clear();
                 self.scroll.scroll_to_bottom();
+                self.diffs = None;
+                self.refresh_diffs(cx);
             }
             Update::Turn(event) => {
+                let ended = matches!(event, TurnEvent::Ended(_));
                 if let Some(next) = self.session.apply(event, now) {
                     self.host.send(Command::Send {
                         text: next,
@@ -442,6 +444,9 @@ impl Workspace {
                 }
                 if !self.session.busy() {
                     self._tick = None;
+                }
+                if ended {
+                    self.refresh_diffs(cx);
                 }
                 self.follow();
             }
@@ -484,13 +489,17 @@ impl Workspace {
             }
             Update::Plans(p) => self.plans = p,
             Update::Models(m) => self.models = m,
-            Update::Undone(line) => self.notice = Some(line),
+            Update::Undone(line) => {
+                self.notice = Some(line);
+                self.refresh_diffs(cx);
+            }
             Update::Problem(line) => self.notice = Some(line),
             Update::Compacted { turns } => {
                 let summary = self.session.turns.pop();
                 self.session.turns = summary.into_iter().collect();
                 self.session.key = None;
                 self.session.context = None;
+                self.refresh_diffs(cx);
                 let noun = if turns == 1 { "turn" } else { "turns" };
                 self.notice = Some(format!(
                     "Compacted {turns} {noun}. Your next message starts a fresh session from this summary."
@@ -510,6 +519,7 @@ impl Workspace {
             }
             Update::Followed { turns, place } => {
                 self.session.followed(turns, place);
+                self.refresh_diffs(cx);
                 self.reload_saved(cx);
                 self.follow();
             }
@@ -1356,8 +1366,28 @@ impl Workspace {
             )
     }
 
-    /// Every file the session's turns changed, summed per path.
+    /// Every file the session's turns changed, with its lines added and removed. Where the
+    /// folder is in git these are its diff against the last commit, read in the background
+    /// ([`Workspace::refresh_diffs`]): a file put back as it was drops out, and an edit made
+    /// again isn't counted twice. Until the diff is read, and outside git, the turns' own edit
+    /// counts, summed per path.
     pub(crate) fn changed_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
+        use turnout_core::infrastructure::diff::Diffs;
+        if let Some(Diffs::Files(files)) = &self.diffs {
+            return files
+                .iter()
+                .map(|f| turnout_core::domain::transcript::Edit {
+                    path: f.path.clone(),
+                    added: f.added,
+                    removed: f.removed,
+                })
+                .collect();
+        }
+        self.edited_files()
+    }
+
+    /// The files the session's turns edited, each once, with the edits' counts summed.
+    pub(crate) fn edited_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
         let mut out: Vec<turnout_core::domain::transcript::Edit> = Vec::new();
         for edit in self.session.turns.iter().flat_map(|t| t.files()) {
             match out.iter_mut().find(|e| e.path == edit.path) {

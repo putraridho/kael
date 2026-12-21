@@ -190,16 +190,18 @@ impl Host {
             .as_deref()
             .and_then(|k| engine::saved_chat(Path::new(k)))
             .map_or_else(|| "New session".to_owned(), |c| c.title);
-        let turns = engine::saved_turns(&eng)
+        let saved: Vec<engine::SavedTurn> = engine::saved_turns(&eng)
             .into_iter()
             .filter(|t| !t.note)
-            .map(saved_turn)
             .collect();
+        let context = estimated_context(&eng, saved.last());
+        let turns = saved.into_iter().map(saved_turn).collect();
         self.tell(Update::Opened {
             key: resume,
             title,
             folder,
             turns,
+            context,
         });
         self.tell(Update::Providers(providers(&eng)));
         self.tell(Update::Plans(plans(&eng)));
@@ -770,26 +772,35 @@ fn percent(share: f64) -> u8 {
     pct
 }
 
+/// How full the context of a reopened session is, before any turn here reports it: the
+/// engine's estimate of the saved conversation, against the window of the model `last` ran
+/// on. `None` with no saved turn or a model the catalog doesn't know.
+fn estimated_context(eng: &engine::Engine, last: Option<&engine::SavedTurn>) -> Option<(u64, u64)> {
+    let last = last?;
+    let window = engine::model_context_window(last.provider, &last.model)?;
+    let used = u64::try_from(eng.sessions.context_tokens_estimate()).unwrap_or(u64::MAX);
+    Some((used, window))
+}
+
+/// A turn the session saved, as the window shows it: each step named by its tool summary, as
+/// it was named while it ran, with what a failed step returned under it. A turn the person
+/// stopped reads as stopped, with the answer it had been writing gone (only the engine's note
+/// that it was stopped was kept). When and how long are unknown for turns saved before the
+/// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
     let steps = t
-        .shown
-        .steps
+        .tools
         .iter()
-        .map(|s| Step {
-            label: s.preview.clone(),
-            state: if s.ok == Some(false) {
-                StepState::Failed
-            } else {
-                StepState::Done
-            },
-            output: String::new(),
-            edit: s.edit.as_ref().map(|e| Edit {
-                path: e.path.clone(),
-                added: e.counts.1,
-                removed: e.counts.0,
-            }),
-        })
+        .enumerate()
+        .map(|(i, summary)| saved_step(summary, t.shown.steps.get(i)))
         .collect();
+    let end = if t.stopped {
+        TurnEnd::Stopped
+    } else if t.ok {
+        TurnEnd::Done
+    } else {
+        TurnEnd::Failed(String::new())
+    };
     Turn {
         prompt: t.prompt,
         attachments: vec![],
@@ -804,15 +815,35 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         thinking: false,
         reasoning: String::new(),
         steps,
-        answer: t.reply,
-        end: Some(if t.ok {
-            TurnEnd::Done
-        } else {
-            TurnEnd::Failed(String::new())
-        }),
+        answer: if t.stopped { String::new() } else { t.reply },
+        end: Some(end),
         asked_ms: t.shown.asked_ms,
         took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
         typed_in: None,
+        attempt_from: 0,
+    }
+}
+
+/// One saved step: `summary` names it, as [`TurnEvent::StepStarted`] did while it ran; `shown`
+/// is what came of it, when the engine kept that.
+fn saved_step(summary: &str, shown: Option<&engine::ShownStep>) -> Step {
+    let failed = shown.is_some_and(|s| s.ok == Some(false));
+    Step {
+        label: summary.to_owned(),
+        state: if failed {
+            StepState::Failed
+        } else {
+            StepState::Done
+        },
+        output: shown
+            .filter(|_| failed)
+            .map(|s| s.preview.clone())
+            .unwrap_or_default(),
+        edit: shown.and_then(|s| s.edit.as_ref()).map(|e| Edit {
+            path: e.path.clone(),
+            added: e.counts.1,
+            removed: e.counts.0,
+        }),
     }
 }
 
@@ -983,6 +1014,8 @@ impl engine::Ui for TurnoutUi {
     }
 
     fn failover(&mut self, f: &engine::Failover) {
+        // The next model's answer is new text: take its whole text too when it streams none.
+        self.answering = false;
         let (what, how) = failure_words(f.kind);
         self.turn(TurnEvent::Switched(Switch {
             from: provider_name(f.provider.as_str()),
@@ -1234,6 +1267,84 @@ mod tests {
         );
         assert!(!state.join("asks/78-1.answer.json").exists());
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    fn saved(tools: &[&str], steps: Vec<engine::ShownStep>, ok: bool, stopped: bool) -> engine::SavedTurn {
+        engine::SavedTurn {
+            prompt: "fix it".into(),
+            provider: engine::ProviderId::Claude,
+            model: "claude-sonnet-5-5".into(),
+            reply: "Fixed.".into(),
+            tools: tools.iter().map(|t| (*t).to_owned()).collect(),
+            ok,
+            shown: engine::TurnShown {
+                steps,
+                ..engine::TurnShown::default()
+            },
+            note: false,
+            stopped,
+        }
+    }
+
+    #[test]
+    fn saved_steps_are_named_as_they_were_while_they_ran() {
+        let steps = vec![
+            engine::ShownStep {
+                ok: Some(true),
+                preview: "1\tuse crate::token;".into(),
+                edit: None,
+            },
+            engine::ShownStep {
+                ok: Some(false),
+                preview: "Exit code 101\nerror[E0425]".into(),
+                edit: None,
+            },
+            engine::ShownStep {
+                ok: Some(true),
+                preview: "The file a.txt has been updated.".into(),
+                edit: Some(engine::ShownEdit {
+                    path: "/w/a.txt".into(),
+                    counts: (1, 3),
+                    ..engine::ShownEdit::default()
+                }),
+            },
+        ];
+        let turn = saved_turn(saved(
+            &["Read /w/src/lib.rs", "Bash cargo test", "Edit /w/a.txt", "Bash ls"],
+            steps,
+            true,
+            false,
+        ));
+        let rows: Vec<(&str, StepState, &str)> = turn
+            .steps
+            .iter()
+            .map(|s| (s.label.as_str(), s.state, s.output.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Read /w/src/lib.rs", StepState::Done, ""),
+                ("Bash cargo test", StepState::Failed, "Exit code 101\nerror[E0425]"),
+                ("Edit /w/a.txt", StepState::Done, ""),
+                // A step whose outcome wasn't kept still shows, named.
+                ("Bash ls", StepState::Done, ""),
+            ]
+        );
+        let edit = turn.steps[2].edit.as_ref().map(|e| (e.added, e.removed));
+        assert_eq!(edit, Some((3, 1)));
+        assert_eq!(turn.end, Some(TurnEnd::Done));
+        // Times the engine never kept stay unknown.
+        assert_eq!((turn.asked_ms, turn.took_ms), (0, None));
+    }
+
+    #[test]
+    fn a_stopped_turn_reopens_as_stopped_not_failed() {
+        let turn = saved_turn(saved(&[], vec![], false, true));
+        assert_eq!(turn.end, Some(TurnEnd::Stopped));
+        assert_eq!(turn.answer, "", "the engine's note for the models isn't an answer");
+        let failed = saved_turn(saved(&[], vec![], false, false));
+        assert_eq!(failed.end, Some(TurnEnd::Failed(String::new())));
+        assert_eq!(failed.answer, "Fixed.");
     }
 
     #[test]
