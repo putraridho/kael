@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.64.0
+
+Swarm mode via `delegate_mcp`, worker mailbox messaging, and per-attempt token reporting.
+
 - **Workers can message each other and the planner.** The delegate server has three new tools: `send_message(to, text)` (to `planner` or a worker such as `w2`; it returns at once and does not wait for a reply), `read_messages()` and `peers()`. Messages go through the background process and are kept in a log the planner can read, and `wait` tells the planner of them; they are up to 8 KB, at most 20 per sender and 60 for the whole team per conversation, are shown as another agent's words and not the user's instruction, and get the same secret scan and privacy policy as briefs. Messaging is off unless the planner's brief enables it (a swarm, or parts that share files), so small tasks do not pay for it; it is an experiment, and works with workers on Claude Code and Codex, and on other CLIs where they take an MCP server.
 - **The word `swarm` in a prompt orchestrates that turn wide through `delegate_mcp` with worker messaging.** In both `kael` (across any MCP-capable provider, not just Claude Code) and `kael-claude`, a prompt that says `swarm` ("swarm: rename this field everywhere") skips the multi-part gate and works even while `/orchestrate` is off (Plan mode still stays read-only). The planner attaches `delegate_mcp` and fans out into the smallest independent steps in parallel with `messaging: true` so workers can coordinate through the mailbox (`send_message`, `read_messages`, `peers`), then reviews and merges the diffs as usual; `kael-claude` falls back to the built-in `Agent` tool only when `kael-delegate-mcp` is not attached. Jev still picks each worker's model, and "docker swarm" does not count.
 - **`kael -p --output-format json` reports the tokens of every attempt.** Its `usage` field has only the model that ended the turn, so a turn that failed over to another provider looked cheaper than it was. A new `attempts_usage` list gives each attempt's provider, model and tokens, failed ones included.

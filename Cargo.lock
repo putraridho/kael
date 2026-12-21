@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "kael"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "kael-acp"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-embed",
  "serde",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "kael-approval"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-shared",
  "kael-testkit",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "kael-backend"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "indexmap",
  "kael-approval",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "kael-calibration"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-testkit",
  "tokio",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "kael-catalog"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-shared",
  "kael-testkit",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "kael-changes"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-shared",
  "kael-testkit",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "kael-chat"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "anyhow",
  "kael-catalog",
@@ -963,14 +963,14 @@ dependencies = [
 
 [[package]]
 name = "kael-checks"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "regex",
 ]
 
 [[package]]
 name = "kael-doctor"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-judgment",
  "kael-providers",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "kael-embed"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-approval",
  "kael-backend",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "kael-gateway"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "kael-judgment"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "anyhow",
  "image",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "kael-orchestration"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "anyhow",
  "kael-backend",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "kael-providers"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-backend",
  "kael-catalog",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "kael-routing"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-catalog",
  "kael-judgment",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "kael-session"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-backend",
  "kael-shared",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "kael-shared"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "kael-testkit",
  "libc",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "kael-testkit"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "kael-tui"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "crossterm",
  "futures-util",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "kael-turn"
-version = "1.63.0"
+version = "1.64.0"
 dependencies = [
  "anyhow",
  "image",
