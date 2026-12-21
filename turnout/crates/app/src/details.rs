@@ -245,6 +245,7 @@ impl Workspace {
         if !files.is_empty() {
             let mut list = div();
             for (i, f) in files.iter().enumerate() {
+                let path = relative_path(&self.session.folder, &f.path);
                 list = list.child(
                     div()
                         .id(("details-file", i))
@@ -255,7 +256,15 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|s| s.text_color(Palette::text()))
                         .child(Icon::File.view(t.icon(), Palette::muted()))
-                        .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
+                                .child(path),
+                        )
                         .child(counts(f.added, f.removed, t))
                         .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx))),
                 );
@@ -359,6 +368,16 @@ fn window_label(raw: &str) -> String {
     }
 }
 
+/// `path` relative to `folder` when inside it, else `~`-shortened or as-is.
+pub(crate) fn relative_path(folder: &str, path: &str) -> String {
+    std::path::Path::new(path)
+        .strip_prefix(folder)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| crate::sessions::tilde(path))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -377,5 +396,21 @@ mod tests {
         assert_eq!(super::window_label("300m"), "5h");
         assert!(super::window_minutes("five_hour") < super::window_minutes("seven_day"));
         assert!(super::window_minutes("seven_day") < super::window_minutes("43200m"));
+    }
+
+    #[test]
+    fn relative_path_strips_session_folder() {
+        assert_eq!(
+            super::relative_path("/Users/a/proj", "/Users/a/proj/src/main.rs"),
+            "src/main.rs"
+        );
+        assert_eq!(
+            super::relative_path("/Users/a/proj", "src/main.rs"),
+            "src/main.rs"
+        );
+        assert_eq!(
+            super::relative_path("/Users/a/proj", "/other/dir/file.rs"),
+            "/other/dir/file.rs"
+        );
     }
 }

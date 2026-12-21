@@ -177,10 +177,15 @@ impl Workspace {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_start()
                                     .font_family(face::MONO)
                                     .text_size(t.mono())
-                                    .child(f.path.clone()),
+                                    .child(crate::details::relative_path(
+                                        &self.session.folder,
+                                        &f.path,
+                                    )),
                             )
                             .child(counts(f.added, f.removed, t)),
                     );
@@ -224,10 +229,15 @@ impl Workspace {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start()
                     .font_family(face::MONO)
                     .text_size(t.mono())
-                    .child(d.path.clone()),
+                    .child(crate::details::relative_path(
+                        &self.session.folder,
+                        &d.path,
+                    )),
             );
         if d.new_file {
             head = head.child(tag("new", Palette::added().into(), t));
