@@ -71,6 +71,7 @@ impl EngineHost {
             host.engine.clone(),
             host.updates.clone(),
             host.waits.clone(),
+            host.kept.clone(),
         ));
         runtime.spawn(host.run(inbox));
         (Self { commands }, outbox)
@@ -116,6 +117,10 @@ struct Host {
     questions: bool,
     /// A `/compact` summary, sent ahead of the next message.
     carry: Shared<Option<String>>,
+    /// The kept choices as last read or written here. Held while they're written, so that the
+    /// look for the terminal's changes never reads them half written, nor takes the window's
+    /// own for the terminal's.
+    kept: Shared<Option<Steer>>,
 }
 
 /// Whether `command` starts a turn, which Stop must be able to stop.
@@ -135,6 +140,7 @@ impl Host {
             cancel: Arc::default(),
             questions,
             carry: Arc::default(),
+            kept: Arc::default(),
         }
     }
 
@@ -147,7 +153,7 @@ impl Host {
             match command {
                 Command::Keep(steer) => {
                     if let Some(state) = engine::state_dir() {
-                        prefs::keep(&state, &steer);
+                        keep_steer(&self.kept, &state, &steer);
                     }
                 }
                 Command::Stop => {
@@ -635,22 +641,39 @@ fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
 /// How often Turnout looks at the session in the other program.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Keeps `steer` for the next session, noting it as known.
+fn keep_steer(kept: &Shared<Option<Steer>>, state: &Path, steer: &Steer) {
+    let mut kept = lock(kept);
+    prefs::keep(state, steer);
+    *kept = Some(prefs::load(state));
+}
+
+/// The kept choices, when something other than this window changed them since the last look (or
+/// on the first one).
+fn steer_changed(kept: &Shared<Option<Steer>>, state: &Path) -> Option<Steer> {
+    let mut kept = lock(kept);
+    let now = prefs::load(state);
+    if kept.as_ref() == Some(&now) {
+        return None;
+    }
+    *kept = Some(now.clone());
+    Some(now)
+}
+
 /// While no turn runs here: says which session this window holds, takes in the turns the
 /// terminal saved into it, and tells the window where else it is open and what runs there.
 async fn watch_elsewhere(
     slot: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
+    kept: Shared<Option<Steer>>,
 ) {
     let mut last: Option<Elsewhere> = None;
     let mut relayed = Relayed::default();
-    let mut kept: Option<Steer> = None;
     loop {
         if let Some(state) = engine::state_dir() {
-            let now = prefs::load(&state);
-            if kept.as_ref() != Some(&now) {
-                let _ = updates.send(Update::Steer(now.clone()));
-                kept = Some(now);
+            if let Some(now) = steer_changed(&kept, &state) {
+                let _ = updates.send(Update::Steer(now));
             }
         }
         tokio::time::sleep(LOOK_EVERY).await;
@@ -2130,6 +2153,29 @@ mod tests {
         assert_eq!(percent(0.624), 62);
         assert_eq!(percent(1.7), 100);
         assert_eq!(percent(-0.2), 0);
+    }
+
+    #[test]
+    fn the_windows_own_choices_dont_come_back_as_the_terminals() {
+        let state = std::env::temp_dir().join(format!("turnout-kept-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&state);
+        let kept: Shared<Option<Steer>> = Arc::default();
+        assert!(
+            steer_changed(&kept, &state).is_some(),
+            "the first look says what is kept"
+        );
+        let mut steer = prefs::load(&state);
+        steer.mode = crate::domain::session::Mode::Plan;
+        keep_steer(&kept, &state, &steer);
+        assert_eq!(steer_changed(&kept, &state), None, "kept here");
+        steer.mode = crate::domain::session::Mode::Edit;
+        prefs::keep(&state, &steer);
+        assert_eq!(
+            steer_changed(&kept, &state),
+            Some(steer),
+            "changed in the terminal"
+        );
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
