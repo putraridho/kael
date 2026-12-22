@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, ScrollHandle, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -19,7 +19,7 @@ use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::session::{Conversation, Session};
-use turnout_core::domain::transcript::{TurnEnd, TurnEvent};
+use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::drafts::{Drafts, Slot};
@@ -497,7 +497,6 @@ impl Workspace {
         self.selection_menu = None;
         self.selection_pointer = None;
         self.over.clear();
-        self.step_since = None;
         self.arrive(was, touched, cx);
         chat
     }
@@ -510,6 +509,11 @@ impl Workspace {
         let running = last.filter(|_| self.session.busy());
         self.watched = running.map(|at| (at, self.session.turns[at].asked_ms));
         self.reveal = running.map(|at| Reveal::new(at, self.session.turns[at].answer.len()));
+        self.step_since = running.and_then(|at| {
+            let steps = &self.session.turns[at].steps;
+            let step = steps.iter().rposition(|s| s.state == StepState::Running)?;
+            Some((at, step, Instant::now().checked_sub(Duration::from_secs(1))?))
+        });
         // A click under way when a card came into view isn't an answer to it.
         let now = now_ms();
         if let Some(approval) = &mut self.session.approval {

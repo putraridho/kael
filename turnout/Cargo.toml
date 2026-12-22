@@ -17,7 +17,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["x11", "wayland", "font-kit", "runtime_shaders"] }
 kael-embed = { path = "../crates/embed" }
 turnout-core = { path = "crates/core" }
-tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "macros", "time"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "sync", "macros", "time", "signal"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 

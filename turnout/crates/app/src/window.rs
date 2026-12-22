@@ -408,6 +408,11 @@ impl Workspace {
             folder: folder.clone(),
             resume: None,
         });
+        // Closing the only window quits, by the way that lets running turns end first.
+        window.on_window_should_close(cx, |_, cx| {
+            cx.quit();
+            false
+        });
         let mut session = Session::new(folder);
         session.starting = true;
         let mut this = Self {
@@ -1662,8 +1667,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TextSmaller, _, cx| {
                 this.set_text_size(Self::t(cx).size.smaller(), cx)
             }))
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
-                window.remove_window();
+            .on_action(cx.listener(|_, _: &CloseWindow, _, cx| {
+                cx.quit();
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| {
                 cx.quit();
