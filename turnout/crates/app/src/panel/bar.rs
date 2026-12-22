@@ -51,7 +51,6 @@ impl Workspace {
                     ),
             ),
             Some(Bar::Done { text, undo }) => {
-                let undo = undo.clone();
                 (
                     "said",
                     foot(t).child(
@@ -60,15 +59,14 @@ impl Workspace {
                             .items_center()
                             .gap(t.len(8.0))
                             .child(line(text.clone(), t))
-                            .when_some(undo, |d, undo| {
+                            .when(undo.is_some(), |d| {
                                 d.child(
                                     Button::new("undo-archive", "Undo")
                                         .kind(Kind::Secondary)
                                         .render(t)
                                         .track_focus(&p.undo)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.undo_archive(undo.clone(), cx);
-                                            this.back_to_list(window, cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.undo_offered(window, cx);
                                         })),
                                 )
                             }),

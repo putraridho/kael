@@ -7,7 +7,7 @@ use gpui::{Context, Pixels, Point, Window};
 use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::{SessionMark, SessionRow};
 use turnout_core::domain::sidebar::say::Asked;
-use turnout_core::domain::sidebar::ChatLine;
+use turnout_core::domain::sidebar::{ChatLine, LineId};
 
 use super::{Bar, Undo};
 use crate::window::Workspace;
@@ -97,8 +97,15 @@ impl Workspace {
     /// Undoes what the panel offers to at its foot.
     pub(super) fn undo_offered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Bar::Done { undo: Some(undo), .. }) = &self.panel.bar {
-            self.undo_archive(undo.clone(), cx);
+            let undo = undo.clone();
+            let back = undo.keys.first().cloned().map(LineId::Chat);
+            self.undo_archive(undo, cx);
             self.back_to_list(window, cx);
+            if window.last_input_was_keyboard() && back.is_some() {
+                let pane = self.panel.pane_mut();
+                pane.at.clone_from(&back);
+                pane.reveal = back;
+            }
         }
     }
 

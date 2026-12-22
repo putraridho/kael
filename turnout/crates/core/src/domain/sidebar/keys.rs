@@ -46,7 +46,9 @@ pub fn folder_above(lines: &[Line], at: &LineId) -> Option<LineId> {
 }
 
 /// Where the keyboard is once the list changed from `old` to `new`: on the same line, on the
-/// same chat under the name it got when it was saved, or else on what took its place.
+/// same chat under the name it got when it was saved, or else on what took its place. From a
+/// chat that is another of its group, the one before when it was the last, so chats can be put
+/// away one after the other.
 pub fn keep(old: &[Line], new: &[Line], at: &LineId) -> Option<LineId> {
     if new.iter().any(|l| l.id() == *at) {
         return Some(at.clone());
@@ -62,7 +64,22 @@ pub fn keep(old: &[Line], new: &[Line], at: &LineId) -> Option<LineId> {
     {
         return Some(line.id());
     }
-    let was = was?.min(new.len());
+    let was = was?;
+    let index = |l: &Line| new.iter().position(|n| n.id() == l.id());
+    let is_chat = |l: &&Line| l.chat().is_some();
+    if old.get(was).is_some_and(|l| l.chat().is_some()) {
+        let after = old[was + 1..].iter().take_while(is_chat).find_map(index);
+        let over = || {
+            let left = old[..was].iter().rev().take_while(is_chat).find_map(index)?;
+            // One that was out of sight may have come up under it.
+            let came = new.get(left + 1).is_some_and(|l| l.chat().is_some());
+            Some(left + usize::from(came))
+        };
+        if let Some(i) = after.or_else(over) {
+            return new.get(i).map(Line::id);
+        }
+    }
+    let was = was.min(new.len());
     new[was..]
         .iter()
         .find(|l| stops(l))
@@ -146,6 +163,22 @@ mod tests {
             "at the end, the one before"
         );
         assert_eq!(keep(&old, &[], &id("b")), None);
+    }
+
+    #[test]
+    fn from_a_chat_that_is_gone_the_place_goes_to_one_of_its_group() {
+        let old = [folder("/w/x"), chat("a"), chat("b"), chat("c"), folder("/w/y"), chat("d")];
+        let without = |gone: &[&str]| -> Vec<Line> {
+            let stays = |l: &&Line| !gone.iter().any(|k| l.id() == id(k));
+            old.iter().filter(stays).cloned().collect()
+        };
+        assert_eq!(keep(&old, &without(&["c"]), &id("c")), Some(id("b")), "not the next folder");
+        assert_eq!(keep(&old, &without(&["a", "b"]), &id("b")), Some(id("c")));
+        assert_eq!(keep(&old, &without(&["b", "c"]), &id("b")), Some(id("a")));
+        assert_eq!(keep(&old, &without(&["d"]), &id("d")), Some(LineId::Folder("/w/y".into())));
+        let mut came = without(&["c"]);
+        came.insert(3, chat("e"));
+        assert_eq!(keep(&old, &came, &id("c")), Some(id("e")), "one that was behind Show more");
     }
 
     #[test]

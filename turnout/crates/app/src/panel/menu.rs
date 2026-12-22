@@ -372,7 +372,11 @@ impl Workspace {
             let mut row = MenuRow::new(("row-menu", i), item.label.clone())
                 .lead(item.icon().view(
                     t.icon(),
-                    if red { Palette::failed() } else { Palette::text2() },
+                    match item.why_not {
+                        _ if red => Palette::failed(),
+                        Some(_) => Palette::muted(),
+                        None => Palette::text2(),
+                    },
                 ))
                 .off(item.why_not.is_some());
             if let Some(hint) = item.why_not.or(item.key) {

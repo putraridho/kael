@@ -83,6 +83,8 @@ pub(crate) struct Pane {
     pub(crate) spots: Vec<Spot>,
     pub(crate) tall: f32,
     pub(crate) scroll: ScrollHandle,
+    /// How tall its view was a frame ago.
+    room: gpui::Pixels,
     /// The text size the lines were put in their places for; none when they changed since.
     laid: Option<crate::theme::Type>,
     /// The line the keyboard is on.

@@ -412,10 +412,20 @@ impl Workspace {
         p.on_undo = p.undo.is_focused(window);
         p.bar_held = window.is_window_hovered()
             && p.foot.bounds().contains(&window.mouse_position());
-        if !p.keyed || p.pane().at.is_some() {
+        let pane = p.pane_mut();
+        let room = pane.scroll.bounds().size.height;
+        let shrank = std::mem::replace(&mut pane.room, room) > room;
+        if !p.keyed {
             return;
         }
         let pane = p.pane_mut();
+        if pane.at.is_some() {
+            // What the panel says at its foot must not cover the line the keyboard is on.
+            if shrank {
+                pane.reveal.clone_from(&pane.at);
+            }
+            return;
+        }
         let open = pane.lines.iter().find(|l| l.chat().is_some_and(|c| c.open));
         pane.at = open
             .map(Line::id)

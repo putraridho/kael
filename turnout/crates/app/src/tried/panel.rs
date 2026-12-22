@@ -63,6 +63,10 @@ fn a_chat_archived_from_the_keyboard_is_a_ctrl_z_away() -> Result<()> {
     assert_eq!(w.saved.archived("Port the gateway"), Some(false));
     assert_eq!(w.on_screen()?, "Port the gateway", "it was on screen, so it is again");
     assert_eq!(w.lines()?, before);
+    // The keyboard is on it, not on the one that took its place.
+    w.keys("delete left enter")?;
+    w.settle();
+    assert_eq!(w.saved.archived("Port the gateway"), None);
     Ok(())
 }
 
