@@ -1,6 +1,6 @@
 # Linux development image: the engine's toolchain at the repo's version.
 # Keep in step with rust-toolchain.toml.
-FROM rust:1.95.0-bookworm
+FROM rust:1.100.1-bookworm
 
 # What the engine's build and tests need (the repository's tooling is Rust too: cargo xtask).
 RUN apt-get update \

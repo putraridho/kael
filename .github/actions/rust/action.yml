@@ -12,7 +12,7 @@ runs:
   steps:
     - uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: 1.95.0
+        toolchain: 1.100.1
         components: clippy
     # Each job keeps its own cache, saved only when it missed and only by a push (main, or a
     # branch other pull requests are stacked on) or the nightly run (the only one with the

@@ -6,7 +6,7 @@ name: release-turnout
 #   - pushing a tag turnout-vX.Y.Z, which must match turnout/Cargo.toml [workspace.package];
 #   - "Run workflow" on the Actions page (once this file is on main), on main: releases the
 #     version in turnout/Cargo.toml from the newest commit, creating its tag;
-#   - a push to the `turnout` branch that changes the packaging or this file, or "Run workflow"
+#   - a push to the `feat/turnout` branch that changes the packaging or this file, or "Run workflow"
 #     with "dry_run" ticked: every installer is built and kept as the run's artifacts, and
 #     nothing is tagged or published.
 #
@@ -17,11 +17,12 @@ name: release-turnout
 # (see release-flashboard.yml for why). The .app and .dmg are signed and notarized when the
 # APPLE_* secrets release.yml describes are set; ad hoc otherwise.
 #
-# Turnout is not part of ci yet, so the release runs Turnout's own lint and tests first.
+# ci checks Turnout too (its `turnout` job); the release also runs Turnout's lint and tests
+# first, and publishing waits for ci to have passed in full on the commit, as release.yml does.
 on:
   push:
     tags: ["turnout-v*"]
-    branches: [turnout]
+    branches: [feat/turnout]
     paths:
       - turnout/packaging/**
       - turnout/crates/app/Cargo.toml
@@ -288,11 +289,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      # Builds start at once; only publishing waits for main's full ci to be green on this commit.
+      - name: ci passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/require-ci-green.sh --wait "$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         with:
           path: dist
