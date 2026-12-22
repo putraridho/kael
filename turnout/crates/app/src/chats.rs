@@ -668,7 +668,7 @@ impl Workspace {
         // The turn running there would save over the new name as another session.
         if let Some(there) = &self.session.elsewhere.turn {
             return Err(format!(
-                "a turn is running in it {}. Rename it once that ends",
+                "it is running {}. Rename it once that ends",
                 there.place.phrase()
             ));
         }

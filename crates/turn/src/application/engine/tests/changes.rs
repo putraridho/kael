@@ -272,7 +272,6 @@ async fn a_file_two_conversations_changed_at_once_is_not_put_back_over_the_other
         record.push_str(&line);
         std::fs::write(path, record).unwrap();
     };
-    // Its edit tool named a.txt, and the other conversation wrote a line in it meanwhile.
     r.script(Claude, "echo 'TOOL:Edit a.txt'; echo mine >> a.txt; echo theirs >> a.txt; printf 'FIN:edited\\n'");
     r.turn("edit things", want(TaskType::Feature)).await;
     assert_eq!(r.engine.last_changes().unwrap().files.len(), 1);
@@ -282,7 +281,6 @@ async fn a_file_two_conversations_changed_at_once_is_not_put_back_over_the_other
     assert!(matches!(r.engine.rewind(0), Err(RewindRefused::Files(UndoError::ChangedSince(_)))));
     assert_eq!(repo.read("a.txt"), "one\ntwo\nmine\ntheirs\n");
 
-    // A file the other one's shell command wrote is known to be theirs only once its turn ends.
     std::fs::write(state.join("claimed-changes.jsonl"), "").unwrap();
     r.script(Claude, "echo 'TOOL:Bash make'; echo made > theirs.txt; printf 'FIN:ran\\n'");
     r.turn("run it", want(TaskType::Feature)).await;

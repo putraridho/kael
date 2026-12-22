@@ -434,7 +434,6 @@ mod tests {
         let left = mine();
         assert_eq!(left.len(), 1);
         assert_eq!((left[0].session.as_str(), left[0].doing.as_str(), left[0].by.as_str()), ("/s/sessions/abc/b.json", "Edit src/lexer.rs", "claude"));
-        // Another program sees each by its session, and a crash leaves each to be told of.
         let other = Marker { pid: 4242, ..left[0].clone() };
         super::write_to(&state.join("inflight-4242-7.json"), &other);
         super::write_to(&state.join("inflight-4242-8.json"), &Marker { session: a.display().to_string(), started_ms: 3, ..other.clone() });

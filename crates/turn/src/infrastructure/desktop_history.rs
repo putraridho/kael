@@ -265,7 +265,6 @@ pub fn newest_turns(key: &Path, reach: Reach) -> Option<NewestTurns> {
     let saved = read.saved;
     Some(NewestTurns {
         conversation: SavedConversation {
-            // The first prompt names a session with no name, and it may be among the older ones.
             title: if read.older.is_some() { text.title } else { saved.sessions.title().unwrap_or_default() },
             project: PathBuf::from(&saved.project),
             turns: saved.sessions.log().iter().map(saved_turn).collect(),

@@ -466,8 +466,6 @@ mod tests {
     fn the_newest_turns_and_the_older_ones_make_the_whole_log() {
         let saved = tricky(23);
         let compact = render_full(&saved);
-        // With spaces between things, as another program may write it: the texts in it have
-        // their quotes escaped, so none of them changes.
         let spaced = compact.replace("},{\"", "}, {\"").replace("\"log\":[", "\"log\": [");
         for text in [&compact, &spaced] {
             for turns in [1, 2, 7, 22] {

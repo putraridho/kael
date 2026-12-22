@@ -2168,7 +2168,7 @@ mod tests {
             ok,
             ..engine::ShownStep::default()
         };
-        let states = |last, stopped| {
+        let states = |last: Option<bool>, stopped: bool| {
             let steps = vec![step(None), step(last)];
             let turn = saved_turn(saved(&["Read a.rs", "Bash sleep 9"], steps, !stopped, stopped));
             turn.steps.iter().map(|s| s.state).collect::<Vec<_>>()

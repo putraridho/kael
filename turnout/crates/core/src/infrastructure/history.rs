@@ -72,8 +72,8 @@ fn nothing_runs_there(keys: &[PathBuf], then: &str) -> Result<(), String> {
         Some(marker) => {
             let place = place_of(&marker.surface).phrase();
             Err(match keys.len() {
-                1 => format!("a turn is running in it {place}. {then} once that ends"),
-                _ => format!("a turn is running in one of them {place}. {then} once that ends"),
+                1 => format!("it is running {place}. {then} once that ends"),
+                _ => format!("one of them is running {place}. {then} once that ends"),
             })
         }
         None => Ok(()),
