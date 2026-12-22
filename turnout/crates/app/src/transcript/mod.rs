@@ -101,6 +101,12 @@ impl ChatScroll {
         self.0.borrow().book.laid_out()
     }
 
+    /// Whether [`Self::y`] and [`Self::most`] say where the chat is: not before it is laid out
+    /// at the place it was just sent to.
+    pub(crate) fn knows_place(&self) -> bool {
+        self.0.borrow().book.knows_place()
+    }
+
     /// Turn `turn` and the ones after it may have changed out of view.
     pub(crate) fn doubt_from(&self, turn: usize) {
         self.0.borrow_mut().book.doubt_from(turn);

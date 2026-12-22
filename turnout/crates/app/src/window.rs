@@ -891,6 +891,10 @@ impl Workspace {
                 }
             }
         }
+        // Where the chat just opened shows is known once it is laid out.
+        if !self.scroll.knows_place() {
+            return;
+        }
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.y(), self.scroll.most());
         // While an answer comes in the view moves only once the room under it is full; a card
@@ -2050,6 +2054,10 @@ impl Workspace {
     /// counts, summed per path.
     pub(crate) fn changed_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
         use turnout_core::infrastructure::diff::Diffs;
+        // Not some of them first and the rest a moment later.
+        if !self.session.turns.whole() {
+            return Vec::new();
+        }
         if let Some(Diffs::Files(files)) = &self.diffs {
             return files
                 .iter()

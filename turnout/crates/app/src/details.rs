@@ -362,10 +362,20 @@ impl Workspace {
                 format!("{pct}% full")
             };
             pane = pane.child(self.fold("Context", false, note, body, t, cx));
+        } else if !self.session.turns.whole() {
+            // Known in a moment, once the first turns of a long chat are read: its row is there
+            // already, so nothing moves when it is filled in.
+            let body = fact("Used", String::new(), t);
+            pane = pane.child(self.fold("Context", false, String::new(), body, t, cx));
         }
 
         let spent = self.session.spent;
-        if spent.turns > 0 {
+        if !self.session.turns.whole() {
+            let body = div()
+                .child(fact("Tokens", String::new(), t))
+                .child(fact("Time", String::new(), t));
+            pane = pane.child(self.fold("Cost", false, String::new(), body, t, cx));
+        } else if spent.turns > 0 {
             let counted = spent.turns.saturating_sub(spent.unreported);
             let mut body = div()
                 .child(fact(

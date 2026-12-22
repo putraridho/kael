@@ -44,8 +44,9 @@ impl Workspace {
     /// when a session opens, when a turn ends, after an undo and when the changes view opens.
     /// Only the latest read lands, so an older one that ends later can't undo a newer one.
     pub(crate) fn refresh_diffs(&mut self, cx: &mut Context<Self>) {
-        // A chat behind is read again when it comes on screen.
-        if self.chats.taking_in() {
+        // A chat behind is read again when it comes on screen, and a long one once its first
+        // turns are in.
+        if self.chats.taking_in() || !self.session.turns.whole() {
             return;
         }
         self.diffs_asked = self.diffs_asked.wrapping_add(1);

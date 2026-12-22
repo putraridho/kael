@@ -174,7 +174,9 @@ fn a_place_noted_can_be_shown_again_in_another_book() {
     let (key, above) = book.at_top().unwrap_or((Key::AFTER, 0.0));
     let (mut again, mut fake) = opened(key.turn - 3..300);
     again.show_part(key, above);
+    assert!(!again.knows_place(), "its scroll says nothing yet");
     let there = again.settle(VIEW, 0.0, &mut fake);
+    assert!(again.knows_place() && again.offset() < 0.0);
     assert_eq!(there.len(), shown.len());
     for (a, b) in there.iter().zip(&shown) {
         assert!(a.0 == b.0 && (a.1 - b.1).abs() < 0.01, "{a:?} {b:?}");

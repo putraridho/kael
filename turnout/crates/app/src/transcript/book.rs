@@ -155,6 +155,12 @@ impl Book {
         self.place.is_some()
     }
 
+    /// Whether [`Self::offset`] says where the view is: not while it is yet to go to a place
+    /// that is only found by laying the chat out.
+    pub(crate) fn knows_place(&self) -> bool {
+        self.laid_out() && !matches!(self.want, Want::Start | Want::Part(..))
+    }
+
     /// Scrolls by `px`, up when it is more than nothing. False when there is nowhere to go.
     pub(crate) fn scroll(&mut self, px: f64) -> bool {
         let stays = self.want == Want::Stay;
