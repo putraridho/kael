@@ -37,6 +37,80 @@ pub fn clock(ms: u64) -> String {
 impl Workspace {
     pub(crate) fn conversation(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
         self.selection.borrow_mut().begin_frame();
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.len(12.0))
+            .px(t.len(32.0))
+            .py(t.len(16.0))
+            .border_b_1()
+            .border_color(Palette::line())
+            .bg(Palette::bg())
+            .child({
+                let title = div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(face::SERIF)
+                    .text_size(t.headline())
+                    .line_height(gpui::relative(1.2));
+                match &self.title_edit {
+                    Some((field, _)) => title
+                        .px(t.len(6.0))
+                        .mx(-t.len(6.0))
+                        .rounded(Radius::ROW)
+                        .border_1()
+                        .border_color(Palette::line_strong())
+                        .bg(Palette::well())
+                        // A click anywhere else keeps a changed title, as Enter does.
+                        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                            this.finish_rename(false, window, cx);
+                        }))
+                        .child(field.clone())
+                        .into_any_element(),
+                    None => title
+                        .id("session-title")
+                        .cursor_text()
+                        .tooltip(crate::tooltip::text("Double-click to rename"))
+                        .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
+                            if e.click_count() == 2 {
+                                this.start_rename(window, cx);
+                            }
+                        }))
+                        .child(self.session.title.clone())
+                        .into_any_element(),
+                }
+            })
+            .children(self.tags().into_iter().map(|tag| {
+                div()
+                    .flex_none()
+                    .px(t.len(6.0))
+                    .rounded(Radius::ROW)
+                    .border_1()
+                    .border_color(Palette::line())
+                    .text_size(t.small())
+                    .text_color(Palette::text2())
+                    .child(format!("#{tag}"))
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(
+                        match self
+                            .session
+                            .turns
+                            .first()
+                            .map(|first| crate::attachments::wall_clock(first.asked_ms))
+                            .filter(|when| !when.is_empty())
+                        {
+                            Some(when) => format!("Started {when}"),
+                            None => folder_name(&self.session.folder).to_owned(),
+                        },
+                    ),
+            )
+            .child(self.session_actions(t, cx));
         let mut column = div()
             .flex()
             .flex_col()
@@ -44,82 +118,11 @@ impl Workspace {
             .px(t.len(32.0))
             .py(t.len(24.0))
             .gap(t.len(18.0));
-        column = column.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.len(12.0))
-                .child({
-                    let title = div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(face::SERIF)
-                        .text_size(t.headline())
-                        .line_height(gpui::relative(1.2));
-                    match &self.title_edit {
-                        Some((field, _)) => title
-                            .px(t.len(6.0))
-                            .mx(-t.len(6.0))
-                            .rounded(Radius::ROW)
-                            .border_1()
-                            .border_color(Palette::line_strong())
-                            .bg(Palette::well())
-                            // A click anywhere else keeps a changed title, as Enter does.
-                            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                                this.finish_rename(false, window, cx);
-                            }))
-                            .child(field.clone())
-                            .into_any_element(),
-                        None => title
-                            .id("session-title")
-                            .cursor_text()
-                            .tooltip(crate::tooltip::text("Double-click to rename"))
-                            .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
-                                if e.click_count() == 2 {
-                                    this.start_rename(window, cx);
-                                }
-                            }))
-                            .child(self.session.title.clone())
-                            .into_any_element(),
-                    }
-                })
-                .children(self.tags().into_iter().map(|tag| {
-                    div()
-                        .flex_none()
-                        .px(t.len(6.0))
-                        .rounded(Radius::ROW)
-                        .border_1()
-                        .border_color(Palette::line())
-                        .text_size(t.small())
-                        .text_color(Palette::text2())
-                        .child(format!("#{tag}"))
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(t.small())
-                        .text_color(Palette::muted())
-                        .child(
-                            match self
-                                .session
-                                .turns
-                                .first()
-                                .map(|first| crate::attachments::wall_clock(first.asked_ms))
-                                .filter(|when| !when.is_empty())
-                            {
-                                Some(when) => format!("Started {when}"),
-                                None => folder_name(&self.session.folder).to_owned(),
-                            },
-                        ),
-                )
-                .child(self.session_actions(t, cx)),
-        );
         if self.session.turns.is_empty() {
             column = column.child(self.first_run(t));
         }
         // Turns far out of view stand in as empty boxes of their height (see `crate::cull`).
-        // The first child is the title row; with turns there is no first-run card, so turn `i`
-        // is child `1 + i`.
+        // With turns there is no first-run card, so turn `i` is child `i`.
         let ids: Vec<TurnId> = self
             .session
             .turns
@@ -164,10 +167,9 @@ impl Workspace {
         if !ids.is_empty() {
             let (seen, scroll) = (self.seen.clone(), self.scroll.clone());
             column = column.on_children_prepainted(move |bounds, window, _| {
-                let turns = bounds.get(1..).unwrap_or_default();
                 let resized = seen.borrow_mut().record(
                     ids.clone(),
-                    turns,
+                    &bounds,
                     scroll.offset().y,
                     scroll.bounds(),
                     t,
@@ -185,6 +187,7 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .child(header)
             .child(
                 div()
                     .relative()
@@ -222,8 +225,7 @@ impl Workspace {
                                     }
                                 }),
                             )
-                            // Another session fades in once, as one piece.
-                            .child(enter(("session", self.opened), column, 0.0)),
+                            .child(column),
                     )
                     .children(self.jump_button(t, cx)),
             )
@@ -783,9 +785,9 @@ impl Workspace {
         col
     }
 
-    /// Under a finished turn: Copy its answer, shown while the pointer is on the turn or the
-    /// keyboard on the button (its room is always kept), and, on the last turn, put its files
-    /// back, which always shows.
+    /// Under a finished turn: on the last turn, put its files back (always shown, flush left),
+    /// followed by Copy its answer, shown while the pointer is on the turn or the keyboard on the
+    /// button (its room is always kept, so nothing shifts).
     fn turn_footer(
         &self,
         index: usize,
@@ -799,6 +801,26 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(t.len(4.0))
+            .ml(-t.len(10.0))
+            .when(undo, |d| {
+                let put_back = Button::new("undo-done-turn", "Put files back to before this turn")
+                    .icon(Icon::Rewind)
+                    .kind(Kind::Quiet)
+                    .disabled(self.session.busy())
+                    .render(t);
+                d.child(
+                    self.revealing(put_back, "undo-done-turn-tab", &self.scroll, cx)
+                        .tooltip(crate::tooltip::text(
+                            "Puts the files this turn changed back to how they were. The chat stays.",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.session.busy() {
+                                this.host.send(turnout_core::application::Command::Undo);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
             .when(!text.trim().is_empty(), |d| {
                 let copy = Button::new(("copy-turn", index), "Copy")
                     .icon(Icon::Copy)
@@ -817,25 +839,6 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                             this.notice = Some("Copied the answer.".into());
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(undo, |d| {
-                let put_back = Button::new("undo-done-turn", "Put files back to before this turn")
-                    .icon(Icon::Rewind)
-                    .kind(Kind::Quiet)
-                    .disabled(self.session.busy())
-                    .render(t);
-                d.child(
-                    self.revealing(put_back, "undo-done-turn-tab", &self.scroll, cx)
-                        .tooltip(crate::tooltip::text(
-                            "Puts the files this turn changed back to how they were. The chat stays.",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.session.busy() {
-                                this.host.send(turnout_core::application::Command::Undo);
-                            }
                             cx.notify();
                         })),
                 )

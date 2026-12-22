@@ -58,6 +58,12 @@ impl Seen {
         Some(self.viewport.top() - above - (b.top() - self.offset))
     }
 
+    /// The scroll offset that puts the last laid-out turn's bottom at the view's bottom edge.
+    pub fn end_offset(&self) -> Option<Pixels> {
+        let (_, b) = self.turns.last()?;
+        Some((self.viewport.bottom() - (b.bottom() - self.offset)).min(px(0.0)))
+    }
+
     /// For each turn, the height of the empty box that stands in for it this frame, or `None`
     /// to draw it in full. The last turn, and any not finished, are always drawn.
     pub fn plan(&self, ids: &[TurnId], offset: Pixels, t: Type) -> Vec<Option<Pixels>> {
@@ -153,6 +159,7 @@ mod tests {
         let (s, _) = seen(0.0);
         assert_eq!(s.offset_for(3, px(200.0)), Some(px(-1700.0)));
         assert_eq!(s.offset_for(10, px(0.0)), None);
+        assert_eq!(s.end_offset(), Some(px(-4400.0)));
     }
 
     #[test]
