@@ -1,4 +1,4 @@
-//! Interactive views over the full screen: a command (`/diff`, `/commit`, `/mcp add`, `/skill`,
+//! Interactive views over the full screen: a command (`/diff`, `/mcp add`, `/skill`,
 //! `/resume`) hands the front a view and waits for what the person chose, the way a yes/no
 //! question waits. The view is plain state: a key changes it ([`Interactive::key`]) and it
 //! draws itself into the box it is given ([`Interactive::draw`]), so every view is a unit test.

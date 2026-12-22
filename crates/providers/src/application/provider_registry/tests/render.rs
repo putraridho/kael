@@ -31,6 +31,6 @@ use crate::domain::availability;
         rt.fundings = Fundings::default().with(Claude, Funding::Login).with(Codex, Funding::Custom).with(Gemini, Funding::ApiKey);
         let text = rt.render(NOW);
         assert!(text.contains("billing: claude Claude login\n"), "{text}");
-        assert!(text.contains("billing: codex custom endpoint (billing unknown); counts against the paid cap"), "{text}");
+        assert!(text.contains("billing: codex custom endpoint (billing unknown); counts as paid use"), "{text}");
         assert!(!text.contains("billing: gemini"), "not ready: {text}");
     }

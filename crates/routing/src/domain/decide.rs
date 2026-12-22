@@ -254,7 +254,7 @@ pub struct RouteDecision {
 /// Why no model can be chosen; the caller tells the user instead of guessing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoRoute {
-    /// The privacy policy, the budget cap or a routing rule of the user's left no model.
+    /// The privacy policy, the failover policy or a routing rule of the user's left no model.
     Refused { why: String },
     /// No usable, allowed model exists for this kind of task (Security with only
     /// DeepSeek or Grok available lands here, by design).

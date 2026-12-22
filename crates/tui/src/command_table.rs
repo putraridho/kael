@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 66] = [
+pub const COMMANDS: [Cmd; 63] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/orchestrate", args: "[on|off]", group: Group::Model, about: "Let a planner split a big task across cheaper workers", short: "Orchestration: planner and workers", example: "/orchestrate on", hint: "on|off" },
@@ -75,8 +75,6 @@ pub const COMMANDS: [Cmd; 66] = [
     Cmd { name: "/extensions", args: "", group: Group::Project, about: "List custom commands, skills, recipes and installed extensions", short: "Custom commands, skills and recipes", example: "", hint: "" },
     Cmd { name: "/hooks", args: "[trust]", group: Group::Project, about: "Show the hooks that run on tool calls; `trust` lets this project's hooks run", short: "Hooks that run on tool calls", example: "/hooks trust", hint: "[trust]" },
     Cmd { name: "/settings", args: "[files]", group: Group::Info, about: "Browse settings controls, or show file settings and profiles", short: "Settings and controls", example: "", hint: "[files]" },
-    Cmd { name: "/commit", args: "[hint]", group: Group::Project, about: "Have the agent commit the changes, in this repo's message style", short: "Commit the changes", example: "/commit the parser fix", hint: "[what changed]" },
-    Cmd { name: "/pr", args: "[base]", group: Group::Project, about: "Have the agent prepare (and with gh, open) a pull request", short: "Prepare a pull request", example: "/pr develop", hint: "[base branch]" },
     Cmd { name: "/team", args: "", group: Group::Project, about: "Show the repo's shared rules from .kael/team.json", short: "The repo's shared team rules", example: "", hint: "" },
     Cmd { name: "/profile", args: "[name]", group: Group::Session, about: "Set a permission profile: locked, careful, standard or trusted", short: "Set a permission profile", example: "/profile careful", hint: "locked|careful|standard|trusted" },
     Cmd { name: "/audit", args: "[n]", group: Group::Info, about: "Show the audit log: what was run, with which model, when", short: "What was run, with which model", example: "/audit 10", hint: "[n]" },
@@ -91,7 +89,6 @@ pub const COMMANDS: [Cmd; 66] = [
     Cmd { name: "/agentview", args: "[filter]", group: Group::Info, about: "Every agent and saved session on one screen, grouped by what needs you (Alt+[ and Alt+] change the layout)", short: "All agents on one screen", example: "/agentview s:needs", hint: "filter" },
     Cmd { name: "/agents", args: "", group: Group::Info, about: "Show the workers a planner handed pieces to, and their state", short: "The workers and their state", example: "", hint: "" },
     Cmd { name: "/orchestration", args: "", group: Group::Info, about: "Show whether orchestration is on and draw the turn as a flow", short: "Orchestration state and flow", example: "", hint: "" },
-    Cmd { name: "/budget", args: "[usd <n> | tokens <n> | daily <cap> | allowance <n> | off]", group: Group::Info, about: "Show spend by model, paid money and subscription quota; set a hard cap on paid models or a soft subscription allowance", short: "Spend, quota and caps", example: "/budget usd 5", hint: "[usd <n>|tokens <n>|daily <cap>|allowance <n>|off]" },
     Cmd { name: "/privacy", args: "[audit | local-only on|off]", group: Group::Info, about: "Show the privacy rules, the audit trail, local-only mode", short: "Privacy rules and audit trail", example: "/privacy audit", hint: "[audit|local-only on|off]" },
     Cmd { name: "/failover", args: "[max-attempts all|<n> | paid-fallback on|off]", group: Group::Info, about: "Show or change how a turn fails over to another model (by default every usable one)", short: "How a turn fails over", example: "/failover paid-fallback off", hint: "[max-attempts all|<n>|paid-fallback on|off]" },
     Cmd { name: "/scoreboard", args: "", group: Group::Info, about: "Show how each provider did this session: answers, failures, speed", short: "How each provider did", example: "", hint: "" },

@@ -63,8 +63,6 @@ not-yet-asserted proof).
 | `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill` |
 | `/extensions` | Custom commands, skills and recipes | `extensions_lists_a_custom_command_and_runs_it` |
 | `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool` |
-| `/commit` | Commit the changes | `commit_proposes_a_message_in_a_card_and_esc_commits_nothing` |
-| `/pr` | Prepare a pull request | `pr_on_the_main_branch_asks_for_a_branch_first` |
 | `/team` | The repo's shared team rules | `team_shows_the_shared_rules_and_caps_the_profile` |
 
 ## Info
@@ -85,7 +83,6 @@ not-yet-asserted proof).
 | `/agents` | The workers and their state | `agents_and_orchestration_views_show_recorded_workers` |
 | `/agentview` | Every agent and saved session on one screen, grouped by what needs you | `slash_agentview_opens_the_list_on_the_first_row_and_needs_the_full_screen`, `one_and_two_answer_the_selected_workers_question_once` |
 | `/orchestration` | Orchestration state and flow | `workflows_shows_orchestration_and_is_in_the_menu` |
-| `/budget` | Spend, quota and caps | `budget_sets_a_cap_that_the_sheet_and_the_next_start_show` |
 | `/privacy` | Privacy rules and audit trail | `privacy_local_only_switches_on_and_the_sheet_says_so` |
 | `/failover` | How a turn fails over | `failover_changes_how_many_models_a_turn_may_try` |
 | `/scoreboard` | How each provider did | `scoreboard_counts_answers_per_provider` |

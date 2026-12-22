@@ -23,7 +23,6 @@ use kael_routing::domain::sticky::Sticky;
 use super::{Clock, Engine};
 use kael_backend::BackendFactory;
 use crate::application::ports::{Adapters, GitStatus};
-use crate::application::usage_account::UsageAccount;
 
 impl Engine {
     /// The given backends, git, turn log writer and idle timeout, the real clock, and the turn
@@ -58,8 +57,6 @@ impl Engine {
             path_facts: adapters.path_facts,
             remembered_rules: adapters.remembered_rules,
             privacy_audit: adapters.privacy_audit,
-            usage_ledger: adapters.usage_ledger,
-            liveness: adapters.liveness,
             session_store: adapters.sessions,
             idle_timeout: adapters.idle_timeout,
             stream_text: false,
@@ -129,16 +126,11 @@ impl Engine {
     }
 
     /// Save sessions in `persist` (or not at all), but read the router's settings (privacy,
-    /// budget, failover, routing rules) from `settings`: a one-shot keeps no session yet still
-    /// obeys them.
+    /// failover, routing rules) from `settings`: a one-shot keeps no session yet still obeys
+    /// them.
     pub fn with_persistence_and_settings(mut self, persist: Option<PathBuf>, settings: Option<&std::path::Path>) -> Self {
         self.guards = Guards::load(&*self.host, self.privacy_audit.clone(), settings, &self.dir);
         self.guards.set_fundings(self.runtime.fundings.clone());
-        if let Some(state) = settings {
-            let now = self.host.now_ms();
-            let path = state.join(crate::application::ports::USAGE_LEDGER_FILE);
-            self.guards = std::mem::take(&mut self.guards).with_ledger(UsageAccount::planner(self.usage_ledger.clone(), self.liveness.clone(), path, &self.dir, now));
-        }
         self.persist = persist;
         self.settings = settings.map(Path::to_path_buf);
         self.cache_book = crate::application::cache_store::load(

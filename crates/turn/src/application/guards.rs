@@ -1,5 +1,5 @@
 //! Everything that fences in or watches the router, in one place: the privacy policy and its
-//! audit log, the user's routing rules, the budget cap and meter, the failover policy and the
+//! audit log, the user's routing rules, the spend meter, the failover policy and the
 //! provider scoreboard. [`crate::application::engine::Engine`] holds one [`Guards`] and asks it two things:
 //! which of the usable models may take this turn ([`Guards::restrict`]) and what may leave
 //! with the prompt ([`Guards::outgoing`]).
@@ -8,10 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::ProviderId;
 use kael_shared::application::host::Host;
-use crate::domain::admission::Estimate;
-use crate::domain::budget::{Budget, Meter, PriceTable};
-use crate::application::usage_account::{Overview, UsageAccount};
-use kael_orchestration::application::ports::BudgetHold;
+use crate::domain::spend::{Meter, PriceTable};
 use kael_backend::Usage;
 use kael_catalog::domain::model_table::{TaskType, Usable};
 use crate::domain::failover_policy::FailoverPolicy;
@@ -59,16 +56,12 @@ pub struct Guards {
     pub privacy: Policy,
     pub audit: Option<AuditLog>,
     pub rules: Rules,
-    pub budget: Budget,
     pub prices: PriceTable,
     pub failover: FailoverPolicy,
     pub meter: Meter,
     pub scoreboard: Scoreboard,
     /// Lines of the settings files that could not be read, shown once by `/privacy`.
     pub problems: Vec<String>,
-    /// The usage ledger this process shares its spend and reservations through; `None` keeps
-    /// the spend in this process only, with nothing reserved.
-    pub(crate) shared: Option<UsageAccount>,
 }
 
 impl Guards {
@@ -82,78 +75,15 @@ impl Guards {
         self.meter.is_paid(provider, model)
     }
 
-    /// Whether a paid model may still be picked: under the session cap and the daily cap, and
-    /// the attempt is the first or paid-fallback is on. A first screen only: [`Guards::hold`]
-    /// is the check that reserves.
+    /// Whether a paid model may be picked: the attempt is the first of its turn, or
+    /// paid-fallback is on.
     pub fn may_pay(&self, attempts: u32) -> bool {
-        self.budget.allows_paid(&self.total_meter()) && self.allows_paid_today() && (self.failover.paid_fallback || attempts == 0)
+        self.failover.paid_fallback || attempts == 0
     }
 
-    fn allows_paid_today(&self) -> bool {
-        self.budget.daily.is_none() || self.shared.as_ref().is_none_or(|a| self.budget.allows_paid_today(&a.day(&self.prices, self.meter.fundings())))
-    }
-
-    /// Share this process's usage through `account`.
-    pub fn with_ledger(mut self, account: UsageAccount) -> Self {
-        self.shared = Some(account);
-        self
-    }
-
-    /// Reserve the budget for an attempt of `model` whose prompt is about `prompt_tokens`:
-    /// `Err` is why it may not start (see [`crate::domain::admission`]). Every `Ok` hold ends
-    /// in [`Guards::settle`] or [`Guards::release`].
-    pub fn hold(&self, provider: ProviderId, model: &str, prompt_tokens: u64) -> Result<BudgetHold, String> {
-        let estimate = Estimate::of(model, prompt_tokens, &self.prices);
-        match &self.shared {
-            Some(account) => account.hold(&self.budget, &self.prices, self.meter.fundings(), provider, model, estimate),
-            None => {
-                let (own, none) = (self.meter.clone(), crate::domain::usage_ledger::Reserved::default());
-                let standing = crate::domain::admission::Standing { session: &own, session_reserved: &none, day: &own, day_reserved: &none };
-                let attempt = crate::domain::admission::Attempt { provider, paid: self.is_paid(provider, model), estimate, budget: &self.budget };
-                match crate::domain::admission::admit(&attempt, &standing) {
-                    crate::domain::admission::Admission::Admitted { warning } => Ok(BudgetHold { id: None, warning }),
-                    crate::domain::admission::Admission::Refused(why) => Err(why),
-                }
-            }
-        }
-    }
-
-    /// End a reservation with what the attempt used: in this process's meter and in the ledger.
-    pub fn settle(&mut self, hold: &BudgetHold, provider: ProviderId, model: &str, usage: &Usage) {
-        self.meter.record(provider, model, usage, &self.prices);
-        if let Some(account) = &self.shared {
-            account.settle(hold, provider, model, usage);
-        }
-    }
-
-    /// End the reservation of an attempt that never started.
-    pub fn release(&self, hold: &BudgetHold) {
-        if let Some(account) = &self.shared {
-            account.release(hold);
-        }
-    }
-
-    /// Record a finished attempt that held nothing.
+    /// Record what a finished attempt used in the session's meter.
     pub fn record_spend(&mut self, provider: ProviderId, model: &str, usage: &Usage) {
-        self.settle(&BudgetHold::default(), provider, model, usage);
-    }
-
-    /// What the whole session has spent: this process's meter plus what the other processes
-    /// of the session (the workers, or the planner) put in the shared ledger.
-    pub fn total_meter(&self) -> Meter {
-        let mut total = self.meter.clone();
-        if let Some(account) = &self.shared {
-            total.absorb(&account.others(&self.prices, self.meter.fundings()));
-        }
-        total
-    }
-
-    /// The ledger's view for `/budget`: spend, reservations in flight, the day.
-    pub fn overview(&self) -> Overview {
-        match &self.shared {
-            Some(account) => account.overview(&self.prices, self.meter.fundings()),
-            None => Overview { session: self.meter.clone(), ..Overview::default() },
-        }
+        self.meter.record(provider, model, usage, &self.prices);
     }
 
     /// Every setting file of the user's state folder and the project. A missing file is
@@ -170,7 +100,6 @@ impl Guards {
             privacy: privacy.with_local_only(local_only),
             audit: state_dir.map(|dir| AuditLog::in_state_dir(dir, audit)),
             rules,
-            budget: super::guard_store::load_budget(host, state_dir),
             prices: super::guard_store::load_prices(host, state_dir),
             failover: super::guard_store::load_failover(host, state_dir),
             problems,
@@ -178,9 +107,8 @@ impl Guards {
         }
     }
 
-    /// Narrow `usable` for this turn: privacy policy, budget cap, failover policy, then the
-    /// user's routing rules. `Err` is a plain sentence when a step that started with models
-    /// left none.
+    /// Narrow `usable` for this turn: privacy policy, failover policy, then the user's routing
+    /// rules. `Err` is a plain sentence when a step that started with models left none.
     pub fn restrict(&self, usable: &Usable, turn: &TurnFacts) -> Result<Restricted, String> {
         let verdict = self.verdict(turn);
         let blocked: Vec<(ProviderId, String)> =
@@ -189,18 +117,10 @@ impl Guards {
         if current.is_empty() && !usable.is_empty() {
             return Err(verdict.refusal_line());
         }
-        let may_pay = self.may_pay(turn.attempts);
-        if !may_pay {
+        if !self.may_pay(turn.attempts) {
             let free = current.filter(|p, m| !self.meter.is_paid(p, m));
             if free.is_empty() && !current.is_empty() {
-                let why = if !self.budget.allows_paid(&self.total_meter()) {
-                    "the budget cap is reached (/budget)"
-                } else if !self.allows_paid_today() {
-                    "the daily budget cap is reached (/budget)"
-                } else {
-                    "paid-fallback is off (/failover)"
-                };
-                return Err(format!("only models that cost money are left, and {why}"));
+                return Err("only models that cost money are left, and paid-fallback is off (/failover)".into());
             }
             current = free;
         }
@@ -300,7 +220,6 @@ impl Guards {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::budget::Cap;
     use crate::domain::privacy::Source;
 
     fn facts<'a>(prompt: &'a str, attempts: u32) -> TurnFacts<'a> {
@@ -338,35 +257,16 @@ mod tests {
         assert!(g.restrict(&Usable::default(), &facts("x", 0)).unwrap().usable.is_empty());
     }
 
-    #[test]
-    fn the_budget_cap_removes_paid_models_only_once_reached() {
-        let mut g = Guards { budget: Budget { cap: Some(Cap::Tokens(100)), ..Budget::default() }, ..Guards::default() };
-        let usage = kael_backend::Usage { input_tokens: 200, ..Default::default() };
-        g.meter.record(ProviderId::DeepSeek, "deepseek-v4-pro", &usage, &g.prices);
-        let r = g.restrict(&all(), &facts("x", 0)).unwrap();
-        assert!(!has(&r.usable, ProviderId::DeepSeek) && has(&r.usable, ProviderId::Claude));
-        let err = g.restrict(&Usable::all_of([ProviderId::DeepSeek]), &facts("x", 0)).unwrap_err();
-        assert!(err.contains("budget cap is reached"), "{err}");
-    }
-
     /// The inspection's reproduction: Codex configured with a custom model provider is
-    /// controlled like paid use, so the cap and the paid-fallback switch apply to it.
+    /// controlled like paid use, so the paid-fallback switch applies to it.
     #[test]
-    fn a_custom_codex_backend_is_held_by_the_cap_and_the_failover_switch() {
+    fn a_custom_codex_backend_is_held_by_the_failover_switch() {
         use kael_providers::domain::funding::{Funding, Fundings};
-        let mut g = Guards { budget: Budget { cap: Some(Cap::Tokens(100)), ..Budget::default() }, ..Guards::default() };
-        let codex_only = Usable::all_of([ProviderId::Codex]);
-        assert!(g.restrict(&codex_only, &facts("x", 0)).is_ok());
+        let mut g = Guards { failover: FailoverPolicy { paid_fallback: false, ..FailoverPolicy::default() }, ..Guards::default() };
+        assert!(has(&g.restrict(&all(), &facts("x", 1)).unwrap().usable, ProviderId::Codex), "the ChatGPT plan is not paid use");
         g.set_fundings(Fundings::default().with(ProviderId::Codex, Funding::Custom));
-        let usage = kael_backend::Usage { input_tokens: 200, ..Default::default() };
-        g.meter.record(ProviderId::Codex, "gpt-6.1-terra", &usage, &g.prices);
-        let r = g.restrict(&all(), &facts("x", 0)).unwrap();
-        assert!(!has(&r.usable, ProviderId::Codex) && has(&r.usable, ProviderId::Claude), "capped once its tokens reach the cap");
-        assert!(g.restrict(&codex_only, &facts("x", 0)).unwrap_err().contains("budget cap is reached"));
-        let off = Guards { failover: FailoverPolicy { paid_fallback: false, ..FailoverPolicy::default() }, ..Guards::default() };
-        let mut off = off;
-        off.set_fundings(Fundings::default().with(ProviderId::Codex, Funding::Custom));
-        assert!(!has(&off.restrict(&all(), &facts("x", 1)).unwrap().usable, ProviderId::Codex));
+        assert!(has(&g.restrict(&all(), &facts("x", 0)).unwrap().usable, ProviderId::Codex));
+        assert!(!has(&g.restrict(&all(), &facts("x", 1)).unwrap().usable, ProviderId::Codex));
     }
 
     #[test]
@@ -436,12 +336,10 @@ mod tests {
         std::fs::create_dir_all(project.join(".jev")).unwrap();
         std::fs::write(state.join("privacy.rules"), "block a/** from grok\nnonsense\n").unwrap();
         std::fs::write(state.join("routing.rules"), "prefer claude\n").unwrap();
-        std::fs::write(state.join("budget"), "usd 3").unwrap();
         std::fs::write(state.join("failover"), "max-attempts 2").unwrap();
         let g = Guards::load(&kael_shared::infrastructure::system_host::SystemHost, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&state), &project);
         assert_eq!(g.privacy.rule_count(), 1);
         assert_eq!(g.problems.len(), 1);
-        assert_eq!(g.budget.cap, Some(Cap::Usd(3.0)));
         assert_eq!(g.failover.max_attempts, Some(2));
         assert!(!g.rules.is_empty() && g.audit.is_some());
         let _ = std::fs::remove_dir_all(&base);

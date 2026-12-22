@@ -62,13 +62,6 @@ impl Delegator {
                     return finished.with_retries(retries, part.took_over.clone());
                 }
                 Err(AttemptOutcome::Stop(message)) => return Finished::done(DelegateResult::failed(message, retries)),
-                Err(AttemptOutcome::Refused { spec, why }) => {
-                    excluded.insert((spec.provider, spec.id.to_string()));
-                    retries.push(format!("{} {} was not started: {why}", spec.provider, spec.id));
-                    if counted >= MAX_WORKER_ATTEMPTS {
-                        return Finished::done(DelegateResult::failed(format!("not delegated: {why}"), retries));
-                    }
-                }
                 Err(AttemptOutcome::Failed(f)) => {
                     let react = lock(&self.runtime).react(f.spec.provider, f.spec.id, &f.err, &mut excluded, (self.now)());
                     if f.err.kind.unavailable() {

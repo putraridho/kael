@@ -113,7 +113,7 @@ const SLASH_COMMANDS: &[&str] = &[
     "/history",
     "/agents",
     "/workflows",
-    "/budget",
+    "/failover",
     "/config",
     "/tips",
     "/keys",

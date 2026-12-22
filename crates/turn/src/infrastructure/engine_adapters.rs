@@ -27,7 +27,5 @@ pub fn real() -> Adapters {
         path_facts: Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts),
         remembered_rules: Arc::new(kael_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { host: Arc::new(SystemHost) }),
         privacy_audit: Arc::new(super::privacy_audit::FilePrivacyAudit),
-        usage_ledger: Arc::new(super::usage_ledger_file::FileUsageLedger),
-        liveness: Arc::new(kael_orchestration::infrastructure::process_liveness::ProcLiveness),
     }
 }

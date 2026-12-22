@@ -41,7 +41,7 @@ impl Runtime {
         lines.join("\n")
     }
 
-    /// How each ready provider's CLI is funded, with the paid cap noted where the catalog's
+    /// How each ready provider's CLI is funded, marked as paid use where the catalog's
     /// plan cannot be assumed.
     fn billing_lines(&self) -> Vec<String> {
         self.avail
@@ -49,8 +49,8 @@ impl Runtime {
             .filter(|a| a.state == State::Ready)
             .filter_map(|a| {
                 let funding = self.fundings.get(a.provider)?;
-                let cap = if funding.is_native() { "" } else { "; counts against the paid cap" };
-                Some(format!("billing: {} {}{cap}", a.provider, funding.label(a.provider)))
+                let paid = if funding.is_native() { "" } else { "; counts as paid use" };
+                Some(format!("billing: {} {}{paid}", a.provider, funding.label(a.provider)))
             })
             .collect()
     }

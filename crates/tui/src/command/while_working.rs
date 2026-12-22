@@ -32,7 +32,7 @@ pub enum WhileWorking {
 
 /// The views the session lays out when a turn starts, so they show at once while it works.
 /// Each is cheap to lay out (what the session holds, or a small file) and changes nothing.
-pub const TURN_VIEWS: [Command; 24] = [
+pub const TURN_VIEWS: [Command; 23] = [
     Command::Status,
     Command::Cost,
     Command::Context,
@@ -53,7 +53,6 @@ pub const TURN_VIEWS: [Command; 24] = [
     Command::Worker(None),
     Command::Rename(None),
     Command::Permissions(PermissionsCmd::List),
-    Command::Guard(GuardCmd::BudgetShow),
     Command::Guard(GuardCmd::FailoverShow),
     Command::Guard(GuardCmd::Health),
     Command::Ext(ExtCmd::Settings),
@@ -78,7 +77,6 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy | Command::AgentView(_) => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
         Command::Compact(_) | Command::Init | Command::Review(_) => Queue,
-        Command::Trust(TeamCmd::Commit(_) | TeamCmd::Pr(_)) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
         Command::SetPin(_)
@@ -96,9 +94,7 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         | Command::Panel(Some(_))
         | Command::Trust(TeamCmd::Profile(Some(_)))
         | Command::Permissions(PermissionsCmd::Allow(_) | PermissionsCmd::Remove(_) | PermissionsCmd::Dir(_)) => Setting,
-        Command::Guard(
-            GuardCmd::BudgetSet(_) | GuardCmd::BudgetClear | GuardCmd::BudgetDaily(_) | GuardCmd::BudgetAllowance(_) | GuardCmd::LocalOnly(_) | GuardCmd::FailoverSet { .. },
-        ) => Setting,
+        Command::Guard(GuardCmd::LocalOnly(_) | GuardCmd::FailoverSet { .. }) => Setting,
         Command::New | Command::Clear | Command::Resume(_) => Refused(NEW_CONVERSATION),
         Command::Undo | Command::Rewind(_) | Command::Diff(_) => Refused(FILES_IN_USE),
         Command::Export(_) => Refused("the turn is not in the conversation yet"),
@@ -150,7 +146,7 @@ mod tests {
 
     #[test]
     fn messages_skills_and_commands_that_ask_the_model_wait_for_the_turn() {
-        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/commit", "/pr", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
+        for line in ["fix the parser", "/compact keep the API", "/review", "/init", "/skill tidy src", "/recipe fix-tests", "/my-command arg", "!cargo test", "/project check test fix"] {
             assert_eq!(typed(line), WhileWorking::Queue, "{line}");
         }
     }
@@ -160,17 +156,17 @@ mod tests {
         for c in crate::command_table::COMMANDS {
             let line = if c.example.is_empty() { c.name } else { c.example };
             let what = typed(line);
-            let asks_the_model = matches!(c.name, "/compact" | "/init" | "/review" | "/commit" | "/pr" | "/recipe" | "/skill" | "/project");
+            let asks_the_model = matches!(c.name, "/compact" | "/init" | "/review" | "/recipe" | "/skill" | "/project");
             assert!(what != WhileWorking::Queue || asks_the_model, "{line} would wait in the queue");
         }
     }
 
     #[test]
     fn views_show_at_once_and_their_arguments_change_a_setting() {
-        for line in ["/status", "/cost", "/usage", "/context", "/model", "/effort", "/mode", "/settings", "/workflows", "/agents", "/budget", "/permissions"] {
+        for line in ["/status", "/cost", "/usage", "/context", "/model", "/effort", "/mode", "/settings", "/workflows", "/agents", "/failover", "/permissions"] {
             assert_eq!(typed(line), WhileWorking::View, "{line}");
         }
-        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/budget usd 5", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off"] {
+        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off"] {
             assert_eq!(typed(line), WhileWorking::Setting, "{line}");
         }
     }

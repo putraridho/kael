@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use kael_backend::infrastructure::outcome_wire::turn_row;
 use crate::application::ports::{AttemptLog, DelegationLog};
 use kael_shared::infrastructure::jsonl_log as log;
+use kael_shared::infrastructure::token_usage_wire::UsageWire;
 
 /// The project folder as rows and records name it: canonical when it can be.
 pub fn handoff_key(dir: &Path) -> String {
@@ -51,6 +52,9 @@ pub struct Delegation {
     /// to a conversation have none).
     #[serde(default)]
     pub conversation: Option<String>,
+    /// What the attempt used; `None` when it ended without a report.
+    #[serde(default)]
+    pub usage: Option<UsageWire>,
 }
 
 /// The project's delegations from the log at `log`, newest last, at most `limit`. Rows
