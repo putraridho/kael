@@ -319,6 +319,9 @@ pub struct TeamSpan {
     pub began_ms: u64,
     /// How long its planner's turns took so far.
     pub plan_ms: u64,
+    /// Its planner handed out more when it collected the first pieces: no single turn has all
+    /// the files the team changed.
+    pub more_rounds: bool,
 }
 
 pub struct App {

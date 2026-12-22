@@ -270,16 +270,16 @@ fn turn_elsewhere(state_dir: &Path, conversation: &str) -> bool {
 }
 
 /// The call this program made is over. How many were made for the same pieces, when they are
-/// still not collected.
+/// still not collected; `None` too when the planner has handed out new ones since.
 pub fn call_back_ended(state_dir: &Path, conversation: &str) -> Option<u32> {
-    let tries = with_claim(state_dir, conversation, |claim| {
+    let made = with_claim(state_dir, conversation, |claim| {
         let ended = claim.map(|c| Claim { calling: false, ..c });
-        let tries = ended.as_ref().map(|c| c.tries);
-        (ended, tries)
+        let made = ended.as_ref().map(|c| (c.noted_ms, c.tries));
+        (ended, made)
     })
     .flatten();
-    if open_tasks(state_dir, conversation).is_some() {
-        return tries;
+    if let Some(open) = open_tasks(state_dir, conversation) {
+        return made.filter(|(noted_ms, _)| *noted_ms == open.noted_ms).map(|(_, tries)| tries);
     }
     let _ = std::fs::remove_file(file(&state_dir.join("workers"), conversation, "called"));
     None

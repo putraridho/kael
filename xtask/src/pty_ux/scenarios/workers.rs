@@ -14,6 +14,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_window_closed_while_kael_collects_goes_on_with_the_daemon_off),
     scenario!(work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed),
     scenario!(work_kael_gave_up_on_is_merged_by_the_message_it_names),
+    scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
     scenario!(workers_are_collected_after_the_daemon_was_switched_off),
     scenario!(with_the_daemon_off_the_planner_is_never_told_to_leave_its_workers),
@@ -466,6 +467,49 @@ fn work_kael_gave_up_on_is_merged_by_the_message_it_names(w: &World) -> R {
     if p.printed().contains("not merged") || p.printed().contains("It goes on with that now") {
         fail!("the work is merged:\n{}", p.screen_tail());
     }
+    quit_with_ctrl_d(&mut p)
+}
+
+/// Make every worker record as old as one from before a long weekend.
+fn age_the_workers(w: &World) -> R {
+    let mut aged = 0;
+    for f in std::fs::read_dir(path_in(&w.jev_state(), "workers"))?.flatten().filter(|f| f.path().extension().is_some_and(|x| x == "json")) {
+        let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f.path())?).unwrap_or_default();
+        record["created_ms"] = serde_json::Value::from(record["created_ms"].as_u64().unwrap_or(0) - 90 * 3_600_000);
+        std::fs::write(f.path(), record.to_string())?;
+        aged += 1;
+    }
+    if aged != 2 {
+        fail!("two workers should be on record, not {aged}");
+    }
+    Ok(())
+}
+
+fn work_finished_before_a_long_weekend_is_there_after_it(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-friday")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    w.let_worker_finish("one")?;
+    p.expect("1 LIVE · 1 TO REVIEW", 20, "the first worker done")?;
+    p.send("\x04")?;
+    p.wait_exit(10)?;
+    w.let_worker_finish("two")?;
+    let ended = || std::fs::read_dir(path_in(&path_in(&w.jev_state(), "workers"), "tasks")).is_ok_and(|files| files.flatten().any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("\"ended\":2"))));
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !ended() {
+        if std::time::Instant::now() > by {
+            fail!("the second worker never ended");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for pid in w.daemons() {
+        kill(pid);
+    }
+    age_the_workers(w)?;
+    let mut p = Pty::new(w, &[&w.repo, "-c"], "workers-monday")?;
+    p.expect("FAKE COLLECTED", 30, "the collected work")?;
+    both_merged(&p, w)?;
     quit_with_ctrl_d(&mut p)
 }
 

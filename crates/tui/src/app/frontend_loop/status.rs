@@ -238,7 +238,7 @@ fn team_done(app: &App, team: TeamSpan, now_ms: u64, attempts: Vec<kael_orchestr
         retry: d.attempt.unwrap_or(1) > 1,
         failed: !d.ok,
     }));
-    Some(team_done_view(&TeamDone { rows, elapsed_ms: now_ms.saturating_sub(team.began_ms), files: turn.files_changed }, width, style))
+    Some(team_done_view(&TeamDone { rows, elapsed_ms: now_ms.saturating_sub(team.began_ms), files: turn.files_changed.filter(|_| !team.more_rounds) }, width, style))
 }
 
 /// The footer's routing word: the pin, `by tier`, or `auto`.

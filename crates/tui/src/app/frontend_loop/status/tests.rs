@@ -57,7 +57,7 @@ fn team_done_lists_the_planner_then_each_attempt_and_nothing_without_workers() {
     let mut app = crate::app::screen_state::tests_support::app_for_view();
     app.last_turn = Some(crate::render::SummaryFacts { ok: true, provider: "claude".into(), model: "claude-opus-5-5".into(), elapsed_ms: 72_000, files_changed: Some((2, 10, 3)), ..Default::default() });
     let style = crate::render::Style::off();
-    let team = crate::app::screen_state::TeamSpan { began_ms: 1_000, plan_ms: 95_000 };
+    let team = crate::app::screen_state::TeamSpan { began_ms: 1_000, plan_ms: 95_000, more_rounds: false };
     assert_eq!(super::team_done(&app, team, 301_000, vec![], 90, style), None);
     let text = super::team_done(&app, team, 301_000, vec![attempt("w7-1", "codex", "tests", true, 1, 128_000), attempt("w7-2", "gemini", "docs", false, 1, 38_000), attempt("w7-3", "claude", "docs", true, 2, 52_000)], 90, style).unwrap();
     let plan = text.lines().find(|l| l.contains("plan    claude-opus-5-5")).unwrap();

@@ -4,7 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
-- **The chat stays free while workers run.** The planner used to wait for its workers inside its turn, so every message you sent meanwhile sat in the queue. It now hands the pieces out and ends its turn: your next messages run at once, and when every worker has ended Kael calls the planner back by itself to merge, review and report. Closing Kael or `/new` does not lose the work, it is collected when the conversation is open again. `kael -p`, piped input and editors still wait in the same turn.
+- **The chat stays free while workers run.** The planner used to wait for its workers inside its turn, so every message you sent meanwhile sat in the queue. It now hands the pieces out and ends its turn: your next messages run at once, and when every worker has ended Kael calls the planner back by itself to merge, review and report. Closing Kael or `/new` does not lose the work, it is collected when the conversation is open again. Finished work is kept for 30 days; Kael used to delete it after one, so work from a Friday was gone on Monday. `kael -p`, piped input and editors still wait in the same turn.
 - **You can really stop workers now.** The STOP menu's "stop everything" ended only the planner; the workers went on in the background. It now offers the turn and the workers apart, "stop everything" stops both, and Esc on an empty box stops workers when no turn runs.
 - **A worker that opened its messages no longer resets the planner's settings.** The models you had ruled out were forgotten for the rest of the conversation's workers.
 

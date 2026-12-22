@@ -349,7 +349,8 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         let (turn_ran, answered) = (since.is_some(), matches!(flow, Flow::Continue) && repl.last_turn_answered());
                         let quitting = app.quit_after_turn || flow_code.is_some();
                         cut_off = calling_back && quitting && !answered;
-                        if std::mem::take(&mut calling_back) && !cut_off {
+                        let collecting = std::mem::take(&mut calling_back);
+                        if collecting && !cut_off {
                             after.extend(call_back::call_ended(&mut app, state_dir.as_deref(), answered).map(|text| Action::Print(said(&text, style))));
                         } else if !cut_off && turn_ran && answered {
                             call_back::person_was_answered(&app, state_dir.as_deref());
@@ -358,7 +359,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                             after.extend(call_back::left_running(&mut app).map(|text| Action::Print(said(&text, style))));
                         }
                         let elapsed = app.last_turn.as_ref().map_or(0, |t| t.elapsed_ms);
-                        if let Some(team) = since.and_then(|began| call_back::team_done(&mut app, began, elapsed, answered)) {
+                        if let Some(team) = since.and_then(|began| call_back::team_done(&mut app, began, elapsed, answered, collecting)) {
                             let width = if app.fullscreen { crate::views::frontend_view::chat_width(width()) } else { width() };
                             after.extend(team_done_text(&app, team, &project, width, style).map(Action::Print));
                         }

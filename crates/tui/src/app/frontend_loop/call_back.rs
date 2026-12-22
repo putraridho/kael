@@ -88,7 +88,7 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
 /// still not in (a limit, Esc, a planner that did not collect them). `app` has read them again.
 pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, answered: bool) -> Option<String> {
     let (state, conversation) = (state_dir?, app.conversation.clone()?);
-    let tries = tasks::call_back_ended(state, &conversation);
+    let made = tasks::call_back_ended(state, &conversation);
     let Some((ended, cut_off)) = app.open_tasks.as_ref().map(|open| (if open.ready() { open.ended } else { 0 }, open.cut_off)) else {
         let unmerged = app.workers.iter().filter(|w| w.state == WorkerState::Done && w.away.is_none()).count();
         return (!answered && unmerged > 0).then(|| format!("Kael stopped before it had dealt with everything: {}", kept(unmerged)));
@@ -96,7 +96,7 @@ pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, answered: bool
     if ended == 0 {
         return None;
     }
-    if tries.is_some_and(|tries| tries >= tasks::CALL_BACK_TRIES) {
+    if made? >= tasks::CALL_BACK_TRIES {
         app.held_said = true;
         return Some(give_up(app, state, &conversation, ended, cut_off));
     }
@@ -147,11 +147,15 @@ pub(super) fn person_was_answered(app: &App, state_dir: Option<&Path>) {
 /// The team that is done now that a turn ended, for its closing summary: that turn's own, or,
 /// when its pieces outlived the turn that handed them out, the team those turns make. `None`
 /// while pieces are still open, and for a turn that did not answer. The turn began at `began_ms`
-/// and took `elapsed_ms`.
-pub(super) fn team_done(app: &mut App, began_ms: u64, elapsed_ms: u64, answered: bool) -> Option<TeamSpan> {
-    let turn = TeamSpan { began_ms, plan_ms: elapsed_ms };
+/// and took `elapsed_ms`; `collecting` when it was the planner's, called back.
+pub(super) fn team_done(app: &mut App, began_ms: u64, elapsed_ms: u64, answered: bool, collecting: bool) -> Option<TeamSpan> {
+    let turn = TeamSpan { began_ms, plan_ms: elapsed_ms, more_rounds: false };
     if app.open_tasks.is_some() {
-        app.team.get_or_insert(turn);
+        match &mut app.team {
+            Some(team) if collecting => (team.plan_ms, team.more_rounds) = (team.plan_ms + elapsed_ms, true),
+            Some(_) => {}
+            None => app.team = Some(turn),
+        }
         return None;
     }
     if !answered {
@@ -194,6 +198,8 @@ pub(super) fn stop(app: &mut App, state_dir: Option<&Path>) -> (String, bool) {
     app.open_tasks = None;
     app.team = None;
     app.running_said = 0;
+    app.stop_workers_asked = None;
+    app.notice = None;
     let kept = if ended == 0 { "Nothing of theirs was merged.".into() } else { kept(ended) };
     (format!("Stopped {}. {kept}", pieces(running)), true)
 }
@@ -293,6 +299,17 @@ mod tests {
     }
 
     #[test]
+    fn pieces_handed_out_while_collecting_are_new_ones() {
+        let (mut app, state) = at("new-ones", 0, 1, ProcLiveness.me());
+        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        note(&state, 0, 1, 7, ProcLiveness.me());
+        read(&mut app, Some(&state));
+        assert_eq!(call_ended(&mut app, Some(&state), true), None, "nothing failed");
+        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn a_call_that_collected_them_says_nothing_more() {
         let (mut app, state) = at("collected", 0, 1, ProcLiveness.me());
         assert_eq!(next(&mut app, Some(&state), None), call(1));
@@ -387,12 +404,17 @@ mod tests {
     #[test]
     fn the_team_is_summed_up_once_from_the_turn_that_started_it() {
         let (mut app, state) = at("since", 1, 0, ProcLiveness.me());
-        assert_eq!(team_done(&mut app, 10, 5, true), None);
-        assert_eq!(team_done(&mut app, 20, 7, true), None, "a turn of the person's meanwhile");
+        assert_eq!(team_done(&mut app, 10, 5, true, false), None);
+        assert_eq!(team_done(&mut app, 20, 7, true, false), None, "a turn of the person's meanwhile");
         app.open_tasks = None;
-        assert_eq!(team_done(&mut app, 30, 3, true), Some(TeamSpan { began_ms: 10, plan_ms: 8 }));
-        assert_eq!(team_done(&mut app, 40, 4, true), Some(TeamSpan { began_ms: 40, plan_ms: 4 }));
-        assert_eq!(team_done(&mut app, 50, 5, false), None, "a stopped turn finished no team");
+        assert_eq!(team_done(&mut app, 30, 3, true, true), Some(TeamSpan { began_ms: 10, plan_ms: 8, more_rounds: false }));
+        assert_eq!(team_done(&mut app, 40, 4, true, false), Some(TeamSpan { began_ms: 40, plan_ms: 4, more_rounds: false }));
+        assert_eq!(team_done(&mut app, 50, 5, false, false), None, "a stopped turn finished no team");
+        read(&mut app, Some(&state));
+        assert_eq!(team_done(&mut app, 60, 6, true, false), None);
+        assert_eq!(team_done(&mut app, 70, 7, true, true), None, "it handed out one more");
+        app.open_tasks = None;
+        assert_eq!(team_done(&mut app, 80, 8, true, true), Some(TeamSpan { began_ms: 60, plan_ms: 21, more_rounds: true }));
         let _ = std::fs::remove_dir_all(&state);
     }
 
