@@ -109,8 +109,8 @@ if want scripts; then
 # The repository's own tooling (xtask/, its own small workspace): its tests stand in for the old
 # scripts/test_*.py files, then the checks it runs over this repository.
 echo '==> Tooling tests (xtask)'
-cargo clippy --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path xtask/Cargo.toml
+cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path xtask/Cargo.toml
 echo '==> Feature map'
 cargo xtask feature-map
 echo '==> Comment policy'
