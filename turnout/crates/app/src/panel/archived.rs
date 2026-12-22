@@ -31,6 +31,7 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Archived"),
             )
+            .child(self.hide_button(t, cx))
     }
 
     /// Opens the archived chats in place of the list.
@@ -84,7 +85,9 @@ impl Workspace {
         }
         let field = self.panel.field.read(cx).focus_handle(cx);
         let in_field = field.is_focused(window);
-        if !in_field && !self.panel.list.is_focused(window) {
+        // From anywhere, unless Esc has a turn to stop.
+        let archived = self.panel.view == View::Archived && !self.session.busy();
+        if !in_field && !archived && !self.panel.list.is_focused(window) {
             return false;
         }
         if self.panel.view == View::Archived {

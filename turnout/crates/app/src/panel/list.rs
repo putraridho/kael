@@ -91,16 +91,18 @@ impl Workspace {
                                 this.open(folder, None, cx);
                             })),
                     )
-                    .child(
-                        icon_button("fold-sessions", Icon::ChevronsLeft, false, t)
-                            .tooltip(crate::tooltip::text("Hide sessions"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.left_open = false;
-                                this.left_narrow = false;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(self.hide_button(t, cx)),
             )
+    }
+
+    pub(super) fn hide_button(&self, t: Type, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        icon_button("fold-sessions", Icon::ChevronsLeft, false, t)
+            .tooltip(crate::tooltip::text("Hide sessions"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.left_open = false;
+                this.left_narrow = false;
+                cx.notify();
+            }))
     }
 
     /// The list that shows, with a hairline over it once it is scrolled.
