@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.66.0
+
+Worker search fixes, report-length guidance, property-based TUI fuzzing (`pty-fuzz`), and trimmed docs.
+
 - **Workers can search with `find ... ! -name x`, `find ... \( ... -o ... \)` and `rg "\$x"`.** A worker on Antigravity (or any CLI that asks Kael about each command) had these read-only searches refused, because a lone `!`, a backslash, or an escaped `\$` in double quotes looked like shell syntax. Antigravity then told the model not to rephrase, so the worker stopped with "stopped without an answer after Bash was denied". These are now read as bash reads them: a `!` standing alone after a command's first word, a backslash before a printable character, and `\$`, `` \` ``, `\"`, `\\` in double quotes are all literal text. `find -exec`, `-delete`, a bare `$` and paths outside the worktree are still refused.
 - **Workers are told how long their report may be.** The planner sees only the first 4,000 characters of a worker's report, and workers were never told, so long audit reports lost their endings. Every worker's brief now says so and asks for the most important findings first.
 
