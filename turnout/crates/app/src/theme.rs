@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba};
+use turnout_core::domain::motion::Motion;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
 static STILL: AtomicBool = AtomicBool::new(false);
@@ -243,8 +244,8 @@ pub struct Type {
     pub theme: Theme,
     /// Lists and the conversation pack tighter.
     pub compact: bool,
-    /// No easing or fading: panels, new text and scrolling change at once.
-    pub reduce_motion: bool,
+    /// Whether panels, new text and scrolling ease, or change at once.
+    pub motion: Motion,
 }
 
 impl Global for Type {}

@@ -6,6 +6,7 @@ use turnout_core::domain::transcript::{switch_summary, Turn};
 
 use crate::conversation::clock;
 use crate::icon::Icon;
+use crate::motion::{unfold, First, Piece};
 use crate::theme::{face, Palette, Radius, Type};
 use crate::window::Workspace;
 
@@ -62,10 +63,17 @@ impl Workspace {
                         .view(t.icon(), Palette::muted()),
                     ),
             );
-        let mut col = div().flex().flex_col().gap(t.len(10.0)).child(line);
-        if !open {
+        let col = div().flex().flex_col().child(line);
+        let Some(shown) = self.moving.borrow_mut().fold(
+            Piece::SwitchDetails(index),
+            open,
+            First::AtOnce,
+        ) else {
+            self.moving
+                .borrow_mut()
+                .starts_closed(Piece::SwitchDetails(index));
             return Some(col);
-        }
+        };
         let label = |text: String| {
             div()
                 .text_size(t.small())
@@ -156,7 +164,6 @@ impl Workspace {
                     .child(div().text_color(Palette::text2()).child(to.reason.clone())),
             );
         }
-        col = col.child(panel);
-        Some(col)
+        Some(col.child(unfold(shown, px(0.0), div().pt(t.len(10.0)).child(panel))))
     }
 }

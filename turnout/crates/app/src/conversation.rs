@@ -14,6 +14,7 @@ use turnout_core::infrastructure::engine::{now_ms, provider_name};
 use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
+use crate::motion::{unfold, First, Piece, Words};
 use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
@@ -394,13 +395,20 @@ impl Workspace {
         let no_route_card = matches!(&turn.end, Some(TurnEnd::NoRoute(_)))
             && turn.switches.last().is_some_and(|s| s.to.is_none());
         if !no_route_card {
-            col = col.children(self.switch_block(index, turn, t, cx));
+            if let Some(block) = self.switch_block(index, turn, t, cx) {
+                let first = self.first(index);
+                let shown = self.moving.borrow_mut().fold(Piece::Switch(index), true, first);
+                col = col.children(shown.map(|s| unfold(s, t.len(12.0), block)));
+            }
         }
-        for n in &turn.notes {
+        let first = self.first(index);
+        let gap = t.len(12.0);
+        for (k, n) in turn.notes.iter().enumerate() {
             if carded && n.starts_with("[error]") {
                 continue;
             }
-            col = col.child(note_line(None, plain_note(n), t));
+            let shown = self.moving.borrow_mut().fold(Piece::Note(index, k), true, first);
+            col = col.children(shown.map(|s| unfold(s, gap, note_line(None, plain_note(n), t))));
         }
 
         // Who's answering.
@@ -468,12 +476,16 @@ impl Workspace {
         // What the model reasoned: one line while it thinks, a closed block once it answers.
         if !turn.reasoning.trim().is_empty() {
             let thinking = running && turn.answer.is_empty();
-            col = col.child(self.reasoning_block(index, &turn.reasoning, thinking, t, cx));
+            let block = self.reasoning_block(index, turn, thinking, t, cx);
+            let shown = self.moving.borrow_mut().fold(Piece::Reasoning(index), true, first);
+            col = col.children(shown.map(|s| unfold(s, gap, block)));
         }
 
         // Steps.
         if !turn.steps.is_empty() {
-            col = col.child(self.steps_box(index, turn, t, cx));
+            let steps = self.steps_box(index, turn, t, cx);
+            let shown = self.moving.borrow_mut().fold(Piece::Steps(index), true, first);
+            col = col.children(shown.map(|s| unfold(s, gap, steps)));
         }
 
         // The answer, shown a little more each frame while it comes in.
@@ -504,7 +516,8 @@ impl Workspace {
                         ),
                 );
             }
-            col = col.child(chips);
+            let shown = self.moving.borrow_mut().fold(Piece::Files(index), true, first);
+            col = col.children(shown.map(|s| unfold(s, gap, chips)));
         }
 
         // How it ended, when that needs saying. Its files can be put back only while the
@@ -611,18 +624,54 @@ impl Workspace {
     }
 
     /// The model's reasoning for turn `index`, as Claude's own app shows it: a row that says
-    /// "Thinking" and the thought it's on while the model thinks, or "Reasoning" and where it
-    /// started once it answered. A click opens the whole text, and another closes it. It starts
-    /// open only when "Open the model's reasoning" is on for the session.
+    /// "Thinking" and the thought it's on while the model thinks, or "Thought for 12s" and where
+    /// it started once it answered. A click opens the whole text, and another closes it. It
+    /// starts open only when "Open the model's reasoning" is on for the session.
     fn reasoning_block(
         &self,
         index: usize,
-        reasoning: &str,
+        turn: &Turn,
         thinking: bool,
         t: Type,
         cx: &mut Context<Self>,
     ) -> Div {
+        let reasoning = turn.reasoning.as_str();
         let open = self.session.reasoning != self.flipped_reasoning.contains(&index);
+        let words = Words {
+            main: match (thinking, turn.thought_ms) {
+                (true, _) => "Thinking".to_owned(),
+                (false, Some(ms)) => crate::reasoning::thought_for(ms),
+                (false, None) => "Reasoning".to_owned(),
+            },
+            rest: if open {
+                String::new()
+            } else {
+                crate::reasoning::gist(reasoning, thinking)
+            },
+        };
+        let line = self.moving.borrow_mut().line(
+            Piece::Reasoning(index),
+            &words,
+            t.small() * 1.5,
+            |words| {
+                div()
+                    .flex()
+                    .gap(t.len(6.0))
+                    .min_w_0()
+                    .child(div().flex_none().child(words.main.clone()))
+                    .when(!words.rest.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(Palette::muted())
+                                .child(words.rest.clone()),
+                        )
+                    })
+            },
+        );
         let head = div()
             .id(("reasoning", index))
             .flex()
@@ -641,67 +690,48 @@ impl Workspace {
                 if open { Icon::ChevronDown } else { Icon::ChevronRight }
                     .view(t.icon(), Palette::muted()),
             )
-            .child(Icon::Brain.view(t.icon(), Palette::text2()))
-            .child(
-                div()
-                    .flex_none()
-                    .child(if thinking { "Thinking" } else { "Reasoning" }),
-            )
-            .when(!open, |d| {
-                let gist = crate::reasoning::gist(reasoning, thinking);
-                d.when(!gist.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(Palette::muted())
-                            .child(gist),
-                    )
-                })
-            })
+            .child(line.flex_1())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.flipped_reasoning.remove(&index) {
                     this.flipped_reasoning.insert(index);
                 }
                 cx.notify();
             }));
-        div()
+        let block = div()
             .flex()
             .flex_col()
-            .gap(t.len(6.0))
             .min_w_0()
             .text_size(t.small())
-            .child(head)
-            .when(open, |d| {
-                let mut body = div()
+            .child(head);
+        let piece = Piece::Thoughts(index);
+        let Some(shown) = self.moving.borrow_mut().fold(piece, open, First::AtOnce) else {
+            self.moving.borrow_mut().starts_closed(piece);
+            return block;
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(t.len(8.0))
+            .pt(t.len(6.0))
+            .pl(t.icon() + t.len(6.0))
+            .text_color(Palette::muted());
+        for (title, text) in crate::reasoning::paragraphs(reasoning) {
+            body = body.child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap(t.len(8.0))
-                    .ml(t.len(6.0))
-                    .pl(t.len(12.0))
-                    .border_l_2()
-                    .border_color(Palette::line())
-                    .text_color(Palette::muted());
-                for (title, text) in crate::reasoning::paragraphs(reasoning) {
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .when_some(title, |d, title| {
-                                d.child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(Palette::text2())
-                                        .child(title),
-                                )
-                            })
-                            .when(!text.is_empty(), |d| d.child(text)),
-                    );
-                }
-                d.child(body)
-            })
+                    .when_some(title, |d, title| {
+                        d.child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Palette::text2())
+                                .child(title),
+                        )
+                    })
+                    .when(!text.is_empty(), |d| d.child(text)),
+            );
+        }
+        block.child(unfold(shown, px(0.0), body))
     }
 
     fn steps_box(&self, index: usize, turn: &Turn, t: Type, cx: &mut Context<Self>) -> Div {
@@ -785,71 +815,55 @@ impl Workspace {
                     })),
             );
         }
-        let mut rows = div().flex().flex_col().gap(t.len(2.0));
-        if fold.folded > 0 {
-            rows = rows.child(
-                step_line(
-                    Icon::Done.view(t.icon(), Palette::muted()).into_any_element(),
-                    String::new(),
+        let first = self.first(index);
+        let mut rows = div().flex().flex_col();
+        // Rows carry the space between them, so it opens and closes with them.
+        let spaced = |row: gpui::AnyElement| div().flex().flex_col().pt(t.len(2.0)).child(row);
+        let shown = self.moving.borrow_mut().fold(
+            Piece::FoldedSteps(index),
+            fold.folded > 0,
+            first,
+        );
+        if let Some(shown) = shown {
+            let row = step_line(
+                Icon::Done.view(t.icon(), Palette::muted()).into_any_element(),
+                String::new(),
+                div()
+                    .text_color(Palette::muted())
+                    .child(match fold_steps(&turn.steps, false).folded {
+                        1 => "1 step done".to_owned(),
+                        n => format!("{n} steps done"),
+                    }),
+                Some(
                     div()
-                        .text_color(Palette::muted())
-                        .child(format!("{} steps done", fold.folded)),
-                    Some(
-                        div()
-                            .text_color(Palette::text2())
-                            .hover(|s| s.text_color(Palette::text()))
-                            .child("Show")
-                            .into_any_element(),
-                    ),
-                    t,
-                )
-                .id(("folded-steps", index))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_steps.insert(index);
-                    cx.notify();
-                })),
-            );
+                        .text_color(Palette::text2())
+                        .hover(|s| s.text_color(Palette::text()))
+                        .child("Show")
+                        .into_any_element(),
+                ),
+                t,
+            )
+            .id(("folded-steps", index))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_steps.insert(index);
+                let moving = this.moving.get_mut();
+                for step in 0..total {
+                    moving.starts_closed(Piece::Step(index, step));
+                }
+                cx.notify();
+            }));
+            rows = rows.child(unfold(shown, px(0.0), spaced(row.into_any_element())));
         }
-        for &i in &fold.shown {
-            if let Some(step) = turn.steps.get(i) {
-                let moved_past = turn.moved_past(i);
-                let open = self.open_outputs.contains(&(index, i));
-                let row = step_row(&self.session.folder, i + 1, step, moved_past, open, t);
-                let id = ("step-row", index * 100_000 + i);
-                // A step with more to show opens on a click: a failed one's whole output, an
-                // edit's file in Changes.
-                let row = match step_opens(step, moved_past) {
-                    StepOpens::Nothing => row,
-                    StepOpens::Output => div().child(
-                        row.id(id)
-                            .cursor_pointer()
-                            .rounded(px(6.0))
-                            .hover(|s| s.bg(Palette::hover()))
-                            .tooltip(crate::tooltip::text(if open {
-                                "Show less"
-                            } else {
-                                "Show all its output"
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.open_outputs.remove(&(index, i)) {
-                                    this.open_outputs.insert((index, i));
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                    StepOpens::File(path) => div().child(
-                        row.id(id)
-                            .cursor_pointer()
-                            .rounded(px(6.0))
-                            .hover(|s| s.bg(Palette::hover()))
-                            .tooltip(crate::tooltip::text("Show in Changes"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.show_file_changes(&path, cx)
-                            })),
-                    ),
-                };
-                rows = rows.child(enter(("step", index * 100_000 + i), row, 0.0));
+        for (i, step) in turn.steps.iter().enumerate() {
+            let listed = fold.shown.contains(&i);
+            let shown = self
+                .moving
+                .borrow_mut()
+                .fold(Piece::Step(index, i), listed, first);
+            if let Some(shown) = shown {
+                let row = self.step_view(index, i, turn, step, t, cx);
+                rows = rows.child(unfold(shown, px(0.0), spaced(row.into_any_element())));
             }
         }
         div()
@@ -863,21 +877,81 @@ impl Workspace {
             .bg(Palette::well())
             .when_some(turn.plan().filter(|p| p.1 > 0), |d, (done, all, _)| {
                 // How far through its plan: done, the item it's on, and what's left.
-                let part = |n: usize| gpui::relative(n.min(all) as f32 / all as f32);
+                let part = |n: usize| n.min(all) as f32 / all as f32;
+                let filled = self
+                    .moving
+                    .borrow_mut()
+                    .share(Piece::PlanDone(index), part(done), first);
                 d.child(
                     div()
                         .flex()
                         .h(px(2.0))
                         .rounded_full()
                         .bg(Palette::line())
-                        .child(div().w(part(done)).bg(Palette::text()))
+                        .child(div().w(gpui::relative(filled)).bg(Palette::text()))
                         .when(done < all && turn.end.is_none(), |d| {
-                            d.child(div().w(part(1)).bg(Palette::muted()))
+                            d.child(div().w(gpui::relative(part(1))).bg(Palette::muted()))
                         }),
                 )
             })
             .child(head)
             .child(rows)
+    }
+
+    /// Step `i` of turn `index` as a row. One with more to show opens on a click: an edit's file
+    /// in Changes, or the step's own command and what came of it, under the row.
+    fn step_view(
+        &self,
+        index: usize,
+        i: usize,
+        turn: &Turn,
+        step: &Step,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let moved_past = turn.moved_past(i);
+        let open = self.open_outputs.contains(&(index, i));
+        let opens = step_opens(step, moved_past);
+        let row = step_row(&self.session.folder, i + 1, step, t);
+        let id = ("step-row", index * 100_000 + i);
+        let pressed = |row: Div, tip: &'static str| {
+            row.id(id)
+                .cursor_pointer()
+                .rounded(px(6.0))
+                .hover(|s| s.bg(Palette::hover()))
+                .tooltip(crate::tooltip::text(tip))
+        };
+        let row = match &opens {
+            StepOpens::Nothing => row.into_any_element(),
+            StepOpens::Output => pressed(
+                row,
+                if open { "Show less" } else { "Show its command and output" },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open_outputs.remove(&(index, i)) {
+                    this.open_outputs.insert((index, i));
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+            StepOpens::File(path) => {
+                let path = path.clone();
+                pressed(row, "Show in Changes")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_file_changes(&path, cx)
+                    }))
+                    .into_any_element()
+            }
+        };
+        let view = div().flex().flex_col().child(row);
+        let piece = Piece::Output(index, i);
+        let open = open && opens == StepOpens::Output;
+        let shown = self.moving.borrow_mut().fold(piece, open, First::AtOnce);
+        if shown.is_none() && opens == StepOpens::Output {
+            self.moving.borrow_mut().starts_closed(piece);
+        }
+        view.children(shown.map(|s| unfold(s, px(0.0), step_rest(step, moved_past, t))))
+            .children(step_tail(step, moved_past, open, t))
     }
 }
 
@@ -960,39 +1034,49 @@ fn step_line(
 /// The number column's width, at the default text size.
 const STEP_NUMBER_WIDTH: f32 = 28.0;
 
-/// One step: the same row for every state, with only the mark telling them apart (a diamond while
-/// it runs, a check when done, a cross when it failed, a square when the person stopped the turn
-/// while it ran). A failed step adds the last lines of its
-/// output under its words, in the same mono face, with no box; once the turn has moved past it
-/// (the AI fixed its mistake and went on) only the last line stays.
 /// What a click on a step row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StepOpens {
     /// Nothing more: the row says it all.
     Nothing,
-    /// A failed step's output, more of it than the row shows.
+    /// The step's whole command and what came of it, more of it than the row shows.
     Output,
     /// The file the step edited, in Changes.
     File(String),
 }
 
-/// What a click on `step`'s row shows. A failed step that the turn `moved_past` shows one line
-/// of its output, else the last few; when more was kept, the row opens to all of it.
+/// A command longer than this many characters is cut by its row at most window widths.
+const LONG_COMMAND: usize = 60;
+
+/// How many of a step's last output lines its closed row shows: a failed step's last few, one
+/// once the turn has moved past it, and none of a step that went well.
+fn tail_shown(step: &Step, moved_past: bool) -> usize {
+    match (step.state, moved_past) {
+        (StepState::Failed, true) => 1,
+        (StepState::Failed, false) => 4,
+        _ => 0,
+    }
+}
+
+/// What a click on `step`'s row shows: the file an edit changed, else the step's command and
+/// output when there is more of them than the row shows.
 fn step_opens(step: &Step, moved_past: bool) -> StepOpens {
-    if step.state == StepState::Failed {
-        let shown = failure_lines(&step.output, if moved_past { 1 } else { 4 }).len();
-        if failure_lines(&step.output, usize::MAX).len() > shown {
-            return StepOpens::Output;
-        }
+    let kept = failure_lines(&step.output, usize::MAX).len();
+    let more = step.state != StepState::Running && kept > tail_shown(step, moved_past);
+    if step.state == StepState::Failed && more {
+        return StepOpens::Output;
     }
     match &step.edit {
         Some(edit) => StepOpens::File(edit.path.clone()),
+        None if more => StepOpens::Output,
         None => StepOpens::Nothing,
     }
 }
 
-/// One step's row; `open`, a failed step shows every line of its output that was kept.
-fn step_row(folder: &str, number: usize, step: &Step, moved_past: bool, open: bool, t: Type) -> Div {
+/// One step: the same row for every state, with only the mark telling them apart (a diamond while
+/// it runs, a check when done, a cross when it failed, a square when the person stopped the turn
+/// while it ran).
+fn step_row(folder: &str, number: usize, step: &Step, t: Type) -> Div {
     let mark = match step.state {
         StepState::Running => Icon::Running
             .view(t.icon(), Palette::text())
@@ -1016,46 +1100,65 @@ fn step_row(folder: &str, number: usize, step: &Step, moved_past: bool, open: bo
         .edit
         .as_ref()
         .map(|edit| counts(edit.added, edit.removed, t).into_any_element());
-    let mut row = div().flex().flex_col().child(step_line(
+    step_line(
         mark,
         number.to_string(),
         step_label(folder, &step.label, words, t),
         counts,
         t,
-    ));
-    if step.state == StepState::Failed {
-        let most = match (open, moved_past) {
-            (true, _) => usize::MAX,
-            (false, true) => 1,
-            (false, false) => 4,
-        };
-        let lines = failure_lines(&step.output, most);
-        if !lines.is_empty() {
-            let mut out = div()
-                .flex()
-                .flex_col()
-                .ml(t.icon() + t.len(10.0) * 2.0 + t.len(STEP_NUMBER_WIDTH))
-                .pb(t.len(4.0))
-                .min_w_0()
-                .font_family(face::MONO)
-                .text_size(t.mono())
-                .text_color(Palette::muted());
-            let last = lines.len() - 1;
-            for (i, line) in lines.into_iter().enumerate() {
-                out = out.child(
-                    div()
-                        .min_w_0()
-                        .when(!open, |d| d.truncate())
-                        .when(i == last && !moved_past, |d| {
-                            d.text_color(Palette::failed())
-                        })
-                        .child(line),
-                );
-            }
-            row = row.child(out);
-        }
-    }
-    row
+    )
+}
+
+/// The column under a step's words, in the same mono face.
+fn under_step(t: Type) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .ml(t.icon() + t.len(10.0) * 2.0 + t.len(STEP_NUMBER_WIDTH))
+        .min_w_0()
+        .font_family(face::MONO)
+        .text_size(t.mono())
+        .text_color(Palette::muted())
+}
+
+/// What an opened step adds above its tail: the whole command when the row cuts it, then the
+/// output's earlier lines.
+fn step_rest(step: &Step, moved_past: bool, t: Type) -> Div {
+    let (_, command) = step_words(&step.label);
+    let mut lines = failure_lines(&step.output, usize::MAX);
+    lines.truncate(lines.len().saturating_sub(tail_shown(step, moved_past)));
+    under_step(t)
+        .pb(t.len(4.0))
+        .when(command.chars().count() > LONG_COMMAND, |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .pb(t.len(4.0))
+                    .text_color(Palette::text2())
+                    .child(command),
+            )
+        })
+        .children(lines.into_iter().map(|line| div().min_w_0().child(line)))
+}
+
+/// The last lines of a failed step's output, always in view under its row, the last one in red
+/// until the turn moves past the step; nothing for any other step.
+fn step_tail(step: &Step, moved_past: bool, open: bool, t: Type) -> Option<Div> {
+    let lines = failure_lines(&step.output, tail_shown(step, moved_past));
+    let last = lines.len().checked_sub(1)?;
+    Some(
+        under_step(t)
+            .pb(t.len(4.0))
+            .children(lines.into_iter().enumerate().map(|(i, line)| {
+                div()
+                    .min_w_0()
+                    .when(!open, |d| d.truncate())
+                    .when(i == last && !moved_past, |d| {
+                        d.text_color(Palette::failed())
+                    })
+                    .child(line)
+            })),
+    )
 }
 
 /// The last `n` lines of a failed step's output worth reading: blank lines and the runner's own
@@ -1867,6 +1970,8 @@ mod tests {
         assert_eq!(opens(StepState::Failed, long, false), StepOpens::Output);
         assert_eq!(opens(StepState::Failed, "a\nb", false), StepOpens::Nothing);
         assert_eq!(opens(StepState::Failed, "a\nb", true), StepOpens::Output);
+        assert_eq!(opens(StepState::Done, "a", false), StepOpens::Output);
+        assert_eq!(opens(StepState::Running, "a", false), StepOpens::Nothing);
         let edit = Edit {
             path: "src/lib.rs".into(),
             added: 1,

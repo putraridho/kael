@@ -1,0 +1,304 @@
+//! What moves in the conversation, drawn: rows and blocks that open and close, and a line whose
+//! words roll over. The timings and curves are the core's (`turnout_core::domain::motion`); this
+//! keeps where each piece is between frames and lays it out.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::{div, prelude::*, px, Div, Pixels};
+use turnout_core::domain::motion::{Glide, Pace, Roll};
+
+/// A piece of a turn that can open and close or change its words, by the turn's place in the
+/// session and, for a step or a note, its place in the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Piece {
+    Switch(usize),
+    SwitchDetails(usize),
+    Note(usize, usize),
+    Reasoning(usize),
+    Thoughts(usize),
+    Steps(usize),
+    FoldedSteps(usize),
+    Step(usize, usize),
+    Output(usize, usize),
+    PlanDone(usize),
+    Files(usize),
+}
+
+impl Piece {
+    fn turn(self) -> usize {
+        match self {
+            Piece::Switch(turn)
+            | Piece::SwitchDetails(turn)
+            | Piece::Note(turn, _)
+            | Piece::Reasoning(turn)
+            | Piece::Thoughts(turn)
+            | Piece::Steps(turn)
+            | Piece::FoldedSteps(turn)
+            | Piece::Step(turn, _)
+            | Piece::Output(turn, _)
+            | Piece::PlanDone(turn)
+            | Piece::Files(turn) => turn,
+        }
+    }
+}
+
+/// How a piece shows the first time it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum First {
+    /// As it is: it was there before, as in a session opened again.
+    AtOnce,
+    /// Growing in from nothing: it just arrived.
+    Grow,
+}
+
+/// The words of a line that rolls: the main ones, and the quieter ones after them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Words {
+    pub(crate) main: String,
+    pub(crate) rest: String,
+}
+
+/// How much of a piece shows this frame.
+pub(crate) struct Shown {
+    amount: f32,
+    height: Rc<Cell<Pixels>>,
+}
+
+struct Fold {
+    glide: Glide,
+    height: Rc<Cell<Pixels>>,
+}
+
+/// Where every moving piece of the open session is.
+pub(crate) struct Moving {
+    began: Instant,
+    folds: HashMap<Piece, Fold>,
+    lines: HashMap<Piece, Roll<Words>>,
+    /// Whether something drawn this frame has further to go.
+    more: bool,
+}
+
+impl Default for Moving {
+    fn default() -> Self {
+        Self {
+            began: Instant::now(),
+            folds: HashMap::new(),
+            lines: HashMap::new(),
+            more: false,
+        }
+    }
+}
+
+impl Moving {
+    /// Milliseconds on the clock every move is timed by.
+    fn now(&self) -> u64 {
+        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// How much of `piece` shows, which should be `open`; nothing when it is closed and still.
+    pub(crate) fn fold(&mut self, piece: Piece, open: bool, first: First) -> Option<Shown> {
+        let now = self.now();
+        self.fold_at(piece, open, first, now, crate::theme::still())
+    }
+
+    fn fold_at(
+        &mut self,
+        piece: Piece,
+        open: bool,
+        first: First,
+        now: u64,
+        still: bool,
+    ) -> Option<Shown> {
+        if !open && !self.folds.contains_key(&piece) {
+            return None;
+        }
+        let to = if open { 1.0 } else { 0.0 };
+        let fold = self.folds.entry(piece).or_insert_with(|| Fold {
+            glide: Glide::resting(if first == First::Grow { 0.0 } else { 1.0 }, Pace::OPEN),
+            height: Rc::default(),
+        });
+        fold.glide.head_for(to, now);
+        if still {
+            fold.glide.finish();
+        }
+        let amount = fold.glide.at(now);
+        let moving = fold.glide.moving(now);
+        self.more |= moving;
+        (open || moving).then(|| Shown {
+            amount,
+            height: fold.height.clone(),
+        })
+    }
+
+    /// Notes that `piece` is closed now, so it grows when it next opens.
+    pub(crate) fn starts_closed(&mut self, piece: Piece) {
+        self.folds.entry(piece).or_insert_with(|| Fold {
+            glide: Glide::resting(0.0, Pace::OPEN),
+            height: Rc::default(),
+        });
+    }
+
+    /// `piece`'s measure on its way to `to` (a share of a bar): from nothing the first time when
+    /// it just arrived, else from where it was.
+    pub(crate) fn share(&mut self, piece: Piece, to: f32, first: First) -> f32 {
+        let now = self.now();
+        let fold = self.folds.entry(piece).or_insert_with(|| Fold {
+            glide: Glide::resting(if first == First::Grow { 0.0 } else { to }, Pace::OPEN),
+            height: Rc::default(),
+        });
+        fold.glide.head_for(to, now);
+        if crate::theme::still() {
+            fold.glide.finish();
+        }
+        self.more |= fold.glide.moving(now);
+        fold.glide.at(now)
+    }
+
+    /// `piece`'s line showing `words`, drawn by `draw`; words that changed roll up and fade out
+    /// while the new ones roll in from below. `line` is the line's height.
+    pub(crate) fn line(
+        &mut self,
+        piece: Piece,
+        words: &Words,
+        line: Pixels,
+        draw: impl Fn(&Words) -> Div,
+    ) -> Div {
+        let now = self.now();
+        let roll = self
+            .lines
+            .entry(piece)
+            .or_insert_with(|| Roll::new(words.clone(), now));
+        self.more |= roll.show(words, now, crate::theme::still());
+        let (showing, leaving, at) = roll.view(now);
+        let far = line * 0.7;
+        let row = div().relative().min_w_0().overflow_hidden();
+        match leaving {
+            None => row.child(draw(showing)),
+            Some(leaving) => row
+                .child(
+                    draw(showing)
+                        .relative()
+                        .top(far * (1.0 - at))
+                        .opacity(at),
+                )
+                .child(
+                    draw(leaving)
+                        .absolute()
+                        .left_0()
+                        .w_full()
+                        .top(-far * at)
+                        .opacity(1.0 - at),
+                ),
+        }
+    }
+
+    /// Whether something drawn since the last call has further to go: ask for another frame.
+    pub(crate) fn take_more(&mut self) -> bool {
+        std::mem::take(&mut self.more)
+    }
+
+    /// Forgets the pieces of turn `turn` and the ones after it: another turn is there now.
+    pub(crate) fn forget_from(&mut self, turn: usize) {
+        self.folds.retain(|piece, _| piece.turn() < turn);
+        self.lines.retain(|piece, _| piece.turn() < turn);
+    }
+}
+
+/// `body` as much as `shown` says: its height grows or shrinks and it fades with it. `gap` is the
+/// space its parent leaves before it, which grows with it too, so nothing jumps by the gap.
+pub(crate) fn unfold(shown: Shown, gap: Pixels, body: impl IntoElement) -> Div {
+    let Shown { amount, height } = shown;
+    let measured = height.clone();
+    let holder = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .min_w_0()
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(child) = children.first() {
+                measured.set(child.size.height);
+            }
+        })
+        .child(div().flex().flex_col().flex_none().min_w_0().child(body));
+    if amount >= 1.0 {
+        return holder;
+    }
+    holder
+        .overflow_hidden()
+        .h((height.get() * amount).max(px(0.0)))
+        .mt(-gap * (1.0 - amount))
+        .opacity(amount)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: Piece = Piece::Step(0, 0);
+
+    fn amount(m: &mut Moving, open: bool, first: First, now: u64) -> Option<f32> {
+        m.fold_at(ROW, open, first, now, false).map(|s| s.amount)
+    }
+
+    #[test]
+    fn a_row_that_just_arrived_grows_and_one_that_was_there_does_not() {
+        let mut m = Moving::default();
+        assert_eq!(amount(&mut m, true, First::Grow, 1000), Some(0.0));
+        assert!(m.take_more());
+        let half = amount(&mut m, true, First::Grow, 1050);
+        assert!(half.is_some_and(|a| a > 0.0 && a < 1.0));
+        m.take_more();
+        assert_eq!(amount(&mut m, true, First::Grow, 1200), Some(1.0));
+        assert!(!m.take_more(), "at rest it asks for no more frames");
+
+        let mut m = Moving::default();
+        assert_eq!(amount(&mut m, true, First::AtOnce, 1000), Some(1.0));
+        assert!(!m.take_more());
+    }
+
+    #[test]
+    fn a_closed_piece_never_opened_is_not_kept() {
+        let mut m = Moving::default();
+        assert_eq!(amount(&mut m, false, First::Grow, 1000), None);
+        assert!(m.folds.is_empty());
+    }
+
+    #[test]
+    fn a_closing_piece_shows_until_it_is_shut() {
+        let mut m = Moving::default();
+        amount(&mut m, true, First::AtOnce, 1000);
+        assert_eq!(amount(&mut m, false, First::AtOnce, 2000), Some(1.0));
+        assert!(amount(&mut m, false, First::AtOnce, 2050).is_some_and(|a| a < 1.0));
+        assert_eq!(amount(&mut m, false, First::AtOnce, 2200), None);
+    }
+
+    #[test]
+    fn a_piece_noted_as_closed_grows_when_it_opens() {
+        let mut m = Moving::default();
+        m.starts_closed(ROW);
+        assert_eq!(amount(&mut m, true, First::AtOnce, 1000), Some(0.0));
+    }
+
+    #[test]
+    fn with_motion_reduced_a_piece_opens_and_closes_at_once() {
+        let mut m = Moving::default();
+        let open = m.fold_at(ROW, true, First::Grow, 1000, true);
+        assert_eq!(open.map(|s| s.amount), Some(1.0));
+        assert!(!m.take_more());
+        assert!(m.fold_at(ROW, false, First::Grow, 1001, true).is_none());
+        assert!(!m.take_more());
+    }
+
+    #[test]
+    fn another_turn_in_the_same_place_starts_afresh() {
+        let mut m = Moving::default();
+        m.fold_at(Piece::Step(0, 0), true, First::AtOnce, 0, false);
+        m.fold_at(Piece::Step(1, 0), true, First::AtOnce, 0, false);
+        m.forget_from(1);
+        assert!(m.folds.contains_key(&Piece::Step(0, 0)));
+        assert_eq!(m.folds.len(), 1);
+    }
+}
