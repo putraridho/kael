@@ -1,9 +1,14 @@
 //! Where typing goes. The composer keeps the keyboard while the conversation shows: a click on
 //! the conversation, closing Settings, a new session or a menu shutting hand it back, so typing
 //! never goes nowhere. Tab and Shift-Tab step through the composer and the buttons, as in any
-//! window; a button reached with Tab keeps the keyboard until the mouse is used again.
+//! window; a button reached with Tab keeps the keyboard until the mouse is used again, scrolls
+//! into view if it was out of sight, and Esc gives the keyboard back to the composer.
 
-use gpui::{App, Context, Focusable, KeyBinding, Window};
+use gpui::prelude::*;
+use gpui::{
+    canvas, App, Bounds, Context, Div, ElementId, Focusable, KeyBinding, Pixels, ScrollHandle,
+    Stateful, Window,
+};
 
 use crate::window::{Centre, Workspace};
 
@@ -57,6 +62,19 @@ impl Workspace {
         window.focus(&composer, cx);
     }
 
+    /// The title field shuts once the keyboard has left it (Tab, a click on a button or the
+    /// composer), keeping a changed title as Enter does. Switching to another window keeps
+    /// it open: the field still has the window's keyboard.
+    pub(crate) fn keep_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((field, _)) = &self.title_edit else {
+            return;
+        };
+        let here = field.read(cx).focus_handle(cx);
+        if window.focused(cx).is_some_and(|f| f != here) {
+            self.finish_rename(false, window, cx);
+        }
+    }
+
     /// Tab: the next button, or the composer.
     pub(crate) fn focus_next(
         &mut self,
@@ -65,6 +83,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         window.focus_next(cx);
+        self.reveal_focused(window, cx);
     }
 
     /// Shift-Tab: the button before, or the composer.
@@ -75,5 +94,133 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         window.focus_prev(cx);
+        self.reveal_focused(window, cx);
+    }
+
+    /// Marks what Tab just reached to be scrolled into view when it's next drawn.
+    fn reveal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        *self.reveal_focus.borrow_mut() = window.focused(cx);
+        cx.notify();
+    }
+
+    /// Esc with a button focused (reached with Tab): the composer takes the keyboard back, so
+    /// typing goes there again. False when nothing but the composer or a field had it.
+    pub(crate) fn leave_button(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let composer = self.composer.read(cx).focus_handle(cx);
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        let field = self
+            .title_edit
+            .as_ref()
+            .is_some_and(|(f, _)| f.read(cx).focus_handle(cx) == focused);
+        if focused == composer || focused == self.focus_handle(cx) || field {
+            return false;
+        }
+        window.focus(&composer, cx);
+        cx.notify();
+        true
+    }
+
+    /// `el` (a button or row, with `id`) as a tab stop that scrolls into view inside `scroll`
+    /// when Tab or Shift-Tab reaches it, so the keyboard never lands on something out of sight.
+    pub(crate) fn revealing(
+        &self,
+        el: Stateful<Div>,
+        id: impl Into<ElementId>,
+        scroll: &ScrollHandle,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let handle = self
+            .tab_handles
+            .borrow_mut()
+            .entry(id.into())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), handle.clone());
+        el.track_focus(&handle).child(
+            canvas(
+                move |bounds, window, _| {
+                    let due = reveal.borrow().as_ref() == Some(&own);
+                    if due && own.is_focused(window) {
+                        reveal.borrow_mut().take();
+                        scroll_into_view(&scroll, bounds, window);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+/// Scrolls `scroll` just far enough to show `item` (where it is now on screen), with a little
+/// room around it, on the next frame.
+fn scroll_into_view(scroll: &ScrollHandle, item: Bounds<Pixels>, window: &mut Window) {
+    let view = scroll.bounds();
+    let offset = scroll.offset();
+    let y = shift_into_view(
+        offset.y,
+        (item.top(), item.bottom()),
+        (view.top(), view.bottom()),
+        scroll.max_offset().y,
+    );
+    if y != offset.y {
+        let scroll = scroll.clone();
+        window.on_next_frame(move |window, _| {
+            scroll.set_offset(gpui::point(offset.x, y));
+            window.refresh();
+        });
+    }
+}
+
+/// The scroll offset (0 at the top, negative further down, no lower than `-most`) that shows
+/// an item spanning `item` (top, bottom on screen) inside a view spanning `view`, given the
+/// offset `now`: moved only as far as needed, keeping a margin.
+fn shift_into_view(
+    now: Pixels,
+    item: (Pixels, Pixels),
+    view: (Pixels, Pixels),
+    most: Pixels,
+) -> Pixels {
+    let margin = gpui::px(12.0);
+    let to = if item.0 < view.0 + margin {
+        now + (view.0 + margin - item.0)
+    } else if item.1 > view.1 - margin {
+        now - (item.1 - (view.1 - margin))
+    } else {
+        now
+    };
+    to.clamp(-most.max(gpui::px(0.0)), gpui::px(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::px;
+
+    #[test]
+    fn an_item_out_of_sight_scrolls_just_into_view() {
+        let view = (px(100.0), px(500.0));
+        // Below the view: up by its overshoot and the margin.
+        assert_eq!(
+            shift_into_view(px(0.0), (px(600.0), px(630.0)), view, px(1000.0)),
+            px(-142.0)
+        );
+        // Above it: back down, no further than the top.
+        assert_eq!(
+            shift_into_view(px(-300.0), (px(40.0), px(70.0)), view, px(1000.0)),
+            px(-228.0)
+        );
+        assert_eq!(
+            shift_into_view(px(-20.0), (px(-200.0), px(-170.0)), view, px(1000.0)),
+            px(0.0)
+        );
+        // In view: stays.
+        assert_eq!(
+            shift_into_view(px(-50.0), (px(200.0), px(230.0)), view, px(1000.0)),
+            px(-50.0)
+        );
     }
 }

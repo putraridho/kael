@@ -76,6 +76,8 @@ pub struct Entry {
     pub action: Action,
     /// The word after "/".
     pub slug: &'static str,
+    /// Other names that run it, typed after "/" like the slug.
+    pub aliases: &'static [&'static str],
     /// What it says.
     pub label: &'static str,
     /// Muted words after the label.
@@ -97,6 +99,22 @@ const fn entry(
         label,
         hint,
         group,
+        aliases: &[],
+    }
+}
+
+impl Entry {
+    /// The same entry, also run by `names`.
+    const fn aka(self, names: &'static [&'static str]) -> Self {
+        Self {
+            aliases: names,
+            ..self
+        }
+    }
+
+    /// Its slug and aliases.
+    fn names(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.slug).chain(self.aliases.iter().copied())
     }
 }
 
@@ -181,7 +199,8 @@ pub const ENTRIES: [Entry; 18] = [
         "Review what changed",
         "",
         Group::Changes,
-    ),
+    )
+    .aka(&["changes"]),
     entry(
         Action::Undo,
         "undo",
@@ -221,14 +240,44 @@ pub fn matching(text: &str) -> Option<(Vec<Entry>, &str)> {
         .iter()
         .filter(|e| {
             if typed_arg {
-                e.slug == word
+                e.names().any(|n| n == word)
             } else {
-                e.slug.starts_with(&word) || e.label.to_lowercase().contains(&word)
+                e.names().any(|n| n.starts_with(&word))
+                    || e.label.to_lowercase().contains(&word)
             }
         })
         .copied()
         .collect();
     Some((found, arg))
+}
+
+/// The entry Enter runs for the composer's text without an arrow or a click: one whose name
+/// (slug or alias) is the typed word, or the only one whose name starts with it. A match on a
+/// label or hint alone is never run this way, so words like "changes" can't start a commit;
+/// such entries stay in the menu to pick by arrow or click.
+#[must_use]
+pub fn by_name(text: &str) -> Option<Entry> {
+    let rest = text.strip_prefix('/')?;
+    let word = rest
+        .split_once(char::is_whitespace)
+        .map_or(rest, |(w, _)| w)
+        .to_lowercase();
+    if word.is_empty() {
+        return None;
+    }
+    if let Some(exact) = ENTRIES.iter().find(|e| e.names().any(|n| n == word)) {
+        return Some(*exact);
+    }
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut starts = ENTRIES
+        .iter()
+        .filter(|e| e.names().any(|n| n.starts_with(&word)));
+    match (starts.next(), starts.next()) {
+        (Some(only), None) => Some(*only),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -263,5 +312,32 @@ mod tests {
         );
         assert_eq!(arg, "Router retries");
         assert!(slugs("/re name").is_empty());
+    }
+
+    fn named(text: &str) -> Option<&'static str> {
+        by_name(text).map(|e| e.slug)
+    }
+
+    #[test]
+    fn enter_runs_only_a_named_command() {
+        // A whole name, or the only name that starts so.
+        assert_eq!(named("/commit"), Some("commit"));
+        assert_eq!(named("/und"), Some("undo"));
+        assert_eq!(named("/rename Router"), Some("rename"));
+        // Several names start so: nothing runs until one is picked.
+        assert_eq!(named("/co"), None);
+        assert_eq!(named("/"), None);
+        // A label or hint word alone never runs a command, least of all one that asks the AI.
+        assert_eq!(named("/the"), None);
+        assert_eq!(named("/pull"), None);
+        assert_eq!(slugs("/pull"), vec!["pr"]);
+    }
+
+    #[test]
+    fn changes_opens_the_changes_view() {
+        assert_eq!(named("/changes"), Some("diff"));
+        assert_eq!(named("/chan"), Some("diff"));
+        // "Commit the changes" still shows for the word, to pick by hand.
+        assert_eq!(slugs("/changes"), vec!["diff", "commit"]);
     }
 }

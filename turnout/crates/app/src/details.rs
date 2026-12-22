@@ -76,21 +76,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let open = open != self.folds.contains(name);
+        let head = div()
+            .id(name)
+            .flex()
+            .items_center()
+            .gap(t.len(8.0))
+            .h(t.len(40.0))
+            .px(t.len(12.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(Palette::hover()))
+            .focus_visible(crate::ui::focus_ring);
+        let tab = gpui::ElementId::Name(format!("fold-tab-{name}").into());
+        let head = self.revealing(head, tab, &self.details_scroll, cx);
         div()
             .flex()
             .flex_col()
             .border_t_1()
             .border_color(Palette::line())
             .child(
-                div()
-                    .id(name)
-                    .flex()
-                    .items_center()
-                    .gap(t.len(8.0))
-                    .h(t.len(40.0))
-                    .px(t.len(12.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Palette::hover()))
+                head
                     .child(
                         if open {
                             Icon::ChevronDown
@@ -139,6 +143,7 @@ impl Workspace {
             .w(gpui::px(width))
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.details_scroll)
             .bg(Palette::chrome())
             .border_l_1()
             .border_color(Palette::line())
@@ -281,15 +286,17 @@ impl Workspace {
             let mut list = div();
             for (i, f) in files.iter().enumerate() {
                 let path = relative_path(&self.session.folder, &f.path);
+                let file = div()
+                    .id(("details-file", i))
+                    .flex()
+                    .items_center()
+                    .gap(t.len(8.0))
+                    .text_size(t.small())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(Palette::text()))
+                    .focus_visible(crate::ui::focus_ring);
                 list = list.child(
-                    div()
-                        .id(("details-file", i))
-                        .flex()
-                        .items_center()
-                        .gap(t.len(8.0))
-                        .text_size(t.small())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(Palette::text()))
+                    self.revealing(file, ("details-file-tab", i), &self.details_scroll, cx)
                         .child(Icon::File.view(t.icon(), Palette::muted()))
                         .child(
                             div()

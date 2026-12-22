@@ -35,7 +35,9 @@ impl Workspace {
     /// The "…" button and, while open, its menu under it, right-aligned.
     pub(crate) fn session_actions(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let open = matches!(self.menu, Some(Menu::Session | Menu::Check));
-        let button = icon_button("session-more", Icon::More, open, t)
+        let button = icon_button("session-more", Icon::More, open, t);
+        let button = self
+            .revealing(button, "session-more-tab", &self.scroll, cx)
             .tooltip(crate::tooltip::text("Session actions"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = if matches!(this.menu, Some(Menu::Session | Menu::Check)) {
@@ -320,7 +322,8 @@ impl Workspace {
         }
     }
 
-    /// Turns the title into a field; Enter keeps the new name, Esc puts the old one back.
+    /// Turns the title into a field; Enter keeps the new name, Esc puts the old one back, and
+    /// leaving the field (a click elsewhere, Tab) keeps a changed name as Enter does.
     pub(crate) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tagging = false;
         let title = self.session.title.clone();
@@ -333,25 +336,15 @@ impl Workspace {
                 },
                 cx,
             );
+            area.set_single_line(cx);
             area.set_text(&title, cx);
             area
         });
-        let sub = cx.subscribe_in(
+        let events = cx.subscribe_in(
             &field,
             window,
-            |this, field, event: &FieldEvent, window, cx| match event {
-                FieldEvent::Submit => {
-                    let text = field.read(cx).text().to_owned();
-                    let tagging = this.tagging;
-                    this.end_rename(window, cx);
-                    if tagging {
-                        if !text.trim().is_empty() {
-                            this.mark_session(SessionMark::Tag(text), cx);
-                        }
-                    } else {
-                        this.rename(text, cx);
-                    }
-                }
+            |this, _, event: &FieldEvent, window, cx| match event {
+                FieldEvent::Submit => this.finish_rename(true, window, cx),
                 FieldEvent::Escape => this.end_rename(window, cx),
                 FieldEvent::Changed | FieldEvent::Files => {}
             },
@@ -361,7 +354,39 @@ impl Workspace {
         // The title sits at the top of the conversation: bring it into view to edit it.
         self.scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
-        self.title_edit = Some((field, sub));
+        self.title_edit = Some((field, events));
+        cx.notify();
+    }
+
+    /// Enter, or the field left: renames to a changed, non-empty title (or adds the tag) and
+    /// shuts the field; an empty or unchanged one just shuts it. `refocus` gives the composer
+    /// the keyboard; otherwise it stays where it went, or goes to the composer if nothing took
+    /// it.
+    pub(crate) fn finish_rename(
+        &mut self,
+        refocus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((field, _)) = &self.title_edit else {
+            return;
+        };
+        let text = field.read(cx).text().to_owned();
+        let left_here = field.read(cx).focus_handle(cx).is_focused(window);
+        let tagging = self.tagging;
+        self.title_edit = None;
+        self.tagging = false;
+        if refocus || left_here {
+            let area = self.composer.read(cx).focus_handle(cx);
+            window.focus(&area, cx);
+        }
+        if tagging {
+            if !text.trim().is_empty() {
+                self.mark_session(SessionMark::Tag(text), cx);
+            }
+        } else {
+            self.rename(text, cx);
+        }
         cx.notify();
     }
 

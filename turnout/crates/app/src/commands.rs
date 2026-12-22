@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{anchored, deferred, div, px, Anchor, ClipboardItem, Context, FontWeight, Window};
 use turnout_core::application::{Canned, Command};
-use turnout_core::domain::palette::{matching, Action, Entry, Group};
+use turnout_core::domain::palette::{by_name, matching, Action, Entry, Group};
 use turnout_core::domain::session::SessionMark;
 
 use crate::theme::{face, Palette, Radius, Type};
@@ -126,7 +126,20 @@ impl Workspace {
         });
     }
 
-    /// Moves the highlight up or down, wrapping.
+    /// The highlighted row of `items`: the one picked with the arrows, else the command typed
+    /// by its name; `None` while neither, when Enter runs nothing.
+    fn highlighted(&self, items: &[PaletteItem], cx: &Context<Self>) -> Option<usize> {
+        if let Some(at) = self.command_at {
+            return (!items.is_empty()).then(|| at.min(items.len() - 1));
+        }
+        let named = by_name(self.composer.read(cx).text())?;
+        items
+            .iter()
+            .position(|i| matches!(i, PaletteItem::Command(e) if e.action == named.action))
+    }
+
+    /// Moves the highlight up or down, wrapping; from no highlight, Down takes the first row
+    /// and Up the last.
     pub(crate) fn command_step(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some((found, _)) = self.palette_items(cx) else {
             return;
@@ -135,19 +148,27 @@ impl Workspace {
             return;
         }
         let n = found.len() as isize;
-        let at = (self.command_at.min(found.len() - 1) as isize + by).rem_euclid(n);
-        self.command_at = usize::try_from(at).unwrap_or(0);
+        let at = match self.highlighted(&found, cx) {
+            Some(at) => (at as isize + by).rem_euclid(n),
+            None if by < 0 => n - 1,
+            None => 0,
+        };
+        self.command_at = Some(usize::try_from(at).unwrap_or(0));
         cx.notify();
     }
 
     /// Enter with the menu open: runs the highlighted entry. False when nothing matches, so the
-    /// text goes as a message.
+    /// text goes as a message; true with matches but none highlighted, so a word that only
+    /// matches a label (like "changes" in "Commit the changes") runs nothing and isn't sent.
     pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((found, arg)) = self.palette_items(cx) else {
             return false;
         };
-        let Some(item) = found.get(self.command_at.min(found.len().saturating_sub(1))) else {
+        if found.is_empty() {
             return false;
+        }
+        let Some(item) = self.highlighted(&found, cx).and_then(|at| found.get(at)) else {
+            return true;
         };
         match item {
             PaletteItem::Command(entry) => self.run_command(entry.action, arg, window, cx),
@@ -169,7 +190,7 @@ impl Workspace {
             a.take(window, cx);
         });
         self.bring_back_draft(cx);
-        self.command_at = 0;
+        self.command_at = None;
         self.open(folder, Some(key), cx);
     }
 
@@ -192,7 +213,7 @@ impl Workspace {
             a.take(window, cx);
         });
         self.bring_back_draft(cx);
-        self.command_at = 0;
+        self.command_at = None;
         self.notice = None;
         match action {
             Action::Context => {
@@ -344,7 +365,7 @@ impl Workspace {
     /// The menu over the composer, or nothing while it's shut.
     pub(crate) fn command_menu(&self, t: Type, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (found, _) = self.palette_items(cx)?;
-        let at = self.command_at.min(found.len().saturating_sub(1));
+        let at = self.highlighted(&found, cx);
         let head = div()
             .flex()
             .items_center()
@@ -436,13 +457,8 @@ impl Workspace {
                             .px(t.len(8.0))
                             .rounded(Radius::ROW)
                             .cursor_pointer()
-                            .when(i == at, |d| d.bg(Palette::hover()))
-                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                                if *over && this.command_at != i {
-                                    this.command_at = i;
-                                    cx.notify();
-                                }
-                            }))
+                            .when(at == Some(i), |d| d.bg(Palette::hover()))
+                            .hover(|d| d.bg(Palette::hover()))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let arg =
                                     this.commands(cx).map(|(_, a)| a).unwrap_or_default();
@@ -481,13 +497,8 @@ impl Workspace {
                             .px(t.len(8.0))
                             .rounded(Radius::ROW)
                             .cursor_pointer()
-                            .when(i == at, |d| d.bg(Palette::hover()))
-                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                                if *over && this.command_at != i {
-                                    this.command_at = i;
-                                    cx.notify();
-                                }
-                            }))
+                            .when(at == Some(i), |d| d.bg(Palette::hover()))
+                            .hover(|d| d.bg(Palette::hover()))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_palette_session(
                                     folder_click.clone(),
@@ -526,16 +537,30 @@ impl Workspace {
             .border_color(Palette::line())
             .text_size(t.small())
             .text_color(Palette::muted())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child("Compact, commit and pull request ask the AI. The rest runs here."),
-            )
-            .child(div().flex_none().child("Also opens with"))
-            .child(kbd(cmd(), t))
-            .child(kbd("K", t));
+            .when(!found.is_empty() && at.is_none(), |d| {
+                // Nothing typed by name: Enter waits for a pick, so say how to pick.
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child("Enter runs a command typed by its name. Pick another with"),
+                )
+                .child(kbd("↑", t))
+                .child(kbd("↓", t))
+            })
+            .when(found.is_empty() || at.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child("Compact, commit and pull request ask the AI. The rest runs here."),
+                )
+                .child(div().flex_none().child("Also opens with"))
+                .child(kbd(cmd(), t))
+                .child(kbd("K", t))
+            });
         let panel = div()
             .flex()
             .flex_col()
