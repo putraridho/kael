@@ -14,6 +14,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_window_closed_while_kael_collects_goes_on_with_the_daemon_off),
     scenario!(work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed),
     scenario!(work_kael_gave_up_on_is_merged_by_the_message_it_names),
+    scenario!(a_recipes_next_step_waits_for_the_workers_of_the_one_before),
     scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
     scenario!(workers_are_collected_after_the_daemon_was_switched_off),
@@ -466,6 +467,32 @@ fn work_kael_gave_up_on_is_merged_by_the_message_it_names(w: &World) -> R {
     p.settle(1.5)?;
     if p.printed().contains("not merged") || p.printed().contains("It goes on with that now") {
         fail!("the work is merged:\n{}", p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_recipes_next_step_waits_for_the_workers_of_the_one_before(w: &World) -> R {
+    w.add_planner()?;
+    std::fs::create_dir_all(path_in(&path_in(&w.repo, ".kael"), "recipes"))?;
+    std::fs::write(path_in(&path_in(&path_in(&w.repo, ".kael"), "recipes"), "ship.md"), "## build\nswarm splitwork please\n\n## check\nexplain quick\n")?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-recipe")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/recipe ship\r")?;
+    p.expect("step 1/2: build", 20, "the first step")?;
+    if !wait_until(&mut p, |_| exists(&path_in(&w.pids, "worker-one.pid")) && exists(&path_in(&w.pids, "worker-two.pid")), 30)? {
+        fail!("the workers never started:\n{}", p.screen_tail());
+    }
+    p.settle(1.5)?;
+    if p.printed().contains("step 2/2") {
+        fail!("the second step started before the work it checks was there:\n{}", p.screen_tail());
+    }
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("step 2/2: check", 40, "the second step")?;
+    both_merged(&p, w)?;
+    p.expect("FAKE ANSWER hello", 20, "its answer")?;
+    if p.printed().contains("Kael collects the work now") {
+        fail!("the step collected its own workers:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }

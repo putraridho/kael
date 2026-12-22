@@ -29,6 +29,18 @@ impl TurnRecord {
         self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
     }
 
+    /// The prompt as another model reads it later: Kael's own request as what it was, for only
+    /// the planner it was sent to has the tool it names. The notes in front of it stay.
+    pub(super) fn asked_of_another(&self) -> String {
+        const COLLECTED: &str = "(nobody typed this: Kael had a planner collect what its workers finished. What this turn did not merge is kept: do not do it again, the user can send \
+\"swarm, collect the finished work\" to merge it)";
+        match self.prompt.rsplit_once(NOTES_END) {
+            _ if !self.is_call_back() => self.prompt.clone(),
+            Some((notes, _)) => format!("{notes}{NOTES_END}{COLLECTED}"),
+            None => COLLECTED.into(),
+        }
+    }
+
     /// What was asked, as a person reads it back: Kael's own request by its label.
     pub fn asked(&self) -> &str {
         if self.is_call_back() { CALL_BACK_LABEL } else { self.prompt.trim() }

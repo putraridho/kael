@@ -95,13 +95,14 @@ fn render_turn(index: usize, total: usize, rec: &TurnRecord, is_last: bool, leve
         None => rec.model.clone(),
     };
     let mut out = format!("[turn {index} of {total}: {}/{model}, {marker}]\n", rec.provider);
+    let asked = rec.asked_of_another();
     let prompt = match level.prompt_cap {
-        Some(cap) => truncate_chars(&rec.prompt, cap),
-        None => rec.prompt.clone(),
+        Some(cap) => truncate_chars(&asked, cap),
+        None => asked.clone(),
     };
     out.push_str(&format!("user: {prompt}\n"));
     let reply_chars = if is_last { level.last_reply } else { level.older_reply };
-    let mut omitted = level.prompt_cap.is_some_and(|cap| char_count(&rec.prompt) > cap)
+    let mut omitted = level.prompt_cap.is_some_and(|cap| char_count(&asked) > cap)
         || char_count(rec.reply.trim()) > reply_chars
         || level.detail_cap.is_some_and(|cap| char_count(&rec.model) > cap);
     if reply_chars > 0 && !rec.reply.trim().is_empty() {
@@ -168,7 +169,7 @@ pub(super) fn full_transcript(missed: &[TurnRecord]) -> String {
     let mut out = format!("# The {total} turns that ran on other assistants, in full\n\nRe-read shared files before editing: they may have changed since.\n");
     for (i, rec) in missed.iter().enumerate() {
         let marker = if rec.ok { "ok" } else { "FAILED" };
-        out.push_str(&format!("\n## Turn {} of {total}: {}/{}, {marker}\n\n### User\n\n{}\n", i + 1, rec.provider, rec.model, rec.prompt.trim()));
+        out.push_str(&format!("\n## Turn {} of {total}: {}/{}, {marker}\n\n### User\n\n{}\n", i + 1, rec.provider, rec.model, rec.asked_of_another().trim()));
         if !rec.reply.trim().is_empty() {
             out.push_str(&format!("\n### Assistant\n\n{}\n", rec.reply.trim()));
         }
@@ -254,6 +255,17 @@ mod tests {
             tools: tools.iter().map(|t| t.to_string()).collect(),
             ok,
             shown: Default::default(),
+        }
+    }
+
+    #[test]
+    fn another_model_reads_kaels_own_request_as_what_it_was_and_keeps_the_notes() {
+        use super::super::turn_record::{CALL_BACK_MARK, NOTES_END};
+        let ask = format!("a summary{NOTES_END}{CALL_BACK_MARK} you handed to workers has ended. Call `wait`.");
+        let missed = [rec(ProviderId::Claude, &ask, "", &[], false), rec(ProviderId::Claude, "explain it", "it is", &[], true)];
+        let level = Level { last_reply: 500, older_reply: 500, older_details: true, prompt_cap: None, detail_cap: None, git_lines: 0 };
+        for text in [render(&missed, 0, "codex", "", &level), full_transcript(&missed)] {
+            assert!(!text.contains("Call `wait`") && text.contains("a summary") && text.contains("do not do it again") && text.contains("explain it"), "{text}");
         }
     }
 

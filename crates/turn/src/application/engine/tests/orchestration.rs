@@ -198,6 +198,18 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
 }
 
 #[tokio::test]
+async fn a_planner_whose_work_the_next_turn_builds_on_waits_for_its_workers() {
+    let mut r = orchestrating(rig(&[Claude]));
+    r.engine.set_calls_back(true);
+    for waits in [true, false] {
+        r.engine.set_waits_for_workers(waits);
+        r.turn("swarm the docs", want(TaskType::Feature)).await;
+        let args = r.attached.lock().unwrap().last().unwrap().1.args.clone();
+        assert_eq!(args.iter().any(|a| a == "--call-back"), !waits, "{args:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_planner_that_cannot_serve_any_more_is_replaced_when_the_workers_are_collected() {
     let mut r = orchestrating(rig(&[Codex]));
     r.engine.call_planner_back("claude:claude-opus-5-5");

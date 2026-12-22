@@ -97,7 +97,7 @@ impl Engine {
                         avoid.push(pair);
                     }
                 }
-                let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup { call_back: s.call_back || self.calling_back.is_some(), ..s.clone() });
+                let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup { call_back: (s.call_back && !self.waits_for_workers) || self.calling_back.is_some(), ..s.clone() });
                 let mcp = setup.and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
                 let moved = if spec == normal.spec || (self.backend_factory)(normal.spec.provider).capabilities().mcp.is_supported() {
                     String::new()

@@ -132,6 +132,8 @@ pub struct Engine {
     orch_setup: Option<Setup>,
     /// The planner the running turn is given back to, to collect its workers' results.
     calling_back: Option<String>,
+    /// The next turns' planners wait for their workers ([`Engine::set_waits_for_workers`]).
+    waits_for_workers: bool,
     /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):
     /// the notes that go in front of them (a `/compact` summary) ask for none.
     swarm_asked: Option<bool>,

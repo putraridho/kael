@@ -13,7 +13,7 @@ impl Delegator {
     /// Of a dead server's, finished workers of this server's conversation are reloaded
     /// (stamped as this server's now), another conversation's are left for it,
     /// and those nobody came back for lose their checkout and record ([`Found::fate`]:
-    /// a month after a conversation's worker finished, a day otherwise). Worker checkouts under
+    /// 30 days after a conversation's worker that finished was made, a day otherwise). Worker checkouts under
     /// the worktrees root that no record names (and that are not brand new) go too; `git
     /// worktree prune` runs in every repository touched. Only worker checkouts ([`is_worker_checkout`]) count:
     /// the root also holds Flashboard's session worktrees, which are never touched. All disk work is off the async threads.

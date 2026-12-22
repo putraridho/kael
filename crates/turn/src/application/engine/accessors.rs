@@ -214,6 +214,12 @@ impl Engine {
         self.orch_setup.as_ref().is_some_and(|s| s.call_back)
     }
 
+    /// The next turn builds on this one (a recipe's next step), so until this is off again a
+    /// planner waits for its workers in its own turn, though this host calls planners back.
+    pub fn set_waits_for_workers(&mut self, on: bool) {
+        self.waits_for_workers = on;
+    }
+
     /// The pieces of an earlier request that workers have while the next turns run: their
     /// models are told, and neither the saved conversation nor Jev holds it.
     pub fn set_open_work(&mut self, work: Option<kael_orchestration::domain::open_tasks::OpenWork>) {
