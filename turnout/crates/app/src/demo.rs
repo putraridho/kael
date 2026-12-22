@@ -5,6 +5,7 @@ use gpui::Context;
 use turnout_core::application::{Command, EnginePort, HistoryPort, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
 use turnout_core::domain::session::{Pick, SessionRow};
+use turnout_core::domain::steer_menu::{SteerMenu, Sub};
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
 use turnout_core::infrastructure::engine::now_ms;
 
@@ -593,9 +594,12 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             };
             ws.session.effort = turnout_core::domain::session::Effort::High;
             ws.session.orchestrate = true;
-            ws.menu = Some(Menu::Models("codex".into()));
+            ws.menu = Some(Menu::Steer(SteerMenu::inside(
+                Sub::Models("codex".into()),
+                1,
+            )));
         }
-        "menu-effort" => ws.menu = Some(Menu::Effort),
+        "menu-effort" => ws.menu = Some(Menu::Steer(SteerMenu::inside(Sub::Efforts, 0))),
         "session-menu" => {
             ws.session.key = Some("a".into());
             ws.session.context = Some((124_000, 200_000));

@@ -22,7 +22,11 @@ const CHOICES: [(Mode, &str, &str); 3] = [
         "Ask before commands",
         "Edits files, asks before running anything",
     ),
-    (Mode::Auto, "Don't ask", "Runs everything. Shown in amber"),
+    (
+        Mode::Auto,
+        "Full auto",
+        "Runs everything without asking. Shown in amber",
+    ),
 ];
 
 fn step(

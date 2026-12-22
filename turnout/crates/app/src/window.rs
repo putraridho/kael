@@ -92,17 +92,11 @@ pub enum Centre {
     Settings,
 }
 
-/// Which composer menu is open.
+/// Which menu is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
-    /// Model: Auto, or a provider.
-    Model,
-    /// A provider's models.
-    Models(String),
-    /// Approval mode: Ask, Edit, Plan, Auto.
-    Mode,
-    /// Effort and orchestration.
-    Effort,
+    /// The message box's one: mode, model, effort, helpers and attaching files.
+    Steer(turnout_core::domain::steer_menu::SteerMenu),
     /// The text size, on the welcome.
     TextSize,
     /// The session's own actions, beside its title.
@@ -200,6 +194,8 @@ pub struct Workspace {
     /// The first window, until it's left.
     pub(crate) welcome: bool,
     pub(crate) menu: Option<Menu>,
+    /// What drawing the message box's menu needs, open or not.
+    pub(crate) steer_view: crate::steer_menu::SteerView,
     /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
     pub(crate) commands_hidden: bool,
     /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
@@ -356,7 +352,8 @@ impl Workspace {
         let me = window.window_handle();
         let weak = cx.entity().downgrade();
         // Arrow keys reach the composer's own bindings before any listener, so the open
-        // command menu and the attachment preview take them here first.
+        // command menu and the attachment preview take them here first, and the message box's
+        // menu every key it uses.
         let arrows = cx.intercept_keystrokes(move |e, window, cx| {
             if window.window_handle() != me {
                 return;
@@ -364,7 +361,8 @@ impl Workspace {
             let key = e.keystroke.clone();
             let took = weak
                 .update(cx, |this, cx| {
-                    (!key.modifiers.modified() && this.arrow(&key.key, cx))
+                    this.steer_key(&key, cx)
+                        || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                         || this.card_key(&key, window, cx)
                 })
                 .unwrap_or(false);
@@ -390,6 +388,7 @@ impl Workspace {
                         this.selection_menu = None;
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
+                        this.steer_typed(&text, cx);
                         if !text.starts_with('/') {
                             this.commands_hidden = false;
                             this.left_commands(&text, cx);
@@ -439,6 +438,7 @@ impl Workspace {
             preview: None,
             workers_open: true,
             menu: None,
+            steer_view: crate::steer_menu::SteerView::default(),
             commands_hidden: false,
             command_at: None,
             drafts: crate::drafts::Drafts::default(),
@@ -1621,6 +1621,10 @@ impl Render for Workspace {
         } else {
             None
         };
+        if self.centre != Centre::Conversation {
+            // Its button went away with the message box.
+            self.shut_steer(cx);
+        }
         crate::tooltip::set_menu_open(self.menu.is_some() || self.commands(cx).is_some());
         self.ease(window);
         self.keep_title_edit(window, cx);
@@ -1820,6 +1824,7 @@ impl Render for Workspace {
                 )
             })
             .children(preview)
+            .children(self.steer_menu_view(t, window, cx))
             .children(self.selection_context_menu(t, window, cx))
     }
 }

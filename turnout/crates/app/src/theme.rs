@@ -149,6 +149,10 @@ impl Palette {
     pub fn hover() -> Rgba {
         pick(0x0036_353B, 0x00E8_E4DC)
     }
+    /// Between the surface and the hover fill: the row whose submenu holds the highlight.
+    pub fn hover_quiet() -> Rgba {
+        pick(0x002E_2D33, 0x00F2_EFE9)
+    }
     pub fn line() -> Rgba {
         pick(0x0034_3338, 0x00E3_DFD6)
     }

@@ -560,8 +560,7 @@ pub struct MenuRow {
     lead: Option<AnyElement>,
     hint: Option<SharedString>,
     checked: bool,
-    submenu: bool,
-    /// The submenu opens to the left, so the chevron points that way.
+    /// Opens a submenu to the left, so its chevron points that way.
     submenu_left: bool,
     toggle: Option<bool>,
     dim: bool,
@@ -576,7 +575,6 @@ impl MenuRow {
             lead: None,
             hint: None,
             checked: false,
-            submenu: false,
             submenu_left: false,
             toggle: None,
             dim: false,
@@ -601,15 +599,8 @@ impl MenuRow {
         self
     }
 
-    /// Opens a submenu.
-    pub fn submenu(mut self, submenu: bool) -> Self {
-        self.submenu = submenu;
-        self
-    }
-
     /// Opens a submenu to its left (a menu at the window's right edge).
     pub fn submenu_left(mut self) -> Self {
-        self.submenu = true;
         self.submenu_left = true;
         self
     }
@@ -662,13 +653,8 @@ impl MenuRow {
         if self.checked {
             row = row.child(Icon::Done.view(t.icon(), Palette::text()));
         }
-        if self.submenu {
-            let chevron = if self.submenu_left {
-                Icon::ChevronLeft
-            } else {
-                Icon::ChevronRight
-            };
-            row = row.child(chevron.view(t.icon(), Palette::muted()));
+        if self.submenu_left {
+            row = row.child(Icon::ChevronLeft.view(t.icon(), Palette::muted()));
         }
         if let Some(on) = self.toggle {
             row = row.child(switch(on, t));
