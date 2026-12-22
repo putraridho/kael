@@ -284,3 +284,20 @@ use crate::application::provider_registry::BlockReason;
         assert!(rt.unusable_models.contains(&(ProviderId::Gemini, "claude-sonnet-5-5-high".into())));
         assert!(!rt.unusable_models.contains(&(ProviderId::Gemini, "gemini-4-neon-high".into())));
     }
+
+    #[test]
+    fn antigravity_five_hour_third_party_usage_limit_skips_third_party_models() {
+        let mut rt = Runtime::for_tests(vec![availability(ProviderId::Gemini, State::Ready)]);
+        let mut excluded = HashSet::new();
+        let err = TurnError::new(
+            ErrorKind::ModelQuota { resets_at: Some("3h37m33s".into()) },
+            "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 3h37m33s.",
+        );
+        let note = rt.react(ProviderId::Gemini, "claude-opus-5-5-high", &err, &mut excluded, NOW).unwrap();
+        assert!(note.contains("3h37m33s"), "{note}");
+        assert!(rt.cooldown_left(ProviderId::Gemini, NOW).is_none());
+        assert!(rt.usable(NOW).has_provider(ProviderId::Gemini));
+        assert!(rt.unusable_models.contains(&(ProviderId::Gemini, "claude-opus-5-5-high".into())));
+        assert!(excluded.contains(&(ProviderId::Gemini, "claude-sonnet-5-5-high".into())));
+        assert!(!excluded.contains(&(ProviderId::Gemini, "gemini-4-neon-high".into())));
+    }

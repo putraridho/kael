@@ -271,6 +271,11 @@ impl Backend for ClaudeBackend {
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {
+        if self.provider == ProviderId::Oathbreaker
+            && message.to_ascii_lowercase().contains("provide between 1 and 128 function tools")
+        {
+            return ErrorKind::Denied;
+        }
         classify(message)
     }
 }
