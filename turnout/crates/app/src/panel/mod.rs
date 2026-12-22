@@ -15,14 +15,16 @@ mod search;
 mod tip;
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use gpui::{
     actions, App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
     Subscription, Task, Window,
 };
-use turnout_core::domain::live::LiveChat;
+use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::session::{SessionMark, SessionRow, Status};
+use turnout_core::domain::sidebar::chat::{blank, DRAFT};
 use turnout_core::domain::sidebar::find::{By, Search, Words};
 use turnout_core::domain::sidebar::folder::Label;
 use turnout_core::domain::sidebar::moves::Step;
@@ -326,6 +328,13 @@ impl Panel {
     }
 }
 
+/// The number the panel gives the new chat of `folder`: away from the ones the window counts up.
+fn new_chat_of(folder: &str) -> ChatId {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    folder.hash(&mut hash);
+    ChatId(hash.finish() | 1 << 63)
+}
+
 impl Workspace {
     /// Reads the saved sessions off the UI thread.
     pub(crate) fn reload_saved(&mut self, cx: &mut Context<Self>) {
@@ -411,21 +420,15 @@ impl Workspace {
         out
     }
 
-    /// If one of `keys` is on screen, puts a new chat of its folder there; which it was.
-    fn leave_chats(
-        &mut self,
-        keys: &[String],
-        cx: &mut Context<Self>,
-    ) -> Option<(String, String)> {
+    /// Lets go of the chats saved under `keys`; the one on screen makes way for a new chat of its
+    /// folder. Returns which that was, as its folder and key.
+    fn leave_chats(&mut self, keys: &[String], cx: &mut Context<Self>) -> Option<(String, String)> {
         let on_screen = self
             .session
             .key
             .clone()
             .filter(|k| keys.contains(k))
             .map(|k| (self.session.folder.clone(), k));
-        if let Some((folder, _)) = &on_screen {
-            self.open(folder.clone(), None, cx);
-        }
         for key in keys {
             self.forget_chat(key, cx);
         }
@@ -469,7 +472,7 @@ impl Workspace {
         self.mark_all(undo.keys, SessionMark::Archive(false), cx);
         if let Some((folder, key)) = undo.on_screen {
             // Only onto the empty chat that took its place, never away from something else.
-            if self.session.key.is_none() && self.session.turns.is_empty() {
+            if self.session.untouched() {
                 self.open(folder, Some(key), cx);
             }
         }
@@ -611,11 +614,34 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The chats this window holds, and the new ones that were left with an unsent message. Those
+    /// are one to a folder, and so is the empty chat on screen, which is the same one.
+    fn panel_chats(&self) -> Vec<LiveChat> {
+        let mut live = self.live_chats();
+        for chat in live.iter_mut().filter(|c| c.on_screen && blank(c)) {
+            chat.id = new_chat_of(&chat.folder);
+        }
+        let drafts = self.drafts.new_sessions();
+        live.extend(drafts.into_iter().map(|(folder, draft)| LiveChat {
+            id: new_chat_of(folder),
+            key: None,
+            title: "New session".into(),
+            folder: folder.to_owned(),
+            status: Status::Idle,
+            line: format!("{DRAFT}{}", crate::drafts::first_line(draft)),
+            on_screen: false,
+            unseen: false,
+            since_ms: 0,
+        }));
+        live
+    }
+
     /// Opens the chat on `line`, saved or not.
     pub(crate) fn open_line(&mut self, chat: &ChatLine, cx: &mut Context<Self>) {
         match (chat.live, &chat.key) {
-            (Some(id), _) if !chat.open => self.show_chat(id, cx),
             (_, Some(key)) => self.open(chat.folder.clone(), Some(key.clone()), cx),
+            // Its draft waits in the folder's new chat.
+            (_, None) if chat.draft => self.open(chat.folder.clone(), None, cx),
             (Some(id), None) => self.show_chat(id, cx),
             (None, None) => {}
         }

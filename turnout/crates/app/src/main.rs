@@ -5,7 +5,7 @@ mod answers;
 mod attachments;
 mod card_keys;
 mod changes;
-mod chats_stub;
+mod chats;
 mod commands;
 mod composer;
 mod conversation;
@@ -86,7 +86,7 @@ fn main() {
         text_check::run_and_exit();
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(4)
         .enable_all()
         .thread_name("turnout-engine")
         .build()
@@ -154,13 +154,11 @@ fn main() {
             };
             #[cfg(feature = "demo")]
             if let Some(scene) = scene {
-                let (_keep, updates) = tokio::sync::mpsc::unbounded_channel();
                 cx.open_window(options, move |window, cx| {
                     let ws = cx.new(|cx| {
                         window::Workspace::new(
                             folder,
-                            Box::new(demo::Quiet),
-                            updates,
+                            demo::quiet(),
                             std::sync::Arc::new(demo::Saved),
                             window,
                             cx,
@@ -174,8 +172,11 @@ fn main() {
                 cx.activate(true);
                 return;
             }
-            let (host, updates) =
-                turnout_core::infrastructure::engine::EngineHost::start(&handle, true);
+            let start: chats::StartEngine = std::rc::Rc::new(move || {
+                let (host, updates) =
+                    turnout_core::infrastructure::engine::EngineHost::start(&handle, true);
+                (Box::new(host), updates)
+            });
             let history = std::sync::Arc::new(turnout_core::infrastructure::history::SavedSessions);
             cx.open_window(options, move |window, cx| {
                 // The smoke test reads this line to time the start (packaging/smoke.sh).
@@ -188,7 +189,7 @@ fn main() {
                     });
                 }
                 cx.new(|cx| {
-                    window::Workspace::new(folder, Box::new(host), updates, history, window, cx)
+                    window::Workspace::new(folder, start, history, window, cx)
                 })
             })
             .detach();
@@ -200,5 +201,6 @@ fn main() {
             .detach();
             cx.activate(true);
         });
-    drop(runtime);
+    // Every turn was told to stop. What still runs here is let go; its processes end with it.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
 }

@@ -81,6 +81,12 @@ fn the_desktop_live_session_exports_keep_their_signatures() {
     let _: (&str, &str) = (live::TERMINAL, live::DESKTOP);
     let _: fn(&Path, &str, Option<&Path>, u64) = live::announce;
     let _: fn(&Path) = live::leave;
+    let _: fn(&Path, &Path, Option<&Path>, &str, &str, u64) -> live::RunningTurn = live::RunningTurn::begin;
+    let _: fn(&mut live::RunningTurn, &str) = live::RunningTurn::doing;
+    let _: fn(&mut live::RunningTurn, &str) = live::RunningTurn::routed;
+    let _: fn(live::RunningTurn) = live::RunningTurn::end;
+    let _: fn(&Path, &str) -> live::Held = live::Held::new;
+    let _: fn(&mut live::Held, Option<&Path>, u64) = live::Held::hold;
     let _ = |state: &Path| -> Vec<live::Open> { live::others(state, &live::open_alive) };
     let _ = |state: &Path, session: &Path| -> Vec<live::Open> { live::open_elsewhere(state, session, &live::open_alive) };
     let _: fn(&live::Open) -> bool = live::open_alive;

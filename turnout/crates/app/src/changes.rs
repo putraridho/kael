@@ -2,7 +2,7 @@
 //! Open in editor per file and Undo for the last turn's edits; and the files list beside it.
 
 use gpui::{div, prelude::*, px, Context, Div, Hsla};
-use turnout_core::application::{Canned, Command};
+use turnout_core::application::Canned;
 use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
 use turnout_core::domain::paths::relative;
 use turnout_core::infrastructure::diff::{diffs, Diffs};
@@ -44,6 +44,10 @@ impl Workspace {
     /// when a session opens, when a turn ends, after an undo and when the changes view opens.
     /// Only the latest read lands, so an older one that ends later can't undo a newer one.
     pub(crate) fn refresh_diffs(&mut self, cx: &mut Context<Self>) {
+        // A chat behind is read again when it comes on screen.
+        if self.chats.taking_in() {
+            return;
+        }
         self.diffs_asked = self.diffs_asked.wrapping_add(1);
         let asked = self.diffs_asked;
         let folder = self.session.folder.clone();
@@ -145,10 +149,7 @@ impl Workspace {
                         "Puts back the files the last turn changed",
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.session.busy() {
-                            this.host.send(Command::Undo);
-                        }
-                        cx.notify();
+                        this.put_files_back(cx);
                     })),
             )
             .child(

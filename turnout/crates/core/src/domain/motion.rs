@@ -232,6 +232,12 @@ impl Ink {
         }
     }
 
+    /// All `len` bytes are there already, with nothing left to fade.
+    pub fn settle(&mut self, len: usize) {
+        self.fresh.clear();
+        self.solid = len;
+    }
+
     /// The stretches still fading at `now`, each with how much of it shows, 0 to 1.
     pub fn fading(&self, now: u64) -> Vec<(std::ops::Range<usize>, f32)> {
         let mut from = self.solid;

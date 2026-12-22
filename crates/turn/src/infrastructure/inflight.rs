@@ -8,6 +8,11 @@
 //!
 //! The same marker tells another kael or Turnout with the session open that a turn is
 //! running in it, where, and what it is doing now, so only one of them sends at a time.
+//!
+//! A terminal runs one turn at a time and marks it with [`begin`], [`doing`] and [`end`].
+//! Turnout runs one in each of several chats: each keeps a [`RunningTurn`] of its own
+//! (`inflight-<pid>-<n>.json`), so one that ends leaves the others marked. Both kinds of
+//! file read the same, in this version and in older ones.
 
 use std::path::{Path, PathBuf};
 
@@ -55,6 +60,53 @@ fn marker_path(state_dir: &Path, pid: u32) -> PathBuf {
     state_dir.join(format!("{PREFIX}{pid}.json"))
 }
 
+/// One of the turns a program runs at once, marked for as long as it runs. Dropping it without
+/// [`RunningTurn::end`] leaves the marker, as a turn cut off in the middle should.
+#[derive(Debug)]
+pub struct RunningTurn {
+    path: PathBuf,
+    marker: Marker,
+}
+
+impl RunningTurn {
+    /// Note that a turn of the saved `session` (none before its first save) started, sent from
+    /// `surface`. Failing to write is not worth a lost turn, so it is ignored.
+    pub fn begin(state_dir: &Path, project: &Path, session: Option<&Path>, surface: &str, prompt: &str, now_ms: u64) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let marker = marker(project, session, surface, prompt, now_ms);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let turn = Self { path: state_dir.join(format!("{PREFIX}{}-{n}.json", marker.pid)), marker };
+        turn.write();
+        turn
+    }
+
+    fn write(&self) {
+        write_to(&self.path, &self.marker);
+    }
+
+    /// Note the step it is on.
+    pub fn doing(&mut self, step: &str) {
+        let step = kael_shared::domain::audit::preview(step);
+        if self.marker.doing != step {
+            self.marker.doing = step;
+            self.write();
+        }
+    }
+
+    /// Notes the provider it was routed to.
+    pub fn routed(&mut self, provider: &str) {
+        if self.marker.by != provider {
+            self.marker.by = provider.to_owned();
+            self.write();
+        }
+    }
+
+    /// Note that it ended.
+    pub fn end(self) {
+        let _ = std::fs::remove_file(self.path);
+    }
+}
+
 /// Note that a turn started. Failing to write is not worth a lost turn, so it is ignored.
 pub fn begin(state_dir: &Path, project: &Path, prompt: &str, now_ms: u64) {
     begin_in(state_dir, project, None, TERMINAL, prompt, now_ms);
@@ -62,7 +114,12 @@ pub fn begin(state_dir: &Path, project: &Path, prompt: &str, now_ms: u64) {
 
 /// [`begin`] for a turn of the saved `session`, sent from `surface`.
 pub fn begin_in(state_dir: &Path, project: &Path, session: Option<&Path>, surface: &str, prompt: &str, now_ms: u64) {
-    let marker = Marker {
+    write(state_dir, &marker(project, session, surface, prompt, now_ms));
+}
+
+/// What marks a turn of this process that starts now.
+fn marker(project: &Path, session: Option<&Path>, surface: &str, prompt: &str, now_ms: u64) -> Marker {
+    Marker {
         pid: std::process::id(),
         started_ms: now_ms,
         project: project.to_string_lossy().into_owned(),
@@ -71,13 +128,16 @@ pub fn begin_in(state_dir: &Path, project: &Path, session: Option<&Path>, surfac
         surface: surface.to_string(),
         doing: String::new(),
         by: String::new(),
-    };
-    write(state_dir, &marker);
+    }
 }
 
 fn write(state_dir: &Path, marker: &Marker) {
+    write_to(&marker_path(state_dir, marker.pid), marker);
+}
+
+fn write_to(path: &Path, marker: &Marker) {
     if let Ok(text) = serde_json::to_string(marker) {
-        let _ = kael_shared::infrastructure::private_file::write_atomic(&marker_path(state_dir, marker.pid), &text);
+        let _ = kael_shared::infrastructure::private_file::write_atomic(path, &text);
     }
 }
 
@@ -343,6 +403,34 @@ mod tests {
         assert_eq!((own.surface.as_str(), own.doing.as_str(), own.by.as_str()), (DESKTOP, "Read src/a.rs", "codex"));
         assert_eq!(running_elsewhere(&state, session, &|_: &Marker| true).unwrap().pid, 4242, "this process's own turn is not elsewhere");
         end(&state);
+    }
+
+    #[test]
+    fn turns_run_at_once_are_marked_apart_and_one_ending_leaves_the_others() {
+        let state = dir("several");
+        let mine = || {
+            let mut all: Vec<Marker> = std::fs::read_dir(&state).unwrap().flatten().filter_map(|e| read(&e.path())).collect();
+            all.sort_by_key(|m| m.started_ms);
+            all
+        };
+        let (a, b) = (Path::new("/s/sessions/abc/a.json"), Path::new("/s/sessions/abc/b.json"));
+        let first = RunningTurn::begin(&state, Path::new("/p"), Some(a), DESKTOP, "first", 1);
+        let mut second = RunningTurn::begin(&state, Path::new("/p"), Some(b), DESKTOP, "second", 2);
+        second.doing("Edit src/lexer.rs");
+        second.routed("claude");
+        first.end();
+        let left = mine();
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].session.as_str(), left[0].doing.as_str(), left[0].by.as_str()), ("/s/sessions/abc/b.json", "Edit src/lexer.rs", "claude"));
+        // Another program sees each by its session, and a crash leaves each to be told of.
+        let other = Marker { pid: 4242, ..left[0].clone() };
+        super::write_to(&state.join("inflight-4242-7.json"), &other);
+        super::write_to(&state.join("inflight-4242-8.json"), &Marker { session: a.display().to_string(), started_ms: 3, ..other.clone() });
+        assert_eq!(running_elsewhere(&state, b, &|_: &Marker| true), Some(other));
+        assert_eq!(running_elsewhere(&state, a, &|_: &Marker| true).map(|m| m.started_ms), Some(3));
+        assert_eq!(take_interrupted(&state, Path::new("/p"), &|m: &Marker| m.pid != 4242).len(), 2);
+        second.end();
+        assert!(mine().is_empty());
     }
 
     #[test]

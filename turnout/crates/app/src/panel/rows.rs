@@ -105,6 +105,7 @@ fn mark(doing: Doing, t: Type) -> Option<AnyElement> {
         Doing::NeedsYou => (Icon::NeedsYou, Palette::needs().into()),
         Doing::Failed => (Icon::Failed, Palette::failed().into()),
         Doing::Finished => (Icon::Done, Palette::text().into()),
+        Doing::Stopped => (Icon::Stop, Palette::muted().into()),
     };
     Some(icon.view(t.len(14.0), color).into_any_element())
 }
@@ -119,6 +120,8 @@ impl Workspace {
             view,
         } = row;
         let p = &self.panel;
+        // Pressed, it reads as open at once, while its turns are being read.
+        let open = chat.open || (chat.key.is_some() && chat.key.as_deref() == self.opening_key());
         let id = chat.id.clone();
         let name = match &chat.id {
             LineId::Chat(key) => key.clone(),
@@ -135,7 +138,7 @@ impl Workspace {
         // In its folder a chat that did nothing lately shows its age; one that ended is marked
         // only while it is in Active.
         let doing = match chat.doing {
-            Doing::Finished | Doing::Failed if !active => Doing::Nothing,
+            Doing::Finished | Doing::Failed | Doing::Stopped if !active => Doing::Nothing,
             other => other,
         };
         let title: AnyElement = match renaming {
@@ -156,7 +159,7 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(if chat.open || active {
+                .text_color(if open || active {
                     Palette::text()
                 } else {
                     Palette::text2()
@@ -237,8 +240,8 @@ impl Workspace {
             .size_full()
             .px(t.len(TEXT))
             .rounded(Radius::ROW)
-            .when(chat.open, |d| d.bg(Palette::raised()))
-            .when(!chat.open && (picked || menu_open || found_at || asked), |d| {
+            .when(open, |d| d.bg(Palette::raised()))
+            .when(!open && (picked || menu_open || found_at || asked), |d| {
                 d.bg(quiet())
             })
             .child(first)
@@ -247,8 +250,8 @@ impl Workspace {
         if going || renaming.is_some() {
             return row;
         }
-        row.when(!chat.open || picking, |d| d.cursor_pointer())
-            .when(!chat.open, |d| {
+        row.when(!open || picking, |d| d.cursor_pointer())
+            .when(!open, |d| {
                 d.hover(|s| s.bg(quiet()))
                     .active(|s| s.bg(Palette::raised()))
             })
@@ -305,6 +308,7 @@ impl Workspace {
                 Doing::NeedsYou => (Some(chat.says.clone()), Palette::needs().into()),
                 Doing::Failed => (Some(chat.says.clone()), Palette::failed().into()),
                 Doing::Running => (Some(chat.says.clone()), Palette::muted().into()),
+                Doing::Stopped => (Some("Stopped".into()), Palette::muted().into()),
                 Doing::Finished | Doing::Nothing => {
                     (Some("Finished".into()), Palette::muted().into())
                 }

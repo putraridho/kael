@@ -74,7 +74,7 @@ impl Workspace {
         if !keep || name.is_empty() || was.as_deref() == Some(name.as_str()) {
             return;
         }
-        match self.rename_chat(&rename.key, &name, cx) {
+        match self.rename_chat(&rename.key, name.clone(), cx) {
             Ok(()) => {
                 let p = &mut self.panel;
                 p.writes += 1;

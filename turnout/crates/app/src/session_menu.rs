@@ -416,6 +416,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The chat is being left with its title field open: keeps a changed title (or adds the
+    /// tag) as leaving the field does.
+    pub(crate) fn keep_title(&mut self, cx: &mut Context<Self>) {
+        let Some((field, _)) = self.title_edit.take() else {
+            return;
+        };
+        let text = field.read(cx).text().to_owned();
+        if !std::mem::take(&mut self.tagging) {
+            self.rename(text, cx);
+        } else if !text.trim().is_empty() {
+            self.mark_session(SessionMark::Tag(text), cx);
+        }
+    }
+
     /// Shuts the title field; the title stays as it was unless Enter renamed it first.
     pub(crate) fn end_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.title_edit = None;

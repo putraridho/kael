@@ -5,6 +5,10 @@
 //! every provider. The session then probes again in the background and corrects the screen
 //! if anything changed, so a stale answer lives for a moment, never for a session.
 //!
+//! What this process heard last is also kept in memory ([`heard`]), where a provider that could
+//! not be told is kept too: a program that opens several sessions (Turnout) asks the CLIs for
+//! the first one only, even on a machine where one of them never answers in time.
+//!
 //! It stores state, plan, models and the probe's own short words; no keys, no account names.
 
 use std::collections::hash_map::DefaultHasher;
@@ -141,6 +145,40 @@ pub fn save(path: &Path, now_ms: u64, fingerprint: u64, avail: &[Availability]) 
     let _ = kael_shared::infrastructure::private_file::write_atomic(path, &text);
 }
 
+/// What this process heard last, when, and under which settings.
+struct Heard {
+    at_ms: u64,
+    fingerprint: u64,
+    avail: Vec<Availability>,
+}
+
+static HEARD: std::sync::Mutex<Option<Heard>> = std::sync::Mutex::new(None);
+
+/// How recent an answer heard by this process must be for the CLIs not to be asked again
+/// behind it: sessions opened one after the other share one round of asking.
+const JUST_NOW_MS: u64 = 15_000;
+
+fn heard_store() -> std::sync::MutexGuard<'static, Option<Heard>> {
+    HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Remember `avail` for the rest of this process, whatever it says.
+pub fn note_heard(now_ms: u64, fingerprint: u64, avail: &[Availability]) {
+    *heard_store() = Some(Heard { at_ms: now_ms, fingerprint, avail: avail.to_vec() });
+}
+
+/// What this process heard under the same settings while it is fresh.
+pub fn heard(now_ms: u64, fingerprint: u64) -> Option<Vec<Availability>> {
+    let store = heard_store();
+    let last = store.as_ref()?;
+    (last.fingerprint == fingerprint && now_ms.saturating_sub(last.at_ms) < TTL_MS).then(|| last.avail.clone())
+}
+
+/// Whether this process heard from the CLIs moments ago.
+pub fn heard_just_now(now_ms: u64) -> bool {
+    heard_store().as_ref().is_some_and(|h| now_ms.saturating_sub(h.at_ms) < JUST_NOW_MS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +255,17 @@ mod tests {
     fn the_cache_can_be_turned_off() {
         assert!(disabled(Some("off")) && disabled(Some(" OFF ")) && disabled(Some("0")));
         assert!(!disabled(None) && !disabled(Some("on")));
+    }
+
+    #[test]
+    fn this_process_reuses_what_it_heard_even_when_a_provider_could_not_be_told() {
+        let mut avail = all(State::Ready);
+        avail[0].state = State::Unknown;
+        assert_eq!(heard(1_000, 42), None, "nothing heard under these settings");
+        note_heard(1_000, 42, &avail);
+        assert_eq!(heard(2_000, 42), Some(avail));
+        assert!(heard_just_now(1_000 + JUST_NOW_MS - 1) && !heard_just_now(1_000 + JUST_NOW_MS));
+        assert_eq!(heard(2_000, 43), None, "other settings, another machine");
+        assert_eq!(heard(1_000 + TTL_MS, 42), None, "too old");
     }
 }

@@ -217,6 +217,8 @@ pub struct Session {
     /// The person stopped the running turn and it hasn't ended yet: what more it says is
     /// dropped, so no answer text shows up after Stop.
     pub stopping: bool,
+    /// The chat's engine is still starting: a message sent now waits for it.
+    pub starting: bool,
     /// Whether the newest turn's files can be put back: the engine keeps them once, for a
     /// turn run in this window, until they are put back.
     pub undoable: bool,
@@ -323,6 +325,22 @@ impl Session {
             context_estimated: reported.is_none() && estimate.is_some(),
             turns,
             ..Self::new("")
+        }
+    }
+
+    /// The chat's engine is ready and holds `turns`; `estimate` is how full they make the
+    /// context. The window shows the saved ones already; any saved since, by the other program,
+    /// come in ahead of a turn that was sent meanwhile.
+    pub fn ready(&mut self, turns: Vec<Turn>, estimate: Option<(u64, u64)>) {
+        self.starting = false;
+        let known = self.turns.len() - usize::from(self.busy());
+        if turns.len() > known {
+            let came = turns.into_iter().skip(known).collect();
+            self.followed(came, Place::Terminal);
+        }
+        if self.context.is_none() {
+            self.context = last_context(&self.turns).or(estimate);
+            self.context_estimated = self.context.is_some() && self.context == estimate;
         }
     }
 

@@ -315,6 +315,8 @@ impl Workspace {
             Waiting::Approval
         } else if self.session.questions.is_some() {
             Waiting::Question
+        } else if turnout_core::domain::live::slow_start(&self.session, now_ms()) {
+            Waiting::Engine
         } else {
             Waiting::Nothing
         };
@@ -819,10 +821,7 @@ impl Workspace {
                             "Puts the files this turn changed back to how they were. The chat stays.",
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.session.busy() {
-                                this.host.send(turnout_core::application::Command::Undo);
-                            }
-                            cx.notify();
+                            this.put_files_back(cx);
                         })),
                 )
             })
@@ -1680,8 +1679,7 @@ impl Workspace {
                 d.child(
                     self.revealing(undo, "undo-turn-tab", &self.scroll, cx)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.host.send(turnout_core::application::Command::Undo);
-                            cx.notify();
+                            this.put_files_back(cx);
                         })),
                 )
             })

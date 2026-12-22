@@ -25,6 +25,8 @@ pub enum Doing {
     Failed,
     /// Its last turn is over.
     Finished,
+    /// The person stopped its last turn.
+    Stopped,
 }
 
 /// A chat of the list.
@@ -106,6 +108,7 @@ pub fn doing(chat: &LiveChat) -> Doing {
         Status::NeedsYou => Doing::NeedsYou,
         Status::Failed => Doing::Failed,
         Status::Idle if blank(chat) => Doing::Nothing,
+        Status::Idle if chat.line == "Stopped" => Doing::Stopped,
         Status::Idle => Doing::Finished,
     }
 }
@@ -196,6 +199,14 @@ mod tests {
         assert!(all[0].draft);
         assert_eq!(all[0].title, "fix the parser");
         assert_eq!(all[0].doing, Doing::Nothing);
+    }
+
+    #[test]
+    fn a_stopped_chat_is_not_a_finished_one() {
+        let mut chat = live(1, Some("a"), Status::Idle);
+        assert_eq!(doing(&chat), Doing::Finished);
+        chat.line = "Stopped".into();
+        assert_eq!(doing(&chat), Doing::Stopped);
     }
 
     #[test]

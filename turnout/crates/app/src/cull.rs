@@ -43,6 +43,11 @@ impl Seen {
         self.full_next = true;
     }
 
+    /// Whether the turns were ever laid out.
+    pub fn laid_out(&self) -> bool {
+        !self.turns.is_empty()
+    }
+
     /// The turn at the top of the view as last laid out, with how far its top is over the view's
     /// top edge.
     pub fn at_top(&self) -> Option<(usize, Pixels)> {
@@ -56,12 +61,6 @@ impl Seen {
     pub fn offset_for(&self, turn: usize, above: Pixels) -> Option<Pixels> {
         let (_, b) = self.turns.get(turn)?;
         Some(self.viewport.top() - above - (b.top() - self.offset))
-    }
-
-    /// The scroll offset that puts the last laid-out turn's bottom at the view's bottom edge.
-    pub fn end_offset(&self) -> Option<Pixels> {
-        let (_, b) = self.turns.last()?;
-        Some((self.viewport.bottom() - (b.bottom() - self.offset)).min(px(0.0)))
     }
 
     /// For each turn, the height of the empty box that stands in for it this frame, or `None`
@@ -159,7 +158,6 @@ mod tests {
         let (s, _) = seen(0.0);
         assert_eq!(s.offset_for(3, px(200.0)), Some(px(-1700.0)));
         assert_eq!(s.offset_for(10, px(0.0)), None);
-        assert_eq!(s.end_offset(), Some(px(-4400.0)));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{anchored, deferred, div, px, Anchor, ClipboardItem, Context, FontWeight, Window};
-use turnout_core::application::{Canned, Command};
+use turnout_core::application::Canned;
 use turnout_core::domain::palette::{by_name, matching, Action, Entry, Group};
 use turnout_core::domain::session::SessionMark;
 
@@ -276,13 +276,7 @@ impl Workspace {
                 self.show_details();
             }
             Action::Diff => self.show_changes(cx),
-            Action::Undo => {
-                if self.session.busy() {
-                    self.notice = Some("Stop the running turn before you undo.".into());
-                } else {
-                    self.host.send(Command::Undo);
-                }
-            }
+            Action::Undo => self.put_files_back(cx),
             Action::Settings => self.centre = Centre::Settings,
         }
         if self.notice.is_some() {
@@ -314,9 +308,8 @@ impl Workspace {
         if title.is_empty() || title == self.session.title {
             return;
         }
-        self.session.title.clone_from(&title);
-        if self.session.key.is_some() {
-            self.host.send(Command::Rename(title));
+        if let Err(why) = self.name_here(title) {
+            self.notice = Some(why);
         }
         self.reload_saved(cx);
     }

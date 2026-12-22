@@ -1,6 +1,7 @@
 //! The main window: the sessions list, the conversation with its composer, and the details
-//! pane. It holds the open [`Session`] and folds the engine's [`Update`]s into it; every turn
-//! runs on jev-code's engine through the [`EngineHost`].
+//! pane. It holds the open [`Session`] and folds its engine's [`Update`]s into it; every turn
+//! runs on jev-code's engine through the [`EngineHost`]. The other chats held are behind it
+//! (see [`crate::chats`]).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -15,17 +16,17 @@ use gpui::{
     ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
 };
-use tokio::sync::mpsc::UnboundedReceiver;
 use turnout_core::application::{
     Canned, Command, EnginePort, HistoryPort, PlanRow, Provider, Steer, Update,
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
+use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::transcript::TurnEvent;
 use turnout_core::infrastructure::engine::now_ms;
 
-use crate::drafts::Slot;
+use crate::chats::{pump, Chats, StartEngine};
 use crate::focus::{esc_step, EscOpen, EscStep};
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
@@ -116,10 +117,6 @@ pub enum Menu {
 /// Below this width the details pane folds by itself.
 const NARROW: f32 = 1100.0;
 
-/// The notice shown when the person opens another session while a turn runs; it goes once
-/// the turn ends.
-const STOP_BEFORE_SWITCH: &str = "Stop the running turn before you switch sessions.";
-
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
     "The file picker couldn't open. You can drag files onto the window or paste them instead.";
@@ -176,6 +173,8 @@ fn dragged_panel_width(drag: PanelResize, x: f32, viewport_w: f32) -> f32 {
 
 /// The main window.
 pub struct Workspace {
+    /// The chats held behind the one on screen, whose own state is in the fields here.
+    pub(crate) chats: Chats,
     pub(crate) host: Box<dyn EnginePort>,
     pub(crate) history: Arc<dyn HistoryPort + Send + Sync>,
     pub(crate) session: Session,
@@ -247,14 +246,12 @@ pub struct Workspace {
     /// Where the turns were on the last frame, so the ones far out of view can stand in as
     /// empty boxes (see [`crate::cull`]).
     pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
-    /// Per-session layout and parsed-answer caches so re-opening a visited session is instant.
-    session_views: HashMap<String, (crate::cull::Seen, crate::answers::Answers)>,
     /// How much room is left under the conversation's text for an answer coming in, in pixels.
     pub(crate) room: f32,
-    /// Where the person left off in the other sessions.
-    reading: crate::reading::Reading,
+    /// Where the person left off in the sessions that aren't held any more.
+    pub(crate) reading: crate::reading::Reading,
     /// Where the session just opened is to be shown, until it's laid out.
-    opens_at: Option<crate::reading::Spot>,
+    pub(crate) opens_at: Option<crate::reading::Spot>,
     /// The first turn that came in while the person was in another session.
     pub(crate) new_from: Option<usize>,
     /// Which of the AI's questions is showing.
@@ -284,7 +281,7 @@ pub struct Workspace {
     /// tops), so the row's submenu opens level with it.
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
     /// Whether the person follows the conversation's end, so the view keeps it in sight.
-    follow: crate::follow::Follow,
+    pub(crate) follow: crate::follow::Follow,
     /// What the pointer is on, of the things whose buttons show only then.
     pub(crate) over: HashSet<crate::motion::TextId>,
     /// The button the keyboard is on, by its id in `tab_handles`.
@@ -301,17 +298,16 @@ pub struct Workspace {
     pub(crate) selection_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The turn this window saw running last: its place and when it was asked. What it adds is
     /// new, so it grows in; what a reopened session holds was there already.
-    watched: Option<(usize, u64)>,
+    pub(crate) watched: Option<(usize, u64)>,
     /// Whether the computer asks for less motion (see [`Motion::System`]).
     system_still: bool,
     /// How much of the last turn's answer shows while it comes in.
     pub(crate) reveal: Option<Reveal>,
     /// The step running now (its turn and index) and since when: the steps header names it only
     /// once it has run a moment, so a step that starts and ends in a frame doesn't flash.
-    step_since: Option<(usize, usize, std::time::Instant)>,
+    pub(crate) step_since: Option<(usize, usize, std::time::Instant)>,
     focus: FocusHandle,
-    _pump: Task<()>,
-    _tick: Option<Task<()>>,
+    pub(crate) _tick: Option<Task<()>>,
     /// The next redraw of what loops, while something does.
     beat: Option<Task<()>>,
     /// Looks each second whether a session was saved anywhere, to keep the list current.
@@ -326,23 +322,17 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
-    /// A window on `folder`, with a new session open in it: commands go to `host`, its answers
-    /// come back on `updates`, and the sessions list reads `history`.
+    /// A window on `folder`, with a new session open in it: `start` gives each chat an engine of
+    /// its own, and the sessions list reads `history`.
     pub fn new(
         folder: String,
-        host: Box<dyn EnginePort>,
-        mut updates: UnboundedReceiver<Update>,
+        start: StartEngine,
         history: Arc<dyn HistoryPort + Send + Sync>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let pump = cx.spawn(async move |this, cx| {
-            while let Some(update) = updates.recv().await {
-                if this.update(cx, |this, cx| this.take(update, cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let (host, updates) = start();
+        let chats = Chats::new(start, pump(ChatId(0), updates, cx));
         let composer = cx.new(|cx| {
             let mut area = TextArea::new("Ask anything…", None, cx);
             area.take_pasted_files();
@@ -379,6 +369,7 @@ impl Workspace {
         let subs = vec![
             arrows,
             cx.on_focus_lost(window, |this, window, cx| this.focus_lost(window, cx)),
+            cx.on_app_quit(Self::stop_all),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -419,10 +410,13 @@ impl Workspace {
             folder: folder.clone(),
             resume: None,
         });
+        let mut session = Session::new(folder);
+        session.starting = true;
         let mut this = Self {
+            chats,
             host,
             history,
-            session: Session::new(folder),
+            session,
             saved: Vec::new(),
             providers: Vec::new(),
             plans: Vec::new(),
@@ -467,7 +461,6 @@ impl Workspace {
             web_images: HashMap::new(),
             open_pictures: HashSet::new(),
             seen: std::rc::Rc::default(),
-            session_views: HashMap::new(),
             room: 0.0,
             reading: Default::default(),
             opens_at: None,
@@ -494,7 +487,6 @@ impl Workspace {
             reveal: None,
             step_since: None,
             focus: cx.focus_handle(),
-            _pump: pump,
             _tick: None,
             beat: None,
             _watch: None,
@@ -540,66 +532,14 @@ impl Workspace {
     pub(crate) fn take(&mut self, update: Update, cx: &mut Context<Self>) {
         let now = now_ms();
         match update {
-            Update::Opened {
-                key,
-                title,
-                folder,
-                turns,
-                context,
-            } => {
-                // Each session keeps its own unsent draft, a new one's by its folder.
-                let from = Slot::of(self.session.key.as_deref(), &self.session.folder);
-                let to = Slot::of(key.as_deref(), &folder);
-                let left = self.composer.update(cx, |a, cx| a.swap_draft("", cx));
-                let restore = self.drafts.switch(from, left, &to);
-                self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
-                let opens = self.leave_for(key.as_deref(), &turns, now);
-                let keep = std::mem::take(&mut self.session);
-                self.open_pictures.clear();
-                self.session = Session::reopened(key, title, folder, turns, context);
-                self.session.mode = keep.mode;
-                self.session.pick = keep.pick;
-                self.session.effort = keep.effort;
-                self.session.orchestrate = keep.orchestrate;
-                self.session.reasoning = keep.reasoning;
-                self.session.check = keep.check;
-                self.open_steps.clear();
-                self.flipped_reasoning.clear();
-                self.open_outputs.clear();
-                self.open_switches.clear();
-                self.moving.get_mut().forget_from(0);
-                self.selection.borrow_mut().clear();
-                self.selection_pointer = None;
-                self.selection_menu = None;
-                self.watched = None;
-                self.over.clear();
-                self.new_from = opens.new_from;
-                self.room = 0.0;
-                let x = self.scroll.offset().x;
-                if let Some(spot) = opens.spot {
-                    self.follow.stay();
-                    let at = self.seen.borrow().offset_for(spot.turn, px(spot.above));
-                    if let Some(y) = at {
-                        self.scroll.set_offset(gpui::point(x, y.min(px(0.0))));
-                        self.opens_at = None;
-                    } else {
-                        self.scroll.set_offset(gpui::point(x, px(0.0)));
-                        self.opens_at = Some(spot);
-                    }
-                } else {
-                    self.opens_at = None;
-                    self.follow = crate::follow::Follow::default();
-                    let end = self.seen.borrow().end_offset();
-                    if let Some(end) = end {
-                        self.scroll.set_offset(gpui::point(x, end));
-                        self.scroll.scroll_to_bottom();
-                    } else {
-                        self.scroll_to_end();
-                    }
+            Update::Ready { turns, context } => {
+                let before = self.session.turns.len();
+                self.session.ready(turns, context);
+                if self.session.turns.len() != before {
+                    self.refresh_diffs(cx);
                 }
-                self.diffs = None;
-                self.refresh_diffs(cx);
             }
+            Update::Titled(title) => self.session.title = title,
             Update::Turn(event) => {
                 let ended = matches!(event, TurnEvent::Ended(_));
                 if let Some(next) = self.session.apply(event, now) {
@@ -607,11 +547,7 @@ impl Workspace {
                     self.host.send(command);
                 }
                 if !self.session.busy() {
-                    self._tick = None;
-                    // The ask to stop first no longer holds once nothing runs.
-                    if self.notice.as_deref() == Some(STOP_BEFORE_SWITCH) {
-                        self.notice = None;
-                    }
+                    self.end_tick();
                 }
                 if ended {
                     self.refresh_diffs(cx);
@@ -636,14 +572,8 @@ impl Workspace {
                 } else {
                     0
                 };
-                let rows = questions
-                    .questions
-                    .iter()
-                    .map(|q| q.choices.len() + 1)
-                    .max()
-                    .unwrap_or(0);
-                self.card_rows.fit(rows, cx);
                 self.session.questions = Some(questions);
+                self.fit_card_rows(cx);
                 if retry {
                     self.show_typed(cx);
                 }
@@ -664,14 +594,7 @@ impl Workspace {
                 self.reload_saved(cx);
             }
             Update::Providers(p) => self.providers = p,
-            Update::Steer(steer) => {
-                self.session.mode = steer.mode;
-                self.session.pick = steer.pick;
-                self.session.effort = steer.effort;
-                self.session.orchestrate = steer.orchestrate;
-                self.session.reasoning = steer.reasoning;
-                self.session.check = steer.check;
-            }
+            Update::Steer(steer) => self.take_steer(steer),
             Update::Plans(p) => self.plans = p,
             Update::Models(m) => self.models = m,
             Update::Undone(line) => {
@@ -711,47 +634,23 @@ impl Workspace {
                 self.reload_saved(cx);
             }
         }
-        cx.notify();
+        if !self.chats.taking_in() {
+            cx.notify();
+        }
     }
 
-    /// Notes where the person is in the open session, caches its layout/answers, and says how
-    /// the one they go to, `key` with `turns`, opens. Opening the same session again goes to its
-    /// end.
-    fn leave_for(
-        &mut self,
-        key: Option<&str>,
-        turns: &[turnout_core::domain::transcript::Turn],
-        now: u64,
-    ) -> crate::reading::Opens {
-        if self.session.key.as_deref() == key {
-            return crate::reading::Opens::default();
-        }
-        let left_seen = std::mem::take(&mut *self.seen.borrow_mut());
-        let left_answers = std::mem::take(&mut *self.answers.borrow_mut());
-        if let Some(from) = &self.session.key {
-            let top = left_seen.at_top().filter(|_| !self.follow.following());
-            let spot = top.map(|(turn, above)| crate::reading::Spot {
-                turn,
-                above: above.into(),
-            });
-            self.reading.leave(from, spot, now);
-            if self.session_views.len() >= 24 && !self.session_views.contains_key(from) {
-                if let Some(evict) = self.session_views.keys().next().cloned() {
-                    self.session_views.remove(&evict);
-                }
-            }
-            self.session_views
-                .insert(from.clone(), (left_seen, left_answers));
-        }
-        if let Some(key) = key {
-            if let Some((cached_seen, cached_answers)) = self.session_views.remove(key) {
-                *self.seen.borrow_mut() = cached_seen;
-                *self.answers.borrow_mut() = cached_answers;
-            }
-        }
-        key.map_or_else(Default::default, |key| {
-            self.reading.opens(key, turns.iter().map(|t| t.asked_ms))
-        })
+    /// Room for the focus handles of the open questions' choices.
+    pub(crate) fn fit_card_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(questions) = self
+            .session
+            .questions
+            .as_ref()
+            .filter(|_| !self.chats.taking_in())
+        else {
+            return;
+        };
+        let choices = questions.questions.iter().map(|q| q.choices.len() + 1);
+        self.card_rows.fit(choices.max().unwrap_or(0), cx);
     }
 
     /// Puts the view where the person left off, once the session just opened is laid out. Returns
@@ -1048,7 +947,8 @@ impl Workspace {
     }
 
     /// Keep the mode, model, effort and helpers for the next session here and in jev-code.
-    pub(crate) fn keep_steer(&self) {
+    pub(crate) fn keep_steer(&mut self) {
+        self.take_steer(self.steer());
         self.host.send(Command::Keep(self.steer()));
     }
 
@@ -1153,13 +1053,23 @@ impl Workspace {
     }
 
     /// Redraws once a second while a turn runs, for its clock; nothing runs when idle.
-    fn start_tick(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_tick(&mut self, cx: &mut Context<Self>) {
+        if self.chats.taking_in() {
+            return;
+        }
         self._tick = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() {
                 break;
             }
         }));
+    }
+
+    /// The turn on screen ended: its clock stands still.
+    fn end_tick(&mut self) {
+        if !self.chats.taking_in() {
+            self._tick = None;
+        }
     }
 
     /// Draws what loops again a beat from now, if that isn't coming already.
@@ -1366,13 +1276,17 @@ impl Workspace {
     /// Puts the shown question's typed answer in the message box (empty when it has none), so
     /// the box always holds the answer of the question on screen.
     pub(crate) fn show_typed(&mut self, cx: &mut Context<Self>) {
-        self.card_moved = true;
         let typed = self
             .picks
             .as_ref()
             .and_then(|p| p.other.get(self.page))
             .cloned()
             .unwrap_or_default();
+        if self.chats.taking_in() {
+            self.chats.type_behind(typed);
+            return;
+        }
+        self.card_moved = true;
         self.composer.update(cx, |a, cx| a.set_text(&typed, cx));
         cx.notify();
     }
@@ -1398,26 +1312,6 @@ impl Workspace {
         self.picks = None;
         // The box held the answers' typed text; it is sent with them.
         self.composer.update(cx, |a, cx| a.set_text("", cx));
-        cx.notify();
-    }
-
-    /// Opens a saved session, or a new one in the same folder.
-    pub(crate) fn open(&mut self, folder: String, resume: Option<String>, cx: &mut Context<Self>) {
-        if resume.is_some() && self.session.key == resume {
-            self.centre = Centre::Conversation;
-            self.new_from = None;
-            self.opens_at = None;
-            self.land();
-            cx.notify();
-            return;
-        }
-        if self.session.busy() {
-            self.notice = Some(STOP_BEFORE_SWITCH.into());
-            cx.notify();
-            return;
-        }
-        self.host.send(Command::Open { folder, resume });
-        self.centre = Centre::Conversation;
         cx.notify();
     }
 
@@ -1456,9 +1350,13 @@ impl Workspace {
             multiple: true,
             prompt: Some("Attach".into()),
         });
+        // The picker stays open while the person may go to another chat.
+        let chat = self.chat_here();
         cx.spawn(async move |this, cx| match paths.await {
             Ok(Ok(Some(paths))) => {
-                let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.with_chat(chat, cx, |this, cx| this.attach_paths(paths, cx))
+                });
             }
             Ok(Ok(None)) => {}
             // No picker on this system (or it failed): say so instead of doing nothing.

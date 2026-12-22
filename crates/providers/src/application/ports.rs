@@ -46,6 +46,11 @@ pub trait ProviderHost: ReadinessHost {
     /// A saved probe answer that is still fresh and was made under `fingerprint`.
     fn load_probe_cache(&self, path: &Path, now_ms: u64, fingerprint: u64) -> Option<Vec<Availability>>;
     fn save_probe_cache(&self, path: &Path, now_ms: u64, fingerprint: u64, avail: &[Availability]);
+    /// Whether this process heard from every provider moments ago, so asking them all again
+    /// behind a cached answer would tell nothing new.
+    fn asked_just_now(&self, _now_ms: u64) -> bool {
+        false
+    }
     fn load_cooldowns(&self, path: &Path) -> Cooldowns;
     fn save_cooldowns(&self, path: &Path, cooldowns: &Cooldowns, now_ms: u64) -> std::io::Result<Cooldowns>;
     /// The saved circuit breakers (see [`crate::domain::breaker`]); nothing when there is no file.

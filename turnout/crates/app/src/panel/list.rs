@@ -49,7 +49,7 @@ impl Workspace {
         let count = say::running(self.panel.running())
             .filter(|_| width >= ROOM_FOR_COUNT * f32::from(t.body()) / 13.0);
         let folder = crate::sessions::folder_name(&self.session.folder).to_owned();
-        let new = self.session.key.is_none() && self.session.turns.is_empty();
+        let new = self.session.untouched();
         div()
             .flex()
             .flex_none()

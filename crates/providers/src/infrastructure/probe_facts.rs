@@ -233,11 +233,16 @@ impl ProviderHost for SystemProbes {
     }
 
     fn load_probe_cache(&self, path: &Path, now_ms: u64, fingerprint: u64) -> Option<Vec<Availability>> {
-        super::probe_cache::load(path, now_ms, fingerprint)
+        super::probe_cache::load(path, now_ms, fingerprint).or_else(|| super::probe_cache::heard(now_ms, fingerprint))
     }
 
     fn save_probe_cache(&self, path: &Path, now_ms: u64, fingerprint: u64, avail: &[Availability]) {
+        super::probe_cache::note_heard(now_ms, fingerprint, avail);
         super::probe_cache::save(path, now_ms, fingerprint, avail);
+    }
+
+    fn asked_just_now(&self, now_ms: u64) -> bool {
+        super::probe_cache::heard_just_now(now_ms)
     }
 
     fn plan_path(&self) -> Option<PathBuf> {

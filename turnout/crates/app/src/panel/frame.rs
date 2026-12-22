@@ -24,10 +24,14 @@ const REST: Duration = Duration::from_millis(1500);
 /// How far outside the view rows are drawn, so a scroll never shows a gap.
 pub(super) const BEYOND: f32 = 240.0;
 
-/// The space over a line (none over the first) and its own height.
-pub(super) fn measures(line: &Line, first: bool, t: Type) -> (f32, f32) {
+/// The space between a line and `over`, the one above it (none over the first), and its own
+/// height. Folders with nothing showing in them stand close together.
+fn measures(line: &Line, over: Option<&Line>, t: Type) -> (f32, f32) {
     let len = |at: f32| f32::from(t.len(at));
+    let first = over.is_none();
+    let closed = matches!((over, line), (Some(Line::Folder(_)), Line::Folder(_)));
     let (over, height) = match line {
+        Line::Folder(_) if closed => (len(2.0), len(28.0)),
         Line::Heading(_) | Line::Folder(_) => (len(12.0), len(28.0)),
         Line::Chat { tall: true, .. } => (0.0, len(48.0)),
         Line::Chat { .. } => (0.0, len(30.0)),
@@ -59,18 +63,19 @@ impl Pane {
     fn lay_out(&mut self, lines: Vec<(Line, Step, f32)>, t: Type) {
         let old = std::mem::take(&mut self.spots);
         let mut top = EDGE;
-        let mut lines = lines.into_iter().enumerate().peekable();
-        while let Some((i, (line, step, shows))) = lines.next() {
-            let mut piece = vec![(i, line)];
+        let mut lines = lines.into_iter().peekable();
+        while let Some((line, step, shows)) = lines.next() {
+            let mut piece = vec![line];
             while shows < 1.0 {
-                let Some((i, (line, ..))) = lines.next_if(|(_, (_, s, _))| *s == step) else {
+                let Some((line, ..)) = lines.next_if(|(_, s, _)| *s == step) else {
                     break;
                 };
-                piece.push((i, line));
+                piece.push(line);
             }
             let (from, mut down) = (self.spots.len(), top);
-            for (i, line) in piece {
-                let (over, full) = measures(&line, i == 0, t);
+            for line in piece {
+                let over = self.spots.last().map(|s| &s.line);
+                let (over, full) = measures(&line, over, t);
                 self.spots.push(Spot {
                     line,
                     step,
@@ -231,7 +236,7 @@ impl Workspace {
 
     /// Lays the lists out again when a chat, a fold or the search changed.
     fn take_changes(&mut self, cx: &mut Context<Self>) {
-        let live = self.live_chats();
+        let live = self.panel_chats();
         let p = &mut self.panel;
         let resting = p.over.is_none_or(|since| since.elapsed() >= REST);
         // A message just sent is the person's own doing, though their pointer may still be here.
