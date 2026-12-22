@@ -184,6 +184,8 @@ pub struct Workspace {
     /// Whether the workers panel shows its rows.
     pub(crate) workers_open: bool,
     pub(crate) open_steps: HashSet<usize>,
+    /// Failed steps (their turn and index) showing all their output.
+    pub(crate) open_outputs: HashSet<(usize, usize)>,
     /// The details pane's folds turned over from how they start.
     pub(crate) folds: HashSet<&'static str>,
     /// Turns whose switch details are open.
@@ -287,6 +289,7 @@ impl Workspace {
                         let text = this.composer.read(cx).text().to_owned();
                         if !text.starts_with('/') {
                             this.commands_hidden = false;
+                            this.left_commands(&text, cx);
                         }
                         if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
@@ -339,6 +342,7 @@ impl Workspace {
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
+            open_outputs: HashSet::new(),
             folds: HashSet::new(),
             open_switches: HashSet::new(),
             picks: None,
@@ -428,6 +432,7 @@ impl Workspace {
                 self.session.reasoning = keep.reasoning;
                 self.session.check = keep.check;
                 self.open_steps.clear();
+                self.open_outputs.clear();
                 self.open_switches.clear();
                 self.scroll.scroll_to_bottom();
                 self.diffs = None;
@@ -776,8 +781,7 @@ impl Workspace {
     /// Esc or Stop: ends the running turn.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.commands(cx).is_some() {
-            self.commands_hidden = true;
-            cx.notify();
+            self.close_commands(cx);
             return;
         }
         if self.menu.take().is_some() {
@@ -785,7 +789,15 @@ impl Workspace {
             return;
         }
         if self.session.busy() {
+            // Nothing more of the answer shows after Stop: it ends where the screen got to.
+            let last = self.session.turns.len().checked_sub(1);
+            let shown = self
+                .reveal
+                .filter(|(turn, _)| Some(*turn) == last)
+                .map(|(_, at)| at);
+            self.session.stop(shown);
             self.host.send(Command::Stop);
+            cx.notify();
         }
     }
 
@@ -962,8 +974,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn escape(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.take().is_some() {
+    fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
+        // The window's Esc outranks the fields' own, so a rename is cancelled here.
+        if self.title_edit.is_some() {
+            self.end_rename(window, cx);
+        } else if self.preview.take().is_some() {
             cx.notify();
         } else if self.centre != Centre::Conversation {
             self.centre = Centre::Conversation;
@@ -997,6 +1012,7 @@ impl Render for Workspace {
         let t = Self::t(cx);
         crate::theme::set_still(t.reduce_motion);
         self.ease(window);
+        self.keep_typing_target(window, cx);
         crate::theme::set_light(match t.theme {
             Theme::Light => true,
             Theme::Dark => false,
@@ -1063,6 +1079,8 @@ impl Render for Workspace {
                 this.attach_paths(dropped.paths().to_vec(), cx);
             }))
             .on_action(cx.listener(Self::new_session))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::escape))
             .on_action(
@@ -1290,7 +1308,22 @@ impl Workspace {
                 )
             })
             .when(!self.welcome, |d| {
+                let light = crate::theme::light();
                 d.child(
+                    icon_button(
+                        "flip-theme",
+                        if light { Icon::Moon } else { Icon::Sun },
+                        false,
+                        t,
+                    )
+                    .tooltip(crate::tooltip::text(if light {
+                        "Switch to dark"
+                    } else {
+                        "Switch to light"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.flip_theme(cx))),
+                )
+                .child(
                     icon_button(
                         "open-settings",
                         Icon::Settings,

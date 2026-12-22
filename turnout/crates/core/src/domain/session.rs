@@ -186,6 +186,9 @@ pub struct Session {
     pub elsewhere: Elsewhere,
     /// What the session's turns spent, as far as this window knows.
     pub spent: Spent,
+    /// The person stopped the running turn and it hasn't ended yet: what more it says is
+    /// dropped, so no answer text shows up after Stop.
+    pub stopping: bool,
 }
 
 /// Tokens and time the session's turns spent, as `/cost` counts them for the session in
@@ -332,6 +335,7 @@ impl Session {
             self.title = title_from(text);
         }
         self.turns.push(Turn::new(text, attachments, now_ms));
+        self.stopping = false;
         Submitted::Started(text.to_owned())
     }
 
@@ -356,6 +360,12 @@ impl Session {
             return None;
         }
         let ended = matches!(event, TurnEvent::Ended(_));
+        if self.stopping && matches!(event, TurnEvent::Text(_) | TurnEvent::Thinking(_)) {
+            return None;
+        }
+        if ended {
+            self.stopping = false;
+        }
         let turn = self.turns.last_mut().filter(|t| t.running())?;
         turn.apply(event, now_ms);
         if !ended {
@@ -372,6 +382,23 @@ impl Session {
             self.turns.push(Turn::new(next.clone(), vec![], now_ms));
             Some(next)
         }
+    }
+
+    /// The person asked the running turn to stop. Until it ends, more answer text and thinking
+    /// from it are dropped, and its answer is cut to the first `shown` bytes, what was on
+    /// screen, rounded down to a whole character (kept whole with `None`). False when no turn runs.
+    pub fn stop(&mut self, shown: Option<usize>) -> bool {
+        let Some(turn) = self.turns.last_mut().filter(|t| t.running()) else {
+            return false;
+        };
+        if let Some(mut at) = shown.filter(|&at| at < turn.answer.len()) {
+            while !turn.answer.is_char_boundary(at) {
+                at -= 1;
+            }
+            turn.answer.truncate(at);
+        }
+        self.stopping = true;
+        true
     }
 
     /// How full the context is, 0 to 100.
@@ -485,6 +512,35 @@ mod tests {
         assert_eq!(s.turns.len(), 2);
         assert!(s.queue.is_empty());
         assert!(s.busy());
+    }
+
+    #[test]
+    fn no_answer_text_shows_after_stop() {
+        let mut s = Session::new("/src");
+        let _ = s.submit("go", vec![], 0);
+        s.apply(TurnEvent::Text("Hello wor".into()), 1);
+        assert!(s.stop(Some(5)));
+        assert_eq!(s.turns[0].answer, "Hello");
+        s.apply(TurnEvent::Text("ld, and more".into()), 2);
+        s.apply(TurnEvent::Thinking("still going".into()), 3);
+        assert_eq!(s.turns[0].answer, "Hello");
+        assert!(s.turns[0].reasoning.is_empty());
+        s.apply(TurnEvent::Ended(TurnEnd::Stopped), 4);
+        assert!(!s.stopping);
+        assert!(!s.stop(None));
+        let _ = s.submit("again", vec![], 5);
+        s.apply(TurnEvent::Text("new answer".into()), 6);
+        assert_eq!(s.turns[1].answer, "new answer");
+    }
+
+    #[test]
+    fn stop_cuts_the_answer_on_a_character_boundary() {
+        let mut s = Session::new("/src");
+        let _ = s.submit("go", vec![], 0);
+        s.apply(TurnEvent::Text("añb".into()), 1);
+        s.stop(Some(2));
+        assert_eq!(s.turns[0].answer, "a");
+        s.apply(TurnEvent::Ended(TurnEnd::Stopped), 2);
     }
 
     #[test]

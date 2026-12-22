@@ -358,11 +358,15 @@ impl Workspace {
         );
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
+        // The title sits at the top of the conversation: bring it into view to edit it.
+        self.scroll
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         self.title_edit = Some((field, sub));
         cx.notify();
     }
 
-    fn end_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shuts the title field; the title stays as it was unless Enter renamed it first.
+    pub(crate) fn end_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.title_edit = None;
         self.tagging = false;
         let area = self.composer.read(cx).focus_handle(cx);

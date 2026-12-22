@@ -126,7 +126,11 @@ impl Button {
                 Kind::Needs => Palette::needs_hover().into(),
                 _ => Palette::hover().into(),
             };
-            el = el.cursor_pointer().hover(move |s| s.bg(hover));
+            el = el
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .tab_index(0)
+                .focus_visible(|s| s.border_1().border_color(Palette::text2()));
         }
         el
     }
@@ -150,6 +154,8 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) 
         .when(active, |d| d.bg(Palette::raised()))
         .cursor_pointer()
         .hover(|s| s.bg(Palette::hover()))
+        .tab_index(0)
+        .focus_visible(|s| s.border_1().border_color(Palette::text2()))
         .child(icon.view(t.icon(), fg))
 }
 
