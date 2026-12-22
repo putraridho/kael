@@ -28,13 +28,15 @@ for arg in "$@"; do
   [ "$arg" = "--input-format" ] && host=1
   [ "$arg" = "--include-partial-messages" ] && stream=1
 done
+# What a scenario typed is its last line. Kael's own note after it (see `with_note`) is left out:
+# its words must not pick an answer below.
 if [ $host = 1 ]; then
   # One JSON line: its "\n" escapes stand for the line breaks of the prompt.
   IFS= read -r prompt
-  last=$(printf '%s' "$prompt" | sed 's/.*\\n//')
+  last=$(printf '%s' "$prompt" | sed 's/\\n\\n(kael: .*//; s/.*\\n//')
 else
   prompt=$(cat)
-  last=$(printf '%s' "$prompt" | tail -n 1)
+  last=$(printf '%s' "$prompt" | sed '/^(kael: /d; /^$/d' | tail -n 1)
 fi
 # The request that names the session after its first answer: answer with a title and touch
 # none of the files the scenarios read back, so naming never hides what a turn sent.
