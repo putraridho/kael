@@ -1,0 +1,217 @@
+//! The panel's own short lines: what an archive did, what a delete would do, and why either can't
+//! be done.
+
+use super::chat::ChatLine;
+
+fn chats(n: usize) -> String {
+    if n == 1 {
+        "1 chat".to_owned()
+    } else {
+        format!("{n} chats")
+    }
+}
+
+/// The chats an archive or a delete was asked for, sorted by whether it can be done.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// The keys of the ones it can be done to.
+    pub ready: Vec<String>,
+    /// How many have a turn running, and are left alone.
+    pub running: usize,
+    /// How many of the ready ones another program has open.
+    pub elsewhere: usize,
+    /// The title, when it was asked for one chat.
+    pub title: Option<String>,
+}
+
+impl Asked {
+    /// Sorts `chats`, of which the ones `busy` holds for have a turn running.
+    pub fn of(chats: &[&ChatLine], busy: impl Fn(&ChatLine) -> bool) -> Self {
+        let (running, ready): (Vec<&ChatLine>, Vec<&ChatLine>) = chats
+            .iter()
+            .copied()
+            .filter(|c| c.key.is_some())
+            .partition(|c| c.busy() || busy(c));
+        Self {
+            elsewhere: ready.iter().filter(|c| c.also_open.is_some()).count(),
+            ready: ready.iter().filter_map(|c| c.key.clone()).collect(),
+            running: running.len(),
+            title: match chats {
+                [one] => Some(one.title.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Why none of it can be done, when none can.
+    pub fn refusal(&self) -> Option<String> {
+        (self.ready.is_empty() && self.running > 0).then(|| {
+            if self.running == 1 {
+                "This chat is still running. Stop it first.".to_owned()
+            } else {
+                format!("These {} chats are still running. Stop them first.", self.running)
+            }
+        })
+    }
+
+    /// The question before a delete.
+    pub fn question(&self) -> String {
+        match &self.title {
+            Some(_) => "Delete this chat?".to_owned(),
+            None => format!("Delete {}?", chats(self.ready.len())),
+        }
+    }
+
+    /// What there is to know before answering it.
+    pub fn warning(&self) -> String {
+        let mut out = "This can\u{2019}t be undone.".to_owned();
+        if self.elsewhere > 0 {
+            out.push(' ');
+            out.push_str(&match (self.elsewhere, self.ready.len()) {
+                (1, 1) => "It\u{2019}s also open in another window or the terminal.".to_owned(),
+                (1, _) => "1 is also open in another window or the terminal.".to_owned(),
+                (n, _) => format!("{n} are also open in another window or the terminal."),
+            });
+        }
+        if let Some(kept) = self.kept() {
+            out.push(' ');
+            out.push_str(&kept);
+        }
+        out
+    }
+
+    /// What happens to the ones that run.
+    fn kept(&self) -> Option<String> {
+        match self.running {
+            0 => None,
+            1 => Some("1 is still running and stays.".to_owned()),
+            n => Some(format!("{n} are still running and stay.")),
+        }
+    }
+
+    /// What was done, after `done` ("Archived", "Deleted", "Restored").
+    pub fn done(&self, done: &str) -> String {
+        let mut out = match &self.title {
+            Some(title) => format!("{done} \u{201c}{title}\u{201d}"),
+            None => format!("{done} {}", chats(self.ready.len())),
+        };
+        if let Some(kept) = self.kept() {
+            out.push_str(". ");
+            out.push_str(&kept);
+        } else if self.elsewhere > 0 {
+            out.push_str(match self.ready.len() {
+                1 => ". It\u{2019}s still open in another window or the terminal.",
+                _ => ". Some are still open in another window or the terminal.",
+            });
+        }
+        out
+    }
+}
+
+/// "3 selected".
+pub fn picked(n: usize) -> String {
+    format!("{n} selected")
+}
+
+/// "Show 12 more", or "Show fewer" when all of them show.
+pub fn more(hidden: usize, all: bool) -> String {
+    if all {
+        "Show fewer".to_owned()
+    } else {
+        format!("Show {hidden} more")
+    }
+}
+
+/// "2 running", for the panel's header; nothing when nothing runs.
+pub fn running(n: usize) -> Option<String> {
+    (n > 0).then(|| format!("{n} running"))
+}
+
+/// How long ago, in as few letters as it takes: "now", "5m", "3h", "2d", "1y".
+pub fn age(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..=59 => "now".into(),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        86_400..=31_535_999 => format!("{}d", s / 86_400),
+        _ => format!("{}y", s / 31_536_000),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::chat::Doing;
+    use super::super::shelf::tests::row;
+    use super::*;
+    use crate::domain::elsewhere::Place;
+
+    fn chat(key: &str, running: bool, there: bool) -> ChatLine {
+        let mut c = ChatLine::saved(&row(key, "/w/x", 1));
+        if running {
+            c.doing = Doing::Running;
+        }
+        c.also_open = there.then_some(Place::Terminal);
+        c
+    }
+
+    fn asked(chats: &[ChatLine]) -> Asked {
+        Asked::of(&chats.iter().collect::<Vec<_>>(), |_| false)
+    }
+
+    #[test]
+    fn one_chat_is_named_and_several_are_counted() {
+        let one = asked(&[chat("a", false, false)]);
+        assert_eq!(one.question(), "Delete this chat?");
+        assert_eq!(one.warning(), "This can\u{2019}t be undone.");
+        assert_eq!(one.done("Archived"), "Archived \u{201c}a\u{201d}");
+        let two = asked(&[chat("a", false, false), chat("b", false, false)]);
+        assert_eq!(two.question(), "Delete 2 chats?");
+        assert_eq!(two.done("Archived"), "Archived 2 chats");
+        assert_eq!(two.refusal(), None);
+    }
+
+    #[test]
+    fn running_chats_are_left_alone_and_it_says_so() {
+        let both = asked(&[chat("a", true, false), chat("b", false, false)]);
+        assert_eq!(both.ready, ["b"]);
+        assert_eq!(both.question(), "Delete 1 chat?");
+        assert!(both.warning().ends_with("1 is still running and stays."));
+        assert_eq!(both.done("Archived"), "Archived 1 chat. 1 is still running and stays.");
+        let none = asked(&[chat("a", true, false)]);
+        assert!(none.refusal().is_some_and(|r| r.contains("Stop it first")));
+        let none = asked(&[chat("a", true, false), chat("b", true, false)]);
+        assert!(none.refusal().is_some_and(|r| r.contains("These 2 chats")));
+        assert_eq!(asked(&[]).refusal(), None);
+    }
+
+    #[test]
+    fn a_turn_the_row_does_not_know_of_counts_too() {
+        let a = chat("a", false, false);
+        let it = Asked::of(&[&a], |c| c.key.as_deref() == Some("a"));
+        assert_eq!((it.ready.len(), it.running), (0, 1));
+    }
+
+    #[test]
+    fn a_chat_open_elsewhere_is_said() {
+        let it = asked(&[chat("a", false, true)]);
+        assert!(it.warning().contains("also open"));
+        assert!(it.done("Archived").contains("still open"));
+        let two = asked(&[chat("a", false, true), chat("b", false, false)]);
+        assert!(two.warning().contains("1 is also open"));
+    }
+
+    #[test]
+    fn small_words() {
+        assert_eq!(more(12, false), "Show 12 more");
+        assert_eq!(more(0, true), "Show fewer");
+        assert_eq!(running(0), None);
+        assert_eq!(running(2).as_deref(), Some("2 running"));
+        assert_eq!(picked(3), "3 selected");
+        assert_eq!(age(10_000), "now");
+        assert_eq!(age(5 * 60_000), "5m");
+        assert_eq!(age(3 * 3_600_000), "3h");
+        assert_eq!(age(2 * 86_400_000), "2d");
+        assert_eq!(age(400 * 86_400_000), "1y");
+    }
+}
