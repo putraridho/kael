@@ -36,6 +36,22 @@ impl Workspace {
         if self.panel.menu.is_some() {
             return plain && self.key_in_menu(&key.key, window, cx);
         }
+        // Between the two answers to a question; any other key is the button's own.
+        let on_keep = self.panel.keep.is_focused(window);
+        if on_keep || self.panel.go.is_focused(window) {
+            let other = matches!(key.key.as_str(), "left" | "right") && plain;
+            if !other && key.key != "tab" {
+                return false;
+            }
+            let to = if on_keep {
+                self.panel.go.clone()
+            } else {
+                self.panel.keep.clone()
+            };
+            window.focus(&to, cx);
+            cx.notify();
+            return true;
+        }
         use gpui::Focusable;
         let field = self.panel.field.read(cx).focus_handle(cx);
         if field.is_focused(window) {

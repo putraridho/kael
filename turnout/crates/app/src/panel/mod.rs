@@ -158,6 +158,8 @@ pub(crate) struct Panel {
     /// This frame shows the keyboard on the list, or on the search's finds.
     pub(crate) keyed: bool,
     pub(crate) searching: bool,
+    /// Whether it is on screen.
+    pub(crate) shown: bool,
     /// How wide it is drawn, and the folder's path as it fits at its foot.
     pub(crate) width: f32,
     path: ((String, f32, gpui::Pixels), String),
@@ -177,6 +179,8 @@ pub(crate) struct Panel {
     pub(crate) bar: Option<Bar>,
     /// The Keep button, which has the keyboard when a delete is asked for with it.
     pub(crate) keep: FocusHandle,
+    /// The Delete button beside it.
+    pub(crate) go: FocusHandle,
     bar_ends: Option<Task<()>>,
     /// Counts the changes made to the store, so rows read before one are not shown after it.
     writes: u64,
@@ -241,6 +245,7 @@ impl Panel {
             turning: None,
             open_at: None,
             keyed: false,
+            shown: true,
             width: 0.0,
             path: Default::default(),
             searching: false,
@@ -257,6 +262,7 @@ impl Panel {
             picked: Picked::default(),
             bar: None,
             keep: cx.focus_handle().tab_stop(true),
+            go: cx.focus_handle().tab_stop(true),
             bar_ends: None,
             writes: 0,
             writing: 0,
@@ -677,7 +683,7 @@ impl Workspace {
     }
 
     /// Shows the panel, whatever the window's width.
-    pub(crate) fn show_panel(&mut self) {
+    fn show_panel(&mut self) {
         self.left_open = true;
         self.left_narrow = true;
         self.right_narrow = false;

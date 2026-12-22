@@ -1548,6 +1548,7 @@ impl Render for Workspace {
         } else {
             self.right_open
         };
+        self.panel.shown = left_open;
         let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {

@@ -27,19 +27,24 @@ impl Workspace {
                         two(t)
                             .child(
                                 half(self.foot_button(
+                                    Button::new("delete-chats", "Delete").kind(Kind::Danger),
+                                    Self::delete_chats,
+                                    t,
+                                    cx,
+                                ))
+                                .track_focus(&p.go),
+                            )
+                            // Last, where the Delete… that asked was: a second press of it
+                            // keeps them.
+                            .child(
+                                half(self.foot_button(
                                     Button::new("keep-chats", "Keep").kind(Kind::Secondary),
                                     Self::keep_chats,
                                     t,
                                     cx,
                                 ))
                                 .track_focus(&p.keep),
-                            )
-                            .child(half(self.foot_button(
-                                Button::new("delete-chats", "Delete").kind(Kind::Danger),
-                                Self::delete_chats,
-                                t,
-                                cx,
-                            ))),
+                            ),
                     ),
             ),
             Some(Bar::Done { text, undo }) => {

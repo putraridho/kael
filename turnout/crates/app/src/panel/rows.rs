@@ -4,6 +4,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, Hsla, Pixels, SharedString, Stateful,
     Window};
+use turnout_core::domain::elsewhere::Place;
 use turnout_core::domain::sidebar::find::By;
 use turnout_core::domain::sidebar::say::age;
 use turnout_core::domain::sidebar::{ChatLine, Doing, LineId};
@@ -219,7 +220,13 @@ impl Workspace {
                             .id(SharedString::from(format!("place-{name}")))
                             .flex_none()
                             .tooltip(crate::tooltip::text(format!("Also open {}", place.short())))
-                            .child(Icon::Terminal.view(t.small(), Palette::muted())),
+                            .child(
+                                match place {
+                                    Place::Terminal => Icon::Terminal,
+                                    Place::Turnout => Icon::Open,
+                                }
+                                .view(t.small(), Palette::muted()),
+                            ),
                     )
                 })
                 .child(

@@ -2,6 +2,7 @@
 //! be done.
 
 use super::chat::ChatLine;
+use crate::domain::elsewhere::Place;
 
 fn chats(n: usize) -> String {
     if n == 1 {
@@ -18,8 +19,8 @@ pub struct Asked {
     pub ready: Vec<String>,
     /// How many have a turn running, and are left alone.
     pub running: usize,
-    /// How many of the ready ones another program has open.
-    pub elsewhere: usize,
+    /// Where the ready ones that another program has open are.
+    pub elsewhere: Vec<Place>,
     /// The title, when it was asked for one chat.
     pub title: Option<String>,
 }
@@ -33,7 +34,7 @@ impl Asked {
             .filter(|c| c.key.is_some())
             .partition(|c| c.busy() || busy(c));
         Self {
-            elsewhere: ready.iter().filter(|c| c.also_open.is_some()).count(),
+            elsewhere: ready.iter().filter_map(|c| c.also_open).collect(),
             ready: ready.iter().filter_map(|c| c.key.clone()).collect(),
             running: running.len(),
             title: match chats {
@@ -65,12 +66,12 @@ impl Asked {
     /// What there is to know before answering it.
     pub fn warning(&self) -> String {
         let mut out = "This can\u{2019}t be undone.".to_owned();
-        if self.elsewhere > 0 {
+        if let Some(place) = self.place() {
             out.push(' ');
-            out.push_str(&match (self.elsewhere, self.ready.len()) {
-                (1, 1) => "It\u{2019}s also open in another window or the terminal.".to_owned(),
-                (1, _) => "1 is also open in another window or the terminal.".to_owned(),
-                (n, _) => format!("{n} are also open in another window or the terminal."),
+            out.push_str(&match (self.elsewhere.len(), self.ready.len()) {
+                (1, 1) => format!("It\u{2019}s also open {place}."),
+                (1, _) => format!("1 is also open {place}."),
+                (n, _) => format!("{n} are also open {place}."),
             });
         }
         if let Some(kept) = self.kept() {
@@ -78,6 +79,16 @@ impl Asked {
             out.push_str(&kept);
         }
         out
+    }
+
+    /// Where else they are open, in a sentence.
+    fn place(&self) -> Option<&'static str> {
+        let first = *self.elsewhere.first()?;
+        Some(if self.elsewhere.iter().all(|p| *p == first) {
+            first.phrase()
+        } else {
+            "elsewhere"
+        })
     }
 
     /// What happens to the ones that run.
@@ -98,10 +109,11 @@ impl Asked {
         if let Some(kept) = self.kept() {
             out.push_str(". ");
             out.push_str(&kept);
-        } else if self.elsewhere > 0 {
-            out.push_str(match self.ready.len() {
-                1 => ". It\u{2019}s still open in another window or the terminal.",
-                _ => ". Some are still open in another window or the terminal.",
+        } else if let Some(place) = self.place() {
+            out.push_str(&match (self.elsewhere.len(), self.ready.len()) {
+                (1, 1) => format!(". It\u{2019}s still open {place}."),
+                (1, _) => format!(". 1 is still open {place}."),
+                (n, _) => format!(". {n} are still open {place}."),
             });
         }
         out
@@ -144,7 +156,6 @@ mod tests {
     use super::super::chat::Doing;
     use super::super::shelf::tests::row;
     use super::*;
-    use crate::domain::elsewhere::Place;
 
     fn chat(key: &str, running: bool, there: bool) -> ChatLine {
         let mut c = ChatLine::saved(&row(key, "/w/x", 1));
@@ -195,10 +206,14 @@ mod tests {
     #[test]
     fn a_chat_open_elsewhere_is_said() {
         let it = asked(&[chat("a", false, true)]);
-        assert!(it.warning().contains("also open"));
-        assert!(it.done("Archived").contains("still open"));
+        assert!(it.warning().ends_with("It\u{2019}s also open in the terminal."));
+        assert!(it.done("Archived").ends_with("It\u{2019}s still open in the terminal."));
         let two = asked(&[chat("a", false, true), chat("b", false, false)]);
-        assert!(two.warning().contains("1 is also open"));
+        assert!(two.warning().contains("1 is also open in the terminal"));
+        let mut other = chat("c", false, true);
+        other.also_open = Some(Place::Turnout);
+        let both = asked(&[chat("a", false, true), other]);
+        assert!(both.warning().ends_with("2 are also open elsewhere."));
     }
 
     #[test]

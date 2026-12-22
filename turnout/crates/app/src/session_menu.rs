@@ -319,14 +319,19 @@ impl Workspace {
     }
 
     /// Saves a pin, tag or archive mark; archiving moves to a new session in the same folder,
-    /// and the panel of chats offers to undo it.
+    /// and the panel of chats offers to undo it, or the session says where it went.
     pub(crate) fn mark_session(&mut self, mark: SessionMark, cx: &mut Context<Self>) {
         let Some(key) = self.session.key.clone() else {
             return;
         };
         if mark == SessionMark::Archive(true) {
-            self.show_panel();
+            let title = self.session.title.clone();
             self.archive_chats(&[key], cx);
+            if !self.panel.shown {
+                self.notice = Some(format!(
+                    "Archived \u{201c}{title}\u{201d}. It waits under Archived, at the end of Sessions."
+                ));
+            }
             return;
         }
         match self.history.mark(&key, mark) {
