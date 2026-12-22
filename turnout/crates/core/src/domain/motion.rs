@@ -75,7 +75,7 @@ impl Pace {
     };
     /// New words of an answer fading in.
     pub const FADE: Pace = Pace {
-        ms: 90,
+        ms: 400,
         curve: Curve::new(0.0, 0.0, 0.58, 1.0),
     };
     /// Words on a line rolling over to the next ones.
@@ -467,15 +467,15 @@ mod tests {
     fn new_text_fades_in_once_by_its_age() {
         let mut ink = Ink::default();
         ink.grow(5, 1000);
-        ink.grow(9, 1040);
-        let fading = ink.fading(1070);
+        ink.grow(9, 1100);
+        let fading = ink.fading(1200);
         assert_eq!(fading.len(), 2);
         assert_eq!((fading[0].0.clone(), fading[1].0.clone()), (0..5, 5..9));
         assert!(fading[0].1 > fading[1].1, "the older stretch is further along");
-        ink.grow(9, 1100);
-        assert_eq!(ink.fading(1100).len(), 1);
-        ink.grow(9, 1140);
-        assert!(ink.fading(1140).is_empty(), "no text comes in, and all of it is there");
+        ink.grow(9, 1450);
+        assert_eq!(ink.fading(1450).len(), 1);
+        ink.grow(9, 1500);
+        assert!(ink.fading(1500).is_empty(), "no text comes in, and all of it is there");
     }
 
     #[test]

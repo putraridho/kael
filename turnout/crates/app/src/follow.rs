@@ -59,7 +59,7 @@ enum Landing {
 const AT_END: f32 = 2.0;
 
 /// The share of the way left that a move down covers in a 60th of a second.
-const FOLLOW_SHARE: f32 = 0.65;
+const FOLLOW_SHARE: f32 = 0.4;
 
 /// The same for the move that brings a message just sent to the bottom.
 const LAND_SHARE: f32 = 0.45;
@@ -68,6 +68,17 @@ const LAND_SHARE: f32 = 0.45;
 /// fast screen as on a slow one.
 fn covered(share: f32, frames: f32) -> f32 {
     1.0 - (1.0 - share).powf(frames)
+}
+
+/// The room to keep under the conversation's text: `hold` while an answer comes in. After that,
+/// what is left of it (`now`) stays, so the end of an answer moves nothing, and goes as the end
+/// of the conversation gets `below` the view: under more text, or as the person scrolls up.
+pub(crate) fn room(now: f32, hold: f32, below: f32) -> f32 {
+    if hold > 0.0 {
+        hold
+    } else {
+        (now - below.max(0.0)).max(0.0)
+    }
 }
 
 impl Follow {
@@ -209,6 +220,33 @@ mod tests {
         f.stay();
         assert_eq!(f.step(-900.0, 900.0, Some(1.0), 0.0), Move::Recheck);
         assert!(f.following());
+    }
+
+    #[test]
+    fn room_left_after_an_answer_goes_out_of_sight() {
+        assert_eq!(room(0.0, 190.0, 0.0), 190.0, "an answer starts");
+        assert_eq!(room(190.0, 0.0, 0.0), 190.0, "it ended: nothing moves");
+        assert_eq!(room(190.0, 0.0, 28.0), 162.0, "a line came under it");
+        assert_eq!(room(162.0, 0.0, 400.0), 0.0, "scrolled up past it");
+        assert_eq!(room(0.0, 0.0, 0.0), 0.0, "and back down: it stays gone");
+    }
+
+    #[test]
+    fn text_fills_the_room_and_then_the_view_moves_once() {
+        // A 600 px view whose text ends 190 px above its lower edge.
+        let (mut f, hold) = (Follow::default(), 190.0);
+        let (mut text, mut offset, mut moves) = (1000.0, 0.0, 0);
+        for _ in 0..2000 {
+            text += 1.0;
+            let most: f32 = text + hold - 600.0;
+            offset = f32::max(offset, -most);
+            if let Move::To(y) = f.step(offset, most, Some(1.0), hold) {
+                moves += 1;
+                offset = y;
+            }
+        }
+        assert!(moves < 200, "{moves} frames of 2000 moved");
+        assert!(text + offset <= 600.0 + 30.0, "the newest text is in view");
     }
 
     #[test]
