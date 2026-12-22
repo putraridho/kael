@@ -269,22 +269,38 @@ pub(crate) struct Bar {
     button: AnyElement,
     /// The model's name on the button, which may be shortened a little before anything goes.
     name: SharedString,
-    /// The rest of the row, in full and then with ever less of it.
-    rests: Vec<AnyElement>,
+    beside: Vec<Beside>,
     t: Type,
+}
+
+/// What may stand beside the button.
+pub(crate) struct Beside {
+    /// As wide as the button leaves room for, whatever shows just now. Not drawn.
+    pub(crate) least: AnyElement,
+    /// What is drawn, in full and then with ever less of it.
+    pub(crate) shown: Vec<AnyElement>,
+}
+
+/// Which of the rests, `least` wide each, stands beside a button `button` wide, and how wide the
+/// button is then: the first that leaves it `short`, else the last.
+fn settled(room: Pixels, button: Pixels, short: Pixels, least: &[Pixels]) -> (usize, Pixels) {
+    let fits = least.iter().position(|least| short <= room - *least);
+    let at = fits.unwrap_or(least.len().saturating_sub(1));
+    let left = room - least.get(at).copied().unwrap_or_default();
+    (at, button.min(left).max(px(0.0)))
 }
 
 impl Bar {
     pub(crate) fn new(
         button: impl IntoElement,
         name: String,
-        rests: Vec<AnyElement>,
+        beside: Vec<Beside>,
         t: Type,
     ) -> Self {
         Self {
             button: button.into_any_element(),
             name: name.into(),
-            rests,
+            beside,
             t,
         }
     }
@@ -292,8 +308,8 @@ impl Bar {
 
 impl Element for Bar {
     type RequestLayoutState = ();
-    /// Which of the rests shows.
-    type PrepaintState = Option<usize>;
+    /// What shows beside the button.
+    type PrepaintState = Option<AnyElement>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -324,31 +340,31 @@ impl Element for Bar {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<usize> {
+    ) -> Option<AnyElement> {
         let tall = AvailableSpace::Definite(bounds.size.height);
         let full = size(AvailableSpace::MaxContent, tall);
         let gap = self.t.len(6.0);
         let button = self.button.layout_as_root(full, window, cx).width;
         let name = name_width(self.name.clone(), self.t, window);
         let short = button - name + name.min(self.t.len(NAME_SHORT));
-        let mut at = None;
-        let mut wide = button;
-        for (i, rest) in self.rests.iter_mut().enumerate() {
-            let room = bounds.size.width - gap - rest.layout_as_root(full, window, cx).width;
-            (at, wide) = (Some(i), button.min(room).max(px(0.0)));
-            if short <= room {
-                break;
-            }
-        }
+        let room = bounds.size.width - gap;
+        let least = self.beside.iter_mut();
+        let least: Vec<Pixels> = least
+            .map(|beside| beside.least.layout_as_root(full, window, cx).width)
+            .collect();
+        let (at, wide) = settled(room, button, short, &least);
         let within = |wide: Pixels| size(AvailableSpace::Definite(wide), tall);
         self.button.layout_as_root(within(wide), window, cx);
         self.button.prepaint_at(bounds.origin, window, cx);
-        if let Some(rest) = at.and_then(|i| self.rests.get_mut(i)) {
-            let left = wide + gap;
-            rest.layout_as_root(within(bounds.size.width - left), window, cx);
-            rest.prepaint_at(bounds.origin + point(left, px(0.0)), window, cx);
-        }
-        at
+        let mut shown = std::mem::take(&mut self.beside.get_mut(at)?.shown);
+        let fits = shown
+            .iter_mut()
+            .position(|rest| rest.layout_as_root(full, window, cx).width <= room - wide);
+        let last = shown.len().checked_sub(1)?;
+        let mut rest = shown.swap_remove(fits.unwrap_or(last));
+        rest.layout_as_root(within(room - wide), window, cx);
+        rest.prepaint_at(bounds.origin + point(wide + gap, px(0.0)), window, cx);
+        Some(rest)
     }
 
     fn paint(
@@ -357,12 +373,12 @@ impl Element for Bar {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        at: &mut Option<usize>,
+        rest: &mut Option<AnyElement>,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.button.paint(window, cx);
-        if let Some(rest) = at.and_then(|i| self.rests.get_mut(i)) {
+        if let Some(rest) = rest {
             rest.paint(window, cx);
         }
     }
@@ -409,5 +425,18 @@ mod tests {
         assert_eq!(at(140.0).name, Some(px(40.0)));
         assert!(at(140.0).effort && !at(139.0).effort);
         assert_eq!(at(139.0).name, Some(px(40.0)));
+    }
+
+    #[test]
+    fn what_is_beside_the_button_gives_way_before_the_name_is_short() {
+        let at = |room: f32| {
+            let (at, wide) = settled(px(room), px(300.0), px(180.0), &[px(150.0), px(120.0)]);
+            (at, f32::from(wide))
+        };
+        assert_eq!(at(500.0), (0, 300.0));
+        assert_eq!(at(400.0), (0, 250.0), "the name gives way a little first");
+        assert_eq!(at(329.0), (1, 209.0));
+        assert_eq!(at(200.0), (1, 80.0));
+        assert_eq!(at(100.0), (1, 0.0));
     }
 }

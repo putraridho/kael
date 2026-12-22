@@ -7,8 +7,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, App, Bounds, Context, Div, ElementId, Focusable, KeyBinding, Pixels, ScrollHandle,
-    Stateful, Window,
+    canvas, App, Bounds, Context, Div, ElementId, FocusHandle, Focusable, KeyBinding, Pixels,
+    ScrollHandle, Stateful, Window,
 };
 
 use crate::window::{Centre, Workspace};
@@ -163,7 +163,7 @@ impl Workspace {
     }
 
     /// Marks what Tab just reached to be scrolled into view when it's next drawn.
-    fn reveal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         *self.reveal_focus.borrow_mut() = window.focused(cx);
         cx.notify();
     }
@@ -202,21 +202,25 @@ impl Workspace {
             .entry(id.into())
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), handle.clone());
-        el.track_focus(&handle).child(
-            canvas(
-                move |bounds, window, _| {
-                    let due = reveal.borrow().as_ref() == Some(&own);
-                    if due && own.is_focused(window) {
-                        reveal.borrow_mut().take();
-                        scroll_into_view(&scroll, bounds, window);
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
+        el.track_focus(&handle).child(self.reveals(&handle, scroll))
+    }
+
+    /// Lies over a stop whose focus is `own`, unseen, and scrolls it into view in `scroll` when
+    /// the keyboard reaches it.
+    pub(crate) fn reveals(&self, own: &FocusHandle, scroll: &ScrollHandle) -> impl IntoElement {
+        let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), own.clone());
+        canvas(
+            move |bounds, window, _| {
+                let due = reveal.borrow().as_ref() == Some(&own);
+                if due && own.is_focused(window) {
+                    reveal.borrow_mut().take();
+                    scroll_into_view(&scroll, bounds, window);
+                }
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .size_full()
     }
 }
 

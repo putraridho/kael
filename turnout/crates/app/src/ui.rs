@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, App,
-    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, SpringAnimation,
-    SpringAnimationElement, SpringConfig, Stateful, Window,
+    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, ScrollHandle, SharedString,
+    SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
 };
 
 use crate::icon::Icon;
@@ -270,10 +270,12 @@ impl AskCard {
         self
     }
 
-    /// The element, at the window's text size.
-    pub fn render(self, t: Type) -> Div {
+    /// The element, at the window's text size. Where the window is too low for all of it, the
+    /// body scrolls in `scroll`: the title and the buttons stay in sight.
+    pub fn render(self, scroll: &ScrollHandle, t: Type) -> Div {
         let head = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(t.len(10.0))
             .min_h(t.control() + t.len(16.0))
@@ -293,6 +295,7 @@ impl AskCard {
             .children(self.aside);
         let mut actions = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(t.len(6.0))
             .child(
@@ -310,14 +313,28 @@ impl AskCard {
         if let Some(main) = self.main {
             actions = actions.child(main.render(Kind::Needs, t));
         }
-        div().flex().flex_col().child(head).child(
+        // Room for the ring around a row reached with Tab, which scrolling would cut off.
+        let ring = px(4.0);
+        let body = div()
+            .id("ask-body")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .gap(t.len(10.0))
+            .m(-ring)
+            .p(ring)
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .children(self.body);
+        div().flex().flex_col().min_h_0().child(head).child(
             div()
                 .flex()
                 .flex_col()
+                .min_h_0()
                 .gap(t.len(10.0))
                 .px(t.len(14.0))
                 .pt(t.len(12.0))
-                .children(self.body)
+                .child(body)
                 .child(actions),
         )
     }

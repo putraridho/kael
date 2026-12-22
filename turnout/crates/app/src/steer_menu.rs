@@ -43,6 +43,8 @@ pub(crate) struct SteerView {
     /// Where it last was on the open submenu's row.
     left_row: Point<Pixels>,
     over: Option<Over>,
+    /// Shows the submenu a key asked for right after others came and went.
+    due: Option<Task<()>>,
     /// The key that is down.
     down: Option<Down>,
     /// When a key last moved the highlight, and whether by being held.
@@ -65,36 +67,54 @@ struct Down {
     /// The menu took it. It does nothing else then until it's let go, even once the menu shut:
     /// holding Esc a little long never stops the turn behind it.
     ours: bool,
+    since: Instant,
     heard: Instant,
+    /// Said to be let go, though the keyboard may only be repeating it.
+    up: Option<Instant>,
 }
 
 impl SteerView {
     /// Notes that `key` came, and says whether it was down already: held, not pressed again.
-    /// GPUI doesn't tell the two apart where the menu hears its keys, nor on X11 at all.
-    fn held(&mut self, key: &str) -> bool {
+    /// GPUI doesn't say so where the menu hears its keys, nor on X11 at all. There a repeat is
+    /// a release and a press at the same moment, and with the computer busy the two are read
+    /// one by one, a drawn frame between them.
+    fn held(&mut self, key: &str, now: Instant) -> bool {
         /// Longer than any keyboard waits before it repeats. Another window may have had the
         /// news that the key was let go.
         const LET_GO: Duration = Duration::from_secs(2);
-        let now = Instant::now();
-        match &mut self.down {
-            Some(down) if down.key == key && now - down.heard < LET_GO => {
-                down.heard = now;
-                true
-            }
-            down => {
-                *down = Some(Down {
-                    key: key.to_owned(),
-                    ours: false,
-                    heard: now,
-                });
-                false
-            }
-        }
+        /// Up to 28 ms were measured between a repeat's release and its press, with twice as
+        /// many programs busy as there are cores. No finger is back this soon after a press
+        /// longer than [`A_TAP`].
+        const REPEATS_WITHIN: Duration = Duration::from_millis(80);
+        let held = self.down.take().filter(|down| {
+            down.key == key
+                && match down.up {
+                    Some(up) => now.duration_since(up) < REPEATS_WITHIN,
+                    None => now.duration_since(down.heard) < LET_GO,
+                }
+        });
+        let still = held.is_some();
+        self.down = Some(Down {
+            key: key.to_owned(),
+            ours: held.as_ref().is_some_and(|down| down.ours),
+            since: held.map_or(now, |down| down.since),
+            heard: now,
+            up: None,
+        });
+        still
     }
 
-    /// `key` was let go.
-    pub(crate) fn let_go(&mut self, key: &str) {
-        self.down = self.down.take().filter(|down| down.key != key);
+    /// `key` was let go, or the keyboard repeats it.
+    pub(crate) fn let_go(&mut self, key: &str, now: Instant) {
+        /// Shorter than any keyboard waits before it repeats: the finger is off the key, and
+        /// the second of two quick taps counts however soon it comes.
+        const A_TAP: Duration = Duration::from_millis(200);
+        if let Some(down) = self.down.as_mut().filter(|down| down.key == key) {
+            down.up = Some(now);
+            if now.duration_since(down.since) < A_TAP {
+                self.down = None;
+            }
+        }
     }
 }
 
@@ -173,6 +193,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.steer_view.over = None;
+        self.steer_view.due = None;
         self.steer_view.moved = None;
         self.steer_view.rows_roll = Cell::default();
         self.steer_view.models.clone_from(&self.models);
@@ -200,6 +221,7 @@ impl Workspace {
         if self.steering().is_some() {
             self.menu = None;
             self.steer_view.over = None;
+            self.steer_view.due = None;
             cx.notify();
         }
     }
@@ -344,7 +366,7 @@ impl Workspace {
 
     /// A key pressed anywhere in the window, or held down. True when the menu took it.
     pub(crate) fn steer_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let held = self.steer_view.held(&key.key);
+        let held = self.steer_view.held(&key.key, Instant::now());
         if self.steering().is_none() {
             return held && self.steer_view.down.as_ref().is_some_and(|d| d.ours);
         }
@@ -380,7 +402,12 @@ impl Workspace {
         let Some(mut menu) = self.steering().cloned() else {
             return;
         };
-        let pressed = menu.press(key, self.session.mode, &|sub| self.listed_in(sub));
+        let pressed = menu.press(key, self.session.mode, now_ms(), &|sub| self.listed_in(sub));
+        self.steer_view.due = menu.due_in(now_ms()).map(|ms| {
+            Self::steer_later(ms, cx, |this, cx| {
+                this.change_steer(cx, |menu| menu.catch_up(now_ms()));
+            })
+        });
         self.change_steer(cx, |open| *open = menu);
         match pressed {
             Pressed::Pick(at) => self.steer_pick(&at, cx),
@@ -411,7 +438,7 @@ impl Workspace {
             }
         }
         if !heading {
-            self.change_steer(cx, |menu| menu.at = Some(at.clone()));
+            self.change_steer(cx, |menu| menu.point(at.clone()));
         }
         match at {
             At::Main(spot) => self.steer_rest(Some(spot.clone()), heading, cx),
@@ -448,16 +475,25 @@ impl Workspace {
 
     /// Makes what shows follow the pointer to `spot` in `ms`, unless dropped before.
     fn steer_follows(spot: Option<Spot>, ms: u64, cx: &mut Context<Self>) -> Task<()> {
+        Self::steer_later(ms, cx, |this, cx| {
+            this.change_steer(cx, |menu| menu.follow(spot, now_ms()));
+            if let Some(over) = &mut this.steer_view.over {
+                over.due = None;
+            }
+        })
+    }
+
+    /// Does `then` in `ms`, unless dropped before.
+    fn steer_later(
+        ms: u64,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(ms))
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                this.change_steer(cx, |menu| menu.follow(spot, now_ms()));
-                if let Some(over) = &mut this.steer_view.over {
-                    over.due = None;
-                }
-            });
+            let _ = this.update(cx, then);
         })
     }
 
@@ -492,7 +528,7 @@ impl Workspace {
             }
             _ => {
                 self.change_steer(cx, |menu| {
-                    menu.at = Some(at.clone());
+                    menu.point(at.clone());
                     if let At::Main(Spot::Mode(mode)) = at {
                         menu.told = Some(*mode);
                     }
@@ -521,18 +557,15 @@ impl Workspace {
             return;
         }
         self.steer_view.over = None;
-        self.change_steer(cx, |menu| {
-            menu.at = Some(match at {
-                // "Any model" stays above the list.
-                At::Sub(0) => At::Sub(0),
-                At::Sub(i) => At::Sub(i.saturating_add_signed(by)),
-                At::Main(spot) => {
-                    menu.sub = None;
-                    let was = menu.rows.iter().position(|r| r == spot);
-                    let now = was.and_then(|i| menu.rows.get(i.saturating_add_signed(by)));
-                    At::Main(now.unwrap_or(spot).clone())
-                }
-            });
+        self.change_steer(cx, |menu| match at {
+            // "Any model" stays above the list.
+            At::Sub(0) => menu.point(At::Sub(0)),
+            At::Sub(i) => menu.point(At::Sub(i.saturating_add_signed(by))),
+            At::Main(spot) => {
+                let was = menu.rows.iter().position(|r| r == spot);
+                let now = was.and_then(|i| menu.rows.get(i.saturating_add_signed(by)));
+                menu.wheeled(now.unwrap_or(spot).clone(), now_ms());
+            }
         });
         cx.notify();
     }
@@ -578,13 +611,33 @@ mod tests {
 
     #[test]
     fn a_key_is_held_until_it_is_let_go() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
         let mut view = SteerView::default();
-        assert!(!view.held("escape"));
-        assert!(view.held("escape"), "the keyboard repeats it");
-        view.let_go("enter");
-        assert!(view.held("escape"), "another key was let go");
-        view.let_go("escape");
-        assert!(!view.held("escape"), "pressed again");
-        assert!(!view.held("enter") && !view.held("escape"));
+        assert!(!view.held("escape", at(0)));
+        assert!(view.held("escape", at(500)), "the keyboard repeats it");
+        view.let_go("enter", at(510));
+        assert!(view.held("escape", at(540)), "another key was let go");
+        // As X11 repeats a key while the computer is busy.
+        for ms in (600..9000).step_by(40) {
+            view.let_go("escape", at(ms));
+            assert!(view.held("escape", at(ms + 35)), "still the same press");
+        }
+        view.let_go("escape", at(9000));
+        assert!(!view.held("escape", at(9100)), "pressed again");
+        assert!(!view.held("enter", at(9110)) && !view.held("escape", at(9120)));
+        assert!(!view.held("escape", at(20_000)), "let go in another window");
+    }
+
+    #[test]
+    fn the_second_of_two_quick_taps_counts() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        for (down, up) in [(12, 20), (60, 40), (90, 60), (180, 30), (250, 90)] {
+            let mut view = SteerView::default();
+            assert!(!view.held("escape", at(0)));
+            view.let_go("escape", at(down));
+            assert!(!view.held("escape", at(down + up)), "{down} down, {up} up");
+        }
     }
 }

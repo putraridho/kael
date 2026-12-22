@@ -91,6 +91,10 @@ const PAGE: usize = 8;
 /// flash.
 const CHANGES_EVERY_MS: u64 = 350;
 
+/// Submenus open and shut at most this often in any second, whatever is pressed: that is two
+/// flashes, and three are allowed. The first presses answer at once; one too many waits.
+const CHANGES_A_SECOND: usize = 4;
+
 /// How long the pointer is on a row without a submenu before the one that shows shuts.
 const SHUTS_MS: u64 = 300;
 
@@ -106,8 +110,10 @@ pub struct SteerMenu {
     pub sub: Option<Sub>,
     /// The mode the line under the modes is about; `None`: the one that is on.
     pub told: Option<Mode>,
-    /// When the pointer last changed `sub` or `told`.
-    changed_ms: Option<u64>,
+    /// When `sub` last changed, or the pointer changed `told`: the last few times, latest last.
+    changes: Vec<u64>,
+    /// The submenu a key asked for too soon (or none), and the row in it to highlight.
+    next: Option<(Option<Sub>, Option<usize>)>,
 }
 
 impl SteerMenu {
@@ -156,11 +162,53 @@ impl SteerMenu {
         }
     }
 
-    /// How long until what shows may change again.
+    /// How long until the pointer may change what shows again.
     fn settles_in(&self, now_ms: u64) -> u64 {
-        self.changed_ms.map_or(0, |at| {
-            CHANGES_EVERY_MS.saturating_sub(now_ms.saturating_sub(at))
-        })
+        let since = self.changes.last().map(|at| now_ms.saturating_sub(*at));
+        let last = since.map_or(0, |since| CHANGES_EVERY_MS.saturating_sub(since));
+        last.max(self.key_waits(now_ms))
+    }
+
+    /// How long until a key may.
+    fn key_waits(&self, now_ms: u64) -> u64 {
+        let nth = self.changes.len().checked_sub(CHANGES_A_SECOND);
+        nth.and_then(|i| self.changes.get(i))
+            .map_or(0, |at| 1000_u64.saturating_sub(now_ms.saturating_sub(*at)))
+    }
+
+    /// What shows changed just now.
+    fn changed(&mut self, now_ms: u64) {
+        self.next = None;
+        self.changes.push(now_ms);
+        let old = self.changes.len().saturating_sub(CHANGES_A_SECOND);
+        self.changes.drain(..old);
+    }
+
+    /// How long until the submenu a key asked for too soon may show, if one waits.
+    pub fn due_in(&self, now_ms: u64) -> Option<u64> {
+        self.next.as_ref().map(|_| self.key_waits(now_ms))
+    }
+
+    /// The wait is over: what the key asked for shows.
+    pub fn catch_up(&mut self, now_ms: u64) {
+        if let Some((sub, at)) = self.next.take() {
+            self.show(sub, at, now_ms);
+        }
+    }
+
+    /// Shows `sub` with its row `at` highlighted, or shuts the one that shows, for a key.
+    fn show(&mut self, sub: Option<Sub>, at: Option<usize>, now_ms: u64) {
+        if sub != self.sub {
+            if self.key_waits(now_ms) > 0 {
+                self.next = Some((sub, at));
+                return;
+            }
+            self.sub = sub;
+            self.changed(now_ms);
+        }
+        if let Some(at) = at {
+            self.at = Some(At::Sub(at));
+        }
     }
 
     /// How long the pointer must still rest on `spot`, which it came onto `on_row_ms` ago, for
@@ -185,11 +233,17 @@ impl SteerMenu {
     /// The pointer has rested on `spot`, or outside: what shows follows it, in one step.
     pub fn follow(&mut self, spot: Option<Spot>, now_ms: u64) {
         (self.sub, self.told) = self.after_rest(spot.as_ref());
-        self.changed_ms = Some(now_ms);
+        self.changed(now_ms);
         match spot {
             Some(spot) => self.at = Some(At::Main(spot)),
             None => self.leave(),
         }
+    }
+
+    /// The pointer is on `at`: the highlight goes there, and nothing a key asked for comes later.
+    pub fn point(&mut self, at: At) {
+        self.at = Some(at);
+        self.next = None;
     }
 
     /// The pointer left the menu: nothing is highlighted, but a submenu that shows keeps its
@@ -203,19 +257,53 @@ impl SteerMenu {
     /// just opened was on its way before that, and meant to open it.
     pub fn click(&mut self, spot: Spot, now_ms: u64) -> Option<u64> {
         let (sub, wait) = (spot.opens(), self.settles_in(now_ms));
-        self.at = Some(At::Main(spot));
+        self.point(At::Main(spot));
         if wait > 0 {
             return (sub != self.sub).then_some(wait);
         }
         self.sub = if sub == self.sub { None } else { sub };
         self.told = None;
-        self.changed_ms = Some(now_ms);
+        self.changed(now_ms);
         None
+    }
+
+    /// The list under the modes was turned by the wheel, from under `spot`: it and the submenu
+    /// beside it are gone from there.
+    pub fn wheeled(&mut self, spot: Spot, now_ms: u64) {
+        self.at = Some(At::Main(spot));
+        if self.sub.take().is_some() {
+            self.changed(now_ms);
+        }
     }
 
     /// A key pressed while the menu is open. `mode` is the one that is on; `sub` says how many
     /// rows a submenu has, and which of them is on.
     pub fn press(
+        &mut self,
+        key: Key,
+        mode: Mode,
+        now_ms: u64,
+        sub: &dyn Fn(&Sub) -> (usize, Option<usize>),
+    ) -> Pressed {
+        // One that is only still there because it waits to shut counts as shut.
+        let shows = self.sub.clone();
+        if self.next.take().is_some() {
+            self.sub = None;
+        }
+        let pressed = self.press_now(key, mode, sub);
+        let (to, at) = (std::mem::replace(&mut self.sub, shows), self.at.clone());
+        if let (Some(At::Sub(i)), Some(into)) = (at, &to) {
+            // Its row keeps the highlight until it shows.
+            self.at = Some(At::Main(into.row()));
+            self.show(to, Some(i), now_ms);
+        } else {
+            self.show(to, None, now_ms);
+        }
+        pressed
+    }
+
+    /// [`Self::press`], as if there were no limit to how often a submenu may come and go.
+    fn press_now(
         &mut self,
         key: Key,
         mode: Mode,
@@ -447,7 +535,7 @@ pub fn words(mode: Mode, pick: &Pick, effort: Effort, provider: impl Fn(&str) ->
     }
 }
 
-/// The whole truth behind the button, for its tooltip, a line for each part.
+/// The whole truth behind the button, for its tooltip.
 pub fn tip(
     mode: Mode,
     pick: &Pick,
@@ -456,12 +544,14 @@ pub fn tip(
     provider: impl Fn(&str) -> String,
 ) -> String {
     let model = match pick {
-        Pick::Auto => "picked for each turn".to_owned(),
-        Pick::Provider(p) => format!("any from {}", provider(p)),
-        Pick::Model { provider: p, model } => format!("{model} from {}", provider(p)),
+        Pick::Auto => format!("{AUTO_MODEL}, picked for each turn"),
+        Pick::Provider(p) => format!("Any model from {}", provider(p)),
+        Pick::Model { provider: p, model } => {
+            format!("{} from {}", in_list(p, model), provider(p))
+        }
     };
     format!(
-        "Model: {model}\nMode: {}\nEffort: {}\nHelpers: {}",
+        "{model} \u{b7} {} \u{b7} Effort: {} \u{b7} Helpers: {}",
         mode.label(),
         effort.label(),
         if helpers { "on" } else { "off" }
@@ -500,9 +590,12 @@ mod tests {
         }
     }
 
+    /// Presses `keys` at an easy pace.
     fn press(menu: &mut SteerMenu, keys: &[Key]) -> Pressed {
-        keys.iter()
-            .fold(Pressed::Done, |_, k| menu.press(*k, Mode::Edit, &sub))
+        keys.iter().fold(Pressed::Done, |_, k| {
+            let now = menu.changes.last().map_or(0, |at| at + 1000);
+            menu.press(*k, Mode::Edit, now, &sub)
+        })
     }
 
     fn main(spot: Spot) -> Option<At> {
@@ -560,7 +653,7 @@ mod tests {
                 assert_eq!(m.at, Some(At::Sub(2)), "on what is picked there");
                 assert!(m.leads_to(&claude()) && !m.lit(&claude()));
                 assert_eq!(press(&mut m, &[out]), Pressed::Done);
-                assert_eq!(m, menu().on(claude()));
+                assert_eq!((m.at, m.sub), (main(claude()), None));
             }
         }
     }
@@ -704,6 +797,77 @@ mod tests {
     }
 
     #[test]
+    fn a_key_too_many_waits_and_the_last_one_counts() {
+        let open = Some(Sub::Models("claude".into()));
+        let mut m = menu().on(claude());
+        for (now, key) in [Key::Right, Key::Left, Key::Right, Key::Left]
+            .iter()
+            .enumerate()
+        {
+            let now = now as u64 * 50;
+            m.press(*key, Mode::Edit, now, &sub);
+            assert_eq!(m.due_in(now), None, "the first ones answer at once");
+        }
+        m.press(Key::Right, Mode::Edit, 200, &sub);
+        assert_eq!((m.at.clone(), m.sub.clone()), (main(claude()), None));
+        assert_eq!(m.due_in(200), Some(800));
+        m.catch_up(1000);
+        assert_eq!(
+            (m.at.clone(), m.sub.clone()),
+            (Some(At::Sub(2)), open.clone())
+        );
+        // One that waits to shut: the highlight is out of it already, and goes on from there.
+        m.press(Key::Left, Mode::Edit, 1010, &sub);
+        assert_eq!(
+            (m.at.clone(), m.sub.clone()),
+            (main(claude()), open.clone())
+        );
+        m.press(Key::Down, Mode::Edit, 1020, &sub);
+        assert_eq!((m.at.clone(), m.sub.clone()), (main(codex()), open.clone()));
+        let shuts = m.clone().press(Key::Esc, Mode::Edit, 1030, &sub);
+        assert_eq!(shuts, Pressed::Shut, "it counts as shut");
+        m.point(At::Sub(1));
+        assert_eq!(m.due_in(1030), None, "the pointer went into it: it stays");
+    }
+
+    /// However fast keys are pressed, alone or with the pointer moving, a submenu comes and goes
+    /// no more than twice in a second.
+    #[test]
+    fn no_way_of_pressing_keys_makes_a_submenu_flash() {
+        let keys = [
+            Key::Right,
+            Key::Left,
+            Key::Enter,
+            Key::Esc,
+            Key::Up,
+            Key::Down,
+        ];
+        for (a, b) in keys.iter().flat_map(|a| keys.iter().map(move |b| (a, b))) {
+            for every in [10, 30, 60, 100, 160, 240, 330] {
+                for pointer in [false, true] {
+                    let (mut m, mut changes) = (menu().on(claude()), Vec::new());
+                    for i in 0..(5000 / every) {
+                        let (now, was) = (i * every, m.sub.clone());
+                        if m.due_in(now) == Some(0) {
+                            m.catch_up(now);
+                        }
+                        m.press(if i % 2 == 0 { *a } else { *b }, Mode::Edit, now, &sub);
+                        let codex = codex();
+                        if pointer && m.follows_in(Some(&codex), 400, now) == Some(0) {
+                            m.follow(Some(codex), now);
+                        }
+                        if m.sub != was {
+                            changes.push(now);
+                        }
+                    }
+                    let close = changes.windows(5).any(|w| w[4] - w[0] < 1000);
+                    assert!(!close, "{a:?} {b:?} every {every}: {changes:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_list_shows_whole_rows_and_the_highlighted_one() {
         let mut r = Roll::default();
         r.fit(8, 30, Some(7), false);
@@ -786,7 +950,7 @@ mod tests {
     fn the_tooltip_tells_all_of_it() {
         assert_eq!(
             tip(Mode::Ask, &Pick::Auto, Effort::Default, true, name),
-            "Model: picked for each turn\nMode: Ask\nEffort: Default\nHelpers: on"
+            "Auto model, picked for each turn \u{b7} Ask \u{b7} Effort: Default \u{b7} Helpers: on"
         );
         let one = Pick::Model {
             provider: "codex".into(),
@@ -794,7 +958,7 @@ mod tests {
         };
         assert_eq!(
             tip(Mode::Auto, &one, Effort::High, false, name),
-            "Model: gpt-5-codex from CODEX\nMode: Full auto\nEffort: High\nHelpers: off"
+            "gpt-5-codex from CODEX \u{b7} Full auto \u{b7} Effort: High \u{b7} Helpers: off"
         );
     }
 }

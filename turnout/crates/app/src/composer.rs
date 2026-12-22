@@ -8,7 +8,7 @@ use turnout_core::infrastructure::engine::provider_name;
 
 use crate::icon::Icon;
 use crate::motion::{unfold, First, Piece};
-use crate::steer_label::Bar;
+use crate::steer_label::{Bar, Beside};
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{enter, Action, AskCard, Button, Kind};
 use crate::window::Workspace;
@@ -18,15 +18,18 @@ impl Workspace {
         let dock = div()
             .flex()
             .flex_col()
-            .flex_none()
+            // In a low window a card gives way, not the message box under it.
+            .min_h_0()
             .w_full()
             .px(t.len(32.0))
             .pb(t.len(20.0))
             .gap(t.len(8.0));
-        dock.children(self.status_line(t)).child(
+        let status = self.status_line(t).map(|line| line.flex_none());
+        dock.children(status).child(
             div()
                 .flex()
                 .flex_col()
+                .min_h_0()
                 .children(self.command_menu(t, cx))
                 .children(self.workers_panel(t, cx))
                 .child(self.composer_box(t, cx)),
@@ -202,6 +205,7 @@ impl Workspace {
         let mut outer = div()
             .flex()
             .flex_col()
+            .min_h_0()
             .rounded(Radius::PANEL)
             .overflow_hidden()
             .border_1()
@@ -216,7 +220,12 @@ impl Workspace {
         } else if self.session.questions.is_some() {
             outer = outer.child(enter("question", self.question_panel(t, cx), 6.0));
         }
-        let mut boxed = div().flex().flex_col().gap(t.len(8.0)).p(t.len(12.0));
+        let mut boxed = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(t.len(8.0))
+            .p(t.len(12.0));
         if !self.session.queue.is_empty()
             && self.session.approval.is_none()
             && self.session.questions.is_none()
@@ -352,50 +361,67 @@ impl Workspace {
             .borrow_mut()
             .buttons(("stop", 0), stop, false, 0);
         let stop = (stop || shows > 0.0).then_some((stop, shows));
-        let context = self.session.context_percent();
-        // Where there's no room beside the button, in turn: Stop's key goes, the context, Stop's
-        // word, and Send's. The context stands beside the button, so Stop appearing next to Send
-        // never shifts it.
-        let rests = (0..5)
-            .filter(|less| match less {
-                1 | 3 => stop.is_some(),
-                2 => context.is_some(),
-                _ => true,
-            })
-            .map(|less| {
+        let ring = self.session.context_percent().map(|pct| {
+            move || {
                 div()
-                    .flex()
-                    .w_full()
-                    .items_center()
-                    .justify_end()
-                    .gap(t.len(6.0))
-                    .children(context.filter(|_| less < 2).map(|pct| {
-                        div()
-                            .id("context")
-                            .mr_auto()
-                            .tooltip(crate::tooltip::text(format!(
-                                "{pct}% of the context window used"
-                            )))
-                            .child(crate::ui::usage_ring(pct, t))
-                    }))
-                    .children(stop.map(|(works, shows)| {
-                        let mut button = Button::new("stop", "Stop")
-                            .icon(Icon::Stop)
-                            .icon_only(less > 2);
-                        button = if less == 0 {
-                            button.key("Esc")
-                        } else {
-                            button.tooltip("Stop (Esc)")
-                        };
-                        button.render(t).opacity(shows).when(works, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                        })
-                    }))
-                    .child(self.send_button(t, less > 3, asking, busy, cx))
-                    .into_any_element()
+                    .id("context")
+                    .mr_auto()
+                    .tooltip(crate::tooltip::text(format!(
+                        "{pct}% of the context window used"
+                    )))
+                    .child(crate::ui::usage_ring(pct, t))
+            }
+        });
+        // How much of Stop shows: its key too, its word, or only its mark.
+        let stop_button = |less: usize| {
+            let button = Button::new("stop", "Stop")
+                .icon(Icon::Stop)
+                .icon_only(less > 1);
+            if less == 0 {
+                button.key("Esc").render(t)
+            } else {
+                button.tooltip("Stop (Esc)").render(t)
+            }
+        };
+        let row = |with_ring: bool| {
+            let ring = ring.as_ref().filter(|_| with_ring).map(|ring| ring());
+            let row = div().flex().w_full().items_center().justify_end();
+            row.gap(t.len(6.0)).children(ring)
+        };
+        // What may stand beside the one button: with the context, without it, and then without
+        // Send's word. For each, the room it takes at the least while a turn runs, and what
+        // shows, in full and then with ever less of Stop and Send. The button and the context
+        // keep that room free all the time, so neither moves when a turn starts or ends; only
+        // Send gets wider as its word changes, with Stop beside it.
+        let beside = [(true, false), (false, false), (false, true)]
+            .into_iter()
+            .filter(|(with_ring, _)| ring.is_some() || !with_ring)
+            .map(|(with_ring, icon_only)| {
+                let send = Button::new("send", "Queue").icon(Icon::Send);
+                let least = row(with_ring)
+                    .child(stop_button(2))
+                    .child(send.icon_only(icon_only).render(t));
+                let shown = (0..4)
+                    .filter(|less| stop.is_some() || *less > 1)
+                    .map(|less| {
+                        row(with_ring)
+                            .children(stop.map(|(works, shows)| {
+                                stop_button(less).opacity(shows).when(works, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                                })
+                            }))
+                            .child(self.send_button(t, less > 2, asking, busy, cx))
+                            .into_any_element()
+                    })
+                    .collect();
+                Beside {
+                    least: least.into_any_element(),
+                    shown,
+                }
             })
             .collect();
-        let bar = Bar::new(self.steer_button(t, cx), self.steer_words().model, rests, t);
+        let name = self.steer_words().model;
+        let bar = Bar::new(self.steer_button(t, cx), name, beside, t);
         outer.child(boxed.child(bar))
     }
 
@@ -595,7 +621,7 @@ impl Workspace {
             Button::new("allow-once", yes).key(crate::ui::cmd_enter()),
             cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx)),
         ))
-        .render(t)
+        .render(&self.card_scroll, t)
     }
 
     /// The AI's questions, one at a time, as a panel across the top of the composer: the
@@ -688,7 +714,7 @@ impl Workspace {
         );
         let chosen = picks.labels.get(qi).cloned().unwrap_or_default();
         let multi = q.multi;
-        let rows = &self.card_rows;
+        let rows = |row, i| self.card_row(row, i);
         for (ci, c) in q.choices.iter().enumerate() {
             let on = chosen.contains(&c.label);
             let label = c.label.clone();
@@ -721,7 +747,7 @@ impl Workspace {
                         .text_color(Palette::muted())
                         .child(c.description.clone()),
                 );
-            panel = panel.child(rows.stop(row, ci).on_click(cx.listener(
+            panel = panel.child(rows(row, ci).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                         picks.pick(qs, qi, &label);
@@ -763,7 +789,7 @@ impl Workspace {
                 } else {
                     "Something else, type it below…".to_string()
                 }));
-            panel = panel.child(rows.stop(row, q.choices.len()).on_click(cx.listener(
+            panel = panel.child(rows(row, q.choices.len()).on_click(cx.listener(
                 move |this, _, w, cx| {
                     if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                         if !qs.questions.get(qi).is_some_and(|q| q.multi) {
@@ -816,7 +842,7 @@ impl Workspace {
                 .disabled(!answered),
             cx.listener(|this, _, _, cx| this.next_question(cx)),
         ))
-        .render(t)
+        .render(&self.card_scroll, t)
     }
 
     /// Who is asking: the provider the running turn is on.

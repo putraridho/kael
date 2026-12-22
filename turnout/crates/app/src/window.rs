@@ -111,7 +111,8 @@ pub enum Menu {
 const NARROW: f32 = 1100.0;
 
 /// The least window, in px. Narrower, a side panel would leave the message box no room for its
-/// buttons at the largest text; lower, a question card would push them out of sight.
+/// buttons at the largest text; lower, a question card, which scrolls where it doesn't fit,
+/// would show too little of itself.
 pub const LEAST: (f32, f32) = (640.0, 600.0);
 
 /// The notice shown when the person opens another session while a turn runs; it goes once
@@ -265,6 +266,8 @@ pub struct Workspace {
     pub(crate) reached: usize,
     /// The focus handles of the question card's choice rows.
     pub(crate) card_rows: crate::card_keys::CardRows,
+    /// How far the card is scrolled, in a window too low for all of it.
+    pub(crate) card_scroll: ScrollHandle,
     /// Another question shows since the last frame: a choice of the old one loses the keyboard.
     pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
@@ -462,6 +465,7 @@ impl Workspace {
             page: 0,
             reached: 0,
             card_rows: crate::card_keys::CardRows::new(),
+            card_scroll: ScrollHandle::new(),
             card_moved: false,
             diffs: None,
             diffs_asked: 0,
@@ -639,6 +643,7 @@ impl Workspace {
             }
             Update::Approval(approval) => {
                 self.session.approval = Some(approval);
+                self.card_scroll.set_offset(gpui::Point::default());
             }
             Update::ApprovalGone(id) => {
                 if self.session.approval.as_ref().is_some_and(|a| a.id == id) {
@@ -663,6 +668,7 @@ impl Workspace {
                     .max()
                     .unwrap_or(0);
                 self.card_rows.fit(rows, cx);
+                self.card_scroll.set_offset(gpui::Point::default());
                 self.session.questions = Some(questions);
                 if retry {
                     self.show_typed(cx);
@@ -1743,7 +1749,8 @@ impl Render for Workspace {
                 }
             }))
             .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
-                this.steer_view.let_go(&e.keystroke.key);
+                let now = std::time::Instant::now();
+                this.steer_view.let_go(&e.keystroke.key, now);
             }))
             .on_mouse_up(
                 MouseButton::Left,

@@ -12,6 +12,7 @@ pub mod palette;
 pub mod paths;
 pub mod reveal;
 pub mod session;
+pub mod shorten;
 pub mod steer_menu;
 pub mod team;
 pub mod transcript;

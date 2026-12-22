@@ -542,7 +542,7 @@ fn shortcuts(t: Type) -> impl IntoElement {
     ];
     let mut list = div().flex().flex_col();
     for (label, keys) in rows {
-        let mut caps = div().flex().items_center().gap(t.len(4.0));
+        let mut caps = div().flex().flex_none().items_center().gap(t.len(4.0));
         for k in &keys {
             caps = caps.child(kbd(k, t));
         }
@@ -551,10 +551,11 @@ fn shortcuts(t: Type) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(t.len(16.0))
                 .py(t.len(10.0))
                 .border_b_1()
                 .border_color(Palette::line())
-                .child(label)
+                .child(div().min_w_0().child(label))
                 .child(caps),
         );
     }

@@ -3,9 +3,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{div, prelude::*, px, AnyView, App, Context, SharedString, Window};
+use gpui::{
+    div, font, prelude::*, px, size, AnyView, App, Context, Pixels, SharedString, Size, TextRun,
+    Window,
+};
 
-use crate::theme::{Palette, Radius};
+use crate::floating::{off, Measured, MARGIN};
+use crate::theme::{face, Palette, Radius, Type};
 
 /// Whether a menu is open: tooltips then stay hidden, so none sits over the menu or the
 /// buttons beside it.
@@ -16,7 +20,14 @@ pub fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }
 
-struct Tip(SharedString);
+struct Tip {
+    text: SharedString,
+    /// What it's about, when it must not lie on that.
+    off: Option<Measured>,
+}
+
+/// The room beside a tooltip's words, and over and under them.
+const PAD: (f32, f32) = (8.0, 4.0);
 
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -24,10 +35,12 @@ impl Render for Tip {
         if MENU_OPEN.load(Ordering::Relaxed) {
             return div();
         }
-        div()
-            .max_w(window.viewport_size().width - px(16.0))
-            .px(t.len(8.0))
-            .py(t.len(4.0))
+        let view = window.viewport_size();
+        let most = view.width - MARGIN * 2.0;
+        let tip = div()
+            .max_w(most)
+            .px(t.len(PAD.0))
+            .py(t.len(PAD.1))
             .rounded(Radius::ROW)
             .border_1()
             .border_color(Palette::line_strong())
@@ -35,13 +48,67 @@ impl Render for Tip {
             .shadow(crate::ui::elevation())
             .text_size(t.small())
             .text_color(Palette::text())
-            .font_family(crate::theme::face::SANS)
-            .child(self.0.clone())
+            .font_family(face::SANS)
+            .child(self.text.clone());
+        let Some(about) = &self.off else {
+            return tip;
+        };
+        // GPUI puts a tooltip at the pointer, which is on the button. One as large as the window
+        // it can only put at the window's corner, and in that the words go where they should.
+        let line = (t.small() * 1.6).round();
+        let around = size(t.len(PAD.0 * 2.0) + px(2.0), t.len(PAD.1 * 2.0) + px(2.0));
+        let words = words(&self.text, most - around.width, line, t, window);
+        let at = off(about.get(), words + around, view);
+        div()
+            .w(view.width)
+            .h(view.height)
+            .child(tip.absolute().left(at.x).top(at.y).line_height(line))
     }
+}
+
+/// How much room `text` takes in lines `line` high, in at most `most` across.
+fn words(
+    text: &SharedString,
+    most: Pixels,
+    line: Pixels,
+    t: Type,
+    window: &Window,
+) -> Size<Pixels> {
+    let run = TextRun {
+        len: text.len(),
+        font: font(face::SANS),
+        color: Palette::text().into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let system = window.text_system();
+    let shaped = system.shape_text(text.clone(), t.small(), &[run], Some(most), None);
+    let size = shaped
+        .ok()
+        .and_then(|lines| Some(lines.first()?.size(line)));
+    size.unwrap_or_default().map(|side| side.ceil())
 }
 
 /// A tooltip builder showing `text`.
 pub fn text(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+    built(text.into(), None)
+}
+
+/// A tooltip builder showing `text` under or over the box `about` notes, but never on it.
+pub(crate) fn text_off(
+    text: impl Into<SharedString>,
+    about: &Measured,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    built(text.into(), Some(about.clone()))
+}
+
+fn built(
+    text: SharedString,
+    off: Option<Measured>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| {
+        let (text, off) = (text.clone(), off.clone());
+        cx.new(|_| Tip { text, off }).into()
+    }
 }

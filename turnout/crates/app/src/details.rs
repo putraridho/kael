@@ -103,12 +103,28 @@ impl Workspace {
                         }
                         .view(t.icon(), Palette::muted()),
                     )
-                    .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .child(
+                        // One line of it: a note that a narrow pane has no room for goes to the
+                        // next, unseen. The fold itself says it too.
+                        div()
+                            .flex()
+                            .flex_1()
+                            .flex_wrap()
+                            .justify_end()
+                            .min_w_0()
+                            .h(t.len(18.0))
+                            .overflow_hidden()
                             .text_size(t.small())
+                            .line_height(t.len(18.0))
                             .text_color(Palette::muted())
-                            .child(note),
+                            .child(div().h_full())
+                            .child(div().flex_none().child(note)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.folds.remove(name) {

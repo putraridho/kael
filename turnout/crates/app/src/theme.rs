@@ -153,11 +153,12 @@ impl Palette {
     pub fn hover() -> Rgba {
         pick(0x0036_353B, 0x00E8_E4DC)
     }
-    /// The fill of a menu's row that is lit or whose submenu shows, and the outline of the lit
-    /// one. The fill is less than a tenth of full brightness from the menu's own, so a pointer
-    /// or a held key running over the rows can't make them flash (WCAG 2.3.1).
+    /// The fill of a row of the message box's menu that is lit or whose submenu shows, and the
+    /// outline of the lit one. It's [`Self::hover`], but for the light one, which is less than a
+    /// tenth of full brightness from the menu's own: two rows of the largest text are enough to
+    /// flash (WCAG 2.3.1) when a pointer or a key goes back and forth between them.
     pub fn menu_row() -> Rgba {
-        pick(0x0033_3238, 0x00F1_EEE8)
+        pick(0x0036_353B, 0x00F1_EEE8)
     }
     pub fn menu_row_line() -> Rgba {
         pick(0x004C_4A51, 0x00D2_CCC0)

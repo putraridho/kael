@@ -7,10 +7,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, point, prelude::*, px, AnyElement, App, Bounds, Display, Element, ElementId,
+    canvas, point, prelude::*, px, AnyElement, App, Bounds, Corners, Display, Element, ElementId,
     GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Position, Size,
     Style, Window,
 };
+
+use crate::theme::Radius;
+use crate::ui::elevation;
 
 /// The room kept between what floats and the window's edges.
 pub(crate) const MARGIN: Pixels = px(8.0);
@@ -21,14 +24,24 @@ pub(crate) const GAP: Pixels = px(6.0);
 /// The box something was last drawn in, for what is placed by it.
 pub(crate) type Measured = Rc<Cell<Bounds<Pixels>>>;
 
-/// Lies over its parent, unseen, and notes where that is drawn in `at`.
-pub(crate) fn noted(at: &Measured) -> impl IntoElement {
+/// Lies over its parent, unseen, and notes where that is drawn in `at`. A parent with a border
+/// `border` wide counts with it.
+pub(crate) fn noted(at: &Measured, border: Pixels) -> impl IntoElement {
     let at = at.clone();
-    canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {})
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+    canvas(
+        move |inside, _, _| at.set(outer(inside, border)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The whole of a box whose border, `border` wide, goes around `inside`. What lies over a parent
+/// lies within its border, so that is all [`noted`] is told.
+pub(crate) fn outer(inside: Bounds<Pixels>, border: Pixels) -> Bounds<Pixels> {
+    inside.dilate(border)
 }
 
 /// The left edge of a menu `width` wide over `button`: the button's own, or as far left as the
@@ -49,29 +62,33 @@ pub(crate) fn above(
     )
 }
 
-/// How wide a submenu beside a menu spanning `menu` (left, right) is: `most`, or what the
-/// roomier side has, but never under `least`.
+/// How wide a submenu of the menu spanning `menu` (left, right) is, and whether it lies over the
+/// menu: `most`, or what the roomier side has. With less than `least` there it goes over the
+/// menu, from `names`, where the rows' names end, on.
 pub(crate) fn width_beside(
     menu: (Pixels, Pixels),
+    names: Pixels,
     least: Pixels,
     most: Pixels,
     window: Size<Pixels>,
-) -> Pixels {
+) -> (Pixels, bool) {
     let (left, right) = (menu.0, window.width - menu.1);
     let room = left.max(right) - GAP - MARGIN;
-    room.min(most).max(least)
+    if room >= least.min(most) {
+        return (room.min(most), false);
+    }
+    ((window.width - MARGIN - names).max(least).min(most), true)
 }
 
-/// Where a submenu of `size` goes beside `row` of the menu `menu`. Its first row, `inset` below
-/// its top, is level with `row`. Where it would reach below the menu, over the message box's
-/// buttons, it goes up by whole rows, so its rows stay level with `row`; one as tall as the menu
-/// shares the menu's bottom edge. It opens to the right, else to the left; with room on neither
-/// side it lies over the menu's right part, which leaves the rows' names in sight.
+/// Where a submenu of `size` goes beside `row` of the menu `menu`. Its own rows start `tops`
+/// below its top, and one of them is level with `row`: the first, or the first with which it
+/// doesn't reach below the menu, over the message box's buttons. It opens to the right, else to
+/// the left; with room on neither side it lies over the menu's right part.
 pub(crate) fn beside(
     row: Bounds<Pixels>,
     menu: Bounds<Pixels>,
     size: Size<Pixels>,
-    inset: Pixels,
+    tops: &[Pixels],
     window: Size<Pixels>,
 ) -> Point<Pixels> {
     let far = window.width - MARGIN - size.width;
@@ -83,15 +100,29 @@ pub(crate) fn beside(
     } else {
         far
     };
-    let level = row.top() - inset;
-    let over = level + size.height - menu.bottom();
-    let up = (over / row.size.height.max(px(1.0))).ceil().max(0.0);
-    let mut y = level - row.size.height * up;
-    if y < menu.top() {
-        y = menu.bottom() - size.height;
-    }
-    let lowest = window.height - MARGIN - size.height;
-    point(x.max(MARGIN), y.min(lowest).max(MARGIN))
+    // Half a pixel is lost in the sums, not on the screen.
+    let lowest = menu.bottom() - size.height + px(0.5);
+    let mut level = tops.iter().map(|top| row.top() - *top);
+    let y = level.clone().find(|y| *y <= lowest).or(level.next_back());
+    let end = window.height - MARGIN - size.height;
+    point(x.max(MARGIN), y.unwrap_or(row.top()).min(end).max(MARGIN))
+}
+
+/// Where a tooltip of `size` goes for `button`: right under it, or over it where the window ends
+/// before, but never on it.
+pub(crate) fn off(
+    button: Bounds<Pixels>,
+    size: Size<Pixels>,
+    window: Size<Pixels>,
+) -> Point<Pixels> {
+    const NEAR: Pixels = px(3.0);
+    let under = button.bottom() + NEAR;
+    let y = if under + size.height <= window.height {
+        under
+    } else {
+        button.top() - NEAR - size.height
+    };
+    point(left_over(button, size.width, window), y)
 }
 
 /// Whether the pointer, now at `now`, is on its way from `from` (where it left the open
@@ -130,6 +161,7 @@ pub(crate) fn floating(
         child: child.into_any_element(),
         measured,
         at: Some(Box::new(at)),
+        after: None,
     }
 }
 
@@ -141,6 +173,18 @@ pub(crate) struct Floating {
     child: AnyElement,
     measured: Measured,
     at: Option<Place>,
+    /// What is placed by it, and whether that lies over it.
+    after: Option<(AnyElement, bool)>,
+}
+
+impl Floating {
+    /// With another one that is placed by this one's box, and lies `over` it or beside it. Beside
+    /// it the shadows of both are drawn first, this one's here, not by itself, so that neither
+    /// falls on the other.
+    pub(crate) fn then(mut self, next: Option<Floating>, over: bool) -> Self {
+        self.after = next.map(|next| (next.into_any_element(), over));
+        self
+    }
 }
 
 impl Element for Floating {
@@ -163,12 +207,15 @@ impl Element for Floating {
         cx: &mut App,
     ) -> (LayoutId, LayoutId) {
         let child = self.child.request_layout(window, cx);
+        let after = self.after.as_mut();
+        let after = after.map(|(next, _)| next.request_layout(window, cx));
         let style = Style {
             position: Position::Absolute,
             display: Display::Flex,
             ..Style::default()
         };
-        (window.request_layout(style, [child], cx), child)
+        let all = [child].into_iter().chain(after);
+        (window.request_layout(style, all, cx), child)
     }
 
     fn prepaint(
@@ -190,6 +237,9 @@ impl Element for Floating {
         window.with_element_offset(origin - bounds.origin, |window| {
             self.child.prepaint(window, cx);
         });
+        if let Some((next, _)) = &mut self.after {
+            next.prepaint(window, cx);
+        }
     }
 
     fn paint(
@@ -202,7 +252,16 @@ impl Element for Floating {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut after = self.after.as_mut();
+        if let Some((next, _)) = after.take_if(|(_, over)| !*over) {
+            let corners = Corners::all(Radius::CONTROL);
+            window.paint_drop_shadows(self.measured.get(), corners, &elevation());
+            next.paint(window, cx);
+        }
         self.child.paint(window, cx);
+        if let Some((next, _)) = after {
+            next.paint(window, cx);
+        }
     }
 }
 
@@ -218,7 +277,17 @@ mod tests {
         }
     }
 
-    const INSET: Pixels = px(5.0);
+    /// Where the rows of a submenu start: the first, a hairline, and more.
+    const TOPS: [Pixels; 8] = [
+        px(5.0),
+        px(40.0),
+        px(66.0),
+        px(92.0),
+        px(118.0),
+        px(144.0),
+        px(170.0),
+        px(196.0),
+    ];
 
     #[test]
     fn the_menu_sits_over_its_button_and_inside_the_window() {
@@ -235,18 +304,19 @@ mod tests {
     }
 
     #[test]
-    fn a_submenu_is_level_with_its_row() {
+    fn a_row_of_the_submenu_is_level_with_its_row() {
         let window = size(px(1280.0), px(820.0));
         let menu = rect(300.0, 454.0, 280.0, 300.0);
         let row = rect(305.0, 560.0, 270.0, 26.0);
-        let at = beside(row, menu, size(px(280.0), px(120.0)), INSET, window);
-        assert_eq!(at, point(px(586.0), px(555.0)));
-        // It would reach below the menu: up by whole rows, still level with one of its own.
-        let at = beside(row, menu, size(px(280.0), px(210.0)), INSET, window);
-        assert_eq!(at.y, px(529.0));
-        // As tall as the menu: their bottom edges meet.
-        let at = beside(row, menu, size(px(280.0), px(290.0)), INSET, window);
-        assert_eq!(at.y, px(464.0));
+        let at = |tall: f32| beside(row, menu, size(px(280.0), px(tall)), &TOPS, window);
+        assert_eq!(at(120.0), point(px(586.0), px(555.0)));
+        // They would reach below the menu: up, until another row is level with it.
+        for tall in [210.0, 240.0, 290.0, 300.0] {
+            let y = at(tall).y;
+            assert!(y + px(tall) <= menu.bottom());
+            assert!(TOPS.iter().any(|top| y + *top == row.top()), "{tall}: {y}");
+        }
+        assert_eq!(at(210.0).y, px(520.0));
     }
 
     #[test]
@@ -254,10 +324,10 @@ mod tests {
         let sub = size(px(200.0), px(120.0));
         let row = rect(305.0, 560.0, 270.0, 26.0);
         let menu = rect(300.0, 454.0, 280.0, 300.0);
-        let flipped = beside(row, menu, sub, INSET, size(px(640.0), px(820.0)));
+        let flipped = beside(row, menu, sub, &TOPS, size(px(640.0), px(820.0)));
         assert_eq!(flipped.x, px(94.0), "left of the menu, a gap between");
         let menu = rect(40.0, 454.0, 280.0, 300.0);
-        let over = beside(row, menu, sub, INSET, size(px(400.0), px(820.0)));
+        let over = beside(row, menu, sub, &TOPS, size(px(400.0), px(820.0)));
         assert_eq!(over.x, px(192.0), "against the window's right edge");
     }
 
@@ -273,13 +343,14 @@ mod tests {
                         origin: above(button, menu_size, window),
                         size: menu_size,
                     };
-                    let wide =
-                        width_beside((menu.left(), menu.right()), px(180.0), px(280.0), window);
+                    let across = (menu.left(), menu.right());
+                    let names = menu.left() + px(110.0);
+                    let (wide, _) = width_beside(across, names, px(180.0), px(280.0), window);
                     for tall in [60.0_f32, 200.0, 290.0] {
                         let sub = size(wide, px(tall.min(height as f32 - 16.0)));
                         for row in [0.0, 100.0, 250.0] {
                             let row = rect(left + 5.0, f32::from(menu.top()) + row, 270.0, 26.0);
-                            let at = beside(row, menu, sub, INSET, window);
+                            let at = beside(row, menu, sub, &TOPS, window);
                             assert!(at.x >= MARGIN && at.y >= MARGIN, "{at:?} in {window:?}");
                             assert!(at.x + sub.width <= window.width - MARGIN, "{window:?}");
                             assert!(at.y + sub.height <= window.height - MARGIN, "{window:?}");
@@ -291,13 +362,28 @@ mod tests {
     }
 
     #[test]
-    fn a_submenu_narrows_to_the_room_beside_the_menu() {
-        let window = size(px(640.0), px(600.0));
+    fn a_submenu_narrows_to_the_room_beside_the_menu_then_goes_over_it() {
         let menu = (px(45.0), px(345.0));
-        assert_eq!(width_beside(menu, px(180.0), px(300.0), window), px(281.0));
-        assert_eq!(width_beside(menu, px(180.0), px(240.0), window), px(240.0));
-        let tight = size(px(400.0), px(600.0));
-        assert_eq!(width_beside(menu, px(180.0), px(300.0), tight), px(180.0));
+        let wide = |most: f32, window: f32| {
+            let window = size(px(window), px(600.0));
+            width_beside(menu, px(155.0), px(180.0), px(most), window)
+        };
+        assert_eq!(wide(300.0, 640.0), (px(281.0), false));
+        assert_eq!(wide(240.0, 640.0), (px(240.0), false));
+        assert_eq!(wide(300.0, 500.0), (px(300.0), true));
+        assert_eq!(wide(400.0, 500.0), (px(337.0), true), "the names in sight");
+        assert_eq!(wide(300.0, 330.0), (px(180.0), true));
+    }
+
+    #[test]
+    fn a_tooltip_never_lies_on_its_button() {
+        let button = rect(60.0, 560.0, 200.0, 28.0);
+        let window = |tall: f32| size(px(640.0), px(tall));
+        let line = size(px(400.0), px(29.0));
+        assert_eq!(off(button, line, window(620.0)), point(px(60.0), px(591.0)));
+        assert_eq!(off(button, line, window(619.0)), point(px(60.0), px(528.0)));
+        let long = size(px(600.0), px(48.0));
+        assert_eq!(off(button, long, window(620.0)), point(px(32.0), px(509.0)));
     }
 
     #[test]
