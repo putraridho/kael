@@ -359,6 +359,19 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) 
     } else {
         Palette::text2()
     };
+    small_button(id, t)
+        .rounded(Radius::CONTROL)
+        .when(active, |d| d.bg(Palette::raised()))
+        .child(icon.view(t.icon(), fg))
+}
+
+/// A round button with room for one icon.
+pub fn round_button(id: impl Into<ElementId>, t: Type) -> Stateful<Div> {
+    small_button(id, t).rounded_full()
+}
+
+/// A square button with room for one icon.
+fn small_button(id: impl Into<ElementId>, t: Type) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -366,14 +379,11 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) 
         .items_center()
         .justify_center()
         .size(t.control())
-        .rounded(Radius::CONTROL)
-        .when(active, |d| d.bg(Palette::raised()))
         .cursor_pointer()
         .hover(|s| s.bg(Palette::hover()))
         .active(pressed)
         .tab_index(0)
         .focus_visible(focus_ring)
-        .child(icon.view(t.icon(), fg))
 }
 
 /// A key cap: DM Mono on the raised fill, its label centred in the cap.
@@ -751,7 +761,7 @@ pub fn pane_header(title: impl Into<SharedString>, note: Option<SharedString>, t
 }
 
 /// Fades a piece in once, the first frame it shows, sliding `rise` px into place (up when
-/// positive, down when negative). 220 ms, easing out, and done: nothing in Turnout loops. With
+/// positive, down when negative). 220 ms, easing out, and done: it doesn't loop. With
 /// motion reduced it is simply there.
 pub fn enter(id: impl Into<ElementId>, el: Div, rise: f32) -> AnimationElement<Div> {
     let ms = if crate::theme::still() { 1 } else { 220 };

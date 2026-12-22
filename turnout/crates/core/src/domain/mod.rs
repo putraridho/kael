@@ -6,6 +6,7 @@ pub mod changelog;
 pub mod diff;
 pub mod elsewhere;
 pub mod form;
+pub mod loops;
 pub mod motion;
 pub mod palette;
 pub mod paths;
