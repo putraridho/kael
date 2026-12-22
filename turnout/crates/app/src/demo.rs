@@ -207,6 +207,7 @@ fn open(turns: Vec<Turn>) -> Update {
         title: "Empty input error".into(),
         folder: "/tmp/parser".into(),
         turns,
+        context: None,
     }
 }
 

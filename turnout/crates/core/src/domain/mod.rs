@@ -7,6 +7,7 @@ pub mod diff;
 pub mod elsewhere;
 pub mod form;
 pub mod palette;
+pub mod paths;
 pub mod session;
 pub mod team;
 pub mod transcript;

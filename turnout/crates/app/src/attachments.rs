@@ -23,7 +23,8 @@ const TEXT_LIMIT: u64 = 256 * 1024;
 
 /// "4:38 PM" for a moment in ms since the epoch, in the computer's own time zone.
 pub fn wall_clock(ms: u64) -> String {
-    let Ok(ms) = i64::try_from(ms) else {
+    // Zero is a time the engine never kept (a turn saved before it did), not midnight in 1970.
+    let Some(ms) = i64::try_from(ms).ok().filter(|&m| m != 0) else {
         return String::new();
     };
     jiff::Timestamp::from_millisecond(ms)
@@ -279,9 +280,11 @@ impl Workspace {
         }
         meta.push(format!("{} of {}", at + 1, order.len()));
         let when = wall_clock(turn.asked_ms);
-        match &turn.route {
-            Some(r) => meta.push(format!("sent to {} at {when}", provider_name(&r.provider))),
-            None => meta.push(format!("sent at {when}")),
+        match (&turn.route, when.is_empty()) {
+            (Some(r), false) => meta.push(format!("sent to {} at {when}", provider_name(&r.provider))),
+            (Some(r), true) => meta.push(format!("sent to {}", provider_name(&r.provider))),
+            (None, false) => meta.push(format!("sent at {when}")),
+            (None, true) => {}
         }
         let reveal = if cfg!(target_os = "macos") {
             "Open in Finder"

@@ -41,15 +41,11 @@ pub use kael_turn::infrastructure::desktop_history::{
     ChatPage, SavedChat, SavedTurn,
 };
 
-/// One session open in kael and Turnout at once: which program holds which session,
-/// and the turn running in it, with the step it is on.
 /// Call first thing in `main`: started by an agent as the `ask_user` tool's server, the
 /// program serves it and exits; otherwise it returns, and the program's Antigravity and
 /// DeepSeek turns can ask the person questions.
 pub use kael_backend::infrastructure::ask_mcp::serve_if_asked as serve_question_tool_if_asked;
 
-/// The choices kael keeps between sessions (mode, model pin, effort, orchestration), in
-/// the same files, so a choice made in the terminal or in the app is the other's default.
 /// The prompts behind `/commit`, `/pr` and `/compact`, so Turnout's buttons ask the same.
 pub mod canned {
     pub use kael_turn::infrastructure::canned::{commit_prompt, compact_note, compact_prompt, current_branch, pr_prompt};
@@ -57,6 +53,8 @@ pub mod canned {
 
 pub use kael_shared::Measurement;
 
+/// The choices kael keeps between sessions (mode, model pin, effort, orchestration), in
+/// the same files, so a choice made in the terminal or in the app is the other's default.
 pub mod prefs {
     pub use kael_approval::application::mode_store::save as save_mode_with;
     pub use kael_shared::infrastructure::system_host::SystemHost;
@@ -64,6 +62,8 @@ pub mod prefs {
     pub use kael_turn::domain::verify_mode::VerifyMode;
 }
 
+/// One session open in kael and Turnout at once: which program holds which session,
+/// and the turn running in it, with the step it is on.
 pub mod live {
     pub use kael_turn::infrastructure::inflight::{
         begin_in, doing, end, marker_alive, process_alive, routed, running_elsewhere, Marker, DESKTOP, TERMINAL,
@@ -78,10 +78,9 @@ pub use kael_session::domain::session_meta::clean_tag;
 /// The workers a conversation's planner started, as kael's workers panel reads them:
 /// the open ones from the registry and every attempt from the orchestration log.
 pub mod team {
-    pub use kael_orchestration::domain::worker_part::{Part, TakeOver, WorkerState};
-    pub use kael_orchestration::infrastructure::delegation_log::{recent_delegations, Delegation};
-    pub use kael_orchestration::infrastructure::worker_file::{open_workers, OpenWorker};
-    pub use kael_shared::infrastructure::jsonl_log::path_from_env;
+    pub use kael_turn::infrastructure::desktop_team::{
+        conversation_team, Team, TeamAttempt, TeamWorker, TookOver, WorkerState,
+    };
 }
 
 /// What the agents in a folder may use, as Kael's `/mcp`, `/skill` and `/permissions`

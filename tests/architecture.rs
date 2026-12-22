@@ -21,7 +21,7 @@ const EDGES: &[(&str, &[&str])] = &[
     ("gateway", &["orchestration", "routing", "judgment", "catalog", "shared"]),
     ("tui", &["turn", "doctor", "providers", "backend", "approval", "changes", "checks", "session", "routing", "judgment", "catalog", "orchestration", "shared"]),
     ("calibration", &["gateway", "routing", "judgment", "catalog", "shared"]),
-    ("embed", &["turn", "providers", "backend", "approval", "routing", "changes", "session", "orchestration", "shared"]),
+    ("embed", &["turn", "providers", "backend", "approval", "routing", "changes", "session", "shared"]),
     ("acp", &["embed"]),
     ("cli", &["tui", "gateway", "orchestration", "backend", "chat", "calibration", "acp", "shared"]),
 ];

@@ -87,15 +87,18 @@ impl Workspace {
                         .flex_none()
                         .text_size(t.small())
                         .text_color(Palette::muted())
-                        .child(match self.session.turns.first() {
-                            Some(first) => {
-                                format!(
-                                    "Started {}",
-                                    crate::attachments::wall_clock(first.asked_ms)
-                                )
-                            }
-                            None => folder_name(&self.session.folder).to_owned(),
-                        }),
+                        .child(
+                            match self
+                                .session
+                                .turns
+                                .first()
+                                .map(|first| crate::attachments::wall_clock(first.asked_ms))
+                                .filter(|when| !when.is_empty())
+                            {
+                                Some(when) => format!("Started {when}"),
+                                None => folder_name(&self.session.folder).to_owned(),
+                            },
+                        ),
                 )
                 .child(self.session_actions(t, cx)),
         );
@@ -208,12 +211,16 @@ impl Workspace {
                     .child(turn.prompt.clone()),
             );
         }
-        if turn.typed_in.is_none() && (!turn.prompt.is_empty() || !turn.attachments.is_empty()) {
+        let sent_at = crate::attachments::wall_clock(turn.asked_ms);
+        if turn.typed_in.is_none()
+            && !sent_at.is_empty()
+            && (!turn.prompt.is_empty() || !turn.attachments.is_empty())
+        {
             sent = sent.child(
                 div()
                     .text_size(t.small())
                     .text_color(Palette::faint())
-                    .child(crate::attachments::wall_clock(turn.asked_ms)),
+                    .child(sent_at),
             );
         }
         col = col.child(sent);
@@ -231,9 +238,13 @@ impl Workspace {
 
         // Who's answering.
         let running = turn.running();
-        let took = turn
-            .took_ms
-            .unwrap_or_else(|| now_ms().saturating_sub(turn.asked_ms));
+        // A running turn counts up from when it was sent; an ended one whose length wasn't
+        // kept (saved before the engine kept it) shows none.
+        let took = match turn.took_ms {
+            Some(took) => Some(took),
+            None if running && turn.asked_ms > 0 => Some(now_ms().saturating_sub(turn.asked_ms)),
+            None => None,
+        };
         let (state, state_color): (&str, Hsla) = match &turn.end {
             None if index + 1 == self.session.turns.len()
                 && (self.session.approval.is_some() || self.session.questions.is_some()) =>
@@ -273,13 +284,15 @@ impl Workspace {
                     icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
                 })
                 .child(div().font_weight(FontWeight::MEDIUM).child(who))
-                .child(
-                    div()
-                        .font_family(face::MONO)
-                        .text_size(t.mono())
-                        .text_color(Palette::muted())
-                        .child(clock(took)),
-                )
+                .when_some(took, |d, took| {
+                    d.child(
+                        div()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(Palette::muted())
+                            .child(clock(took)),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -337,8 +350,18 @@ impl Workspace {
         let files = turn.files();
         if !files.is_empty() && !running {
             let mut chips = div().flex().flex_wrap().gap(t.len(6.0));
-            for f in &files {
-                chips = chips.child(file_chip(&f.path, f.added, f.removed, t));
+            for (k, f) in files.iter().enumerate() {
+                let path = f.path.clone();
+                chips = chips.child(
+                    file_chip(&f.path, f.added, f.removed, t)
+                        .id(("file-chip", index * 1_000 + k))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Palette::hover()))
+                        .tooltip(crate::tooltip::text("Show in Changes"))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_file_changes(&path, cx)),
+                        ),
+                );
             }
             col = col.child(chips);
         }
@@ -469,14 +492,14 @@ impl Workspace {
                                 d.child("\u{b7}")
                                     .child(div().text_color(Palette::text()).child(now))
                             })
-                            .child(step_label(&turn.steps[i].label, Palette::muted().into(), t))
+                            .child(step_label(&self.session.folder, &turn.steps[i].label, Palette::muted().into(), t))
                     }
                     Some(i) => div()
                         .flex()
                         .gap(t.len(6.0))
                         .min_w_0()
                         .child(format!("Step {} \u{b7}", i + 1))
-                        .child(step_label(&turn.steps[i].label, Palette::text().into(), t)),
+                        .child(step_label(&self.session.folder, &turn.steps[i].label, Palette::text().into(), t)),
                     None => div().child(format!(
                         "{total} {}",
                         if total == 1 { "step" } else { "steps" }
@@ -548,11 +571,43 @@ impl Workspace {
         }
         for &i in &fold.shown {
             if let Some(step) = turn.steps.get(i) {
-                rows = rows.child(enter(
-                    ("step", index * 100_000 + i),
-                    step_row(i + 1, step, turn.moved_past(i), t),
-                    0.0,
-                ));
+                let moved_past = turn.moved_past(i);
+                let open = self.open_outputs.contains(&(index, i));
+                let row = step_row(&self.session.folder, i + 1, step, moved_past, open, t);
+                let id = ("step-row", index * 100_000 + i);
+                // A step with more to show opens on a click: a failed one's whole output, an
+                // edit's file in Changes.
+                let row = match step_opens(step, moved_past) {
+                    StepOpens::Nothing => row,
+                    StepOpens::Output => div().child(
+                        row.id(id)
+                            .cursor_pointer()
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(Palette::hover()))
+                            .tooltip(crate::tooltip::text(if open {
+                                "Show less"
+                            } else {
+                                "Show all its output"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.open_outputs.remove(&(index, i)) {
+                                    this.open_outputs.insert((index, i));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                    StepOpens::File(path) => div().child(
+                        row.id(id)
+                            .cursor_pointer()
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(Palette::hover()))
+                            .tooltip(crate::tooltip::text("Show in Changes"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_file_changes(&path, cx)
+                            })),
+                    ),
+                };
+                rows = rows.child(enter(("step", index * 100_000 + i), row, 0.0));
             }
         }
         div()
@@ -601,9 +656,10 @@ fn note_line(provider: Option<&str>, text: String, t: Type) -> Div {
         .child(div().flex_1().min_w_0().child(text))
 }
 
-/// A step's words, with what it acted on in the mono face after them.
-fn step_label(label: &str, color: Hsla, t: Type) -> Div {
-    let (verb, arg) = step_words(label);
+/// A step's words, with what it acted on in the mono face after them; paths inside the
+/// session's `folder` read from it.
+fn step_label(folder: &str, label: &str, color: Hsla, t: Type) -> Div {
+    let (verb, arg) = step_words(&turnout_core::domain::paths::relative_label(folder, label));
     div()
         .flex()
         .items_baseline()
@@ -666,7 +722,34 @@ const STEP_NUMBER_WIDTH: f32 = 28.0;
 /// it runs, a check when done, a cross when it failed, all from the same dot glyphs). A failed step adds the last lines of its
 /// output under its words, in the same mono face, with no box; once the turn has moved past it
 /// (the AI fixed its mistake and went on) only the last line stays.
-fn step_row(number: usize, step: &Step, moved_past: bool, t: Type) -> Div {
+/// What a click on a step row shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StepOpens {
+    /// Nothing more: the row says it all.
+    Nothing,
+    /// A failed step's output, more of it than the row shows.
+    Output,
+    /// The file the step edited, in Changes.
+    File(String),
+}
+
+/// What a click on `step`'s row shows. A failed step that the turn `moved_past` shows one line
+/// of its output, else the last few; when more was kept, the row opens to all of it.
+fn step_opens(step: &Step, moved_past: bool) -> StepOpens {
+    if step.state == StepState::Failed {
+        let shown = failure_lines(&step.output, if moved_past { 1 } else { 4 }).len();
+        if failure_lines(&step.output, usize::MAX).len() > shown {
+            return StepOpens::Output;
+        }
+    }
+    match &step.edit {
+        Some(edit) => StepOpens::File(edit.path.clone()),
+        None => StepOpens::Nothing,
+    }
+}
+
+/// One step's row; `open`, a failed step shows every line of its output that was kept.
+fn step_row(folder: &str, number: usize, step: &Step, moved_past: bool, open: bool, t: Type) -> Div {
     let mark = match step.state {
         StepState::Running => Icon::Running
             .view(t.icon(), Palette::text())
@@ -690,12 +773,17 @@ fn step_row(number: usize, step: &Step, moved_past: bool, t: Type) -> Div {
     let mut row = div().flex().flex_col().child(step_line(
         mark,
         number.to_string(),
-        step_label(&step.label, words, t),
+        step_label(folder, &step.label, words, t),
         counts,
         t,
     ));
     if step.state == StepState::Failed {
-        let lines = failure_lines(&step.output, if moved_past { 1 } else { 4 });
+        let most = match (open, moved_past) {
+            (true, _) => usize::MAX,
+            (false, true) => 1,
+            (false, false) => 4,
+        };
+        let lines = failure_lines(&step.output, most);
         if !lines.is_empty() {
             let mut out = div()
                 .flex()
@@ -711,8 +799,10 @@ fn step_row(number: usize, step: &Step, moved_past: bool, t: Type) -> Div {
                 out = out.child(
                     div()
                         .min_w_0()
-                        .truncate()
-                        .when(i == last && !moved_past, |d| d.text_color(Palette::failed()))
+                        .when(!open, |d| d.truncate())
+                        .when(i == last && !moved_past, |d| {
+                            d.text_color(Palette::failed())
+                        })
                         .child(line),
                 );
             }
@@ -1164,18 +1254,47 @@ impl Workspace {
                             .min_w_0()
                             .child(styled_el(("prose", bid), &line, cursor)),
                     ),
-                Block::Code(code) => div()
-                    .min_w_0()
-                    .px(t.len(14.0))
-                    .py(t.len(10.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(Palette::line())
-                    .bg(Palette::well())
-                    .font_family(face::MONO)
-                    .text_size(t.mono())
-                    .text_color(Palette::text2())
-                    .child(code),
+                Block::Code(code) => {
+                    // A Copy button in the corner shows while the pointer is over the block.
+                    let group = SharedString::from(format!("code-{bid}"));
+                    let copy = code.clone();
+                    div()
+                        .group(group.clone())
+                        .relative()
+                        .min_w_0()
+                        .px(t.len(14.0))
+                        .py(t.len(10.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(Palette::line())
+                        .bg(Palette::well())
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .text_color(Palette::text2())
+                        .child(code)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(t.len(4.0))
+                                .right(t.len(4.0))
+                                .invisible()
+                                .group_hover(group, |s| s.visible())
+                                .child(
+                                    Button::new(("copy-code", bid), "Copy")
+                                        .icon(Icon::Copy)
+                                        .kind(Kind::Quiet)
+                                        .render(t)
+                                        .bg(Palette::well())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui::ClipboardItem::new_string(copy.clone()),
+                                            );
+                                            this.notice = Some("Copied the code.".into());
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                }
                 Block::Table { headers, rows } => {
                     let cols = headers
                         .len()
@@ -1289,6 +1408,33 @@ mod tests {
         );
         assert_eq!(super::failure_lines("a\nb\nc", 2), vec!["b".to_owned(), "c".to_owned()]);
         assert!(super::failure_lines("", 4).is_empty());
+    }
+
+    #[test]
+    fn a_step_row_opens_only_when_it_has_more_to_show() {
+        use super::{step_opens, StepOpens};
+        use turnout_core::domain::transcript::{Edit, Step, StepState};
+        let step = |state, output: &str, edit: Option<Edit>| Step {
+            label: "Run cargo test".into(),
+            state,
+            output: output.into(),
+            edit,
+        };
+        let long = "a\nb\nc\nd\ne\nf";
+        let opens = |state, output, moved_past| step_opens(&step(state, output, None), moved_past);
+        assert_eq!(opens(StepState::Done, "", false), StepOpens::Nothing);
+        assert_eq!(opens(StepState::Failed, long, false), StepOpens::Output);
+        assert_eq!(opens(StepState::Failed, "a\nb", false), StepOpens::Nothing);
+        assert_eq!(opens(StepState::Failed, "a\nb", true), StepOpens::Output);
+        let edit = Edit {
+            path: "src/lib.rs".into(),
+            added: 1,
+            removed: 0,
+        };
+        assert_eq!(
+            step_opens(&step(StepState::Done, "", Some(edit)), false),
+            StepOpens::File("src/lib.rs".into())
+        );
     }
 
     #[test]

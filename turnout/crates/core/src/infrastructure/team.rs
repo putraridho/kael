@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kael_embed::team::{self as jev, Delegation, OpenWorker};
+use kael_embed::team::{self as jev, TeamAttempt, TeamWorker};
 
 use crate::domain::team::{activity_words, with_failures, Worker, WorkerState};
 
@@ -15,13 +15,15 @@ pub fn read(
     since_ms: u64,
     now_ms: u64,
 ) -> Vec<Worker> {
-    let mut open: Vec<Worker> = jev::open_workers(state_dir, project, conversation)
+    let team = jev::conversation_team(state_dir, project, conversation, since_ms);
+    let mut open: Vec<Worker> = team
+        .open
         .into_iter()
         .map(|w| open_worker(w, now_ms))
         .collect();
-    let rows = log_rows(project, conversation, since_ms);
     for w in open.iter_mut().filter(|w| w.state == WorkerState::Done) {
-        if let Some(d) = rows
+        if let Some(d) = team
+            .attempts
             .iter()
             .rev()
             .find(|d| d.ok && d.worker_id.as_deref() == Some(w.id.as_str()))
@@ -29,7 +31,8 @@ pub fn read(
             w.files.clone_from(&d.files_changed);
         }
     }
-    let failed = rows
+    let failed = team
+        .attempts
         .into_iter()
         .filter(|d| !d.ok)
         .filter_map(failed_worker)
@@ -37,7 +40,7 @@ pub fn read(
     with_failures(open, failed)
 }
 
-fn open_worker(w: OpenWorker, now_ms: u64) -> Worker {
+fn open_worker(w: TeamWorker, now_ms: u64) -> Worker {
     let state = match w.state {
         jev::WorkerState::Starting => WorkerState::Starting,
         jev::WorkerState::Running => WorkerState::Running,
@@ -45,7 +48,7 @@ fn open_worker(w: OpenWorker, now_ms: u64) -> Worker {
         jev::WorkerState::Failed => WorkerState::Failed,
         jev::WorkerState::Stopped => WorkerState::Stopped,
     };
-    let took_over = w.part.took_over.clone();
+    let took_over = w.took_over.clone();
     let doing = match state {
         WorkerState::Starting => "Starting".to_owned(),
         WorkerState::Running => {
@@ -69,10 +72,10 @@ fn open_worker(w: OpenWorker, now_ms: u64) -> Worker {
         WorkerState::Stopped => "Stopped when the turn did".to_owned(),
     };
     Worker {
-        role: if w.part.title.is_empty() {
+        role: if w.part.is_empty() {
             w.model.clone()
         } else {
-            w.part.title.clone()
+            w.part.clone()
         },
         id: w.worker_id,
         provider: w.provider,
@@ -84,11 +87,10 @@ fn open_worker(w: OpenWorker, now_ms: u64) -> Worker {
     }
 }
 
-fn failed_worker(d: Delegation) -> Option<Worker> {
+fn failed_worker(d: TeamAttempt) -> Option<Worker> {
     let id = d.worker_id.filter(|id| !id.is_empty())?;
     let why = d
         .error
-        .or(d.error_kind)
         .map(|e| e.lines().next().unwrap_or_default().to_owned())
         .unwrap_or_else(|| "Didn't finish".into());
     Some(Worker {
@@ -101,21 +103,6 @@ fn failed_worker(d: Delegation) -> Option<Worker> {
         took_over_from: None,
         files: Vec::new(),
     })
-}
-
-fn log_rows(project: &Path, conversation: &str, since_ms: u64) -> Vec<Delegation> {
-    let Some(path) = jev::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl") else {
-        return Vec::new();
-    };
-    let mut rows: Vec<Delegation> = jev::recent_delegations(Path::new(&path), project, 200)
-        .into_iter()
-        .filter(|d| {
-            d.started_at.unwrap_or(d.ts_ms) >= since_ms
-                && d.conversation.as_deref() == Some(conversation)
-        })
-        .collect();
-    rows.sort_by_key(|d| d.started_at.unwrap_or(d.ts_ms));
-    rows
 }
 
 fn lower_first(s: &str) -> String {
