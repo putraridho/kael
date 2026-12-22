@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, App,
-    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString,
-    SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
+    BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, Pixels,
+    SharedString, SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
 };
 
 use crate::card_body::{CardScroll, More};
@@ -840,24 +840,30 @@ pub fn enter(id: impl Into<ElementId>, el: Div, rise: f32) -> AnimationElement<D
 
 /// A side pane that slides in from its own edge (`left` or right) and back out: its width
 /// follows a spring with no bounce, so a second click halfway turns it around from where it is.
+/// Shut, there is nothing of it, or Tab would go through it unseen. `whole` tells whether
+/// something in it has the keyboard.
 pub fn slide(
     left: bool,
     id: &'static str,
     open: bool,
     width: Pixels,
-    pane: impl IntoElement,
+    whole: &FocusHandle,
+    pane: impl IntoElement + 'static,
 ) -> SpringAnimationElement<Div> {
     div()
+        .track_focus(whole)
         .flex()
         .when(left, |d| d.justify_end())
         .flex_none()
         .h_full()
         .overflow_hidden()
-        .child(pane)
         .with_spring(
             id,
             SpringAnimation::new(SpringConfig::new(500.0, 2.0 * 500f32.sqrt(), 1.0)).to(open),
-            move |el, phase| el.w(width * phase.0.clamp(0.0, 1.0)),
+            move |el, phase| {
+                let shows = phase.0.clamp(0.0, 1.0);
+                el.w(width * shows).when(open || shows > 0.0, |el| el.child(pane))
+            },
         )
 }
 

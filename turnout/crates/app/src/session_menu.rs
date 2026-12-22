@@ -32,6 +32,11 @@ impl Workspace {
             .is_some_and(|k| self.saved.iter().any(|r| &r.key == k && r.pinned))
     }
 
+    /// Whether this session is archived: it can be open all the same.
+    pub(crate) fn archived(&self) -> bool {
+        self.session.key.as_deref().is_some_and(|k| self.panel.archived(k))
+    }
+
     /// The "…" button and, while open, its menu under it, right-aligned.
     pub(crate) fn session_actions(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let open = matches!(self.menu, Some(Menu::Session | Menu::Check));
@@ -145,8 +150,15 @@ impl Workspace {
         )
         .lead(lead(Icon::Pin))
         .off(!saved);
-        let mut archive = MenuRow::new("session-archive", "Archive")
-            .lead(lead(Icon::Archive))
+        let archived = self.archived();
+        let (says, icon, tip) = if archived {
+            ("Restore", Icon::Rewind, "Puts it back in the list")
+        } else {
+            let tip = "Takes it off the list. It waits under Archived at the list's end.";
+            ("Archive", Icon::Archive, tip)
+        };
+        let mut archive = MenuRow::new("session-archive", says)
+            .lead(lead(icon))
             .off(!saved || busy);
         let mut tag = MenuRow::new("session-tag", "Add a tag")
             .lead(lead(Icon::Tag))
@@ -249,13 +261,11 @@ impl Workspace {
             .child(
                 archive
                     .render(t)
-                    .tooltip(crate::tooltip::text(
-                        "Takes it off the list. It waits under Archived at the list's end.",
-                    ))
+                    .tooltip(crate::tooltip::text(tip))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         if this.session.key.is_some() && !this.session.busy() {
-                            this.mark_session(SessionMark::Archive(true), cx);
+                            this.mark_session(SessionMark::Archive(!archived), cx);
                         }
                         cx.notify();
                     })),
@@ -318,19 +328,24 @@ impl Workspace {
         }
     }
 
-    /// Saves a pin, tag or archive mark; archiving moves to a new session in the same folder,
-    /// and the panel of chats offers to undo it, or the session says where it went.
+    /// Saves a pin, tag or archive mark; archiving moves to a new session in the same folder.
+    /// The panel of chats says what became of it, or the session does while that is hidden.
     pub(crate) fn mark_session(&mut self, mark: SessionMark, cx: &mut Context<Self>) {
         let Some(key) = self.session.key.clone() else {
             return;
         };
-        if mark == SessionMark::Archive(true) {
+        if let SessionMark::Archive(on) = mark {
             let title = self.session.title.clone();
-            self.archive_chats(&[key], cx);
+            let says = if on {
+                self.archive_chats(&[key], cx);
+                format!("Archived \u{201c}{title}\u{201d}. It waits under Archived, at the end of the list.")
+            } else {
+                self.restore_chats(&[key], cx);
+                self.back_to_chats(cx);
+                format!("Restored \u{201c}{title}\u{201d}. It is back in the list.")
+            };
             if !self.panel.shown {
-                self.notice = Some(format!(
-                    "Archived \u{201c}{title}\u{201d}. It waits under Archived, at the end of the list."
-                ));
+                self.notice = Some(says);
             }
             return;
         }

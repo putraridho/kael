@@ -144,6 +144,8 @@ pub(crate) struct Panel {
     recent: Recent,
     pub(crate) fold: Fold,
     archived_rows: Vec<SessionRow>,
+    /// How many of them were asked for.
+    archived_read: usize,
     pub(crate) any_archived: bool,
     /// Whether the store was read at least once.
     pub(crate) read: bool,
@@ -163,6 +165,8 @@ pub(crate) struct Panel {
     pub(crate) keyed: bool,
     /// Whether it is on screen.
     pub(crate) shown: bool,
+    /// All of it, to tell whether something in it has the keyboard.
+    pub(crate) whole: FocusHandle,
     /// How wide it is drawn, and the folder's path as it fits at its foot.
     pub(crate) width: f32,
     path: ((String, f32, gpui::Pixels), String),
@@ -221,6 +225,7 @@ impl Panel {
                 ..Fold::default()
             },
             archived_rows: Vec::new(),
+            archived_read: 0,
             any_archived: false,
             read: false,
             stale: true,
@@ -231,6 +236,7 @@ impl Panel {
             open_at: None,
             keyed: false,
             shown: true,
+            whole: cx.focus_handle(),
             width: 0.0,
             path: Default::default(),
             list: cx.focus_handle().tab_stop(true),
@@ -339,18 +345,27 @@ fn new_chat_of(folder: &str) -> ChatId {
 }
 
 impl Workspace {
+    /// How many of the archived chats there is a use for: all while they show, or while the chat
+    /// on screen is in no list and so may be one of them; else whether there is any.
+    fn archived_wanted(&self) -> usize {
+        let listed = |k: &String| self.saved.iter().any(|r| r.key == *k);
+        let elsewhere = self.session.key.as_ref().is_some_and(|k| !listed(k));
+        if elsewhere || self.panel.view == View::Archived {
+            KNOWN
+        } else {
+            1
+        }
+    }
+
     /// Reads the saved sessions off the UI thread.
     pub(crate) fn reload_saved(&mut self, cx: &mut Context<Self>) {
         let history = self.history.clone();
         let writes = self.panel.writes.count;
-        let archived = if self.panel.view == View::Archived {
-            KNOWN
-        } else {
-            1
-        };
+        let wanted = self.archived_wanted();
+        self.panel.archived_read = wanted;
         let task = cx
             .background_executor()
-            .spawn(async move { (history.sessions(KNOWN), history.archived(archived)) });
+            .spawn(async move { (history.sessions(KNOWN), history.archived(wanted)) });
         cx.spawn(async move |this, cx| {
             let (rows, archived) = task.await;
             let _ = this.update(cx, |this, cx| {

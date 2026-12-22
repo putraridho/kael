@@ -69,6 +69,11 @@ impl Workspace {
 }
 
 impl Panel {
+    /// Whether the chat saved under `key` is known to be archived.
+    pub(crate) fn archived(&self, key: &str) -> bool {
+        self.archived_rows.iter().any(|r| r.key == key)
+    }
+
     /// `open`, with what is open of the panel, for Esc. What a hidden panel shows doesn't count.
     pub(crate) fn esc_open(&self, open: EscOpen, window: &Window) -> EscOpen {
         EscOpen {

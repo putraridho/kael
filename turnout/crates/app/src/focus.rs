@@ -156,11 +156,10 @@ impl Scrolls for InView {
 }
 
 impl Workspace {
-    /// Gives the composer the keyboard when nothing that takes typing has it: nothing is
-    /// focused, the window itself is (a click on the conversation), or a button is after a
-    /// click. A button reached with Tab, and the title being renamed, keep it.
-    /// While Settings or Changes hide the composer, the window itself keeps the keyboard, so
-    /// its keys (Esc to go back) still reach it. While Cmd-K is open its field has it.
+    /// Gives the composer the keyboard unless something on screen that takes typing has it: the
+    /// title being renamed, or a button reached with Tab. A click on a button leaves it none, and
+    /// nothing in a hidden side pane keeps it. While Settings or Changes hide the composer the
+    /// window itself has it, for its keys (Esc to go back). While Cmd-K is open its field does.
     pub(crate) fn keep_typing_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.welcome {
             return;
@@ -171,36 +170,27 @@ impl Workspace {
             }
             return;
         }
-        let composer = self.composer.read(cx).focus_handle(cx);
-        let focused = window.focused(cx);
-        // Gone back to with a click beside Cmd-K, a button keeps the keyboard as it had it.
+        let (composer, own) = (self.composer.read(cx).focus_handle(cx), self.focus_handle(cx));
+        let hidden = !self.sessions_shown() && self.panel.whole.contains_focused(window, cx)
+            || !self.details_shown() && self.details_whole.contains_focused(window, cx);
+        let focused = window.focused(cx).filter(|_| !hidden);
         self.given_back = self.given_back.take().filter(|f| focused.as_ref() == Some(f));
-        if self.given_back.is_some() {
-            return;
-        }
         if focused.as_ref().is_some_and(|f| self.panel.typing(f, cx)) {
             return;
         }
         if self.centre != Centre::Conversation {
-            if focused.is_none() || focused.as_ref() == Some(&composer) {
-                window.focus(&self.focus_handle(cx), cx);
+            if focused.is_none_or(|f| f == composer) {
+                window.focus(&own, cx);
             }
             return;
         }
-        match focused {
-            Some(f) if f == composer => return,
-            Some(f)
-                if self
-                    .title_edit
-                    .as_ref()
-                    .is_some_and(|(field, _)| field.read(cx).focus_handle(cx) == f) =>
-            {
-                return
-            }
-            Some(f) if f != self.focus_handle(cx) && window.last_input_was_keyboard() => return,
-            _ => {}
+        let title = self.title_edit.as_ref().map(|(field, _)| field.read(cx).focus_handle(cx));
+        // Gone back to with a click beside Cmd-K, a button keeps the keyboard as it had it.
+        let by_hand = window.last_input_was_keyboard() || self.given_back.is_some();
+        let stays = |f: FocusHandle| f == composer || Some(&f) == title.as_ref() || by_hand && f != own;
+        if !focused.is_some_and(stays) {
+            window.focus(&composer, cx);
         }
-        window.focus(&composer, cx);
     }
 
     /// The keyboard goes to the message box.

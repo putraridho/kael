@@ -170,6 +170,9 @@ impl Workspace {
         self.fit_path(t, window);
         self.keep_panel(cx);
         self.keep_rename(window, cx);
+        if self.archived_wanted() > self.panel.archived_read {
+            self.reload_saved(cx);
+        }
         self.take_changes(cx);
         self.keyboard_place(window);
         let still = crate::theme::still();

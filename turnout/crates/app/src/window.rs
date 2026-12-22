@@ -278,6 +278,8 @@ pub struct Workspace {
     pub(crate) scroll: ChatScroll,
     /// The panel of chats at the left.
     pub(crate) panel: crate::panel::Panel,
+    /// All of the details pane, to tell whether something in it has the keyboard.
+    pub(crate) details_whole: FocusHandle,
     /// The details pane's scroll, so a row reached with Tab can be scrolled into view.
     pub(crate) details_scroll: ScrollHandle,
     /// The focus handles of buttons and rows that scroll into view when Tab reaches them, by
@@ -496,6 +498,7 @@ impl Workspace {
             noted: None,
             scroll: ChatScroll::default(),
             panel,
+            details_whole: cx.focus_handle(),
             details_scroll: ScrollHandle::new(),
             tab_handles: std::cell::RefCell::new(HashMap::new()),
             reveal_focus: std::rc::Rc::default(),
@@ -1367,6 +1370,8 @@ impl Workspace {
             Ok(Err(_)) | Err(_) => {
                 let _ = this.update(cx, |this, cx| {
                     this.notice = Some(NO_FOLDER_PICKER.into());
+                    // It shows there, wherever a folder was asked for.
+                    this.centre = Centre::Conversation;
                     cx.notify();
                 });
             }
@@ -1530,6 +1535,9 @@ impl Render for Workspace {
                 || self.commands(cx).is_some(),
         );
         self.ease(window);
+        let viewport_w = f32::from(window.viewport_size().width);
+        let narrow = viewport_w < NARROW;
+        self.narrow = narrow;
         self.keep_title_edit(window, cx);
         self.panel_frame(window, cx);
         self.release_card_rows(window, cx);
@@ -1544,9 +1552,6 @@ impl Render for Workspace {
         });
         self.fit_message_box(window.viewport_size().height, t, cx);
         self.slash.window = window.viewport_size().height;
-        let viewport_w = f32::from(window.viewport_size().width);
-        let narrow = viewport_w < NARROW;
-        self.narrow = narrow;
         let left_open = self.sessions_shown();
         let right = self.details_shown();
         self.panel.shown = left_open;
@@ -1683,6 +1688,7 @@ impl Render for Workspace {
                             "left-pane",
                             left_open,
                             px(left_w),
+                            &self.panel.whole.clone(),
                             self.sessions_pane(t, left_w, window, cx),
                         ))
                         .when(left_open, |d| {
@@ -1701,6 +1707,7 @@ impl Render for Workspace {
                             "right-pane",
                             right,
                             px(right_w),
+                            &self.details_whole.clone(),
                             if self.centre == Centre::Changes {
                                 self.changes_files_pane(t, right_w, cx).into_any_element()
                             } else {
