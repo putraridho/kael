@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{div, prelude::*, px, Div, Pixels};
-use turnout_core::domain::motion::{Glide, Ink, Pace, Roll};
+use turnout_core::domain::motion::{Appearing, Glide, Ink, Pace, Roll};
 
 /// A piece of a turn that can open and close or change its words, by the turn's place in the
 /// session and, for a step or a note, its place in the turn.
@@ -28,6 +28,7 @@ pub(crate) enum Piece {
     Sent(usize),
     Route(usize),
     Who(usize),
+    Footer(usize),
 }
 
 impl Piece {
@@ -46,7 +47,8 @@ impl Piece {
             | Piece::Files(turn)
             | Piece::Sent(turn)
             | Piece::Route(turn)
-            | Piece::Who(turn) => turn,
+            | Piece::Who(turn)
+            | Piece::Footer(turn) => turn,
         }
     }
 }
@@ -91,6 +93,8 @@ pub(crate) struct Moving {
     lines: HashMap<Piece, Roll<Words>>,
     /// The texts of the answer coming in, by the id each is drawn with.
     inks: HashMap<TextId, Ink>,
+    /// Buttons that come and go, by what they act on.
+    buttons: HashMap<TextId, Appearing>,
     /// Whether something drawn this frame has further to go.
     more: bool,
 }
@@ -102,6 +106,7 @@ impl Default for Moving {
             folds: HashMap::new(),
             lines: HashMap::new(),
             inks: HashMap::new(),
+            buttons: HashMap::new(),
             more: false,
         }
     }
@@ -241,6 +246,27 @@ impl Moving {
         self.fading(("block", id), " ")
             .first()
             .map_or(1.0, |(_, shows)| *shows)
+    }
+
+    /// How much of the buttons on `id` shows: `over` while the pointer is on it, once it has
+    /// rested there `rest` milliseconds, `keyed` while the keyboard is on them.
+    pub(crate) fn buttons(&mut self, id: TextId, over: bool, keyed: bool, rest: u64) -> f32 {
+        if !over && !keyed && !self.buttons.contains_key(&id) {
+            return 0.0;
+        }
+        let now = self.now();
+        let (shows, moving) = self.buttons.entry(id).or_default().at(
+            over,
+            keyed,
+            rest,
+            now,
+            crate::theme::still(),
+        );
+        self.more |= moving;
+        if shows == 0.0 && !moving {
+            self.buttons.remove(&id);
+        }
+        shows
     }
 
     /// Whether something drawn since the last call has further to go: ask for another frame.

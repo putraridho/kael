@@ -49,6 +49,7 @@ pub enum Icon {
     At,
     ArrowRight,
     ArrowLeft,
+    ArrowDown,
     Close,
     Terminal,
     Layers,
@@ -67,7 +68,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 53] = [
+    pub const ALL: [Icon; 54] = [
         Icon::Plus,
         Icon::Search,
         Icon::Attach,
@@ -107,6 +108,7 @@ impl Icon {
         Icon::At,
         Icon::ArrowRight,
         Icon::ArrowLeft,
+        Icon::ArrowDown,
         Icon::Close,
         Icon::Terminal,
         Icon::Layers,
@@ -165,6 +167,7 @@ impl Icon {
             Icon::At => "at",
             Icon::ArrowRight => "arrow-right",
             Icon::ArrowLeft => "arrow-left",
+            Icon::ArrowDown => "arrow-down",
             Icon::Close => "close",
             Icon::Terminal => "terminal",
             Icon::Layers => "layers",
@@ -224,6 +227,7 @@ impl Icon {
             Icon::At => r#"<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>"#,
             Icon::ArrowRight => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
             Icon::ArrowLeft => r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#,
+            Icon::ArrowDown => r#"<path d="M12 5v14M6 13l6 6 6-6"/>"#,
             Icon::Close => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
             Icon::Terminal => r#"<path d="m4 17 6-5-6-5M12 19h8"/>"#,
             Icon::Layers => r#"<path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/>"#,

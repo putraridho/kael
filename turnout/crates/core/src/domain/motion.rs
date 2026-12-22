@@ -63,6 +63,16 @@ impl Pace {
         ms: 450,
         curve: Curve::new(0.34, 1.3, 0.64, 1.0),
     };
+    /// Buttons that show while the pointer is over what they act on, coming in.
+    pub const SHOW: Pace = Pace {
+        ms: 120,
+        curve: Curve::new(0.32, 0.72, 0.0, 1.0),
+    };
+    /// The same buttons leaving.
+    pub const HIDE: Pace = Pace {
+        ms: 60,
+        curve: Curve::new(0.32, 0.72, 0.0, 1.0),
+    };
     /// New words of an answer fading in.
     pub const FADE: Pace = Pace {
         ms: 400,
@@ -116,6 +126,14 @@ impl Glide {
         }
     }
 
+    /// Sends the value to `to` as [`Glide::head_for`] does, at another pace.
+    pub fn head_for_at(&mut self, to: f32, now: u64, pace: Pace) {
+        if self.to != to {
+            self.head_for(to, now);
+            self.pace = pace;
+        }
+    }
+
     /// Puts the value where it was going at once.
     pub fn finish(&mut self) {
         self.from = self.to;
@@ -132,6 +150,48 @@ impl Glide {
     /// Whether the value has further to go at `now`.
     pub fn moving(&self, now: u64) -> bool {
         self.from != self.to && !self.pace.over(now.saturating_sub(self.since))
+    }
+}
+
+/// How long the pointer rests on something before its buttons come in, so passing over a
+/// conversation lights nothing up.
+pub const REST_MS: u64 = 100;
+
+/// Buttons that show only while the pointer or the keyboard is on what they act on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Appearing {
+    shows: Glide,
+    wanted: Option<u64>,
+}
+
+impl Default for Appearing {
+    fn default() -> Self {
+        Self {
+            shows: Glide::resting(0.0, Pace::SHOW),
+            wanted: None,
+        }
+    }
+}
+
+impl Appearing {
+    /// How much of the buttons shows at `now`, and whether that is still changing: `over` while
+    /// the pointer is there, after it rests `rest` milliseconds; `keyed` while the keyboard is,
+    /// with no wait and no fade; `still` with motion reduced.
+    pub fn at(&mut self, over: bool, keyed: bool, rest: u64, now: u64, still: bool) -> (f32, bool) {
+        if !over && !keyed {
+            self.wanted = None;
+            self.shows.head_for_at(0.0, now, Pace::HIDE);
+        } else {
+            let since = *self.wanted.get_or_insert(now);
+            if !keyed && !still && now.saturating_sub(since) < rest {
+                return (self.shows.at(now), true);
+            }
+            self.shows.head_for_at(1.0, now, Pace::SHOW);
+        }
+        if keyed || still {
+            self.shows.finish();
+        }
+        (self.shows.at(now), self.shows.moving(now))
     }
 }
 
@@ -344,6 +404,34 @@ mod tests {
         g.finish();
         assert_eq!(g.at(1001), 1.0);
         assert!(!g.moving(1001));
+    }
+
+    #[test]
+    fn buttons_wait_for_the_pointer_to_rest_and_leave_faster() {
+        let mut b = Appearing::default();
+        assert_eq!(b.at(true, false, REST_MS, 1000, false), (0.0, true));
+        assert_eq!(b.at(true, false, REST_MS, 1099, false).0, 0.0);
+        assert_eq!(b.at(true, false, REST_MS, 1100, false), (0.0, true));
+        let (shows, moving) = b.at(true, false, REST_MS, 1160, false);
+        assert!(shows > 0.0 && shows < 1.0 && moving);
+        assert_eq!(b.at(true, false, REST_MS, 1220, false), (1.0, false));
+        b.at(false, false, REST_MS, 1300, false);
+        assert_eq!(b.at(false, false, REST_MS, 1360, false), (0.0, false));
+    }
+
+    #[test]
+    fn a_pointer_passing_over_shows_no_buttons() {
+        let mut b = Appearing::default();
+        b.at(true, false, REST_MS, 1000, false);
+        assert_eq!(b.at(false, false, REST_MS, 1090, false), (0.0, false));
+    }
+
+    #[test]
+    fn the_keyboard_and_reduced_motion_show_buttons_at_once() {
+        let mut b = Appearing::default();
+        assert_eq!(b.at(false, true, REST_MS, 1000, false), (1.0, false));
+        let mut b = Appearing::default();
+        assert_eq!(b.at(true, false, REST_MS, 1000, true), (1.0, false));
     }
 
     #[test]

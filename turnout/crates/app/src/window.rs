@@ -272,6 +272,10 @@ pub struct Workspace {
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
     /// Whether the person follows the conversation's end, so the view keeps it in sight.
     follow: crate::follow::Follow,
+    /// What the pointer is on, of the things whose buttons show only then.
+    pub(crate) over: HashSet<crate::motion::TextId>,
+    /// The button the keyboard is on, by its id in `tab_handles`.
+    pub(crate) keyed: Option<gpui::ElementId>,
     /// When the last frame was drawn, for moves that go by time.
     drawn: Option<std::time::Instant>,
     /// How many sessions this window has shown, so each one's conversation fades in once.
@@ -450,6 +454,8 @@ impl Workspace {
             settings_scroll: ScrollHandle::new(),
             check_at: std::rc::Rc::default(),
             follow: crate::follow::Follow::default(),
+            over: HashSet::new(),
+            keyed: None,
             drawn: None,
             opened: 0,
             moving: RefCell::default(),
@@ -547,6 +553,7 @@ impl Workspace {
                 self.moving.get_mut().forget_from(0);
                 self.watched = None;
                 self.opened += 1;
+                self.over.clear();
                 self.scroll_to_end();
                 self.diffs = None;
                 self.refresh_diffs(cx);
@@ -677,9 +684,10 @@ impl Workspace {
         }
     }
 
-    /// Whether the view follows the conversation's end (the person hasn't scrolled up).
-    pub(crate) fn at_end(&self) -> bool {
-        self.follow.following()
+    /// Whether the person has scrolled up from the conversation's end, by more than a line or two.
+    pub(crate) fn away_from_end(&self) -> bool {
+        let left = self.scroll.max_offset().y + self.scroll.offset().y;
+        !self.follow.following() && left > px(48.0)
     }
 
     /// Whether turn `index` keeps room under it for its reply: it was sent from this window, and
@@ -688,10 +696,38 @@ impl Workspace {
         index > 0 && self.watched.is_some_and(|(turn, _)| turn == index)
     }
 
-    /// Goes to the end of the conversation in one move, for a message just sent.
-    fn land(&mut self) {
+    /// Goes to the end of the conversation in one move, for a message just sent or a press on
+    /// the arrow. From further than a view away it starts a view short of the end, so a long
+    /// conversation doesn't rush past.
+    pub(crate) fn land(&mut self) {
+        let view = self.scroll.bounds().size.height;
+        let offset = self.scroll.offset();
+        let near = view - self.scroll.max_offset().y;
+        if offset.y > near && near < px(0.0) {
+            self.scroll.set_offset(gpui::point(offset.x, near));
+        }
         self.seen.borrow_mut().redraw_all();
         self.follow.land();
+    }
+
+    /// Notes whether the pointer is on `id`, whose buttons show only then.
+    pub(crate) fn pointer_on(
+        id: crate::motion::TextId,
+        cx: &Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let me = cx.entity().downgrade();
+        move |over, _, cx| {
+            let _ = me.update(cx, |this, cx| {
+                let changed = if *over {
+                    this.over.insert(id)
+                } else {
+                    this.over.remove(&id)
+                };
+                if changed {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Jumps to the end of the conversation, drawing every turn on the way there in full: the
@@ -1393,6 +1429,13 @@ impl Render for Workspace {
         crate::theme::set_still(still);
         cx.set_reduce_motion(still);
         self.watch_turn();
+        self.keyed = if window.last_input_was_keyboard() {
+            let handles = self.tab_handles.borrow();
+            let on = handles.iter().find(|(_, h)| h.is_focused(window));
+            on.map(|(id, _)| id.clone())
+        } else {
+            None
+        };
         crate::tooltip::set_menu_open(self.menu.is_some() || self.commands(cx).is_some());
         self.ease(window);
         self.keep_title_edit(window, cx);

@@ -15,7 +15,7 @@ use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
 use crate::motion::{unfold, First, Piece, Words};
-use turnout_core::domain::motion::Pace;
+use turnout_core::domain::motion::{Pace, REST_MS};
 use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
@@ -142,8 +142,12 @@ impl Workspace {
         let drew_all = plan.iter().all(Option::is_none);
         for (i, (turn, stand_in)) in self.session.turns.iter().zip(&plan).enumerate() {
             let el = match stand_in {
-                Some(height) => div().flex_none().h(*height),
-                None => self.turn_view(i, turn, t, cx),
+                Some(height) => div().flex_none().h(*height).into_any_element(),
+                None => self
+                    .turn_view(i, turn, t, cx)
+                    .id(("turn", i))
+                    .on_hover(Self::pointer_on(("turn", i), cx))
+                    .into_any_element(),
             };
             // The turn just sent keeps room under it for its reply, so its message sits near the
             // top of the view and the text comes in below it without anything moving.
@@ -188,15 +192,59 @@ impl Workspace {
             .min_h_0()
             .child(
                 div()
-                    .id("conversation")
+                    .relative()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    // Another session fades in once, as one piece.
-                    .child(enter(("session", self.opened), column, 0.0)),
+                    .child(
+                        div()
+                            .id("conversation")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            // Another session fades in once, as one piece.
+                            .child(enter(("session", self.opened), column, 0.0)),
+                    )
+                    .children(self.jump_button(t, cx)),
             )
             .child(self.composer_dock(t, cx))
+    }
+
+    /// A round arrow over the conversation's lower edge, while the person is away from its end:
+    /// a press goes back to the newest text.
+    fn jump_button(&self, t: Type, cx: &mut Context<Self>) -> Option<Div> {
+        let away = self.away_from_end();
+        let shows = self
+            .moving
+            .borrow_mut()
+            .buttons(("jump-to-end", 0), away, false, 0);
+        if shows == 0.0 && !away {
+            return None;
+        }
+        let round = crate::ui::icon_button("jump-to-end", Icon::ArrowDown, false, t)
+            .rounded_full()
+            .border_1()
+            .border_color(Palette::line_strong())
+            .bg(Palette::surface())
+            .shadow(crate::ui::elevation())
+            .tooltip(crate::tooltip::text("Jump to the newest text"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.land();
+                cx.notify();
+            }));
+        Some(
+            div()
+                .absolute()
+                .bottom(t.len(10.0))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .opacity(shows)
+                .child(round),
+        )
     }
 
     /// What follows the turns: a turn running in another program, that the session is open in
@@ -221,9 +269,8 @@ impl Workspace {
 
     /// What the AI is doing now, or how the newest turn ended, on one line just above the
     /// message box, so it's in view however far up the person has scrolled (see
-    /// `crate::status`). Nothing before the first turn. While the person is scrolled up it
-    /// offers a way back to the newest text.
-    pub(crate) fn status_line(&self, t: Type, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    /// `crate::status`). Nothing before the first turn.
+    pub(crate) fn status_line(&self, t: Type) -> Option<gpui::Stateful<Div>> {
         use crate::status::{status, Tone, Waiting};
         let turn = self.session.turns.last()?;
         let waiting = if self.session.approval.is_some() {
@@ -302,26 +349,7 @@ impl Workspace {
                             .child(clock(took)),
                     )
                 })
-                .child(div().flex_1())
-                .when(!self.at_end(), |d| {
-                    d.child(
-                        div()
-                            .id("jump-to-end")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(t.len(4.0))
-                            .cursor_pointer()
-                            .text_color(Palette::text2())
-                            .hover(|s| s.text_color(Palette::text()))
-                            .child("Jump to newest")
-                            .child(Icon::ChevronDown.view(t.icon(), Palette::text2()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.scroll_to_end();
-                                cx.notify();
-                            })),
-                    )
-                }),
+                .child(div().flex_1()),
         )
     }
 
@@ -541,7 +569,7 @@ impl Workspace {
 
         // Files it changed.
         let files = turn.files();
-        if !files.is_empty() && !running {
+        if !files.is_empty() && !running && !revealing {
             let mut chips = div().flex().flex_wrap().gap(t.len(6.0));
             for (k, f) in files.iter().enumerate() {
                 let path = f.path.clone();
@@ -606,15 +634,20 @@ impl Workspace {
                         .child("You stopped this turn."),
                 )
             }
-            Some(TurnEnd::Done) => {
-                col = col.child(self.turn_footer(index, turn, last && undo, t, cx))
+            // Under the answer once all of it shows.
+            Some(TurnEnd::Done) if !revealing => {
+                let footer = self.turn_footer(index, turn, last && undo, t, cx);
+                let shown = self.moving.borrow_mut().fold(Piece::Footer(index), true, first);
+                col = col.children(shown.map(|s| unfold(s, gap, footer)));
             }
             _ => {}
         }
         col
     }
 
-    /// Under a finished turn: Copy its answer and, on the last turn, put its files back.
+    /// Under a finished turn: Copy its answer, shown while the pointer is on the turn or the
+    /// keyboard on the button (its room is always kept), and, on the last turn, put its files
+    /// back, which always shows.
     fn turn_footer(
         &self,
         index: usize,
@@ -633,8 +666,16 @@ impl Workspace {
                     .icon(Icon::Copy)
                     .kind(Kind::Quiet)
                     .render(t);
+                let tab = gpui::ElementId::from(("copy-turn-tab", index));
+                let shows = self.moving.borrow_mut().buttons(
+                    ("turn", index),
+                    self.over.contains(&("turn", index)),
+                    self.keyed.as_ref() == Some(&tab),
+                    REST_MS,
+                );
                 d.child(
-                    self.revealing(copy, ("copy-turn-tab", index), &self.scroll, cx)
+                    self.revealing(copy, tab, &self.scroll, cx)
+                        .opacity(shows)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                             this.notice = Some("Copied the answer.".into());
@@ -1841,50 +1882,59 @@ impl Workspace {
                     // A line break that came in before its next line adds no empty line yet.
                     let code = if streaming { code.trim_end() } else { code };
                     // A Copy button in the corner shows while the pointer is over the block.
-                    let group = SharedString::from(format!("code-{bid}"));
+                    let on = ("code", bid);
+                    let shows_copy = self.moving.borrow_mut().buttons(
+                        on,
+                        self.over.contains(&on),
+                        false,
+                        REST_MS,
+                    );
                     let copy = code.to_owned();
                     let fading = if live {
                         self.moving.borrow_mut().fading(("code", bid), code)
                     } else {
                         Vec::new()
                     };
-                    div()
-                        .group(group.clone())
-                        .relative()
-                        .min_w_0()
-                        .opacity(shows)
-                        .px(t.len(14.0))
-                        .py(t.len(10.0))
-                        .rounded(Radius::CONTROL)
-                        .border_1()
-                        .border_color(Palette::line())
-                        .bg(Palette::well())
-                        .font_family(face::MONO)
-                        .text_size(t.mono())
-                        .text_color(Palette::text2())
-                        .child(fading_text(code, &fading))
-                        .child(
-                            div()
-                                .absolute()
-                                .top(t.len(4.0))
-                                .right(t.len(4.0))
-                                .invisible()
-                                .group_hover(group, |s| s.visible())
-                                .child(
-                                    Button::new(("copy-code", bid), "Copy")
-                                        .icon(Icon::Copy)
-                                        .kind(Kind::Quiet)
-                                        .render(t)
-                                        .bg(Palette::well())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui::ClipboardItem::new_string(copy.clone()),
-                                            );
-                                            this.notice = Some("Copied the code.".into());
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
+                    div().min_w_0().child(
+                        div()
+                            .id(on)
+                            .on_hover(Self::pointer_on(on, cx))
+                            .relative()
+                            .min_w_0()
+                            .opacity(shows)
+                            .px(t.len(14.0))
+                            .py(t.len(10.0))
+                            .rounded(Radius::CONTROL)
+                            .border_1()
+                            .border_color(Palette::line())
+                            .bg(Palette::well())
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(Palette::text2())
+                            .child(fading_text(code, &fading))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(t.len(4.0))
+                                    .right(t.len(4.0))
+                                    .opacity(shows_copy)
+                                    .when(shows_copy == 0.0, |d| d.invisible())
+                                    .child(
+                                        Button::new(("copy-code", bid), "Copy")
+                                            .icon(Icon::Copy)
+                                            .kind(Kind::Quiet)
+                                            .render(t)
+                                            .bg(Palette::well())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(copy.clone()),
+                                                );
+                                                this.notice = Some("Copied the code.".into());
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
                 }
                 Block::Table { headers, rows } => {
                     let cols = headers
