@@ -168,8 +168,9 @@ pub struct Entry {
     pub hint: &'static str,
     /// Its group.
     pub group: Group,
-    /// Whether it asks the AI or changes files, so that only its name finds it: a word that
-    /// happens to be in its label must not bring it under Enter.
+    /// Whether it asks the AI, changes files or takes the chat away, so that only its name finds
+    /// it: a letter or two, or a word that happens to be in its label, must not bring it under
+    /// Enter.
     pub careful: bool,
 }
 
@@ -312,7 +313,8 @@ pub const ENTRIES: [Entry; 22] = [
         "Archive this chat",
         "",
         Group::Chat,
-    ),
+    )
+    .careful(),
     entry(Action::Model, "model", "Pin a model", "", Group::Model),
     entry(
         Action::Effort,

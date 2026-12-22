@@ -176,7 +176,8 @@ fn asked(entry: &Entry, words: &Words) -> Option<Asked> {
         return Some(Asked::ByName);
     }
     let long = name.chars().count() >= MEANT;
-    if label.starts_with(name) || (long && entry.names().any(|n| n.starts_with(name))) {
+    let labelled = (long || !entry.careful) && label.starts_with(name);
+    if labelled || (long && entry.names().any(|n| n.starts_with(name))) {
         return Some(Asked::Starts);
     }
     let all = format!("{label} {} {}", folded(entry.hint), entry.slug);
@@ -400,10 +401,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn no_word_that_happens_to_be_there_asks_the_ai() {
-        for word in ["changes", "request", "chat older", "turn"] {
+    fn a_letter_or_two_or_a_word_in_a_label_does_nothing_much() {
+        for word in ["changes", "request", "chat older", "turn", "co", "un", "ar"] {
             let all = finds(word, &[], &[]);
-            let asks = ["/commit", "/pr", "/compact", "/undo"];
+            let asks = ["/commit", "/pr", "/compact", "/undo", "/archive"];
             assert!(!all.iter().any(|r| asks.contains(&r.as_str())), "{word}: {all:?}");
         }
         assert_eq!(finds("commit", &[], &[]), ["/commit"]);
