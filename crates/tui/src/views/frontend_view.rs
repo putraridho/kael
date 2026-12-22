@@ -156,7 +156,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
     } else if let Some(a) = &app.approval {
         rows.extend(open(approval_card(a, w, room, &th), Edge::Left));
     } else {
-        let (box_rows, at) = input_box(app, w, &th);
+        let (box_rows, at) = input_box(app, w, now, &th);
         if let Some(m) = &app.menu {
             rows.extend(open(menu_rows(m, w, room.saturating_sub(box_rows.len() + 1), &th), Edge::Centre));
         }

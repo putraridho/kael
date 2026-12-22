@@ -174,6 +174,9 @@ impl App {
 
         if self.fullscreen {
             m.note("header", "1", motion::RULE_DRAW, now);
+            m.note("input_rule", "1", motion::RULE_DRAW, now);
+            let welcome = self.sent == 0 && self.working.is_none();
+            m.note("welcome", if welcome { "1" } else { "" }, lasting(welcome, motion::BLOCK_TIME), now);
             if self.cols > 0 {
                 let wide = crate::views::frontend_view::has_panel(self.cols);
                 let (shows, lasts) = if wide { ("wide", motion::FOLD_TIME) } else { ("narrow", motion::FOLD_INTO_STRIP) };

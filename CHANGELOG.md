@@ -2,8 +2,12 @@
 
 See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting, versioning rules, and release instructions.
 
-## Unreleased
+## 1.67.0
 
+Centered kinetic boot screen with live provider telemetry, `/providers refresh` plan-cache clearing, Claude 5.6 routing, and live uncensored host credit.
+
+- **Centered kinetic boot screen with live streaming provider telemetry and choreographed TUI entrance.** Cold starts now center the 3×3 Kael mark, stream all 7 provider probes live (`✓` ready, `●` checking, `◌` needs login, `○` off, `✗` timed out) with a proportional progress meter and 180 ms pre-flight lock-in, and render tear-free via synchronized terminal updates (`\x1b[?2026h`..`l`). Full-screen launches also stagger in the welcome pane and sweep in the `TRY` and input rules with zero added warm-start latency.
+- **`/providers refresh` now clears cached plan readings and forces fresh quota fetches.** Clears `plan-usage.json` and resets the 5-minute Codex/Gemini quota fetch throttles so `/providers refresh` fetches fresh utilization instead of keeping stale readings.
 - **Delegated workers now have messaging enabled by default, and normal orchestrated turns no longer prepend `PLANNER_NOTE`.** `delegate`'s `messaging` argument now defaults to `true` (pass `messaging: false` to opt out for isolated tasks) so MCP-capable workers automatically receive `send_message`, `read_messages`, and `peers` without needing `swarm` mode. Normal orchestrated turns also attach the delegate MCP server directly without prepending `PLANNER_NOTE` (swarm turns still prepend `SWARM_PLANNER_NOTE`).
 - **Usage-limit cooldowns now lift when fresh plan usage shows headroom.** Previously, once a provider hit a 429 usage limit and wrote its reset timestamp to `cooldowns.json`, the cooldown stayed active until that timestamp even after a free reset or plan-usage drop. Kael now clears the provider's cooldown (both in memory and on disk, without disturbing other providers) whenever `note_plan` or `/providers refresh` sees all reported windows below 100%.
 - **Claude Opus 5.6 and Sonnet 5.6 can now be routed.** `claude-opus-5-6` (top tier) and `claude-sonnet-5-6` (everyday tier) join the catalog at 5.5's prices. They are ranked by the figures published so far: Intelligence Index 65 and 59, and Opus 5.6's Terminal-Bench 4.1 run (73%, the best in the table). Sonnet 5.6 now leads docs work. Neither has a Coding Agent Index or FrontierSWE figure yet, and missing evidence never helps a model, so the 5.5 models still lead most coding tasks. `kael-claude` keeps switching between the 5.5 models for now. Claude Code also no longer inherits `MAX_THINKING_TOKENS` from your shell, because the 5.6 models refuse requests that turn thinking off.

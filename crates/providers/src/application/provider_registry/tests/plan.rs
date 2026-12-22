@@ -124,3 +124,28 @@ fn a_fetched_codex_reading_older_than_the_noted_one_does_not_hide_it() {
     rt.codex_plan.answered_ms.store(3_000, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(rt.plan_utilization(Codex), Some(0.05));
 }
+
+#[tokio::test]
+async fn refresh_clears_cached_plan_readings_and_persists_empty_store() {
+    let dir = std::env::temp_dir().join(format!("jev-plan-refresh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plan-usage.json");
+    let mut rt = runtime();
+    rt.plan_path = Some(path.clone());
+    rt.note_plan(Claude, PlanUsage::single("five_hour", 0.4, None));
+    *rt.codex_plan.reading.lock().unwrap() = Some(PlanUsage::single("five_hour", 0.3, None));
+    rt.codex_plan.answered_ms.store(5_000, std::sync::atomic::Ordering::Relaxed);
+    *rt.gemini_plan.reading.lock().unwrap() = Some(PlanUsage::single("seven_day", 0.7, None));
+    rt.gemini_third_party_exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(crate::infrastructure::plan_store::load(&path).len(), 1);
+
+    rt.refresh().await;
+
+    assert!(rt.plan.is_empty());
+    assert!(crate::infrastructure::plan_store::load(&path).is_empty());
+    assert_eq!(rt.plan_utilization(Claude), None);
+    assert_eq!(rt.plan_utilization(Codex), None);
+    assert_eq!(rt.plan_utilization(Gemini), None);
+    assert!(!rt.gemini_third_party_exhausted.load(std::sync::atomic::Ordering::Relaxed));
+    let _ = std::fs::remove_dir_all(&dir);
+}

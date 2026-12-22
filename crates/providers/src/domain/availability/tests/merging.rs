@@ -4,8 +4,47 @@ use std::time::Duration;
 
 use super::ready;
 use crate::domain::availability::retry::{merge_late, merge_refresh, retry_candidates, retry_unknown, RETRY_CAP};
-use crate::domain::availability::{avail, capped, Availability, State};
+use crate::domain::availability::{avail, capped, probe_all_reporting, Availability, State};
 use kael_backend::ProviderId;
+
+#[tokio::test]
+async fn probe_all_reporting_streams_as_each_finishes_and_returns_canonical_order() {
+    let fake = |p: ProviderId| async move {
+        let delay_ms = match p {
+            ProviderId::Gemini => 0,
+            ProviderId::Codex => 20,
+            ProviderId::Grok => 30,
+            ProviderId::DeepSeek => 35,
+            ProviderId::Oathbreaker => 40,
+            ProviderId::NanoGpt => 45,
+            ProviderId::Claude => 70,
+            ProviderId::Uncensored => 0,
+        };
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        ready(p, None)
+    };
+    let mut streamed = Vec::new();
+    let results = probe_all_reporting(fake, |a| streamed.push(a.provider)).await;
+
+    let canonical = [
+        ProviderId::Claude,
+        ProviderId::DeepSeek,
+        ProviderId::Codex,
+        ProviderId::Gemini,
+        ProviderId::Grok,
+        ProviderId::Oathbreaker,
+        ProviderId::NanoGpt,
+    ];
+    let returned: Vec<ProviderId> = results.iter().map(|a| a.provider).collect();
+    assert_eq!(returned, canonical, "returned list must preserve exact canonical order");
+    assert_eq!(streamed.len(), canonical.len());
+
+    let pos = |p: ProviderId| streamed.iter().position(|&x| x == p).expect("provider streamed");
+    assert!(pos(ProviderId::Gemini) < pos(ProviderId::Codex), "faster provider reports before slower: {streamed:?}");
+    assert!(pos(ProviderId::Codex) < pos(ProviderId::Claude), "faster provider reports before slowest: {streamed:?}");
+}
 
 #[tokio::test]
 async fn slow_probe_becomes_unknown() {

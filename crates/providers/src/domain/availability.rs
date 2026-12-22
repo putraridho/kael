@@ -108,6 +108,33 @@ where
     vec![claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt]
 }
 
+/// Probe every provider concurrently under [`PROBE_CAP`], calling `on_done` the instant each
+/// provider finishes while preserving canonical [`kael_shared::ALL_PROVIDERS`] order in the
+/// returned list.
+pub async fn probe_all_reporting<P, Fut>(probe: P, mut on_done: impl FnMut(&Availability)) -> Vec<Availability>
+where
+    P: Fn(ProviderId) -> Fut,
+    Fut: Future<Output = Availability> + Send + 'static,
+{
+    let mut running = tokio::task::JoinSet::new();
+    for (index, provider) in kael_shared::ALL_PROVIDERS.into_iter().enumerate() {
+        let fut = probe(provider);
+        running.spawn(async move { (index, capped(PROBE_CAP, provider, fut).await) });
+    }
+    let mut slots: [Option<Availability>; kael_shared::ALL_PROVIDERS.len()] = std::array::from_fn(|_| None);
+    while let Some(joined) = running.join_next().await {
+        if let Ok((index, answer)) = joined {
+            on_done(&answer);
+            slots[index] = Some(answer);
+        }
+    }
+    kael_shared::ALL_PROVIDERS
+        .into_iter()
+        .zip(slots)
+        .map(|(provider, slot)| slot.unwrap_or_else(|| avail(provider, State::Unknown, "probe task failed")))
+        .collect()
+}
+
 /// Run one probe under `cap`. A probe that hangs must not delay startup, and "could
 /// not tell" is safe: Unknown is not Ready, so nothing is routed there.
 pub(super) async fn capped(cap: Duration, provider: ProviderId, probe: impl Future<Output = Availability>) -> Availability {

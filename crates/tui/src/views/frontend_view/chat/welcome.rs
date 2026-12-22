@@ -36,10 +36,9 @@ pub(super) fn welcome_rows(width: usize, last: Option<&(String, String)>, style:
     rows.into_iter().map(|r| if r.is_empty() { r } else { truncate_to_width(&format!("{pad}{r}"), width) }).collect()
 }
 
-/// `rows` (the pane, its `used` newest rows at the bottom) with the welcome set into its top,
+/// `rows` (the pane, its `used` newest rows at the bottom) with `block` set into its top,
 /// when it fits above them with a blank row between; otherwise `rows` as they were.
-pub(super) fn over(mut rows: Vec<String>, used: usize, width: usize, last: Option<&(String, String)>, style: Style) -> Vec<String> {
-    let block = welcome_rows(width, last, style);
+pub(super) fn place(mut rows: Vec<String>, used: usize, block: Vec<String>) -> Vec<String> {
     let free = rows.len().saturating_sub(used);
     if free < block.len() + 1 {
         return rows;

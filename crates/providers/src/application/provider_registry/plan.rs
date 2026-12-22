@@ -56,6 +56,12 @@ impl PlanSlot {
         let reading = self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         reading.clone().map(|plan| (plan, self.answered_ms.load(std::sync::atomic::Ordering::Relaxed)))
     }
+
+    fn clear(&mut self) {
+        *self.reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.answered_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.asked_ms = None;
+    }
 }
 
 /// What to do with Codex's plan readings at `now_ms`: the newest of the background fetch's
@@ -83,6 +89,19 @@ fn store_credit(slot: &std::sync::Mutex<HashMap<ProviderId, CreditReading>>, pro
 }
 
 impl Runtime {
+    /// Clear cached plan readings and background quota fetch throttles, persisting the empty
+    /// map to `plan_path` so stale readings do not survive `/providers refresh`.
+    pub(super) fn clear_plans(&mut self) {
+        self.plan.clear();
+        if let Some(path) = &self.plan_path {
+            self.host.save_plans(path, &self.plan);
+        }
+        self.codex_plan.clear();
+        self.codex_noted_ms = 0;
+        self.gemini_plan.clear();
+        self.gemini_third_party_exhausted.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Codex reports its limits in its session files and through `codex app-server`. The newest
     /// reading counts; one older than a few minutes is asked again in the background (see
     /// [`codex_reading_choice`]). Skipped when Codex is pointed at a non-native controller
