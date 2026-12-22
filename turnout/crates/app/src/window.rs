@@ -216,6 +216,8 @@ pub struct Workspace {
     pub(crate) diffs_asked: u64,
     /// Files whose whole diff is showing.
     pub(crate) diff_open: HashSet<String>,
+    /// The file whose diff the changes view scrolls to once the diff is read again.
+    pub(crate) diff_target: Option<String>,
     /// Each turn's answer read as blocks, kept between frames.
     pub(crate) answers: RefCell<crate::answers::Answers>,
     /// What is known of files on disk, read off the UI thread.
@@ -398,6 +400,7 @@ impl Workspace {
             diffs: None,
             diffs_asked: 0,
             diff_open: HashSet::new(),
+            diff_target: None,
             answers: RefCell::default(),
             files: crate::file_facts::FileFacts::default(),
             web_images: HashMap::new(),

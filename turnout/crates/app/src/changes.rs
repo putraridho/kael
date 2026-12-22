@@ -4,6 +4,7 @@
 use gpui::{div, prelude::*, px, Context, Div, Hsla};
 use turnout_core::application::{Canned, Command};
 use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
+use turnout_core::domain::paths::relative;
 use turnout_core::infrastructure::diff::{diffs, Diffs};
 
 use crate::icon::Icon;
@@ -21,6 +22,15 @@ fn commit_label(n: usize) -> String {
 
 /// Lines shown per file before "Show N more lines".
 const FIRST_LINES: usize = 40;
+
+/// Where `path`'s diff is among the changes view's scrolled items: the diffs follow the
+/// notice, when one shows.
+fn diff_item(notice: bool, diffs: &[FileDiff], path: &str) -> Option<usize> {
+    diffs
+        .iter()
+        .position(|d| d.path == path)
+        .map(|i| i + usize::from(notice))
+}
 
 impl Workspace {
     /// Opens the changes view and reads the diff from git again.
@@ -49,6 +59,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if this.diffs_asked == asked {
                     this.diffs = Some(found);
+                    this.scroll_to_diff_target();
                     cx.notify();
                 }
             });
@@ -56,44 +67,64 @@ impl Workspace {
         .detach();
     }
 
-    /// A file chip or an edit step was clicked: the changes view, that file's diff in full.
+    /// A file chip, an edit step or a Details file row was clicked: the changes view, that
+    /// file's diff in full and scrolled to once the diff is read again.
     pub(crate) fn show_file_changes(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.diff_open.insert(path.to_owned());
+        // The diff names files relative to the folder; a turn's edits may name them in full.
+        let path = relative(&self.session.folder, path);
+        self.diff_open.insert(path.clone());
+        self.diff_target = Some(path);
         self.show_changes(cx);
+    }
+
+    /// Where `path`'s diff is among the changes view's scrolled items, when it shows one.
+    fn diff_item(&self, path: &str) -> Option<usize> {
+        match &self.diffs {
+            Some(Diffs::Files(d)) => diff_item(self.notice.is_some(), d, path),
+            _ => None,
+        }
+    }
+
+    /// Scrolls the changes view to the file asked for with [`Self::show_file_changes`].
+    fn scroll_to_diff_target(&mut self) {
+        if let Some(i) = self.diff_target.take().and_then(|p| self.diff_item(&p)) {
+            self.changes_scroll.scroll_to_top_of_item(i);
+        }
     }
 
     pub(crate) fn changes(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
         let files = self.changed_files();
         let busy = self.session.busy();
         let who = self.asker();
-        let head = div()
+        // In a narrow window the buttons go under the title as one row, rather than squeezing
+        // the title until "Changes" breaks inside the word.
+        // Grows from its own width (not from nothing, as `flex_1` would), so the row wraps
+        // the buttons once title and buttons no longer fit side by side.
+        let title = div()
             .flex()
-            .items_center()
-            .gap(t.len(10.0))
-            .px(t.len(32.0))
-            .py(t.len(18.0))
-            .border_b_1()
-            .border_color(Palette::line())
+            .flex_col()
+            .flex_grow(1.0)
+            .min_w_0()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_family(face::SERIF)
-                            .text_size(t.headline())
-                            .line_height(gpui::relative(1.2))
-                            .child("Changes"),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.small())
-                            .text_color(Palette::muted())
-                            .child(format!("Made by {who} in this session")),
-                    ),
+                    .whitespace_nowrap()
+                    .font_family(face::SERIF)
+                    .text_size(t.headline())
+                    .line_height(gpui::relative(1.2))
+                    .child("Changes"),
             )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(format!("Made by {who} in this session")),
+            );
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t.len(10.0))
             .child(
                 Button::new("back", "Back")
                     .icon(Icon::ArrowLeft)
@@ -145,6 +176,17 @@ impl Workspace {
                         this.ask_canned(Canned::Commit, cx);
                     })),
             );
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t.len(10.0))
+            .px(t.len(32.0))
+            .py(t.len(18.0))
+            .border_b_1()
+            .border_color(Palette::line())
+            .child(title)
+            .child(buttons);
         let mut body = div()
             .flex()
             .flex_col()
@@ -154,6 +196,7 @@ impl Workspace {
         if let Some(n) = self.notice.clone() {
             body = body.child(
                 div()
+                    .flex_none()
                     .text_size(t.small())
                     .text_color(Palette::text2())
                     .child(n),
@@ -187,6 +230,7 @@ impl Workspace {
                     body = body.child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(t.len(10.0))
                             .h(t.len(36.0))
@@ -220,6 +264,9 @@ impl Workspace {
                 }
             }
         }
+        // The list scrolls; its children keep their full height (`flex_none`) instead of
+        // shrinking to fit it, so a long diff and the files after it are scrolled to, not cut.
+        // Each child is one item of `changes_scroll`, which the files pane scrolls to.
         div()
             .flex()
             .flex_col()
@@ -294,6 +341,7 @@ impl Workspace {
         let mut card = div()
             .flex()
             .flex_col()
+            .flex_none()
             .rounded(Radius::CARD)
             .overflow_hidden()
             .border_1()
@@ -339,10 +387,8 @@ impl Workspace {
         width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // A row brings its file's diff into view, when there are diffs to show: they follow the
-        // notice, if one shows, in the changes view's list.
+        // A row brings its file's diff into view, when there are diffs to show.
         let diffs_shown = matches!(&self.diffs, Some(Diffs::Files(d)) if !d.is_empty());
-        let first_diff = usize::from(self.notice.is_some());
         let files: Vec<(String, bool, u32, u32)> = match &self.diffs {
             Some(Diffs::Files(d)) => d
                 .iter()
@@ -360,6 +406,7 @@ impl Workspace {
                 Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
                 None => (String::new(), path.clone()),
             };
+            let row_path = path.clone();
             list = list.child(
                 div()
                     .id(("changed-file", i))
@@ -367,7 +414,9 @@ impl Workspace {
                         d.cursor_pointer()
                             .hover(|s| s.bg(Palette::hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.changes_scroll.scroll_to_top_of_item(first_diff + i);
+                                if let Some(item) = this.diff_item(&row_path) {
+                                    this.changes_scroll.scroll_to_top_of_item(item);
+                                }
                                 cx.notify();
                             }))
                     })
@@ -531,4 +580,30 @@ fn open_in_editor(path: &std::path::Path) {
         std::process::Command::new("xdg-open")
     };
     let _ = cmd.arg(path).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str) -> FileDiff {
+        FileDiff {
+            path: path.into(),
+            ..FileDiff::default()
+        }
+    }
+
+    #[test]
+    fn a_file_scrolls_to_its_own_diff_after_the_notice() {
+        let diffs = [file("a.txt"), file("src/new.txt")];
+        assert_eq!(diff_item(false, &diffs, "src/new.txt"), Some(1));
+        assert_eq!(diff_item(true, &diffs, "src/new.txt"), Some(2), "the notice comes first");
+        assert_eq!(diff_item(false, &diffs, "gone.txt"), None);
+    }
+
+    #[test]
+    fn the_commit_button_counts_files() {
+        assert_eq!(commit_label(1), "Commit 1 file");
+        assert_eq!(commit_label(3), "Commit 3 files");
+    }
 }
