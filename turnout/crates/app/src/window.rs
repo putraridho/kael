@@ -21,7 +21,8 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
-use turnout_core::domain::transcript::{reveal_step, TurnEvent};
+use turnout_core::domain::reveal::Reveal;
+use turnout_core::domain::transcript::TurnEvent;
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::drafts::Slot;
@@ -282,8 +283,8 @@ pub struct Workspace {
     watched: Option<(usize, u64)>,
     /// Whether the computer asks for less motion (see [`Motion::System`]).
     system_still: bool,
-    /// How much of the last turn's answer shows while it comes in: its turn and the bytes.
-    pub(crate) reveal: Option<(usize, usize)>,
+    /// How much of the last turn's answer shows while it comes in.
+    pub(crate) reveal: Option<Reveal>,
     /// The step running now (its turn and index) and since when: the steps header names it only
     /// once it has run a moment, so a step that starts and ends in a frame doesn't flash.
     step_since: Option<(usize, usize, std::time::Instant)>,
@@ -801,37 +802,38 @@ impl Workspace {
             }
         }
         let still = crate::theme::still();
-        // Show a bit more of the answer coming in (all of it at once with motion reduced).
-        self.reveal = match self.session.turns.len().checked_sub(1) {
-            Some(last) if !still => {
-                let answer = &self.session.turns[last].answer;
-                let shown = match self.reveal {
-                    Some((turn, shown)) if turn == last => shown,
-                    _ if self.session.turns[last].running() => 0,
-                    _ => answer.len(),
-                };
-                if shown < answer.len() {
-                    window.request_animation_frame();
-                }
-                Some((last, reveal_step(answer, shown)))
-            }
-            _ => None,
-        };
         // A move goes by the time since the last frame, in 60ths of a second; one that starts
         // after a quiet while counts as one frame.
         let now = std::time::Instant::now();
         let gone = self.drawn.map_or(0.0, |at| (now - at).as_secs_f32() * 60.0);
         self.drawn = Some(now);
-        let ease = (!still).then_some(if gone > 12.0 { 1.0 } else { gone.max(0.1) });
+        let frames = if gone > 12.0 { 1.0 } else { gone.max(0.1) };
+        let ease = (!still).then_some(frames);
+        // Show a bit more of the answer coming in (all of it at once with motion reduced).
+        self.reveal = match self.session.turns.len().checked_sub(1) {
+            Some(last) if !still => {
+                let turn = &self.session.turns[last];
+                let mut reveal = match self.reveal {
+                    Some(reveal) if reveal.turn == last => reveal,
+                    _ if turn.running() => Reveal::new(last, 0),
+                    _ => Reveal::new(last, turn.answer.len()),
+                };
+                if reveal.step(&turn.answer, frames, !turn.running()) {
+                    window.request_animation_frame();
+                }
+                Some(reveal)
+            }
+            _ => None,
+        };
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
         // While an answer comes in, let 30% of the view fill below it before moving
         // (see `crate::follow`); a card waiting on the person is followed at once.
-        let showing = self.reveal.is_some_and(|(turn, shown)| {
+        let showing = self.reveal.is_some_and(|r| {
             self.session
                 .turns
-                .get(turn)
-                .is_some_and(|t| shown < t.answer.len())
+                .get(r.turn)
+                .is_some_and(|t| r.shown < t.answer.len())
         });
         let streaming = (showing || self.session.turns.last().is_some_and(|t| t.running()))
             && self.session.approval.is_none()
@@ -1032,8 +1034,8 @@ impl Workspace {
             let last = self.session.turns.len().checked_sub(1);
             let shown = self
                 .reveal
-                .filter(|(turn, _)| Some(*turn) == last)
-                .map(|(_, at)| at);
+                .filter(|r| Some(r.turn) == last)
+                .map(|r| r.shown);
             self.session.stop(shown);
             self.host.send(Command::Stop);
             cx.notify();

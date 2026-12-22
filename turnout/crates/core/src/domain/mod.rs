@@ -9,6 +9,7 @@ pub mod form;
 pub mod motion;
 pub mod palette;
 pub mod paths;
+pub mod reveal;
 pub mod session;
 pub mod team;
 pub mod transcript;

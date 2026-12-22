@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{div, prelude::*, px, Div, Pixels};
-use turnout_core::domain::motion::{Glide, Pace, Roll};
+use turnout_core::domain::motion::{Glide, Ink, Pace, Roll};
 
 /// A piece of a turn that can open and close or change its words, by the turn's place in the
 /// session and, for a step or a note, its place in the turn.
@@ -67,6 +67,12 @@ pub(crate) struct Words {
     pub(crate) rest: String,
 }
 
+/// A text of an answer: the kind of text it is and its place among them.
+pub(crate) type TextId = (&'static str, usize);
+
+/// Stretches of a text still fading in, each with how much of it shows.
+pub(crate) type Fading = Vec<(std::ops::Range<usize>, f32)>;
+
 /// How much of a piece shows this frame.
 pub(crate) struct Shown {
     amount: f32,
@@ -83,6 +89,8 @@ pub(crate) struct Moving {
     began: Instant,
     folds: HashMap<Piece, Fold>,
     lines: HashMap<Piece, Roll<Words>>,
+    /// The texts of the answer coming in, by the id each is drawn with.
+    inks: HashMap<TextId, Ink>,
     /// Whether something drawn this frame has further to go.
     more: bool,
 }
@@ -93,6 +101,7 @@ impl Default for Moving {
             began: Instant::now(),
             folds: HashMap::new(),
             lines: HashMap::new(),
+            inks: HashMap::new(),
             more: false,
         }
     }
@@ -201,6 +210,39 @@ impl Moving {
         }
     }
 
+    /// The stretches of `text`, drawn with `id`, that are still fading in.
+    pub(crate) fn fading(&mut self, id: TextId, text: &str) -> Fading {
+        if crate::theme::still() {
+            self.inks.remove(&id);
+            return Fading::new();
+        }
+        let now = self.now();
+        let ink = self.inks.entry(id).or_default();
+        ink.grow(text.len(), now);
+        let mut fading = ink.fading(now);
+        self.more |= !fading.is_empty();
+        // Closing a marker can change the letters before a stretch's edge.
+        let edge = |mut at: usize| {
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        for (stretch, _) in &mut fading {
+            *stretch = edge(stretch.start)..edge(stretch.end);
+        }
+        fading.retain(|(stretch, _)| !stretch.is_empty());
+        fading
+    }
+
+    /// How much of block `id` of the answer coming in shows: its box, its marker or its rule
+    /// fades in once, when its first words do.
+    pub(crate) fn block(&mut self, id: usize) -> f32 {
+        self.fading(("block", id), " ")
+            .first()
+            .map_or(1.0, |(_, shows)| *shows)
+    }
+
     /// Whether something drawn since the last call has further to go: ask for another frame.
     pub(crate) fn take_more(&mut self) -> bool {
         std::mem::take(&mut self.more)
@@ -210,6 +252,7 @@ impl Moving {
     pub(crate) fn forget_from(&mut self, turn: usize) {
         self.folds.retain(|piece, _| piece.turn() < turn);
         self.lines.retain(|piece, _| piece.turn() < turn);
+        self.inks.clear();
     }
 }
 

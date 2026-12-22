@@ -63,6 +63,11 @@ impl Pace {
         ms: 450,
         curve: Curve::new(0.34, 1.3, 0.64, 1.0),
     };
+    /// New words of an answer fading in.
+    pub const FADE: Pace = Pace {
+        ms: 400,
+        curve: Curve::new(0.0, 0.0, 0.58, 1.0),
+    };
     /// Words on a line rolling over to the next ones.
     pub const ROLL: Pace = Pace {
         ms: 200,
@@ -127,6 +132,51 @@ impl Glide {
     /// Whether the value has further to go at `now`.
     pub fn moving(&self, now: u64) -> bool {
         self.from != self.to && !self.pace.over(now.saturating_sub(self.since))
+    }
+}
+
+/// When each stretch of a growing text came in, so it fades in once, by its own age: a pause in
+/// the text leaves nothing half faded.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Ink {
+    /// Each stretch still fading: where it ends and when it came in, oldest first.
+    fresh: Vec<(usize, u64)>,
+    /// How much from the start is all the way there.
+    solid: usize,
+}
+
+impl Ink {
+    /// Notes that the text is `len` bytes long at `now`.
+    pub fn grow(&mut self, len: usize, now: u64) {
+        while self.fresh.last().is_some_and(|(end, _)| *end > len) {
+            self.fresh.pop();
+        }
+        self.solid = self.solid.min(len);
+        let end = self.fresh.last().map_or(self.solid, |(end, _)| *end);
+        if len > end {
+            self.fresh.push((len, now));
+        }
+        let old = self
+            .fresh
+            .iter()
+            .take_while(|(_, came)| Pace::FADE.over(now.saturating_sub(*came)))
+            .count();
+        if let Some((end, _)) = self.fresh.drain(..old).next_back() {
+            self.solid = end;
+        }
+    }
+
+    /// The stretches still fading at `now`, each with how much of it shows, 0 to 1.
+    pub fn fading(&self, now: u64) -> Vec<(std::ops::Range<usize>, f32)> {
+        let mut from = self.solid;
+        self.fresh
+            .iter()
+            .map(|&(end, came)| {
+                let stretch = from..end;
+                from = end;
+                (stretch, Pace::FADE.at(now.saturating_sub(came)))
+            })
+            .collect()
     }
 }
 
@@ -294,6 +344,32 @@ mod tests {
         g.finish();
         assert_eq!(g.at(1001), 1.0);
         assert!(!g.moving(1001));
+    }
+
+    #[test]
+    fn new_text_fades_in_once_by_its_age() {
+        let mut ink = Ink::default();
+        ink.grow(5, 1000);
+        ink.grow(9, 1100);
+        let fading = ink.fading(1200);
+        assert_eq!(fading.len(), 2);
+        assert_eq!((fading[0].0.clone(), fading[1].0.clone()), (0..5, 5..9));
+        assert!(fading[0].1 > fading[1].1, "the older stretch is further along");
+        ink.grow(9, 1450);
+        assert_eq!(ink.fading(1450).len(), 1);
+        ink.grow(9, 1500);
+        assert!(ink.fading(1500).is_empty(), "no text comes in, and all of it is there");
+    }
+
+    #[test]
+    fn text_that_gets_shorter_never_fades_again() {
+        let mut ink = Ink::default();
+        ink.grow(9, 1000);
+        ink.grow(9, 1400);
+        ink.grow(4, 1500);
+        assert!(ink.fading(1500).is_empty());
+        ink.grow(6, 1600);
+        assert_eq!(ink.fading(1600), vec![(4..6, 0.0)]);
     }
 
     #[test]

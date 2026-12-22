@@ -321,7 +321,7 @@ impl Workspace {
                             .text_color(Palette::muted())
                             .child("Preview"),
                     )
-                    .child(crate::conversation::styled(&preview, false)),
+                    .child(crate::conversation::styled(&preview)),
             )
             .child(div().my(t.len(8.0)).h(px(1.0)).bg(Palette::line()))
             .child(choice(
@@ -600,7 +600,6 @@ fn whats_new(t: Type) -> impl IntoElement {
                         .text_color(Palette::text2())
                         .child(crate::conversation::styled(
                             &crate::prose::inline(&r.summary),
-                            false,
                         )),
                 ),
         );

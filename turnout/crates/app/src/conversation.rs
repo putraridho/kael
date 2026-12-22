@@ -530,8 +530,8 @@ impl Workspace {
 
         // The answer, shown a little more each frame while it comes in.
         let (answer, revealing) = match self.reveal {
-            Some((i, shown)) if i == index && shown < turn.answer.len() => {
-                (turn.answer.get(..shown).unwrap_or(&turn.answer), true)
+            Some(r) if r.turn == index && r.shown < turn.answer.len() => {
+                (turn.answer.get(..r.shown).unwrap_or(&turn.answer), true)
             }
             _ => (turn.answer.as_str(), false),
         };
@@ -1476,11 +1476,11 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
         .child(counts(added, removed, t))
 }
 
-/// A line of the answer: code in the mono face on a chip, bold in the medium weight, and when
-/// `cursor` is set on the line the answer is still writing: its newest letters fade in. No caret
-/// block follows the words, since one hopping along a line many times a second reads as flicker.
-pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
-    styled_link(line, cursor, None)
+/// A line of the answer: code in the mono face on a chip, bold in the medium weight. No caret
+/// block follows the words as they come in, since one hopping along a line many times a second
+/// reads as flicker.
+pub(crate) fn styled(line: &Line) -> StyledText {
+    styled_link(line, &[], None)
 }
 
 thread_local! {
@@ -1489,23 +1489,48 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// [`styled`], with the link at `hot` (its place among the line's links) underlined in the
+/// Lets only `shows` (0 to 1) of a stretch's words, chip and lines through.
+fn fade(style: &mut HighlightStyle, shows: f32) {
+    style.fade_out = Some(1.0 - shows);
+    if let Some(chip) = &mut style.background_color {
+        chip.a *= shows;
+    }
+    let lines = [
+        style.underline.as_mut().and_then(|u| u.color.as_mut()),
+        style.strikethrough.as_mut().and_then(|s| s.color.as_mut()),
+    ];
+    for color in lines.into_iter().flatten() {
+        color.a *= shows;
+    }
+}
+
+/// Text that comes in without marks, as code does, its newest words fading in.
+fn fading_text(text: &str, fading: &[(std::ops::Range<usize>, f32)]) -> StyledText {
+    StyledText::new(SharedString::from(text.to_owned())).with_highlights(fading.iter().map(
+        |(stretch, shows)| {
+            let mut style = HighlightStyle::default();
+            fade(&mut style, *shows);
+            (stretch.clone(), style)
+        },
+    ))
+}
+
+/// [`styled`], with the stretches in `fading` showing as much as they say, and the link at `hot` (its place among the line's links) underlined in the
 /// text colour, as a link under the pointer is.
-fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
+fn styled_link(
+    line: &Line,
+    fading: &[(std::ops::Range<usize>, f32)],
+    hot: Option<usize>,
+) -> StyledText {
     let hot = hot.and_then(|i| line.links.get(i)).map(|(r, _)| r.clone());
     let text = line.text.clone();
     // Marks can overlap (a link inside bold), so cut the text at every mark edge and give each
     // piece the styles of all the marks that cover it.
-    let fade = if cursor && !crate::theme::still() {
-        crate::prose::fading_tail(&line.text)
-    } else {
-        Vec::new()
-    };
     let mut edges: Vec<usize> = line
         .marks
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
-        .chain(fade.iter().flat_map(|(r, _)| [r.start, r.end]))
+        .chain(fading.iter().flat_map(|(r, _)| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
     edges.dedup();
@@ -1549,12 +1574,11 @@ fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
                 }
             }
         }
-        if let Some((_, alpha)) = fade
+        if let Some((_, shows)) = fading
             .iter()
             .find(|(r, _)| r.start <= piece.start && piece.end <= r.end)
         {
-            let base: gpui::Hsla = style.color.unwrap_or_else(|| Palette::text().into());
-            style.color = Some(base.alpha(*alpha));
+            fade(&mut style, *shows);
             covered = true;
         }
         if covered {
@@ -1580,18 +1604,23 @@ impl Workspace {
         &self,
         id: (&'static str, usize),
         line: &Line,
-        cursor: bool,
+        live: bool,
         t: Type,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let fading = if live {
+            self.moving.borrow_mut().fading(id, &line.text)
+        } else {
+            Vec::new()
+        };
         if line.links.is_empty() && line.pictures.is_empty() {
-            return styled(line, cursor).into_any_element();
+            return styled_link(line, &fading, None).into_any_element();
         }
         let hot = HOVERED_LINK
             .with(std::cell::Cell::get)
             .filter(|(name, at, _)| (*name, *at) == id)
             .map(|(_, _, link)| link);
-        let text = styled_link(line, cursor, hot);
+        let text = styled_link(line, &fading, hot);
         let spans: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
         let ranges: Vec<_> = line
             .links
@@ -1759,29 +1788,32 @@ impl Workspace {
             .answers
             .borrow_mut()
             .blocks(turn_index, text, streaming);
-        let last = blocks.len().saturating_sub(1);
-        let caret_inline =
-            streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item { .. }));
+        let live = self.first(turn_index) == First::Grow;
         let base = turn_index.saturating_mul(10_000);
         for (i, block) in blocks.iter().enumerate() {
-            let cursor = caret_inline && i == last;
             let bid = base + i;
+            let shows = if live {
+                self.moving.borrow_mut().block(bid)
+            } else {
+                1.0
+            };
             col = col.child(match block {
-                Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, cursor, t, cx)),
+                Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, live, t, cx)),
                 Block::Heading { level, line } => div()
                     .min_w_0()
                     .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
                     .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.prose_el(("prose", bid), line, false, t, cx)),
+                    .child(self.prose_el(("prose", bid), line, live, t, cx)),
                 Block::Quote(line) => div()
                     .min_w_0()
+                    .opacity(shows)
                     .pl(t.len(12.0))
                     .border_l_2()
                     .border_color(Palette::line())
                     .text_color(Palette::text2())
-                    .child(self.prose_el(("prose", bid), line, false, t, cx)),
-                Block::Rule => div().h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
+                    .child(self.prose_el(("prose", bid), line, live, t, cx)),
+                Block::Rule => div().opacity(shows).h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
                 Block::Item {
                     depth,
                     marker,
@@ -1795,6 +1827,7 @@ impl Workspace {
                         div()
                             .flex_none()
                             .min_w(t.len(12.0))
+                            .opacity(shows)
                             .text_color(Palette::muted())
                             .child(marker.clone()),
                     )
@@ -1802,16 +1835,24 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.prose_el(("prose", bid), line, cursor, t, cx)),
+                            .child(self.prose_el(("prose", bid), line, live, t, cx)),
                     ),
                 Block::Code(code) => {
+                    // A line break that came in before its next line adds no empty line yet.
+                    let code = if streaming { code.trim_end() } else { code };
                     // A Copy button in the corner shows while the pointer is over the block.
                     let group = SharedString::from(format!("code-{bid}"));
-                    let copy = code.clone();
+                    let copy = code.to_owned();
+                    let fading = if live {
+                        self.moving.borrow_mut().fading(("code", bid), code)
+                    } else {
+                        Vec::new()
+                    };
                     div()
                         .group(group.clone())
                         .relative()
                         .min_w_0()
+                        .opacity(shows)
                         .px(t.len(14.0))
                         .py(t.len(10.0))
                         .rounded(Radius::CONTROL)
@@ -1821,7 +1862,7 @@ impl Workspace {
                         .font_family(face::MONO)
                         .text_size(t.mono())
                         .text_color(Palette::text2())
-                        .child(code.clone())
+                        .child(fading_text(code, &fading))
                         .child(
                             div()
                                 .absolute()
@@ -1868,13 +1909,14 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(Palette::text())
                                 .when_some(cell, |d, line| {
-                                    d.child(self.prose_el(("th", bid * 64 + c), line, false, t, cx))
+                                    d.child(self.prose_el(("th", bid * 64 + c), line, live, t, cx))
                                 }),
                         );
                     }
                     let mut table = div()
                         .flex()
                         .flex_col()
+                        .opacity(shows)
                         .min_w_0()
                         .rounded(Radius::CONTROL)
                         .border_1()
@@ -1900,7 +1942,7 @@ impl Workspace {
                                         d.child(self.prose_el(
                                             ("td", (bid * 64 + ri) * 32 + c),
                                             line,
-                                            false,
+                                            live,
                                             t,
                                             cx,
                                         ))
