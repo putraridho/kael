@@ -11,7 +11,7 @@ const NAMING_TIERS: [Tier; 2] = [Tier::Light, Tier::Everyday];
 
 /// The models to try for a session name, in order: every usable model of the light tier, then of
 /// the everyday tier, each tier best measured first. `admitted` is the caller's last word on a
-/// model (privacy, budget, billing).
+/// model (privacy, billing).
 pub fn naming_candidates(usable: &Usable, admitted: impl Fn(&ModelSpec) -> bool) -> Vec<&'static ModelSpec> {
     NAMING_TIERS.into_iter().flat_map(tier_ladder).filter(|spec| usable.contains(spec) && admitted(spec)).collect()
 }

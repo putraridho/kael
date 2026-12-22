@@ -13,7 +13,6 @@ use kael_approval::domain::always_plan::{Offer, Settled};
 use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
 use crate::domain::failover::{Failover, NoRouteInfo};
 use crate::domain::route_facts::RouteFacts;
-use crate::domain::usage_ledger::Book;
 
 /// Whether a steered message should still be sent when the turn comes to take it.
 pub type SteerFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -221,20 +220,6 @@ pub trait PrivacyAudit: std::fmt::Debug + Send + Sync {
     fn tail(&self, path: &Path, count: usize) -> Vec<crate::domain::privacy::audit::AuditRecord>;
 }
 
-/// The usage ledger file in the state folder.
-pub const USAGE_LEDGER_FILE: &str = "usage-ledger.json";
-
-/// Where the usage of every process of a session is kept (see [`crate::domain::usage_ledger`]).
-/// Real: `turn::infrastructure::usage_ledger_file::FileUsageLedger`; tests may use the in-memory one.
-pub trait UsageLedger: std::fmt::Debug + Send + Sync {
-    /// Run `change` on the ledger at `path` as one step no other handle (thread or process) can
-    /// interleave with: it sees the latest state and what it leaves is what the next one sees.
-    /// `false` when the ledger could not be read or written, and then `change` may not have run.
-    fn transact(&self, path: &Path, change: &mut dyn FnMut(&mut Book)) -> bool;
-    /// The current state without changing it; `None` when it cannot be read.
-    fn read(&self, path: &Path) -> Option<Book>;
-}
-
 /// The configured MCP servers of a folder and the providers whose config lists each.
 pub type McpDiscovery = Box<dyn Fn(&Path) -> Vec<crate::domain::mcp_access::McpAccess> + Send + Sync>;
 
@@ -257,8 +242,4 @@ pub struct Adapters {
     pub remembered_rules: Arc<dyn kael_approval::application::ports::RememberedRules>,
     /// Where the privacy audit log is written.
     pub privacy_audit: Arc<dyn PrivacyAudit>,
-    /// Where session usage is shared with the workers' processes.
-    pub usage_ledger: Arc<dyn UsageLedger>,
-    /// Whether another process is still running (reservations of dead ones are reaped).
-    pub liveness: Arc<dyn kael_orchestration::application::ports::Liveness>,
 }

@@ -54,7 +54,6 @@ fn new_session_and_context_commands() {
     assert_eq!(parse("/effort High"), Command::Effort(Some(kael_turn::domain::effort::EffortSetting::Fixed(kael_backend::Effort::High))));
     assert!(matches!(parse("/effort max"), Command::Invalid(m) if m.contains("usage: /effort")));
     assert!(matches!(parse("/effort low now"), Command::Invalid(_)));
-    assert_eq!(parse("/budget usd 5"), Command::Guard(GuardCmd::BudgetSet(kael_turn::domain::budget::Cap::Usd(5.0))));
     assert_eq!(parse("/privacy audit"), Command::Guard(GuardCmd::Audit));
     assert!(matches!(parse("/privacy nope"), Command::Invalid(_)));
     assert_eq!(parse("/export"), Command::Export(None));

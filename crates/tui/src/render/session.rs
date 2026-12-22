@@ -22,7 +22,7 @@ const GAP: usize = 3;
 const BAR_CELLS: usize = 64;
 
 /// The report sheets, named in each one's footer.
-const SHEETS: [&str; 7] = ["/context", "/cost", "/status", "/cache", "/budget", "/why", "/config"];
+const SHEETS: [&str; 6] = ["/context", "/cost", "/status", "/cache", "/why", "/config"];
 
 /// A sentence in faint, wrapped to `width`: what an empty sheet says.
 fn faint_prose(text: &str, width: usize, lk: &Look) -> Vec<String> {
@@ -103,14 +103,27 @@ pub struct CostRow {
     pub unreported_turns: usize,
 }
 
-/// `/cost`: a table by model, the total, how full each plan window is, then `extra`
-/// sections (a title and its already-drawn lines). The CLIs run on subscriptions, so the
-/// plan windows are the real cost; tokens show what used them.
+/// The sections under `/cost`'s table: a title and its plain lines, wrapped, since a cut row
+/// would hide the dollars.
+fn cost_sections(sections: &[(String, String)], width: usize, lk: &Look) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (title, text) in sections {
+        lines.push(String::new());
+        lines.push(look::section(title, "", width, lk));
+        lines.extend(crate::render::wrap_to_width(text, width));
+    }
+    lines
+}
+
+/// `/cost`: a table by model, the total, how full each plan window is, then the `extra`
+/// sections. The CLIs run on subscriptions, so the plan windows are the real cost; tokens show
+/// what used them.
 pub fn cost_text(rows: &[CostRow], total: &CostRow, plans: &[(String, String, f64)], extra: &[(String, String)], width: usize, style: Style) -> String {
     let lk = Look::new(style);
     if rows.is_empty() {
         let mut lines = vec![look::menu_top("cost this session", "", width, &lk), String::new()];
         lines.extend(faint_prose("No turns in this session yet.", width, &lk));
+        lines.extend(cost_sections(extra, width, &lk));
         lines.push(String::new());
         lines.extend(same_sheet("/cost", width, &lk));
         return lines.join("\n");
@@ -150,11 +163,7 @@ pub fn cost_text(rows: &[CostRow], total: &CostRow, plans: &[(String, String, f6
             lines.push(truncate_to_width(&format!("{}{}  {} {pct}", pad_to_width(provider, col), g.meter(&lk), lk.secondary(window)), width));
         }
     }
-    for (title, text) in extra {
-        lines.push(String::new());
-        lines.push(look::section(title, "", width, &lk));
-        lines.extend(text.lines().map(|l| truncate_to_width(l, width)));
-    }
+    lines.extend(cost_sections(extra, width, &lk));
     lines.push(String::new());
     lines.extend(same_sheet("/cost", width, &lk));
     lines.join("\n")
@@ -549,14 +558,36 @@ mod tests {
         assert_eq!(l[3], "claude · sonnet       2         45K / 189     88%    14s");
         assert_eq!(l[5], "total                 3         45K / 189     88%    14s", "the total row lines up with the table: {text}");
         assert!(text.contains("PLAN WINDOWS ─") && text.contains("claude  ●●●●○○○○○○  5h 42% used") && text.contains("codex   ●●●●●●●●●○  week 85% used"), "{text}");
-        assert!(text.contains("same sheet: /context /status /cache /budget /why /config") && !text.contains("[esc]"), "{text}");
+        assert!(text.contains("same sheet: /context /status /cache /why /config") && !text.contains("[esc]"), "{text}");
         no_esc(&text);
         fits(&text, 72);
         assert!(cost_text(&rows[..1], &rows[0], &[], &[], 72, OFF).lines().all(|l| !l.starts_with("total")));
-        assert!(cost_text(&[], &CostRow::default(), &[], &[], 72, OFF).contains("No turns"));
+        let resumed = cost_text(&[], &CostRow::default(), &[], &[("this conversation's finished workers".into(), "  codex  plan".into())], 72, OFF);
+        assert!(resumed.contains("No turns") && resumed.contains("FINISHED WORKERS ─") && resumed.contains("\n  codex  plan\n"), "a resumed conversation still shows its workers: {resumed}");
         let painted = cost_text(&rows, &rows[0], &[("codex".into(), "week".into(), 0.85)], &[], 72, ON);
         let decide = crate::render::look_tests::sgr::DECIDE;
         assert!(painted.contains(&format!("{decide}85% used · ◆ low\x1b[0m")) && !painted.contains("85% used\n"), "the high plan is amber and says so: {painted:?}");
+    }
+
+    #[test]
+    fn cost_never_cuts_the_dollars_or_what_is_missing_from_them() {
+        use kael_backend::{Measurement, ProviderId, Usage};
+        use kael_turn::domain::spend::{meter_text, Meter, PriceTable};
+        let prices = PriceTable::parse("deepseek-v4-pro 1 0.1 4").0;
+        let used = Usage { input_tokens: 1_234_567, cached_input_tokens: 345_678, output_tokens: 98_765, ..Usage::default() };
+        let mut meter = Meter::default();
+        meter.record(ProviderId::DeepSeek, "deepseek-v4-pro", &used, &prices);
+        meter.record(ProviderId::DeepSeek, "deepseek-flash", &used, &prices);
+        meter.record(ProviderId::Claude, "claude-fable-5-2", &Usage { measurement: Measurement::Unavailable, ..Usage::default() }, &prices);
+        for width in [110, 72, 40] {
+            let text = cost_text(&[cost_row("deepseek · v4", 2)], &cost_row("total", 2), &[], &[("model attempts".into(), meter_text(&meter))], width, OFF);
+            fits(&text, width);
+            assert!(!text.contains('…') || width == 40, "{text}");
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for said in ["deepseek-v4-pro $1.3185", "deepseek-flash no price set", "claude-fable-5-2 cost unknown", "out 98.8k", "tokens unknown", "Paid use so far: $1.3185+, 2.7m tokens.", "no price in prices.txt are not in the dollars", "Paid totals are incomplete"] {
+                assert!(words.contains(said), "{said} at {width}:\n{text}");
+            }
+        }
     }
 
     #[test]
@@ -677,7 +708,7 @@ mod tests {
         assert!(text.contains("\nmode         edit  /mode, Shift-Tab\n"), "{text}");
         assert!(text.contains("\nJEV_API_KEY  set\n"), "{text}");
         assert!(text.contains("\nhistory  /s/history\n"), "{text}");
-        assert!(text.ends_with("same sheet: /context /cost /status /cache /budget /why"), "{text}");
+        assert!(text.ends_with("same sheet: /context /cost /status /cache /why"), "{text}");
         fits(&text, 72);
     }
 

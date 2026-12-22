@@ -31,7 +31,7 @@ The handshake is instant: providers are looked at on the first call that needs t
 { "mcpServers": { "kael": { "command": "kael-delegate-mcp", "args": ["--dir", "/path/to/project"] } } }
 ```
 
-Workers answer to the privacy policy, routing rules and budget in your state folder and the
+Workers answer to the privacy policy, routing rules and failover policy in your state folder and the
 project, as `kael`'s workers do, and run on your providers' own logins. Your client
 decides whether it asks you before each tool call.
 

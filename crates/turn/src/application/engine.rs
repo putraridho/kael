@@ -72,7 +72,7 @@ pub struct Engine {
     pub runtime: Runtime,
     pub sessions: Sessions,
     pub routing: RoutingState,
-    /// Privacy policy, routing rules, budget, failover policy and the session's meters.
+    /// Privacy policy, routing rules, failover policy and the session's meters.
     pub guards: Guards,
     router: Router,
     pin: Pin,
@@ -94,9 +94,6 @@ pub struct Engine {
     remembered_rules: Arc<dyn kael_approval::application::ports::RememberedRules>,
     /// Where the privacy audit log is written.
     privacy_audit: Arc<dyn crate::application::ports::PrivacyAudit>,
-    /// Where this session's spend is shared with its workers' processes.
-    usage_ledger: Arc<dyn crate::application::ports::UsageLedger>,
-    liveness: Arc<dyn kael_orchestration::application::ports::Liveness>,
     /// Where saved sessions are kept.
     session_store: Arc<dyn SessionStore>,
     idle_timeout: Duration,
@@ -159,8 +156,8 @@ pub struct Engine {
     turn_started_ms: u64,
     /// Where saved sessions live (the state directory); `None` means nothing is saved.
     persist: Option<PathBuf>,
-    /// Where `/budget`, `/privacy` and `/failover` read and save their settings; the state
-    /// directory even for a one-shot that keeps no session.
+    /// Where `/privacy` and `/failover` read and save their settings; the state directory
+    /// even for a one-shot that keeps no session.
     settings: Option<PathBuf>,
     /// The `git status` the privacy check saw for this attempt's catch-ups, reused when the
     /// catch-up is sent so the text checked is the text that leaves.

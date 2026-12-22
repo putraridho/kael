@@ -1,0 +1,33 @@
+name: pr-metadata
+
+# Every pull request names its milestone (AGENTS.md: "set PR metadata"): "Turnout v1" for
+# Turnout, "Next release" for the rest of Kael, or the gate it serves. GitHub never sets one by
+# itself, so this fails a pull request that has none, and passes again as soon as one is set:
+# setting or clearing a milestone re-runs it. It reads only the event, so it checks out nothing
+# and needs no token rights. Pull requests opened by bots (dependency updates) are let through.
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize, ready_for_review, milestoned, demilestoned]
+
+permissions: {}
+
+concurrency:
+  group: pr-metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  milestone:
+    name: milestone set
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: github.event.pull_request.user.type != 'Bot'
+    steps:
+      - name: Require a milestone
+        env:
+          MILESTONE: ${{ github.event.pull_request.milestone.title }}
+        run: |
+          if [ -z "$MILESTONE" ]; then
+            echo "::error title=No milestone::Set this pull request's milestone: 'Turnout v1' for Turnout, 'Next release' for the rest of Kael."
+            exit 1
+          fi
+          echo "Milestone: $MILESTONE"

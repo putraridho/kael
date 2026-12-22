@@ -27,5 +27,4 @@
 
 ## Commands added in 1.0.0
 
-`/profile [name]`, `/commit [hint]`, `/pr [base]`, `/team`, `/audit [n]`, `/history`,
-`/bench`, `/replay [n]`.
+`/profile [name]`, `/team`, `/audit [n]`, `/history`, `/bench`, `/replay [n]`.

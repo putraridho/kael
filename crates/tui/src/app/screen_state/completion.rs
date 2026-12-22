@@ -82,7 +82,8 @@ impl App {
         let Some(item) = m.current().cloned() else { return false };
         let typed = self.editor.before_cursor()[m.from..].to_string();
         let already = typed == item.replacement;
-        if enter && (already || (!m.navigated && !item.replacement.to_lowercase().starts_with(&typed.to_lowercase()))) {
+        let as_typed = !item.replacement.to_lowercase().starts_with(&typed.to_lowercase()) || crate::command::retired::instead_of(&typed).is_some();
+        if enter && (already || (!m.navigated && as_typed)) {
             return true;
         }
         let suffix = match item.then {

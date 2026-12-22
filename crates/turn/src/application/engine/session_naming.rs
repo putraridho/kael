@@ -3,8 +3,8 @@
 //! (the terminal, `-p`, Flashboard, Turnout) gets the same name the same way; a name the person
 //! gives is never replaced.
 //!
-//! The naming call is an ordinary routed request under the session's rules: only usable models
-//! the budget admits, cheapest tier first; the privacy policy decides what may leave and to whom
+//! The naming call is an ordinary routed request under the session's rules: only usable
+//! models, cheapest tier first; the privacy policy decides what may leave and to whom
 //! (secrets blanked, the audit log told); a failure fails over to the next model. It runs in plan
 //! mode with no saved CLI session, so it reads nothing and changes nothing, and it is metered.
 
@@ -96,21 +96,20 @@ impl Engine {
         Naming::Failed(failures.join("; "))
     }
 
-    /// The models that may be asked: usable now, admitted by the budget and the privacy policy
-    /// for this exact text.
+    /// The models that may be asked: usable now, and admitted by the privacy policy for this
+    /// exact text.
     fn naming_candidates(&self, request: &str) -> Vec<&'static ModelSpec> {
         let now = (self.now)();
         let usable = self.runtime.usable(now);
         let allow = self.runtime.allow;
         let turn = TurnFacts { root: &self.dir, prompt: request, catch_ups: &[], task: None, attached: &[], pinned: false, attempts: 0 };
         let verdict = self.guards.verdict(&turn);
-        naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider) && (!self.guards.is_paid(spec.provider, spec.id) || self.guards.may_pay(0)))
+        naming_candidates(&usable, |spec| allow.permits(spec.billing) && verdict.permits(spec.provider))
     }
 
     /// One naming request to `spec`: plan mode, no saved CLI session, secrets blanked and
-    /// audited, metered and held against the budget like any attempt.
+    /// audited and metered like any attempt.
     async fn ask_for_name(&mut self, spec: &'static ModelSpec, request: &str) -> Result<String, String> {
-        let hold = self.guards.hold(spec.provider, spec.id, (request.len() / 4) as u64)?;
         let now = (self.now)();
         let sent = self.guards.outgoing(request, spec.provider, spec.id, now).prompt;
         let mut cli = (self.backend_factory)(spec.provider);
@@ -138,7 +137,7 @@ impl Engine {
             Ok(out) => out.usage,
             Err(e) => e.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
         };
-        self.guards.settle(&hold, spec.provider, spec.id, &usage);
+        self.guards.record_spend(spec.provider, spec.id, &usage);
         let now = (self.now)();
         match result {
             Ok(out) => {

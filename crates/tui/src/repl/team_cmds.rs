@@ -1,12 +1,12 @@
-//! The trust, git, team and insight commands (`/commit`, `/pr`, `/profile`, `/team`,
-//! `/audit`, `/history`, `/bench`, `/health`, `/replay`) and the hooks the turn loop calls for them
-//! (audit lines, the in-flight marker, shared team rules).
+//! The trust, team and insight commands (`/profile`, `/team`, `/audit`, `/history`, `/bench`,
+//! `/health`, `/replay`) and the hooks the turn loop calls for them (audit lines, the in-flight
+//! marker, shared team rules).
 
 use crate::render::Notice;
 use crate::render::provider_health;
 use kael_turn::domain::provider_day;
 use kael_turn::infrastructure::turn_log;
-use crate::repl::session::{Flow, Io, Repl};
+use crate::repl::session::Repl;
 use kael_shared::domain::audit as audit_log;
 use kael_turn::infrastructure::audit;
 use crate::repl::extended_commands::ExtCmd;
@@ -17,7 +17,6 @@ use kael_session::domain::session_log::TurnRecord;
 use kael_turn::application::team_rules as team;
 use kael_turn::application::team_rules::Team;
 use kael_turn::application::bench;
-use crate::repl::gitflow;
 use kael_turn::infrastructure::inflight;
 use kael_session::application::replay;
 use crate::render::look::{self, Look};
@@ -107,16 +106,9 @@ fn team_sheet(t: &Team, file: &str, width: usize, lk: &Look) -> String {
 }
 
 impl Repl {
-    pub(super) async fn trust(&mut self, cmd: ExtCmd, io: &mut Io<'_>) -> Flow {
+    pub(super) fn trust(&mut self, cmd: ExtCmd) {
         let style = self.out_style();
         match cmd {
-            ExtCmd::Commit(hint) if self.console.full_screen() => return self.commit_proposed(hint.as_deref(), io).await,
-            ExtCmd::Commit(hint) => {
-                self.commit_opening(hint.as_deref());
-                let prompt = gitflow::commit_prompt(hint.as_deref());
-                return self.canned(&prompt, "/commit", None, io).await;
-            }
-            ExtCmd::Pr(base) => return self.pr_flow(base.as_deref(), io).await,
             ExtCmd::Profile(None) => {
                 let (cap, _) = self.cap_or_locked(true);
                 self.page_out(&profile_sheet(Profile::of_mode(self.engine.mode()), cap, &self.team_file(), self.console.width(), &self.sheet_look()));
@@ -126,7 +118,7 @@ impl Repl {
                 if !readable {
                     self.engine.set_mode(Profile::Locked.mode());
                     self.warn("fix it before changing the profile");
-                    return Flow::Continue;
+                    return;
                 }
                 let applied = wanted.capped_by(cap);
                 if applied != wanted {
@@ -152,7 +144,6 @@ impl Repl {
             ExtCmd::Replay(n) => self.replay(n),
             ExtCmd::Invalid(message) => self.console.out(&format!("{} {message}", Notice::Failed.paint(style))),
         }
-        Flow::Continue
     }
 
     /// `/health`: the last 24 hours of the turn log, and what holds a provider back now.

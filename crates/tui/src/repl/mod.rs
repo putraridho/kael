@@ -3,7 +3,6 @@ pub mod diff_args;
 pub mod diff_cmds;
 pub mod ext_cmds;
 pub mod extended_commands;
-pub mod gitflow;
 pub mod guard_commands;
 pub mod headless;
 pub mod library_cmds;

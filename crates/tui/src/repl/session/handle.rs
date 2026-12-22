@@ -65,7 +65,7 @@ impl Repl {
             }
             Command::ShowThinking => self.show_thinking(),
             Command::Panel(name) => self.panel(name),
-            Command::Trust(cmd) => return self.trust(cmd, io).await,
+            Command::Trust(cmd) => self.trust(cmd),
             Command::SetMode(mode) => {
                 let mode = self.adopt_mode(mode);
                 self.console.out(&format!("  mode: {}", views::prompt::mode_line(mode)));
@@ -92,12 +92,8 @@ impl Repl {
                 self.console.out(&kael_turn::domain::effort::persistent_text(self.engine.persistent()));
             }
             Command::Guard(cmd) => {
-                let plans: Vec<(String, f64)> = kael_shared::ALL_PROVIDERS
-                    .into_iter()
-                    .filter_map(|p| self.engine.runtime.plan_utilization(p).map(|u| (p.to_string(), u)))
-                    .collect();
                 let (guards, settings) = self.engine.guards_and_settings();
-                let text = crate::repl::guard_commands::run(cmd, guards, settings, &plans, &crate::render::look::Look::new(style), crate::render::sheet::sheet_width(self.console.width()));
+                let text = crate::repl::guard_commands::run(cmd, guards, settings, &crate::render::look::Look::new(style), crate::render::sheet::sheet_width(self.console.width()));
                 self.page_out(&text);
             }
             Command::Why => {
@@ -199,6 +195,9 @@ pub fn sessionless(cmd: &Command, style: crate::render::Style, width: usize) -> 
         Command::Invalid(message) => vec![Shown::Print(format!("{} {message}", Notice::Failed.paint(style)))],
         Command::AgentView(_) => vec![Shown::Print("  /agentview needs the full-screen layout".to_string())],
         Command::Unknown { typed, suggestion, .. } => {
+            if let Some(instead) = crate::command::retired::instead_of(typed) {
+                return Some(vec![Shown::Print(format!("{} {typed} was removed: {instead}", Notice::Failed.paint(style)))]);
+            }
             let mut text = format!("{} unknown command {typed}", Notice::Failed.paint(style));
             if let Some(s) = suggestion {
                 text.push_str(&format!(". Did you mean {}?", Look::new(style).ink(s)));
