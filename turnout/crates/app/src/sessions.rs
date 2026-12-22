@@ -40,6 +40,19 @@ pub fn tilde(path: &str) -> String {
     }
 }
 
+/// Saved sessions the list shows at most.
+const SHOWN: usize = 120;
+
+/// The number beside "Sessions": how many are active (running or waiting on you), or else how
+/// many rows the list shows.
+fn header_count(active: usize, rows: usize) -> String {
+    if active > 0 {
+        format!("{active} active")
+    } else {
+        rows.to_string()
+    }
+}
+
 impl Workspace {
     pub(crate) fn sessions_pane(
         &self,
@@ -90,17 +103,21 @@ impl Workspace {
             _ => Palette::muted().into(),
         };
         let open_key = self.session.key.clone();
-        // Running or waiting here, plus those running in the terminal.
-        let active = usize::from(status != Status::Idle)
-            + self.saved.iter().filter(|s| s.also_open.is_some()).count();
-        let count = if active > 0 {
-            format!("{active} active")
-        } else {
-            (self.saved.len().max(1)).to_string()
-        };
         let open_in_saved = open_key
             .as_ref()
-            .is_some_and(|k| self.saved.iter().take(120).any(|s| &s.key == k));
+            .is_some_and(|k| self.saved.iter().take(SHOWN).any(|s| &s.key == k));
+        // Running or waiting here, plus those running in the terminal. A turn that failed or
+        // ended isn't active.
+        let here = matches!(status, Status::Working | Status::NeedsYou);
+        let elsewhere = self
+            .saved
+            .iter()
+            .filter(|s| s.also_open.is_some() && !(here && Some(&s.key) == open_key.as_ref()))
+            .count();
+        let count = header_count(
+            usize::from(here) + elsewhere,
+            self.saved.len().min(SHOWN) + usize::from(!open_in_saved),
+        );
         let mut list = div()
             .id("sessions")
             .flex()
@@ -119,11 +136,12 @@ impl Workspace {
                 line_color,
                 "now".into(),
                 true,
+                false,
                 t,
             ));
         }
         let mut group: Option<&str> = None;
-        for (i, s) in self.saved.iter().take(120).enumerate() {
+        for (i, s) in self.saved.iter().take(SHOWN).enumerate() {
             let is_open = Some(&s.key) == open_key.as_ref();
             let label = group_of(now.saturating_sub(s.saved_ms));
             if group != Some(label) {
@@ -147,6 +165,7 @@ impl Workspace {
                     line_color,
                     age(now.saturating_sub(s.saved_ms)).into(),
                     true,
+                    s.pinned,
                     t,
                 ));
                 continue;
@@ -168,6 +187,7 @@ impl Workspace {
                 Palette::muted().into(),
                 age(now.saturating_sub(s.saved_ms)).into(),
                 false,
+                s.pinned,
                 t,
             )
             .focus_visible(crate::ui::focus_ring)
@@ -196,8 +216,8 @@ impl Workspace {
                     .child(
                         icon_button("new-session", Icon::Plus, false, t)
                             .tooltip(crate::tooltip::text(format!(
-                                "New session  {}N",
-                                crate::ui::cmd()
+                                "New session  {}",
+                                crate::ui::shortcut("N")
                             )))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let folder = this.session.folder.clone();
@@ -314,6 +334,7 @@ fn row(
     line_color: Hsla,
     when: SharedString,
     current: bool,
+    pinned: bool,
     t: Type,
 ) -> gpui::Stateful<gpui::Div> {
     div()
@@ -363,9 +384,14 @@ fn row(
         )
         .child(
             div()
+                .flex()
                 .flex_none()
+                .items_center()
+                .h(t.len(20.0))
+                .gap(t.len(4.0))
                 .text_size(t.small())
                 .text_color(Palette::muted())
+                .when(pinned, |d| d.child(Icon::Pin.view(t.small(), Palette::muted())))
                 .child(when),
         )
 }
@@ -380,6 +406,12 @@ mod tests {
         assert_eq!(age(5 * 60_000), "5m");
         assert_eq!(age(3 * 3_600_000), "3h");
         assert_eq!(age(2 * 86_400_000), "2d");
+    }
+
+    #[test]
+    fn the_header_counts_active_sessions_or_else_the_rows_shown() {
+        assert_eq!(header_count(1, 3), "1 active");
+        assert_eq!(header_count(0, 2), "2");
     }
 
     #[test]

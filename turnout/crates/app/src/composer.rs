@@ -630,13 +630,35 @@ impl Workspace {
         t: Type,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.popover_on(content, false, t, cx)
+    }
+
+    /// A popover that shares its trigger's right edge, for a trigger at the right of the
+    /// window, so the menu opens leftwards instead of past the window's edge.
+    pub(crate) fn popover_end(
+        &self,
+        content: Div,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.popover_on(content, true, t, cx)
+    }
+
+    fn popover_on(
+        &self,
+        content: Div,
+        end: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         // Absolute against the trigger (which is `relative`), so the menu sits right above it
-        // and shares its left edge instead of floating wherever the anchor happened to land.
+        // and shares its left (or right) edge instead of floating wherever the anchor landed.
         deferred(
             div()
                 .absolute()
                 .bottom(t.control() + px(6.0))
-                .left_0()
+                .when(end, |d| d.right_0())
+                .when(!end, |d| d.left_0())
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.menu = None;

@@ -401,6 +401,16 @@ pub fn cmd_enter() -> &'static str {
     }
 }
 
+/// A shortcut of the command key and `key`, as a tooltip writes it: "⌘N" on macOS, "Ctrl+N"
+/// elsewhere.
+pub fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("{}{key}", cmd())
+    } else {
+        format!("{}+{key}", cmd())
+    }
+}
+
 pub fn cmd() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
@@ -503,6 +513,29 @@ pub fn usage_bar(percent: u8, t: Type) -> Div {
         )
 }
 
+/// A line of plain text with its `backticked` parts in the code face on a chip, in the colour
+/// of the line around them (a muted hint stays muted).
+pub fn rich(text: &str) -> gpui::StyledText {
+    let line = crate::prose::inline(text);
+    let code: Vec<std::ops::Range<usize>> = line
+        .marks
+        .iter()
+        .filter(|(_, mark)| matches!(mark, crate::prose::Mark::Code))
+        .map(|(range, _)| range.clone())
+        .collect();
+    let chip = gpui::HighlightStyle {
+        background_color: Some(Palette::raised().into()),
+        ..Default::default()
+    };
+    gpui::StyledText::new(SharedString::from(line.text))
+        .with_highlights(code.iter().map(|r| (r.clone(), chip)))
+        .with_font_family_overrides(
+            code.into_iter()
+                .map(|r| (r, SharedString::from(crate::theme::face::MONO)))
+                .collect::<Vec<_>>(),
+        )
+}
+
 /// One row of a menu: icon or mark, label, hint, a tick when checked, a chevron for a submenu.
 pub struct MenuRow {
     id: ElementId,
@@ -511,6 +544,8 @@ pub struct MenuRow {
     hint: Option<SharedString>,
     checked: bool,
     submenu: bool,
+    /// The submenu opens to the left, so the chevron points that way.
+    submenu_left: bool,
     toggle: Option<bool>,
     dim: bool,
 }
@@ -525,6 +560,7 @@ impl MenuRow {
             hint: None,
             checked: false,
             submenu: false,
+            submenu_left: false,
             toggle: None,
             dim: false,
         }
@@ -551,6 +587,13 @@ impl MenuRow {
     /// Opens a submenu.
     pub fn submenu(mut self, submenu: bool) -> Self {
         self.submenu = submenu;
+        self
+    }
+
+    /// Opens a submenu to its left (a menu at the window's right edge).
+    pub fn submenu_left(mut self) -> Self {
+        self.submenu = true;
+        self.submenu_left = true;
         self
     }
 
@@ -596,14 +639,19 @@ impl MenuRow {
                     .text_size(t.small())
                     .text_color(Palette::muted())
                     .whitespace_nowrap()
-                    .child(hint),
+                    .child(rich(&hint)),
             );
         }
         if self.checked {
             row = row.child(Icon::Done.view(t.icon(), Palette::text()));
         }
         if self.submenu {
-            row = row.child(Icon::ChevronRight.view(t.icon(), Palette::muted()));
+            let chevron = if self.submenu_left {
+                Icon::ChevronLeft
+            } else {
+                Icon::ChevronRight
+            };
+            row = row.child(chevron.view(t.icon(), Palette::muted()));
         }
         if let Some(on) = self.toggle {
             row = row.child(switch(on, t));
@@ -745,6 +793,15 @@ mod tests {
     #[test]
     fn the_command_key_is_named_for_the_platform() {
         assert!(!super::cmd().is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_keeps_its_key_apart_from_the_command_key() {
+        let n = super::shortcut("N");
+        assert!(n.ends_with('N'));
+        if !cfg!(target_os = "macos") {
+            assert_eq!(n, "Ctrl+N");
+        }
     }
 
     #[test]

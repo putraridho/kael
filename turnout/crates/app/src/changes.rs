@@ -226,7 +226,13 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(head)
-            .child(div().id("changes").flex_1().overflow_y_scroll().child(body))
+            .child(
+                body.id("changes")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.changes_scroll),
+            )
     }
 
     fn file_diff(&self, index: usize, d: &FileDiff, t: Type, cx: &mut Context<Self>) -> Div {
@@ -327,7 +333,16 @@ impl Workspace {
     }
 
     /// The files list beside the changes view.
-    pub(crate) fn changes_files_pane(&self, t: Type, width: f32) -> impl IntoElement {
+    pub(crate) fn changes_files_pane(
+        &self,
+        t: Type,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // A row brings its file's diff into view, when there are diffs to show: they follow the
+        // notice, if one shows, in the changes view's list.
+        let diffs_shown = matches!(&self.diffs, Some(Diffs::Files(d)) if !d.is_empty());
+        let first_diff = usize::from(self.notice.is_some());
         let files: Vec<(String, bool, u32, u32)> = match &self.diffs {
             Some(Diffs::Files(d)) => d
                 .iter()
@@ -340,13 +355,22 @@ impl Workspace {
                 .collect(),
         };
         let mut list = div().flex().flex_col().gap(t.len(2.0)).p(t.len(8.0));
-        for (path, new, added, removed) in &files {
+        for (i, (path, new, added, removed)) in files.iter().enumerate() {
             let (dir, name) = match path.rsplit_once('/') {
                 Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
                 None => (String::new(), path.clone()),
             };
             list = list.child(
                 div()
+                    .id(("changed-file", i))
+                    .when(diffs_shown, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(Palette::hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.changes_scroll.scroll_to_top_of_item(first_diff + i);
+                                cx.notify();
+                            }))
+                    })
                     .flex()
                     .items_center()
                     .gap(t.len(10.0))

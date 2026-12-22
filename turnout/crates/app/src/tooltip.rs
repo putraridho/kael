@@ -1,14 +1,28 @@
 //! A plain tooltip: one line of text on the raised fill, shown after GPUI's usual delay.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui::{div, prelude::*, AnyView, App, Context, SharedString, Window};
 
 use crate::theme::{Palette, Radius};
+
+/// Whether a menu is open: tooltips then stay hidden, so none sits over the menu or the
+/// buttons beside it.
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Notes whether a menu is open, once per frame.
+pub fn set_menu_open(open: bool) {
+    MENU_OPEN.store(open, Ordering::Relaxed);
+}
 
 struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::window::Workspace::t(cx);
+        if MENU_OPEN.load(Ordering::Relaxed) {
+            return div();
+        }
         div()
             .px(t.len(8.0))
             .py(t.len(4.0))

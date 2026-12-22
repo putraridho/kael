@@ -6,7 +6,8 @@ use gpui::{
     div, prelude::*, px, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText,
 };
 use turnout_core::domain::transcript::{
-    failed_models, fold_steps, no_route_words, step_words, Failed, Step, StepState, Turn, TurnEnd,
+    failed_models, fold_steps, no_route_words, plain_note, step_words, Failed, Step, StepState,
+    Turn, TurnEnd,
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
@@ -173,11 +174,11 @@ impl Workspace {
                             } else {
                                 Palette::faint()
                             })
-                            .child(if p.ready {
+                            .child(crate::ui::rich(&if p.ready {
                                 "Ready".to_owned()
                             } else {
-                                p.detail.clone()
-                            }),
+                                sentence(&p.detail)
+                            })),
                     ),
             );
         }
@@ -250,7 +251,7 @@ impl Workspace {
             if carded && n.starts_with("[error]") {
                 continue;
             }
-            col = col.child(note_line(None, n.clone(), t));
+            col = col.child(note_line(None, plain_note(n), t));
         }
 
         // Who's answering.
@@ -677,7 +678,7 @@ fn note_line(provider: Option<&str>, text: String, t: Type) -> Div {
                 .view(t.icon(), Palette::muted())
                 .into_any_element(),
         }))
-        .child(div().flex_1().min_w_0().child(text))
+        .child(div().flex_1().min_w_0().child(crate::ui::rich(&text)))
 }
 
 /// A step's words, with what it acted on in the mono face after them; paths inside the
@@ -895,7 +896,7 @@ impl Workspace {
                         } else {
                             Palette::text2()
                         })
-                        .child(why),
+                        .child(crate::ui::rich(&why)),
                 )
         };
         let mut list = div()
@@ -917,11 +918,7 @@ impl Workspace {
             list = list.child(row(f.name.clone(), why, false));
         }
         for p in self.skipped(failed) {
-            list = list.child(row(
-                p.name.clone(),
-                format!("Skipped · {}", sentence(p.detail.trim_end_matches('.'))),
-                true,
-            ));
+            list = list.child(row(p.name.clone(), skipped_words(p), true));
         }
         Some(list)
     }
@@ -943,14 +940,16 @@ impl Workspace {
             })
     }
 
-    /// The AIs a turn didn't try because they aren't ready.
+    /// The AIs a turn didn't try: those that aren't ready, and those that are but that the
+    /// engine left out (one whose connection failed before the turn, say). Every AI is then on
+    /// the card, as failed or skipped.
     fn skipped<'a>(
         &'a self,
         failed: &'a [Failed],
     ) -> impl Iterator<Item = &'a turnout_core::application::Provider> + 'a {
         self.providers
             .iter()
-            .filter(move |p| !p.ready && !failed.iter().any(|f| f.name == p.name))
+            .filter(move |p| !failed.iter().any(|f| f.name == p.name))
     }
 
     fn problem_actions(
@@ -1030,6 +1029,17 @@ fn back_at(said: &str, now_ms: u64) -> Option<String> {
     })
 }
 
+/// Why an AI a turn didn't try was skipped: what it needs before it's ready, or that it was
+/// ready but not tried.
+fn skipped_words(p: &turnout_core::application::Provider) -> String {
+    let detail = p.detail.trim().trim_end_matches('.');
+    if p.ready || detail.is_empty() {
+        "Skipped · Not tried for this turn".to_owned()
+    } else {
+        format!("Skipped · {}", sentence(detail))
+    }
+}
+
 /// `words` with a capital first letter, as a hint starts.
 fn sentence(words: &str) -> String {
     let mut chars = words.chars();
@@ -1102,6 +1112,19 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
 /// A line of the answer: code in the mono face on a chip, bold in the medium weight, and when
 /// `cursor` is set a caret block after the last word while the answer streams.
 pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
+    styled_link(line, cursor, None)
+}
+
+thread_local! {
+    /// The answer link under the pointer: its text's id, and its place among that text's links.
+    static HOVERED_LINK: std::cell::Cell<Option<(&'static str, usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`styled`], with the link at `hot` (its place among the line's links) underlined in the
+/// text colour, as a link under the pointer is.
+fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
+    let hot = hot.and_then(|i| line.links.get(i)).map(|(r, _)| r.clone());
     let mut text = line.text.clone();
     // Marks can overlap (a link inside bold), so cut the text at every mark edge and give each
     // piece the styles of all the marks that cover it.
@@ -1142,10 +1165,13 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
                     });
                 }
                 Mark::Link => {
+                    let lit = hot
+                        .as_ref()
+                        .is_some_and(|r| r.start <= piece.start && piece.end <= r.end);
                     style.color = Some(Palette::text().into());
                     style.underline = Some(gpui::UnderlineStyle {
                         thickness: px(1.0),
-                        color: Some(Palette::muted().into()),
+                        color: Some(if lit { Palette::text() } else { Palette::muted() }.into()),
                         wavy: false,
                     });
                 }
@@ -1186,16 +1212,35 @@ pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
 }
 
 fn styled_el(id: (&'static str, usize), line: &Line, cursor: bool) -> gpui::AnyElement {
-    let text = styled(line, cursor);
     if line.links.is_empty() {
-        return text.into_any_element();
+        return styled(line, cursor).into_any_element();
     }
+    let hot = HOVERED_LINK
+        .with(std::cell::Cell::get)
+        .filter(|(name, at, _)| (*name, *at) == id)
+        .map(|(_, _, link)| link);
+    let text = styled_link(line, cursor, hot);
     let ranges: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
     let urls: Vec<String> = line.links.iter().map(|(_, u)| u.clone()).collect();
+    let spans = ranges.clone();
     gpui::InteractiveText::new(id, text)
         .on_click(ranges, move |ix, _, cx| {
             if let Some(url) = urls.get(ix) {
                 cx.open_url(url);
+            }
+        })
+        .on_hover(move |at, _, window, _| {
+            let link = at.and_then(|at| spans.iter().position(|r| r.contains(&at)));
+            let now = link.map(|link| (id.0, id.1, link));
+            let was = HOVERED_LINK.with(std::cell::Cell::get);
+            // Leaving this text clears only its own link, not one another text just lit.
+            let next = match (now, was) {
+                (None, Some((name, at, _))) if (name, at) != id => was,
+                _ => now,
+            };
+            if next != was {
+                HOVERED_LINK.with(|h| h.set(next));
+                window.refresh();
             }
         })
         .into_any_element()
@@ -1570,6 +1615,24 @@ mod tests {
         assert_eq!(super::back_at("5pm", now).as_deref(), Some("back at 5pm"));
         assert_eq!(super::back_at("Nov 24", now).as_deref(), Some("back Nov 24"));
         assert_eq!(super::back_at(" ", now), None);
+    }
+
+    #[test]
+    fn an_ai_that_was_ready_but_not_tried_is_still_listed_as_skipped() {
+        let p = |ready: bool, detail: &str| turnout_core::application::Provider {
+            id: "deepseek".into(),
+            name: "DeepSeek".into(),
+            ready,
+            detail: detail.into(),
+        };
+        assert_eq!(
+            super::skipped_words(&p(true, "pay as you go")),
+            "Skipped · Not tried for this turn"
+        );
+        assert_eq!(
+            super::skipped_words(&p(false, "set DEEPSEEK_API_KEY.")),
+            "Skipped · Set DEEPSEEK_API_KEY"
+        );
     }
 
     #[test]

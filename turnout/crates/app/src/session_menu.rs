@@ -4,7 +4,7 @@
 //! `/thinking` and `/verify`.
 
 use gpui::prelude::*;
-use gpui::{deferred, div, px, Context, Div, Focusable, Window};
+use gpui::{canvas, deferred, div, px, Context, Div, Focusable, Window};
 use turnout_core::domain::session::{Check, SessionMark};
 
 use crate::icon::Icon;
@@ -65,11 +65,31 @@ impl Workspace {
                         }))
                         .child(
                             div()
+                                .relative()
                                 .flex()
                                 .items_start()
                                 .gap(px(6.0))
+                                .child({
+                                    let at = self.check_at.clone();
+                                    canvas(
+                                        move |bounds, _, _| at.set((bounds.top(), at.get().1)),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full()
+                                })
                                 .when_some(check, |d, sub| {
-                                    d.child(crate::ui::enter("check-menu", sub, 0.0))
+                                    // Level with its row: the row's top, less the menu's own
+                                    // border and padding above its first row.
+                                    let (top, row) = self.check_at.get();
+                                    let down = (row - top - px(5.0)).max(px(0.0));
+                                    d.child(crate::ui::enter(
+                                        "check-menu",
+                                        sub.mt(down),
+                                        0.0,
+                                    ))
                                 })
                                 .child(crate::ui::enter(
                                     "session-menu",
@@ -243,10 +263,11 @@ impl Workspace {
 
     /// "Check each turn's changes", with the choice and, while open, Auto and Off beside it.
     fn check_row(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
-        MenuRow::new("session-check", "Check each turn's changes")
+        let at = self.check_at.clone();
+        let row = MenuRow::new("session-check", "Check each turn's changes")
             .lead(Icon::Done.view(t.icon(), Palette::text2()))
             .hint(self.session.check.label())
-            .submenu(true)
+            .submenu_left()
             .render(t)
             .tooltip(crate::tooltip::text(
                 "After a turn that changed files, runs the project's cheapest check",
@@ -254,7 +275,15 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = Some(Menu::Check);
                 cx.notify();
-            }))
+            }));
+        // Note where the row is drawn, so Auto and Off open level with it.
+        div().relative().child(row).child(
+            canvas(move |bounds, _, _| at.set((at.get().0, bounds.top())), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
     }
 
     fn check_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {

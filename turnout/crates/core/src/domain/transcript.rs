@@ -146,6 +146,44 @@ pub fn is_allowed_unasked(note: &str) -> bool {
     note.starts_with("\u{2713} auto-allowed ") || note.starts_with("\u{2713} allowed (")
 }
 
+/// The engine's note for a turn the person stopped; the turn's own "You stopped this turn"
+/// says it once the turn shows as stopped.
+const STOPPED_NOTE: &str = "[cancelled]";
+
+/// An engine note in plain words: its "[verify]"-style tag dropped and its first letter made a
+/// capital, and the note about what switching models costs in prompt cache said simply.
+/// Backticks are kept: the note line shows them as code.
+#[must_use]
+pub fn plain_note(note: &str) -> String {
+    let note = note.trim();
+    if let Some(words) = switch_cost_words(note) {
+        return words;
+    }
+    let rest = note
+        .strip_prefix('[')
+        .and_then(|r| r.split_once("] "))
+        .filter(|(tag, _)| {
+            !tag.is_empty() && tag.chars().all(|c| c.is_ascii_lowercase() || c == ' ')
+        })
+        .map_or(note, |(_, rest)| rest.trim_start());
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// "switching claude claude-sonnet-5-5 to deepseek deepseek-chat rebuilds ~500 tokens uncached
+/// (…)" as "The next model reads about 500 tokens of this conversation again, without a cache."
+fn switch_cost_words(note: &str) -> Option<String> {
+    let rest = note.strip_prefix("switching ")?;
+    let (_, after) = rest.split_once(" rebuilds ~")?;
+    let (tokens, _) = after.split_once(" tokens uncached")?;
+    Some(format!(
+        "The next model reads about {tokens} tokens of this conversation again, without a cache."
+    ))
+}
+
 /// A file a step changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
@@ -456,6 +494,8 @@ impl Turn {
                 self.switches.push(switch);
             }
             TurnEvent::Note(note) if is_allowed_unasked(&note) => {}
+            TurnEvent::Note(note)
+                if note.starts_with(STOPPED_NOTE) && self.end == Some(TurnEnd::Stopped) => {}
             TurnEvent::Note(note) => self.notes.push(note),
             TurnEvent::Thinking(text) => {
                 self.thinking = true;
@@ -497,6 +537,9 @@ impl Turn {
                 let ok = !matches!(end, TurnEnd::Failed(_));
                 self.finish_running(ok, String::new());
                 self.took_ms = Some(now_ms.saturating_sub(self.asked_ms));
+                if end == TurnEnd::Stopped {
+                    self.notes.retain(|n| !n.starts_with(STOPPED_NOTE));
+                }
                 self.end = Some(end);
             }
         }
@@ -751,6 +794,35 @@ mod tests {
             turn.answer, "I'll read it first.\n\nEleven tests is thin.",
             "no break left at the end"
         );
+    }
+
+    #[test]
+    fn the_stop_note_goes_once_the_turn_shows_as_stopped() {
+        let mut turn = Turn::new("hi", vec![], 0);
+        turn.apply(
+            TurnEvent::Note("[cancelled] stopped by the user; the turn was not retried".into()),
+            0,
+        );
+        assert_eq!(turn.notes.len(), 1);
+        turn.apply(TurnEvent::Ended(TurnEnd::Stopped), 0);
+        assert!(turn.notes.is_empty());
+        turn.apply(TurnEvent::Note("[cancelled] late".into()), 0);
+        assert!(turn.notes.is_empty());
+    }
+
+    #[test]
+    fn notes_read_in_plain_words() {
+        assert_eq!(plain_note("[verify] the check passed"), "The check passed");
+        assert_eq!(plain_note("[verify] running `cargo test`"), "Running `cargo test`");
+        assert_eq!(plain_note("[error] Nothing was sent"), "Nothing was sent");
+        assert_eq!(plain_note("[quality retry] go on"), "Go on");
+        assert_eq!(plain_note("Verified: tests pass"), "Verified: tests pass");
+        assert_eq!(plain_note("[Note] kept as it is"), "[Note] kept as it is");
+        assert_eq!(
+            plain_note("switching claude claude-sonnet-5-5 to deepseek deepseek-chat rebuilds ~500 tokens uncached (about 450 tokens of extra input cost, assuming a cached read costs 10%)"),
+            "The next model reads about 500 tokens of this conversation again, without a cache."
+        );
+        assert_eq!(plain_note(""), "");
     }
 
     #[test]
