@@ -195,10 +195,11 @@ impl Workspace {
                         path,
                         turnout_core::domain::attachment::kind_of(path),
                         &self.session.folder,
+                        self.files.size(path),
                         t,
                     )
                 } else {
-                    attachment_card(path, &self.session.folder, t)
+                    attachment_card(path, &self.session.folder, self.files.size(path), t)
                 };
                 cards = cards.child(
                     card.id(("attachment", i))
@@ -210,8 +211,7 @@ impl Workspace {
                 let bytes: u64 = self
                     .attachments
                     .iter()
-                    .filter_map(|p| std::fs::metadata(p).ok())
-                    .map(|m| m.len())
+                    .filter_map(|p| self.files.size(p))
                     .sum();
                 boxed = boxed.child(
                     div()
@@ -960,14 +960,14 @@ mod queue_tests {
 const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 /// An attachment waiting in the composer: a preview or a type mark, its name, and what it is.
-fn attachment_card(path: &str, folder: &str, t: Type) -> Div {
+/// `size` is the file's size once known (see [`crate::file_facts`]): drawing never reads it.
+fn attachment_card(path: &str, folder: &str, size: Option<u64>, t: Type) -> Div {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
     let image = IMAGES.contains(&ext.as_str());
-    let size = std::fs::metadata(path).ok().map(|m| m.len());
     let size = size.map(|b| {
         if b >= 1_048_576 {
             format!("{:.1} MB", b as f64 / 1_048_576.0)

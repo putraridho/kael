@@ -10,11 +10,13 @@ use turnout_core::domain::transcript::{
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
+use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
-use crate::prose::{blocks, Block, Line, Mark};
+use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, enter, Button, Kind};
+use crate::web_image::WebImage;
 use crate::window::Workspace;
 
 /// "0:42" or "12:05" for a span in ms.
@@ -1186,91 +1188,95 @@ fn styled_el(id: (&'static str, usize), line: &Line, cursor: bool) -> gpui::AnyE
 }
 
 impl Workspace {
+    /// A picture in the answer. One on this computer shows once it's known to be a file there;
+    /// one on the web shows its address and waits for the person to load it.
     fn inline_image(
         &self,
+        id: usize,
         alt: &str,
         src: &str,
         t: Type,
         cx: &mut Context<Self>,
     ) -> Div {
-        let local_path = if src.starts_with("http://") || src.starts_with("https://") {
-            let mut cache = self
-                .image_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = cache.get(src) {
-                entry.clone()
-            } else {
-                cache.insert(src.to_owned(), None);
-                let url = src.to_owned();
-                let fetch_url = url.clone();
-                let cache_ref = self.image_cache.clone();
-                cx.spawn(async move |this, cx| {
-                    let path = cx
-                        .background_executor()
-                        .spawn(async move { fetch_image_to_cache(&fetch_url) })
-                        .await;
-                    if let Some(p) = path {
-                        cache_ref
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(url, Some(p));
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    }
-                })
-                .detach();
-                None
-            }
-        } else {
-            let p = std::path::PathBuf::from(src);
-            let resolved = if p.is_absolute() {
-                p
-            } else {
-                std::path::PathBuf::from(&self.session.folder).join(p)
+        if crate::web_image::is_web(src) {
+            return match self.web_images.get(src) {
+                Some(WebImage::Loaded(path)) => picture(path.clone(), alt, t),
+                state => self.web_image_card(id, alt, src, state, t, cx),
             };
-            resolved.is_file().then_some(resolved)
-        };
-
-        if let Some(path) = local_path {
-            let mut box_el = div()
-                .flex()
-                .flex_col()
-                .gap(t.len(4.0))
-                .child(
-                    gpui::img(path)
-                        .max_w_full()
-                        .max_h(t.len(360.0))
-                        .rounded(Radius::CARD)
-                        .border_1()
-                        .border_color(Palette::line())
-                        .object_fit(gpui::ObjectFit::Contain),
-                );
-            if !alt.is_empty() {
-                box_el = box_el.child(
-                    div()
-                        .text_size(t.small())
-                        .text_color(Palette::muted())
-                        .child(alt.to_owned()),
-                );
-            }
-            box_el
-        } else {
-            let label = if alt.is_empty() { src } else { alt };
-            div()
-                .flex()
-                .items_center()
-                .gap(t.len(8.0))
-                .px(t.len(10.0))
-                .py(t.len(6.0))
-                .rounded(Radius::CONTROL)
-                .border_1()
-                .border_color(Palette::line())
-                .bg(Palette::well())
-                .text_size(t.small())
-                .text_color(Palette::muted())
-                .child(Icon::Image.view(t.icon(), Palette::muted()))
-                .child(label.to_owned())
         }
+        let p = std::path::PathBuf::from(src);
+        let resolved = if p.is_absolute() {
+            p
+        } else {
+            std::path::PathBuf::from(&self.session.folder).join(p)
+        };
+        match self.files.fact(&resolved.display().to_string()) {
+            Some(Fact::File(_)) => picture(resolved, alt, t),
+            _ => image_card(if alt.is_empty() { src } else { alt }, t),
+        }
+    }
+
+    /// A picture from the web, not loaded: what it is, its address, and a button to load it
+    /// (none for an address Turnout won't fetch from, which says why instead).
+    fn web_image_card(
+        &self,
+        id: usize,
+        alt: &str,
+        src: &str,
+        state: Option<&WebImage>,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let allowed = crate::web_image::address(src);
+        let note = match (&allowed, state) {
+            (Err(refused), _) => Some(refused.words().to_owned()),
+            (Ok(_), Some(WebImage::Loading)) => Some("Loading…".to_owned()),
+            (Ok(_), Some(WebImage::Failed(why))) => Some(why.clone()),
+            (Ok(_), _) => None,
+        };
+        let failed = matches!(state, Some(WebImage::Failed(_)));
+        let can_load = allowed.is_ok() && !matches!(state, Some(WebImage::Loading));
+        let url = src.to_owned();
+        image_card(if alt.is_empty() { "Picture" } else { alt }, t)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .text_color(Palette::faint())
+                    .child(src.to_owned()),
+            )
+            .when(can_load, |d| {
+                d.child(
+                    Button::new(
+                        ("load-picture", id),
+                        if failed { "Try again" } else { "Load picture" },
+                    )
+                    .kind(Kind::Quiet)
+                    .render(t)
+                    .tooltip(crate::tooltip::text(
+                        "Fetches it from the web. The site sees your address.",
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.load_web_image(url.clone(), cx);
+                    })),
+                )
+            })
+            .when_some(note, |d, note| {
+                d.flex_wrap().child(
+                    div()
+                        .w_full()
+                        .pl(t.icon() + t.len(8.0))
+                        .text_color(if failed || allowed.is_err() {
+                            Palette::text2()
+                        } else {
+                            Palette::muted()
+                        })
+                        .child(note),
+                )
+            })
     }
 
     fn answer_body(
@@ -1284,33 +1290,33 @@ impl Workspace {
         let mut col = div().flex().flex_col().min_w_0().gap(t.len(10.0));
         // While it streams, the last line can stop inside a marker (`**[QAD-204](https://lin`);
         // close it for now so the words show, not the half-written marks.
-        let blocks = if streaming {
-            blocks(&crate::prose::closed_for_now(text))
-        } else {
-            blocks(text)
-        };
+        // A finished answer is read once and kept; one still coming in reads only its last lines.
+        let blocks = self
+            .answers
+            .borrow_mut()
+            .blocks(turn_index, text, streaming);
         let last = blocks.len().saturating_sub(1);
         let caret_inline =
             streaming && matches!(blocks.last(), Some(Block::Para(_) | Block::Item { .. }));
         let base = turn_index.saturating_mul(10_000);
-        for (i, block) in blocks.into_iter().enumerate() {
+        for (i, block) in blocks.iter().enumerate() {
             let cursor = caret_inline && i == last;
             let bid = base + i;
             col = col.child(match block {
-                Block::Para(line) => div().min_w_0().child(styled_el(("prose", bid), &line, cursor)),
+                Block::Para(line) => div().min_w_0().child(styled_el(("prose", bid), line, cursor)),
                 Block::Heading { level, line } => div()
                     .min_w_0()
-                    .when(level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
-                    .when(level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
+                    .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
+                    .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(styled_el(("prose", bid), &line, false)),
+                    .child(styled_el(("prose", bid), line, false)),
                 Block::Quote(line) => div()
                     .min_w_0()
                     .pl(t.len(12.0))
                     .border_l_2()
                     .border_color(Palette::line())
                     .text_color(Palette::text2())
-                    .child(styled_el(("prose", bid), &line, false)),
+                    .child(styled_el(("prose", bid), line, false)),
                 Block::Rule => div().h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
                 Block::Item {
                     depth,
@@ -1320,19 +1326,19 @@ impl Workspace {
                     .flex()
                     .min_w_0()
                     .gap(t.len(8.0))
-                    .pl(t.len(18.0 * depth as f32))
+                    .pl(t.len(18.0 * *depth as f32))
                     .child(
                         div()
                             .flex_none()
                             .min_w(t.len(12.0))
                             .text_color(Palette::muted())
-                            .child(marker),
+                            .child(marker.clone()),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(styled_el(("prose", bid), &line, cursor)),
+                            .child(styled_el(("prose", bid), line, cursor)),
                     ),
                 Block::Code(code) => {
                     // A Copy button in the corner shows while the pointer is over the block.
@@ -1351,7 +1357,7 @@ impl Workspace {
                         .font_family(face::MONO)
                         .text_size(t.mono())
                         .text_color(Palette::text2())
-                        .child(code)
+                        .child(code.clone())
                         .child(
                             div()
                                 .absolute()
@@ -1439,42 +1445,55 @@ impl Workspace {
                     }
                     table
                 }
-                Block::Image { alt, src } => self.inline_image(&alt, &src, t, cx),
+                Block::Image { alt, src } => self.inline_image(bid, alt, src, t, cx),
             });
         }
         col
     }
 }
 
-fn fetch_image_to_cache(url: &str) -> Option<std::path::PathBuf> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    url.hash(&mut hasher);
-    let key = hasher.finish();
-    let ext = url
-        .split('?')
-        .next()
-        .and_then(|u| u.rsplit('.').next())
-        .filter(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
-        .unwrap_or("img");
-    let dir = std::env::temp_dir().join("turnout-images");
-    let _ = std::fs::create_dir_all(&dir);
-    let out = dir.join(format!("{key:016x}.{ext}"));
-    if out.is_file() && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
-        return Some(out);
-    }
-    let ok = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "10", "-A", "turnout/0.1", "-o"])
-        .arg(&out)
-        .arg(url)
-        .status()
-        .is_ok_and(|s| s.success());
-    if ok && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0) {
-        Some(out)
-    } else {
-        let _ = std::fs::remove_file(&out);
-        None
-    }
+/// A picture shown in the answer, with its words under it.
+fn picture(path: std::path::PathBuf, alt: &str, t: Type) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(t.len(4.0))
+        .child(
+            gpui::img(path)
+                .max_w_full()
+                .max_h(t.len(360.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(Palette::line())
+                .object_fit(gpui::ObjectFit::Contain),
+        )
+        .when(!alt.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(alt.to_owned()),
+            )
+        })
+}
+
+/// The stand-in for a picture that isn't showing: its mark and its words.
+fn image_card(label: &str, t: Type) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap(t.len(8.0))
+        .px(t.len(10.0))
+        .py(t.len(6.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(Palette::line())
+        .bg(Palette::well())
+        .text_size(t.small())
+        .text_color(Palette::muted())
+        .child(div().flex_none().child(Icon::Image.view(t.icon(), Palette::muted())))
+        .child(div().flex_none().max_w(t.len(240.0)).truncate().child(label.to_owned()))
 }
 
 #[cfg(test)]
