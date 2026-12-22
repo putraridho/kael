@@ -118,7 +118,9 @@ fn chat_items(chats: &[&ChatLine], running: usize, archived: bool) -> Vec<Item> 
     let pin = if pinned { "Unpin" } else { "Pin" };
     match n {
         1 => vec![
-            Item::new(Act::Rename, "Rename"),
+            // The turn there saves over a name given meanwhile.
+            Item::new(Act::Rename, "Rename")
+                .unless(chats.iter().any(|c| c.runs_in.is_some()), "Once the turn ends"),
             Item::new(Act::Pin(!pinned), pin),
             Item::new(Act::Select, "Select"),
             Item::new(Act::Archive, "Archive")

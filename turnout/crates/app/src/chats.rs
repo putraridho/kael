@@ -673,7 +673,9 @@ impl Workspace {
             ));
         }
         self.session.title.clone_from(&name);
-        if self.session.key.is_some() {
+        // One whose first turn runs is saved when that ends, and named right after, also when the
+        // window closes on it.
+        if self.session.key.is_some() || self.session.busy() {
             self.host.send(Command::Rename(name));
         }
         Ok(())

@@ -36,6 +36,7 @@ pub struct Button {
     kind: Kind,
     disabled: bool,
     tip: Option<SharedString>,
+    shrinks: bool,
 }
 
 /// A button's fill, text colour and outline for its kind. A disabled button of any kind drops
@@ -79,7 +80,14 @@ impl Button {
             kind: Kind::Secondary,
             disabled: false,
             tip: None,
+            shrinks: false,
         }
+    }
+
+    /// Its label is cut with an ellipsis where the button has less room than it needs.
+    fn shrinks(mut self) -> Self {
+        self.shrinks = true;
+        self
     }
 
     /// With a tooltip.
@@ -135,7 +143,14 @@ impl Button {
         if let Some(icon) = self.icon {
             el = el.child(icon.view(t.icon(), fg));
         }
-        el = el.child(self.label);
+        el = if self.shrinks {
+            el.flex_shrink_1()
+                .min_w_0()
+                .max_w_full()
+                .child(div().min_w_0().truncate().child(self.label))
+        } else {
+            el.child(self.label)
+        };
         if let Some(key) = self.key {
             el = el.child(kbd(key, t));
         }
@@ -278,25 +293,44 @@ impl AskCard {
                     .child(self.title),
             )
             .children(self.aside);
+        // Where the card is too narrow for one row, the rest goes under it: no answer is ever
+        // cut off.
         let mut actions = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(t.len(6.0))
-            .child(
+            .justify_end()
+            .gap(t.len(6.0));
+        if let Some(note) = self.note {
+            actions = actions.child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(t.len(160.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .children(self.note),
+                    .child(note),
             );
-        for a in self.others {
+        }
+        let mut others = self.others;
+        // The main one and the one before it, its opposite, stay side by side.
+        let other = |a: Action| {
             let kind = second(a.button.kind);
-            actions = actions.child(a.render(kind, t));
-        }
-        if let Some(main) = self.main {
-            actions = actions.child(main.render(Kind::Needs, t));
-        }
+            a.render(kind, t)
+        };
+        let beside = others.pop().map(other);
+        actions = actions
+            .children(others.into_iter().map(|mut a| {
+                a.button = a.button.shrinks();
+                other(a)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(t.len(6.0))
+                    .children(beside)
+                    .children(self.main.map(|main| main.render(Kind::Needs, t))),
+            );
         div().flex().flex_col().child(head).child(
             div()
                 .flex()

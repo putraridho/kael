@@ -18,7 +18,10 @@ impl Workspace {
     /// The foot, when it has something to say. A question comes before a selection.
     pub(super) fn panel_foot(&self, t: Type, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = &self.panel;
-        let (id, inside) = match &p.bar {
+        // What was just done makes way for what is picked next.
+        let bar = p.bar.as_ref();
+        let bar = bar.filter(|b| p.picked.is_empty() || !matches!(b, Bar::Done { .. }));
+        let (id, inside) = match bar {
             Some(Bar::Delete(asked)) => (
                 "ask-delete",
                 foot(t)

@@ -48,8 +48,16 @@ impl HistoryPort for Saved {
         ]
     }
 
-    fn mark(&self, _: &str, _: turnout_core::domain::session::SessionMark) -> Result<(), String> {
+    fn mark(
+        &self,
+        _: &[String],
+        _: turnout_core::domain::session::SessionMark,
+    ) -> Result<(), String> {
         Ok(())
+    }
+
+    fn restore(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
     }
 
     fn rename(&self, _: &str, _: &str) -> Result<(), String> {

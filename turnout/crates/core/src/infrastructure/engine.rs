@@ -1268,12 +1268,17 @@ pub(crate) fn shown_turns(saved: Vec<engine::SavedTurn>) -> Vec<Turn> {
 /// When and how long, and the tokens and context, are unknown for turns saved before the
 /// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
-    let steps = t
+    let mut steps: Vec<Step> = t
         .tools
         .iter()
         .enumerate()
         .map(|(i, summary)| saved_step(summary, t.shown.steps.get(i)))
         .collect();
+    // The step a stopped turn was on never came back: it was stopped with it.
+    let on = t.tools.len().checked_sub(1).filter(|_| t.stopped);
+    if let Some(at) = on.filter(|i| t.shown.steps.get(*i).is_some_and(|s| s.ok.is_none())) {
+        steps[at].state = StepState::Stopped;
+    }
     let reason = (!t.stopped && !t.ok)
         .then(|| no_answer_reason(&t.reply))
         .flatten();
@@ -2155,6 +2160,22 @@ mod tests {
         assert_eq!(turn.end, Some(TurnEnd::Done));
         // Times the engine never kept stay unknown.
         assert_eq!((turn.asked_ms, turn.took_ms), (0, None));
+    }
+
+    #[test]
+    fn the_step_a_stopped_turn_was_on_reopens_as_stopped() {
+        let step = |ok| engine::ShownStep {
+            ok,
+            ..engine::ShownStep::default()
+        };
+        let states = |last, stopped| {
+            let steps = vec![step(None), step(last)];
+            let turn = saved_turn(saved(&["Read a.rs", "Bash sleep 9"], steps, !stopped, stopped));
+            turn.steps.iter().map(|s| s.state).collect::<Vec<_>>()
+        };
+        assert_eq!(states(None, true), [StepState::Done, StepState::Stopped]);
+        assert_eq!(states(Some(true), true), [StepState::Done; 2], "it was over by then");
+        assert_eq!(states(None, false), [StepState::Done; 2], "the provider didn't say");
     }
 
     #[test]
