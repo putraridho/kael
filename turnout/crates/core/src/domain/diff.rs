@@ -36,6 +36,59 @@ pub struct FileDiff {
     pub lines: Vec<DiffLine>,
 }
 
+/// Most line pairs compared to count an edit's changed lines exactly; a bigger edit counts
+/// only the lines it kept at its start and end, so it may count more than git would.
+const MOST_PAIRS: usize = 4_000_000;
+
+/// How many lines an edit that took out `removed` and put in `added` really adds and removes,
+/// as `git diff` counts them: lines the two sides share are left out, so replacing one line
+/// with itself and three more is `(3, 0)`, not `(4, 1)`.
+pub fn changed_lines<S: AsRef<str>>(removed: &[S], added: &[S]) -> (u32, u32) {
+    let same = |a: &S, b: &S| a.as_ref() == b.as_ref();
+    let head = removed
+        .iter()
+        .zip(added)
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let (removed, added) = (
+        removed.get(head..).unwrap_or_default(),
+        added.get(head..).unwrap_or_default(),
+    );
+    let tail = removed
+        .iter()
+        .rev()
+        .zip(added.iter().rev())
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    let removed = removed.get(..removed.len() - tail).unwrap_or_default();
+    let added = added.get(..added.len() - tail).unwrap_or_default();
+    let kept = if removed.len().saturating_mul(added.len()) <= MOST_PAIRS {
+        longest_common(removed, added)
+    } else {
+        0
+    };
+    let count = |n: usize| u32::try_from(n - kept).unwrap_or(u32::MAX);
+    (count(added.len()), count(removed.len()))
+}
+
+/// How many lines `a` and `b` share in order (the longest common subsequence).
+fn longest_common<S: AsRef<str>>(a: &[S], b: &[S]) -> usize {
+    let mut row = vec![0usize; b.len() + 1];
+    for x in a {
+        let mut diagonal = 0;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if x.as_ref() == y.as_ref() {
+                diagonal + 1
+            } else {
+                above.max(row[j])
+            };
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
 /// Reads `git diff` output (one or more files) into files and lines.
 pub fn parse_unified(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
@@ -146,6 +199,31 @@ fn hunk_header(rest: &str) -> (u32, u32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_counts_only_the_lines_it_really_changed() {
+        assert_eq!(
+            changed_lines(&["a"], &["a", "b", "c", "d"]),
+            (3, 0),
+            "one line kept, three added"
+        );
+        assert_eq!(changed_lines(&["x", "a", "y"], &["x", "b", "y"]), (1, 1));
+        assert_eq!(
+            changed_lines(&["a", "b", "c"], &["c", "a", "b"]),
+            (1, 1),
+            "a moved line is one out, one in"
+        );
+        assert_eq!(changed_lines::<&str>(&[], &["new"]), (1, 0));
+        assert_eq!(changed_lines(&["gone", "too"], &[]), (0, 2));
+        assert_eq!(changed_lines(&["same"], &["same"]), (0, 0));
+        let old: Vec<String> = (0..3_000).map(|i| format!("old {i}")).collect();
+        let new: Vec<String> = (0..3_000).map(|i| format!("new {i}")).collect();
+        assert_eq!(
+            changed_lines(&old, &new),
+            (3_000, 3_000),
+            "too big to compare pair by pair, still counted"
+        );
+    }
 
     const DIFF: &str = "diff --git a/src/parser.rs b/src/parser.rs
 index 1..2 100644

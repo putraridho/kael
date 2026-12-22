@@ -506,12 +506,14 @@ impl Workspace {
                 self.notice = Some(line);
                 self.refresh_diffs(cx);
             }
+            Update::Undoable(can) => self.session.undoable = can,
             Update::Problem(line) => self.notice = Some(line),
             Update::Compacted { turns } => {
                 let summary = self.session.turns.pop();
                 self.session.turns = summary.into_iter().collect();
                 self.session.key = None;
                 self.session.context = None;
+                self.session.undoable = false;
                 self.refresh_diffs(cx);
                 let noun = if turns == 1 { "turn" } else { "turns" };
                 self.notice = Some(format!(

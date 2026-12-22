@@ -379,14 +379,15 @@ impl Workspace {
             col = col.child(chips);
         }
 
-        // How it ended, when that needs saying.
+        // How it ended, when that needs saying. Its files can be put back only while the
+        // engine still keeps them (once, for a turn run in this window).
         let last = index + 1 == self.session.turns.len();
+        let undo = !files.is_empty() && self.session.undoable;
         match &turn.end {
             Some(TurnEnd::Failed(why)) => {
                 col = col.child(
-                    problem_box("The turn stopped with an error", why, t).when(last, |d| {
-                        d.child(self.problem_actions(false, !files.is_empty(), t, cx))
-                    }),
+                    problem_box("The turn stopped with an error", why, t)
+                        .when(last, |d| d.child(self.problem_actions(false, undo, t, cx))),
                 )
             }
             Some(TurnEnd::NoRoute(why)) => {
@@ -413,9 +414,7 @@ impl Workspace {
                 col = col.child(
                     problem_box(title, &why, t)
                         .children(self.failed_list(&failed, t))
-                        .when(last, |d| {
-                            d.child(self.problem_actions(true, !files.is_empty(), t, cx))
-                        }),
+                        .when(last, |d| d.child(self.problem_actions(true, undo, t, cx))),
                 )
             }
             Some(TurnEnd::Stopped) => {
@@ -427,7 +426,7 @@ impl Workspace {
                 )
             }
             Some(TurnEnd::Done) => {
-                col = col.child(self.turn_footer(index, turn, last && !files.is_empty(), t, cx))
+                col = col.child(self.turn_footer(index, turn, last && undo, t, cx))
             }
             _ => {}
         }
@@ -1052,12 +1051,14 @@ fn problem_box(title: &str, why: &str, t: Type) -> Div {
                 .child(Icon::Failed.view(t.icon(), Palette::failed()))
                 .child(title.to_owned()),
         )
-        .child(
-            div()
-                .text_size(t.small())
-                .text_color(Palette::text2())
-                .child(why.to_owned()),
-        )
+        .when(!why.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::text2())
+                    .child(why.to_owned()),
+            )
+        })
 }
 
 /// A file's chip: its icon, path and +/- counts; the whole path in a tooltip when cut.

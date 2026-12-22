@@ -18,8 +18,11 @@ use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
 use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Retry};
+use crate::domain::diff::changed_lines;
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
-use crate::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent};
+use crate::domain::transcript::{
+    one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
+};
 use crate::infrastructure::history::place_of;
 use crate::infrastructure::{forms, prefs};
 
@@ -253,7 +256,7 @@ impl Host {
             .filter(|t| !t.note)
             .collect();
         let context = estimated_context(&eng, saved.last());
-        let turns = saved.into_iter().map(saved_turn).collect();
+        let turns = one_per_ask(saved.into_iter().map(saved_turn).collect());
         self.tell(Update::Opened {
             key: resume,
             title,
@@ -429,6 +432,7 @@ impl Host {
                 let _ = updates.send(Update::Workers(workers));
             }
             let _ = updates.send(Update::Turn(TurnEvent::Ended(end_of(&report))));
+            let _ = updates.send(Update::Undoable(eng.last_changes().is_some()));
             if let Some(path) = eng.session_path() {
                 let _ = updates.send(Update::Saved(path.display().to_string()));
             }
@@ -438,6 +442,11 @@ impl Host {
 
     fn undo(&self, eng: Option<&mut engine::Engine>) {
         let Some(eng) = eng else { return };
+        if eng.last_changes().is_none() {
+            self.tell(Update::Undone(nothing_to_undo(eng).to_owned()));
+            self.tell(Update::Undoable(false));
+            return;
+        }
         let line = match eng.undo_last() {
             Ok(report) => {
                 let n = report
@@ -453,6 +462,19 @@ impl Host {
             Err(error) => format!("Nothing was undone: {error}"),
         };
         self.tell(Update::Undone(line));
+        self.tell(Update::Undoable(eng.last_changes().is_some()));
+    }
+}
+
+/// Why there is nothing to put back, in the window's words: the engine keeps the files of
+/// the newest turn run here, once, so after an undo, after reopening, or when that turn changed
+/// nothing, there are none.
+fn nothing_to_undo(eng: &engine::Engine) -> &'static str {
+    let put_back = eng.sessions.log().last().is_some_and(|r| r.is_note());
+    if put_back {
+        "Nothing to put back: the last turn's files were already put back."
+    } else {
+        "Nothing to put back: only the files of the newest turn run in this window can be put back, and it changed none."
     }
 }
 
@@ -719,11 +741,13 @@ fn relay(
 
 /// Tells the window about turns another program saved into the session.
 fn followed(updates: &UnboundedSender<Update>, turns: Vec<engine::SavedTurn>, place: Place) {
-    let turns: Vec<Turn> = turns
-        .into_iter()
-        .filter(|t| !t.note)
-        .map(saved_turn)
-        .collect();
+    let turns = one_per_ask(
+        turns
+            .into_iter()
+            .filter(|t| !t.note)
+            .map(saved_turn)
+            .collect(),
+    );
     if !turns.is_empty() {
         let _ = updates.send(Update::Followed { turns, place });
     }
@@ -903,7 +927,8 @@ fn estimated_context(eng: &engine::Engine, last: Option<&engine::SavedTurn>) -> 
 /// A turn the session saved, as the window shows it: each step named by its tool summary, as
 /// it was named while it ran, with what a failed step returned under it. A turn the person
 /// stopped reads as stopped, with the answer it had been writing gone (only the engine's note
-/// that it was stopped was kept). When and how long are unknown for turns saved before the
+/// that it was stopped was kept). A turn that got no answer shows why, as the engine saved it.
+/// When and how long, and the tokens and context, are unknown for turns saved before the
 /// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
     let steps = t
@@ -912,13 +937,25 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         .enumerate()
         .map(|(i, summary)| saved_step(summary, t.shown.steps.get(i)))
         .collect();
+    let reason = (!t.stopped && !t.ok)
+        .then(|| no_answer_reason(&t.reply))
+        .flatten();
     let end = if t.stopped {
         TurnEnd::Stopped
     } else if t.ok {
         TurnEnd::Done
     } else {
-        TurnEnd::Failed(String::new())
+        TurnEnd::Failed(reason.clone().unwrap_or_default())
     };
+    let answer = if t.stopped || reason.is_some() {
+        String::new()
+    } else {
+        t.reply
+    };
+    let tokens = t.shown.tokens;
+    let window = tokens
+        .and_then(|k| k.window)
+        .or_else(|| engine::model_context_window(t.provider, &t.model));
     Turn {
         prompt: t.prompt,
         attachments: vec![],
@@ -933,13 +970,22 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         thinking: false,
         reasoning: String::new(),
         steps,
-        answer: if t.stopped { String::new() } else { t.reply },
+        answer,
         end: Some(end),
         asked_ms: t.shown.asked_ms,
         took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
         typed_in: None,
         attempt_from: 0,
+        tokens: tokens.map(|k| (k.input, k.output)),
+        context: tokens.and_then(|k| k.context).zip(window),
     }
+}
+
+/// Why a turn got no answer, from the note the engine saved in place of one
+/// (`(no answer: why)`), empty when it gave no reason; `None` when the reply is something else.
+fn no_answer_reason(reply: &str) -> Option<String> {
+    let why = reply.strip_prefix("(no answer: ")?.strip_suffix(')')?;
+    Some(why.trim().to_owned())
 }
 
 /// One saved step: `summary` names it, as [`TurnEvent::StepStarted`] did while it ran; `shown`
@@ -957,11 +1003,23 @@ fn saved_step(summary: &str, shown: Option<&engine::ShownStep>) -> Step {
             .filter(|_| failed)
             .map(|s| s.preview.clone())
             .unwrap_or_default(),
-        edit: shown.and_then(|s| s.edit.as_ref()).map(|e| Edit {
-            path: e.path.clone(),
-            added: e.counts.1,
-            removed: e.counts.0,
-        }),
+        edit: shown.and_then(|s| s.edit.as_ref()).map(saved_edit),
+    }
+}
+
+/// A saved edit's lines in and out, counted as `git diff` counts them when the engine kept
+/// every line; a big edit whose lines were cut counts them all, as the engine did.
+fn saved_edit(e: &engine::ShownEdit) -> Edit {
+    let whole = count(e.removed.len()) == e.counts.0 && count(e.added.len()) == e.counts.1;
+    let (added, removed) = if whole {
+        changed_lines(&e.removed, &e.added)
+    } else {
+        (e.counts.1, e.counts.0)
+    };
+    Edit {
+        path: e.path.clone(),
+        added,
+        removed,
     }
 }
 
@@ -1108,10 +1166,11 @@ impl engine::Ui for TurnoutUi {
                 removed,
                 added,
             } => {
+                let (added, removed) = changed_lines(removed, added);
                 self.turn(TurnEvent::Edited(Edit {
                     path: path.clone(),
-                    added: count(added.len()),
-                    removed: count(removed.len()),
+                    added,
+                    removed,
                 }));
             }
             engine::Event::TextDelta(piece) => {
@@ -1577,7 +1636,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
     }
 
-    fn saved(tools: &[&str], steps: Vec<engine::ShownStep>, ok: bool, stopped: bool) -> engine::SavedTurn {
+    fn saved(
+        tools: &[&str],
+        steps: Vec<engine::ShownStep>,
+        ok: bool,
+        stopped: bool,
+    ) -> engine::SavedTurn {
         engine::SavedTurn {
             prompt: "fix it".into(),
             provider: engine::ProviderId::Claude,
@@ -1618,7 +1682,12 @@ mod tests {
             },
         ];
         let turn = saved_turn(saved(
-            &["Read /w/src/lib.rs", "Bash cargo test", "Edit /w/a.txt", "Bash ls"],
+            &[
+                "Read /w/src/lib.rs",
+                "Bash cargo test",
+                "Edit /w/a.txt",
+                "Bash ls",
+            ],
             steps,
             true,
             false,
@@ -1632,7 +1701,11 @@ mod tests {
             rows,
             [
                 ("Read /w/src/lib.rs", StepState::Done, ""),
-                ("Bash cargo test", StepState::Failed, "Exit code 101\nerror[E0425]"),
+                (
+                    "Bash cargo test",
+                    StepState::Failed,
+                    "Exit code 101\nerror[E0425]"
+                ),
                 ("Edit /w/a.txt", StepState::Done, ""),
                 // A step whose outcome wasn't kept still shows, named.
                 ("Bash ls", StepState::Done, ""),
@@ -1649,7 +1722,10 @@ mod tests {
     fn a_stopped_turn_reopens_as_stopped_not_failed() {
         let turn = saved_turn(saved(&[], vec![], false, true));
         assert_eq!(turn.end, Some(TurnEnd::Stopped));
-        assert_eq!(turn.answer, "", "the engine's note for the models isn't an answer");
+        assert_eq!(
+            turn.answer, "",
+            "the engine's note for the models isn't an answer"
+        );
         let failed = saved_turn(saved(&[], vec![], false, false));
         assert_eq!(failed.end, Some(TurnEnd::Failed(String::new())));
         assert_eq!(failed.answer, "Fixed.");
@@ -1718,6 +1794,72 @@ mod tests {
         let stopped = || lock(&cancel).as_ref().is_some_and(engine::Cancel::is_cancelled);
         assert!(eventually(stopped).await);
         drop(turn);
+    }
+
+    #[test]
+    fn a_failed_turn_reopens_with_why_it_got_no_answer() {
+        let mut t = saved(&[], vec![], false, false);
+        t.reply = "(no answer: segmentation fault)".into();
+        let failed = saved_turn(t);
+        assert_eq!(
+            failed.end,
+            Some(TurnEnd::Failed("segmentation fault".into()))
+        );
+        assert_eq!(
+            failed.answer, "",
+            "the reason shows once, in the error card"
+        );
+        let mut t = saved(&[], vec![], false, false);
+        t.reply = "(no answer: )".into();
+        let failed = saved_turn(t);
+        assert_eq!(failed.end, Some(TurnEnd::Failed(String::new())));
+        assert_eq!(
+            failed.answer, "",
+            "nothing to say, so the card says nothing more"
+        );
+    }
+
+    #[test]
+    fn a_saved_edit_counts_its_lines_as_git_does_when_they_were_all_kept() {
+        let edit = |removed: &[&str], added: &[&str], counts| engine::ShownEdit {
+            path: "a.txt".into(),
+            removed: removed.iter().map(|l| (*l).to_owned()).collect(),
+            added: added.iter().map(|l| (*l).to_owned()).collect(),
+            counts,
+        };
+        let whole = saved_edit(&edit(&["hello"], &["hello", "one", "two", "three"], (1, 4)));
+        assert_eq!(
+            (whole.added, whole.removed),
+            (3, 0),
+            "the kept line isn't counted, as in Changes"
+        );
+        let cut = saved_edit(&edit(&["a"], &["a", "b"], (500, 900)));
+        assert_eq!(
+            (cut.added, cut.removed),
+            (900, 500),
+            "cut lines can't be compared: the engine's counts"
+        );
+    }
+
+    #[test]
+    fn a_saved_turn_keeps_its_tokens_and_context() {
+        let mut t = saved(&[], vec![], true, false);
+        t.shown.tokens = Some(engine::ShownTokens {
+            input: 9_000,
+            output: 300,
+            context: Some(12_000),
+            window: None,
+        });
+        let turn = saved_turn(t);
+        assert_eq!(turn.tokens, Some((9_000, 300)));
+        let window = engine::model_context_window(engine::ProviderId::Claude, "claude-sonnet-5-5");
+        assert_eq!(
+            turn.context,
+            window.map(|w| (12_000, w)),
+            "a window the provider didn't say comes from the catalog"
+        );
+        let old = saved_turn(saved(&[], vec![], true, false));
+        assert_eq!((old.tokens, old.context), (None, None));
     }
 
     #[test]

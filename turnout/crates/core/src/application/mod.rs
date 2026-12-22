@@ -167,6 +167,9 @@ pub enum Update {
     Models(Vec<(String, String)>),
     /// The last turn's edits were undone; a line saying what changed.
     Undone(String),
+    /// Whether the engine can put back the files of the newest turn (it can once, for a turn
+    /// run in this window that changed files): after a turn, an undo and opening a session.
+    Undoable(bool),
     /// Something went wrong outside a turn.
     Problem(String),
     /// The session was summarised: the next message starts a fresh one from the summary.

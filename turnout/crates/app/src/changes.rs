@@ -108,7 +108,7 @@ impl Workspace {
                 Button::new("undo", "Undo the last turn")
                     .icon(Icon::Rewind)
                     .kind(Kind::Danger)
-                    .disabled(busy || files.is_empty())
+                    .disabled(busy || files.is_empty() || !self.session.undoable)
                     .render(t)
                     .tooltip(crate::tooltip::text(
                         "Puts back the files the last turn changed",
