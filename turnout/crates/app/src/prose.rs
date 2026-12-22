@@ -290,11 +290,31 @@ pub fn fading_tail(text: &str) -> Vec<(Range<usize>, f32)> {
         .collect()
 }
 
+/// Whether an unfinished last line would be drawn as one kind of block now and another once its
+/// line ends (see [`closed_for_now`]).
+fn changes_kind_when_whole(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.is_empty() {
+        return false;
+    }
+    let bare_marker = {
+        let digits = t.trim_end_matches(['.', ')', ' ']);
+        matches!(t.trim_end(), "-" | "*" | "+" | ">") || t.chars().all(|c| c == '#' || c == ' ')
+            || (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && t.len() > digits.len())
+    };
+    t.starts_with('|') || t.chars().all(|c| matches!(c, '-' | '=' | '*' | '_' | ' ')) || bare_marker
+}
+
 /// An answer still streaming, with its last line's open markers closed for now: an open
 /// `**`, `*`, `~~` or `` ` `` is closed at the end, a link whose address is still coming shows
 /// its label, and a marker the model has only started (`**` or `[` at the very end) is held back
 /// until its words come. Only the last line changes, and nothing inside an open fence: an
 /// answer that has finished is read as written.
+///
+/// A last line that would be drawn as one kind of block and then become another once it's
+/// whole is held back until its line ends: a table row (it would show as a loose line under
+/// the table, then jump into it), a rule or heading underline, and a bare list, heading or
+/// quote marker. Drawn early, each makes a line appear and then vanish or move.
 pub fn closed_for_now(text: &str) -> String {
     let fences = text
         .lines()
@@ -308,6 +328,9 @@ pub fn closed_for_now(text: &str) -> String {
         return text.to_owned();
     }
     let (before, last) = text.split_at(start);
+    if changes_kind_when_whole(last) {
+        return before.to_owned();
+    }
     let last = last.trim_end_matches(['*', '~', '`', '[', '_']);
 
     #[derive(Clone, Copy, PartialEq)]
@@ -934,6 +957,22 @@ mod tests {
             }
         }
         assert_eq!(closed_for_now("Use `naï"), "Use `naï`");
+    }
+
+    #[test]
+    fn a_line_that_would_change_kind_waits_for_its_end() {
+        // A table row being written stays out until its line ends, so it never shows as a loose
+        // line under the table first.
+        assert_eq!(closed_for_now("| a | b |\n|---|---|\n| 1 | 2"), "| a | b |\n|---|---|\n");
+        assert_eq!(closed_for_now("Words\n--"), "Words\n");
+        assert_eq!(closed_for_now("Words\n- "), "Words\n");
+        assert_eq!(closed_for_now("Words\n12."), "Words\n");
+        assert_eq!(closed_for_now("Words\n## "), "Words\n");
+        // Once the words come, the line shows.
+        assert_eq!(closed_for_now("Words\n- an item"), "Words\n- an item");
+        assert_eq!(closed_for_now("Words\n12. Twelve"), "Words\n12. Twelve");
+        assert_eq!(closed_for_now("Words\n2026 was"), "Words\n2026 was");
+        assert_eq!(closed_for_now("Plain words"), "Plain words");
         assert_eq!(closed_for_now("[ß](ü"), "ß");
     }
 
