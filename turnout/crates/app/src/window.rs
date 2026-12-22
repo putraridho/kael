@@ -24,6 +24,8 @@ use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
 use turnout_core::domain::transcript::{reveal_step, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
+use crate::drafts::Slot;
+use crate::focus::{esc_step, EscOpen, EscStep};
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 
@@ -190,9 +192,9 @@ pub struct Workspace {
     /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
     /// typed by its name.
     pub(crate) command_at: Option<usize>,
-    /// Unsent drafts of the other saved sessions, by session key: switching back brings its
-    /// draft back.
-    pub(crate) drafts: HashMap<String, String>,
+    /// Unsent drafts of the sessions that aren't open, a new session's too: switching back
+    /// brings its draft back.
+    pub(crate) drafts: crate::drafts::Drafts,
     /// The title while it's being renamed, and its listener.
     pub(crate) title_edit: Option<(Entity<TextArea>, gpui::Subscription)>,
     /// The title field takes a tag, not a new name.
@@ -216,6 +218,8 @@ pub struct Workspace {
     pub(crate) diffs_asked: u64,
     /// Files whose whole diff is showing.
     pub(crate) diff_open: HashSet<String>,
+    /// The file whose diff the changes view scrolls to once the diff is read again.
+    pub(crate) diff_target: Option<String>,
     /// Each turn's answer read as blocks, kept between frames.
     pub(crate) answers: RefCell<crate::answers::Answers>,
     /// What is known of files on disk, read off the UI thread.
@@ -383,7 +387,7 @@ impl Workspace {
             menu: None,
             commands_hidden: false,
             command_at: None,
-            drafts: HashMap::new(),
+            drafts: crate::drafts::Drafts::default(),
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
@@ -398,6 +402,7 @@ impl Workspace {
             diffs: None,
             diffs_asked: 0,
             diff_open: HashSet::new(),
+            diff_target: None,
             answers: RefCell::default(),
             files: crate::file_facts::FileFacts::default(),
             web_images: HashMap::new(),
@@ -481,19 +486,12 @@ impl Workspace {
                 turns,
                 context,
             } => {
-                // Each saved session keeps its own unsent draft; a new one starts empty.
-                let restore = key
-                    .as_ref()
-                    .and_then(|k| self.drafts.remove(k))
-                    .unwrap_or_default();
-                let left = self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
-                if let Some(old) = self.session.key.clone() {
-                    if left.trim().is_empty() {
-                        self.drafts.remove(&old);
-                    } else {
-                        self.drafts.insert(old, left);
-                    }
-                }
+                // Each session keeps its own unsent draft, a new one's by its folder.
+                let from = Slot::of(self.session.key.as_deref(), &self.session.folder);
+                let to = Slot::of(key.as_deref(), &folder);
+                let left = self.composer.update(cx, |a, cx| a.swap_draft("", cx));
+                let restore = self.drafts.switch(from, left, &to);
+                self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
                 let keep = std::mem::take(&mut self.session);
                 self.open_pictures.clear();
                 self.session = Session::reopened(key, title, folder, turns, context);
@@ -1174,24 +1172,32 @@ impl Workspace {
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
         // The window's Esc outranks the fields' own, so a rename is cancelled here.
-        // A button reached with Tab gives the keyboard back to the composer; with nothing
-        // else open, that's all this Esc does.
-        let left = self.leave_button(window, cx);
-        if left && self.menu.is_none() && self.preview.is_none() && self.title_edit.is_none() {
-            return;
-        }
-        if self.title_edit.is_some() {
-            self.end_rename(window, cx);
-        } else if self.preview.take().is_some() {
-            cx.notify();
-        } else if self.menu.take().is_some() {
-            // An open menu (Settings' code size, say) closes alone; the page under it stays.
-            cx.notify();
-        } else if self.centre != Centre::Conversation {
-            self.centre = Centre::Conversation;
-            cx.notify();
-        } else {
-            self.stop(cx);
+        // A button that has the keyboard gives it back to the composer; in the conversation
+        // with nothing else open, that's all this Esc does (see `esc_step`).
+        let open = EscOpen {
+            button: self.leave_button(window, cx),
+            rename: self.title_edit.is_some(),
+            preview: self.preview.is_some(),
+            menu: self.menu.is_some(),
+            page: self.centre != Centre::Conversation,
+        };
+        match esc_step(open) {
+            EscStep::ToBox => {}
+            EscStep::EndRename => self.end_rename(window, cx),
+            EscStep::ClosePreview => {
+                self.preview = None;
+                cx.notify();
+            }
+            EscStep::CloseMenu => {
+                // An open menu (Settings' code size, say) closes alone; the page under it stays.
+                self.menu = None;
+                cx.notify();
+            }
+            EscStep::ClosePage => {
+                self.centre = Centre::Conversation;
+                cx.notify();
+            }
+            EscStep::StopTurn => self.stop(cx),
         }
     }
 

@@ -6,6 +6,7 @@ use turnout_core::domain::session::Status;
 use turnout_core::domain::transcript::StepState;
 use turnout_core::infrastructure::engine::now_ms;
 
+use crate::drafts::first_line;
 use crate::icon::Icon;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{dot, icon_button, pane_header};
@@ -115,9 +116,10 @@ impl Workspace {
             .iter()
             .filter(|s| s.also_open.is_some() && !(here && Some(&s.key) == open_key.as_ref()))
             .count();
+        let drafted = self.drafts.new_sessions();
         let count = header_count(
             usize::from(here) + elsewhere,
-            self.saved.len().min(SHOWN) + usize::from(!open_in_saved),
+            self.saved.len().min(SHOWN) + usize::from(!open_in_saved) + drafted.len(),
         );
         let mut list = div()
             .id("sessions")
@@ -139,6 +141,35 @@ impl Workspace {
                 true,
                 false,
                 t,
+            ));
+        }
+        // A new session left with a draft stays in the list until it's opened again.
+        for (i, (folder, draft)) in drafted.into_iter().enumerate() {
+            let line = match folder == self.session.folder {
+                true => format!("Draft: {}", first_line(draft)),
+                false => format!("{} · Draft: {}", folder_name(folder), first_line(draft)),
+            };
+            let folder = folder.to_owned();
+            let kept = row(
+                ("new-draft", i),
+                None,
+                "New session".into(),
+                Some(line.into()),
+                Palette::muted().into(),
+                "".into(),
+                false,
+                false,
+                t,
+            )
+            .focus_visible(crate::ui::focus_ring)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open(folder.clone(), None, cx)
+            }));
+            list = list.child(self.revealing(
+                kept,
+                ("new-draft-tab", i),
+                &self.sessions_scroll,
+                cx,
             ));
         }
         let mut group: Option<&str> = None;

@@ -10,6 +10,7 @@ mod composer;
 mod conversation;
 mod cull;
 mod details;
+mod drafts;
 mod elsewhere;
 mod file_facts;
 mod focus;

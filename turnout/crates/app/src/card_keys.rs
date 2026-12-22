@@ -65,6 +65,26 @@ pub(crate) fn row_step(rows: usize, at: usize, down: bool) -> Option<usize> {
     }
 }
 
+/// What had the keyboard when the card turned to another question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The message box, where a question's own answer is typed.
+    MessageBox,
+    /// The title, being renamed.
+    Title,
+    /// One of the card's choice rows.
+    Row,
+    /// Anything else: one of the card's buttons, or the window after a click on the card.
+    Other,
+}
+
+/// Whether the message box takes the keyboard once the card shows another question: unless
+/// it has it already (or the title being renamed has), so no row or button of the old question
+/// keeps it.
+pub(crate) fn to_box_after_turn(held: Option<Held>) -> bool {
+    !matches!(held, Some(Held::MessageBox | Held::Title))
+}
+
 impl Workspace {
     /// How many rows the question on screen has: its choices, and the row for an answer of
     /// one's own when it takes one.
@@ -146,16 +166,33 @@ impl Workspace {
         self.show_typed(cx);
     }
 
-    /// Once another question shows, a choice row of the old one that had the keyboard gives
-    /// it back to the message box, so the new question can be typed at once. (A row, button
-    /// or card that is no longer drawn at all gives it back through
-    /// [`Workspace::focus_lost`].)
+    /// Once another question shows (Next, Skip, Back, Alt-Left), whatever on the card had the
+    /// keyboard gives it to the message box, so the new question can be typed at once. A row
+    /// or button keeps its place from one question to the next, so keeping the keyboard there
+    /// would aim the next Enter at the new question's button in that place: Skip's place holds
+    /// Decline on a needed field, which declines the whole form. (A row, button or card that
+    /// is no longer drawn at all gives it back through [`Workspace::focus_lost`].)
     pub(crate) fn release_card_rows(&mut self, window: &mut Window, cx: &mut App) {
         if !std::mem::take(&mut self.card_moved) {
             return;
         }
-        if window.focused(cx).is_some_and(|f| self.card_rows.has(&f)) {
-            let composer = self.composer.read(cx).focus_handle(cx);
+        let composer = self.composer.read(cx).focus_handle(cx);
+        let held = window.focused(cx).map(|f| {
+            if f == composer {
+                Held::MessageBox
+            } else if self
+                .title_edit
+                .as_ref()
+                .is_some_and(|(field, _)| field.read(cx).focus_handle(cx) == f)
+            {
+                Held::Title
+            } else if self.card_rows.has(&f) {
+                Held::Row
+            } else {
+                Held::Other
+            }
+        });
+        if to_box_after_turn(held) {
             window.focus(&composer, cx);
         }
     }
@@ -164,6 +201,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_card_gives_the_keyboard_to_the_message_box() {
+        // Enter on Skip, Next or Back leaves that button with the keyboard; the button in its
+        // place on the next question (Decline on a needed field) must not take the next Enter.
+        assert!(to_box_after_turn(Some(Held::Other)));
+        assert!(to_box_after_turn(Some(Held::Row)));
+        assert!(to_box_after_turn(None));
+        assert!(!to_box_after_turn(Some(Held::MessageBox)));
+        assert!(!to_box_after_turn(Some(Held::Title)), "a rename keeps its field");
+    }
 
     #[test]
     fn up_and_down_move_between_rows_and_the_box() {

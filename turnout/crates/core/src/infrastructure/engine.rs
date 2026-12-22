@@ -403,7 +403,7 @@ impl Host {
             eng.attach_images(images);
             let prompt = prompt.unwrap_or_else(|| with_files(&text, &attachments));
             let prompt = match lock(&carry).take() {
-                Some(note) => format!("{note}\n\n---\n\n{prompt}"),
+                Some(note) => format!("{note}{CARRIED}{prompt}"),
                 None => prompt,
             };
             let mut ui = TurnoutUi {
@@ -484,6 +484,64 @@ fn nothing_to_undo(eng: &engine::Engine) -> &'static str {
     }
 }
 
+/// What joins a note carried over from `/compact` to the prompt after it.
+const CARRIED: &str = "\n\n---\n\n";
+
+/// What a saved turn shows as the person's message: for a `/commit` or `/pr` turn the same
+/// short words it showed while it ran ("Commit the changes"), not the long prompt the engine
+/// saved and the model read.
+fn shown_prompt(prompt: String) -> String {
+    canned_of(&prompt).map_or(prompt, |ask| ask.label().to_owned())
+}
+
+/// The canned ask a saved prompt is, if any (after a note carried over from `/compact`): the
+/// `/commit` prompt, with or without the person's hint, or a `/pr` prompt, whose middle names
+/// the branch and base, so it's known by the start and end every `/pr` prompt shares.
+fn canned_of(prompt: &str) -> Option<Canned> {
+    let asked = prompt.rsplit_once(CARRIED).map_or(prompt, |(_, p)| p);
+    if asked.starts_with(&engine::canned::commit_prompt(None)) {
+        return Some(Canned::Commit);
+    }
+    let shapes = [
+        engine::canned::pr_prompt(None, Some("main"), Some("fix it")),
+        engine::canned::pr_prompt(Some("dev"), Some("feature"), None),
+        engine::canned::pr_prompt(None, None, None),
+    ];
+    let (mut head, mut tail) = (shapes[0].as_str(), shapes[0].as_str());
+    for shape in &shapes[1..] {
+        head = common_start(head, shape);
+        tail = common_end(tail, shape);
+    }
+    (!head.is_empty()
+        && asked.len() >= head.len() + tail.len()
+        && asked.starts_with(head)
+        && asked.ends_with(tail))
+    .then_some(Canned::PullRequest)
+}
+
+/// The start `a` shares with `b`.
+fn common_start<'a>(a: &'a str, b: &str) -> &'a str {
+    let len = a
+        .char_indices()
+        .zip(b.chars())
+        .take_while(|((_, x), y)| x == y)
+        .last()
+        .map_or(0, |((i, c), _)| i + c.len_utf8());
+    &a[..len]
+}
+
+/// The end `a` shares with `b`.
+fn common_end<'a>(a: &'a str, b: &str) -> &'a str {
+    let len: usize = a
+        .chars()
+        .rev()
+        .zip(b.chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    &a[a.len() - len..]
+}
+
 /// The `/commit` or `/pr` prompt for the folder `eng` has open.
 fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
     match ask {
@@ -548,7 +606,7 @@ async fn watch_elsewhere(
             open_in: holders.first().map(|o| place_of(&o.surface)),
             turn: running.map(|m| RunningThere {
                 place: place_of(&m.surface),
-                prompt: m.prompt,
+                prompt: shown_prompt(m.prompt),
                 doing: m.doing,
                 started_ms: m.started_ms,
                 by: if m.by.is_empty() {
@@ -964,7 +1022,7 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         .and_then(|k| k.window)
         .or_else(|| engine::model_context_window(t.provider, &t.model));
     Turn {
-        prompt: t.prompt,
+        prompt: shown_prompt(t.prompt),
         attachments: vec![],
         route: Some(Route {
             provider: provider_name(t.provider.as_str()),
@@ -1704,6 +1762,42 @@ mod tests {
             note: false,
             stopped,
         }
+    }
+
+    #[test]
+    fn a_reopened_commit_or_pr_turn_shows_its_short_words() {
+        let commit = engine::canned::commit_prompt(None);
+        let mut t = saved(&[], vec![], true, false);
+        t.prompt = commit.clone();
+        assert_eq!(saved_turn(t).prompt, "Commit the changes");
+        // The terminal's `/commit <hint>`, and either after a note carried from `/compact`.
+        let hinted = engine::canned::commit_prompt(Some("tidy the parser"));
+        assert_eq!(shown_prompt(hinted), "Commit the changes");
+        let carried = format!("Summary of the work so far.{CARRIED}{commit}");
+        assert_eq!(shown_prompt(carried), "Commit the changes");
+        // `/pr` on a trunk with a task, on a branch, against a base, detached.
+        for pr in [
+            engine::canned::pr_prompt(None, Some("master"), Some("Fix the lexer")),
+            engine::canned::pr_prompt(None, Some("jev/lexer"), None),
+            engine::canned::pr_prompt(Some("release"), Some("x"), None),
+            engine::canned::pr_prompt(None, None, Some("t")),
+        ] {
+            assert_eq!(shown_prompt(pr), "Open a pull request");
+        }
+    }
+
+    #[test]
+    fn a_reopened_turn_the_person_wrote_keeps_their_words() {
+        for words in [
+            "fix it",
+            "Commit the current changes",
+            "Prepare a pull request against main, please",
+            "",
+        ] {
+            assert_eq!(shown_prompt(words.to_owned()), words);
+        }
+        assert_eq!(common_start("abcd", "abxy"), "ab");
+        assert_eq!(common_end("xé.", "yé."), "é.");
     }
 
     #[test]

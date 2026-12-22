@@ -280,12 +280,13 @@ impl Workspace {
             pane = pane.child(self.fold("Workers", false, n.to_string(), workers, t, cx));
         }
 
-        // Files: what the session changed; a click opens Changes.
+        // Files: what the session changed; a click opens Changes at that file's diff.
         let files = self.changed_files();
         if !files.is_empty() {
             let mut list = div();
             for (i, f) in files.iter().enumerate() {
                 let path = relative_path(&self.session.folder, &f.path);
+                let full = f.path.clone();
                 let file = div()
                     .id(("details-file", i))
                     .flex()
@@ -313,7 +314,9 @@ impl Workspace {
                                 .child(path),
                         )
                         .child(counts(f.added, f.removed, t))
-                        .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_file_changes(&full, cx)
+                        })),
                 );
             }
             pane = pane.child(self.fold(
