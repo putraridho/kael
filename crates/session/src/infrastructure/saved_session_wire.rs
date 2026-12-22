@@ -256,6 +256,8 @@ pub struct Reach {
     pub bytes: usize,
     /// It goes back at least to the turn asked at this time, in ms since 1970.
     pub back_to: Option<u64>,
+    /// And this many turns before that one, so there is something over it.
+    pub before: usize,
 }
 
 /// The end of a saved session, read without the turns before it.
@@ -303,12 +305,18 @@ pub fn newest(text: &str, reach: Reach) -> Result<Newest, String> {
     };
     let started_ms = asked_ms(&text[first..]).unwrap_or(0);
     let mut entries = 0;
+    let mut before = reach.back_to.map_or(0, |_| reach.before);
+    let mut there = reach.back_to.is_none();
     let mut cut = first;
     for at in entries_back(text, first) {
         entries += 1;
         let enough = entries >= reach.turns || text.len() - at >= reach.bytes;
-        let there = reach.back_to.is_none_or(|ms| asked_ms(&text[at..]).is_some_and(|asked| asked <= ms));
-        if enough && there {
+        if there {
+            before = before.saturating_sub(1);
+        } else {
+            there = reach.back_to.is_some_and(|ms| asked_ms(&text[at..]).is_some_and(|asked| asked <= ms));
+        }
+        if enough && there && before == 0 {
             cut = at;
             break;
         }
@@ -469,14 +477,14 @@ mod tests {
         let spaced = compact.replace("},{\"", "}, {\"").replace("\"log\":[", "\"log\": [");
         for text in [&compact, &spaced] {
             for turns in [1, 2, 7, 22] {
-                let new = newest(text, Reach { turns, bytes: usize::MAX, back_to: None }).unwrap();
+                let new = newest(text, Reach { turns, bytes: usize::MAX, back_to: None, before: 3 }).unwrap();
                 assert_eq!(new.saved.sessions.log, saved.sessions.log[23 - turns..], "the last {turns}");
                 assert_eq!(new.saved.sessions.name(), saved.sessions.name());
                 assert_eq!((&new.saved.project, &new.saved.current, new.started_ms), (&saved.project, &saved.current, 10));
                 assert_eq!(older(text, new.older.unwrap()), saved.sessions.log[..23 - turns]);
             }
             for turns in [23, 400] {
-                let all = newest(text, Reach { turns, bytes: usize::MAX, back_to: None }).unwrap();
+                let all = newest(text, Reach { turns, bytes: usize::MAX, back_to: None, before: 3 }).unwrap();
                 assert_eq!((&all.saved.sessions.log, all.older), (&saved.sessions.log, None));
             }
         }
@@ -486,17 +494,19 @@ mod tests {
     fn the_newest_part_stops_at_its_size_and_goes_back_to_a_time() {
         let saved = tricky(30);
         let text = render_full(&saved);
-        let read = |bytes, back_to| newest(&text, Reach { turns: 20, bytes, back_to }).unwrap().saved.sessions.log.len();
+        let read = |bytes, back_to| newest(&text, Reach { turns: 20, bytes, back_to, before: 0 }).unwrap().saved.sessions.log.len();
         assert_eq!(read(1, None), 1, "one turn is read however big it is");
         assert_eq!(read(1, Some(210)), 10, "back to the turn asked then");
         assert_eq!(read(1, Some(205)), 12, "to the one asked before it, past one with no time");
         assert_eq!(read(usize::MAX, Some(290)), 20);
         assert_eq!(read(1, Some(0)), 30, "a time before all of them reads them all");
+        let over = |back_to, before| newest(&text, Reach { turns: 1, bytes: 1, back_to: Some(back_to), before }).unwrap().saved.sessions.log.len();
+        assert_eq!((over(210, 4), over(210, 40)), (14, 30), "with some before it, as far as there are");
     }
 
     #[test]
     fn a_text_in_another_order_or_with_no_log_is_read_whole() {
-        let reach = Reach { turns: 1, bytes: usize::MAX, back_to: None };
+        let reach = Reach { turns: 1, bytes: usize::MAX, back_to: None, before: 3 };
         let odd = r#"{"project":"/p","saved_ms":1,"sessions":{"log":[{"ok":true,"provider":"claude","prompt":"a"},{"prompt":"b","provider":"claude"}]}}"#;
         let read = newest(odd, reach).unwrap();
         assert_eq!((read.saved.sessions.log.len(), read.older), (2, None));

@@ -522,7 +522,7 @@ fn shared(t: Type) -> impl IntoElement {
             "Turnout is Kael in a window. These are Kael's own settings, so the terminal and this window always agree. Change them in either place.",
             t,
         ))
-        .child(row("Sessions", "Every session started here or in the terminal shows in both, within two seconds.", t))
+        .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
         .child(row("Mode and model pins", "The mode menu and the model menu under the message box set the same mode and pins as Kael.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
 }
@@ -530,7 +530,7 @@ fn shared(t: Type) -> impl IntoElement {
 fn shortcuts(t: Type) -> impl IntoElement {
     let enter = crate::ui::cmd_enter();
     let rows: [(&str, Vec<String>); 7] = [
-        ("New session", vec![cmd().into(), "N".into()]),
+        ("New chat", vec![cmd().into(), "N".into()]),
         ("Search your chats", vec![cmd().into(), "F".into()]),
         ("Send, or reply to a question", vec!["\u{21b5}".into()]),
         ("Allow once, or the next question", vec![enter.into()]),
@@ -629,7 +629,7 @@ fn about(t: Type) -> impl IntoElement {
         .gap(t.len(6.0))
         .child(heading("Turnout"))
         .child(note(
-            "Kael in a window: the same engine, sessions and settings as the terminal.",
+            "Kael in a window: the same engine, chats and settings as the terminal.",
             t,
         ))
         .child(

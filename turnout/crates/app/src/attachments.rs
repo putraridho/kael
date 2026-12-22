@@ -19,21 +19,6 @@ const TILES: usize = 4;
 /// Chips shown in a sent message before the rest go behind the count.
 const CHIPS: usize = 3;
 
-/// "4:38 PM" for a moment in ms since the epoch, in the computer's own time zone.
-pub fn wall_clock(ms: u64) -> String {
-    // Zero is a time the engine never kept (a turn saved before it did), not midnight in 1970.
-    let Some(ms) = i64::try_from(ms).ok().filter(|&m| m != 0) else {
-        return String::new();
-    };
-    jiff::Timestamp::from_millisecond(ms)
-        .map(|ts| {
-            ts.to_zoned(jiff::tz::TimeZone::system())
-                .strftime("%-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
 fn mark(kind: Kind, path: &str) -> Icon {
     match kind {
         Kind::Image => Icon::Image,
@@ -280,7 +265,7 @@ impl Workspace {
             meta.push(size_label(size));
         }
         meta.push(format!("{} of {}", at + 1, order.len()));
-        let when = wall_clock(turn.asked_ms);
+        let when = crate::when::dated(turn.asked_ms);
         match (&turn.route, when.is_empty()) {
             (Some(r), false) => meta.push(format!("sent to {} at {when}", provider_name(&r.provider))),
             (Some(r), true) => meta.push(format!("sent to {}", provider_name(&r.provider))),

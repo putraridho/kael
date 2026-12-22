@@ -325,15 +325,14 @@ impl Workspace {
                     .flex_shrink_0()
                     .max_w_full()
                     .truncate()
+                    // Brighter than the chats under it, or it is hard to find among them.
+                    .text_color(Palette::text())
                     .child(folder.label.name.clone()),
             );
         let calm = self.panel.menu.is_some();
         let tip = super::tip::of_folder(cx.entity().downgrade(), &path);
         plain_line(format!("folder:{path}"), keyed, calm, t)
             .when(!calm, |d| d.group("line"))
-            // Brighter than the chats under it, or a folder is hard to find among them.
-            .text_color(Palette::text())
-            .when(!calm, |d| d.hover(|s| s.bg(quiet())))
             .when(menu_open, |d| d.bg(quiet()))
             .on_hover(cx.listener(|this, over: &bool, _, _| this.left_line(*over)))
             .on_click(cx.listener(move |this, _, _, cx| this.fold_folder(&to_fold, !open, cx)))

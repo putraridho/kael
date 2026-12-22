@@ -446,17 +446,17 @@ mod tests {
         let key = save_session(state.path(), &new_session_file(state.path(), project.path(), 2_000), &saved, None).unwrap().key;
         let whole = saved_conversation(&key).unwrap();
 
-        let read = newest_turns(&key, Reach { turns: 4, bytes: usize::MAX, back_to: None }).unwrap();
+        let read = newest_turns(&key, Reach { turns: 4, bytes: usize::MAX, back_to: None, before: 0 }).unwrap();
         assert_eq!((read.logged, read.started_ms), (9, 100));
         assert_eq!((read.conversation.title.as_str(), read.conversation.turns.as_slice()), ("question 0", &whole.turns[5..]));
         let (older, tokens) = read.older.unwrap().read();
         assert_eq!(older, whole.turns[..5]);
         assert!(tokens + read.conversation.context_tokens <= whole.context_tokens);
 
-        let all = newest_turns(&key, Reach { turns: 40, bytes: usize::MAX, back_to: None }).unwrap();
+        let all = newest_turns(&key, Reach { turns: 40, bytes: usize::MAX, back_to: None, before: 0 }).unwrap();
         assert!(all.older.is_none());
         assert_eq!((all.logged, all.conversation), (9, whole));
-        assert!(newest_turns(Path::new("/nope.json"), Reach { turns: 4, bytes: 1, back_to: None }).is_none());
+        assert!(newest_turns(Path::new("/nope.json"), Reach { turns: 4, bytes: 1, back_to: None, before: 0 }).is_none());
     }
 
     #[test]

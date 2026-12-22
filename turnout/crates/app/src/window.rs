@@ -643,7 +643,7 @@ impl Workspace {
                 self.refresh_diffs(cx);
                 let noun = if turns == 1 { "turn" } else { "turns" };
                 self.notice = Some(format!(
-                    "Compacted {turns} {noun}. Your next message starts a fresh session from this summary."
+                    "Compacted {turns} {noun}. Your next message starts a fresh chat from this summary."
                 ));
             }
             Update::Workers(w) => self.session.workers = w,
@@ -1892,7 +1892,7 @@ impl Workspace {
                                 )
                             } else {
                                 format!(
-                                    "This session is open {} too. Turns from either show in both.",
+                                    "This chat is open {} too. Turns from either show in both.",
                                     place.phrase()
                                 )
                             }))

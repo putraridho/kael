@@ -17,7 +17,7 @@ pub enum Action {
     Export,
     /// Rename the session to the words after the command.
     Rename,
-    /// Start a new session.
+    /// Start a new chat.
     New,
     /// Pin or unpin the session.
     Pin,
@@ -158,22 +158,22 @@ pub const ENTRIES: [Entry; 18] = [
     entry(
         Action::Rename,
         "rename",
-        "Rename this session",
+        "Rename this chat",
         "",
         Group::Chat,
     ),
-    entry(Action::New, "new", "Start a new session", "", Group::Chat),
+    entry(Action::New, "new", "Start a new chat", "", Group::Chat),
     entry(
         Action::Pin,
         "pin",
-        "Pin or unpin this session",
+        "Pin or unpin this chat",
         "",
         Group::Chat,
     ),
     entry(
         Action::Archive,
         "archive",
-        "Archive this session",
+        "Archive this chat",
         "",
         Group::Chat,
     ),

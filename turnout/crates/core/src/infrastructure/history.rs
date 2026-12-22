@@ -31,6 +31,9 @@ const NEWEST_TURNS: usize = 40;
 /// fewer when they take this many bytes as saved, a few windows of text.
 const NEWEST_BYTES: usize = 192 * 1024;
 
+/// How many turns are read before the one a chat opens at, to fill the view over it.
+const OVER: usize = 6;
+
 /// jev-code's session store.
 pub struct SavedSessions;
 
@@ -175,11 +178,12 @@ impl HistoryPort for SavedSessions {
             turns: NEWEST_TURNS,
             bytes: NEWEST_BYTES,
             back_to: None,
+            before: OVER,
         };
         match back_to {
             Some(BackTo::Asked(ms)) => reach.back_to = Some(ms),
             Some(BackTo::Last(turns)) => {
-                (reach.turns, reach.bytes) = (turns.max(NEWEST_TURNS), usize::MAX);
+                (reach.turns, reach.bytes) = ((turns + OVER).max(NEWEST_TURNS), usize::MAX);
             }
             None => {}
         }

@@ -248,12 +248,12 @@ impl Workspace {
                 if self.session.key.is_some() {
                     self.mark_session(SessionMark::Pin(!self.pinned()), cx);
                 } else {
-                    self.notice = Some("You can pin a session after its first turn.".into());
+                    self.notice = Some("You can pin a chat after its first turn.".into());
                 }
             }
             Action::Archive => {
                 if self.session.key.is_none() {
-                    self.notice = Some("You can archive a session after its first turn.".into());
+                    self.notice = Some("You can archive a chat after its first turn.".into());
                 } else if self.session.busy() {
                     self.notice = Some("Stop the running turn before you archive.".into());
                 } else {
@@ -384,7 +384,7 @@ impl Workspace {
                     .flex_1()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("Type to filter commands or sessions"),
+                    .child("Type to filter commands or chats"),
             )
             .child(
                 div()
@@ -409,7 +409,7 @@ impl Workspace {
                     .py(t.len(10.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("No matching command or session. Enter sends it as a message."),
+                    .child("No matching command or chat. Enter sends it as a message."),
             );
         }
         let mut group: Option<Group> = None;
@@ -481,7 +481,7 @@ impl Workspace {
                 } => {
                     if !sessions_headed {
                         sessions_headed = true;
-                        list = list.child(menu_label("Sessions", t));
+                        list = list.child(menu_label("Chats", t));
                     }
                     let (folder_click, key_click) = (folder.clone(), key.clone());
                     list = list.child(
@@ -591,7 +591,7 @@ impl Workspace {
 /// named, and with none counted the tokens aren't given as zero.
 pub(crate) fn spent_line(s: &turnout_core::domain::session::Spent) -> String {
     if s.turns == 0 {
-        return "Nothing spent yet in this session.".into();
+        return "Nothing spent yet in this chat.".into();
     }
     let turns = if s.turns == 1 {
         "1 turn".into()
@@ -677,7 +677,7 @@ mod tests {
             spent_line(&mixed),
             "4 turns: 2k tokens in, 300 out, 1:35. 3 with no token counts."
         );
-        assert_eq!(spent_line(&Spent::default()), "Nothing spent yet in this session.");
+        assert_eq!(spent_line(&Spent::default()), "Nothing spent yet in this chat.");
     }
 
     #[test]

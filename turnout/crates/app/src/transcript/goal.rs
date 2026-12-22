@@ -1,6 +1,7 @@
 //! Going to where a search found its words: the turn they were said in comes on screen with
 //! them a third of the way down, and they are marked there for a moment.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{point, px, size, AvailableSpace, Context, Entity, Pixels, Window};
@@ -141,7 +142,7 @@ impl Workspace {
     }
 
     /// What of `text`, in turn `turn`, is marked as found, and how much of the mark shows.
-    pub(crate) fn found_in(&self, turn: usize, text: &str) -> Option<(Vec<std::ops::Range<usize>>, f32)> {
+    pub(crate) fn found_in(&self, turn: usize, text: &str) -> Option<(Vec<Range<usize>>, f32)> {
         let seeking = self.seeking.as_ref()?;
         let Step::There(there, since) = seeking.step else {
             return None;
@@ -150,7 +151,7 @@ impl Workspace {
             return None;
         }
         let shows = marked(since.elapsed(), crate::theme::still());
-        let marks = seeking.goal.words.marks(text);
+        let marks = in_one(seeking.goal.words.marks(text), text);
         (shows > 0.0 && !marks.is_empty()).then_some((marks, shows))
     }
 
@@ -212,6 +213,21 @@ impl Workspace {
     }
 }
 
+/// `marks` in `text` with the ones that only a space parts made one: words found side by side
+/// read as one mark.
+fn in_one(marks: Vec<Range<usize>>, text: &str) -> Vec<Range<usize>> {
+    let mut joined: Vec<Range<usize>> = Vec::with_capacity(marks.len());
+    for mark in marks {
+        match joined.last_mut() {
+            Some(last) if text[last.end..mark.start].chars().all(|c| c == ' ') => {
+                last.end = mark.end;
+            }
+            _ => joined.push(mark),
+        }
+    }
+    joined
+}
+
 /// Points `chat`'s view at the words it goes to, if it goes to any, before it is laid out in
 /// `width` by `height`. Only the part they are in is laid out for it, out of sight.
 pub(super) fn aim(
@@ -266,6 +282,13 @@ mod tests {
         let going: Vec<f32> = (0..=70).map(|i| at(2600 + i * 10)).collect();
         assert!(going.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05), "{going:?}");
         assert_eq!(at(3300), 0.0);
+    }
+
+    #[test]
+    fn words_side_by_side_are_one_mark() {
+        let text = "number 1234, and number";
+        assert_eq!(in_one(vec![0..6, 7..11, 17..23], text), [0..11, 17..23]);
+        assert!(in_one(Vec::new(), text).is_empty());
     }
 
     #[test]

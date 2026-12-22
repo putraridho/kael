@@ -1,5 +1,5 @@
-//! The session open in the terminal too: who typed a turn, the turn running there with the
-//! step it is on, and one line on how the two places share the session.
+//! The chat open in the terminal too: who typed a turn, the turn running there with the
+//! step it is on, and one line on how the two places share it.
 
 use gpui::{div, prelude::*, Div};
 use turnout_core::domain::elsewhere::{Place, RunningThere};
@@ -9,7 +9,7 @@ use crate::theme::{face, Palette, Radius, Type};
 
 /// "Typed in the terminal · 6:52 PM", above a message typed there.
 pub fn typed_label(place: Place, asked_ms: u64, t: Type) -> Div {
-    let when = crate::attachments::wall_clock(asked_ms);
+    let when = crate::when::dated(asked_ms);
     div()
         .flex()
         .items_center()
@@ -85,7 +85,7 @@ pub fn two_places(place: Place, t: Type) -> Div {
             div()
                 .flex_none()
                 .text_color(Palette::text2())
-                .child("One session, two places"),
+                .child("One chat, two places"),
         )
         .child(
             div()

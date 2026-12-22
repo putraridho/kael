@@ -123,7 +123,7 @@ impl Workspace {
                     .truncate()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child(format!("Made by {who} in this session")),
+                    .child(format!("Made by {who} in this chat")),
             );
         let buttons = div()
             .flex()

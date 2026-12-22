@@ -104,7 +104,7 @@ impl Workspace {
                         match self
                             .session
                             .began_ms()
-                            .map(crate::attachments::wall_clock)
+                            .map(crate::when::dated)
                             .filter(|when| !when.is_empty())
                         {
                             Some(when) => format!("Started {when}"),
@@ -445,7 +445,7 @@ impl Workspace {
             .border_1()
             .border_color(Palette::line())
             .text_color(Palette::text2())
-            .child("Ask for anything in this folder. Turnout runs on Kael, so the terminal sees this session too.")
+            .child("Ask for anything in this folder. Turnout runs on Kael, so the terminal sees this chat too.")
             .when(!self.providers.is_empty(), |d| d.child(list))
     }
 
@@ -552,7 +552,7 @@ impl Workspace {
                 .max_w(gpui::relative(0.8)),
             );
         }
-        let sent_at = crate::attachments::wall_clock(turn.asked_ms);
+        let sent_at = crate::when::dated(turn.asked_ms);
         if turn.typed_in.is_none()
             && !sent_at.is_empty()
             && (!turn.prompt.is_empty() || !turn.attachments.is_empty())
@@ -1717,7 +1717,7 @@ fn back_at(said: &str, now_ms: u64) -> Option<String> {
         if at_ms <= now_ms {
             return None;
         }
-        let clock = crate::attachments::wall_clock(at_ms);
+        let clock = crate::when::wall_clock(at_ms);
         return Some(if at_ms - now_ms < 20 * 3_600_000 {
             format!("back at {clock}")
         } else {

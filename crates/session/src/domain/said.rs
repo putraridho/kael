@@ -224,7 +224,9 @@ impl Sought {
         if from > 0 {
             line.push('\u{2026}');
         }
-        for (i, word) in text[from..].split_whitespace().enumerate() {
+        let starts = text[..from].chars().rev().find(|c| !matches!(c, ' ' | '\t')).is_none_or(|c| c == '\n');
+        let words = text[from..].lines().enumerate().flat_map(|(n, line)| shown_words(line, n > 0 || starts));
+        for (i, word) in words.enumerate() {
             if line.chars().count() >= QUOTED {
                 line.push('\u{2026}');
                 break;
@@ -237,6 +239,32 @@ impl Sought {
         let marks = self.marks(&line);
         (line, marks)
     }
+}
+
+/// The words of a markdown `line` as they read once it is drawn: without the marks of headings,
+/// lists, quotes and tables, and of bold and code. `whole`: it is there from its start.
+fn shown_words(line: &str, whole: bool) -> impl Iterator<Item = String> + '_ {
+    let mut leads = whole;
+    line.split_whitespace().filter_map(move |word| {
+        let table = word.contains('|') && word.chars().all(|c| "|-:".contains(c));
+        let lead = leads && word.chars().all(|c| "#>-*+=".contains(c));
+        leads = lead;
+        let word = if table || lead { String::new() } else { unmarked(word) };
+        (!word.is_empty()).then_some(word)
+    })
+}
+
+/// `word` without its stars and backticks, but for one within it.
+fn unmarked(word: &str) -> String {
+    let within = |i: usize| {
+        let mark = |c: &char| matches!(c, '*' | '`');
+        let before = word[..i].chars().rev().find(|c| !mark(c));
+        let after = word[i..].chars().find(|c| !mark(c));
+        before.is_some_and(char::is_alphanumeric) && after.is_some_and(char::is_alphanumeric)
+    };
+    let bold = |i: usize| word[i..].starts_with("**") || word[..i].ends_with('*');
+    let marks = |(i, c): (usize, char)| (c == '`' || (c == '*' && bold(i))) && !within(i);
+    word.char_indices().filter(|&at| !marks(at)).map(|(_, c)| c).collect()
 }
 
 /// The texts of a turn that are searched: what was asked, what was answered, the tools.
@@ -330,5 +358,15 @@ mod tests {
         let log = [turn(1, "read it", "the file is read", &["Read lexer.rs", "Read parser.rs"])];
         assert_eq!(Sought::of("read").said_in(&log).unwrap().text, "read it");
         assert_eq!(Sought::of("lexer").said_in(&log).unwrap().text, "Read lexer.rs");
+    }
+
+    #[test]
+    fn the_words_around_read_as_the_answer_does_without_its_markup() {
+        let quote = |words: &str, reply: &str| Sought::of(words).said_in(&[turn(1, "q", reply, &[])]).map(|s| s.text).unwrap();
+        assert_eq!(quote("splitter", "## Answer 4\n\nBecause **blank lines** reach the splitter. `split_line` fails.\n\n- first\n- 2 * 3"), "\u{2026}reach the splitter. split_line fails. first 2 * 3");
+        assert_eq!(quote("answer", "## Answer 4\n> so it is"), "Answer 4 so it is");
+        assert_eq!(quote("parser", "| File | Before |\n|---|:--|\n| parser.rs | `fails` |"), "\u{2026}parser.rs fails");
+        assert_eq!(unmarked("**a**b"), "a**b");
+        assert_eq!(unmarked("f(`x*y`),"), "f(x*y),");
     }
 }

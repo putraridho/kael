@@ -392,7 +392,7 @@ impl Host {
             };
             if let Err(error) = resumed {
                 self.tell(Update::Problem(format!(
-                    "Couldn't go on with this session: {error}. Your next message starts a new one."
+                    "Couldn't go on with this chat: {error}. Your next message starts a new one."
                 )));
             }
         }
@@ -468,7 +468,7 @@ impl Host {
             let summary = report.text.trim();
             if report.status != engine::TurnStatus::Answered || summary.is_empty() {
                 let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
-                    "No summary came back, so the session is as it was.".into(),
+                    "No summary came back, so the chat is as it was.".into(),
                 ))));
                 return;
             }

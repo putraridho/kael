@@ -38,7 +38,7 @@ impl Workspace {
         let button = icon_button("session-more", Icon::More, open, t);
         let button = self
             .revealing(button, "session-more-tab", &crate::focus::InView, cx)
-            .tooltip(crate::tooltip::text("Session actions"))
+            .tooltip(crate::tooltip::text("Chat actions"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = if matches!(this.menu, Some(Menu::Session | Menu::Check)) {
                     None
@@ -172,7 +172,7 @@ impl Workspace {
             .child(
                 pin.render(t)
                     .tooltip(crate::tooltip::text(
-                        "Pinned sessions stay at the top here and in Kael",
+                        "Pinned chats stay at the top here and in Kael",
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -329,7 +329,7 @@ impl Workspace {
             self.archive_chats(&[key], cx);
             if !self.panel.shown {
                 self.notice = Some(format!(
-                    "Archived \u{201c}{title}\u{201d}. It waits under Archived, at the end of Sessions."
+                    "Archived \u{201c}{title}\u{201d}. It waits under Archived, at the end of the list."
                 ));
             }
             return;
@@ -355,7 +355,7 @@ impl Workspace {
         self.tagging = false;
         let title = self.session.title.clone();
         let field = cx.new(|cx| {
-            let mut area = TextArea::new("Name this session", None, cx);
+            let mut area = TextArea::new("Name this chat", None, cx);
             area.set_height(
                 Height {
                     min: px(0.0),

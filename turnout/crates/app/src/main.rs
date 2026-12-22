@@ -38,6 +38,7 @@ mod transcript;
 mod ui;
 mod web_image;
 mod welcome;
+mod when;
 mod window;
 mod workers;
 
