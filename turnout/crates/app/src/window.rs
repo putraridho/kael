@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyBinding, KeyUpEvent,
+    KeyBinding, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
     ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
@@ -38,7 +38,6 @@ actions!(
         StopTurn,
         TextLarger,
         TextSmaller,
-        AllowOnce,
         OpenCommands,
         CloseWindow,
         PageUp,
@@ -62,7 +61,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!(","), OpenSettings, None),
         KeyBinding::new(crate::secondary!("k"), OpenCommands, None),
         KeyBinding::new("escape", StopTurn, None),
-        KeyBinding::new(crate::secondary!("enter"), AllowOnce, None),
         KeyBinding::new(crate::secondary!("="), TextLarger, None),
         KeyBinding::new(crate::secondary!("+"), TextLarger, None),
         KeyBinding::new(crate::secondary!("-"), TextSmaller, None),
@@ -1747,6 +1745,11 @@ impl Render for Workspace {
                     }
                 }
             }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if this.yes_key(e, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
                 let now = std::time::Instant::now();
                 this.steer_view.let_go(&e.keystroke.key, now);
@@ -1782,13 +1785,6 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AllowOnce, _, cx| {
-                if this.session.approval.is_some() {
-                    this.approve(ApprovalAnswer::Once, cx);
-                } else {
-                    this.next_question(cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &TextLarger, _, cx| {
                 this.set_text_size(Self::t(cx).size.larger(), cx)
             }))
