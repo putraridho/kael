@@ -828,7 +828,7 @@ impl Host {
             ) else {
                 continue;
             };
-            self.hold(Some(&key).filter(|_| shown).map(PathBuf::as_path));
+            self.hold(shown.then_some(&key).map(PathBuf::as_path));
             let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
             let running =
                 engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);

@@ -353,7 +353,7 @@ impl Workspace {
     }
 
     /// The folder line over the keyboard's place.
-    pub(super) fn to_folder_above(&mut self) {
+    pub(super) fn key_to_folder(&mut self) {
         let pane = &mut self.panel.chats;
         if let Some(over) = pane.at.as_ref().and_then(|at| folder_above(&pane.lines, at)) {
             pane.at = Some(over);

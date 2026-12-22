@@ -168,7 +168,7 @@ impl Workspace {
                 pane.at = keys::step(&pane.lines, pane.at.as_ref(), Go::Down);
                 pane.reveal.clone_from(&pane.at);
             }
-            _ if !right => self.to_folder_above(),
+            _ if !right => self.key_to_folder(),
             _ => {}
         }
     }

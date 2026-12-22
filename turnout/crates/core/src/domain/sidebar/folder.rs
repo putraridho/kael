@@ -151,8 +151,9 @@ mod tests {
     fn a_long_path_keeps_its_end_and_is_cut_between_folders() {
         let at = |n: usize| shortened("~/work/client/api", |s| s.chars().count() <= n);
         assert_eq!(at(17), "~/work/client/api");
-        assert_eq!(at(16), "\u{2026}/work/client/api");
+        assert_eq!(at(16), "\u{2026}/client/api");
         assert_eq!(at(12), "\u{2026}/client/api");
+        assert_eq!(at(11), "\u{2026}/api");
         assert_eq!(at(2), "\u{2026}/api");
         assert_eq!(shortened("api", |_| false), "api");
     }

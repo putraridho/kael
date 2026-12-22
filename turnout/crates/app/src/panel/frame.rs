@@ -67,10 +67,10 @@ impl Pane {
         let mut lines = lines.into_iter().peekable();
         while let Some((line, step, shows)) = lines.next() {
             let mut piece = vec![line];
-            while shows < 1.0 {
-                let Some((line, ..)) = lines.next_if(|(_, s, f)| (*s, *f) == (step, shows)) else {
-                    break;
-                };
+            let moves = shows < 1.0;
+            while let Some((line, ..)) =
+                lines.next_if(|(_, s, f)| moves && (*s, *f) == (step, shows))
+            {
                 piece.push(line);
             }
             let (from, mut down) = (self.spots.len(), top);
