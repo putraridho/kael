@@ -38,7 +38,7 @@ pub use kael_turn::infrastructure::desktop_engine::{
 };
 pub use kael_turn::infrastructure::desktop_history::{
     archived_page, chat_page, delete_chats, follow_session, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
-    said_in, saved_conversation, saved_turns, saved_turns_from, search_archived, search_page, ChatPage, NewestTurns, OlderTurns, Reach, Said,
+    said_in, saved_conversation, saved_turns, saved_turns_from, search_page, ChatPage, NewestTurns, OlderTurns, Reach, Said,
     SavedChat, SavedConversation, SavedTurn, Sought,
 };
 

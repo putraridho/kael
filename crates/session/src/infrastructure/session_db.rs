@@ -512,21 +512,11 @@ pub fn summary(conn: &Connection, key: &Path) -> std::io::Result<Option<Summary>
 /// One page of the sessions whose text matches every word of `query`, best match first
 /// (archived and empty ones left out): up to `limit`, skipping the first `offset`.
 pub fn search_page(conn: &Connection, query: &str, offset: usize, limit: usize) -> std::io::Result<Vec<Summary>> {
-    search_where(conn, query, false, offset, limit)
-}
-
-/// [`search_page`] among the archived sessions: up to `limit` of them, best match first.
-pub fn search_archived(conn: &Connection, query: &str, limit: usize) -> std::io::Result<Vec<Summary>> {
-    search_where(conn, query, true, 0, limit)
-}
-
-fn search_where(conn: &Connection, query: &str, archived: bool, offset: usize, limit: usize) -> std::io::Result<Vec<Summary>> {
     let Some(expr) = match_expression(query) else { return Ok(Vec::new()) };
     refresh_index(conn)?;
-    let archived = i64::from(archived);
     let sql = format!(
         "SELECT {SUMMARY_COLUMNS} FROM sessions_text t JOIN sessions s ON s.id = t.rowid LEFT JOIN marks m ON m.key = s.mark_key
-         WHERE sessions_text MATCH ?1 AND s.turns > 0 AND coalesce(m.archived, 0) = {archived} ORDER BY t.rank LIMIT ?2 OFFSET ?3"
+         WHERE sessions_text MATCH ?1 AND s.turns > 0 AND coalesce(m.archived, 0) = 0 ORDER BY t.rank LIMIT ?2 OFFSET ?3"
     );
     let mut stmt = conn.prepare(&sql).map_err(io)?;
     let found = stmt
@@ -985,20 +975,6 @@ mod tests {
         assert_eq!((one.len(), two.len()), (2, 2), "four, the archived one left out");
         assert!(one.iter().chain(&two).all(|s| s.title.starts_with("lexer pass")));
         assert!(search_page(&db, "  ", 0, 10).unwrap().is_empty());
-    }
-
-    #[test]
-    fn archived_sessions_are_searched_apart() {
-        let state = temp("search-archived");
-        let mut db = open(&state).unwrap();
-        for i in 0..3u64 {
-            let key = state.join(format!("sessions/x/{i}-1.json"));
-            save(&mut db, &key, &saved("/p", &format!("zebra {i}"), "ok", i), None, |_| unreachable!()).unwrap();
-        }
-        change_marks(&mut db, &[state.join("sessions/x/1-1.json")], &|m| m.archived = true).unwrap();
-        let there = search_archived(&db, "zeb", 10).unwrap();
-        assert_eq!(there.iter().map(|s| (s.title.as_str(), s.archived)).collect::<Vec<_>>(), [("zebra 1", true)]);
-        assert_eq!(search_page(&db, "zeb", 0, 10).unwrap().len(), 2);
     }
 
     #[test]

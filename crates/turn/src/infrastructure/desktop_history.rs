@@ -120,18 +120,6 @@ pub fn search_page_in(state_dir: &Path, query: &str, cursor: Option<&str>, limit
     ChatPage { chats: found.into_iter().map(SavedChat::from).collect(), next }
 }
 
-/// The archived sessions whose text matches every word of `query`, best match first, at most
-/// `limit`: what [`search_page`] leaves out.
-pub fn search_archived(query: &str, limit: usize) -> ChatPage {
-    state().map_or(ChatPage { chats: Vec::new(), next: None }, |s| search_archived_in(&s, query, limit))
-}
-
-/// [`search_archived`] for `state_dir`.
-pub fn search_archived_in(state_dir: &Path, query: &str, limit: usize) -> ChatPage {
-    let found = session_file::search_archived(state_dir, query, limit).unwrap_or_default();
-    ChatPage { chats: found.into_iter().map(SavedChat::from).collect(), next: None }
-}
-
 /// The words of a search, to mark them in a text by the rule [`search_page`] finds them by, and
 /// where they were said.
 pub use kael_session::domain::said::{Said, Sought};
@@ -395,15 +383,13 @@ mod tests {
     }
 
     #[test]
-    fn a_search_says_where_the_words_were_said_and_archived_sessions_are_asked_apart() {
+    fn a_search_says_where_the_words_were_said_and_leaves_archived_sessions_out() {
         let state = kael_testkit::temp_folder::Dir::new();
         let project = kael_testkit::temp_folder::Dir::new();
         let (here, away) = (save(state.path(), project.path(), "Why is the lexer slow", 1_000), save(state.path(), project.path(), "The lexer again", 2_000));
         mark_chats_in(state.path(), std::slice::from_ref(&away), &Mark::Archive(true)).unwrap();
         let listed = search_page_in(state.path(), "lex", None, 10).chats;
         assert_eq!(listed.iter().map(|c| &c.path).collect::<Vec<_>>(), [&here]);
-        let archived = search_archived_in(state.path(), "lex", 10).chats;
-        assert_eq!(archived.iter().map(|c| &c.path).collect::<Vec<_>>(), [&away]);
         let said = said_in_state(state.path(), &[here, PathBuf::from("/gone")], "lex slow");
         assert_eq!(said.len(), 2);
         assert_eq!(said[0].as_ref().map(|s| (s.text.as_str(), s.marks.len(), s.from_end)), Some(("\u{2026}is the lexer slow", 2, 1)));

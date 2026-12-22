@@ -22,7 +22,6 @@ fn the_session_marks_and_workspace_exports_keep_their_signatures() {
     let _: fn(&[PathBuf], &kael_embed::Mark) -> Result<(), String> = kael_embed::mark_chats;
     let _: fn(usize) -> kael_embed::ChatPage = kael_embed::archived_page;
     let _: fn(&str, Option<&str>, usize) -> kael_embed::ChatPage = kael_embed::search_page;
-    let _: fn(&str, usize) -> kael_embed::ChatPage = kael_embed::search_archived;
     let _: fn(&[PathBuf], &str) -> Vec<Option<kael_embed::Said>> = kael_embed::said_in;
     let _ = |s: kael_embed::Said| -> (String, Vec<std::ops::Range<usize>>, u64, usize) { (s.text, s.marks, s.asked_ms, s.from_end) };
     let _: fn(&str) -> kael_embed::Sought = kael_embed::Sought::of;
