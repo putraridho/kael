@@ -7,7 +7,10 @@
 //! ([`AskChannel`]): the server writes each call's questions to `q-<pid>-<n>.json` and waits;
 //! the turn's reader finds the file ([`AskChannel::poll`]), asks the person, and writes the
 //! reply the model reads to `q-<pid>-<n>.answer.json` ([`AskChannel::answer`]). The folder is
-//! removed when the turn's backend is dropped, which also ends a server still waiting.
+//! removed when the turn's backend is dropped, which also ends a server still waiting. Only
+//! this user can enter it (0700, under a name nobody can guess, never one already there), and
+//! every file in it is the owner's alone (0600), so another user on the machine can neither
+//! read the questions nor plant an answer.
 //!
 //! The server is the program that runs the turn, started again with [`FLAG`]: a program that
 //! can serve it calls [`serve_if_asked`] first thing in `main`, and only such a program mounts
@@ -22,6 +25,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use kael_approval::domain::question::{self, Answer, Question, QuestionOption, QuestionRequest, Reply};
+use kael_shared::infrastructure::private_file::{new_private_dir, new_private_file};
 use serde_json::{json, Value};
 
 use crate::McpAttachment;
@@ -91,15 +95,17 @@ pub struct AskChannel {
 }
 
 impl AskChannel {
-    /// A new folder for one turn, under the system's temporary folder.
+    /// A new folder for one turn, under the system's temporary folder, with a name nobody
+    /// can guess.
     pub fn new() -> std::io::Result<Self> {
         let n = CHANNELS.fetch_add(1, Ordering::Relaxed);
-        Self::in_dir(std::env::temp_dir().join(format!("jev-ask-{}-{n}", std::process::id())))
+        Self::in_dir(std::env::temp_dir().join(format!("jev-ask-{}-{n}-{:016x}", std::process::id(), unguessable())))
     }
 
-    /// A channel in `dir`, created now and removed when the channel is dropped.
+    /// A channel in `dir`, made now as a new private folder (refused when anything is there
+    /// already) and removed when the channel is dropped.
     pub fn in_dir(dir: PathBuf) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&dir)?;
+        new_private_dir(&dir)?;
         Ok(Self { dir, seen: Mutex::default() })
     }
 
@@ -216,10 +222,25 @@ fn request(id: String, args: &Value) -> Option<QuestionRequest> {
     Some(QuestionRequest { id, questions, input })
 }
 
-/// Write `name` in `dir` whole: a reader never sees half of it.
+/// A number another user can't predict: a hash keyed from the system's randomness.
+fn unguessable() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default());
+    hasher.finish()
+}
+
+/// Write `name` in `dir` whole and private (0600): a reader never sees half of it. Nothing is
+/// written when `dir` is gone: the folder is never made again here.
 fn write_atomic(dir: &Path, name: &str, text: &str) -> bool {
     let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok()
+    let _ = std::fs::remove_file(&tmp);
+    let written = new_private_file(&tmp).and_then(|mut f| f.write_all(text.as_bytes()));
+    if written.is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    false
 }
 
 /// Protocol versions the server speaks, newest first.

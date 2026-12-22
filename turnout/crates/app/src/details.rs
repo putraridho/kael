@@ -316,8 +316,16 @@ impl Workspace {
 
         if let Some((used, window)) = self.session.context {
             let pct = self.session.context_percent().unwrap_or(0);
-            let body = div()
-                .child(fact("Used", format!("{}k of {}k tokens", used / 1000, window / 1000), t))
+            let about = if self.session.context_estimated { "About " } else { "" };
+            let mut body = div().child(fact(
+                "Used",
+                format!("{about}{} of {} tokens", tokens(used), tokens(window)),
+                t,
+            ));
+            if self.session.context_estimated {
+                body = body.child(fact("From", "an estimate of the saved chat".into(), t));
+            }
+            let body = body
                 .child(usage_bar(pct, t))
                 .child(
                     div().flex().child(
@@ -332,15 +340,25 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.compact(cx))),
                     ),
                 );
-            pane = pane.child(self.fold("Context", false, format!("{pct}% full"), body, t, cx));
+            let note = if self.session.context_estimated {
+                format!("about {pct}% full")
+            } else {
+                format!("{pct}% full")
+            };
+            pane = pane.child(self.fold("Context", false, note, body, t, cx));
         }
 
         let spent = self.session.spent;
         if spent.turns > 0 {
+            let counted = spent.turns.saturating_sub(spent.unreported);
             let mut body = div()
                 .child(fact(
                     "Tokens",
-                    format!("{} in · {} out", tokens(spent.input), tokens(spent.output)),
+                    if counted == 0 {
+                        "No counts".to_owned()
+                    } else {
+                        format!("{} in · {} out", tokens(spent.input), tokens(spent.output))
+                    },
                     t,
                 ))
                 .child(fact(
@@ -351,7 +369,7 @@ impl Workspace {
             if spent.unreported > 0 {
                 body = body.child(fact(
                     "Missing",
-                    format!("{} reported no counts", turns(spent.unreported)),
+                    format!("{} with no token counts", turns(spent.unreported)),
                     t,
                 ));
             }
@@ -405,12 +423,12 @@ fn window_label(raw: &str) -> String {
 
 /// `path` relative to `folder` when inside it, else `~`-shortened or as-is.
 pub(crate) fn relative_path(folder: &str, path: &str) -> String {
-    std::path::Path::new(path)
-        .strip_prefix(folder)
-        .ok()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| crate::sessions::tilde(path))
+    let rel = turnout_core::domain::paths::relative(folder, path);
+    if std::path::Path::new(&rel).is_absolute() {
+        crate::sessions::tilde(&rel)
+    } else {
+        rel
+    }
 }
 
 #[cfg(test)]

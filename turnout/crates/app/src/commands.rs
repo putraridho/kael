@@ -82,14 +82,48 @@ impl Workspace {
         Some((items, arg))
     }
 
-    /// ⌘K: starts a command or session search in the composer.
+    /// ⌘K: starts a command or session search in the composer. A draft there is put aside and
+    /// comes back when the menu shuts or its command has run; a "/" already typed just shows
+    /// the menu again.
     pub(crate) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.centre = Centre::Conversation;
         self.commands_hidden = false;
-        self.composer.update(cx, |a, cx| a.set_text("/", cx));
+        self.composer.update(cx, |a, cx| {
+            if !a.text().starts_with('/') {
+                a.set_aside("/", cx);
+            }
+        });
         let area = self.composer.read(cx).focus_handle(cx);
         window.focus(&area, cx);
         cx.notify();
+    }
+
+    /// Esc or a click elsewhere: shuts the command menu, and puts back the draft ⌘K set aside.
+    pub(crate) fn close_commands(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| {
+            a.bring_back(cx);
+        });
+        self.commands_hidden = true;
+        cx.notify();
+    }
+
+    /// The composer's text stopped being a command: with the "/" deleted the draft ⌘K set aside
+    /// comes back; with other words in its place, those are the draft now.
+    pub(crate) fn left_commands(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| {
+            if text.is_empty() {
+                a.bring_back(cx);
+            } else {
+                a.drop_aside();
+            }
+        });
+    }
+
+    /// After a command from the menu ran: the draft ⌘K set aside comes back.
+    fn bring_back_draft(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| {
+            a.bring_back(cx);
+        });
     }
 
     /// Moves the highlight up or down, wrapping.
@@ -134,6 +168,7 @@ impl Workspace {
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
+        self.bring_back_draft(cx);
         self.command_at = 0;
         self.open(folder, Some(key), cx);
     }
@@ -149,17 +184,25 @@ impl Workspace {
             self.composer.update(cx, |a, cx| {
                 a.take(window, cx);
             });
+            self.bring_back_draft(cx);
             self.start_rename(window, cx);
             return;
         }
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
+        self.bring_back_draft(cx);
         self.command_at = 0;
         self.notice = None;
         match action {
             Action::Context => {
                 self.notice = Some(match self.session.context {
+                    Some((used, size)) if size > 0 && self.session.context_estimated => format!(
+                        "The chat is about {}% full: about {} of {} tokens, an estimate of the saved chat until a turn reports how full it is.",
+                        self.session.context_percent().unwrap_or(0),
+                        tokens(used),
+                        tokens(size)
+                    ),
                     Some((used, size)) if size > 0 => format!(
                         "The chat is {}% full: {} of {} tokens.",
                         self.session.context_percent().unwrap_or(0),
@@ -504,10 +547,7 @@ impl Workspace {
             .bg(Palette::surface())
             .shadow(crate::ui::elevation())
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.commands_hidden = true;
-                cx.notify();
-            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_commands(cx)))
             .child(head)
             .child(list)
             .child(foot);
@@ -523,29 +563,34 @@ impl Workspace {
     }
 }
 
-/// "124k", "1.2M".
-/// What this window's turns spent, as `/cost` says it.
+/// What the session's turns spent, as `/cost` says it. Turns with no token counts (their
+/// provider reported none, or they were saved before the window opened the session) are
+/// named, and with none counted the tokens aren't given as zero.
 pub(crate) fn spent_line(s: &turnout_core::domain::session::Spent) -> String {
     if s.turns == 0 {
-        return "Nothing spent yet in this window.".into();
+        return "Nothing spent yet in this session.".into();
     }
     let turns = if s.turns == 1 {
         "1 turn".into()
     } else {
         format!("{} turns", s.turns)
     };
+    let clock = crate::conversation::clock(s.ms);
+    if s.unreported >= s.turns {
+        return format!("{turns}, {clock}. No token counts for them.");
+    }
     let mut line = format!(
-        "{turns}: {} tokens in, {} out, {}.",
+        "{turns}: {} tokens in, {} out, {clock}.",
         tokens(s.input),
         tokens(s.output),
-        crate::conversation::clock(s.ms)
     );
     if s.unreported > 0 {
-        line.push_str(&format!(" {} reported no token counts.", s.unreported));
+        line.push_str(&format!(" {} with no token counts.", s.unreported));
     }
     line
 }
 
+/// "124k", "1.2M".
 pub(crate) fn tokens(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
@@ -597,6 +642,19 @@ mod tests {
         assert_eq!(tokens(640), "640");
         assert_eq!(tokens(124_300), "124k");
         assert_eq!(tokens(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn cost_never_gives_tokens_it_does_not_know_as_zero() {
+        use turnout_core::domain::session::Spent;
+        let reopened = Spent { turns: 3, unreported: 3, ms: 95_000, ..Spent::default() };
+        assert_eq!(spent_line(&reopened), "3 turns, 1:35. No token counts for them.");
+        let mixed = Spent { turns: 4, input: 2_000, output: 300, unreported: 3, ms: 95_000 };
+        assert_eq!(
+            spent_line(&mixed),
+            "4 turns: 2k tokens in, 300 out, 1:35. 3 with no token counts."
+        );
+        assert_eq!(spent_line(&Spent::default()), "Nothing spent yet in this session.");
     }
 
     #[test]

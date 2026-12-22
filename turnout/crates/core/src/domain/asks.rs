@@ -1,6 +1,8 @@
 //! What a turn can wait on the person for: an approval of a tool step, or the AI's own
 //! questions. Neither is ever answered for the person.
 
+use super::form::{Field, LEAVE_EMPTY};
+
 /// How long after a card appears a click still doesn't count, so a click meant for something
 /// else can't answer it.
 pub const CLICK_GUARD_MS: u64 = 250;
@@ -58,6 +60,9 @@ pub struct Question {
     pub choices: Vec<Choice>,
     /// Whether more than one may be ticked.
     pub multi: bool,
+    /// The rules of the form field this question stands for; `None` for the AI's own
+    /// questions.
+    pub field: Option<Field>,
 }
 
 /// The AI's questions, or an MCP server's form, waiting for the person.
@@ -71,9 +76,32 @@ pub struct Questions {
     pub shown_ms: u64,
     /// Who asks when it is not the AI: the MCP server that sent a form.
     pub from: Option<String>,
-    /// A line under the card's title: the server's own message, or what was wrong with the
-    /// last answer.
+    /// A line under the card's title: the server's own message.
     pub note: Option<String>,
+    /// The answers given last time, when the card is shown again because one didn't fit.
+    pub retry: Option<Retry>,
+}
+
+impl Questions {
+    /// Whether question `q` is a form field the form can't be sent without.
+    pub fn needed(&self, q: usize) -> bool {
+        self.questions
+            .get(q)
+            .and_then(|x| x.field.as_ref())
+            .is_some_and(|f| f.required)
+    }
+}
+
+/// A card shown again because an answer didn't fit: what was answered, so nothing has to be
+/// given twice, and which answer was wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retry {
+    /// One reply per question.
+    pub replies: Vec<Reply>,
+    /// The question whose answer didn't fit.
+    pub question: usize,
+    /// What was wrong with it, in plain words.
+    pub problem: String,
 }
 
 /// The person's answer to one question.
@@ -95,26 +123,49 @@ pub struct Picks {
     pub labels: Vec<Vec<String>>,
     /// The Other text per question.
     pub other: Vec<String>,
+    /// The questions skipped.
+    pub skipped: Vec<bool>,
+    /// What is wrong with each answer, shown next to its question.
+    pub errors: Vec<Option<String>>,
 }
 
 impl Picks {
-    /// Empty picks for `questions`.
+    /// Picks for `questions`: empty, or the last answers when the card is shown again.
     pub fn for_questions(questions: &Questions) -> Self {
         let n = questions.questions.len();
-        Self {
+        let mut picks = Self {
             labels: vec![Vec::new(); n],
             other: vec![String::new(); n],
+            skipped: vec![false; n],
+            errors: vec![None; n],
+        };
+        if let Some(retry) = &questions.retry {
+            for (q, reply) in retry.replies.iter().enumerate().take(n) {
+                match reply {
+                    Reply::Picked { labels, other } => {
+                        picks.labels[q].clone_from(labels);
+                        picks.other[q] = other.clone().unwrap_or_default();
+                    }
+                    Reply::Skipped => picks.skipped[q] = true,
+                }
+            }
+            if let Some(error) = picks.errors.get_mut(retry.question) {
+                *error = Some(retry.problem.clone());
+            }
         }
+        picks
     }
 
     /// Picks `label` on question `q`: a single-choice question keeps only it, a multi-choice
-    /// one toggles it.
+    /// one toggles it, and [`LEAVE_EMPTY`] stands alone. A new pick clears the question's
+    /// error and its skip.
     pub fn pick(&mut self, questions: &Questions, q: usize, label: &str) {
         let multi = questions.questions.get(q).is_some_and(|x| x.multi);
         let Some(picked) = self.labels.get_mut(q) else {
             return;
         };
-        if multi {
+        if multi && label != LEAVE_EMPTY {
+            picked.retain(|l| l != LEAVE_EMPTY);
             match picked.iter().position(|l| l == label) {
                 Some(i) => {
                     picked.remove(i);
@@ -124,30 +175,114 @@ impl Picks {
         } else {
             *picked = vec![label.to_owned()];
         }
+        self.changed(q);
     }
 
-    /// Whether every question has an answer, picked or typed.
+    /// Sets the typed answer of question `q`. On a single-choice question it replaces the
+    /// picked choice.
+    pub fn type_other(&mut self, questions: &Questions, q: usize, text: &str) {
+        let multi = questions.questions.get(q).is_some_and(|x| x.multi);
+        let text = text.trim();
+        if !text.is_empty() && !multi {
+            if let Some(l) = self.labels.get_mut(q) {
+                l.clear();
+            }
+        }
+        if let Some(other) = self.other.get_mut(q) {
+            if other != text {
+                *other = text.to_owned();
+                self.changed(q);
+            }
+        }
+    }
+
+    /// Skips question `q`: the others keep their answers.
+    pub fn skip(&mut self, q: usize) {
+        if let Some(s) = self.skipped.get_mut(q) {
+            *s = true;
+        }
+        if let Some(e) = self.errors.get_mut(q) {
+            *e = None;
+        }
+    }
+
+    /// Whether question `q` has an answer, picked or typed.
+    pub fn answered(&self, q: usize) -> bool {
+        self.labels.get(q).is_some_and(|l| !l.is_empty())
+            || self.other.get(q).is_some_and(|o| !o.trim().is_empty())
+    }
+
+    /// What is wrong with question `q`'s answer, when something is.
+    pub fn error(&self, q: usize) -> Option<&str> {
+        self.errors.get(q).and_then(Option::as_deref)
+    }
+
+    /// Checks question `q`'s answer against its form field, keeping what is wrong for the card
+    /// to show. A skipped question passes; a question that isn't a form field passes once it is
+    /// answered.
+    pub fn check(&mut self, questions: &Questions, q: usize) -> bool {
+        if self.skipped.get(q).copied().unwrap_or(false) {
+            return true;
+        }
+        let problem = match questions.questions.get(q).and_then(|x| x.field.as_ref()) {
+            Some(field) => field.read(&self.reply(q)).err(),
+            None => None,
+        };
+        let ok = problem.is_none() && (self.answered(q) || has_field(questions, q));
+        if let Some(e) = self.errors.get_mut(q) {
+            *e = problem;
+        }
+        ok
+    }
+
+    /// The first question whose answer is missing or doesn't fit, checking each one (so the
+    /// card can show what is wrong); `None` when the card can be sent.
+    pub fn first_open(&mut self, questions: &Questions) -> Option<usize> {
+        (0..self.labels.len())
+            .find(|&q| !(self.check(questions, q) && (self.answered(q) || self.skipped[q])))
+    }
+
+    /// Whether every question is answered or skipped.
     pub fn complete(&self) -> bool {
-        self.labels
-            .iter()
-            .zip(&self.other)
-            .all(|(l, o)| !l.is_empty() || !o.trim().is_empty())
+        (0..self.labels.len()).all(|q| self.answered(q) || self.skipped[q])
+    }
+
+    /// Whether every question was skipped.
+    pub fn all_skipped(&self) -> bool {
+        self.skipped.iter().all(|s| *s)
+    }
+
+    /// The reply to question `q`.
+    pub fn reply(&self, q: usize) -> Reply {
+        if self.skipped.get(q).copied().unwrap_or(false) {
+            return Reply::Skipped;
+        }
+        let other = self.other.get(q).map_or("", |o| o.trim());
+        Reply::Picked {
+            labels: self.labels.get(q).cloned().unwrap_or_default(),
+            other: (!other.is_empty()).then(|| other.to_owned()),
+        }
     }
 
     /// The replies to send.
     pub fn replies(&self) -> Vec<Reply> {
-        self.labels
-            .iter()
-            .zip(&self.other)
-            .map(|(labels, other)| {
-                let other = other.trim();
-                Reply::Picked {
-                    labels: labels.clone(),
-                    other: (!other.is_empty()).then(|| other.to_owned()),
-                }
-            })
-            .collect()
+        (0..self.labels.len()).map(|q| self.reply(q)).collect()
     }
+
+    /// A changed answer is no longer skipped, and its old error no longer applies.
+    fn changed(&mut self, q: usize) {
+        if let Some(s) = self.skipped.get_mut(q) {
+            *s = false;
+        }
+        if let Some(e) = self.errors.get_mut(q) {
+            *e = None;
+        }
+    }
+}
+
+/// Whether question `q` stands for a form field (an empty answer may then be allowed).
+fn has_field(questions: &Questions, q: usize) -> bool {
+    questions.questions.get(q).is_some_and(|x| x.field.is_some())
 }
 
 #[cfg(test)]
@@ -169,6 +304,7 @@ mod tests {
                 },
             ],
             multi,
+            field: None,
         };
         Questions {
             id: 1,
@@ -215,5 +351,112 @@ mod tests {
                 other: Some("something else".into())
             })
         );
+    }
+
+    #[test]
+    fn skipping_one_question_keeps_the_others() {
+        let qs = two();
+        let mut picks = Picks::for_questions(&qs);
+        picks.pick(&qs, 0, "A");
+        picks.skip(1);
+        assert!(picks.complete());
+        assert!(!picks.all_skipped());
+        assert_eq!(
+            picks.replies(),
+            vec![
+                Reply::Picked {
+                    labels: vec!["A".into()],
+                    other: None
+                },
+                Reply::Skipped
+            ]
+        );
+        picks.pick(&qs, 1, "B");
+        assert_eq!(
+            picks.reply(1),
+            Reply::Picked {
+                labels: vec!["B".into()],
+                other: None
+            },
+            "a pick undoes the skip"
+        );
+    }
+
+    fn form_card() -> Questions {
+        use super::super::form::{Kind, Pickable};
+        let mut qs = two();
+        let field = |kind, required| Field {
+            kind,
+            required,
+            min_len: Some(2),
+            max_len: Some(4),
+            min: None,
+            max: None,
+        };
+        qs.questions[0].field = Some(field(Kind::Text, true));
+        qs.questions[1].field = Some(field(
+            Kind::Many {
+                choices: ["A", "B"]
+                    .iter()
+                    .map(|l| Pickable {
+                        value: l.to_lowercase(),
+                        label: (*l).into(),
+                    })
+                    .collect(),
+                min: None,
+                max: None,
+            },
+            false,
+        ));
+        qs
+    }
+
+    #[test]
+    fn each_form_field_is_checked_as_it_is_answered_and_the_error_stays_with_it() {
+        let qs = form_card();
+        assert!(
+            qs.needed(0) && !qs.needed(1),
+            "only the needed field declines the form when skipped"
+        );
+        let mut picks = Picks::for_questions(&qs);
+        picks.type_other(&qs, 0, "x");
+        assert!(!picks.check(&qs, 0));
+        assert_eq!(
+            picks.error(0),
+            Some("Use 2 to 4 characters. This has 1 character.")
+        );
+        assert_eq!(picks.error(1), None);
+        picks.type_other(&qs, 0, "web");
+        assert_eq!(picks.error(0), None, "a new answer clears the old error");
+        assert!(picks.check(&qs, 0));
+        picks.pick(&qs, 1, "A");
+        picks.pick(&qs, 1, LEAVE_EMPTY);
+        assert_eq!(picks.labels[1], vec![LEAVE_EMPTY.to_owned()], "Leave empty stands alone");
+        picks.pick(&qs, 1, "B");
+        assert_eq!(picks.labels[1], vec!["B".to_owned()]);
+        assert!(picks.check(&qs, 1));
+        assert_eq!(picks.first_open(&qs), None);
+        picks.type_other(&qs, 0, "toolong");
+        assert_eq!(picks.first_open(&qs), Some(0), "the card goes back to the wrong answer");
+    }
+
+    #[test]
+    fn a_card_shown_again_keeps_every_answer_and_marks_the_wrong_one() {
+        let mut qs = form_card();
+        qs.retry = Some(Retry {
+            replies: vec![
+                Reply::Picked {
+                    labels: vec![],
+                    other: Some("web".into()),
+                },
+                Reply::Skipped,
+            ],
+            question: 0,
+            problem: "Taken already.".into(),
+        });
+        let picks = Picks::for_questions(&qs);
+        assert_eq!(picks.other[0], "web");
+        assert!(picks.skipped[1]);
+        assert_eq!(picks.error(0), Some("Taken already."));
     }
 }

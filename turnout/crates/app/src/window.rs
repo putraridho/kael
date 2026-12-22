@@ -20,7 +20,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
-use turnout_core::domain::transcript::reveal_step;
+use turnout_core::domain::transcript::{reveal_step, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::input::{FieldEvent, Height, TextArea};
@@ -186,13 +186,18 @@ pub struct Workspace {
     /// Whether the workers panel shows its rows.
     pub(crate) workers_open: bool,
     pub(crate) open_steps: HashSet<usize>,
+    /// Failed steps (their turn and index) showing all their output.
+    pub(crate) open_outputs: HashSet<(usize, usize)>,
     /// The details pane's folds turned over from how they start.
     pub(crate) folds: HashSet<&'static str>,
     /// Turns whose switch details are open.
     pub(crate) open_switches: HashSet<usize>,
     pub(crate) picks: Option<Picks>,
-    /// The diff the changes view shows, once read.
+    /// The git diff of the files the session's turns edited, once read: the changes view
+    /// shows it, and the changed-line counts come from it.
     pub(crate) diffs: Option<turnout_core::infrastructure::diff::Diffs>,
+    /// Which read of the diff is the latest; an older one that ends later is dropped.
+    pub(crate) diffs_asked: u64,
     /// Files whose whole diff is showing.
     pub(crate) diff_open: HashSet<String>,
     /// Cached remote images downloaded for inline Markdown rendering.
@@ -286,18 +291,11 @@ impl Workspace {
                         let text = this.composer.read(cx).text().to_owned();
                         if !text.starts_with('/') {
                             this.commands_hidden = false;
+                            this.left_commands(&text, cx);
                         }
                         if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
-                            let trimmed = text.trim().to_owned();
-                            if !trimmed.is_empty() && !qs.questions.get(qi).is_some_and(|q| q.multi) {
-                                if let Some(l) = picks.labels.get_mut(qi) {
-                                    l.clear();
-                                }
-                            }
-                            if let Some(other) = picks.other.get_mut(qi) {
-                                *other = trimmed;
-                            }
+                            picks.type_other(qs, qi, &text);
                         }
                         cx.notify();
                     }
@@ -339,11 +337,13 @@ impl Workspace {
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
+            open_outputs: HashSet::new(),
             folds: HashSet::new(),
             open_switches: HashSet::new(),
             picks: None,
             page: 0,
             diffs: None,
+            diffs_asked: 0,
             diff_open: HashSet::new(),
             image_cache: Arc::new(Mutex::new(HashMap::new())),
             notice: None,
@@ -416,15 +416,10 @@ impl Workspace {
                 title,
                 folder,
                 turns,
+                context,
             } => {
                 let keep = std::mem::take(&mut self.session);
-                self.session = Session {
-                    key,
-                    title,
-                    folder,
-                    turns,
-                    ..Session::new("")
-                };
+                self.session = Session::reopened(key, title, folder, turns, context);
                 self.session.mode = keep.mode;
                 self.session.pick = keep.pick;
                 self.session.effort = keep.effort;
@@ -432,10 +427,14 @@ impl Workspace {
                 self.session.reasoning = keep.reasoning;
                 self.session.check = keep.check;
                 self.open_steps.clear();
+                self.open_outputs.clear();
                 self.open_switches.clear();
                 self.scroll.scroll_to_bottom();
+                self.diffs = None;
+                self.refresh_diffs(cx);
             }
             Update::Turn(event) => {
+                let ended = matches!(event, TurnEvent::Ended(_));
                 if let Some(next) = self.session.apply(event, now) {
                     self.host.send(Command::Send {
                         text: next,
@@ -445,6 +444,9 @@ impl Workspace {
                 }
                 if !self.session.busy() {
                     self._tick = None;
+                }
+                if ended {
+                    self.refresh_diffs(cx);
                 }
                 self.follow();
             }
@@ -458,8 +460,14 @@ impl Workspace {
             }
             Update::Questions(questions) => {
                 self.picks = Some(Picks::for_questions(&questions));
-                self.page = 0;
+                // A card shown again opens on the answer that didn't fit, its typed text back in
+                // the box to fix.
+                let retry = questions.retry.is_some();
+                self.page = questions.retry.as_ref().map_or(0, |r| r.question);
                 self.session.questions = Some(questions);
+                if retry {
+                    self.show_typed(cx);
+                }
             }
             Update::QuestionsGone(id) => {
                 if self.session.questions.as_ref().is_some_and(|q| q.id == id) {
@@ -487,13 +495,17 @@ impl Workspace {
             }
             Update::Plans(p) => self.plans = p,
             Update::Models(m) => self.models = m,
-            Update::Undone(line) => self.notice = Some(line),
+            Update::Undone(line) => {
+                self.notice = Some(line);
+                self.refresh_diffs(cx);
+            }
             Update::Problem(line) => self.notice = Some(line),
             Update::Compacted { turns } => {
                 let summary = self.session.turns.pop();
                 self.session.turns = summary.into_iter().collect();
                 self.session.key = None;
                 self.session.context = None;
+                self.refresh_diffs(cx);
                 let noun = if turns == 1 { "turn" } else { "turns" };
                 self.notice = Some(format!(
                     "Compacted {turns} {noun}. Your next message starts a fresh session from this summary."
@@ -513,6 +525,7 @@ impl Workspace {
             }
             Update::Followed { turns, place } => {
                 self.session.followed(turns, place);
+                self.refresh_diffs(cx);
                 self.reload_saved(cx);
                 self.follow();
             }
@@ -702,9 +715,10 @@ impl Workspace {
             return;
         }
         if self.session.questions.is_some() {
-            let typed = self.composer.update(cx, |a, cx| a.take(window, cx));
-            if let Some(other) = self.picks.as_mut().and_then(|p| p.other.get_mut(self.page)) {
-                *other = typed.trim().to_owned();
+            // The box keeps the text until the answer fits, so a wrong one can be fixed.
+            let typed = self.composer.read(cx).text().to_owned();
+            if let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) {
+                picks.type_other(qs, self.page, &typed);
             }
             self.next_question(cx);
             return;
@@ -769,8 +783,7 @@ impl Workspace {
     /// Esc or Stop: ends the running turn.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.commands(cx).is_some() {
-            self.commands_hidden = true;
-            cx.notify();
+            self.close_commands(cx);
             return;
         }
         if self.menu.take().is_some() {
@@ -778,7 +791,15 @@ impl Workspace {
             return;
         }
         if self.session.busy() {
+            // Nothing more of the answer shows after Stop: it ends where the screen got to.
+            let last = self.session.turns.len().checked_sub(1);
+            let shown = self
+                .reveal
+                .filter(|(turn, _)| Some(*turn) == last)
+                .map(|(_, at)| at);
+            self.session.stop(shown);
             self.host.send(Command::Stop);
+            cx.notify();
         }
     }
 
@@ -842,37 +863,82 @@ impl Workspace {
         self.approve(ApprovalAnswer::No(reason.trim().to_owned()), cx);
     }
 
-    /// Moves to the next of the AI's questions once this one is answered; sends them all after
-    /// the last.
+    /// Moves to the next of the AI's questions once this one is answered and its answer fits
+    /// (a form field says what is wrong next to it instead); sends them all after the last.
     pub(crate) fn next_question(&mut self, cx: &mut Context<Self>) {
-        let (Some(qs), Some(picks)) = (&self.session.questions, &self.picks) else {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
             return;
         };
-        let answered = picks.labels.get(self.page).is_some_and(|l| !l.is_empty())
-            || picks
-                .other
-                .get(self.page)
-                .is_some_and(|o| !o.trim().is_empty());
-        if !answered {
+        let fits = picks.check(qs, self.page);
+        cx.notify();
+        if !fits {
             return;
         }
+        self.advance(cx);
+    }
+
+    /// Skip: skips this question only, keeping the others' answers. A form can't be sent
+    /// without a needed field, so skipping one declines the whole form.
+    pub(crate) fn skip_question(&mut self, cx: &mut Context<Self>) {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
+            return;
+        };
+        if !click_counts(qs.shown_ms, now_ms()) {
+            return;
+        }
+        if qs.needed(self.page) {
+            self.answer(true, cx);
+            return;
+        }
+        picks.skip(self.page);
+        cx.notify();
+        self.advance(cx);
+    }
+
+    /// The next question, or, after the last, the answers sent (or the first question that
+    /// still needs an answer shown).
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
+            return;
+        };
         if self.page + 1 < qs.questions.len() {
             self.page += 1;
-            cx.notify();
-        } else {
-            self.answer(false, cx);
+            self.show_typed(cx);
+            return;
+        }
+        let open = picks.first_open(qs);
+        let decline = picks.all_skipped();
+        match open {
+            Some(q) => {
+                self.page = q;
+                self.show_typed(cx);
+            }
+            None => self.answer(decline, cx),
         }
     }
 
-    /// Sends the picks for the AI's questions; `skip` declines them all.
-    pub(crate) fn answer(&mut self, skip: bool, cx: &mut Context<Self>) {
+    /// Puts the shown question's typed answer in the message box (empty when it has none), so
+    /// the box always holds the answer of the question on screen.
+    fn show_typed(&mut self, cx: &mut Context<Self>) {
+        let typed = self
+            .picks
+            .as_ref()
+            .and_then(|p| p.other.get(self.page))
+            .cloned()
+            .unwrap_or_default();
+        self.composer.update(cx, |a, cx| a.set_text(&typed, cx));
+        cx.notify();
+    }
+
+    /// Sends the picks for the AI's questions; `decline` declines them all.
+    pub(crate) fn answer(&mut self, decline: bool, cx: &mut Context<Self>) {
         let (Some(questions), Some(picks)) = (&self.session.questions, &self.picks) else {
             return;
         };
-        if !click_counts(questions.shown_ms, now_ms()) || (!skip && !picks.complete()) {
+        if !click_counts(questions.shown_ms, now_ms()) || (!decline && !picks.complete()) {
             return;
         }
-        let replies = if skip {
+        let replies = if decline {
             vec![turnout_core::domain::asks::Reply::Skipped; questions.questions.len()]
         } else {
             picks.replies()
@@ -883,6 +949,8 @@ impl Workspace {
         });
         self.session.questions = None;
         self.picks = None;
+        // The box held the answers' typed text; it is sent with them.
+        self.composer.update(cx, |a, cx| a.set_text("", cx));
         cx.notify();
     }
 
@@ -955,8 +1023,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn escape(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.take().is_some() {
+    fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
+        // The window's Esc outranks the fields' own, so a rename is cancelled here.
+        if self.title_edit.is_some() {
+            self.end_rename(window, cx);
+        } else if self.preview.take().is_some() {
             cx.notify();
         } else if self.centre != Centre::Conversation {
             self.centre = Centre::Conversation;
@@ -990,6 +1061,7 @@ impl Render for Workspace {
         let t = Self::t(cx);
         crate::theme::set_still(t.reduce_motion);
         self.ease(window);
+        self.keep_typing_target(window, cx);
         crate::theme::set_light(match t.theme {
             Theme::Light => true,
             Theme::Dark => false,
@@ -1060,6 +1132,8 @@ impl Render for Workspace {
                 this.attach_paths(dropped.paths().to_vec(), cx);
             }))
             .on_action(cx.listener(Self::new_session))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::escape))
             .on_action(
@@ -1288,7 +1362,22 @@ impl Workspace {
                 )
             })
             .when(!self.welcome, |d| {
+                let light = crate::theme::light();
                 d.child(
+                    icon_button(
+                        "flip-theme",
+                        if light { Icon::Moon } else { Icon::Sun },
+                        false,
+                        t,
+                    )
+                    .tooltip(crate::tooltip::text(if light {
+                        "Switch to dark"
+                    } else {
+                        "Switch to light"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.flip_theme(cx))),
+                )
+                .child(
                     icon_button(
                         "open-settings",
                         Icon::Settings,
@@ -1382,8 +1471,28 @@ impl Workspace {
             )
     }
 
-    /// Every file the session's turns changed, summed per path.
+    /// Every file the session's turns changed, with its lines added and removed. Where the
+    /// folder is in git these are its diff against the last commit, read in the background
+    /// ([`Workspace::refresh_diffs`]): a file put back as it was drops out, and an edit made
+    /// again isn't counted twice. Until the diff is read, and outside git, the turns' own edit
+    /// counts, summed per path.
     pub(crate) fn changed_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
+        use turnout_core::infrastructure::diff::Diffs;
+        if let Some(Diffs::Files(files)) = &self.diffs {
+            return files
+                .iter()
+                .map(|f| turnout_core::domain::transcript::Edit {
+                    path: f.path.clone(),
+                    added: f.added,
+                    removed: f.removed,
+                })
+                .collect();
+        }
+        self.edited_files()
+    }
+
+    /// The files the session's turns edited, each once, with the edits' counts summed.
+    pub(crate) fn edited_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
         let mut out: Vec<turnout_core::domain::transcript::Edit> = Vec::new();
         for edit in self.session.turns.iter().flat_map(|t| t.files()) {
             match out.iter_mut().find(|e| e.path == edit.path) {

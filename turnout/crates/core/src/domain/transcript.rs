@@ -376,6 +376,9 @@ pub struct Turn {
     pub took_ms: Option<u64>,
     /// Where it was typed, when that was another program with the session open.
     pub typed_in: Option<super::elsewhere::Place>,
+    /// How much of `answer` was there when the model now answering started: what a failed
+    /// attempt wrote after it is dropped with the attempt.
+    pub attempt_from: usize,
 }
 
 /// The lines of output kept for a failed step.
@@ -407,10 +410,19 @@ impl Turn {
                     }
                 }
                 self.route = Some(route);
+                self.attempt_from = self.answer.len();
             }
             TurnEvent::Switched(mut switch) => {
                 switch.at_ms = now_ms.saturating_sub(self.asked_ms);
                 switch.at_step = self.steps.len();
+                // The engine dropped what the failed model wrote, so the answer does too: the
+                // next model's answer starts where this one's did.
+                if switch.dropped {
+                    let from = self.attempt_from.min(self.answer.len());
+                    if self.answer.is_char_boundary(from) {
+                        self.answer.truncate(from);
+                    }
+                }
                 self.switches.push(switch);
             }
             TurnEvent::Note(note) if is_allowed_unasked(&note) => {}
@@ -958,6 +970,37 @@ mod tests {
             switch_summary(&[last]),
             "DeepSeek ran out of credit. The turn ended there."
         );
+    }
+
+    #[test]
+    fn a_dropped_attempt_leaves_no_text_in_the_answer() {
+        let route = |p: &str| {
+            TurnEvent::Routed(Route {
+                provider: p.into(),
+                ..Route::default()
+            })
+        };
+        let mut turn = Turn::new("go", vec![], 0);
+        turn.apply(route("Claude"), 1);
+        turn.apply(TurnEvent::Text("Partial text from the fir".into()), 2);
+        let mut dropped = failed("Claude", "hit a server error", None, 0);
+        dropped.dropped = true;
+        turn.apply(TurnEvent::Switched(dropped.clone()), 3);
+        assert_eq!(turn.answer, "", "the switch says the text was dropped");
+        turn.apply(route("Codex"), 4);
+        turn.apply(TurnEvent::Text("Café, ".into()), 5);
+        turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 6);
+        turn.apply(TurnEvent::Text("whole answer".into()), 7);
+        // A second model fails after the first kept its text: only its own text goes.
+        let mut kept = failed("Codex", "hit a server error", None, 1);
+        kept.dropped = false;
+        turn.apply(TurnEvent::Switched(kept), 8);
+        assert_eq!(turn.answer, "Café, \n\nwhole answer");
+        turn.apply(route("DeepSeek"), 9);
+        turn.apply(TurnEvent::Text(" and more".into()), 10);
+        turn.apply(TurnEvent::Switched(dropped), 11);
+        assert_eq!(turn.answer, "Café, \n\nwhole answer");
+        assert_eq!(turn.steps.len(), 1, "steps that ran stay");
     }
 
     #[test]

@@ -24,6 +24,11 @@ pub fn set_light(on: bool) {
     LIGHT.store(on, Ordering::Relaxed);
 }
 
+/// Whether the light palette is in use now (Light, or System on a light system).
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
 fn pick(dark: u32, light: u32) -> Rgba {
     rgb(if LIGHT.load(Ordering::Relaxed) {
         light

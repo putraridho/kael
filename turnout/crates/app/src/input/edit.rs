@@ -13,6 +13,8 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::undo::Snapshot;
+
 /// What a line break in typed, pasted or set text becomes.
 pub trait Breaks: Clone + Copy + Debug + Default + Eq {
     /// `text` as it goes in at the caret.
@@ -89,6 +91,25 @@ impl<B: Breaks> Editor<B> {
             marked: None,
             breaks: PhantomData,
         };
+    }
+
+    /// The text and selection now, for undo.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            selected: self.selected.clone(),
+            reversed: self.reversed,
+        }
+    }
+
+    /// Puts back text and a selection from [`Self::snapshot`]; nothing stays composing.
+    pub fn restore(&mut self, snapshot: Snapshot) {
+        let len = snapshot.text.len();
+        let clamp = |at: usize| at.min(len);
+        self.selected = clamp(snapshot.selected.start)..clamp(snapshot.selected.end);
+        self.reversed = snapshot.reversed;
+        self.text = snapshot.text;
+        self.marked = None;
     }
 
     /// Moves the caret to `offset`, dropping the selection.

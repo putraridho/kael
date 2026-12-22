@@ -130,9 +130,11 @@ fn from_wire(ask: WireAsk) -> Option<OpenAsk> {
     Some(OpenAsk { id: AskId { pid: ask.pid, n: ask.n }, kind, asked_ms: ask.asked_ms })
 }
 
-/// The questions the turn in process `pid` has posted in `<state>/asks` and nobody has answered
-/// yet, oldest first: what another app may show and answer with [`give`].
-pub fn posted(state_dir: &Path, pid: u32) -> Vec<OpenAsk> {
+/// The questions the turn in process `pid`, started at `since_ms`, has posted in
+/// `<state>/asks` and nobody has answered yet, oldest first: what another app may show and
+/// answer with [`give`]. A question asked before `since_ms` was left by an earlier process
+/// given the same pid, and is not shown.
+pub fn posted(state_dir: &Path, pid: u32, since_ms: u64) -> Vec<OpenAsk> {
     let dir = state_dir.join(FOLDER);
     let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
     let prefix = format!("{pid}-");
@@ -145,7 +147,7 @@ pub fn posted(state_dir: &Path, pid: u32) -> Vec<OpenAsk> {
                 return None;
             }
             let ask: WireAsk = serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
-            from_wire(ask).filter(|a| a.id.pid == pid)
+            from_wire(ask).filter(|a| a.id.pid == pid && a.asked_ms >= since_ms)
         })
         .collect();
     asks.sort_by_key(|a| (a.asked_ms, a.id.n));
@@ -266,13 +268,13 @@ mod tests {
         let mut other = ask();
         other.id.pid += 1;
         assert!(board.post(&other));
-        let shown = posted(&state, ask().id.pid);
+        let shown = posted(&state, ask().id.pid, 0);
         assert_eq!(shown, vec![ask()], "only the asking turn's questions, read back as posted");
         let first = RemoteAnswer::AllowAlways;
         assert!(give(&state, &ask().id, &first));
         assert!(!give(&state, &ask().id, &RemoteAnswer::Questions(vec![QuestionAnswer::Declined])), "a second answer is refused");
         assert_eq!(board.answer(&ask().id), Some(first));
-        assert!(posted(&state, ask().id.pid).is_empty(), "an answered question is no longer shown");
+        assert!(posted(&state, ask().id.pid, 0).is_empty(), "an answered question is no longer shown");
         board.settle(&ask().id, AnsweredBy::Flashboard);
         assert!(!give(&state, &ask().id, &RemoteAnswer::AllowOnce), "a settled question takes no answer");
         let picked = RemoteAnswer::Questions(vec![QuestionAnswer::Picked { labels: vec!["B".into()], other: Some("and C".into()) }, QuestionAnswer::Declined]);
@@ -289,6 +291,15 @@ mod tests {
 
     fn ask() -> OpenAsk {
         OpenAsk { id: AskId { pid: 4, n: 1 }, kind: AskKind::Approval { tool: "Bash".into(), summary: "rm -rf x".into(), mode: kael_approval::domain::mode::Mode::Auto, blocked_path: Some("/home/u/.local".into()), always: Some("Bash(rm:*)".into()) }, asked_ms: 5 }
+    }
+
+    #[test]
+    fn a_question_left_by_an_earlier_process_with_the_same_pid_is_not_shown() {
+        let state = scratch("earlier");
+        let board = AskFiles::new(&state);
+        assert!(board.post(&ask()));
+        assert!(posted(&state, ask().id.pid, ask().asked_ms + 1).is_empty(), "asked before this turn started");
+        assert_eq!(posted(&state, ask().id.pid, ask().asked_ms), vec![ask()]);
     }
 
     #[test]
