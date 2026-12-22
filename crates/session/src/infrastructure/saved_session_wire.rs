@@ -10,7 +10,7 @@ use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
-use crate::domain::turn_record::{ShownEdit, ShownStep, TurnRecord, TurnShown};
+use crate::domain::turn_record::{ShownEdit, ShownStep, ShownTokens, TurnRecord, TurnShown};
 use kael_shared::ProviderId;
 
 /// One turn as saved. Fields in name order: the order the format has always had (it was
@@ -31,6 +31,8 @@ struct TurnWire<'a> {
     steps: Vec<StepWire<'a>>,
     #[serde(skip_serializing_if = "str::is_empty")]
     thinking: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<TokensWire>,
     #[serde(skip_serializing_if = "is_zero")]
     took_ms: u64,
     tools: &'a [String],
@@ -54,6 +56,28 @@ struct EditWire<'a> {
     counts: [u32; 2],
     path: &'a str,
     removed: &'a [String],
+}
+
+/// The tokens a turn's provider reported, as saved; the context and window only when known.
+#[derive(Serialize)]
+struct TokensWire {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<u64>,
+    input: u64,
+    output: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<u64>,
+}
+
+fn tokens_wire(t: &ShownTokens) -> TokensWire {
+    TokensWire { context: t.context, input: t.input, output: t.output, window: t.window }
+}
+
+/// Reads what `tokens_wire` wrote; `None` when a turn has no counts (saved before they were
+/// kept, or its provider reported none).
+fn tokens_from_json(v: &Value) -> Option<ShownTokens> {
+    let n = |k: &str| v.get(k).and_then(Value::as_u64);
+    Some(ShownTokens { input: n("input")?, output: n("output")?, context: n("context"), window: n("window") })
 }
 
 fn step_wire(step: &ShownStep) -> StepWire<'_> {
@@ -122,6 +146,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
                 route: &r.shown.route,
                 steps: r.shown.steps.iter().map(step_wire).collect(),
                 thinking: &r.shown.thinking,
+                tokens: r.shown.tokens.as_ref().map(tokens_wire),
                 took_ms: r.shown.took_ms,
                 prompt: &r.prompt,
                 provider: r.provider.as_str(),
@@ -163,6 +188,7 @@ fn sessions_from_json(v: &Value) -> Sessions {
                     route: text("route").unwrap_or_default().to_string(),
                     thinking: text("thinking").unwrap_or_default().to_string(),
                     steps: e.get("steps").and_then(Value::as_array).map(|a| a.iter().map(step_from_json).collect()).unwrap_or_default(),
+                    tokens: e.get("tokens").and_then(tokens_from_json),
                 },
             });
         }
@@ -334,6 +360,30 @@ mod tests {
         let untimed = &json["log"][1];
         assert!(untimed.get("asked_ms").is_none() && untimed.get("took_ms").is_none() && untimed.get("route").is_none(), "an untimed turn saves as before: {untimed}");
         assert!(untimed.get("steps").is_none() && untimed.get("thinking").is_none(), "{untimed}");
+    }
+
+    #[test]
+    fn a_turn_keeps_its_tokens_and_an_old_turn_without_them_still_reads() {
+        let mut s = Sessions::new();
+        let counted = TurnShown { tokens: Some(ShownTokens { input: 12_000, output: 340, context: Some(31_000), window: Some(200_000) }), ..TurnShown::default() };
+        s.record(TurnRecord { shown: counted.clone(), ..rec(ProviderId::Claude, "one", "r1", &[], true) });
+        let no_window = TurnShown { tokens: Some(ShownTokens { input: 5, output: 1, context: None, window: None }), ..TurnShown::default() };
+        s.record_failed(TurnRecord { shown: no_window.clone(), ..rec(ProviderId::Codex, "two", "(no answer: x)", &[], false) });
+        s.record(rec(ProviderId::Claude, "three", "r3", &[], true));
+        let json = sessions_to_json(&s, None);
+        assert_eq!(json["log"][0]["tokens"], json!({ "context": 31_000, "input": 12_000, "output": 340, "window": 200_000 }));
+        assert_eq!(json["log"][1]["tokens"], json!({ "input": 5, "output": 1 }));
+        assert!(json["log"][2].get("tokens").is_none(), "a turn without counts saves as before");
+        let back = sessions_from_json(&json);
+        assert_eq!((back.log[0].shown.tokens, back.log[1].shown.tokens, back.log[2].shown.tokens), (counted.tokens, no_window.tokens, None));
+
+        let old = r#"{"project":"/p","saved_ms":1,"current":null,"version":1,"sessions":{"ids":{},"seen":{},"log":[
+            {"asked_ms":5,"model":"m","ok":true,"prompt":"old","provider":"claude","reply":"r","took_ms":9,"tools":[]},
+            {"model":"m","ok":true,"prompt":"junk","provider":"claude","reply":"r","tokens":{"input":"many"},"tools":[]}]}}"#;
+        let old = parse(old).unwrap();
+        assert_eq!(old.sessions.turns(), 2);
+        assert_eq!((old.sessions.log[0].shown.took_ms, old.sessions.log[0].shown.tokens), (9, None), "a line saved before tokens were kept reads");
+        assert_eq!(old.sessions.log[1].shown.tokens, None, "counts that can't be read are dropped");
     }
 
     #[test]

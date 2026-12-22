@@ -15,7 +15,7 @@ pub use kael_backend::{
 pub use kael_providers::domain::availability::codex::parse_codex_login;
 pub use kael_providers::domain::login_hints::login_command;
 pub use kael_routing::domain::decide::Pin;
-pub use kael_session::domain::turn_record::{ShownEdit, ShownStep, TurnShown};
+pub use kael_session::domain::turn_record::{ShownEdit, ShownStep, ShownTokens, TurnShown};
 pub use kael_session::domain::turn_status::TurnStatus;
 pub use kael_shared::infrastructure::env_file::{env_file_path, parse as parse_env};
 pub use kael_shared::infrastructure::jsonl_log::state_dir;

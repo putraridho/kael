@@ -9,7 +9,7 @@ use kael_session::domain::turn_status::TurnStatus;
 use kael_catalog::domain::model_table as catalog;
 use kael_routing::domain::cache_facts::CacheKey;
 use kael_routing::domain::warm_cache::WarmCache;
-use kael_session::domain::turn_record::{TurnRecord, TurnShown};
+use kael_session::domain::turn_record::{ShownTokens, TurnRecord, TurnShown};
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::NoRoute;
 use crate::application::ports::Ui;
@@ -34,7 +34,7 @@ impl Engine {
         }
         let sent_chars = self.sessions.context_chars() + prompt.chars().count();
         let had_it_all = self.sessions.missed_turns(spec.provider) == 0;
-        let shown = self.shown(&chosen.facts.reason, seen);
+        let shown = TurnShown { tokens: ShownTokens::reported(&out.usage), ..self.shown(&chosen.facts.reason, seen) };
         self.sessions.record(TurnRecord {
             prompt: prompt.to_string(),
             provider: spec.provider,
@@ -138,7 +138,8 @@ impl Engine {
 
     /// Remember a turn that got no answer, so a later catch-up says it was asked.
     pub(super) fn record_failed(&mut self, prompt: &str, attempt: &Attempt, err: &TurnError) {
-        let shown = self.shown(&attempt.chosen.facts.reason, attempt.seen.clone());
+        let tokens = err.usage.as_ref().and_then(ShownTokens::reported);
+        let shown = TurnShown { tokens, ..self.shown(&attempt.chosen.facts.reason, attempt.seen.clone()) };
         self.sessions.record_failed(TurnRecord {
             prompt: prompt.to_string(),
             provider: attempt.chosen.spec.provider,
