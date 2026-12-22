@@ -174,6 +174,8 @@ impl Workspace {
                     .when(on, |d| d.bg(Palette::raised()))
                     .when(!on, |d| d.hover(|s| s.bg(Palette::hover())))
                     .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(crate::ui::focus_ring)
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_page = page;
@@ -240,11 +242,14 @@ impl Workspace {
         for size in TextSize::ALL {
             let on = size == current;
             let sample = px(size.body() * 1.15);
+            let button = div()
+                .id(gpui::ElementId::Name(
+                    format!("text-size-{}", size.label()).into(),
+                ))
+                .relative()
+                .focus_visible(crate::ui::focus_ring);
             picker = picker.child(
-                div()
-                    .id(gpui::ElementId::Name(
-                        format!("text-size-{}", size.label()).into(),
-                    ))
+                self.revealing(button, ("text-size-tab", size as usize), &self.settings_scroll, cx)
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -407,9 +412,10 @@ impl Workspace {
             .bg(Palette::well());
         for (i, (label, look)) in options.into_iter().enumerate() {
             let on = look == t;
+            let button = div().id((id, i)).relative().focus_visible(crate::ui::focus_ring);
+            let tab = gpui::ElementId::Name(format!("{id}-tab-{i}").into());
             bar = bar.child(
-                div()
-                    .id((id, i))
+                self.revealing(button, tab, &self.settings_scroll, cx)
                     .flex()
                     .items_center()
                     .h(t.len(26.0))

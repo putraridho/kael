@@ -175,6 +175,38 @@ fn a_command_that_opens_something_has_the_keyboard_in_it() -> Result<()> {
 }
 
 #[test]
+fn tab_reaches_every_choice_in_settings() -> Result<()> {
+    let mut reached = std::collections::BTreeSet::new();
+    for stop in 1..=24 {
+        let w = Tried::with(some())?;
+        w.keys("ctrl-,")?;
+        let look = |w: &Tried| {
+            w.look(|w, _, cx| {
+                let t = crate::window::Workspace::t(cx);
+                [
+                    ("page", format!("{:?}", w.settings_page)),
+                    ("size", format!("{:?}", t.size)),
+                    ("spacing", format!("{}", t.compact)),
+                    ("motion", format!("{:?}", t.motion)),
+                ]
+            })
+        };
+        let was = look(&w)?;
+        for _ in 0..stop {
+            w.keys("tab")?;
+        }
+        w.keys("space")?;
+        for (was, now) in was.into_iter().zip(look(&w)?).filter(|(was, now)| was != now) {
+            reached.insert(format!("{} {}", was.0, now.1));
+        }
+    }
+    let kinds = |kind: &str| reached.iter().filter(|r| r.starts_with(kind)).count();
+    let all = ["page", "size", "spacing", "motion"].map(kinds);
+    assert_eq!(all, [4, 3, 1, 2], "all but the one that is on: {reached:?}");
+    Ok(())
+}
+
+#[test]
 fn delete_asks_where_it_always_does_and_gives_the_typing_back() -> Result<()> {
     let w = Tried::with(some())?;
     w.click(w.row("Port the gateway")?);
