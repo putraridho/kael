@@ -68,7 +68,7 @@ impl Workspace {
                     d.child(
                         div()
                             .flex_none()
-                            .pr(t.len(4.0))
+                            .pr(t.len(4.0) - px(1.0))
                             .text_size(t.small())
                             .text_color(Palette::faint())
                             .when(typing, |d| d.invisible())

@@ -76,9 +76,7 @@ impl Workspace {
     /// Writes down how the panel is, off the UI thread, when that changed; not while its edge is
     /// being dragged. A failure only means it isn't remembered.
     pub(super) fn keep_panel(&mut self, cx: &mut Context<Self>) {
-        // Before Settings were ever saved the first window shows, and a file here must not make
-        // the next start look like a later one.
-        if self.resizing.is_some() || self.welcome {
+        if self.resizing.is_some() {
             return;
         }
         let kept = &self.panel.kept;
