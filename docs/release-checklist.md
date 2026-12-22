@@ -9,7 +9,9 @@ installers for you.
 1. The commit is on `main`, merged through a pull request, and its ci run on `main` is green.
    A pull request's run skips areas the branch did not touch, so it does not count.
 2. The version is bumped in `Cargo.toml` (`[package]` and `[workspace.package]`), with
-   `Cargo.lock` committed with it.
+   `Cargo.lock` committed with it, and `xtask/Cargo.lock` too: it pins the engine crates xtask
+   uses, and `cargo xtask` runs `--locked`, so CI fails until it is refreshed with
+   `cargo metadata --manifest-path xtask/Cargo.toml --format-version 1 > /dev/null`.
 3. `## Unreleased` in `CHANGELOG.md` is moved under the new version, per
    `docs/changelog-guide.md`. The release is its own pull request (`release/X.Y.Z`).
 4. Run the workflow with **dry run** ticked first, on `main`. Download the artifacts and install

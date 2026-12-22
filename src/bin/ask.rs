@@ -45,7 +45,8 @@ async fn main() -> ExitCode {
     if tokio::io::stdin().read_to_string(&mut prompt).await.is_err() || prompt.trim().is_empty() {
         return usage_error("the prompt on stdin is empty or not UTF-8");
     }
-    let req = TurnRequest { dir: dir.into(), model: model.clone(), prompt, images: vec![], session_id: None, mode: Default::default(), trust_project_settings: kael::approval::application::extension_hooks::trust::project_settings_trusted(std::path::Path::new(&dir)), extra_dirs: vec![] };
+    let full_dir = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
+    let req = TurnRequest { dir: full_dir.clone(), model: model.clone(), prompt, images: vec![], session_id: None, mode: Default::default(), trust_project_settings: kael::approval::application::extension_hooks::trust::project_settings_trusted(&full_dir), extra_dirs: vec![] };
     let started = Instant::now();
     let result = backend::run_turn(&*kael::providers::infrastructure::backend_factory::backend_for(id), &req, idle_from_env(), &mut |_| {}).await;
     let wall_ms = started.elapsed().as_millis() as u64;

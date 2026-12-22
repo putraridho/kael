@@ -3,4 +3,8 @@ RUST_TEST_THREADS = "8"
 
 [alias]
 # The repository's own tooling (xtask/, its own small workspace): `cargo xtask help` lists the commands.
-xtask = "run --quiet --manifest-path xtask/Cargo.toml --"
+# --locked: xtask's lockfile also pins the engine crates it uses, so a release bump makes it stale.
+# Without --locked cargo rewrote it on every run, and the gate's scope read that rewrite as a change
+# to xtask/ and ran every CI job on every pull request. Refresh it with the release instead
+# (docs/release-checklist.md).
+xtask = "run --quiet --locked --manifest-path xtask/Cargo.toml --"

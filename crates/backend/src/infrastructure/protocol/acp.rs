@@ -133,6 +133,21 @@ pub(crate) struct Acp {
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
 
+/// Told to Antigravity after every prompt. Its file tools refuse a relative path
+/// ("declaring permissions: failed to parse path: src/a.rs must be an absolute path", reported on
+/// agy 1.5.31) before `agy` asks Kael for permission, and ACP has no answer that changes a call's
+/// input. So the model has to write the full path itself, and this names the folder the session
+/// was opened in: a worker's is its own worktree. Shell commands stay relative, since a worker may
+/// not run one that names an absolute path ([`kael_approval::domain::worker_command`]).
+fn absolute_paths_note(dir: &std::path::Path) -> String {
+    format!(
+        "If you open or edit files: the file tools refuse relative paths, so from the first call give them full paths. You work in `{}`, \
+e.g. `{}` for `src/main.rs`. Shell commands already run in that folder: keep relative paths there.",
+        dir.display(),
+        dir.join("src/main.rs").display()
+    )
+}
+
 fn rpc(id: u64, method: &str, params: Value) -> String {
     format!("{}\n", json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
 }
@@ -410,7 +425,7 @@ impl Acp {
 
     /// The prompt's ACP content blocks: the attached images as image blocks when the agent
     /// takes them (else their paths in the text), then the text, with a note when the
-    /// delegate tool could not be attached.
+    /// delegate tool could not be attached and, for Antigravity, [`absolute_paths_note`].
     fn prompt_blocks(&self, req: &TurnRequest) -> Vec<Value> {
         let (images, mut text) = if self.takes_images() && !req.images.is_empty() {
             inline_images(req)
@@ -419,6 +434,9 @@ impl Acp {
         };
         if self.mcp_refused.is_some() && self.delegates() {
             text.push_str(&format!("\n\n(kael: {MCP_REFUSED_NOTE})"));
+        }
+        if self.agent == Agent::Antigravity {
+            text.push_str(&format!("\n\n(kael: {})", absolute_paths_note(&req.dir)));
         }
         let mut blocks: Vec<Value> = images.into_iter().map(|i| json!({"type":"image","mimeType":i.media_type.mime(),"data":i.data})).collect();
         blocks.push(json!({"type":"text","text":text}));
