@@ -2,15 +2,15 @@
 //! that Enter may have, unless the person moved.
 
 use super::commands::Entry;
-use super::find::{Hit, Search};
-use super::rank::{before_typing, typed, under_pick, Index, Row, RowId};
+use super::find::{Hit, Search, Words};
+use super::rank::{asked, before_typing, typed, under_pick, Asked, Index, Row, RowId};
 
 /// What Enter does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pressed {
     /// Opens or runs this.
     Run(Box<Row>),
-    /// Nothing yet: the store still looks, and the first it finds opens.
+    /// Nothing yet: the store still looks, and what comes first then is opened or run.
     Wait,
     /// Nothing: no row is picked.
     Nothing,
@@ -53,10 +53,29 @@ impl Finder {
         typed(&self.index, &self.offered, text, said, self.waiting())
     }
 
+    /// Whether `row` is a command that doesn't show the words it is found by.
+    fn unsaid(&self, row: &Row) -> bool {
+        let words = Words::of(self.search.text());
+        matches!(row, Row::Command(e) if asked(e, &words) == Some(Asked::Unsaid))
+    }
+
+    /// Whether `row` has to wait for the store, which may have a chat to go over it.
+    fn early(&self, row: &Row) -> bool {
+        self.waiting() && self.unsaid(row)
+    }
+
+    /// The rows for what is typed that can show now. One that has to wait shows if it did before:
+    /// it would blink with every letter.
+    fn answers_now(&self) -> Vec<Row> {
+        let mut rows = self.answers();
+        rows.retain(|r| !self.early(r) || self.rows.iter().any(|was| was.id() == r.id()));
+        rows
+    }
+
     /// Shows the rows for what is typed, once there are some or the store has none.
     fn lay(&mut self) {
-        let rows = self.answers();
-        self.old = rows.is_empty() && self.waiting();
+        let rows = self.answers_now();
+        self.old = self.waiting() && rows.iter().all(|r| self.early(r));
         if !self.old {
             self.rows = rows;
             self.pick_first();
@@ -64,7 +83,8 @@ impl Finder {
     }
 
     fn pick_first(&mut self) {
-        self.picked = self.rows.iter().find(|r| r.at_hand()).map(Row::id);
+        let first = self.rows.iter().find(|r| r.at_hand() && !self.early(r));
+        self.picked = first.map(Row::id);
     }
 
     /// Notes what is typed now. Returns the number of the look into what was said that it asks
@@ -108,7 +128,8 @@ impl Finder {
             self.picked = Some(picked);
         }
         // Not a name that is only nearly it: that is for the person to see first.
-        let sure = |r: &Row| matches!(r, Row::Chat(f) if self.search.said().iter().any(|h| Some(&h.row.key) == f.chat.key.as_ref()));
+        let found = |r: &Row| matches!(r, Row::Chat(f) if self.search.said().iter().any(|h| Some(&h.row.key) == f.chat.key.as_ref()));
+        let sure = |r: &Row| found(r) || self.unsaid(r);
         let first = self.at().and_then(|at| self.rows.get(at)).filter(|r| sure(r)).cloned();
         let entered = self.wait_no_more();
         first.filter(|_| entered)
@@ -161,7 +182,7 @@ impl Finder {
     /// Puts the commands that are `new` where they belong, but for those over the pick, which
     /// show with the next letter.
     fn let_in(&mut self, new: impl Fn(&Entry) -> bool) {
-        let (all, picked) = (self.answers(), self.at());
+        let (all, picked) = (self.answers_now(), self.at());
         for (i, row) in all.iter().enumerate() {
             if !matches!(row, Row::Command(e) if new(e)) {
                 continue;
@@ -409,6 +430,28 @@ mod tests {
         let was = names(f.rows());
         f.changed(index(&[]), entries());
         assert_eq!(names(f.rows()), was, "never over the pick");
+    }
+
+    #[test]
+    fn a_command_that_does_not_show_the_words_waits_for_the_chats() {
+        let said = |key: &str| hit(row(key, "/tmp/w/kael", 3), "the clipboard");
+        let mut f = finder();
+        // With nobody's words the Enter that waited runs it.
+        let look = f.typed("clipboard").unwrap_or_default();
+        assert!(f.old());
+        assert_eq!(f.enter(), Pressed::Wait);
+        let runs = f.land(look, Vec::new());
+        assert_eq!((names(runs.as_slice()), on(&f)), (vec!["/copy".to_owned()], "/copy".into()));
+        // Typed on it stays in sight, and is still not what Enter has.
+        let look = f.typed("clipboar").unwrap_or_default();
+        assert_eq!((names(f.rows()), f.enter()), (vec!["/copy".to_owned()], Pressed::Wait));
+        let opens = f.land(look, vec![said("a")]);
+        assert_eq!((names(opens.as_slice()), names(f.rows())), (vec!["a\u{2026}".to_owned()], vec!["a\u{2026}".to_owned(), "/copy".to_owned()]));
+        // Nor does it blink under chats, which come over it.
+        let look = f.typed("clipboard").unwrap_or_default();
+        assert_eq!((names(f.rows()), f.at()), (vec!["a\u{2026}".to_owned(), "/copy".to_owned()], Some(0)));
+        f.land(look, vec![said("a"), said("t")]);
+        assert_eq!(names(f.rows()), ["a\u{2026}", "t\u{2026}", "/copy"]);
     }
 
     #[test]

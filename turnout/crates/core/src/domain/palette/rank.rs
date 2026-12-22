@@ -162,7 +162,7 @@ pub fn before_typing(index: &Index, offered: &[Entry]) -> Vec<Row> {
 
 /// How a command answers a search, best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Asked {
+pub(super) enum Asked {
     /// All of its name is typed.
     ByName,
     /// Its name or its label starts with what is typed.
@@ -173,7 +173,8 @@ enum Asked {
     Unsaid,
 }
 
-fn asked(entry: &Entry, words: &Words) -> Option<Asked> {
+/// How `entry` answers `words`, if it does.
+pub(super) fn asked(entry: &Entry, words: &Words) -> Option<Asked> {
     /// So many letters of a name are meant for it; fewer start half of the words there are.
     const MEANT: usize = 3;
     let phrase = words.phrase();
@@ -237,6 +238,8 @@ struct Commands {
     started: Vec<Row>,
     /// Found by a word, or careful and not typed out: under every chat found by its names.
     others: Vec<Row>,
+    /// Found only by a word they don't show: under every chat, also where it was said.
+    unsaid: Vec<Row>,
 }
 
 impl Commands {
@@ -257,6 +260,7 @@ impl Commands {
             let to = match asked {
                 Asked::ByName => &mut all.named,
                 Asked::Starts if !entry.careful => &mut all.started,
+                Asked::Unsaid => &mut all.unsaid,
                 _ => &mut all.others,
             };
             to.push(Row::Command(entry));
@@ -267,8 +271,8 @@ impl Commands {
 
 /// What answers `query`, best first: a command typed by all of its name; the chats whose titles
 /// start with it; the harmless commands that do; the chats with it in their titles, then in
-/// their folders and tags; other commands; then what the store found in what was said (`hits`).
-/// The newest first in each, and the chat on screen after the others. `waiting`: the store still
+/// their folders and tags; other commands; then what the store found in what was said (`hits`),
+/// and last the commands that don't show the words they are found by. The newest first in each, and the chat on screen after the others. `waiting`: the store still
 /// looks, and `hits` are for the words typed before, of which only those that hold the new ones
 /// too stay.
 ///
@@ -318,6 +322,7 @@ pub fn typed(
     rows.extend(new_title(query).filter(|_| renames).map(Row::Name));
     rows.extend(commands.others);
     rows.extend(said(index, &words, hits, waiting, &rows));
+    rows.extend(commands.unsaid);
     if rows.is_empty() && !waiting {
         rows = near(index, offered, &words);
     }
@@ -482,7 +487,7 @@ pub(super) mod tests {
     fn a_word_in_a_label_finds_the_command_under_the_chats() {
         let chats = [chat("a", "Answer the mail", "/w/x", 1)];
         assert_eq!(finds("answer", &chats, &[]), ["a", "/copy"]);
-        assert_eq!(finds("panel", &chats, &[]), ["/sessions", "/details"]);
+        assert_eq!(finds("panel", &chats, &[]), ["/sessions", "/sessions list", "/details"]);
     }
 
     /// Of [`finds`], what Enter may have without the person going to it.

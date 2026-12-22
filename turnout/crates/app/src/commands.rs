@@ -108,6 +108,7 @@ impl Workspace {
             Action::Folder => self.choose_folder(cx),
             Action::Archived => self.go_to_archived(window, cx),
             Action::Sessions => self.flip_sessions(cx),
+            Action::List => self.go_to_list(window, cx),
             Action::Details => self.flip_details(cx),
             Action::Theme => self.flip_theme(cx),
             Action::LargerText => self.set_text_size(Self::t(cx).size.larger(), cx),

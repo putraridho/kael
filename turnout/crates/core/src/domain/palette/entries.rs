@@ -50,7 +50,7 @@ impl Entry {
 }
 
 /// Every entry, grouped.
-pub const ENTRIES: [Entry; 33] = [
+pub const ENTRIES: [Entry; 34] = [
     entry(Group::Chat, Action::Stop, "stop", "Stop the turn")
         .words("cancel interrupt end running")
         .careful(),
@@ -115,6 +115,9 @@ pub const ENTRIES: [Entry; 33] = [
         .only_cmd_k(),
     entry(Group::App, Action::Sessions, "sessions", "Show the sessions panel")
         .words("sidebar left list close open toggle"),
+    entry(Group::App, Action::List, "sessions list", "Go to the sessions list")
+        .words("sidebar panel left chats keyboard focus")
+        .only_cmd_k(),
     entry(Group::App, Action::Details, "details", "Show details")
         .words("sidebar right panel close open toggle"),
     entry(Group::App, Action::Theme, "theme", "Switch to light")

@@ -8,6 +8,6 @@ pub mod find;
 pub mod finder;
 pub mod rank;
 
-pub use commands::{by_name, matching, offered, unavailable, Action, Entry, Group, State};
+pub use commands::{by_name, matching, offered, unavailable, why_not, Action, Entry, Group, State};
 pub use finder::{Finder, Pressed};
 pub use rank::{Index, Row, RowId};

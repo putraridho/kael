@@ -33,8 +33,7 @@ pub(super) fn run(w: &Tried, text: &str) -> Result<()> {
 
 /// Goes to the row called `row` with the arrows and runs it, after `text` is typed in Cmd-K.
 fn go_and_run(w: &Tried, text: &str, row: &str) -> Result<()> {
-    w.keys("ctrl-k")?;
-    w.types(text);
+    search(w, text)?;
     for _ in 0..40 {
         if finds(w)?.iter().any(|r| r.strip_prefix("> ") == Some(row)) {
             return w.keys("enter");
@@ -103,7 +102,12 @@ fn stop_and_the_text_size_are_there_too() -> Result<()> {
     assert!(w.engines.borrow()[engine].told.iter().any(|c| matches!(c, Command::Stop)));
     let body = |w: &Tried| w.look(|_, _, cx| crate::window::Workspace::t(cx).body());
     let was = body(&w)?;
-    run(&w, "bigger")?;
+    // Found by a word it doesn't show, it lets the store answer first; the Enter counts.
+    w.keys("ctrl-k")?;
+    w.types("bigger");
+    w.keys("enter")?;
+    assert_eq!(body(&w)?, was);
+    w.pass(300);
     assert!(body(&w)? > was);
     run(&w, "smaller")?;
     assert_eq!(body(&w)?, was);
@@ -188,7 +192,7 @@ fn over_a_slash_menu_it_gives_it_back_as_it_was() -> Result<()> {
     w.keys("down down")?;
     let was = (slash(&w)?, lit(&w)?);
     assert!(was.1.is_some());
-    for shut in ["escape", "ctrl-k"] {
+    for shut in ["escape", "ctrl-a backspace ctrl-k"] {
         w.keys("ctrl-k")?;
         assert_eq!(slash(&w)?, None);
         w.types("gate");
@@ -216,6 +220,68 @@ fn the_slash_menu_has_one_lit_row() -> Result<()> {
     assert!(pointed.is_some() && pointed != first, "the pointer has it now");
     w.keys("up")?;
     assert_ne!(lit(&w)?, pointed, "and the arrows go on from there");
+    Ok(())
+}
+
+#[test]
+fn a_lone_harmless_command_is_lit_in_the_slash_menu() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.click(w.row("Port the gateway")?);
+    w.types("/re");
+    assert_eq!((slash(&w)?, lit(&w)?), (Some(vec!["rename"]), Some("rename")));
+    w.keys("enter")?;
+    assert!(w.look(|w, _, _| w.title_edit.is_some())?);
+    w.keys("escape")?;
+    // One that takes the chat away or asks the AI is still only by its name.
+    w.look(|w, _, _| w.diffs = None)?;
+    w.types("/request");
+    assert_eq!((slash(&w)?, lit(&w)?), (Some(vec!["pr"]), None));
+    w.keys("enter")?;
+    assert_eq!((w.typed()?.as_str(), w.look(|w, _, _| w.session.busy())?), ("/request", false));
+    Ok(())
+}
+
+#[test]
+fn a_command_found_by_a_word_it_does_not_show_goes_under_the_chat_where_it_was_said() -> Result<()> {
+    let mut chats = some();
+    chats[1].turns[0].answer = "clipboard access".into();
+    let w = Tried::with(chats)?;
+    w.click(w.row("Fix the parser")?);
+    let clipped = |w: &Tried| w.look(|w, _, _| w.notice.is_some());
+    // Also when Enter comes before the store has answered.
+    w.keys("ctrl-k")?;
+    w.types("clipboard");
+    w.keys("enter")?;
+    assert!(!clipped(&w)?);
+    w.pass(300);
+    assert_eq!((w.on_screen()?.as_str(), clipped(&w)?), ("Port the gateway", false));
+    w.click(w.row("Fix the parser")?);
+    assert_eq!(search(&w, "clipboard")?, ["> Port the gateway", "/copy"]);
+    // It stays where it is while more is typed.
+    w.keys("backspace")?;
+    assert_eq!(finds(&w)?, ["> Port the gateway", "/copy"]);
+    Ok(())
+}
+
+#[test]
+fn it_says_why_the_command_that_is_meant_cannot_run() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.click(w.row("Port the gateway")?);
+    let engine = w.newest_engine();
+    w.says(engine, Update::Ready { came: Vec::new(), context: None });
+    let why = |w: &Tried| w.look(|w, _, _| w.palette.as_ref().and_then(|open| open.why_not));
+    w.types("go");
+    w.keys("enter")?;
+    assert_eq!(search(&w, "delete")?, Vec::<String>::new());
+    assert_eq!(why(&w)?, Some("Stop the running turn before you delete."));
+    // It stays until the store has answered, as what shows does.
+    w.types("zz");
+    assert!(why(&w)?.is_some());
+    w.pass(300);
+    assert_eq!(why(&w)?, None);
+    w.keys("escape")?;
+    assert_eq!(search(&w, "gate")?, ["> Port the gateway"]);
+    assert_eq!(why(&w)?, None);
     Ok(())
 }
 

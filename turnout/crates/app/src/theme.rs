@@ -103,6 +103,11 @@ impl Palette {
     pub fn muted() -> Rgba {
         pick(0x0092_8C81, 0x006F_695F)
     }
+    /// [`Self::muted`] for the small words of a row that may be `lit` with [`Self::hover`], which
+    /// leaves them too little contrast to read at that size.
+    pub fn muted_on(lit: bool) -> Rgba {
+        if lit { pick(0x00AA_A399, 0x005E_5850) } else { Self::muted() }
+    }
     pub fn faint() -> Rgba {
         pick(0x007A_746A, 0x008C_857A)
     }
@@ -193,12 +198,12 @@ impl Palette {
             hsla(213.0 / 360.0, 0.78, 0.54, 0.34)
         }
     }
-    /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
-    /// on the dark palette, where a light one would not show.
     /// Laid over the window behind what has it all to itself for a moment.
     pub fn dim() -> Hsla {
         hsla(0.0, 0.0, 0.0, if light() { 0.08 } else { 0.22 })
     }
+    /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
+    /// on the dark palette, where a light one would not show.
     pub fn shadow() -> Hsla {
         if LIGHT.load(Ordering::Relaxed) {
             hsla(0.0, 0.0, 0.0, 0.18)
@@ -394,6 +399,21 @@ mod tests {
             let most = (brightness(lit(from, to, 1.0)) - brightness(from)).abs();
             assert!(most < 0.1 && most > 0.05, "{most}");
         }
+    }
+
+    #[test]
+    fn small_words_can_be_read_on_a_menu_and_on_its_lit_row() {
+        let contrast = |a: Rgba, b: Rgba| {
+            let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
+            a.max(b) / a.min(b)
+        };
+        for light in [false, true] {
+            set_light(light);
+            let least = contrast(Palette::muted_on(false), Palette::surface())
+                .min(contrast(Palette::muted_on(true), Palette::hover()));
+            assert!(least >= 4.5, "{least}");
+        }
+        set_light(false);
     }
 
     #[test]

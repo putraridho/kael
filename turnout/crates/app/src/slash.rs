@@ -74,12 +74,14 @@ impl Workspace {
         self.slash.hidden &= text.starts_with('/');
     }
 
-    /// The highlighted one of `entries`: the one picked with the arrows or the pointer, else the one typed by
-    /// its name. `None` with neither, when Enter runs nothing.
+    /// The highlighted one of `entries`: the one picked with the arrows or the pointer, else the
+    /// one typed by its name, else the only one there is, unless it is a careful one. `None` with
+    /// none of these, when Enter runs nothing.
     pub(crate) fn highlighted(&self, entries: &[Entry], cx: &Context<Self>) -> Option<usize> {
         let at = |action: Action| entries.iter().position(|e| e.action == action);
         let named = || by_name(self.composer.read(cx).text()).and_then(|e| at(e.action));
-        self.slash.picked.and_then(at).or_else(named)
+        let only = || (entries.len() == 1 && !entries[0].careful).then_some(0);
+        self.slash.picked.and_then(at).or_else(named).or_else(only)
     }
 
     /// Moves the highlight up or down, wrapping, and brings it into view; from no highlight,
@@ -262,7 +264,7 @@ impl Workspace {
             div()
                 .truncate()
                 .text_size(t.small())
-                .text_color(Palette::muted())
+                .text_color(Palette::muted_on(lit))
                 .child(entry.hint)
         });
         let action = entry.action;
@@ -310,7 +312,7 @@ impl Workspace {
                     .flex_none()
                     .font_family(face::MONO)
                     .text_size(t.mono())
-                    .text_color(Palette::muted())
+                    .text_color(Palette::muted_on(lit))
                     .child(format!("/{}", entry.slug)),
             )
     }

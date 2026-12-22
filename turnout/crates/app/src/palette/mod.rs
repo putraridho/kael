@@ -16,7 +16,7 @@ use gpui::{
     point, px, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Keystroke,
     Modifiers, Pixels, Point, ScrollHandle, Subscription, Task, Window,
 };
-use turnout_core::domain::palette::{offered, Finder, Index, Pressed};
+use turnout_core::domain::palette::{offered, why_not, Finder, Index, Pressed};
 
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::window::Workspace;
@@ -42,6 +42,8 @@ pub(crate) struct Open {
     /// How tall the rows and the line under them were while the typing goes on: they get no
     /// smaller until it is over and the store has answered.
     held: Pixels,
+    /// Why the command that the words are for can't run now, when nothing else answers.
+    pub(crate) why_not: Option<&'static str>,
     /// Whether the typing is over, and what says so.
     over: bool,
     ends: Option<Task<()>>,
@@ -72,8 +74,9 @@ impl Workspace {
         Some(self.palette.as_ref()?.field.read(cx).focus_handle(cx))
     }
 
-    /// Cmd-K opens it, or shuts it when it is open: once, however long it is held. True when `e`
-    /// is that key. It is heard here rather than bound to an action, which isn't told whether the
+    /// Cmd-K opens it. Open, with words in it, it selects them, for others to be typed: what is
+    /// typed next would else be a message. With none it shuts it. Once, however long it is held.
+    /// True when `e` is that key. It is heard here rather than bound to an action, which isn't told whether the
     /// key is held.
     pub(crate) fn palette_flips(
         &mut self,
@@ -93,11 +96,11 @@ impl Workspace {
             }
             return true;
         };
-        if open.finder.wait_no_more() {
-            // Pressed again for want of an answer: for other words, not for the message box.
-            open.field.update(cx, |field, cx| field.select_all(cx));
-        } else {
+        if open.finder.text().trim().is_empty() {
             self.close_palette(window, cx);
+        } else {
+            open.finder.wait_no_more();
+            open.field.update(cx, |field, cx| field.select_all(cx));
         }
         true
     }
@@ -139,6 +142,7 @@ impl Workspace {
             looks: Looks::Done,
             scroll: ScrollHandle::new(),
             held: px(0.0),
+            why_not: None,
             over: true,
             ends: None,
             pointer: window.mouse_position(),
@@ -244,11 +248,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What can run may have changed since the last frame.
+    /// What can run, and what can't and why, may have changed since the last frame.
     fn palette_offers(&mut self, cx: &gpui::App) {
-        let can = self.palette.as_ref().map(|open| open.finder.offered());
-        if can.is_some_and(|can| *can != offered(&self.state_now(cx))) {
+        let Some(open) = &self.palette else {
+            return;
+        };
+        let now = self.state_now(cx);
+        if *open.finder.offered() != offered(&now) {
             self.palette_changed(cx);
+        }
+        if let Some(open) = self.palette.as_mut().filter(|open| !open.finder.old()) {
+            let none = open.finder.rows().is_empty();
+            open.why_not = none.then(|| why_not(open.finder.text(), &now)).flatten();
         }
     }
 

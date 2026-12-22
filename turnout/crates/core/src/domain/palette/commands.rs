@@ -4,6 +4,8 @@
 //! [`super::entries`].
 
 use super::entries::ENTRIES;
+use super::find::Words;
+use super::rank::asked;
 use crate::domain::session::Mode;
 
 /// What a command does.
@@ -59,6 +61,8 @@ pub enum Action {
     Archived,
     /// Show or hide the panel of chats.
     Sessions,
+    /// Put the keyboard on the open chat in that panel.
+    List,
     /// Show or hide the details pane.
     Details,
     /// Switch between dark and light.
@@ -152,6 +156,15 @@ pub fn unavailable(action: Action, now: &State) -> Option<&'static str> {
         }
         _ => return None,
     })
+}
+
+/// Why the command that `query` is for can't run now, in words to show: the one it fits best.
+#[must_use]
+pub fn why_not(query: &str, now: &State) -> Option<&'static str> {
+    let words = Words::of(query);
+    let refused = |e: &Entry| Some((asked(e, &words)?, unavailable(e.action, now)?));
+    let refused = ENTRIES.iter().filter(|_| !words.is_empty()).filter_map(refused);
+    refused.min_by_key(|(asked, _)| *asked).map(|(_, why)| why)
 }
 
 /// The commands that can run now, in the menu's order, each saying what it would do now.
@@ -276,6 +289,7 @@ impl Entry {
             Action::Commit | Action::PullRequest => "asks the AI to do it",
             Action::Folder => "lets you pick one",
             Action::Archived => "shows them in the sessions panel",
+            Action::List => "puts the keyboard there; the arrows move in it",
             Action::Sessions | Action::Details if self.label.starts_with("Hide") => "hides it",
             Action::Sessions | Action::Details => "shows it",
             Action::Theme | Action::LargerText | Action::SmallerText => {
@@ -400,6 +414,19 @@ mod tests {
         let there = State { runs_elsewhere: true, ..full() };
         assert_eq!(gone(there), ["compact", "rename", "archive", "delete", "undo", "commit", "pr"]);
         assert_eq!(unavailable(Action::Stop, &there), Some("Stop it where it runs."));
+    }
+
+    #[test]
+    fn it_is_said_why_the_command_that_is_meant_cannot_run() {
+        let running = State { busy: true, ..full() };
+        let delete = Some("Stop the running turn before you delete.");
+        for query in ["delete", "del", "delete this chat", "trash"] {
+            assert_eq!(why_not(query, &running), delete, "{query}");
+        }
+        assert_eq!(why_not("compact", &running), Some("The running turn has to end first."));
+        assert_eq!(why_not("delete", &full()), None, "it can");
+        assert_eq!(why_not("zebra", &running), None);
+        assert_eq!(why_not("", &running), None);
     }
 
     #[test]

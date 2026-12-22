@@ -175,6 +175,40 @@ fn a_command_that_opens_something_has_the_keyboard_in_it() -> Result<()> {
 }
 
 #[test]
+fn a_command_leads_to_the_open_chat_in_the_list() -> Result<()> {
+    let w = Tried::with(some())?;
+    let on = |w: &Tried| w.look(|w, _, _| w.keyed_line().and_then(|l| Some(l.chat()?.title.clone())));
+    let first = |w: &Tried| w.look(|w, _, _| w.keyed_line().map(|l| l.id()) == w.panel.chats.lines.first().map(|l| l.id()));
+    // The empty chat on screen has no row.
+    run(&w, "go to the sessions list")?;
+    assert_eq!((w.keyboard_on()?, first(&w)?), ("list", true));
+    w.click(w.row("Port the lexer")?);
+    for from in ["message", "hidden", "settings", "archived", "elsewhere in it"] {
+        match from {
+            "hidden" => run(&w, "hide the sessions panel")?,
+            "settings" => w.keys("ctrl-,")?,
+            "archived" => w.look(|w, _, cx| w.show_archived(cx))?,
+            "elsewhere in it" => {
+                w.to_list()?;
+                w.keys("home")?;
+            }
+            _ => {}
+        }
+        w.settle();
+        run(&w, "go to")?;
+        assert_eq!((w.keyboard_on()?, on(&w)?.as_deref()), ("list", Some("Port the lexer")), "{from}");
+        w.keys("escape")?;
+        types_a_message(&w, from)?;
+    }
+    for word in ["list", "sidebar", "panel"] {
+        let rows = super::palette::search(&w, word)?;
+        assert!(rows.iter().any(|r| r.ends_with("/sessions list")), "{word}: {rows:?}");
+        w.keys("escape")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn tab_reaches_every_choice_in_settings() -> Result<()> {
     let mut reached = std::collections::BTreeSet::new();
     for stop in 1..=24 {

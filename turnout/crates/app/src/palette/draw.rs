@@ -89,6 +89,7 @@ fn icon_of(action: Action) -> Icon {
         Action::PullRequest => Icon::Branch,
         Action::Folder => Icon::Folder,
         Action::Sessions => Icon::PanelLeft,
+        Action::List => Icon::ArrowLeft,
         Action::Details => Icon::PanelRight,
         Action::Theme if crate::theme::light() => Icon::Moon,
         Action::Theme => Icon::Sun,
@@ -174,7 +175,8 @@ impl Workspace {
             list = list.child(self.palette_row(i, row, at == Some(i), t, cx));
         }
         if rows.is_empty() {
-            list = list.child(nothing(open.late(), t));
+            let why = open.why_not.unwrap_or("No chat or command matches");
+            list = list.child(nothing(if open.late() { LOOKING } else { why }, t));
         }
         let foot = (!rows.is_empty()).then(|| {
             div()
@@ -245,8 +247,8 @@ impl Workspace {
             Row::Command(_) | Row::Name(_) => None,
         };
         let line = match row {
-            Row::Chat(found) => self.chat_line(found, t),
-            Row::Command(entry) => command_line(entry, t),
+            Row::Chat(found) => self.chat_line(found, lit, t),
+            Row::Command(entry) => command_line(entry, lit, t),
             Row::Name(title) => {
                 let words = format!("Rename this chat to \u{201c}{title}\u{201d}");
                 line(Icon::Edit, words.into(), t)
@@ -273,11 +275,11 @@ impl Workspace {
                 }
             }))
             .child(line)
-            .children(said.map(|said| quote(said, t)))
+            .children(said.map(|said| quote(said, lit, t)))
     }
 
     /// A chat's title, its folder, and what it is doing or how old it is, as in the panel.
-    fn chat_line(&self, found: &Found, t: Type) -> Div {
+    fn chat_line(&self, found: &Found, lit: bool, t: Type) -> Div {
         let chat = &found.chat;
         let rest: AnyElement = match mark(chat.doing, self.moving.borrow().loop_clock(), t) {
             _ if chat.open => div().child("Open").into_any_element(),
@@ -285,12 +287,12 @@ impl Workspace {
             None if chat.draft || chat.unsent => div().child("Draft").into_any_element(),
             None => div().child(age_of(chat)).into_any_element(),
         };
-        let tag = found.tag.as_ref().map(|tag| quiet(t).child(format!("#{tag}")));
+        let tag = found.tag.as_ref().map(|tag| quiet(lit, t).child(format!("#{tag}")));
         line(Icon::Chat, chat.title.clone().into(), t)
             .children(tag)
             .child(div().flex_1())
-            .child(quiet(t).max_w(t.len(180.0)).truncate().child(self.folder_of(chat)))
-            .child(quiet(t).flex().justify_end().min_w(t.len(30.0)).child(rest))
+            .child(quiet(lit, t).max_w(t.len(180.0)).truncate().child(self.folder_of(chat)))
+            .child(quiet(lit, t).flex().justify_end().min_w(t.len(30.0)).child(rest))
     }
 }
 
@@ -325,13 +327,13 @@ fn section(title: &'static str, first: bool, t: Type) -> Div {
         .child(title)
 }
 
-/// Small words that say something about a row.
-fn quiet(t: Type) -> Div {
+/// Small words that say something about a row, which may be `lit`.
+fn quiet(lit: bool, t: Type) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
         .text_size(t.small())
-        .text_color(Palette::muted())
+        .text_color(Palette::muted_on(lit))
 }
 
 /// The start of a row: its glyph and its words, which give way to what comes after.
@@ -353,30 +355,30 @@ fn line(icon: Icon, words: SharedString, t: Type) -> Div {
         )
 }
 
-fn command_line(entry: &Entry, t: Type) -> Div {
+fn command_line(entry: &Entry, lit: bool, t: Type) -> Div {
     line(icon_of(entry.action), entry.label.into(), t)
         .child(div().flex_1())
-        .children(key_of(entry.action).map(|key| quiet(t).child(key)))
+        .children(key_of(entry.action).map(|key| quiet(lit, t).child(key)))
 }
 
 /// What was said around the words, which stand out in it, under the title.
-fn quote(said: &Said, t: Type) -> Div {
-    let lit = HighlightStyle {
+fn quote(said: &Said, lit: bool, t: Type) -> Div {
+    let found = HighlightStyle {
         color: Some(Palette::text().into()),
         ..HighlightStyle::default()
     };
-    let marks = said.marks.iter().map(|m| (m.clone(), lit));
+    let marks = said.marks.iter().map(|m| (m.clone(), found));
     div()
         .h(t.len(18.0))
         .pl(t.icon() + t.len(10.0))
         .truncate()
         .text_size(t.small())
-        .text_color(Palette::muted())
+        .text_color(Palette::muted_on(lit))
         .child(StyledText::new(said.text.clone()).with_highlights(marks))
 }
 
 /// In place of the rows when there are none.
-fn nothing(late: bool, t: Type) -> Div {
+fn nothing(says: &'static str, t: Type) -> Div {
     div()
         .flex()
         .flex_none()
@@ -385,5 +387,5 @@ fn nothing(late: bool, t: Type) -> Div {
         .px(t.len(IN))
         .text_size(t.body())
         .text_color(Palette::muted())
-        .child(if late { LOOKING } else { "No chat or command matches" })
+        .child(says)
 }

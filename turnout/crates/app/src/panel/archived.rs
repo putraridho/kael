@@ -53,6 +53,18 @@ impl Workspace {
         window.focus(&self.panel.list, cx);
     }
 
+    /// The keyboard goes to the list of every chat, which is shown if it is hidden: onto the open
+    /// chat, or the first line.
+    pub(crate) fn go_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_sessions(cx);
+        if self.panel.view == View::Archived {
+            self.leave_archived(cx);
+        }
+        self.panel.chats.start();
+        window.focus(&self.panel.list, cx);
+        cx.notify();
+    }
+
     /// Back to the list.
     pub(crate) fn leave_archived(&mut self, cx: &mut Context<Self>) {
         let p = &mut self.panel;

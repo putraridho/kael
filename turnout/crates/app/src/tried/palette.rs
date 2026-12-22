@@ -186,16 +186,15 @@ fn shut_again_all_is_as_it_was() -> Result<()> {
             })
         };
         let was = now(&w)?;
-        for shuts in ["escape", "ctrl-k", "click"] {
+        for shuts in ["escape", "ctrl-a backspace ctrl-k", "click"] {
             w.keys("ctrl-k")?;
             assert_eq!(w.keyboard_on()?, "search", "{from}");
             w.types("gate");
             w.keys("tab")?;
             assert_eq!((w.keyboard_on()?, finds(&w)?.len()), ("search", 1), "{from}");
             match shuts {
-                "escape" => w.keys("escape")?,
-                "ctrl-k" => w.keys("ctrl-k")?,
-                _ => w.click(beside()),
+                "click" => w.click(beside()),
+                keys => w.keys(keys)?,
             }
             assert_eq!(w.finds()?, None, "{from}, {shuts}");
             assert!(now(&w)? == was, "{from}, {shuts}: {:?}, {:?}", now(&w)?, was);
@@ -228,6 +227,26 @@ fn a_chat_opened_from_it_leaves_the_draft_with_its_own() -> Result<()> {
     w.keys("ctrl-n")?;
     w.look(|w, _, cx| w.new_chat("/w/repo".into(), cx))?;
     assert_eq!(w.typed()?, "half a thought");
+    Ok(())
+}
+
+#[test]
+fn its_key_shuts_it_only_with_nothing_typed() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.keys("ctrl-k ctrl-k")?;
+    assert_eq!(w.finds()?, None);
+    // For other words, whatever became of the ones before.
+    for (typed, enter) in [("nowhere", true), ("nowhere", false), ("gate", false), ("hide the se", false)] {
+        search(&w, typed)?;
+        if enter {
+            w.keys("enter")?;
+        }
+        w.keys("ctrl-k ctrl-k")?;
+        w.types("lexer");
+        assert_eq!((finds(&w)?, w.typed()?.as_str()), (vec!["> Port the lexer".into()], ""), "{typed}");
+        w.keys("escape")?;
+        assert_eq!((w.finds()?, w.keyboard_on()?), (None, "message"), "{typed}");
+    }
     Ok(())
 }
 
