@@ -2,6 +2,10 @@
 //! small file in the state folder names it (`open-<pid>.json`), so the other can say the
 //! session is also open there. A file whose process is gone counts for nothing and is
 //! removed by whoever reads it.
+//!
+//! A terminal holds one session at a time ([`announce`]); Turnout holds several, each with a
+//! [`Held`] of its own (`open-<pid>-<n>.json`). Both kinds of file read the same, in this
+//! version and in older ones.
 
 use std::path::{Path, PathBuf};
 
@@ -40,9 +44,48 @@ pub fn announce(state_dir: &Path, surface: &str, session: Option<&Path>, now_ms:
     if read(&file).is_some_and(|o| o.session == session && o.surface == surface) {
         return;
     }
-    let open = Open { pid, since_ms: now_ms, surface: surface.to_string(), session };
-    if let Ok(text) = serde_json::to_string(&open) {
-        let _ = kael_shared::infrastructure::private_file::write_atomic(&file, &text);
+    write(&file, &Open { pid, since_ms: now_ms, surface: surface.to_string(), session });
+}
+
+fn write(file: &Path, open: &Open) {
+    if let Ok(text) = serde_json::to_string(open) {
+        let _ = kael_shared::infrastructure::private_file::write_atomic(file, &text);
+    }
+}
+
+/// One of the sessions a program holds at once. Dropped, it is held no more.
+#[derive(Debug)]
+pub struct Held {
+    file: PathBuf,
+    surface: String,
+    session: Option<String>,
+}
+
+impl Held {
+    /// Room to say, from `surface`, that a session is held; none is yet.
+    pub fn new(state_dir: &Path, surface: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { file: state_dir.join(format!("{PREFIX}{}-{n}.json", std::process::id())), surface: surface.to_owned(), session: None }
+    }
+
+    /// Say that `session` is held here now, or that none is.
+    pub fn hold(&mut self, session: Option<&Path>, now_ms: u64) {
+        let session = session.map(|s| s.to_string_lossy().into_owned());
+        if self.session == session {
+            return;
+        }
+        match &session {
+            Some(session) => write(&self.file, &Open { pid: std::process::id(), since_ms: now_ms, surface: self.surface.clone(), session: session.clone() }),
+            None => drop(std::fs::remove_file(&self.file)),
+        }
+        self.session = session;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.hold(None, 0);
     }
 }
 
@@ -116,5 +159,26 @@ mod tests {
         announce(&state, "desktop", Some(session), 11);
         leave(&state);
         assert!(!path(&state, std::process::id()).exists());
+    }
+
+    #[test]
+    fn a_program_holds_several_sessions_and_letting_one_go_keeps_the_others() {
+        let state = dir("several");
+        let held = || {
+            let mut all: Vec<String> = std::fs::read_dir(&state).unwrap().flatten().filter_map(|e| read(&e.path())).map(|o| o.session).collect();
+            all.sort();
+            all
+        };
+        let (mut a, mut b) = (Held::new(&state, "desktop"), Held::new(&state, "desktop"));
+        a.hold(Some(Path::new("/s/a.json")), 1);
+        b.hold(Some(Path::new("/s/b.json")), 2);
+        assert_eq!(held(), ["/s/a.json", "/s/b.json"]);
+        assert!(others(&state, &|_: &Open| true).is_empty(), "this program's own are not elsewhere");
+        a.hold(Some(Path::new("/s/c.json")), 3);
+        assert_eq!(held(), ["/s/b.json", "/s/c.json"], "one file each");
+        a.hold(None, 4);
+        assert_eq!(held(), ["/s/b.json"]);
+        drop(b);
+        assert!(held().is_empty());
     }
 }

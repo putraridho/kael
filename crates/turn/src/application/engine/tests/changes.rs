@@ -257,3 +257,36 @@ async fn files_another_conversation_changed_during_the_turn_are_not_this_turns_a
     assert_eq!(own.len(), 2, "the turn's change and the undo are both written down: {record}");
     assert!(own.iter().all(|l| l.contains("a.txt") && !l.contains("theirs")), "{record}");
 }
+
+#[tokio::test]
+async fn a_file_two_conversations_changed_at_once_is_not_put_back_over_the_others_edits() {
+    let repo = Repo::new("both", true);
+    let mut r = tracked(&repo, &[Claude]);
+    let state = repo.0.join(".git/jev-state");
+    std::fs::create_dir_all(&state).unwrap();
+    r.engine.set_state_dir(Some(state.clone()));
+    let claim = |file: &str| {
+        let line = format!("{{\"ts_ms\":99999999999999,\"conversation\":\"other\",\"files\":[\"{}/{file}\"]}}\n", repo.0.display());
+        let path = state.join("claimed-changes.jsonl");
+        let mut record = std::fs::read_to_string(&path).unwrap_or_default();
+        record.push_str(&line);
+        std::fs::write(path, record).unwrap();
+    };
+    // Its edit tool named a.txt, and the other conversation wrote a line in it meanwhile.
+    r.script(Claude, "echo 'TOOL:Edit a.txt'; echo mine >> a.txt; echo theirs >> a.txt; printf 'FIN:edited\\n'");
+    r.turn("edit things", want(TaskType::Feature)).await;
+    assert_eq!(r.engine.last_changes().unwrap().files.len(), 1);
+    claim("a.txt");
+    assert_eq!(r.engine.undo_last(), Err(UndoError::ChangedSince(vec!["a.txt".into()])));
+    assert_eq!(repo.read("a.txt"), "one\ntwo\nmine\ntheirs\n", "nothing was lost");
+    assert!(matches!(r.engine.rewind(0), Err(RewindRefused::Files(UndoError::ChangedSince(_)))));
+    assert_eq!(repo.read("a.txt"), "one\ntwo\nmine\ntheirs\n");
+
+    // A file the other one's shell command wrote is known to be theirs only once its turn ends.
+    std::fs::write(state.join("claimed-changes.jsonl"), "").unwrap();
+    r.script(Claude, "echo 'TOOL:Bash make'; echo made > theirs.txt; printf 'FIN:ran\\n'");
+    r.turn("run it", want(TaskType::Feature)).await;
+    claim("theirs.txt");
+    assert_eq!(r.engine.undo_last(), Err(UndoError::ChangedSince(vec!["theirs.txt".into()])));
+    assert_eq!(repo.read("theirs.txt"), "made\n");
+}

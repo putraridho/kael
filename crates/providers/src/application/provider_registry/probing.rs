@@ -45,7 +45,8 @@ impl Runtime {
     /// Like [`Runtime::start`], but a recent probe answer saved by an earlier run is used at
     /// once and the provider CLIs are asked again in the background; [`Runtime::absorb_late`]
     /// then corrects whatever changed. Without a usable cache the probe runs now, as in
-    /// `start`, and its answer is saved for the next run. Says where the answer came from.
+    /// `start`, and its answer is saved for the next run. An answer this process got moments
+    /// ago is not asked for again. Says where the answer came from.
     pub async fn start_cached(cache: Option<ProbeCache>, host: Arc<dyn ProviderHost>) -> (Self, ProbeSource) {
         let now = host.now_ms();
         let hit = cache.as_ref().and_then(|c| host.load_probe_cache(&c.path, now, c.fingerprint));
@@ -62,7 +63,9 @@ impl Runtime {
         let mut runtime = Self::build(cached.clone(), cooldowns, allow, kael_catalog::application::chain_overrides::from_setting(host.env("JEV_CHAINS")), cooldown_path, host);
         runtime.seed_usage();
         runtime.read_credit().await;
-        runtime.refresh_in_background(cached, cache);
+        if !runtime.host.asked_just_now(now) {
+            runtime.refresh_in_background(cached, cache);
+        }
         (runtime, ProbeSource::Cache)
     }
 

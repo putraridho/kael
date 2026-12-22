@@ -43,4 +43,29 @@ impl Engine {
         activity.others = claimed_since(self.host.as_ref(), &record, self.turn_started_ms, &me).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
         activity
     }
+
+    /// The files of `changes`, made by the turn that started at logged turn `turn`, that
+    /// another conversation says it changed since that turn began. Both changed them, so what
+    /// was there before the turn lacks the other's edits: putting it back would lose them.
+    pub(super) fn also_changed_elsewhere(&self, changes: &ChangeSummary, turn: Option<usize>) -> Vec<String> {
+        let (Some(record), Some(root)) = (self.claims_record(), self.working_tree.as_ref().and_then(|t| t.repo_root(&self.dir))) else {
+            return Vec::new();
+        };
+        let asked = turn.and_then(|t| self.sessions.log().get(t)).map(|r| r.shown.asked_ms).filter(|ms| *ms > 0);
+        let since = asked.map_or(self.turn_started_ms, |ms| ms.min(self.turn_started_ms));
+        let me = self.conversation_key().unwrap_or_default();
+        let theirs: Vec<PathBuf> = claimed_since(self.host.as_ref(), &record, since, &me).iter().map(|p| real(p)).collect();
+        if theirs.is_empty() {
+            return Vec::new();
+        }
+        changes.files.iter().flat_map(|f| std::iter::once(&f.path).chain(&f.old_path)).filter(|rel| theirs.contains(&real(&root.join(Path::new(rel))))).cloned().collect()
+    }
+}
+
+/// `path` with the links in its folder followed, whether or not the file itself is still there.
+fn real(path: &Path) -> PathBuf {
+    match (path.parent().and_then(|p| std::fs::canonicalize(p).ok()), path.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => path.to_path_buf(),
+    }
 }

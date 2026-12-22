@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Several chats running in Turnout at once each show in the terminal.** Turnout can now run a turn in more than one chat, and `/resume`, the "open in Turnout too" note and the wait for a turn running there work for each of them; one that ends no longer hides the others. Every saved chat can also be renamed, deleted or read without opening it.
+- **`/undo` and `/rewind` never undo another conversation's edits.** When two conversations in one folder changed the same file at the same time, undoing one of them put the file back to before both and lost the other's work. It now changes nothing and names the file.
 - **Models and workers are told to use `kael-grep` first for shell code search.** Routed turns and worker briefs now say to reach for `kael-grep`, the gitignore-aware, binary-safe, token-capped, pre-approved search tool, before `grep` or `rg`, and to narrow a capped search instead of switching tools.
 - **Questions to you stay private, and stale turns end on Windows.** The folder an AI's question to you passes through is now private to your user and can't be guessed, a leftover answer from an earlier run can no longer answer a new question, and on Windows a turn whose process has ended is no longer waited for forever.
 
