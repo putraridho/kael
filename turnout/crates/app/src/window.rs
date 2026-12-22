@@ -176,8 +176,12 @@ pub struct Workspace {
     pub(crate) menu: Option<Menu>,
     /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
     pub(crate) commands_hidden: bool,
-    /// The highlighted command.
-    pub(crate) command_at: usize,
+    /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
+    /// typed by its name.
+    pub(crate) command_at: Option<usize>,
+    /// Unsent drafts of the other saved sessions, by session key: switching back brings its
+    /// draft back.
+    pub(crate) drafts: HashMap<String, String>,
     /// The title while it's being renamed, and its listener.
     pub(crate) title_edit: Option<(Entity<TextArea>, gpui::Subscription)>,
     /// The title field takes a tag, not a new name.
@@ -211,6 +215,15 @@ pub struct Workspace {
     pub(crate) page: usize,
     pub(crate) notice: Option<String>,
     pub(crate) scroll: ScrollHandle,
+    /// The sessions list's scroll and the details pane's, so a row reached with Tab can be
+    /// scrolled into view.
+    pub(crate) sessions_scroll: ScrollHandle,
+    pub(crate) details_scroll: ScrollHandle,
+    /// The focus handles of buttons and rows that scroll into view when Tab reaches them, by
+    /// their element id.
+    pub(crate) tab_handles: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
+    /// What Tab just reached, until it's been scrolled into view.
+    pub(crate) reveal_focus: std::rc::Rc<std::cell::RefCell<Option<FocusHandle>>>,
     /// The conversation is easing down to its newest line; where it was last put, so a scroll
     /// by the person stops it.
     glide: Option<Pixels>,
@@ -292,7 +305,7 @@ impl Workspace {
                         this.attach_paths(files, cx);
                     }
                     FieldEvent::Changed => {
-                        this.command_at = 0;
+                        this.command_at = None;
                         let text = this.composer.read(cx).text().to_owned();
                         if !text.starts_with('/') {
                             this.commands_hidden = false;
@@ -338,7 +351,8 @@ impl Workspace {
             workers_open: true,
             menu: None,
             commands_hidden: false,
-            command_at: 0,
+            command_at: None,
+            drafts: HashMap::new(),
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
@@ -355,6 +369,10 @@ impl Workspace {
             web_images: HashMap::new(),
             notice: None,
             scroll: ScrollHandle::new(),
+            sessions_scroll: ScrollHandle::new(),
+            details_scroll: ScrollHandle::new(),
+            tab_handles: std::cell::RefCell::new(HashMap::new()),
+            reveal_focus: std::rc::Rc::default(),
             glide: None,
             reveal: None,
             step_since: None,
@@ -425,6 +443,19 @@ impl Workspace {
                 turns,
                 context,
             } => {
+                // Each saved session keeps its own unsent draft; a new one starts empty.
+                let restore = key
+                    .as_ref()
+                    .and_then(|k| self.drafts.remove(k))
+                    .unwrap_or_default();
+                let left = self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
+                if let Some(old) = self.session.key.clone() {
+                    if left.trim().is_empty() {
+                        self.drafts.remove(&old);
+                    } else {
+                        self.drafts.insert(old, left);
+                    }
+                }
                 let keep = std::mem::take(&mut self.session);
                 self.session = Session::reopened(key, title, folder, turns, context);
                 self.session.mode = keep.mode;
@@ -1087,6 +1118,12 @@ impl Workspace {
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
         // The window's Esc outranks the fields' own, so a rename is cancelled here.
+        // A button reached with Tab gives the keyboard back to the composer; with nothing
+        // else open, that's all this Esc does.
+        let left = self.leave_button(window, cx);
+        if left && self.menu.is_none() && self.preview.is_none() && self.title_edit.is_none() {
+            return;
+        }
         if self.title_edit.is_some() {
             self.end_rename(window, cx);
         } else if self.preview.take().is_some() {
@@ -1123,6 +1160,7 @@ impl Render for Workspace {
         let t = Self::t(cx);
         crate::theme::set_still(t.reduce_motion);
         self.ease(window);
+        self.keep_title_edit(window, cx);
         self.keep_typing_target(window, cx);
         crate::theme::set_light(match t.theme {
             Theme::Light => true,
@@ -1415,6 +1453,8 @@ impl Workspace {
                         .text_color(Palette::text2())
                         .cursor_pointer()
                         .hover(|s| s.bg(Palette::hover()))
+                        .tab_index(0)
+                        .focus_visible(crate::ui::focus_ring)
                         .child(Icon::Changes.view(t.icon(), Palette::text2()))
                         .child(format!(
                             "{} {}",

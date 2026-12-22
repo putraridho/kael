@@ -267,8 +267,11 @@ impl Workspace {
                 None => "Ask anything…".to_string(),
             },
         };
-        self.composer
-            .update(cx, |a, cx| a.set_placeholder(placeholder, cx));
+        self.composer.update(cx, |a, cx| {
+            a.set_placeholder(placeholder, cx);
+            // Up and Down don't swap an answer being typed for an old message.
+            a.set_history(!asking);
+        });
         boxed = boxed.child(
             div()
                 .px(t.len(2.0))
@@ -344,6 +347,8 @@ impl Workspace {
             .when(open, |d| d.bg(Palette::raised()))
             .cursor_pointer()
             .hover(|s| s.bg(Palette::hover()))
+            .tab_index(0)
+            .focus_visible(crate::ui::focus_ring)
             .child(lead)
             .child(label)
     }

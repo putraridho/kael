@@ -1,9 +1,11 @@
 //! Undo and redo for a text field. Each edit notes the text as it was before; a run of typed
 //! letters (or of deletions) with the caret not moved in between is one step, as in other
-//! editors, so one undo takes back a word or a sentence, not a letter. Pure: the view says what
-//! kind of edit it made and when the caret moved.
+//! editors, so one undo takes back a word, not a letter. A run also ends at a pause and where a
+//! new word starts after a space, so one undo never takes back a whole paragraph. Pure: the
+//! view says what kind of edit it made, what it typed, when, and when the caret moved.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// The text and its selection at one moment.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,6 +32,9 @@ pub enum EditKind {
 /// The most steps kept; the oldest go first.
 const MOST: usize = 200;
 
+/// A pause this long between two edits ends the run: what comes after is a step of its own.
+pub const PAUSE: Duration = Duration::from_millis(1000);
+
 /// The steps that can be undone and redone.
 #[derive(Clone, Debug, Default)]
 pub struct Undo {
@@ -37,15 +42,35 @@ pub struct Undo {
     undone: Vec<Snapshot>,
     /// The kind of the last edit, while its run goes on.
     run: Option<EditKind>,
+    /// When the last edit was made.
+    last: Option<Instant>,
+    /// The last thing typed ended in a space, so the next letter starts a word.
+    after_space: bool,
 }
 
 impl Undo {
-    /// Notes `was`, the text just before an edit of `kind`. An edit of the same kind as the
-    /// one before, with nothing in between, joins its step. Any edit drops what was undone.
+    /// Notes `was`, the text just before an edit of `kind` made now.
     pub fn before(&mut self, was: Snapshot, kind: EditKind) {
+        self.before_at(was, kind, "", Instant::now());
+    }
+
+    /// Notes `was`, the text just before an edit of `kind` that typed `typed` (empty for one
+    /// that typed nothing) at `at`. An edit of the same kind as the one before, with nothing in
+    /// between, joins its step, unless it came after a pause or starts a word after a space.
+    /// Any edit drops what was undone.
+    pub fn before_at(&mut self, was: Snapshot, kind: EditKind, typed: &str, at: Instant) {
         self.undone.clear();
-        let joins = kind != EditKind::Other && self.run == Some(kind);
+        let paused = self
+            .last
+            .is_some_and(|last| at.saturating_duration_since(last) >= PAUSE);
+        let new_word = kind == EditKind::Typing
+            && self.after_space
+            && typed.chars().next().is_some_and(|c| !c.is_whitespace());
+        let joins = kind != EditKind::Other && self.run == Some(kind) && !paused && !new_word;
         self.run = (kind != EditKind::Other).then_some(kind);
+        self.last = Some(at);
+        self.after_space =
+            kind == EditKind::Typing && typed.chars().last().is_some_and(char::is_whitespace);
         if joins {
             return;
         }
@@ -81,6 +106,7 @@ impl Undo {
         self.done.clear();
         self.undone.clear();
         self.run = None;
+        self.after_space = false;
     }
 }
 
@@ -194,6 +220,59 @@ mod tests {
         }
         assert_eq!(steps, MOST);
         assert_eq!(lines.text(), "9");
+    }
+
+    /// Types `text` a letter at a time, starting at `at` and `gap` apart; returns when the
+    /// last letter went in.
+    fn type_timed(
+        lines: &mut Lines,
+        undo: &mut Undo,
+        text: &str,
+        at: Instant,
+        gap: Duration,
+    ) -> Instant {
+        let mut now = at;
+        for c in text.chars() {
+            let typed = c.to_string();
+            undo.before_at(lines.snapshot(), EditKind::Typing, &typed, now);
+            lines.replace(None, &typed);
+            now += gap;
+        }
+        now - gap
+    }
+
+    #[test]
+    fn a_new_word_after_a_space_is_a_new_step() {
+        let (mut lines, mut undo) = (Lines::default(), Undo::default());
+        let gap = Duration::from_millis(50);
+        type_timed(&mut lines, &mut undo, "fix the  bug", Instant::now(), gap);
+        assert!(back(&mut lines, &mut undo));
+        assert_eq!(lines.text(), "fix the  ");
+        assert!(back(&mut lines, &mut undo));
+        assert_eq!(lines.text(), "fix ");
+        assert!(back(&mut lines, &mut undo));
+        assert_eq!(lines.text(), "");
+    }
+
+    #[test]
+    fn a_pause_starts_a_step() {
+        let (mut lines, mut undo) = (Lines::default(), Undo::default());
+        let gap = Duration::from_millis(80);
+        let start = Instant::now();
+        let end = type_timed(&mut lines, &mut undo, "abc", start, gap);
+        // Typing on after a pause, in the middle of a word.
+        type_timed(&mut lines, &mut undo, "def", end + PAUSE, gap);
+        assert!(back(&mut lines, &mut undo));
+        assert_eq!(lines.text(), "abc");
+        // Deleting after a pause is a step too.
+        let later = end + PAUSE * 3;
+        undo.before_at(lines.snapshot(), EditKind::Deleting, "", later);
+        lines.backspace();
+        undo.before_at(lines.snapshot(), EditKind::Deleting, "", later + PAUSE);
+        lines.backspace();
+        assert_eq!(lines.text(), "a");
+        assert!(back(&mut lines, &mut undo));
+        assert_eq!(lines.text(), "ab");
     }
 
     #[test]

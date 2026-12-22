@@ -107,6 +107,7 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .overflow_y_scroll()
+            .track_scroll(&self.sessions_scroll)
             .px(t.len(8.0))
             .gap(t.len(2.0));
         if !open_in_saved {
@@ -159,21 +160,26 @@ impl Workspace {
                 note.push(format!("Also open {}", place.short()));
             }
             let note: Option<SharedString> = (!note.is_empty()).then(|| note.join(" · ").into());
-            list = list.child(
-                row(
-                    ("saved", i),
-                    None,
-                    s.title.clone().into(),
-                    note,
-                    Palette::muted().into(),
-                    age(now.saturating_sub(s.saved_ms)).into(),
-                    false,
-                    t,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open(folder.clone(), Some(key.clone()), cx)
-                })),
-            );
+            let saved = row(
+                ("saved", i),
+                None,
+                s.title.clone().into(),
+                note,
+                Palette::muted().into(),
+                age(now.saturating_sub(s.saved_ms)).into(),
+                false,
+                t,
+            )
+            .focus_visible(crate::ui::focus_ring)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open(folder.clone(), Some(key.clone()), cx)
+            }));
+            list = list.child(self.revealing(
+                saved,
+                ("saved-tab", i),
+                &self.sessions_scroll,
+                cx,
+            ));
         }
         let folder = self.session.folder.clone();
         div()
@@ -223,6 +229,8 @@ impl Workspace {
                     .border_color(Palette::line())
                     .cursor_pointer()
                     .hover(|s| s.bg(Palette::hover()))
+                    .tab_index(0)
+                    .focus_visible(crate::ui::focus_ring)
                     .tooltip(crate::tooltip::text("Open another folder"))
                     .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
                     .child(Icon::Folder.view(t.icon(), Palette::text2()))

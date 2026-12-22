@@ -149,7 +149,7 @@ impl Button {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .tab_index(0)
-                .focus_visible(|s| s.border_1().border_color(Palette::text2()));
+                .focus_visible(focus_ring);
         }
         if let Some(tip) = self.tip {
             el = el.tooltip(crate::tooltip::text(tip));
@@ -329,6 +329,23 @@ pub fn elevation() -> Vec<BoxShadow> {
     ]
 }
 
+/// How a button or row reached with Tab shows it: a ring outside it, in the text colour with
+/// a gap of the background between, so it reads on any fill (the dark Send button too) and
+/// moves nothing.
+pub fn focus_ring(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    let ring = |color: gpui::Hsla, spread: f32| gpui::BoxShadow {
+        color,
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    s.shadow(vec![
+        ring(Palette::text().into(), 3.0),
+        ring(Palette::bg().into(), 1.5),
+    ])
+}
+
 /// A 28-square icon button; `active` gives it the raised fill.
 pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) -> Stateful<Div> {
     let fg = if active {
@@ -348,7 +365,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) 
         .cursor_pointer()
         .hover(|s| s.bg(Palette::hover()))
         .tab_index(0)
-        .focus_visible(|s| s.border_1().border_color(Palette::text2()))
+        .focus_visible(focus_ring)
         .child(icon.view(t.icon(), fg))
 }
 

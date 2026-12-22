@@ -58,6 +58,10 @@ impl Workspace {
                             .border_1()
                             .border_color(Palette::line_strong())
                             .bg(Palette::well())
+                            // A click anywhere else keeps a changed title, as Enter does.
+                            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                                this.finish_rename(false, window, cx);
+                            }))
                             .child(field.clone())
                             .into_any_element(),
                         None => title
@@ -448,11 +452,12 @@ impl Workspace {
             .items_center()
             .gap(t.len(4.0))
             .when(!text.trim().is_empty(), |d| {
+                let copy = Button::new(("copy-turn", index), "Copy")
+                    .icon(Icon::Copy)
+                    .kind(Kind::Quiet)
+                    .render(t);
                 d.child(
-                    Button::new(("copy-turn", index), "Copy")
-                        .icon(Icon::Copy)
-                        .kind(Kind::Quiet)
-                        .render(t)
+                    self.revealing(copy, ("copy-turn-tab", index), &self.scroll, cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                             this.notice = Some("Copied the answer.".into());
@@ -461,12 +466,13 @@ impl Workspace {
                 )
             })
             .when(undo, |d| {
+                let put_back = Button::new("undo-done-turn", "Put files back to before this turn")
+                    .icon(Icon::Rewind)
+                    .kind(Kind::Quiet)
+                    .disabled(self.session.busy())
+                    .render(t);
                 d.child(
-                    Button::new("undo-done-turn", "Put files back to before this turn")
-                        .icon(Icon::Rewind)
-                        .kind(Kind::Quiet)
-                        .disabled(self.session.busy())
-                        .render(t)
+                    self.revealing(put_back, "undo-done-turn-tab", &self.scroll, cx)
                         .tooltip(crate::tooltip::text(
                             "Puts the files this turn changed back to how they were. The chat stays.",
                         ))
@@ -960,16 +966,22 @@ impl Workspace {
             .gap(t.len(8.0))
             .mt(t.len(10.0))
             .child(
-                Button::new("retry-turn", "Try again")
-                    .kind(Kind::Primary)
-                    .render(t)
-                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                self.revealing(
+                    Button::new("retry-turn", "Try again")
+                        .kind(Kind::Primary)
+                        .render(t),
+                    "retry-turn-tab",
+                    &self.scroll,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
             )
             .when(no_route, |d| {
+                let check = Button::new("check-models", "Check models")
+                    .kind(Kind::Secondary)
+                    .render(t);
                 d.child(
-                    Button::new("check-models", "Check models")
-                        .kind(Kind::Secondary)
-                        .render(t)
+                    self.revealing(check, "check-models-tab", &self.scroll, cx)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_details();
                             cx.notify();
@@ -977,10 +989,11 @@ impl Workspace {
                 )
             })
             .when(changed, |d| {
+                let undo = Button::new("undo-turn", "Undo this turn")
+                    .kind(Kind::Quiet)
+                    .render(t);
                 d.child(
-                    Button::new("undo-turn", "Undo this turn")
-                        .kind(Kind::Quiet)
-                        .render(t)
+                    self.revealing(undo, "undo-turn-tab", &self.scroll, cx)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.host.send(turnout_core::application::Command::Undo);
                             cx.notify();

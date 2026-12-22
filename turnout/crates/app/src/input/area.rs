@@ -188,6 +188,11 @@ pub struct TextArea {
     disabled: bool,
     layout: Option<Layout>,
     scroll: Pixels,
+    /// One line that never wraps: it scrolls sideways to keep the caret in view, and line
+    /// breaks typed or pasted become spaces (a title).
+    single_line: bool,
+    /// How far a one-line field is scrolled sideways.
+    scroll_x: Pixels,
     reveal: bool,
     goal_x: Option<Pixels>,
     selecting: bool,
@@ -198,8 +203,13 @@ pub struct TextArea {
     /// Messages sent before: Up on the first row walks back through them, as in a terminal,
     /// and Down past the newest brings back what was being written.
     recall: Recall,
+    /// Whether Up and Down walk through sent messages: off while the field takes an answer.
+    history: bool,
     /// What Undo and Redo go back and forth through.
     steps: Steps,
+    /// The draft's own undo steps, kept aside while Up shows sent messages: a walk through
+    /// them is no step to undo, and the draft's steps come back with it.
+    draft_steps: Option<Steps>,
     /// Text put aside while the field shows something else for a moment (the command menu's
     /// "/"), for the owner to bring back.
     aside: Option<String>,
@@ -257,13 +267,17 @@ impl TextArea {
             disabled: false,
             layout: None,
             scroll: px(0.0),
+            single_line: false,
+            scroll_x: px(0.0),
             reveal: false,
             goal_x: None,
             selecting: false,
             marks: Vec::new(),
             ghost: None,
             recall: Recall::default(),
+            history: true,
             steps: Steps::default(),
+            draft_steps: None,
             aside: None,
             takes_files: false,
             files: Vec::new(),
@@ -286,10 +300,16 @@ impl TextArea {
         self.recall.remember(text);
     }
 
+    /// Whether Up and Down bring back sent messages; off while the field takes an answer to a
+    /// question, so they can't replace what's typed there.
+    pub fn set_history(&mut self, on: bool) {
+        self.history = on;
+    }
+
     /// Up on the first row or Down on the last walks through sent messages. False when the
     /// key should just move the caret.
     fn recall(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.disabled {
+        if self.disabled || !self.history {
             return false;
         }
         let (first, last) = match &self.layout {
@@ -300,6 +320,7 @@ impl TextArea {
             None => (true, true),
         };
         let now = self.lines.text().to_owned();
+        let was_walking = self.recall.walking();
         let text = match down {
             false if first => self.recall.back(&now),
             true if last => self.recall.forward(&now),
@@ -309,7 +330,14 @@ impl TextArea {
             // At the oldest message, Up stays put instead of moving the caret.
             return !down && first && self.recall.walking();
         };
-        self.steps.before(self.lines.snapshot(), EditKind::Other);
+        // Each message shown starts with nothing to undo; the draft gets its own steps back.
+        if !was_walking {
+            self.draft_steps = Some(std::mem::take(&mut self.steps));
+        } else if self.recall.walking() {
+            self.steps.clear();
+        } else {
+            self.steps = self.draft_steps.take().unwrap_or_default();
+        }
         self.lines.set(&text);
         self.changed(window, cx);
         true
@@ -325,6 +353,7 @@ impl TextArea {
         let text = self.lines.take();
         self.recall.end();
         self.steps.clear();
+        self.draft_steps = None;
         self.changed(window, cx);
         text
     }
@@ -336,7 +365,9 @@ impl TextArea {
             self.steps.before(self.lines.snapshot(), EditKind::Other);
         }
         self.recall.end();
-        self.lines.set(text);
+        self.draft_steps = None;
+        let text = self.fit(text);
+        self.lines.set(&text);
         self.shown = SharedString::from(self.lines.text().to_owned());
         self.goal_x = None;
         self.reveal = true;
@@ -354,6 +385,22 @@ impl TextArea {
         if placeholder != self.placeholder {
             self.placeholder = placeholder;
             cx.notify();
+        }
+    }
+
+    /// Makes it one line that scrolls sideways instead of wrapping, so Home and End reach the
+    /// whole text; line breaks become spaces.
+    pub fn set_single_line(&mut self, cx: &mut Context<Self>) {
+        self.single_line = true;
+        cx.notify();
+    }
+
+    /// `text` as this field takes it: one line keeps no line breaks.
+    fn fit<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.single_line && text.contains(['\n', '\r']) {
+            std::borrow::Cow::Owned(one_line(text))
+        } else {
+            std::borrow::Cow::Borrowed(text)
         }
     }
 
@@ -381,6 +428,27 @@ impl TextArea {
         };
         self.set_text(&text, cx);
         true
+    }
+
+    /// Swaps the draft for `text` (another session's, or nothing for a new one) and returns
+    /// the draft it replaced, with any text set aside counted as the draft. Undo, the walk
+    /// through sent messages and the text aside start over.
+    pub fn swap_draft(&mut self, text: &str, cx: &mut Context<Self>) -> String {
+        let draft = self
+            .aside
+            .take()
+            .unwrap_or_else(|| self.lines.text().to_owned());
+        self.recall.end();
+        let text = self.fit(text).into_owned();
+        self.lines.set(&text);
+        self.steps.clear();
+        self.draft_steps = None;
+        self.shown = SharedString::from(self.lines.text().to_owned());
+        self.goal_x = None;
+        self.reveal = true;
+        cx.emit(FieldEvent::Changed);
+        cx.notify();
+        draft
     }
 
     /// Forgets the text set aside: what is written now is the draft.
@@ -429,12 +497,26 @@ impl TextArea {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Lines) -> bool,
     ) {
+        self.edit_typing(kind, "", window, cx, edit);
+    }
+
+    /// [`Self::edit_as`] for an edit that typed `typed`: a pause before it, or a word started
+    /// after a space, ends the run of typing it joins.
+    fn edit_typing(
+        &mut self,
+        kind: EditKind,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Lines) -> bool,
+    ) {
         if self.disabled {
             return;
         }
         let was = self.lines.snapshot();
         if edit(&mut self.lines) {
-            self.steps.before(was, kind);
+            self.steps
+                .before_at(was, kind, typed, std::time::Instant::now());
             self.changed(window, cx);
         }
     }
@@ -563,6 +645,23 @@ impl TextArea {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
         }
         !selected.is_empty()
+    }
+}
+
+/// `text` on one line: each line break (and a CR LF pair) becomes a space.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+/// The sideways scroll that keeps the caret at `x` inside `width`, moving from `scroll` only
+/// as far as needed; `room` is kept after the caret.
+fn sideways(scroll: Pixels, x: Pixels, room: Pixels, width: Pixels) -> Pixels {
+    if x < scroll {
+        x
+    } else if x + room > scroll + width {
+        x + room - width
+    } else {
+        scroll
     }
 }
 
@@ -740,6 +839,7 @@ impl EntityInputHandler for TextArea {
         cx: &mut Context<Self>,
     ) {
         let range = range.map(|r| self.lines.range_from_utf16(&r));
+        let new = self.fit(new).into_owned();
         // A line break typed through the input method (or a paste of several words) is a step
         // of its own; letters run together.
         let kind = if new.chars().count() == 1 && !new.contains('\n') {
@@ -747,8 +847,8 @@ impl EntityInputHandler for TextArea {
         } else {
             EditKind::Other
         };
-        self.edit_as(kind, window, cx, |l| {
-            l.replace(range, new);
+        self.edit_typing(kind, &new, window, cx, |l| {
+            l.replace(range, &new);
             true
         });
     }
@@ -762,7 +862,7 @@ impl EntityInputHandler for TextArea {
         cx: &mut Context<Self>,
     ) {
         let range = range.map(|r| self.lines.range_from_utf16(&r));
-        self.edit_as(EditKind::Typing, window, cx, |l| {
+        self.edit_typing(EditKind::Typing, new, window, cx, |l| {
             l.replace_and_mark(range, new, selected);
             true
         });
@@ -1014,6 +1114,7 @@ impl Render for TextArea {
                     }
                 }
                 if let Some(text) = item.and_then(|item| item.text()) {
+                    let text = a.fit(&text).into_owned();
                     a.edit(w, cx, |l| {
                         l.replace(None, &text);
                         true
@@ -1021,6 +1122,9 @@ impl Render for TextArea {
                 }
             }))
             .on_action(cx.listener(|a, _: &Newline, w, cx| {
+                if a.single_line {
+                    return;
+                }
                 a.edit(w, cx, |l| {
                     l.newline();
                     true
@@ -1056,6 +1160,8 @@ struct Layout {
     bounds: Bounds<Pixels>,
     line_height: Pixels,
     scroll: Pixels,
+    /// How far a one-line field is scrolled sideways.
+    scroll_x: Pixels,
 }
 
 impl Layout {
@@ -1119,7 +1225,7 @@ impl Layout {
     /// Where the caret at `offset` is on screen (its row's top).
     fn point_of(&self, offset: usize) -> Point<Pixels> {
         point(
-            self.bounds.left() + self.x_of(offset),
+            self.bounds.left() + self.x_of(offset) - self.scroll_x,
             self.row_top(self.rows.row_of(offset)),
         )
     }
@@ -1148,7 +1254,7 @@ impl Layout {
         if index >= self.rows.len() {
             return text.len();
         }
-        self.offset_in_row(index, at.x - self.bounds.left(), text)
+        self.offset_in_row(index, at.x - self.bounds.left() + self.scroll_x, text)
     }
 }
 
@@ -1198,6 +1304,7 @@ impl Element for Body {
         let t = Ink::for_window(area.mode, window);
         let (text, color, _) = Self::shown(area, &t);
         let height = area.height;
+        let single_line = area.single_line;
         let (marks, chip) = (area.marks.clone(), t.chip);
         let style = window.text_style();
         let font = style.font();
@@ -1224,9 +1331,10 @@ impl Element for Body {
                         chip,
                     )
                 };
+                let wrap = if single_line { None } else { width };
                 let rows = window
                     .text_system()
-                    .shape_text(text.clone(), font_size, &runs, width, None)
+                    .shape_text(text.clone(), font_size, &runs, wrap, None)
                     .map(|lines| {
                         lines
                             .iter()
@@ -1272,8 +1380,8 @@ impl Element for Body {
         } else {
             paint::runs(text.len(), marked.clone(), color, style.font())
         };
-        let (lines, starts, rows) =
-            Layout::shape(&text, &runs, font_size, Some(bounds.size.width), window);
+        let wrap = (!area.single_line).then_some(bounds.size.width);
+        let (lines, starts, rows) = Layout::shape(&text, &runs, font_size, wrap, window);
         let mut layout = Layout {
             text,
             placeholder: empty,
@@ -1283,6 +1391,7 @@ impl Element for Body {
             bounds,
             line_height,
             scroll: area.scroll,
+            scroll_x: px(0.0),
         };
         let selected = if empty { 0..0 } else { area.lines.selected() };
         let caret = if empty { 0 } else { area.lines.caret() };
@@ -1298,6 +1407,21 @@ impl Element for Body {
             }
         }
         layout.scroll = scroll.clamp(px(0.0), layout.most_scroll());
+        if area.single_line {
+            // Sideways, the same: the caret stays in view, with room to show it at the end.
+            let room = px(2.0);
+            let width = layout
+                .lines
+                .first()
+                .map_or(px(0.0), |l| l.unwrapped_layout.x_for_index(l.len()));
+            let x = layout.x_of(caret);
+            let mut scroll_x = area.scroll_x;
+            if area.reveal {
+                scroll_x = sideways(scroll_x, x, room, bounds.size.width);
+            }
+            let most = (width + room - bounds.size.width).max(px(0.0));
+            layout.scroll_x = scroll_x.clamp(px(0.0), most);
+        }
 
         let selection = if selected.is_empty() {
             Vec::new()
@@ -1311,7 +1435,7 @@ impl Element for Body {
                     let top = layout.row_top(index);
                     let left = layout.point_of(span.start).x;
                     let mut right = if span.end >= row.end && !row.last {
-                        bounds.left() + layout.x_of_end(index)
+                        bounds.left() + layout.x_of_end(index) - layout.scroll_x
                     } else {
                         layout.point_of(span.end).x
                     };
@@ -1328,9 +1452,10 @@ impl Element for Body {
         let caret = selected
             .is_empty()
             .then(|| paint::caret(layout.point_of(caret), line_height, &t));
-        let scroll = layout.scroll;
+        let (scroll, scroll_x) = (layout.scroll, layout.scroll_x);
         self.area.update(cx, |area, _| {
             area.scroll = scroll;
+            area.scroll_x = scroll_x;
             area.reveal = false;
         });
         Shaped {
@@ -1385,7 +1510,7 @@ impl Element for Body {
                 }
                 // Painting fails only when the glyph atlas is full; the next frame retries.
                 line.paint(
-                    point(bounds.left(), top),
+                    point(bounds.left() - layout.scroll_x, top),
                     line_height,
                     gpui::TextAlign::Left,
                     None,
@@ -1453,6 +1578,22 @@ mod tests {
         assert_eq!(h.for_rows(1, px(24.0)), px(52.0));
         assert_eq!(h.for_rows(3, px(24.0)), px(72.0));
         assert_eq!(h.for_rows(9, px(24.0)), px(72.0));
+    }
+
+    #[test]
+    fn a_one_line_field_keeps_no_breaks() {
+        assert_eq!(one_line("a\r\nb\nc\rd"), "a b c d");
+    }
+
+    #[test]
+    fn sideways_scroll_follows_the_caret() {
+        let (room, width) = (px(2.0), px(100.0));
+        // In view: stays.
+        assert_eq!(sideways(px(0.0), px(50.0), room, width), px(0.0));
+        // Past the right edge: just far enough to show it.
+        assert_eq!(sideways(px(0.0), px(150.0), room, width), px(52.0));
+        // Before the left edge (Home): back to it.
+        assert_eq!(sideways(px(52.0), px(10.0), room, width), px(10.0));
     }
 
     #[test]
