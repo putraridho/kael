@@ -12,6 +12,7 @@ mod effort;
 mod elicitation;
 mod grok;
 mod inputs;
+mod paths;
 mod permission;
 mod runner;
 mod session;
@@ -28,6 +29,14 @@ pub(super) fn request(mode: Mode, session: Option<&str>) -> TurnRequest {
         mode,
         trust_project_settings: false,
         extra_dirs: vec![],
+    }
+}
+
+/// The text an agent is sent for `prompt` in the folder of [`request`].
+pub(super) fn prompt_text(agent: Agent, prompt: &str) -> String {
+    match agent {
+        Agent::Antigravity => format!("{prompt}\n\n(kael: {})", absolute_paths_note("/tmp".as_ref())),
+        _ => prompt.to_string(),
     }
 }
 
@@ -55,7 +64,7 @@ pub(super) fn setup(acp: &mut Acp, mode: Mode, session: Option<&str>) {
     acp.parse(&json!({"id":4,"result":{}}));
     let sent: Value = serde_json::from_str(&acp.drain()[0]).unwrap();
     assert_eq!(sent["method"], "session/prompt");
-    assert_eq!(sent["params"]["prompt"][0]["text"], "explain");
+    assert_eq!(sent["params"]["prompt"][0]["text"], prompt_text(acp.agent, "explain"));
 }
 
 pub(super) fn update(update: Value) -> Value {
