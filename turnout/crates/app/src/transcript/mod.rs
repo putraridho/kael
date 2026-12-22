@@ -4,6 +4,7 @@
 //! same however long the chat is, and nothing on screen moves when a guess was wrong.
 
 mod book;
+pub(crate) mod copying;
 mod parts;
 
 use std::cell::RefCell;

@@ -310,6 +310,8 @@ pub struct Workspace {
     /// The turn this window saw running last: its place and when it was asked. What it adds is
     /// new, so it grows in; what a reopened session holds was there already.
     pub(crate) watched: Option<(usize, u64)>,
+    /// A long selection on its way to the clipboard.
+    pub(crate) copying: Option<crate::transcript::copying::Copying>,
     /// Whether the computer asks for less motion (see [`Motion::System`]).
     system_still: bool,
     /// How much of the last turn's answer shows while it comes in.
@@ -501,6 +503,7 @@ impl Workspace {
             selection_pointer: None,
             selection_menu: None,
             watched: None,
+            copying: None,
             system_still: false,
             reveal: None,
             step_since: None,
@@ -1531,6 +1534,7 @@ impl Render for Workspace {
         crate::theme::set_still(still);
         cx.set_reduce_motion(still);
         self.watch_turn();
+        self.go_on_copying(window, cx);
         self.keyed = if window.last_input_was_keyboard() {
             let handles = self.tab_handles.borrow();
             let on = handles.iter().find(|(_, h)| h.is_focused(window));
@@ -1676,11 +1680,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::chat_start))
             .on_action(cx.listener(Self::chat_end))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
-                if let Some(text) = this.selected_text(cx) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    this.notice = Some("Copied selection.".into());
-                    cx.notify();
-                }
+                this.copy_selection(cx);
             }))
             .size_full()
             .relative()
@@ -1759,10 +1759,7 @@ impl Workspace {
                     .hint(crate::ui::shortcut("C"))
                     .render(t)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(text) = this.selected_text(cx) {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                            this.notice = Some("Copied selection.".into());
-                        }
+                        this.copy_selection(cx);
                         this.selection_menu = None;
                         cx.notify();
                     })),

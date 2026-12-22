@@ -89,6 +89,45 @@ pub(crate) struct ChatSelection {
     dragged: bool,
 }
 
+/// The selected text on its way to the clipboard, put together part by part, whatever is selected
+/// meanwhile.
+pub(crate) struct Copied {
+    start: Pos,
+    end: Pos,
+    out: String,
+    prev: Option<TextId>,
+}
+
+impl Copied {
+    /// The parts it starts and ends in.
+    pub(crate) fn keys(&self) -> (Key, Key) {
+        (self.start.at.0, self.end.at.0)
+    }
+
+    /// Adds the selected ones of the `texts` of part `key`, which follows the ones before. Texts
+    /// on the same horizontal row (such as table cells) are joined with tabs; stacked ones with
+    /// line ends.
+    pub(crate) fn add(&mut self, key: Key, texts: Vec<(TextId, String)>) {
+        for (nth, (id, text)) in texts.into_iter().enumerate() {
+            let range = selected((key, nth), text.len(), &self.start, &self.end);
+            let Some(slice) = range.and_then(|r| text.get(r)) else {
+                continue;
+            };
+            if let Some(prev) = self.prev {
+                let row = same_table_row(prev, id);
+                self.out.push(if row { '\t' } else { '\n' });
+            }
+            self.out.push_str(slice);
+            self.prev = Some(id);
+        }
+    }
+
+    /// All of it.
+    pub(crate) fn text(self) -> Option<String> {
+        (!self.out.is_empty()).then_some(self.out)
+    }
+}
+
 impl ChatSelection {
     /// Starts collecting the texts of a new frame.
     pub(crate) fn begin_frame(&mut self) {
@@ -240,33 +279,26 @@ impl ChatSelection {
         selected((part.key, part.texts.len()), len, &start, &end)
     }
 
-    /// The parts the selection starts and ends in.
-    pub(crate) fn parts(&self) -> Option<(Key, Key)> {
+    /// The start of a copy of what is selected now; `None` when nothing is.
+    pub(crate) fn copied(&self) -> Option<Copied> {
         let (start, end) = self.ends()?;
-        (start.order() != end.order()).then_some((start.at.0, end.at.0))
+        (start.order() != end.order()).then(|| Copied {
+            start,
+            end,
+            out: String::new(),
+            prev: None,
+        })
     }
 
-    /// The selected text, ready for the clipboard, of `parts`: every part from the one it starts
-    /// in to the one it ends in, with its texts. Texts on the same horizontal row (such as table
-    /// cells) are joined with tabs; stacked ones with line ends.
-    pub(crate) fn text_of(&self, parts: Vec<(Key, Vec<(TextId, String)>)>) -> Option<String> {
-        let (start, end) = self.ends()?;
-        let mut out = String::new();
-        let mut prev: Option<TextId> = None;
-        for (key, texts) in parts {
-            for (nth, (id, text)) in texts.into_iter().enumerate() {
-                let range = selected((key, nth), text.len(), &start, &end);
-                let Some(slice) = range.and_then(|r| text.get(r)) else {
-                    continue;
-                };
-                if let Some(prev) = prev {
-                    out.push(if same_table_row(prev, id) { '\t' } else { '\n' });
-                }
-                out.push_str(slice);
-                prev = Some(id);
-            }
-        }
-        (!out.is_empty()).then_some(out)
+    /// The texts of part `key`, when it is on screen.
+    pub(crate) fn shown_texts(&self, key: Key) -> Option<Vec<(TextId, String)>> {
+        let part = self.parts.iter().find(|p| p.key == key)?;
+        Some(part.texts.iter().map(|e| (e.id, e.text.clone())).collect())
+    }
+
+    /// Whether a part of turn `turn` is on screen.
+    pub(crate) fn shows_turn(&self, turn: usize) -> bool {
+        self.parts.iter().any(|p| p.key.turn == turn)
     }
 
     /// Where the selection starts and ends, in the order of the chat, with the head's snapping to
@@ -496,7 +528,11 @@ mod tests {
             let texts = texts.map(|(id, text)| (("prose", *id), (*text).to_owned()));
             (key_of(ids[0]), texts.collect())
         };
-        sel.text_of(vec![part(&[1, 2]), part(&[3, 4]), part(&[5])])
+        let mut copied = sel.copied()?;
+        for (key, texts) in [part(&[1, 2]), part(&[3, 4]), part(&[5])] {
+            copied.add(key, texts);
+        }
+        copied.text()
     }
 
     #[test]
@@ -539,7 +575,7 @@ mod tests {
         assert_eq!(copied(&sel).as_deref(), Some("block\nsecond block\nthird\nfourth one\nfif"));
         draw(&mut sel, &[3, 4]);
         assert!(sel.has_selection());
-        assert_eq!(sel.parts(), Some((key_of(1), key_of(5))));
+        assert_eq!(sel.copied().map(|c| c.keys()), Some((key_of(1), key_of(5))));
         sel.begin_frame();
         sel.begin_part(key_of(3));
         assert_eq!(sel.range_for(5), Some(0..5), "what is between is marked");

@@ -213,30 +213,6 @@ impl Workspace {
         self.answers.get_mut().keep(kept);
         self.moving.get_mut().keep(kept);
     }
-
-    /// The text selected in the chat, on screen or not, as it is copied.
-    pub(crate) fn selected_text(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let t = Self::t(cx);
-        let (start, end) = self.selection.borrow().parts()?;
-        let last = self.session.turns.last_number()?;
-        let mut parts = Vec::new();
-        for turn in start.turn..=end.turn.min(last) {
-            for part in 0..self.part_count(turn) {
-                let key = Key { turn, part };
-                if key < start || key > end {
-                    continue;
-                }
-                self.selection.borrow_mut().begin_part(key);
-                drop(self.part_view(key, t, cx));
-                parts.push((key, self.selection.borrow_mut().take_part()));
-            }
-            // Only the turns near the screen are kept read.
-            if (start.turn..end.turn).contains(&turn) {
-                self.answers.get_mut().keep(|kept| kept != turn);
-            }
-        }
-        self.selection.borrow().text_of(parts)
-    }
 }
 
 #[cfg(test)]
