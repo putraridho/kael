@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry};
-use crate::domain::session_meta::MetaStore;
+use crate::domain::session_meta::{Meta, MetaStore};
 
 /// Where a save went: the key the session is stored under (a fresh one when someone else
 /// had saved it since it was read) and its revision.
@@ -50,6 +50,7 @@ pub trait SessionStore: Send + Sync {
     fn prune(&self, state_dir: &Path, project_dir: &Path, current: &Path);
     /// The marks kept in `state_dir`.
     fn load_marks(&self, state_dir: &Path) -> MetaStore;
-    /// Write the marks back.
-    fn save_marks(&self, state_dir: &Path, marks: &MetaStore) -> std::io::Result<()>;
+    /// Change the marks of `sessions` as they are now, all or none: what another program
+    /// marks meanwhile, on these or on others, is kept.
+    fn change_marks(&self, state_dir: &Path, sessions: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()>;
 }

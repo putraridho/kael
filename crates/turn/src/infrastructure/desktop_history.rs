@@ -140,15 +140,27 @@ pub fn mark_chat(key: &Path, mark: &Mark) -> Result<(), String> {
 
 /// [`mark_chat`] for `state_dir`.
 pub fn mark_chat_in(state_dir: &Path, key: &Path, mark: &Mark) -> Result<(), String> {
-    if session_file::summary(state_dir, key).is_none() {
-        return Err("no saved session has that key".into());
-    }
+    mark_chats_in(state_dir, &[key.to_path_buf()], mark)
+}
+
+/// [`mark_chat`] for several sessions, in one go: all of them, or none on an error. One that is
+/// no longer saved is passed over, unless none of them is.
+pub fn mark_chats(keys: &[PathBuf], mark: &Mark) -> Result<(), String> {
+    mark_chats_in(&state().ok_or("there is no state folder")?, keys, mark)
+}
+
+/// [`mark_chats`] for `state_dir`.
+pub fn mark_chats_in(state_dir: &Path, keys: &[PathBuf], mark: &Mark) -> Result<(), String> {
     let mark = match mark {
         Mark::Tag(raw) => Mark::Tag(clean_tag(raw).ok_or_else(|| format!("\"{raw}\" is not a tag (one word, at most 32 letters)"))?),
         Mark::Untag(raw) => Mark::Untag(clean_tag(raw).unwrap_or_else(|| raw.clone())),
         other => other.clone(),
     };
-    marks::mark(&DbSessions, state_dir, key, &mark).map_err(|e| e.to_string())
+    let saved: Vec<PathBuf> = keys.iter().filter(|key| session_file::summary(state_dir, key).is_some()).cloned().collect();
+    if saved.is_empty() {
+        return Err("no saved session has that key".into());
+    }
+    marks::mark_all(&DbSessions, state_dir, &saved, &mark).map_err(|e| e.to_string())
 }
 
 /// Deletes the sessions saved under `keys` in the default state folder, with their marks: all of
@@ -424,5 +436,21 @@ mod tests {
         mark_chat_in(state.path(), &key, &Mark::Archive(false)).unwrap();
         mark_chat_in(state.path(), &key, &Mark::Untag("gateway".into())).unwrap();
         assert!(chat_page_in(state.path(), None, 10).chats[0].tags.is_empty());
+    }
+
+    #[test]
+    fn many_sessions_are_marked_in_one_go_and_a_deleted_one_is_passed_over() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let mut keys: Vec<PathBuf> = (1..=3).map(|i| save(state.path(), project.path(), &format!("chat {i}"), i * 1_000)).collect();
+        mark_chat_in(state.path(), &keys[0], &Mark::Pin(true)).unwrap();
+        keys.push(PathBuf::from("/nope.json"));
+        mark_chats_in(state.path(), &keys, &Mark::Archive(true)).unwrap();
+        let shelved = archived_page_in(state.path(), 10).chats;
+        assert_eq!(shelved.len(), 3);
+        assert_eq!(shelved.iter().filter(|c| c.pinned).count(), 1, "another mark stays");
+        mark_chats_in(state.path(), &keys[1..], &Mark::Archive(false)).unwrap();
+        assert_eq!(chat_page_in(state.path(), None, 10).chats.len(), 2);
+        assert!(mark_chats_in(state.path(), &keys[3..], &Mark::Archive(true)).is_err());
     }
 }

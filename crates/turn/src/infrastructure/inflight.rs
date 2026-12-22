@@ -173,6 +173,19 @@ pub fn routed(state_dir: &Path, provider: &str) {
 /// `alive`). Only one of jev-code and Turnout sends in a session at a time.
 pub fn running_elsewhere(state_dir: &Path, session: &Path, alive: &dyn Fn(&Marker) -> bool) -> Option<Marker> {
     let session = session.to_string_lossy();
+    marked_elsewhere(state_dir).filter(|m| m.session == session && alive(m)).max_by_key(|m| m.started_ms)
+}
+
+/// Every turn that another process (by `alive`) is running in a saved session, the newest
+/// first.
+pub fn others(state_dir: &Path, alive: &dyn Fn(&Marker) -> bool) -> Vec<Marker> {
+    let mut all: Vec<Marker> = marked_elsewhere(state_dir).filter(|m| alive(m)).collect();
+    all.sort_by_key(|m| std::cmp::Reverse((m.started_ms, m.pid)));
+    all
+}
+
+/// The markers of other processes that name a session.
+fn marked_elsewhere(state_dir: &Path) -> impl Iterator<Item = Marker> {
     let own = std::process::id();
     std::fs::read_dir(state_dir)
         .into_iter()
@@ -183,8 +196,7 @@ pub fn running_elsewhere(state_dir: &Path, session: &Path, alive: &dyn Fn(&Marke
             name.starts_with(PREFIX) && name.ends_with(".json")
         })
         .filter_map(|e| read(&e.path()))
-        .filter(|m| m.pid != own && !m.session.is_empty() && m.session == session && alive(m))
-        .max_by_key(|m| m.started_ms)
+        .filter(move |m| m.pid != own && !m.session.is_empty())
 }
 
 /// Note that the turn of this process ended.
@@ -428,6 +440,9 @@ mod tests {
         super::write_to(&state.join("inflight-4242-8.json"), &Marker { session: a.display().to_string(), started_ms: 3, ..other.clone() });
         assert_eq!(running_elsewhere(&state, b, &|_: &Marker| true), Some(other));
         assert_eq!(running_elsewhere(&state, a, &|_: &Marker| true).map(|m| m.started_ms), Some(3));
+        let elsewhere = |alive: &dyn Fn(&Marker) -> bool| others(&state, alive).iter().map(|m| m.started_ms).collect::<Vec<_>>();
+        assert_eq!(elsewhere(&|_: &Marker| true), [3, 2], "both of theirs, the newest first, and none of this process");
+        assert!(elsewhere(&|_: &Marker| false).is_empty());
         assert_eq!(take_interrupted(&state, Path::new("/p"), &|m: &Marker| m.pid != 4242).len(), 2);
         second.end();
         assert!(mine().is_empty());

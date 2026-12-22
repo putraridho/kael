@@ -616,13 +616,28 @@ pub fn marks(conn: &Connection) -> std::io::Result<MetaStore> {
     Ok(MetaStore::from_entries(entries))
 }
 
-/// Replaces every session's marks with `store` (an empty mark is dropped).
-pub fn save_marks(conn: &mut Connection, store: &MetaStore) -> std::io::Result<()> {
+/// Changes the marks of the sessions in `keys` as they are now, in one transaction: all of
+/// them or none, with every other session's left as another program may have just set them.
+/// A session with no marks left is forgotten.
+pub fn change_marks(conn: &mut Connection, keys: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
-    tx.execute("DELETE FROM marks", []).map_err(io)?;
-    for (key, meta) in store.entries() {
-        if meta.pinned || meta.archived || !meta.tags.is_empty() {
-            put_mark(&tx, key, meta)?;
+    for session in keys {
+        let key = crate::domain::session_meta::key_of(session);
+        let was = tx
+            .query_row("SELECT tags, pinned, archived FROM marks WHERE key = ?1", params![key], |r| {
+                let tags: String = r.get(0)?;
+                Ok(Meta { tags: serde_json::from_str(&tags).unwrap_or_default(), pinned: r.get(1)?, archived: r.get(2)? })
+            })
+            .optional()
+            .map_err(io)?;
+        let mut one = MetaStore::from_entries(was.map(|meta| (key.clone(), meta)).into_iter().collect());
+        one.update(session, change);
+        match one.entries().get(&key) {
+            Some(meta) => put_mark(&tx, &key, meta)?,
+            None => drop(tx.execute("DELETE FROM marks WHERE key = ?1", params![key]).map_err(io)?),
         }
     }
     tx.commit().map_err(io)
@@ -690,11 +705,7 @@ mod tests {
                 key
             })
             .collect();
-        let mut m = MetaStore::default();
-        for key in &keys {
-            m.update(key, |meta| meta.pinned = true);
-        }
-        save_marks(&mut db, &m).unwrap();
+        change_marks(&mut db, &keys, &|m| m.pinned = true).unwrap();
         refresh_index(&db).unwrap(); // saves index lazily: build the text the deletes must take
 
         assert!(delete(&mut db, &keys[0]).unwrap());
@@ -854,17 +865,37 @@ mod tests {
     }
 
     #[test]
-    fn marks_replace_and_drop_empty_ones() {
+    fn a_mark_changes_only_its_sessions_and_an_empty_one_is_dropped() {
         let state = temp("marks");
         let mut db = open(&state).unwrap();
-        let key = state.join("sessions/x/1-1.json");
-        let mut m = MetaStore::default();
-        m.update(&key, |meta| meta.pinned = true);
-        save_marks(&mut db, &m).unwrap();
-        assert!(marks(&db).unwrap().is_pinned(&key));
-        m.update(&key, |meta| meta.pinned = false);
-        save_marks(&mut db, &m).unwrap();
-        assert!(marks(&db).unwrap().entries().is_empty());
+        let key = |i: u64| state.join(format!("sessions/x/{i}-1.json"));
+        change_marks(&mut db, &[key(1)], &|m| m.tags = vec!["b".into(), "a".into(), "b".into()]).unwrap();
+        change_marks(&mut db, &[key(1), key(2)], &|m| m.archived = true).unwrap();
+        let now = marks(&db).unwrap();
+        assert_eq!(now.get(&key(1)), Meta { tags: vec!["a".into(), "b".into()], pinned: false, archived: true });
+        change_marks(&mut db, &[key(2)], &|m| m.archived = false).unwrap();
+        let now = marks(&db).unwrap();
+        assert!(now.is_archived(&key(1)) && now.entries().len() == 1, "the other one stays, the empty one goes");
+    }
+
+    #[test]
+    fn programs_that_mark_at_the_same_time_keep_each_others_marks() {
+        let state = temp("marks-race");
+        drop(open(&state).unwrap());
+        let mark = |from: u64, on: fn(&mut Meta)| {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let mut db = open(&state).unwrap();
+                for i in from..from + 25 {
+                    change_marks(&mut db, &[state.join(format!("sessions/x/{i}-1.json"))], &on).unwrap();
+                }
+            })
+        };
+        let all = [mark(0, |m| m.archived = true), mark(100, |m| m.pinned = true), mark(0, |m| m.pinned = true)];
+        all.into_iter().for_each(|t| t.join().unwrap());
+        let now = marks(&open(&state).unwrap()).unwrap();
+        assert_eq!(now.entries().len(), 50);
+        assert_eq!(now.entries().values().filter(|m| m.pinned && m.archived).count(), 25);
     }
 
     #[test]
@@ -878,10 +909,8 @@ mod tests {
                 key
             })
             .collect();
-        let mut marks_now = MetaStore::default();
-        marks_now.update(&keys[6], |m| m.pinned = true);
-        marks_now.update(&keys[5], |m| m.archived = true);
-        save_marks(&mut db, &marks_now).unwrap();
+        change_marks(&mut db, &keys[6..], &|m| m.pinned = true).unwrap();
+        change_marks(&mut db, &keys[5..6], &|m| m.archived = true).unwrap();
 
         let pins = pinned(&db).unwrap();
         assert_eq!(pins.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["task 6"]);
@@ -896,8 +925,7 @@ mod tests {
         let shelved = archived(&db, 10).unwrap();
         assert_eq!(shelved.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["task 5"]);
         assert!(shelved[0].archived && !shelved[0].pinned);
-        marks_now.update(&keys[4], |m| m.tags = vec!["parser".into()]);
-        save_marks(&mut db, &marks_now).unwrap();
+        change_marks(&mut db, &keys[4..5], &|m| m.tags = vec!["parser".into()]).unwrap();
         assert_eq!(summary(&db, &keys[4]).unwrap().unwrap().tags, ["parser"], "a summary carries the tags");
     }
 
@@ -923,9 +951,7 @@ mod tests {
             let key = state.join(format!("sessions/x/{i}-1.json"));
             save(&mut db, &key, &saved("/p", &format!("lexer pass {i}"), "ok", i), None, |_| unreachable!()).unwrap();
         }
-        let mut m = MetaStore::default();
-        m.update(&state.join("sessions/x/0-1.json"), |meta| meta.archived = true);
-        save_marks(&mut db, &m).unwrap();
+        change_marks(&mut db, &[state.join("sessions/x/0-1.json")], &|m| m.archived = true).unwrap();
         let one = search_page(&db, "lexer", 0, 2).unwrap();
         let two = search_page(&db, "lexer", 2, 10).unwrap();
         assert_eq!((one.len(), two.len()), (2, 2), "four, the archived one left out");

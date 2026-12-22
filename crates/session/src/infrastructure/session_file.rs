@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::application::ports::{SavedAt, SessionStore};
-use crate::domain::session_meta::MetaStore;
+use crate::domain::session_meta::{Meta, MetaStore};
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use crate::infrastructure::session_db;
 
@@ -283,8 +283,8 @@ impl SessionStore for DbSessions {
     fn load_marks(&self, state_dir: &Path) -> MetaStore {
         super::session_meta::load(state_dir)
     }
-    fn save_marks(&self, state_dir: &Path, marks: &MetaStore) -> std::io::Result<()> {
-        super::session_meta::save(state_dir, marks)
+    fn change_marks(&self, state_dir: &Path, sessions: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()> {
+        session_db::change_marks(&mut session_db::open(state_dir)?, sessions, change)
     }
 }
 
