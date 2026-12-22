@@ -7,8 +7,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    point, px, AnyElement, App, Bounds, Display, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Position, Size, Style, Window,
+    canvas, point, prelude::*, px, AnyElement, App, Bounds, Display, Element, ElementId,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Position, Size,
+    Style, Window,
 };
 
 /// The room kept between what floats and the window's edges.
@@ -19,6 +20,16 @@ pub(crate) const GAP: Pixels = px(6.0);
 
 /// The box something was last drawn in, for what is placed by it.
 pub(crate) type Measured = Rc<Cell<Bounds<Pixels>>>;
+
+/// Lies over its parent, unseen, and notes where that is drawn in `at`.
+pub(crate) fn noted(at: &Measured) -> impl IntoElement {
+    let at = at.clone();
+    canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+}
 
 /// The left edge of a menu `width` wide over `button`: the button's own, or as far left as the
 /// window needs.

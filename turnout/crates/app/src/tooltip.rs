@@ -1,8 +1,9 @@
-//! A plain tooltip: one line of text on the raised fill, shown after GPUI's usual delay.
+//! A plain tooltip: a few words on the raised fill, never wider than the window, shown after
+//! GPUI's usual delay.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{div, prelude::*, AnyView, App, Context, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyView, App, Context, SharedString, Window};
 
 use crate::theme::{Palette, Radius};
 
@@ -18,12 +19,13 @@ pub fn set_menu_open(open: bool) {
 struct Tip(SharedString);
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::window::Workspace::t(cx);
         if MENU_OPEN.load(Ordering::Relaxed) {
             return div();
         }
         div()
+            .max_w(window.viewport_size().width - px(16.0))
             .px(t.len(8.0))
             .py(t.len(4.0))
             .rounded(Radius::ROW)

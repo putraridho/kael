@@ -155,7 +155,9 @@ pub enum Update {
     /// The approval isn't needed any more (answered elsewhere, or the turn moved on).
     ApprovalGone(u64),
     /// The kept mode, model, effort and helpers: at start, and when jev-code changes them.
-    Steer(Steer),
+    /// `keeps` counts the window's own [`Command::Keep`]s done by then: with another one on its
+    /// way, this is what it's about to replace.
+    Steer { steer: Steer, keeps: u64 },
     /// The AI asks questions.
     Questions(Questions),
     /// The questions aren't needed any more.

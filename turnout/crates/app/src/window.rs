@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyBinding,
+    KeyBinding, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
     ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
@@ -110,6 +110,10 @@ pub enum Menu {
 /// Below this width the details pane folds by itself.
 const NARROW: f32 = 1100.0;
 
+/// The least window, in px. Narrower, a side panel would leave the message box no room for its
+/// buttons at the largest text; lower, a question card would push them out of sight.
+pub const LEAST: (f32, f32) = (640.0, 600.0);
+
 /// The notice shown when the person opens another session while a turn runs; it goes once
 /// the turn ends.
 const STOP_BEFORE_SWITCH: &str = "Stop the running turn before you switch sessions.";
@@ -147,9 +151,9 @@ pub(crate) fn default_panel_width(side: PanelSide) -> f32 {
 
 pub(crate) fn clamp_panel_width(side: PanelSide, width: f32, viewport_w: f32) -> f32 {
     let (min_w, hard_max, min_centre) = match side {
-        PanelSide::Left => (180.0, 560.0, 360.0),
-        PanelSide::Right => (220.0, 600.0, 360.0),
-        PanelSide::Settings => (160.0, 420.0, 320.0),
+        PanelSide::Left => (180.0, 560.0, 420.0),
+        PanelSide::Right => (220.0, 600.0, 420.0),
+        PanelSide::Settings => (160.0, 420.0, 460.0),
     };
     let max_w = if viewport_w > 0.0 {
         (viewport_w - min_centre).max(min_w).min(hard_max)
@@ -194,6 +198,8 @@ pub struct Workspace {
     /// The first window, until it's left.
     pub(crate) welcome: bool,
     pub(crate) menu: Option<Menu>,
+    /// How many times the window sent its own mode, model and effort to be kept.
+    keeps: u64,
     /// What drawing the message box's menu needs, open or not.
     pub(crate) steer_view: crate::steer_menu::SteerView,
     /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
@@ -438,6 +444,7 @@ impl Workspace {
             preview: None,
             workers_open: true,
             menu: None,
+            keeps: 0,
             steer_view: crate::steer_menu::SteerView::default(),
             commands_hidden: false,
             command_at: None,
@@ -672,8 +679,12 @@ impl Workspace {
                 }
                 self.reload_saved(cx);
             }
-            Update::Providers(p) => self.providers = p,
-            Update::Steer(steer) => {
+            Update::Providers(p) => {
+                if std::mem::replace(&mut self.providers, p).is_empty() {
+                    self.steer_loaded();
+                }
+            }
+            Update::Steer { steer, keeps } if keeps == self.keeps => {
                 self.session.mode = steer.mode;
                 self.session.pick = steer.pick;
                 self.session.effort = steer.effort;
@@ -681,8 +692,14 @@ impl Workspace {
                 self.session.reasoning = steer.reasoning;
                 self.session.check = steer.check;
             }
+            // A choice made here since then wins, on the screen as in what is kept.
+            Update::Steer { .. } => {}
             Update::Plans(p) => self.plans = p,
-            Update::Models(m) => self.models = m,
+            Update::Models(m) => {
+                if std::mem::replace(&mut self.models, m).is_empty() {
+                    self.steer_loaded();
+                }
+            }
             Update::Undone(line) => {
                 self.notice = Some(line);
                 self.refresh_diffs(cx);
@@ -1052,7 +1069,8 @@ impl Workspace {
     }
 
     /// Keep the mode, model, effort and helpers for the next session here and in jev-code.
-    pub(crate) fn keep_steer(&self) {
+    pub(crate) fn keep_steer(&mut self) {
+        self.keeps += 1;
         self.host.send(Command::Keep(self.steer()));
     }
 
@@ -1715,6 +1733,9 @@ impl Render for Workspace {
                     }
                 }
             }))
+            .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
+                this.steer_view.let_go(&e.keystroke.key);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -2233,6 +2254,9 @@ mod tests {
         };
         assert_eq!(dragged_panel_width(settings, 300.0, 1000.0), 300.0);
         assert_eq!(dragged_panel_width(settings, 10.0, 1000.0), 160.0);
-        assert_eq!(dragged_panel_width(settings, 900.0, 600.0), 280.0);
+        // In the least window, what is beside the panel keeps the room it needs.
+        assert_eq!(dragged_panel_width(settings, 900.0, LEAST.0), 180.0);
+        assert_eq!(dragged_panel_width(left, 900.0, LEAST.0), 220.0);
+        assert_eq!(dragged_panel_width(right, 0.0, LEAST.0), 220.0);
     }
 }

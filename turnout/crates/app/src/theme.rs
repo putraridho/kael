@@ -125,6 +125,10 @@ impl Palette {
     pub fn needs_wash() -> Rgba {
         pick(0x0030_2A1E, 0x00F5_ECD9)
     }
+    /// The needs-you colour, dimmed: the edge of what is on and amber.
+    pub fn needs_line() -> Rgba {
+        pick(0x0080_6430, 0x00D9_B978)
+    }
     pub fn failed() -> Rgba {
         pick(0x00E5_6E52, 0x00C2_412A)
     }
@@ -149,9 +153,21 @@ impl Palette {
     pub fn hover() -> Rgba {
         pick(0x0036_353B, 0x00E8_E4DC)
     }
-    /// Between the surface and the hover fill: the row whose submenu holds the highlight.
-    pub fn hover_quiet() -> Rgba {
-        pick(0x002E_2D33, 0x00F2_EFE9)
+    /// The fill of a menu's row that is lit or whose submenu shows, and the outline of the lit
+    /// one. The fill is less than a tenth of full brightness from the menu's own, so a pointer
+    /// or a held key running over the rows can't make them flash (WCAG 2.3.1).
+    pub fn menu_row() -> Rgba {
+        pick(0x0033_3238, 0x00F1_EEE8)
+    }
+    pub fn menu_row_line() -> Rgba {
+        pick(0x004C_4A51, 0x00D2_CCC0)
+    }
+    /// The one of a few side by side that is on: its fill and its edge.
+    pub fn on() -> Rgba {
+        pick(0x0040_3E45, 0x00FF_FFFF)
+    }
+    pub fn on_line() -> Rgba {
+        pick(0x0056_5359, 0x00C9_C2B5)
     }
     pub fn line() -> Rgba {
         pick(0x0034_3338, 0x00E3_DFD6)
@@ -360,6 +376,19 @@ mod tests {
             let most = (brightness(lit(from, to, 1.0)) - brightness(from)).abs();
             assert!(most < 0.1 && most > 0.05, "{most}");
         }
+    }
+
+    #[test]
+    fn a_lit_menu_row_is_too_faint_to_flash() {
+        for light in [false, true] {
+            set_light(light);
+            let (row, menu) = (
+                brightness(Palette::menu_row()),
+                brightness(Palette::surface()),
+            );
+            assert!((row - menu).abs() < 0.1);
+        }
+        set_light(false);
     }
 
     #[test]

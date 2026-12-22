@@ -30,6 +30,7 @@ mod session_menu;
 mod sessions;
 mod settings;
 mod status;
+mod steer_draw;
 mod steer_label;
 mod steer_menu;
 mod switches;
@@ -149,6 +150,7 @@ fn main() {
                     title: Some("Turnout".into()),
                     ..Default::default()
                 }),
+                window_min_size: Some(size(px(window::LEAST.0), px(window::LEAST.1))),
                 app_id: Some("turnout".into()),
                 ..Default::default()
             };

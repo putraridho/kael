@@ -8,6 +8,7 @@ use turnout_core::infrastructure::engine::provider_name;
 
 use crate::icon::Icon;
 use crate::motion::{unfold, First, Piece};
+use crate::steer_label::Bar;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{enter, Action, AskCard, Button, Kind};
 use crate::window::Workspace;
@@ -343,21 +344,6 @@ impl Workspace {
                 .child(self.composer.clone()),
         );
 
-        // The toolbar: keep context anchored on the left beside the model trigger so Stop
-        // appearing next to Send/Queue never shifts it horizontally.
-        let mut bar = div().flex().items_center().gap(t.len(6.0));
-        bar = bar.child(self.steer_button(t, cx));
-        if let Some(pct) = self.session.context_percent() {
-            bar = bar.child(
-                div()
-                    .id("context")
-                    .tooltip(crate::tooltip::text(format!(
-                        "{pct}% of the context window used"
-                    )))
-                    .child(crate::ui::usage_ring(pct, t)),
-            );
-        }
-        bar = bar.child(div().flex_1());
         // Stop fades in and out in its place beside Send; once the turn is over a press on it
         // does nothing.
         let stop = busy && !asking;
@@ -365,38 +351,79 @@ impl Workspace {
             .moving
             .borrow_mut()
             .buttons(("stop", 0), stop, false, 0);
-        if stop || shows > 0.0 {
-            bar = bar.child(
-                Button::new("stop", "Stop")
-                    .icon(Icon::Stop)
-                    .key("Esc")
-                    .render(t)
-                    .opacity(shows)
-                    .when(stop, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                    }),
-            );
-        }
-        bar = bar.child(
-            Button::new(
-                "send",
-                if self.session.questions.is_some() {
-                    "Reply"
-                } else if asking {
-                    "Tell it"
-                } else if busy || self.session.must_wait() {
-                    "Queue"
-                } else {
-                    "Send"
-                },
-            )
+        let stop = (stop || shows > 0.0).then_some((stop, shows));
+        let context = self.session.context_percent();
+        // Where there's no room beside the button, in turn: Stop's key goes, the context, Stop's
+        // word, and Send's. The context stands beside the button, so Stop appearing next to Send
+        // never shifts it.
+        let rests = (0..5)
+            .filter(|less| match less {
+                1 | 3 => stop.is_some(),
+                2 => context.is_some(),
+                _ => true,
+            })
+            .map(|less| {
+                div()
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
+                    .gap(t.len(6.0))
+                    .children(context.filter(|_| less < 2).map(|pct| {
+                        div()
+                            .id("context")
+                            .mr_auto()
+                            .tooltip(crate::tooltip::text(format!(
+                                "{pct}% of the context window used"
+                            )))
+                            .child(crate::ui::usage_ring(pct, t))
+                    }))
+                    .children(stop.map(|(works, shows)| {
+                        let mut button = Button::new("stop", "Stop")
+                            .icon(Icon::Stop)
+                            .icon_only(less > 2);
+                        button = if less == 0 {
+                            button.key("Esc")
+                        } else {
+                            button.tooltip("Stop (Esc)")
+                        };
+                        button.render(t).opacity(shows).when(works, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                        })
+                    }))
+                    .child(self.send_button(t, less > 3, asking, busy, cx))
+                    .into_any_element()
+            })
+            .collect();
+        let bar = Bar::new(self.steer_button(t, cx), self.steer_words().model, rests, t);
+        outer.child(boxed.child(bar))
+    }
+
+    /// Send, by the name of what it does now.
+    fn send_button(
+        &self,
+        t: Type,
+        icon_only: bool,
+        asking: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let label = if self.session.questions.is_some() {
+            "Reply"
+        } else if asking {
+            "Tell it"
+        } else if busy || self.session.must_wait() {
+            "Queue"
+        } else {
+            "Send"
+        };
+        Button::new("send", label)
             .icon(Icon::Send)
+            .icon_only(icon_only)
             // While a card asks, its own yes is the one main action: Send steps back.
             .kind(if asking { Kind::Secondary } else { Kind::Primary })
             .render(t)
-            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
-        );
-        outer.child(boxed.child(bar))
+            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx)))
     }
 
     pub(crate) fn trigger(

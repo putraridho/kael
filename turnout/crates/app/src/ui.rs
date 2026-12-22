@@ -36,6 +36,7 @@ pub struct Button {
     kind: Kind,
     disabled: bool,
     tip: Option<SharedString>,
+    icon_only: bool,
 }
 
 /// A button's fill, text colour and outline for its kind. A disabled button of any kind drops
@@ -79,7 +80,14 @@ impl Button {
             kind: Kind::Secondary,
             disabled: false,
             tip: None,
+            icon_only: false,
         }
+    }
+
+    /// Only the icon, where there's no room for the label: that is its tooltip then.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
     }
 
     /// With a tooltip.
@@ -135,7 +143,12 @@ impl Button {
         if let Some(icon) = self.icon {
             el = el.child(icon.view(t.icon(), fg));
         }
-        el = el.child(self.label);
+        if self.icon_only {
+            // Square, like any button with room for one icon.
+            el = el.px_0().w(t.control()).justify_center();
+        } else {
+            el = el.child(self.label.clone());
+        }
         if let Some(key) = self.key {
             el = el.child(kbd(key, t));
         }
@@ -152,7 +165,7 @@ impl Button {
                 .tab_index(0)
                 .focus_visible(focus_ring);
         }
-        if let Some(tip) = self.tip {
+        if let Some(tip) = self.tip.or(self.icon_only.then_some(self.label)) {
             el = el.tooltip(crate::tooltip::text(tip));
         }
         el
@@ -714,9 +727,16 @@ pub fn menu_label(text: impl Into<SharedString>, t: Type) -> Div {
         .child(text.into())
 }
 
+/// The room a [`divider`] takes, in px.
+pub const DIVIDER: f32 = 9.0;
+
 /// A hairline between groups.
 pub fn divider() -> Div {
-    div().flex_none().my(px(4.0)).h(px(1.0)).bg(Palette::line())
+    div()
+        .flex_none()
+        .my(px((DIVIDER - 1.0) / 2.0))
+        .h(px(1.0))
+        .bg(Palette::line())
 }
 
 /// A pane's header row: its title, muted words beside it, and buttons at the right end.
@@ -735,15 +755,18 @@ pub fn pane_header(title: impl Into<SharedString>, note: Option<SharedString>, t
                 .text_color(Palette::text())
                 .child(title.into()),
         )
-        .when_some(note, |d, n| {
-            d.child(
-                div()
-                    .text_size(t.small())
-                    .text_color(Palette::muted())
-                    .child(n),
-            )
-        })
-        .child(div().flex_1())
+        .child(
+            // One line of them: in a narrow pane "2 active" is cut to "2".
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(t.len(18.0))
+                .overflow_hidden()
+                .text_size(t.small())
+                .line_height(t.len(18.0))
+                .text_color(Palette::muted())
+                .children(note),
+        )
 }
 
 /// Fades a piece in once, the first frame it shows, sliding `rise` px into place (up when

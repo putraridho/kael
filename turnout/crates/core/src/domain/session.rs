@@ -56,17 +56,6 @@ pub enum Pick {
     Model { provider: String, model: String },
 }
 
-impl Pick {
-    /// The picker's label.
-    pub fn label(&self) -> String {
-        match self {
-            Pick::Auto => "Auto".to_owned(),
-            Pick::Provider(p) => p.clone(),
-            Pick::Model { model, .. } => model.clone(),
-        }
-    }
-}
-
 /// How hard the model should think.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Effort {

@@ -1,6 +1,7 @@
-//! What the message box's one button shows: a mark, the model and the mode (and the effort), and
-//! a small chevron, on one line in whatever room is left beside Stop and Send. It settles what
-//! gives way once it knows that room, in the frame it's drawn in, so nothing jumps after.
+//! The row under the message, and what its one button shows: a mark, the model and the mode (and
+//! the effort), and a small chevron. Where the window is narrow, what stands beside the button
+//! gives way first ([`Bar`]), then the label itself ([`SteerLabel`]). Both settle it once they
+//! know their room, in the frame they're drawn in, so nothing jumps after.
 
 use gpui::{
     point, px, relative, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId,
@@ -14,10 +15,12 @@ use crate::theme::Type;
 /// A model's name is never longer than this on the button, however much room there is.
 const NAME_AT_MOST: f32 = 220.0;
 
-/// A name shorter than this says too little: the effort goes first.
-const NAME_WITH_EFFORT: f32 = 84.0;
+/// A name shorter than this says too little: what is beside the button goes first, then the
+/// effort.
+const NAME_SHORT: f32 = 84.0;
 
-/// And under this it says nothing: then the mode stands alone.
+/// And under this it says nothing: then the mode stands alone. Only a window forced narrower
+/// than Turnout allows gets there.
 const NAME_AT_LEAST: f32 = 24.0;
 
 /// The label's parts, as wide as each is in full.
@@ -39,7 +42,7 @@ struct Fitted {
 }
 
 /// What shows in `room`: all of it if it fits. Else the name is shortened, then the effort goes,
-/// then the name. The mode always shows, since it says what the AI may do unasked.
+/// then the name. The mode is never given up for them, since it says what the AI may do unasked.
 fn fitted(room: Pixels, w: Widths, short: Pixels, least: Pixels) -> Fitted {
     let with = room - w.mode - w.effort;
     let without = room - w.mode;
@@ -100,9 +103,9 @@ impl SteerLabel {
     fn widths(&self, window: &Window) -> Widths {
         let (name, mode, effort) = self.texts();
         Widths {
-            name: shape(name, window).width().min(self.t.len(NAME_AT_MOST)),
-            mode: shape(mode.into(), window).width(),
-            effort: shape(effort.into(), window).width(),
+            name: name_width(name, self.t, window),
+            mode: shape(mode.into(), self.t, window).width(),
+            effort: shape(effort.into(), self.t, window).width(),
         }
     }
 
@@ -125,28 +128,30 @@ fn run(len: usize, window: &Window) -> TextRun {
     }
 }
 
-fn font_size(window: &Window) -> Pixels {
-    window.text_style().font_size.to_pixels(window.rem_size())
-}
-
-fn shape(text: SharedString, window: &Window) -> ShapedLine {
+/// `text` on one line, in the small text of a button.
+fn shape(text: SharedString, t: Type, window: &Window) -> ShapedLine {
     let run = run(text.len(), window);
     window
         .text_system()
-        .shape_line(text, font_size(window), &[run], None)
+        .shape_line(text, t.small(), &[run], None)
+}
+
+/// How wide a model's name is on the button when it isn't short of room.
+fn name_width(name: SharedString, t: Type, window: &Window) -> Pixels {
+    shape(name, t, window).width().min(t.len(NAME_AT_MOST))
 }
 
 /// `text` cut to `room` with an ellipsis, or whole when it fits.
-fn cut(text: SharedString, room: Pixels, window: &Window) -> SharedString {
-    if shape(text.clone(), window).width() <= room + px(0.5) {
+fn cut(text: SharedString, room: Pixels, t: Type, window: &Window) -> SharedString {
+    if shape(text.clone(), t, window).width() <= room + px(0.5) {
         return text;
     }
     // Shaped, not summed up letter by letter, so what is left really fits.
     let mut kept = text.to_string();
     loop {
         kept.pop();
-        let shorter = SharedString::from(format!("{}\u{2026}", kept.trim_end()));
-        if kept.is_empty() || shape(shorter.clone(), window).width() <= room {
+        let shorter = SharedString::from(format!("{}\u{2026}", kept.trim_end_matches([' ', '-'])));
+        if kept.is_empty() || shape(shorter.clone(), t, window).width() <= room {
             return shorter;
         }
     }
@@ -196,26 +201,26 @@ impl Element for SteerLabel {
         let (lead, tail) = self.ends();
         let (name, mode, effort) = self.texts();
         let room = bounds.size.width - lead - tail;
-        let fit = fitted(
-            room,
-            *w,
-            self.t.len(NAME_WITH_EFFORT),
-            self.t.len(NAME_AT_LEAST),
-        );
+        let fit = fitted(room, *w, self.t.len(NAME_SHORT), self.t.len(NAME_AT_LEAST));
         let mut marked = true;
         let text = match fit.name {
             Some(name_room) => {
-                let name = cut(name, name_room, window);
+                let name = cut(name, name_room, self.t, window);
                 format!("{name}{mode}{}", if fit.effort { &effort } else { "" }).into()
             }
             None => {
                 let mode = SharedString::from(self.words.mode);
                 // Even the mark goes before the mode does.
-                marked = shape(mode.clone(), window).width() <= room;
-                cut(mode, if marked { room } else { room + lead }, window)
+                marked = shape(mode.clone(), self.t, window).width() <= room;
+                cut(
+                    mode,
+                    if marked { room } else { room + lead },
+                    self.t,
+                    window,
+                )
             }
         };
-        let line = shape(text, window);
+        let line = shape(text, self.t, window);
         let from = bounds.left() + if marked { lead } else { px(0.0) };
         let mut put = |el: &mut AnyElement, x: Pixels, side: Pixels| {
             let space = size(
@@ -256,6 +261,110 @@ impl Element for SteerLabel {
             cx,
         );
         self.tail.paint(window, cx);
+    }
+}
+
+/// The row under the message: the button at the left, the rest after it.
+pub(crate) struct Bar {
+    button: AnyElement,
+    /// The model's name on the button, which may be shortened a little before anything goes.
+    name: SharedString,
+    /// The rest of the row, in full and then with ever less of it.
+    rests: Vec<AnyElement>,
+    t: Type,
+}
+
+impl Bar {
+    pub(crate) fn new(
+        button: impl IntoElement,
+        name: String,
+        rests: Vec<AnyElement>,
+        t: Type,
+    ) -> Self {
+        Self {
+            button: button.into_any_element(),
+            name: name.into(),
+            rests,
+            t,
+        }
+    }
+}
+
+impl Element for Bar {
+    type RequestLayoutState = ();
+    /// Which of the rests shows.
+    type PrepaintState = Option<usize>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = self.t.control().into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<usize> {
+        let tall = AvailableSpace::Definite(bounds.size.height);
+        let full = size(AvailableSpace::MaxContent, tall);
+        let gap = self.t.len(6.0);
+        let button = self.button.layout_as_root(full, window, cx).width;
+        let name = name_width(self.name.clone(), self.t, window);
+        let short = button - name + name.min(self.t.len(NAME_SHORT));
+        let mut at = None;
+        let mut wide = button;
+        for (i, rest) in self.rests.iter_mut().enumerate() {
+            let room = bounds.size.width - gap - rest.layout_as_root(full, window, cx).width;
+            (at, wide) = (Some(i), button.min(room).max(px(0.0)));
+            if short <= room {
+                break;
+            }
+        }
+        let within = |wide: Pixels| size(AvailableSpace::Definite(wide), tall);
+        self.button.layout_as_root(within(wide), window, cx);
+        self.button.prepaint_at(bounds.origin, window, cx);
+        if let Some(rest) = at.and_then(|i| self.rests.get_mut(i)) {
+            let left = wide + gap;
+            rest.layout_as_root(within(bounds.size.width - left), window, cx);
+            rest.prepaint_at(bounds.origin + point(left, px(0.0)), window, cx);
+        }
+        at
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        at: &mut Option<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.button.paint(window, cx);
+        if let Some(rest) = at.and_then(|i| self.rests.get_mut(i)) {
+            rest.paint(window, cx);
+        }
     }
 }
 
