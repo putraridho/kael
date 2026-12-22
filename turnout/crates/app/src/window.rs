@@ -24,7 +24,7 @@ use turnout_core::domain::transcript::{reveal_step, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::input::{FieldEvent, Height, TextArea};
-use crate::theme::{face, Palette, TextSize, Theme, Type};
+use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 
 actions!(
     turnout,
@@ -162,6 +162,8 @@ pub struct Workspace {
     /// Sessions, when the window is narrow: folded until opened.
     pub(crate) left_narrow: bool,
     pub(crate) right_open: bool,
+    /// Details, when the window is narrow: folded until opened, and never open beside Sessions.
+    pub(crate) right_narrow: bool,
     pub(crate) left_width: f32,
     pub(crate) right_width: f32,
     pub(crate) settings_width: f32,
@@ -319,6 +321,7 @@ impl Workspace {
             left_open: true,
             left_narrow: false,
             right_open: true,
+            right_narrow: false,
             left_width: default_panel_width(PanelSide::Left),
             right_width: default_panel_width(PanelSide::Right),
             settings_width: default_panel_width(PanelSide::Settings),
@@ -1074,7 +1077,11 @@ impl Render for Workspace {
         } else {
             self.left_open
         };
-        let right = self.right_open && !narrow;
+        let right = if narrow {
+            self.right_narrow
+        } else {
+            self.right_open
+        };
         let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
@@ -1246,6 +1253,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if narrow {
                             this.left_narrow = !this.left_narrow;
+                            this.right_narrow &= !this.left_narrow;
                         } else {
                             this.left_open = !this.left_open;
                         }
@@ -1294,7 +1302,7 @@ impl Workspace {
                             .gap(t.len(6.0))
                             .h(t.control())
                             .px(t.len(10.0))
-                            .rounded(px(8.0))
+                            .rounded(Radius::CONTROL)
                             .border_1()
                             .border_color(Palette::line_strong())
                             .text_size(t.small())
@@ -1329,7 +1337,7 @@ impl Workspace {
                         .gap(t.len(6.0))
                         .h(t.control())
                         .px(t.len(10.0))
-                        .rounded(px(8.0))
+                        .rounded(Radius::CONTROL)
                         .border_1()
                         .border_color(Palette::line_strong())
                         .text_size(t.small())
@@ -1380,16 +1388,34 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, w, cx| this.settings(&OpenSettings, w, cx))),
                 )
             })
-            .when(!narrow && !in_settings, |d| {
+            .when(!in_settings, |d| {
+                let open = if narrow {
+                    self.right_narrow
+                } else {
+                    self.right_open
+                };
                 d.child(
-                    icon_button("toggle-details", Icon::PanelRight, self.right_open, t)
+                    icon_button("toggle-details", Icon::PanelRight, open, t)
                         .tooltip(crate::tooltip::text("Details"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.right_open = !this.right_open;
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if narrow {
+                                this.right_narrow = !this.right_narrow;
+                                this.left_narrow &= !this.right_narrow;
+                            } else {
+                                this.right_open = !this.right_open;
+                            }
                             cx.notify();
                         })),
                 )
             })
+    }
+
+    /// Opens the details pane, whatever the window's width: at a narrow width it takes the
+    /// place of Sessions.
+    pub(crate) fn show_details(&mut self) {
+        self.right_open = true;
+        self.right_narrow = true;
+        self.left_narrow = false;
     }
 
     pub(crate) fn panel_width(&self, side: PanelSide) -> f32 {

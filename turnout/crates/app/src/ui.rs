@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, Div, ElementId,
-    FontWeight, Hsla, Pixels, SharedString, SpringAnimation, SpringAnimationElement, SpringConfig,
-    Stateful,
+    div, point, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, App,
+    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, SpringAnimation,
+    SpringAnimationElement, SpringConfig, Stateful, Window,
 };
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 
 /// How a button looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,37 @@ pub struct Button {
     key: Option<&'static str>,
     kind: Kind,
     disabled: bool,
+    tip: Option<SharedString>,
+}
+
+/// A button's fill, text colour and outline for its kind. A disabled button of any kind drops
+/// its fill and colour to the faint grey, so it never looks pressable.
+fn look(kind: Kind, disabled: bool) -> (Hsla, Hsla, Option<Hsla>) {
+    let clear = gpui::transparent_black();
+    if disabled {
+        return match kind {
+            Kind::Primary | Kind::Needs => (Palette::hover().into(), Palette::faint().into(), None),
+            Kind::Secondary | Kind::Danger => {
+                (clear, Palette::faint().into(), Some(Palette::line().into()))
+            }
+            Kind::Quiet => (clear, Palette::faint().into(), None),
+        };
+    }
+    match kind {
+        Kind::Primary => (Palette::text().into(), Palette::bg().into(), None),
+        Kind::Secondary => (
+            clear,
+            Palette::text().into(),
+            Some(Palette::line_strong().into()),
+        ),
+        Kind::Quiet => (clear, Palette::text2().into(), None),
+        Kind::Danger => (
+            clear,
+            Palette::failed().into(),
+            Some(Palette::line_strong().into()),
+        ),
+        Kind::Needs => (Palette::needs().into(), Palette::bg().into(), None),
+    }
 }
 
 impl Button {
@@ -47,7 +78,14 @@ impl Button {
             key: None,
             kind: Kind::Secondary,
             disabled: false,
+            tip: None,
         }
+    }
+
+    /// With a tooltip.
+    pub fn tooltip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
     }
 
     /// With an icon before the label.
@@ -76,26 +114,7 @@ impl Button {
 
     /// The element, at the window's text size.
     pub fn render(self, t: Type) -> Stateful<Div> {
-        let (bg, fg, border): (Hsla, Hsla, Option<Hsla>) = match self.kind {
-            Kind::Primary => (Palette::text().into(), Palette::bg().into(), None),
-            Kind::Secondary => (
-                gpui::transparent_black(),
-                Palette::text().into(),
-                Some(Palette::line_strong().into()),
-            ),
-            Kind::Quiet => (gpui::transparent_black(), Palette::text2().into(), None),
-            Kind::Danger => (
-                gpui::transparent_black(),
-                Palette::failed().into(),
-                Some(Palette::line_strong().into()),
-            ),
-            Kind::Needs => (Palette::needs().into(), Palette::bg().into(), None),
-        };
-        let fg = if self.disabled {
-            Palette::faint().into()
-        } else {
-            fg
-        };
+        let (bg, fg, border) = look(self.kind, self.disabled);
         let mut el = div()
             .id(self.id)
             .flex()
@@ -104,7 +123,7 @@ impl Button {
             .gap(t.len(6.0))
             .h(t.control())
             .px(t.len(10.0))
-            .rounded(px(8.0))
+            .rounded(Radius::CONTROL)
             .bg(bg)
             .text_color(fg)
             .text_size(t.body())
@@ -132,8 +151,182 @@ impl Button {
                 .tab_index(0)
                 .focus_visible(|s| s.border_1().border_color(Palette::text2()));
         }
+        if let Some(tip) = self.tip {
+            el = el.tooltip(crate::tooltip::text(tip));
+        }
         el
     }
+}
+
+/// What a click on a button does.
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// A button on an [`AskCard`] and what a click on it does.
+pub struct Action {
+    button: Button,
+    on_click: OnClick,
+}
+
+impl Action {
+    /// `button`, running `on_click` when clicked.
+    pub fn new(
+        button: Button,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            button,
+            on_click: Box::new(on_click),
+        }
+    }
+
+    fn render(self, kind: Kind, t: Type) -> Stateful<Div> {
+        let on_click = self.on_click;
+        let disabled = self.button.disabled;
+        let el = self.button.kind(kind).render(t);
+        if disabled {
+            el
+        } else {
+            el.on_click(move |e, w, cx| on_click(e, w, cx))
+        }
+    }
+}
+
+/// What a button on an [`AskCard`] other than its one main action may look like: the main
+/// action's fills are kept for it alone.
+fn second(kind: Kind) -> Kind {
+    match kind {
+        Kind::Primary | Kind::Needs => Kind::Secondary,
+        other => other,
+    }
+}
+
+/// A card that asks the person something before the turn goes on: an approval, a question, a
+/// form. Every one is built the same way: a header strip with the amber dot, what is asked and
+/// anything at its right end; a body; and one row of actions under it, a note at the left and
+/// the one main action, in amber, last.
+pub struct AskCard {
+    title: AnyElement,
+    aside: Option<AnyElement>,
+    body: Vec<AnyElement>,
+    note: Option<AnyElement>,
+    others: Vec<Action>,
+    main: Option<Action>,
+}
+
+impl AskCard {
+    /// A card headed `title`.
+    pub fn new(title: impl IntoElement) -> Self {
+        Self {
+            title: title.into_any_element(),
+            aside: None,
+            body: Vec::new(),
+            note: None,
+            others: Vec::new(),
+            main: None,
+        }
+    }
+
+    /// Something at the right end of the header: a pager, a count.
+    pub fn aside(mut self, aside: impl IntoElement) -> Self {
+        self.aside = Some(aside.into_any_element());
+        self
+    }
+
+    /// One more piece of the body, under the ones before.
+    pub fn body(mut self, piece: impl IntoElement) -> Self {
+        self.body.push(piece.into_any_element());
+        self
+    }
+
+    /// Muted words at the left of the actions.
+    pub fn note(mut self, note: impl IntoElement) -> Self {
+        self.note = Some(note.into_any_element());
+        self
+    }
+
+    /// A button beside the main action. A primary or amber kind is drawn outlined instead.
+    pub fn action(mut self, action: Action) -> Self {
+        self.others.push(action);
+        self
+    }
+
+    /// The one main action, drawn in amber, last in the row.
+    pub fn main(mut self, action: Action) -> Self {
+        self.main = Some(action);
+        self
+    }
+
+    /// The element, at the window's text size.
+    pub fn render(self, t: Type) -> Div {
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(t.len(10.0))
+            .min_h(t.control() + t.len(16.0))
+            .px(t.len(14.0))
+            .py(t.len(8.0))
+            .bg(Palette::needs_wash())
+            .border_b_1()
+            .border_color(Palette::line())
+            .child(dot(Some(Palette::needs().into())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.title),
+            )
+            .children(self.aside);
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(t.len(6.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .children(self.note),
+            );
+        for a in self.others {
+            let kind = second(a.button.kind);
+            actions = actions.child(a.render(kind, t));
+        }
+        if let Some(main) = self.main {
+            actions = actions.child(main.render(Kind::Needs, t));
+        }
+        div().flex().flex_col().child(head).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t.len(10.0))
+                .px(t.len(14.0))
+                .pt(t.len(12.0))
+                .children(self.body)
+                .child(actions),
+        )
+    }
+}
+
+/// The shadow under what floats over the window: every menu, the command menu, tooltips.
+pub fn elevation() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: Palette::shadow(),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(20.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: Palette::shadow().alpha(Palette::shadow().a * 0.6),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
 }
 
 /// A 28-square icon button; `active` gives it the raised fill.
@@ -150,7 +343,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) 
         .items_center()
         .justify_center()
         .size(t.control())
-        .rounded(px(8.0))
+        .rounded(Radius::CONTROL)
         .when(active, |d| d.bg(Palette::raised()))
         .cursor_pointer()
         .hover(|s| s.bg(Palette::hover()))
@@ -169,7 +362,7 @@ pub fn kbd(key: &str, t: Type) -> Div {
         .h(t.len(18.0))
         .min_w(t.len(18.0))
         .px(t.len(5.0))
-        .rounded(px(4.0))
+        .rounded(Radius::KEY)
         .border_1()
         .border_color(Palette::line_strong())
         .bg(Palette::raised())
@@ -201,7 +394,7 @@ pub fn cmd() -> &'static str {
 
 /// A 6 px status dot. `None`: an empty space of the same size.
 pub fn dot(color: Option<Hsla>) -> Div {
-    let d = div().flex_none().size(px(6.0)).rounded(px(3.0));
+    let d = div().flex_none().size(px(6.0)).rounded_full();
     match color {
         Some(c) => d.bg(c),
         None => d,
@@ -257,7 +450,7 @@ pub fn usage_ring(percent: u8, t: Type) -> Div {
                 .left(px(x))
                 .top(px(y))
                 .size(px(2.0))
-                .rounded(px(1.0))
+                .rounded_full()
                 .bg(c),
         );
     }
@@ -282,12 +475,12 @@ pub fn usage_bar(percent: u8, t: Type) -> Div {
     div()
         .h(t.len(3.0))
         .w_full()
-        .rounded(px(2.0))
+        .rounded(Radius::MARK)
         .bg(Palette::line())
         .child(
             div()
                 .h_full()
-                .rounded(px(2.0))
+                .rounded(Radius::MARK)
                 .bg(color)
                 .w(gpui::relative(f32::from(percent.min(100)) / 100.0)),
         )
@@ -366,11 +559,12 @@ impl MenuRow {
         let mut row = div()
             .id(self.id)
             .flex()
+            .flex_none()
             .items_center()
             .gap(t.len(8.0))
             .h(t.len(26.0))
             .px(t.len(8.0))
-            .rounded(px(6.0))
+            .rounded(Radius::ROW)
             .text_size(t.body())
             .text_color(fg)
             .cursor_pointer()
@@ -411,7 +605,7 @@ pub fn switch(on: bool, t: Type) -> Div {
         .w(t.len(28.0))
         .h(h)
         .p(px(2.0))
-        .rounded(h / 2.0)
+        .rounded_full()
         .when(on, |d| d.justify_end().bg(Palette::text()))
         .when(!on, |d| {
             d.bg(Palette::hover())
@@ -426,23 +620,24 @@ pub fn switch(on: bool, t: Type) -> Div {
         )
 }
 
-/// A menu's box: raised, outlined, 8 px padding inside.
+/// A menu's box: raised, outlined, 4 px padding inside, with the floating shadow.
 pub fn menu(t: Type) -> Div {
     div()
         .flex()
         .flex_col()
         .min_w(t.len(200.0))
         .p(t.len(4.0))
-        .rounded(px(8.0))
+        .rounded(Radius::CONTROL)
         .border_1()
         .border_color(Palette::line_strong())
         .bg(Palette::surface())
-        .shadow_md()
+        .shadow(elevation())
 }
 
 /// A small muted label over a group of menu rows.
 pub fn menu_label(text: impl Into<SharedString>, t: Type) -> Div {
     div()
+        .flex_none()
         .px(t.len(8.0))
         .pt(t.len(6.0))
         .pb(t.len(2.0))
@@ -453,7 +648,7 @@ pub fn menu_label(text: impl Into<SharedString>, t: Type) -> Div {
 
 /// A hairline between groups.
 pub fn divider() -> Div {
-    div().my(px(4.0)).h(px(1.0)).bg(Palette::line())
+    div().flex_none().my(px(4.0)).h(px(1.0)).bg(Palette::line())
 }
 
 /// A pane's header row: its title, muted words beside it, and buttons at the right end.
@@ -520,8 +715,42 @@ pub fn slide(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    const KINDS: [Kind; 5] = [
+        Kind::Primary,
+        Kind::Secondary,
+        Kind::Quiet,
+        Kind::Danger,
+        Kind::Needs,
+    ];
+
     #[test]
     fn the_command_key_is_named_for_the_platform() {
         assert!(!super::cmd().is_empty());
+    }
+
+    #[test]
+    fn a_disabled_button_looks_disabled_in_every_kind() {
+        let faint: Hsla = Palette::faint().into();
+        let loud: [Hsla; 3] = [
+            Palette::needs().into(),
+            Palette::text().into(),
+            Palette::failed().into(),
+        ];
+        for kind in KINDS {
+            let (bg, fg, border) = look(kind, true);
+            assert_eq!(fg, faint, "{kind:?}");
+            assert!(!loud.contains(&bg), "{kind:?} keeps a bright fill");
+            assert_ne!(look(kind, false), (bg, fg, border), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_main_action_of_an_ask_card_is_filled() {
+        for kind in KINDS {
+            assert!(!matches!(second(kind), Kind::Primary | Kind::Needs));
+        }
+        assert_eq!(second(Kind::Quiet), Kind::Quiet);
     }
 }

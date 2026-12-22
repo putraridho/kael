@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{px, rgb, Global, Pixels, Rgba};
+use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
 static STILL: AtomicBool = AtomicBool::new(false);
@@ -107,6 +107,45 @@ impl Palette {
     pub fn line_strong() -> Rgba {
         pick(0x003A_3833, 0x00D2_CCC0)
     }
+    /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
+    /// on the dark palette, where a light one would not show.
+    pub fn shadow() -> Hsla {
+        if LIGHT.load(Ordering::Relaxed) {
+            hsla(0.0, 0.0, 0.0, 0.18)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.6)
+        }
+    }
+}
+
+/// The corner radii. Every rounded corner in Turnout is one of these, or fully round for dots,
+/// rings and switches.
+pub struct Radius;
+
+impl Radius {
+    /// Thin marks: usage bars, the question pager, the inside of a tick box.
+    pub const MARK: Pixels = px(2.0);
+    /// Key caps and tick boxes.
+    pub const KEY: Pixels = px(4.0);
+    /// Rows inside a list or menu, tooltips, segments.
+    pub const ROW: Pixels = px(6.0);
+    /// Controls: buttons, fields, choices, chips, menus.
+    pub const CONTROL: Pixels = px(8.0);
+    /// Cards and wells: the cards on the message box, step lists, previews.
+    pub const CARD: Pixels = px(10.0);
+    /// The large surfaces: the message box, sent messages, problem boxes.
+    pub const PANEL: Pixels = px(14.0);
+
+    /// The whole scale, smallest first.
+    #[cfg(test)]
+    pub const ALL: [Pixels; 6] = [
+        Self::MARK,
+        Self::KEY,
+        Self::ROW,
+        Self::CONTROL,
+        Self::CARD,
+        Self::PANEL,
+    ];
 }
 
 /// The faces, as registered from the bundled files.
@@ -276,5 +315,11 @@ mod tests {
         assert_eq!(own.mono(), px(12.0));
         assert_eq!(own.body(), t.body());
         assert!(own.len(10.0) < t.len(10.0));
+    }
+
+    #[test]
+    fn the_radius_scale_is_small_and_grows() {
+        assert_eq!(Radius::ALL.len(), 6);
+        assert!(Radius::ALL.windows(2).all(|w| w[0] < w[1]));
     }
 }

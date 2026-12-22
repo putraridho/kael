@@ -14,6 +14,49 @@ pub struct Route {
     pub switched: bool,
 }
 
+impl Route {
+    /// Where the turn went, in plain words for the conversation: "Claude · claude-sonnet-5-5,
+    /// picked for explaining", with `name` the provider's name as the person knows it. The
+    /// engine's own reason ("task: explain (0.90) → claude …") stays in [`Route::reason`] for
+    /// the details; a reason already in plain words is kept as it is.
+    #[must_use]
+    pub fn plain(&self, name: &str) -> String {
+        let Some(rest) = self.reason.strip_prefix("task: ") else {
+            return self.reason.clone();
+        };
+        let who = format!("{name} · {}", self.model);
+        if self
+            .reason
+            .split("; ")
+            .any(|clause| clause.starts_with("pinned "))
+        {
+            return format!("{who}, the one you pinned");
+        }
+        let task = rest.split([' ', '(']).next().unwrap_or("");
+        match task_words(task) {
+            Some(words) => format!("{who}, picked for {words}"),
+            None => who,
+        }
+    }
+}
+
+/// The engine's name for a kind of work, as words that follow "picked for". `None` for work
+/// it couldn't tell.
+fn task_words(task: &str) -> Option<&'static str> {
+    Some(match task {
+        "security" => "security work",
+        "hard_debug" => "hard debugging",
+        "review" => "reviewing code",
+        "feature" => "building a feature",
+        "frontend" => "front-end work",
+        "docs" => "writing docs",
+        "explain" => "explaining",
+        "current_info" => "up-to-date facts",
+        "simple_edit" => "a small edit",
+        _ => return None,
+    })
+}
+
 /// How far a tool step got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepState {
@@ -177,6 +220,9 @@ pub struct Switch {
     pub retry: bool,
     /// The model that took over, once the engine routes again.
     pub to: Option<Route>,
+    /// When the provider can take turns again, when it hit a limit and said so: a time as its
+    /// CLI wrote it ("5pm", "Nov 24") or seconds since the epoch.
+    pub back: Option<String>,
 }
 
 /// One line for the switches of a turn: "Codex hit a server error twice. DeepSeek took over
@@ -223,27 +269,74 @@ pub fn switch_summary(switches: &[Switch]) -> String {
     line
 }
 
+/// A model that failed during a turn, as the "No model could finish" card lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    /// The provider ("Codex").
+    pub name: String,
+    /// What went wrong and how often, in sentence case: "Server error, twice".
+    pub what: String,
+    /// What it did, for a sentence: "hit its usage limit".
+    pub how: String,
+    /// When it can take turns again, as [`Switch::back`] has it.
+    pub back: Option<String>,
+}
+
 /// Each model that failed during a turn, once, with what went wrong in a few words and how
-/// often: ("Codex", "server error, twice"). In the order they first failed.
+/// often: Codex, "Server error, twice". In the order they first failed.
 #[must_use]
-pub fn failed_models(switches: &[Switch]) -> Vec<(String, String)> {
-    let mut rows: Vec<(String, String, usize)> = Vec::new();
+pub fn failed_models(switches: &[Switch]) -> Vec<Failed> {
+    let mut rows: Vec<(Failed, usize)> = Vec::new();
     for s in switches {
-        match rows.iter_mut().find(|r| r.0 == s.from) {
-            Some(row) => row.2 += 1,
-            None => rows.push((s.from.clone(), s.what.to_lowercase(), 1)),
+        match rows.iter_mut().find(|r| r.0.name == s.from) {
+            Some(row) => {
+                row.1 += 1;
+                if s.back.is_some() {
+                    row.0.back.clone_from(&s.back);
+                }
+            }
+            None => rows.push((
+                Failed {
+                    name: s.from.clone(),
+                    what: s.what.clone(),
+                    how: s.how.clone(),
+                    back: s.back.clone(),
+                },
+                1,
+            )),
         }
     }
     rows.into_iter()
-        .map(|(from, what, n)| {
-            let times = match n {
-                1 => String::new(),
-                2 => ", twice".to_owned(),
-                n => format!(", {n} times"),
-            };
-            (from, format!("{what}{times}"))
+        .map(|(mut f, n)| {
+            match n {
+                1 => {}
+                2 => f.what.push_str(", twice"),
+                n => f.what.push_str(&format!(", {n} times")),
+            }
+            f
         })
         .collect()
+}
+
+/// The one sentence over the "No model could finish" card: who failed and how, and whether the
+/// others were left out: "Claude hit its usage limit. The other AIs were skipped." `skipped`
+/// counts the AIs that were not tried because they aren't ready.
+#[must_use]
+pub fn no_route_words(failed: &[Failed], skipped: usize) -> String {
+    let mut line = match failed {
+        [] => "No AI could take this turn.".to_owned(),
+        [one] => format!("{} {}.", one.name, one.how),
+        many => {
+            let names: Vec<&str> = many.iter().map(|f| f.name.as_str()).collect();
+            format!("{} failed.", join_and(&names))
+        }
+    };
+    match skipped {
+        0 => {}
+        1 => line.push_str(" The other AI was skipped."),
+        _ => line.push_str(" The other AIs were skipped."),
+    }
+    line
 }
 
 fn join_and(items: &[&str]) -> String {
@@ -642,17 +735,87 @@ mod tests {
             fail("Codex", "Server error"),
             fail("DeepSeek", "Server error"),
             fail("Codex", "Server error"),
-            fail("Claude", "Usage limit"),
+            Switch {
+                back: Some("1794853451".into()),
+                ..fail("Claude", "Usage limit")
+            },
         ];
+        let rows: Vec<(String, String, Option<String>)> = failed_models(&switches)
+            .into_iter()
+            .map(|f| (f.name, f.what, f.back))
+            .collect();
         assert_eq!(
-            failed_models(&switches),
+            rows,
             vec![
-                ("Codex".to_owned(), "server error, twice".to_owned()),
-                ("DeepSeek".to_owned(), "server error".to_owned()),
-                ("Claude".to_owned(), "usage limit".to_owned()),
+                ("Codex".to_owned(), "Server error, twice".to_owned(), None),
+                ("DeepSeek".to_owned(), "Server error".to_owned(), None),
+                (
+                    "Claude".to_owned(),
+                    "Usage limit".to_owned(),
+                    Some("1794853451".to_owned())
+                ),
             ]
         );
         assert!(failed_models(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_no_route_card_says_who_failed_once_and_that_the_rest_were_skipped() {
+        let claude = Failed {
+            name: "Claude".into(),
+            what: "Usage limit".into(),
+            how: "hit its usage limit".into(),
+            back: None,
+        };
+        assert_eq!(
+            no_route_words(std::slice::from_ref(&claude), 6),
+            "Claude hit its usage limit. The other AIs were skipped."
+        );
+        assert_eq!(
+            no_route_words(std::slice::from_ref(&claude), 0),
+            "Claude hit its usage limit."
+        );
+        let codex = Failed {
+            name: "Codex".into(),
+            ..claude.clone()
+        };
+        assert_eq!(
+            no_route_words(&[claude, codex], 1),
+            "Claude and Codex failed. The other AI was skipped."
+        );
+        assert!(!no_route_words(&[], 3).contains("failed"));
+    }
+
+    #[test]
+    fn a_route_reads_as_plain_words_and_keeps_the_engine_reason() {
+        let route = |reason: &str| Route {
+            provider: "claude".into(),
+            model: "claude-sonnet-5-5".into(),
+            reason: reason.into(),
+            switched: false,
+        };
+        let engine = "task: explain (0.90) → claude claude-sonnet-5-5; first turn; best measured \
+                      for explain: Intelligence Index 55";
+        let r = route(engine);
+        assert_eq!(
+            r.plain("Claude"),
+            "Claude · claude-sonnet-5-5, picked for explaining"
+        );
+        assert_eq!(r.reason, engine);
+        assert_eq!(
+            route("task: hard_debug (security rule) → claude x; first turn").plain("Claude"),
+            "Claude · claude-sonnet-5-5, picked for hard debugging"
+        );
+        assert_eq!(
+            route("task: unclear (0.31) → claude x; first turn").plain("Claude"),
+            "Claude · claude-sonnet-5-5"
+        );
+        assert_eq!(
+            route("task: docs (0.8) → claude x; pinned provider claude").plain("Claude"),
+            "Claude · claude-sonnet-5-5, the one you pinned"
+        );
+        let said = "Codex is handling this because Claude is past 80% of its limit.";
+        assert_eq!(route(said).plain("Codex"), said);
     }
 
     #[test]

@@ -2,16 +2,14 @@
 //! messages queued behind the running turn, attachments, the mode picker, the model, effort
 //! and orchestration menus, the context ring, and Stop beside Send.
 
-use gpui::{
-    deferred, div, prelude::*, px, Context, Div, Focusable, FontWeight, SharedString,
-};
+use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, SharedString};
 use turnout_core::domain::asks::ApprovalAnswer;
 use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::icon::{self, Icon};
-use crate::theme::{face, Palette, Type};
-use crate::ui::{divider, enter, menu, menu_label, Button, Kind, MenuRow};
+use crate::theme::{face, Palette, Radius, Type};
+use crate::ui::{divider, enter, menu, menu_label, Action, AskCard, Button, Kind, MenuRow};
 use crate::window::{Menu, Workspace};
 
 fn effort_label(e: Effort) -> &'static str {
@@ -50,7 +48,7 @@ impl Workspace {
             .flex_col()
             .gap(t.len(2.0))
             .p(t.len(6.0))
-            .rounded(px(10.0))
+            .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well());
@@ -84,7 +82,7 @@ impl Workspace {
                     .gap(t.len(10.0))
                     .h(t.len(32.0))
                     .px(t.len(6.0))
-                    .rounded(px(6.0))
+                    .rounded(Radius::ROW)
                     .when(i == 0, |d| d.bg(Palette::raised()))
                     .hover(|s| s.bg(Palette::raised()))
                     .child(
@@ -145,7 +143,7 @@ impl Workspace {
         let mut outer = div()
             .flex()
             .flex_col()
-            .rounded(px(14.0))
+            .rounded(Radius::PANEL)
             .overflow_hidden()
             .border_1()
             .border_color(if asking {
@@ -316,7 +314,8 @@ impl Workspace {
                 },
             )
             .icon(Icon::Send)
-            .kind(Kind::Primary)
+            // While a card asks, its own yes is the one main action: Send steps back.
+            .kind(if asking { Kind::Secondary } else { Kind::Primary })
             .render(t)
             .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
         );
@@ -339,7 +338,7 @@ impl Workspace {
             .gap(t.len(6.0))
             .h(t.control())
             .px(t.len(8.0))
-            .rounded(px(8.0))
+            .rounded(Radius::CONTROL)
             .text_size(t.small())
             .text_color(Palette::text2())
             .when(open, |d| d.bg(Palette::raised()))
@@ -656,116 +655,79 @@ impl Workspace {
         (who, verb, yes)
     }
 
-    /// The approval the turn waits on, as a strip across the top of the composer: what the AI
-    /// wants to do, Not now, and the yes button; then the command and Always allow.
+    /// The approval the turn waits on, as a card across the top of the composer: what the AI
+    /// wants to do, the command and where it runs, then Always allow, Not now and the yes.
     fn approval_bar(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let Some(a) = &self.session.approval else {
             return div();
         };
         let (who, verb, yes) = self.approval_words(&a.tool);
-        let strip = div()
+        let title = div()
             .flex()
             .items_center()
-            .gap(t.len(10.0))
-            .px(t.len(14.0))
-            .py(t.len(8.0))
-            .bg(Palette::needs_wash())
-            .border_b_1()
-            .border_color(Palette::line())
-            .child(crate::ui::dot(Some(Palette::needs().into())))
+            .gap(t.len(5.0))
+            .child(div().flex_none().child(format!("{who} wants to {verb}")))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(t.len(5.0))
-                    .child(div().flex_none().child(format!("{who} wants to {verb}")))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(face::MONO)
-                            .text_size(t.mono())
-                            .child(a.summary.clone()),
-                    ),
-            )
-            .child(
-                Button::new("not-now", "Not now")
-                    .kind(Kind::Quiet)
-                    .render(t)
-                    .tooltip(crate::tooltip::text(
-                        "Say no. Type in the box below to tell it what to do instead.",
-                    ))
-                    .on_click(cx.listener(|this, _, w, cx| this.refuse(w, cx))),
-            )
-            .child(
-                Button::new("allow-once", yes)
-                    .kind(Kind::Needs)
-                    .key(crate::ui::cmd_enter())
-                    .render(t)
-                    .on_click(cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx))),
+                    .truncate()
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .child(a.summary.clone()),
             );
-        let mut body = div()
+        let command = div()
             .flex()
             .flex_col()
-            .gap(t.len(10.0))
-            .px(t.len(14.0))
-            .pt(t.len(12.0));
-        body = body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(t.len(4.0))
-                .px(t.len(12.0))
-                .py(t.len(8.0))
-                .rounded(px(8.0))
-                .bg(Palette::well())
-                .border_1()
-                .border_color(Palette::line())
-                .child(
-                    div()
-                        .flex()
-                        .gap(t.len(8.0))
-                        .font_family(face::MONO)
-                        .text_size(t.mono())
-                        .child(div().text_color(Palette::faint()).child(if yes == "Run" {
-                            "$"
-                        } else {
-                            "›"
-                        }))
-                        .child(div().min_w_0().child(a.summary.clone())),
-                )
-                .child(
-                    div()
-                        .text_size(t.small())
-                        .text_color(Palette::muted())
-                        .child(format!(
-                            "in {}",
-                            crate::sessions::tilde(&self.session.folder)
-                        )),
-                ),
-        );
-        let mut row = div().flex().items_center().gap(t.len(8.0));
-        if let Some(always) = &a.always {
-            row = row.child(
-                Button::new("allow-always", format!("Always allow {always} here"))
-                    .render(t)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Always, cx)),
-                    ),
-            );
-        }
-        row = row.child(div().flex_1());
-        if let Some(why) = &a.no_always {
-            row = row.child(
+            .gap(t.len(4.0))
+            .px(t.len(12.0))
+            .py(t.len(8.0))
+            .rounded(Radius::CONTROL)
+            .bg(Palette::well())
+            .border_1()
+            .border_color(Palette::line())
+            .child(
+                div()
+                    .flex()
+                    .gap(t.len(8.0))
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .child(div().text_color(Palette::faint()).child(if yes == "Run" {
+                        "$"
+                    } else {
+                        "›"
+                    }))
+                    .child(div().min_w_0().child(a.summary.clone())),
+            )
+            .child(
                 div()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child(why.clone()),
+                    .child(format!(
+                        "in {}",
+                        crate::sessions::tilde(&self.session.folder)
+                    )),
             );
+        let mut card = AskCard::new(title).body(command);
+        if let Some(why) = &a.no_always {
+            card = card.note(why.clone());
         }
-        div().flex().flex_col().child(strip).child(body.child(row))
+        if let Some(always) = &a.always {
+            card = card.action(Action::new(
+                Button::new("allow-always", format!("Always allow {always} here")),
+                cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Always, cx)),
+            ));
+        }
+        card.action(Action::new(
+            Button::new("not-now", "Not now")
+                .kind(Kind::Quiet)
+                .tooltip("Say no. Type in the box below to tell it what to do instead."),
+            cx.listener(|this, _, w, cx| this.refuse(w, cx)),
+        ))
+        .main(Action::new(
+            Button::new("allow-once", yes).key(crate::ui::cmd_enter()),
+            cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx)),
+        ))
+        .render(t)
     }
 
     /// The AI's questions, one at a time, as a panel across the top of the composer: the
@@ -783,16 +745,11 @@ impl Workspace {
             Some(server) => format!("{server} needs your answer"),
             None => format!("{} has a question", self.asker()),
         };
-        let mut head = div()
-            .flex()
-            .items_center()
-            .gap(t.len(10.0))
-            .child(crate::ui::dot(Some(Palette::needs().into())))
-            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title));
+        let mut card = AskCard::new(title);
         if total > 1 {
             let mut pager = div().flex().items_center().gap(t.len(3.0));
             for i in 0..total {
-                pager = pager.child(div().w(t.len(10.0)).h(px(2.0)).rounded(px(1.0)).bg(
+                pager = pager.child(div().w(t.len(10.0)).h(px(2.0)).rounded(Radius::MARK).bg(
                     if i == qi {
                         Palette::text2()
                     } else {
@@ -800,20 +757,21 @@ impl Workspace {
                     },
                 ));
             }
-            head = head.child(pager).child(
+            card = card.aside(
                 div()
-                    .text_size(t.small())
-                    .text_color(Palette::muted())
-                    .child(format!("{} of {total}", qi + 1)),
+                    .flex()
+                    .items_center()
+                    .gap(t.len(10.0))
+                    .child(pager)
+                    .child(
+                        div()
+                            .text_size(t.small())
+                            .text_color(Palette::muted())
+                            .child(format!("{} of {total}", qi + 1)),
+                    ),
             );
         }
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(t.len(8.0))
-            .px(t.len(14.0))
-            .pt(t.len(14.0))
-            .child(head);
+        let mut panel = div().flex().flex_col().gap(t.len(8.0));
         if let Some(note) = qs
             .note
             .as_ref()
@@ -861,7 +819,7 @@ impl Workspace {
                     .gap(t.len(10.0))
                     .h(t.len(34.0))
                     .px(t.len(12.0))
-                    .rounded(px(8.0))
+                    .rounded(Radius::CONTROL)
                     .border_1()
                     .border_color(if on {
                         Palette::text2()
@@ -901,7 +859,7 @@ impl Workspace {
                 .gap(t.len(10.0))
                 .h(t.len(34.0))
                 .px(t.len(12.0))
-                .rounded(px(8.0))
+                .rounded(Radius::CONTROL)
                 .border_1()
                 .border_dashed()
                 .border_color(Palette::line())
@@ -952,35 +910,19 @@ impl Workspace {
         } else {
             ("Skip", "Never answered for you. Skip leaves just this one out.")
         };
-        panel.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.len(6.0))
-                .pt(t.len(2.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(t.small())
-                        .text_color(Palette::muted())
-                        .child(skip_hint),
-                )
-                .child(
-                    Button::new("skip-questions", skip)
-                        .kind(Kind::Quiet)
-                        .render(t)
-                        .on_click(cx.listener(|this, _, _, cx| this.skip_question(cx))),
-                )
-                .child(
-                    Button::new("answer", if last { "Answer" } else { "Next" })
-                        .kind(Kind::Needs)
-                        .key(crate::ui::cmd_enter())
-                        .disabled(!answered)
-                        .render(t)
-                        .on_click(cx.listener(|this, _, _, cx| this.next_question(cx))),
-                ),
-        )
+        card.body(panel)
+            .note(skip_hint)
+            .action(Action::new(
+                Button::new("skip-questions", skip).kind(Kind::Quiet),
+                cx.listener(|this, _, _, cx| this.skip_question(cx)),
+            ))
+            .main(Action::new(
+                Button::new("answer", if last { "Answer" } else { "Next" })
+                    .key(crate::ui::cmd_enter())
+                    .disabled(!answered),
+                cx.listener(|this, _, _, cx| this.next_question(cx)),
+            ))
+            .render(t)
     }
 
     /// Who is asking: the provider the running turn is on.
@@ -1051,7 +993,7 @@ fn attachment_card(path: &str, folder: &str, t: Type) -> Div {
         .items_center()
         .justify_center()
         .size(t.len(34.0))
-        .rounded(px(6.0))
+        .rounded(Radius::ROW)
         .overflow_hidden()
         .bg(Palette::raised());
     let tile = if image {
@@ -1077,7 +1019,7 @@ fn attachment_card(path: &str, folder: &str, t: Type) -> Div {
         .max_w(t.len(300.0))
         .pl(t.len(6.0))
         .pr(t.len(10.0))
-        .rounded(px(10.0))
+        .rounded(Radius::CARD)
         .border_1()
         .border_color(Palette::line())
         .bg(Palette::surface())
@@ -1113,15 +1055,16 @@ pub(crate) fn tick(on: bool, multi: bool, t: Type) -> Div {
         .items_center()
         .justify_center();
     let d = if multi {
-        d.rounded(px(3.0))
+        d.rounded(Radius::KEY)
     } else {
-        d.rounded(size / 2.0)
+        d.rounded_full()
     };
     if on {
         d.bg(Palette::text()).child(
             div()
                 .size(t.len(6.0))
-                .rounded(if multi { px(1.0) } else { t.len(3.0) })
+                .when(multi, |d| d.rounded(Radius::MARK))
+                .when(!multi, |d| d.rounded_full())
                 .bg(Palette::bg()),
         )
     } else {

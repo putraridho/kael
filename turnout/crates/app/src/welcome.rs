@@ -1,12 +1,12 @@
 //! The first window: what Turnout found from jev-code, the folder, how much the AI may do
 //! before it asks, and the text size. Shown once, until "Open" is pressed.
 
-use gpui::{div, prelude::*, px, Context, Div, Focusable, FontWeight, Hsla};
+use gpui::{div, prelude::*, Context, Div, Focusable, FontWeight, Hsla};
 use turnout_core::domain::session::Mode;
 
 use crate::icon::{self, Icon};
 use crate::sessions::{folder_name, tilde};
-use crate::theme::{face, Palette, TextSize, Type};
+use crate::theme::{face, Palette, Radius, TextSize, Type};
 use crate::ui::{cmd, kbd, menu, Button, Kind, MenuRow};
 use crate::window::{Menu, Workspace};
 
@@ -73,7 +73,7 @@ fn card(t: Type) -> Div {
     div()
         .flex()
         .flex_col()
-        .rounded(px(10.0))
+        .rounded(Radius::CARD)
         .border_1()
         .border_color(Palette::line())
         .bg(Palette::surface())
@@ -223,7 +223,7 @@ impl Workspace {
                     .min_w_0()
                     .gap(t.len(10.0))
                     .p(t.len(14.0))
-                    .rounded(px(10.0))
+                    .rounded(Radius::CARD)
                     .border_1()
                     .border_color(border)
                     .bg(Palette::surface())

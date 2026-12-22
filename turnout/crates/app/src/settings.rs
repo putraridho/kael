@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui::{div, prelude::*, px, Context, Div, FontWeight};
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, TextSize, Theme, Type};
+use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 use crate::ui::{cmd, kbd, menu, MenuRow};
 use crate::window::{Menu, Workspace};
 
@@ -152,7 +152,7 @@ impl Workspace {
                     .items_center()
                     .h(t.len(30.0))
                     .px(t.len(10.0))
-                    .rounded(px(7.0))
+                    .rounded(Radius::ROW)
                     .text_color(if on {
                         Palette::text()
                     } else {
@@ -219,7 +219,7 @@ impl Workspace {
             .flex()
             .p(t.len(4.0))
             .gap(t.len(4.0))
-            .rounded(px(12.0))
+            .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well());
@@ -238,7 +238,7 @@ impl Workspace {
                     .justify_center()
                     .gap(t.len(2.0))
                     .py(t.len(10.0))
-                    .rounded(px(9.0))
+                    .rounded(Radius::CONTROL)
                     .text_color(if on {
                         Palette::text()
                     } else {
@@ -306,7 +306,7 @@ impl Workspace {
                     .gap(t.len(8.0))
                     .mt(t.len(8.0))
                     .p(t.len(16.0))
-                    .rounded(px(12.0))
+                    .rounded(Radius::CARD)
                     .border_1()
                     .border_color(Palette::line())
                     .bg(Palette::surface())
@@ -327,7 +327,7 @@ impl Workspace {
             ))
             .child(choice(
                 "Theme",
-                "Waffle dark or light",
+                "Dark, light, or the same as your system",
                 self.segments(
                     "theme",
                     Theme::ALL
@@ -399,7 +399,7 @@ impl Workspace {
             .flex_none()
             .p(t.len(3.0))
             .gap(t.len(2.0))
-            .rounded(px(9.0))
+            .rounded(Radius::CONTROL)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well());
@@ -412,7 +412,7 @@ impl Workspace {
                     .items_center()
                     .h(t.len(26.0))
                     .px(t.len(12.0))
-                    .rounded(px(7.0))
+                    .rounded(Radius::ROW)
                     .text_color(if on {
                         Palette::text()
                     } else {
@@ -603,7 +603,14 @@ fn whats_new(t: Type) -> impl IntoElement {
                             )
                         }),
                 )
-                .child(div().text_color(Palette::text2()).child(r.summary.clone())),
+                .child(
+                    div()
+                        .text_color(Palette::text2())
+                        .child(crate::conversation::styled(
+                            &crate::prose::inline(&r.summary),
+                            false,
+                        )),
+                ),
         );
     }
     div()

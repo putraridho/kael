@@ -7,7 +7,7 @@ use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
 use turnout_core::infrastructure::diff::{diffs, Diffs};
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, pane_header, Button, Kind};
 use crate::window::{Centre, Workspace};
 
@@ -288,7 +288,7 @@ impl Workspace {
         let mut card = div()
             .flex()
             .flex_col()
-            .rounded(px(10.0))
+            .rounded(Radius::CARD)
             .overflow_hidden()
             .border_1()
             .border_color(Palette::line())
@@ -352,7 +352,7 @@ impl Workspace {
                     .gap(t.len(10.0))
                     .px(t.len(8.0))
                     .py(t.len(6.0))
-                    .rounded(px(6.0))
+                    .rounded(Radius::ROW)
                     .child(
                         div()
                             .flex_none()
@@ -423,7 +423,7 @@ impl Workspace {
 fn tag(label: &'static str, color: Hsla, t: Type) -> Div {
     div()
         .px(t.len(6.0))
-        .rounded(px(4.0))
+        .rounded(Radius::KEY)
         .border_1()
         .border_color(color.opacity(0.5))
         .text_size(t.small())

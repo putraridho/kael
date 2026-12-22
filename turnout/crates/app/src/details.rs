@@ -1,8 +1,9 @@
-//! The details pane, in folds: plan use per model, the workers, the changed files, the context
-//! window and what the session spent. It folds away by itself when the window is narrow.
+//! The details pane, in folds: plan use per model, why the last turn went where it did, the
+//! workers, the changed files, the context window and what the session spent. When the window
+//! is narrow it folds away by itself and opens over the conversation from the title bar.
 
 use gpui::{div, prelude::*, Context, Div, FontWeight};
-use turnout_core::infrastructure::engine::now_ms;
+use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
 use crate::commands::tokens;
 use crate::conversation::clock;
@@ -147,6 +148,7 @@ impl Workspace {
                         .tooltip(crate::tooltip::text("Hide details"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.right_open = false;
+                            this.right_narrow = false;
                             cx.notify();
                         })),
                 ),
@@ -223,6 +225,26 @@ impl Workspace {
         }
         if !plans.is_empty() {
             pane = pane.child(self.fold("Usage", true, String::new(), usage, t, cx));
+        }
+
+        // Why this model: the engine's own reason for the last turn's route, which the
+        // conversation says in plain words.
+        if let Some(route) = self
+            .session
+            .turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.route.as_ref())
+            .filter(|r| !r.reason.is_empty())
+        {
+            let name = provider_name(&route.provider);
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(t.len(6.0))
+                .child(fact("Model", format!("{name} · {}", route.model), t))
+                .child(fact("Reason", route.reason.clone(), t));
+            pane = pane.child(self.fold("Why this model", false, name, body, t, cx));
         }
 
         if !self.session.workers.is_empty() {
