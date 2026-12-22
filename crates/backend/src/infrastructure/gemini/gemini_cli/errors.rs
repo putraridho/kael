@@ -22,19 +22,45 @@ pub(super) fn reset_after(message: &str) -> Option<String> {
 /// Whether `message` reports Antigravity's third-party model quota rather than the
 /// whole provider's quota: first-party Gemini models can still serve.
 pub(super) fn is_third_party_quota(message: &str) -> bool {
-    message.to_ascii_lowercase().contains("third-party quota")
+    let lower = message.to_ascii_lowercase();
+    lower.contains("third-party quota") || lower.contains("third-party usage limit")
 }
 
-/// Antigravity ACP reports third-party quota exhaustion as plain warning text with
-/// `stopReason: "end_turn"` and no usage or tool calls. Detect that banner so the
+/// Antigravity ACP reports quota exhaustion as a plain `⚠` warning line with
+/// `stopReason: "end_turn"`, either alone at the start of a turn or appended after
+/// tool calls and streamed text. Return that banner line when the last non-empty
+/// line (outside any markdown code fence) is an Antigravity quota notice, so the
 /// turn fails over instead of finishing as a green answer.
-pub(in crate::infrastructure) fn inline_quota_notice(text: &str) -> bool {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('⚠') {
-        return false;
+pub(in crate::infrastructure) fn inline_quota_notice(text: &str) -> Option<&str> {
+    let mut in_fence = false;
+    let mut last_line = None;
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            last_line = None;
+            continue;
+        }
+        if !trimmed.is_empty() {
+            last_line = (!in_fence).then_some(trimmed);
+        }
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.contains("third-party quota") || lower.contains("quota reached")
+    let line = last_line?;
+    if !line.starts_with('⚠') {
+        return None;
+    }
+    let lower = line.to_ascii_lowercase();
+    let is_limit = [
+        "third-party quota",
+        "third-party usage limit",
+        "quota reached",
+        "usage limit reached",
+    ]
+    .iter()
+    .any(|p| lower.contains(p));
+    let has_antigravity_cue =
+        lower.contains("switch to gemini") || lower.contains("resets in ") || lower.contains("reset after ");
+    (is_limit && has_antigravity_cue).then_some(line)
 }
 
 /// What only these CLIs say: their capacity and auth wording, and a blank answer.
