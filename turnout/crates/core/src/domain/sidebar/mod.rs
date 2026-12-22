@@ -7,6 +7,7 @@ pub mod find;
 pub mod folder;
 pub mod keys;
 pub mod lines;
+pub mod moves;
 pub mod pick;
 pub mod say;
 pub mod shelf;

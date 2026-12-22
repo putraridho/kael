@@ -11,12 +11,17 @@ use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 use crate::ui::{cmd, kbd, menu, MenuRow};
 use crate::window::{Menu, Workspace};
 
-fn file() -> Option<PathBuf> {
+/// The folder Turnout keeps its own files in, beside jev-code's config.
+pub(crate) fn folder() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("turnout").join("settings.json"))
+    Some(base.join("turnout"))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(folder()?.join("settings.json"))
 }
 
 fn parse(text: &str) -> Type {
@@ -524,8 +529,9 @@ fn shared(t: Type) -> impl IntoElement {
 
 fn shortcuts(t: Type) -> impl IntoElement {
     let enter = crate::ui::cmd_enter();
-    let rows: [(&str, Vec<String>); 6] = [
+    let rows: [(&str, Vec<String>); 7] = [
         ("New session", vec![cmd().into(), "N".into()]),
+        ("Search your chats", vec![cmd().into(), "F".into()]),
         ("Send, or reply to a question", vec!["\u{21b5}".into()]),
         ("Allow once, or the next question", vec![enter.into()]),
         ("Stop the turn, or go back", vec!["Esc".into()]),

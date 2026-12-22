@@ -15,12 +15,17 @@ pub fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }
 
+/// Whether a menu is open, so no tooltip shows.
+pub fn menu_open() -> bool {
+    MENU_OPEN.load(Ordering::Relaxed)
+}
+
 struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::window::Workspace::t(cx);
-        if MENU_OPEN.load(Ordering::Relaxed) {
+        if menu_open() {
             return div();
         }
         div()

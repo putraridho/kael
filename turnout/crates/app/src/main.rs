@@ -5,6 +5,7 @@ mod answers;
 mod attachments;
 mod card_keys;
 mod changes;
+mod chats_stub;
 mod commands;
 mod composer;
 mod conversation;
@@ -20,6 +21,7 @@ mod input;
 mod mark;
 mod motion;
 mod page;
+mod panel;
 mod prose;
 mod reading;
 mod reasoning;
@@ -110,6 +112,7 @@ fn main() {
             input::bind_keys(cx);
             window::bind_keys(cx);
             focus::bind_keys(cx);
+            panel::bind_keys(cx);
             #[cfg(feature = "demo")]
             let scene = demo::scene();
             #[cfg(feature = "demo")]

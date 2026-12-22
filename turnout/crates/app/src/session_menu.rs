@@ -250,7 +250,7 @@ impl Workspace {
                 archive
                     .render(t)
                     .tooltip(crate::tooltip::text(
-                        "Takes it off the list. Kael's /sessions can bring it back.",
+                        "Takes it off the list. It waits under Archived at the list's end.",
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -318,23 +318,19 @@ impl Workspace {
         }
     }
 
-    /// Saves a pin, tag or archive mark; archiving moves to a new session in the same folder.
+    /// Saves a pin, tag or archive mark; archiving moves to a new session in the same folder,
+    /// and the panel of chats offers to undo it.
     pub(crate) fn mark_session(&mut self, mark: SessionMark, cx: &mut Context<Self>) {
         let Some(key) = self.session.key.clone() else {
             return;
         };
-        match self.history.mark(&key, mark.clone()) {
-            Ok(()) => {
-                if mark == SessionMark::Archive(true) {
-                    let title = self.session.title.clone();
-                    let folder = self.session.folder.clone();
-                    self.open(folder, None, cx);
-                    self.notice = Some(format!(
-                        "Archived \u{201c}{title}\u{201d}. Kael's /sessions can bring it back."
-                    ));
-                }
-                self.reload_saved(cx);
-            }
+        if mark == SessionMark::Archive(true) {
+            self.show_panel();
+            self.archive_chats(&[key], cx);
+            return;
+        }
+        match self.history.mark(&key, mark) {
+            Ok(()) => self.reload_saved(cx),
             Err(e) => self.notice = Some(format!("Couldn't save that: {e}.")),
         }
         cx.notify();

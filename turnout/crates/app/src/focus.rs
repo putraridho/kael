@@ -89,6 +89,9 @@ impl Workspace {
         }
         let composer = self.composer.read(cx).focus_handle(cx);
         let focused = window.focused(cx);
+        if focused.as_ref().is_some_and(|f| self.panel.typing(f, cx)) {
+            return;
+        }
         if self.centre != Centre::Conversation {
             if focused.is_none() || focused.as_ref() == Some(&composer) {
                 window.focus(&self.focus_handle(cx), cx);

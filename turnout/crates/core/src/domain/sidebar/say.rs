@@ -57,7 +57,7 @@ impl Asked {
     /// The question before a delete.
     pub fn question(&self) -> String {
         match &self.title {
-            Some(_) => "Delete this chat?".to_owned(),
+            Some(title) => format!("Delete \u{201c}{title}\u{201d}?"),
             None => format!("Delete {}?", chats(self.ready.len())),
         }
     }
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn one_chat_is_named_and_several_are_counted() {
         let one = asked(&[chat("a", false, false)]);
-        assert_eq!(one.question(), "Delete this chat?");
+        assert_eq!(one.question(), "Delete \u{201c}a\u{201d}?");
         assert_eq!(one.warning(), "This can\u{2019}t be undone.");
         assert_eq!(one.done("Archived"), "Archived \u{201c}a\u{201d}");
         let two = asked(&[chat("a", false, false), chat("b", false, false)]);

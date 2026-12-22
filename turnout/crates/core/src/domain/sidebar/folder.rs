@@ -84,6 +84,22 @@ pub fn labels<'a>(folders: impl IntoIterator<Item = &'a str>) -> HashMap<String,
         .collect()
 }
 
+/// `path` with as many of its first folders left out as it takes to fit: its end is what tells
+/// it from others. A last name that doesn't fit by itself is left whole.
+pub fn shortened(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.to_owned();
+    }
+    let mut last = path.to_owned();
+    for (i, _) in path.char_indices().filter(|(i, c)| *i > 0 && matches!(c, '/' | '\\')) {
+        last = format!("\u{2026}{}", &path[i..]);
+        if fits(&last) {
+            break;
+        }
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +145,16 @@ mod tests {
         let l = labels(["/w/api/", "/w/api"]);
         assert_eq!(l.len(), 1);
         assert_eq!(l.get("/w/api").map(Label::full).as_deref(), Some("api"));
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_end_and_is_cut_between_folders() {
+        let at = |n: usize| shortened("~/work/client/api", |s| s.chars().count() <= n);
+        assert_eq!(at(17), "~/work/client/api");
+        assert_eq!(at(16), "\u{2026}/work/client/api");
+        assert_eq!(at(12), "\u{2026}/client/api");
+        assert_eq!(at(2), "\u{2026}/api");
+        assert_eq!(shortened("api", |_| false), "api");
     }
 
     #[test]
