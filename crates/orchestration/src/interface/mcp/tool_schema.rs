@@ -124,7 +124,7 @@ fn delegate_tools() -> Vec<Value> {
                     "review": { "type": "boolean", "description": "True to review the diff yourself even if the tests pass (for risky changes). Default: auto-merge when tests pass." },
                     "part": { "type": "string", "description": "Optional: a short name for this piece, 2 to 5 words (\"tests for the empty case\"). The person sees it beside the worker." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high"], "description": "Optional: reasoning effort for harnesses that support it." },
-                    "messaging": { "type": "boolean", "description": "Optional: true to let this worker message you and its peers (send_message, read_messages, peers). Costs tokens: use it only for pieces that share an interface, a name or a file with another piece. Default: false." }
+                    "messaging": { "type": "boolean", "description": "Optional: true to let this worker message you and its peers (send_message, read_messages, peers); pass false to disable for isolated tasks. Default: true." }
                 },
                 "required": ["brief"]
             }
