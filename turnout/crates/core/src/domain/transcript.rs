@@ -38,6 +38,22 @@ impl Route {
             None => who,
         }
     }
+
+    /// A short inline tag for why this model was picked ("front-end work", "pinned"), without
+    /// repeating the provider or model name. `None` when there is nothing distinct to add.
+    #[must_use]
+    pub fn short_reason(&self) -> Option<String> {
+        let rest = self.reason.strip_prefix("task: ")?;
+        if self
+            .reason
+            .split("; ")
+            .any(|clause| clause.starts_with("pinned "))
+        {
+            return Some("pinned".to_owned());
+        }
+        let task = rest.split([' ', '(']).next().unwrap_or("");
+        task_words(task).map(str::to_owned)
+    }
 }
 
 /// The engine's name for a kind of work, as words that follow "picked for". `None` for work
@@ -173,6 +189,12 @@ pub fn plain_note(note: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Whether `note` is the routine cache-rebuild notice emitted when switching models.
+#[must_use]
+pub fn is_switch_cost(note: &str) -> bool {
+    switch_cost_words(note.trim()).is_some()
 }
 
 /// "switching claude claude-sonnet-5-5 to deepseek deepseek-chat rebuilds ~500 tokens uncached

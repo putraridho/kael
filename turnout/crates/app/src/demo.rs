@@ -231,8 +231,14 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
         "queue" => {
             ws.take(open(vec![working_turn()]), cx);
             ws.session.queue = vec![
-                "Then update the error docs".into(),
-                "And check the lexer for the same bug".into(),
+                turnout_core::domain::session::QueuedMessage::new(
+                    "Then update the error docs",
+                    vec![],
+                ),
+                turnout_core::domain::session::QueuedMessage::new(
+                    "And check the lexer for the same bug",
+                    vec![],
+                ),
             ];
         }
         "switched" | "switch-details" => {

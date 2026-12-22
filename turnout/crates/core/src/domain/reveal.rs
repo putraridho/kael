@@ -3,10 +3,10 @@
 //! only once all of it is there, so it never starts on one line and jumps to the next.
 
 /// The slowest an answer catches up with what has come in, in characters per 60th of a second.
-const SLOWEST: f32 = 2.0;
+const SLOWEST: f32 = 6.0;
 
 /// The share of what is waiting that shows each 60th of a second when more is waiting.
-const SHARE: f32 = 1.0 / 8.0;
+const SHARE: f32 = 1.0 / 4.0;
 
 /// A run of letters with no space longer than this shows in pieces.
 const LONG_WORD: usize = 24;
@@ -97,7 +97,7 @@ mod tests {
             frames += 1;
         }
         assert_eq!(r.shown, text.len());
-        assert!((20..=60).contains(&frames), "{frames} frames");
+        assert!((8..=30).contains(&frames), "{frames} frames");
     }
 
     #[test]

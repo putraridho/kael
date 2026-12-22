@@ -24,6 +24,7 @@ mod prose;
 mod reading;
 mod reasoning;
 mod redraw;
+mod selection;
 mod session_menu;
 mod sessions;
 mod settings;

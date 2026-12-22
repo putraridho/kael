@@ -59,10 +59,10 @@ enum Landing {
 const AT_END: f32 = 2.0;
 
 /// The share of the way left that a move down covers in a 60th of a second.
-const FOLLOW_SHARE: f32 = 0.4;
+const FOLLOW_SHARE: f32 = 0.65;
 
-/// The same for the move that brings a message just sent to the top: 600 px in about 400 ms.
-const LAND_SHARE: f32 = 0.25;
+/// The same for the move that brings a message just sent to the bottom.
+const LAND_SHARE: f32 = 0.45;
 
 /// The share of the way left covered in `frames` 60ths of a second, so a move takes as long on a
 /// fast screen as on a slow one.
@@ -311,7 +311,7 @@ mod tests {
             frames += 1;
         }
         assert_eq!(offset, -800.0);
-        assert!((18..=26).contains(&frames), "{frames} frames for 600 px");
+        assert!((8..=18).contains(&frames), "{frames} frames for 600 px");
         assert_eq!(f.step(-800.0, 900.0, Some(1.0), 200.0), Move::Stay, "it holds again");
     }
 

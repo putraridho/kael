@@ -44,12 +44,12 @@ impl Workspace {
 
     /// Messages queued behind the running turn, in a well at the top of the composer.
     fn queue_view(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let gap = t.len(2.0);
+        let gap = t.len(4.0);
         let mut col = div()
             .flex()
             .flex_col()
-            .gap(t.len(2.0))
-            .p(t.len(6.0))
+            .gap(gap)
+            .p(t.len(10.0))
             .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line())
@@ -59,34 +59,67 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(t.len(6.0))
-                .px(t.len(6.0))
-                .h(t.len(26.0))
+                .px(t.len(8.0))
+                .h(t.len(24.0))
                 .text_size(t.small())
-                .child(div().text_color(Palette::text2()).child("Queued"))
                 .child(
                     div()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(Palette::text2())
+                        .child("Queued"),
+                )
+                .child(
+                    div()
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
                         .text_color(Palette::faint())
                         .child(format!("{}", self.session.queue.len())),
                 )
                 .child(div().flex_1())
-                .child(div().text_color(Palette::muted()).child(format!(
-                    "{} reads these in order when this turn ends",
-                    self.asker()
-                ))),
+                .child(
+                    div()
+                        .text_color(Palette::muted())
+                        .child("Runs next in order"),
+                ),
         );
-        for (i, text) in self.session.queue.iter().enumerate() {
+        for (i, item) in self.session.queue.iter().enumerate() {
             let shown = self
                 .moving
                 .borrow_mut()
                 .fold(Piece::Queued(i), true, First::Grow);
+            let label = one_line(&item.text);
+            let count = item.attachments.len();
+            let all_images = count > 0
+                && item.attachments.iter().all(|p| {
+                    turnout_core::domain::attachment::kind_of(p)
+                        == turnout_core::domain::attachment::Kind::Image
+                });
+            let attachment_label = if count == 1 {
+                if all_images {
+                    "1 image".to_owned()
+                } else {
+                    "1 attachment".to_owned()
+                }
+            } else if all_images {
+                format!("{count} images")
+            } else {
+                format!("{count} attachments")
+            };
+            let attachment_tip = item
+                .attachments
+                .iter()
+                .map(|p| crate::details::relative_path(&self.session.folder, p))
+                .collect::<Vec<_>>()
+                .join("\n");
             let row = div()
                 .id(("queued", i))
                 .group(SharedString::from(format!("queued-row-{i}")))
                 .flex()
                 .items_center()
                 .gap(t.len(10.0))
-                .h(t.len(32.0))
-                .px(t.len(6.0))
+                .min_h(t.len(34.0))
+                .px(t.len(8.0))
+                .py(t.len(4.0))
                 .rounded(Radius::ROW)
                 .when(i == 0, |d| d.bg(Palette::raised()))
                 .hover(|s| s.bg(Palette::raised()))
@@ -105,17 +138,46 @@ impl Workspace {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_color(if i == 0 {
+                        .text_color(if label.is_empty() {
+                            Palette::muted()
+                        } else if i == 0 {
                             Palette::text()
                         } else {
                             Palette::text2()
                         })
-                        .child(one_line(text)),
+                        .child(if label.is_empty() {
+                            attachment_label.clone()
+                        } else {
+                            label
+                        }),
                 )
+                .when(count > 0, |d| {
+                    let icon = if all_images { Icon::Image } else { Icon::Attach };
+                    d.child(
+                        div()
+                            .id(("queued-files", i))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(t.len(4.0))
+                            .px(t.len(6.0))
+                            .h(t.len(22.0))
+                            .rounded(Radius::ROW)
+                            .border_1()
+                            .border_color(Palette::line())
+                            .bg(Palette::surface())
+                            .text_size(t.small())
+                            .text_color(Palette::muted())
+                            .tooltip(crate::tooltip::text(attachment_tip))
+                            .child(icon.view(t.small(), Palette::muted()))
+                            .child(format!("{count}")),
+                    )
+                })
                 .child(
                     div()
                         .flex()
-                        .gap(t.len(2.0))
+                        .items_center()
+                        .gap(t.len(4.0))
                         .when(i > 0, |d| {
                             d.invisible().group_hover(
                                 SharedString::from(format!("queued-row-{i}")),
@@ -291,10 +353,10 @@ impl Workspace {
                 .child(self.composer.clone()),
         );
 
-        // The toolbar.
+        // The toolbar: keep context anchored on the left beside the model trigger so Stop
+        // appearing next to Send/Queue never shifts it horizontally.
         let mut bar = div().flex().items_center().gap(t.len(6.0));
         bar = bar.child(self.model_trigger(t, cx));
-        bar = bar.child(div().flex_1());
         if let Some(pct) = self.session.context_percent() {
             bar = bar.child(
                 div()
@@ -305,6 +367,7 @@ impl Workspace {
                     .child(crate::ui::usage_ring(pct, t)),
             );
         }
+        bar = bar.child(div().flex_1());
         // Stop fades in and out in its place beside Send; once the turn is over a press on it
         // does nothing.
         let stop = busy && !asking;

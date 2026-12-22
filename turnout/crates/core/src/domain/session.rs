@@ -146,6 +146,23 @@ pub enum Status {
     Failed,
 }
 
+/// One message waiting in the queue behind the running turn, keeping both its text and any
+/// attached files or screenshots.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QueuedMessage {
+    pub text: String,
+    pub attachments: Vec<String>,
+}
+
+impl QueuedMessage {
+    pub fn new(text: impl Into<String>, attachments: Vec<String>) -> Self {
+        Self {
+            text: text.into(),
+            attachments,
+        }
+    }
+}
+
 /// An open session.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Session {
@@ -160,7 +177,7 @@ pub struct Session {
     /// The turns so far; the last may be running.
     pub turns: Vec<Turn>,
     /// Messages waiting for the running turn to end, sent in order.
-    pub queue: Vec<String>,
+    pub queue: Vec<QueuedMessage>,
     /// The approval the running turn waits on.
     pub approval: Option<Approval>,
     /// The questions the running turn waits on.
@@ -263,14 +280,15 @@ impl Session {
 
     /// Takes in where else the session is open now. When the turn there just ended and
     /// nothing runs here, the next queued message is returned to start.
-    pub fn elsewhere_now(&mut self, now: Elsewhere, now_ms: u64) -> Option<String> {
+    pub fn elsewhere_now(&mut self, now: Elsewhere, now_ms: u64) -> Option<QueuedMessage> {
         let ended = self.elsewhere.turn.is_some() && now.turn.is_none();
         self.elsewhere = now;
         if !ended || self.busy() || self.queue.is_empty() {
             return None;
         }
         let next = self.queue.remove(0);
-        self.turns.push(Turn::new(next.clone(), vec![], now_ms));
+        self.turns
+            .push(Turn::new(next.text.clone(), next.attachments.clone(), now_ms));
         Some(next)
     }
 
@@ -336,7 +354,7 @@ impl Session {
             return Submitted::Nothing;
         }
         if self.must_wait() {
-            self.queue.push(text.to_owned());
+            self.queue.push(QueuedMessage::new(text, attachments));
             return Submitted::Queued;
         }
         if self.turns.is_empty() && self.title == "New session" {
@@ -349,7 +367,7 @@ impl Session {
 
     /// Takes in one event of the running turn. When it ends, the next queued message is
     /// returned to start; the answer to a running wait is dropped with the turn.
-    pub fn apply(&mut self, event: TurnEvent, now_ms: u64) -> Option<String> {
+    pub fn apply(&mut self, event: TurnEvent, now_ms: u64) -> Option<QueuedMessage> {
         if let TurnEvent::Context { used, window } = event {
             self.context = Some((used, window));
             self.context_estimated = false;
@@ -393,7 +411,8 @@ impl Session {
             None
         } else {
             let next = self.queue.remove(0);
-            self.turns.push(Turn::new(next.clone(), vec![], now_ms));
+            self.turns
+                .push(Turn::new(next.text.clone(), next.attachments.clone(), now_ms));
             Some(next)
         }
     }
@@ -640,13 +659,39 @@ mod tests {
             s.submit("first", vec![], 0),
             Submitted::Started("first".into())
         );
-        assert_eq!(s.submit("second", vec![], 1), Submitted::Queued);
+        assert_eq!(
+            s.submit("second", vec!["/tmp/shot.png".into()], 1),
+            Submitted::Queued
+        );
         assert_eq!(s.status(), Status::Working);
         let next = s.apply(TurnEvent::Ended(TurnEnd::Done), 2);
-        assert_eq!(next.as_deref(), Some("second"));
+        assert_eq!(
+            next,
+            Some(QueuedMessage::new("second", vec!["/tmp/shot.png".into()]))
+        );
         assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns[1].attachments, vec!["/tmp/shot.png"]);
         assert!(s.queue.is_empty());
         assert!(s.busy());
+    }
+
+    #[test]
+    fn an_attachment_only_message_queues_and_keeps_its_files() {
+        let mut s = Session::new("/src");
+        let _ = s.submit("first", vec![], 0);
+        assert_eq!(
+            s.submit("  ", vec!["/tmp/a.png".into(), "/tmp/b.png".into()], 1),
+            Submitted::Queued
+        );
+        let next = s.apply(TurnEvent::Ended(TurnEnd::Done), 2);
+        assert_eq!(
+            next,
+            Some(QueuedMessage::new(
+                "",
+                vec!["/tmp/a.png".into(), "/tmp/b.png".into()]
+            ))
+        );
+        assert_eq!(s.turns[1].attachments, vec!["/tmp/a.png", "/tmp/b.png"]);
     }
 
     #[test]
@@ -731,7 +776,10 @@ mod tests {
             }),
         };
         assert_eq!(s.elsewhere_now(there, 2), None);
-        assert_eq!(s.submit("then this", vec![], 3), Submitted::Queued);
+        assert_eq!(
+            s.submit("then this", vec!["/tmp/shot.png".into()], 3),
+            Submitted::Queued
+        );
         assert!(!s.busy() && s.must_wait());
         let mut saved = Turn::new("speed up the lexer", vec![], 1);
         saved.end = Some(crate::domain::transcript::TurnEnd::Done);
@@ -742,10 +790,11 @@ mod tests {
             turn: None,
         };
         assert_eq!(
-            s.elsewhere_now(idle.clone(), 4).as_deref(),
-            Some("then this")
+            s.elsewhere_now(idle.clone(), 4),
+            Some(QueuedMessage::new("then this", vec!["/tmp/shot.png".into()]))
         );
         assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns[1].attachments, vec!["/tmp/shot.png"]);
         assert!(s.busy() && s.queue.is_empty());
         assert_eq!(
             s.elsewhere_now(idle, 5),

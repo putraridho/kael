@@ -55,17 +55,17 @@ pub struct Pace {
 impl Pace {
     /// A row, a block or a list opening or closing: fast at first, slow at the end.
     pub const OPEN: Pace = Pace {
-        ms: 200,
+        ms: 120,
         curve: Curve::new(0.19, 1.0, 0.22, 1.0),
     };
-    /// A message just sent popping in: a hair past its size, then settling.
+    /// A message just sent settling into place: crisp ease-out with no bounce.
     pub const POP: Pace = Pace {
-        ms: 450,
-        curve: Curve::new(0.34, 1.3, 0.64, 1.0),
+        ms: 110,
+        curve: Curve::new(0.2, 0.0, 0.0, 1.0),
     };
     /// Buttons that show while the pointer is over what they act on, coming in.
     pub const SHOW: Pace = Pace {
-        ms: 120,
+        ms: 90,
         curve: Curve::new(0.32, 0.72, 0.0, 1.0),
     };
     /// The same buttons leaving.
@@ -75,19 +75,19 @@ impl Pace {
     };
     /// New words of an answer fading in.
     pub const FADE: Pace = Pace {
-        ms: 400,
+        ms: 90,
         curve: Curve::new(0.0, 0.0, 0.58, 1.0),
     };
     /// Words on a line rolling over to the next ones.
     pub const ROLL: Pace = Pace {
-        ms: 200,
-        curve: Curve::new(0.165, 0.84, 0.44, 1.0),
+        ms: 110,
+        curve: Curve::new(0.2, 0.0, 0.0, 1.0),
     };
 
     /// The working mark arriving, and giving way to how the turn ended.
     pub const MARK: Pace = Pace {
-        ms: 500,
-        curve: Curve::new(0.42, 0.0, 0.58, 1.0),
+        ms: 160,
+        curve: Curve::new(0.2, 0.0, 0.0, 1.0),
     };
 
     /// How far along a move at this pace is, `gone` milliseconds after it started.
@@ -161,7 +161,7 @@ impl Glide {
 
 /// How long the pointer rests on something before its buttons come in, so passing over a
 /// conversation lights nothing up.
-pub const REST_MS: u64 = 100;
+pub const REST_MS: u64 = 0;
 
 /// Buttons that show only while the pointer or the keyboard is on what they act on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -392,17 +392,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pop_goes_a_hair_past_its_size_and_settles() {
-        let size = |ms| 0.92 + 0.08 * Pace::POP.at(ms);
-        let most = (0..450).map(size).fold(0.0_f32, f32::max);
-        assert!((most - 1.0024).abs() < 0.0005, "{most}");
-        assert_eq!(size(450), 1.0);
+    fn a_pop_eases_in_without_bounce_and_settles() {
+        let most = (0..=110).map(|ms| Pace::POP.at(ms)).fold(0.0_f32, f32::max);
+        assert!((most - 1.0).abs() < 0.001, "{most}");
+        assert!(Pace::POP.at(40) > 0.5 && Pace::POP.at(40) < 1.0);
+        assert_eq!(Pace::POP.at(110), 1.0);
     }
 
     #[test]
     fn opening_is_fast_first_and_slow_last() {
-        assert!(Pace::OPEN.at(50) > 0.6);
-        assert!(Pace::OPEN.at(150) > 0.97);
+        assert!(Pace::OPEN.at(30) > 0.6);
+        assert!(Pace::OPEN.at(90) > 0.97);
     }
 
     #[test]
@@ -438,21 +438,21 @@ mod tests {
     #[test]
     fn buttons_wait_for_the_pointer_to_rest_and_leave_faster() {
         let mut b = Appearing::default();
-        assert_eq!(b.at(true, false, REST_MS, 1000, false), (0.0, true));
-        assert_eq!(b.at(true, false, REST_MS, 1099, false).0, 0.0);
-        assert_eq!(b.at(true, false, REST_MS, 1100, false), (0.0, true));
-        let (shows, moving) = b.at(true, false, REST_MS, 1160, false);
+        assert_eq!(b.at(true, false, 100, 1000, false), (0.0, true));
+        assert_eq!(b.at(true, false, 100, 1099, false).0, 0.0);
+        assert_eq!(b.at(true, false, 100, 1100, false), (0.0, true));
+        let (shows, moving) = b.at(true, false, 100, 1145, false);
         assert!(shows > 0.0 && shows < 1.0 && moving);
-        assert_eq!(b.at(true, false, REST_MS, 1220, false), (1.0, false));
-        b.at(false, false, REST_MS, 1300, false);
-        assert_eq!(b.at(false, false, REST_MS, 1360, false), (0.0, false));
+        assert_eq!(b.at(true, false, 100, 1190, false), (1.0, false));
+        b.at(false, false, 100, 1300, false);
+        assert_eq!(b.at(false, false, 100, 1360, false), (0.0, false));
     }
 
     #[test]
     fn a_pointer_passing_over_shows_no_buttons() {
         let mut b = Appearing::default();
-        b.at(true, false, REST_MS, 1000, false);
-        assert_eq!(b.at(false, false, REST_MS, 1090, false), (0.0, false));
+        b.at(true, false, 100, 1000, false);
+        assert_eq!(b.at(false, false, 100, 1090, false), (0.0, false));
     }
 
     #[test]
@@ -467,15 +467,15 @@ mod tests {
     fn new_text_fades_in_once_by_its_age() {
         let mut ink = Ink::default();
         ink.grow(5, 1000);
-        ink.grow(9, 1100);
-        let fading = ink.fading(1200);
+        ink.grow(9, 1040);
+        let fading = ink.fading(1070);
         assert_eq!(fading.len(), 2);
         assert_eq!((fading[0].0.clone(), fading[1].0.clone()), (0..5, 5..9));
         assert!(fading[0].1 > fading[1].1, "the older stretch is further along");
-        ink.grow(9, 1450);
-        assert_eq!(ink.fading(1450).len(), 1);
-        ink.grow(9, 1500);
-        assert!(ink.fading(1500).is_empty(), "no text comes in, and all of it is there");
+        ink.grow(9, 1100);
+        assert_eq!(ink.fading(1100).len(), 1);
+        ink.grow(9, 1140);
+        assert!(ink.fading(1140).is_empty(), "no text comes in, and all of it is there");
     }
 
     #[test]

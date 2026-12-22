@@ -43,13 +43,15 @@ actions!(
         CloseWindow,
         PageUp,
         PageDown,
+        CopySelection,
         Quit
     ]
 );
 
 /// How much of the conversation's height may fill below the view while an answer streams before
-/// the view goes down to it (see `crate::follow::Follow::step`).
-const HOLD_SHARE: f32 = 0.3;
+/// the view goes down to it (see `crate::follow::Follow::step`). Zero follows continuously so
+/// streaming text never overflows off-screen or lurches.
+const HOLD_SHARE: f32 = 0.0;
 
 /// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
 /// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
@@ -68,6 +70,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!("q"), Quit, None),
         KeyBinding::new("pageup", PageUp, None),
         KeyBinding::new("pagedown", PageDown, None),
+        KeyBinding::new(crate::secondary!("c"), CopySelection, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![gpui::Menu::new("Turnout").items([
@@ -288,6 +291,12 @@ pub struct Workspace {
     pub(crate) opened: usize,
     /// Where the pieces of the conversation that open, close and change their words are.
     pub(crate) moving: RefCell<crate::motion::Moving>,
+    /// Active mouse text selection across the conversation.
+    pub(crate) selection: RefCell<crate::selection::ChatSelection>,
+    /// Last pointer position while drag-selecting, used for edge auto-scrolling.
+    pub(crate) selection_pointer: Option<gpui::Point<gpui::Pixels>>,
+    /// Position of the right-click Copy context menu when open.
+    pub(crate) selection_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The turn this window saw running last: its place and when it was asked. What it adds is
     /// new, so it grows in; what a reopened session holds was there already.
     watched: Option<(usize, u64)>,
@@ -378,6 +387,8 @@ impl Workspace {
                     }
                     FieldEvent::Changed => {
                         this.command_at = None;
+                        this.selection_menu = None;
+                        this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
                         if !text.starts_with('/') {
                             this.commands_hidden = false;
@@ -470,6 +481,9 @@ impl Workspace {
             drawn: None,
             opened: 0,
             moving: RefCell::default(),
+            selection: RefCell::default(),
+            selection_pointer: None,
+            selection_menu: None,
             watched: None,
             system_still: false,
             reveal: None,
@@ -564,6 +578,9 @@ impl Workspace {
                 self.open_outputs.clear();
                 self.open_switches.clear();
                 self.moving.get_mut().forget_from(0);
+                self.selection.borrow_mut().clear();
+                self.selection_pointer = None;
+                self.selection_menu = None;
                 self.watched = None;
                 self.opened += 1;
                 self.over.clear();
@@ -578,8 +595,8 @@ impl Workspace {
                 let ended = matches!(event, TurnEvent::Ended(_));
                 if let Some(next) = self.session.apply(event, now) {
                     self.host.send(Command::Send {
-                        text: next,
-                        attachments: Vec::new(),
+                        text: next.text,
+                        attachments: next.attachments,
                         steer: self.steer(),
                     });
                 }
@@ -659,6 +676,9 @@ impl Workspace {
             Update::Problem(line) => self.notice = Some(line),
             Update::Compacted { turns } => {
                 self.moving.get_mut().forget_from(0);
+                self.selection.borrow_mut().clear();
+                self.selection_pointer = None;
+                self.selection_menu = None;
                 self.watched = None;
                 let summary = self.session.turns.pop();
                 self.session.turns = summary.into_iter().collect();
@@ -675,8 +695,8 @@ impl Workspace {
             Update::Elsewhere(now) => {
                 if let Some(next) = self.session.elsewhere_now(now, now_ms()) {
                     self.host.send(Command::Send {
-                        text: next,
-                        attachments: Vec::new(),
+                        text: next.text,
+                        attachments: next.attachments,
                         steer: self.steer(),
                     });
                     self.start_tick(cx);
@@ -748,12 +768,6 @@ impl Workspace {
     pub(crate) fn away_from_end(&self) -> bool {
         let left = self.scroll.max_offset().y + self.scroll.offset().y;
         !self.follow.following() && left > px(48.0)
-    }
-
-    /// Whether turn `index` keeps room under it for its reply: it was sent from this window, and
-    /// there are turns above it to scroll away. The first message is near the top as it is.
-    pub(crate) fn has_room(&self, index: usize) -> bool {
-        index > 0 && self.watched.is_some_and(|(turn, _)| turn == index)
     }
 
     /// Goes to the end of the conversation in one move, for a message just sent or a press on
@@ -924,6 +938,25 @@ impl Workspace {
         };
         if self.show_opened_spot(window) {
             return;
+        }
+        // Smooth edge auto-scroll while drag-selecting text near/past the top or bottom of chat.
+        if self.selection.borrow().dragging() {
+            if let Some(pos) = self.selection_pointer {
+                let delta = crate::selection::edge_scroll_delta(pos, self.scroll.bounds());
+                if delta.abs() > 0.0 {
+                    let offset = self.scroll.offset();
+                    let min_y = -self.scroll.max_offset().y;
+                    let next_y = (offset.y + px(delta * frames.min(2.0)))
+                        .min(px(0.0))
+                        .max(min_y);
+                    if next_y != offset.y {
+                        self.scroll.set_offset(gpui::point(offset.x, next_y));
+                        self.follow.stay();
+                        self.selection.borrow_mut().mouse_move(pos);
+                        window.request_animation_frame();
+                    }
+                }
+            }
         }
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
@@ -1136,6 +1169,15 @@ impl Workspace {
 
     /// Esc or Stop: ends the running turn.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.selection_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.selection.borrow_mut().clear() {
+            self.selection_pointer = None;
+            cx.notify();
+            return;
+        }
         if self.commands(cx).is_some() {
             self.close_commands(cx);
             return;
@@ -1170,11 +1212,16 @@ impl Workspace {
         }
         let queued = self.session.queue.remove(index);
         let typed = self.composer.read(cx).text().trim().to_owned();
-        let text = if typed.is_empty() {
-            queued
-        } else {
-            format!("{queued}\n{typed}")
+        let text = match (queued.text.is_empty(), typed.is_empty()) {
+            (true, _) => typed,
+            (false, true) => queued.text,
+            (false, false) => format!("{}\n{typed}", queued.text),
         };
+        for path in queued.attachments {
+            if !self.attachments.contains(&path) {
+                self.attachments.push(path);
+            }
+        }
         self.composer.update(cx, |a, cx| a.set_text(&text, cx));
         let area = self.composer.read(cx).focus_handle(cx);
         window.focus(&area, cx);
@@ -1452,6 +1499,15 @@ impl Workspace {
     }
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.selection.borrow_mut().clear() {
+            self.selection_pointer = None;
+            cx.notify();
+            return;
+        }
         // The window's Esc outranks the fields' own, so a rename is cancelled here.
         // A button that has the keyboard gives it back to the composer; in the conversation
         // with nothing else open, that's all this Esc does (see `esc_step`).
@@ -1572,22 +1628,45 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .when(self.resizing.is_some(), |d| d.cursor_col_resize())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                let Some(drag) = this.resizing else {
-                    return;
-                };
-                if !event.dragging() {
-                    this.resizing = None;
+                if let Some(drag) = this.resizing {
+                    if !event.dragging() {
+                        this.resizing = None;
+                        cx.notify();
+                        return;
+                    }
+                    let vw = f32::from(window.viewport_size().width);
+                    let next = dragged_panel_width(drag, f32::from(event.position.x), vw);
+                    this.set_panel_width(drag.side, next);
                     cx.notify();
                     return;
                 }
-                let vw = f32::from(window.viewport_size().width);
-                let next = dragged_panel_width(drag, f32::from(event.position.x), vw);
-                this.set_panel_width(drag.side, next);
-                cx.notify();
+                if this.selection.borrow().dragging() {
+                    if !event.dragging() {
+                        this.selection.borrow_mut().mouse_up();
+                        this.selection_pointer = None;
+                    } else {
+                        this.selection_pointer = Some(event.position);
+                        let moved = this.selection.borrow_mut().mouse_move(event.position);
+                        let near_edge = crate::selection::edge_scroll_delta(
+                            event.position,
+                            this.scroll.bounds(),
+                        )
+                        .abs()
+                            > 0.0;
+                        if near_edge {
+                            window.request_animation_frame();
+                        }
+                        if moved {
+                            cx.notify();
+                        }
+                    }
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.selection.borrow_mut().mouse_up();
+                    this.selection_pointer = None;
                     if this.resizing.take().is_some() {
                         cx.notify();
                     }
@@ -1596,6 +1675,8 @@ impl Render for Workspace {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.selection.borrow_mut().mouse_up();
+                    this.selection_pointer = None;
                     if this.resizing.take().is_some() {
                         cx.notify();
                     }
@@ -1633,6 +1714,13 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, cx)))
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
+                if let Some(text) = this.selection.borrow().selected_text() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    this.notice = Some("Copied selection.".into());
+                    cx.notify();
+                }
+            }))
             .size_full()
             .relative()
             .flex()
@@ -1683,10 +1771,56 @@ impl Render for Workspace {
                 )
             })
             .children(preview)
+            .children(self.selection_context_menu(t, window, cx))
     }
 }
 
 impl Workspace {
+    fn selection_context_menu(
+        &self,
+        t: Type,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let pos = self.selection_menu?;
+        if !self.selection.borrow().has_selection() {
+            return None;
+        }
+        let vp = window.viewport_size();
+        let x = pos.x.min((vp.width - t.len(210.0)).max(px(8.0))).max(px(8.0));
+        let y = pos.y.min((vp.height - t.len(80.0)).max(px(8.0))).max(px(8.0));
+        let menu = crate::ui::menu(t)
+            .min_w(t.len(160.0))
+            .child(
+                crate::ui::MenuRow::new("ctx-copy", "Copy")
+                    .lead(crate::icon::Icon::Copy.view(t.icon(), Palette::text2()))
+                    .hint(crate::ui::shortcut("C"))
+                    .render(t)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(text) = this.selection.borrow().selected_text() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            this.notice = Some("Copied selection.".into());
+                        }
+                        this.selection_menu = None;
+                        cx.notify();
+                    })),
+            );
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.selection_menu = None;
+                        cx.notify();
+                    }))
+                    .child(crate::ui::enter("selection-menu", menu, 4.0)),
+            )
+            .with_priority(2),
+        )
+    }
     fn title_bar(&self, t: Type, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::icon::Icon;
         use crate::ui::{counts, icon_button};

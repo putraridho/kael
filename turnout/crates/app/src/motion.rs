@@ -27,9 +27,6 @@ pub(crate) enum Piece {
     PlanDone(usize),
     Files(usize),
     Sent(usize),
-    Route(usize),
-    Who(usize),
-    Footer(usize),
     /// The line above the message box, whichever turn it speaks of.
     Status,
     /// Each of the marks before it, by which one it is.
@@ -54,10 +51,7 @@ impl Piece {
             | Piece::Output(turn, _)
             | Piece::PlanDone(turn)
             | Piece::Files(turn)
-            | Piece::Sent(turn)
-            | Piece::Route(turn)
-            | Piece::Who(turn)
-            | Piece::Footer(turn) => turn,
+            | Piece::Sent(turn) => turn,
             Piece::Status | Piece::Mark(_) | Piece::Queue | Piece::Queued(_) => 0,
         }
     }
@@ -248,12 +242,14 @@ impl Moving {
             roll.show(words, if fewer { LINGER_MS } else { 0 }, now, still)
         };
         let (showing, leaving, at) = roll.view(now);
-        let far = line * 0.7;
+        let far = line;
         let row = div().relative().min_w_0().overflow_hidden();
         let Some(leaving) = leaving else {
             return row.child(draw(showing, Rolling::default()));
         };
-        let (coming, going) = ((far * (1.0 - at), at), (-far * at, 1.0 - at));
+        let out_opacity = (1.0 - at / 0.45).clamp(0.0, 1.0);
+        let in_opacity = ((at - 0.45) / 0.55).clamp(0.0, 1.0);
+        let (coming, going) = ((far * (1.0 - at), in_opacity), (-far * at, out_opacity));
         let same = showing.main == leaving.main;
         let (stays, hidden) = ((px(0.0), 1.0), (px(0.0), 0.0));
         row.child(draw(
@@ -360,40 +356,21 @@ impl Moving {
     }
 }
 
-/// How much smaller a message just sent starts than it ends up, at each side it grows to.
-const POP_FROM: f32 = 0.08;
-
-/// The most (in pixels) a message's box starts short of its size, so its words never stand
-/// outside it: a long message's box grows by less than 8%.
-const POP_INSET: f32 = 10.0;
-
-/// A message just sent, `at` along its pop (0 to 1, a hair past 1 on the way): it comes up 6 px
-/// into place while its `fill` grows out from its right edge. It doesn't fade, and its words keep
-/// their size, since GPUI can't scale what it has laid out.
+/// A message just sent, `at` along its entrance (0 to 1): it rises 6 px into place and fades in
+/// cleanly as one solid bubble, without detaching its background from its words.
 pub(crate) fn pop(at: f32, words: Div, fill: impl Fn() -> Div) -> Div {
-    if at == 1.0 {
-        return div().relative().child(fill().absolute().inset_0()).child(words.relative());
+    let at = at.clamp(0.0, 1.0);
+    if at >= 1.0 {
+        return div()
+            .relative()
+            .child(fill().absolute().inset_0())
+            .child(words.relative());
     }
-    let short = (1.0 - at) * POP_FROM;
-    let edge = px(((1.0 - at) * 1.5).max(0.0));
-    let under = div().absolute().right_0().top(edge).bottom(edge).flex();
-    let under = if short > 0.0 {
-        under
-            .left_0()
-            .child(
-                div()
-                    .flex_none()
-                    .w(gpui::relative(short))
-                    .max_w(px((1.0 - at) * POP_INSET)),
-            )
-            .child(fill().flex_1())
-    } else {
-        under.left(gpui::relative(short)).child(fill().flex_1())
-    };
     div()
         .relative()
         .top(px(6.0 * (1.0 - at)))
-        .child(under)
+        .opacity(at)
+        .child(fill().absolute().inset_0())
         .child(words.relative())
 }
 

@@ -764,7 +764,7 @@ pub fn pane_header(title: impl Into<SharedString>, note: Option<SharedString>, t
 /// positive, down when negative). 220 ms, easing out, and done: it doesn't loop. With
 /// motion reduced it is simply there.
 pub fn enter(id: impl Into<ElementId>, el: Div, rise: f32) -> AnimationElement<Div> {
-    let ms = if crate::theme::still() { 1 } else { 220 };
+    let ms = if crate::theme::still() { 1 } else { 120 };
     el.relative().with_animation(
         id,
         Animation::new(Duration::from_millis(ms)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),

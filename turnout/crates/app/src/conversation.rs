@@ -6,8 +6,8 @@ use gpui::{
     div, prelude::*, px, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText,
 };
 use turnout_core::domain::transcript::{
-    failed_models, fold_steps, no_route_words, plain_note, step_words, Failed, Step, StepState,
-    Turn, TurnEnd,
+    failed_models, fold_steps, is_switch_cost, no_route_words, plain_note, step_words, Failed,
+    Step, StepState, Turn, TurnEnd,
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
@@ -24,9 +24,6 @@ use crate::ui::{counts, enter, Button, Kind};
 use crate::web_image::WebImage;
 use crate::window::Workspace;
 
-/// How far below the top of the view a message just sent comes to rest, at the default text size.
-const ROOM_ABOVE: f32 = 20.0;
-
 /// "0:42" or "12:05" for a span in ms.
 pub fn clock(ms: u64) -> String {
     let s = ms / 1000;
@@ -39,6 +36,7 @@ pub fn clock(ms: u64) -> String {
 
 impl Workspace {
     pub(crate) fn conversation(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.borrow_mut().begin_frame();
         let mut column = div()
             .flex()
             .flex_col()
@@ -134,8 +132,7 @@ impl Workspace {
                 finished: !turn.running(),
             })
             .collect();
-        let turns = ids.len();
-        let mut after = self.after_turns(t);
+        let after = self.after_turns(t);
         let plan = self
             .seen
             .borrow()
@@ -162,23 +159,7 @@ impl Workspace {
             } else {
                 el
             };
-            // The turn just sent keeps room under it for its reply, so its message sits near the
-            // top of the view and the text comes in below it without anything moving.
-            if i + 1 == turns && self.has_room(i) {
-                let room = self.scroll.bounds().size.height - t.len(ROOM_ABOVE) - t.len(24.0);
-                column = column.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap(t.len(18.0))
-                        .min_h(room.max(px(0.0)))
-                        .child(el)
-                        .children(std::mem::take(&mut after)),
-                );
-            } else {
-                column = column.child(el);
-            }
+            column = column.child(el);
         }
         if !ids.is_empty() {
             let (seen, scroll) = (self.seen.clone(), self.scroll.clone());
@@ -198,6 +179,7 @@ impl Workspace {
             });
         }
         column = column.children(after);
+        self.selection.borrow_mut().end_frame();
         div()
             .flex()
             .flex_col()
@@ -217,6 +199,29 @@ impl Workspace {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    this.selection_menu = None;
+                                    this.selection_pointer = Some(ev.position);
+                                    if this.selection.borrow_mut().mouse_down(
+                                        ev.position,
+                                        ev.click_count,
+                                        ev.modifiers.shift,
+                                    ) {
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    if this.selection.borrow().has_selection() {
+                                        this.selection_menu = Some(ev.position);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
                             // Another session fades in once, as one piece.
                             .child(enter(("session", self.opened), column, 0.0)),
                     )
@@ -311,6 +316,11 @@ impl Workspace {
             Waiting::Nothing
         };
         let st = status(turn, waiting, now_ms());
+        // Once the newest turn finished cleanly, the turn itself already carries its Done state
+        // and elapsed time; hide the bottom bar so idle sessions stay uncluttered.
+        if st.tone == Tone::Done {
+            return None;
+        }
         let color: Hsla = match st.tone {
             Tone::Busy => Palette::text().into(),
             Tone::Needs => Palette::needs().into(),
@@ -521,13 +531,20 @@ impl Workspace {
             sent = sent.child(crate::elsewhere::typed_label(place, turn.asked_ms, t));
         }
         if !turn.prompt.is_empty() {
+            let sid = ("sent", index);
+            let sel = self.selection.borrow().range_for(sid);
+            let prompt_text = fading_text(&turn.prompt, &[], sel.as_ref());
+            self.selection
+                .borrow_mut()
+                .register(sid, turn.prompt.clone(), prompt_text.layout().clone());
             sent = sent.child(
                 crate::motion::pop(
                     popped,
                     div()
+                        .cursor_text()
                         .px(t.len(14.0))
                         .py(t.len(8.0))
-                        .child(turn.prompt.clone()),
+                        .child(prompt_text),
                     || div().rounded(Radius::PANEL).bg(Palette::surface()),
                 )
                 .max_w(gpui::relative(0.8)),
@@ -547,38 +564,9 @@ impl Workspace {
         }
         col = col.child(sent);
 
-        // Where it went, in plain words; the engine's own reason is in Details.
-        if let Some(route) = &turn.route {
-            if !route.reason.is_empty() {
-                let plain = route.plain(&provider_name(&route.provider));
-                let line = note_line(Some(&route.provider), plain, t);
-                let shown = self.moving.borrow_mut().fold(Piece::Route(index), true, first);
-                col = col.children(shown.map(|s| unfold(s, gap, line)));
-            }
-        }
-        // A turn that no model could finish says so once, in its card: the switch line and the
-        // engine's error note would only repeat it.
-        let carded = matches!(&turn.end, Some(TurnEnd::Failed(_) | TurnEnd::NoRoute(_)));
-        let no_route_card = matches!(&turn.end, Some(TurnEnd::NoRoute(_)))
-            && turn.switches.last().is_some_and(|s| s.to.is_none());
-        if !no_route_card {
-            if let Some(block) = self.switch_block(index, turn, t, cx) {
-                let shown = self.moving.borrow_mut().fold(Piece::Switch(index), true, first);
-                col = col.children(shown.map(|s| unfold(s, gap, block)));
-            }
-        }
-        for (k, n) in turn.notes.iter().enumerate() {
-            if carded && n.starts_with("[error]") {
-                continue;
-            }
-            let shown = self.moving.borrow_mut().fold(Piece::Note(index, k), true, first);
-            col = col.children(shown.map(|s| unfold(s, gap, note_line(None, plain_note(n), t))));
-        }
-
-        // Who's answering.
+        // Who's answering: one calm header row leading the turn, with any short routing reason
+        // inline and full routing / cache-handoff telemetry on hover (and in Details).
         let running = turn.running();
-        // A running turn counts up from when it was sent; an ended one whose length wasn't
-        // kept (saved before the engine kept it) shows none.
         let took = match turn.took_ms {
             Some(took) => Some(took),
             None if running && turn.asked_ms > 0 => Some(now_ms().saturating_sub(turn.asked_ms)),
@@ -596,17 +584,31 @@ impl Workspace {
             Some(TurnEnd::Failed(_)) => ("Failed", Palette::failed().into()),
             Some(TurnEnd::NoRoute(_)) => ("No model", Palette::failed().into()),
         };
-        let (who_id, who) = match &turn.route {
+        let (who_id, who, short_reason) = match &turn.route {
             Some(r) => (
                 r.provider.clone(),
                 format!("{} · {}", provider_name(&r.provider), r.model),
+                r.short_reason(),
             ),
-            None => (String::new(), "Choosing a model".to_owned()),
+            None => (String::new(), "Choosing a model".to_owned(), None),
         };
-        let who = div()
+        let mut meta_tip: Vec<String> = Vec::new();
+        if let Some(route) = &turn.route {
+            if !route.reason.is_empty() {
+                meta_tip.push(route.plain(&provider_name(&route.provider)));
+            }
+        }
+        for n in &turn.notes {
+            if is_switch_cost(n) {
+                meta_tip.push(plain_note(n));
+            }
+        }
+        let who_row = div()
+            .id(("turn-who", index))
             .flex()
             .items_center()
             .gap(t.len(8.0))
+            .min_w_0()
             .child(if who_id.is_empty() {
                 Icon::Auto
                     .view(t.icon(), Palette::text())
@@ -614,10 +616,23 @@ impl Workspace {
             } else {
                 icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
             })
-            .child(div().font_weight(FontWeight::MEDIUM).child(who))
+            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(who))
+            .when_some(short_reason, |d, reason| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(format!("· {reason}")),
+                )
+            })
             .when_some(took, |d, took| {
                 d.child(
                     div()
+                        .flex_none()
                         .font_family(face::MONO)
                         .text_size(t.mono())
                         .text_color(Palette::muted())
@@ -628,6 +643,7 @@ impl Workspace {
             .when(turn.end.is_some() || index + 1 < self.session.turns.len(), |d| {
                 d.child(
                     div()
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap(t.len(6.0))
@@ -636,23 +652,48 @@ impl Workspace {
                         .child(crate::ui::dot(Some(state_color)))
                         .child(state),
                 )
+            })
+            .when(!meta_tip.is_empty(), |d| {
+                d.tooltip(crate::tooltip::text(meta_tip.join("\n")))
             });
-        let shown = self.moving.borrow_mut().fold(Piece::Who(index), true, first);
-        col = col.children(shown.map(|s| unfold(s, gap, who)));
+        col = col.child(who_row);
 
-        // What the model reasoned: one line while it thinks, a closed block once it answers.
-        if !turn.reasoning.trim().is_empty() {
-            let thinking = running && turn.answer.is_empty();
-            let block = self.reasoning_block(index, turn, thinking, t, cx);
-            let shown = self.moving.borrow_mut().fold(Piece::Reasoning(index), true, first);
-            col = col.children(shown.map(|s| unfold(s, gap, block)));
+        // Failover switches and actionable engine notes sit below the speaker header.
+        let carded = matches!(&turn.end, Some(TurnEnd::Failed(_) | TurnEnd::NoRoute(_)));
+        let no_route_card = matches!(&turn.end, Some(TurnEnd::NoRoute(_)))
+            && turn.switches.last().is_some_and(|s| s.to.is_none());
+        if !no_route_card {
+            if let Some(block) = self.switch_block(index, turn, t, cx) {
+                let shown = self.moving.borrow_mut().fold(Piece::Switch(index), true, first);
+                col = col.children(shown.map(|s| unfold(s, gap, block)));
+            }
+        }
+        for (k, n) in turn.notes.iter().enumerate() {
+            if is_switch_cost(n) || (carded && n.starts_with("[error]")) {
+                continue;
+            }
+            let shown = self.moving.borrow_mut().fold(Piece::Note(index, k), true, first);
+            col = col.children(shown.map(|s| unfold(s, gap, note_line(None, plain_note(n), t))));
         }
 
-        // Steps.
-        if !turn.steps.is_empty() {
-            let steps = self.steps_box(index, turn, t, cx);
-            let shown = self.moving.borrow_mut().fold(Piece::Steps(index), true, first);
-            col = col.children(shown.map(|s| unfold(s, gap, steps)));
+        // Reasoning and steps grouped tightly so they read as one work area rather than loose lines.
+        let has_reasoning = !turn.reasoning.trim().is_empty();
+        let has_steps = !turn.steps.is_empty();
+        if has_reasoning || has_steps {
+            let work_gap = t.len(6.0);
+            let mut work = div().flex().flex_col().min_w_0().gap(work_gap);
+            if has_reasoning {
+                let thinking = running && turn.answer.is_empty();
+                let block = self.reasoning_block(index, turn, thinking, t, cx);
+                let shown = self.moving.borrow_mut().fold(Piece::Reasoning(index), true, first);
+                work = work.children(shown.map(|s| unfold(s, work_gap, block)));
+            }
+            if has_steps {
+                let steps = self.steps_box(index, turn, t, cx);
+                let shown = self.moving.borrow_mut().fold(Piece::Steps(index), true, first);
+                work = work.children(shown.map(|s| unfold(s, work_gap, steps)));
+            }
+            col = col.child(work);
         }
 
         // The answer, shown a little more each frame while it comes in.
@@ -694,7 +735,7 @@ impl Workspace {
         match &turn.end {
             Some(TurnEnd::Failed(why)) => {
                 col = col.child(
-                    problem_box("The turn stopped with an error", why, t)
+                    self.problem_box(index, "The turn stopped with an error", why, t)
                         .when(last, |d| d.child(self.problem_actions(false, undo, t, cx))),
                 )
             }
@@ -720,7 +761,7 @@ impl Workspace {
                     words
                 };
                 col = col.child(
-                    problem_box(title, &why, t)
+                    self.problem_box(index, title, &why, t)
                         .children(self.failed_list(&failed, t))
                         .when(last, |d| d.child(self.problem_actions(true, undo, t, cx))),
                 )
@@ -733,11 +774,9 @@ impl Workspace {
                         .child("You stopped this turn."),
                 )
             }
-            // Under the answer once all of it shows.
+            // Under the answer once all of it shows (no unfold height-clipping so Copy never shifts layout).
             Some(TurnEnd::Done) if !revealing => {
-                let footer = self.turn_footer(index, turn, last && undo, t, cx);
-                let shown = self.moving.borrow_mut().fold(Piece::Footer(index), true, first);
-                col = col.children(shown.map(|s| unfold(s, gap, footer)));
+                col = col.child(self.turn_footer(index, turn, last && undo, t, cx));
             }
             _ => {}
         }
@@ -894,7 +933,8 @@ impl Workspace {
             .pt(t.len(6.0))
             .pl(t.icon() + t.len(6.0))
             .text_color(Palette::muted());
-        for (title, text) in crate::reasoning::paragraphs(reasoning) {
+        for (pi, (title, text)) in crate::reasoning::paragraphs(reasoning).into_iter().enumerate() {
+            let base = index.saturating_mul(10_000).saturating_add(pi * 2);
             body = body.child(
                 div()
                     .flex()
@@ -902,12 +942,19 @@ impl Workspace {
                     .when_some(title, |d, title| {
                         d.child(
                             div()
+                                .cursor_text()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(Palette::text2())
-                                .child(title),
+                                .child(self.selectable_text(("reason", base), &title)),
                         )
                     })
-                    .when(!text.is_empty(), |d| d.child(text)),
+                    .when(!text.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .cursor_text()
+                                .child(self.selectable_text(("reason", base + 1), &text)),
+                        )
+                    }),
             );
         }
         block.child(unfold(shown, px(0.0), body))
@@ -922,6 +969,8 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(t.len(8.0))
+            .px(t.len(8.0))
+            .pt(t.len(2.0))
             .text_size(t.small())
             .text_color(Palette::text2())
             .child(self.steps_line(index, turn, t));
@@ -963,9 +1012,10 @@ impl Workspace {
             );
         }
         let first = self.first(index);
+        let row_gap = t.len(4.0);
         let mut rows = div().flex().flex_col();
         // Rows carry the space between them, so it opens and closes with them.
-        let spaced = |row: gpui::AnyElement| div().flex().flex_col().pt(t.len(2.0)).child(row);
+        let spaced = |row: gpui::AnyElement| div().flex().flex_col().pt(row_gap).child(row);
         let shown = self.moving.borrow_mut().fold(
             Piece::FoldedSteps(index),
             fold.folded > 0,
@@ -1018,8 +1068,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(t.len(8.0))
-            .p(t.len(14.0))
-            .rounded(Radius::PANEL)
+            .p(t.len(10.0))
+            .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well())
@@ -1150,8 +1200,115 @@ impl Workspace {
         if shown.is_none() && opens == StepOpens::Output {
             self.moving.borrow_mut().starts_closed(piece);
         }
-        view.children(shown.map(|s| unfold(s, px(0.0), step_rest(step, moved_past, t))))
-            .children(step_tail(step, moved_past, open, t))
+        view.children(shown.map(|s| {
+            unfold(s, px(0.0), self.step_rest(index, i, step, moved_past, t))
+        }))
+        .children(self.step_tail(index, i, step, moved_past, open, t))
+    }
+
+    /// Plain text registered for mouse selection across the conversation.
+    fn selectable_text(&self, id: (&'static str, usize), text: &str) -> StyledText {
+        let sel = self.selection.borrow().range_for(id);
+        let styled = fading_text(text, &[], sel.as_ref());
+        self.selection
+            .borrow_mut()
+            .register(id, text.to_owned(), styled.layout().clone());
+        styled
+    }
+
+    /// What an opened step adds above its tail: the whole command when the row cuts it, then the
+    /// output's earlier lines.
+    fn step_rest(
+        &self,
+        turn_index: usize,
+        step_index: usize,
+        step: &Step,
+        moved_past: bool,
+        t: Type,
+    ) -> Div {
+        let (_, command) = step_words(&step.label);
+        let mut lines = failure_lines(&step.output, usize::MAX);
+        lines.truncate(lines.len().saturating_sub(tail_shown(step, moved_past)));
+        let base = (turn_index * 1_000 + step_index) * 1_000;
+        under_step(t)
+            .pb(t.len(4.0))
+            .when(command.chars().count() > LONG_COMMAND, |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .cursor_text()
+                        .pb(t.len(4.0))
+                        .text_color(Palette::text2())
+                        .child(self.selectable_text(("step-cmd", base), &command)),
+                )
+            })
+            .children(lines.into_iter().enumerate().map(|(li, line)| {
+                div().min_w_0().cursor_text().child(
+                    self.selectable_text(("step-out", base + 1 + li), &line),
+                )
+            }))
+    }
+
+    /// The last lines of a failed step's output, always in view under its row, the last one in
+    /// red until the turn moves past the step; nothing for any other step.
+    fn step_tail(
+        &self,
+        turn_index: usize,
+        step_index: usize,
+        step: &Step,
+        moved_past: bool,
+        open: bool,
+        t: Type,
+    ) -> Option<Div> {
+        let lines = failure_lines(&step.output, tail_shown(step, moved_past));
+        let last = lines.len().checked_sub(1)?;
+        let base = (turn_index * 1_000 + step_index) * 16;
+        Some(
+            under_step(t)
+                .pb(t.len(4.0))
+                .children(lines.into_iter().enumerate().map(|(i, line)| {
+                    div()
+                        .min_w_0()
+                        .cursor_text()
+                        .when(!open, |d| d.truncate())
+                        .when(i == last && !moved_past, |d| {
+                            d.text_color(Palette::failed())
+                        })
+                        .child(self.selectable_text(("step-tail", base + i), &line))
+                })),
+        )
+    }
+
+    fn problem_box(&self, index: usize, title: &str, why: &str, t: Type) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.len(4.0))
+            .p(t.len(14.0))
+            .rounded(Radius::PANEL)
+            .border_1()
+            .border_color(Palette::failed_line())
+            .bg(Palette::removed_wash())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.len(8.0))
+                    .cursor_text()
+                    .text_color(Palette::failed())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(Icon::Failed.view(t.icon(), Palette::failed()))
+                    .child(self.selectable_text(("err-title", index), title)),
+            )
+            .when(!why.trim().is_empty(), |d| {
+                d.child(
+                    div()
+                        .cursor_text()
+                        .text_size(t.small())
+                        .text_color(Palette::text2())
+                        .child(self.selectable_text(("err-why", index), why)),
+                )
+            })
     }
 }
 
@@ -1231,8 +1388,11 @@ fn step_line(
     div()
         .flex()
         .items_center()
-        .gap(t.len(10.0))
-        .min_h(t.len(28.0))
+        .gap(t.len(8.0))
+        .min_h(t.len(30.0))
+        .px(t.len(8.0))
+        .py(t.len(4.0))
+        .rounded(Radius::ROW)
         .child(
             div()
                 .flex()
@@ -1241,21 +1401,23 @@ fn step_line(
                 .w(t.icon())
                 .child(mark),
         )
-        .child(
-            div()
-                .flex_none()
-                .w(t.len(STEP_NUMBER_WIDTH))
-                .font_family(face::MONO)
-                .text_size(t.mono())
-                .text_color(Palette::faint())
-                .child(number),
-        )
+        .when(!number.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .w(t.len(STEP_NUMBER_WIDTH))
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .text_color(Palette::faint())
+                    .child(number),
+            )
+        })
         .child(div().flex_1().min_w_0().child(body))
         .children(trailing)
 }
 
 /// The number column's width, at the default text size.
-const STEP_NUMBER_WIDTH: f32 = 28.0;
+const STEP_NUMBER_WIDTH: f32 = 24.0;
 
 /// What a click on a step row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1337,51 +1499,15 @@ fn under_step(t: Type) -> Div {
     div()
         .flex()
         .flex_col()
-        .ml(t.icon() + t.len(10.0) * 2.0 + t.len(STEP_NUMBER_WIDTH))
+        .gap(t.len(2.0))
+        .ml(t.icon() + t.len(8.0) * 3.0 + t.len(STEP_NUMBER_WIDTH))
+        .mr(t.len(8.0))
+        .pt(t.len(2.0))
+        .pb(t.len(4.0))
         .min_w_0()
         .font_family(face::MONO)
         .text_size(t.mono())
         .text_color(Palette::muted())
-}
-
-/// What an opened step adds above its tail: the whole command when the row cuts it, then the
-/// output's earlier lines.
-fn step_rest(step: &Step, moved_past: bool, t: Type) -> Div {
-    let (_, command) = step_words(&step.label);
-    let mut lines = failure_lines(&step.output, usize::MAX);
-    lines.truncate(lines.len().saturating_sub(tail_shown(step, moved_past)));
-    under_step(t)
-        .pb(t.len(4.0))
-        .when(command.chars().count() > LONG_COMMAND, |d| {
-            d.child(
-                div()
-                    .min_w_0()
-                    .pb(t.len(4.0))
-                    .text_color(Palette::text2())
-                    .child(command),
-            )
-        })
-        .children(lines.into_iter().map(|line| div().min_w_0().child(line)))
-}
-
-/// The last lines of a failed step's output, always in view under its row, the last one in red
-/// until the turn moves past the step; nothing for any other step.
-fn step_tail(step: &Step, moved_past: bool, open: bool, t: Type) -> Option<Div> {
-    let lines = failure_lines(&step.output, tail_shown(step, moved_past));
-    let last = lines.len().checked_sub(1)?;
-    Some(
-        under_step(t)
-            .pb(t.len(4.0))
-            .children(lines.into_iter().enumerate().map(|(i, line)| {
-                div()
-                    .min_w_0()
-                    .when(!open, |d| d.truncate())
-                    .when(i == last && !moved_past, |d| {
-                        d.text_color(Palette::failed())
-                    })
-                    .child(line)
-            })),
-    )
 }
 
 /// The last `n` lines of a failed step's output worth reading: blank lines and the runner's own
@@ -1601,36 +1727,6 @@ fn plain(why: &str) -> String {
     why.strip_prefix("[error] ").unwrap_or(why).to_owned()
 }
 
-fn problem_box(title: &str, why: &str, t: Type) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(t.len(4.0))
-        .p(t.len(14.0))
-        .rounded(Radius::PANEL)
-        .border_1()
-        .border_color(Palette::failed_line())
-        .bg(Palette::removed_wash())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.len(8.0))
-                .text_color(Palette::failed())
-                .font_weight(FontWeight::MEDIUM)
-                .child(Icon::Failed.view(t.icon(), Palette::failed()))
-                .child(title.to_owned()),
-        )
-        .when(!why.trim().is_empty(), |d| {
-            d.child(
-                div()
-                    .text_size(t.small())
-                    .text_color(Palette::text2())
-                    .child(why.to_owned()),
-            )
-        })
-}
-
 /// A file's chip: its icon, path and +/- counts; the whole path in a tooltip when cut.
 pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
@@ -1660,7 +1756,7 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
 /// block follows the words as they come in, since one hopping along a line many times a second
 /// reads as flicker.
 pub(crate) fn styled(line: &Line) -> StyledText {
-    styled_link(line, &[], None)
+    styled_link(line, &[], None, None)
 }
 
 thread_local! {
@@ -1684,23 +1780,50 @@ fn fade(style: &mut HighlightStyle, shows: f32) {
     }
 }
 
-/// Text that comes in without marks, as code does, its newest words fading in.
-fn fading_text(text: &str, fading: &[(std::ops::Range<usize>, f32)]) -> StyledText {
-    StyledText::new(SharedString::from(text.to_owned())).with_highlights(fading.iter().map(
-        |(stretch, shows)| {
-            let mut style = HighlightStyle::default();
+/// Text that comes in without marks, as code or a sent prompt does, with optional fade-in and
+/// selection highlight.
+fn fading_text(
+    text: &str,
+    fading: &[(std::ops::Range<usize>, f32)],
+    selected: Option<&std::ops::Range<usize>>,
+) -> StyledText {
+    let mut edges: Vec<usize> = fading
+        .iter()
+        .flat_map(|(r, _)| [r.start, r.end])
+        .chain(selected.into_iter().flat_map(|r| [r.start, r.end]))
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut highlights = Vec::new();
+    for pair in edges.windows(2) {
+        let piece = pair[0]..pair[1];
+        let mut style = HighlightStyle::default();
+        let mut covered = false;
+        if let Some((_, shows)) = fading
+            .iter()
+            .find(|(r, _)| r.start <= piece.start && piece.end <= r.end)
+        {
             fade(&mut style, *shows);
-            (stretch.clone(), style)
-        },
-    ))
+            covered = true;
+        }
+        if selected.is_some_and(|r| r.start <= piece.start && piece.end <= r.end) {
+            style.background_color = Some(Palette::selection());
+            covered = true;
+        }
+        if covered {
+            highlights.push((piece, style));
+        }
+    }
+    StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights)
 }
 
-/// [`styled`], with the stretches in `fading` showing as much as they say, and the link at `hot` (its place among the line's links) underlined in the
-/// text colour, as a link under the pointer is.
+/// [`styled`], with the stretches in `fading` showing as much as they say, the link at `hot`
+/// underlined, and any selected range highlighted.
 fn styled_link(
     line: &Line,
     fading: &[(std::ops::Range<usize>, f32)],
     hot: Option<usize>,
+    selected: Option<&std::ops::Range<usize>>,
 ) -> StyledText {
     let hot = hot.and_then(|i| line.links.get(i)).map(|(r, _)| r.clone());
     let text = line.text.clone();
@@ -1711,6 +1834,7 @@ fn styled_link(
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
         .chain(fading.iter().flat_map(|(r, _)| [r.start, r.end]))
+        .chain(selected.into_iter().flat_map(|r| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
     edges.dedup();
@@ -1761,6 +1885,10 @@ fn styled_link(
             fade(&mut style, *shows);
             covered = true;
         }
+        if selected.is_some_and(|r| r.start <= piece.start && piece.end <= r.end) {
+            style.background_color = Some(Palette::selection());
+            covered = true;
+        }
         if covered {
             highlights.push((piece, style));
         }
@@ -1793,14 +1921,22 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let sel = self.selection.borrow().range_for(id);
         if line.links.is_empty() && line.pictures.is_empty() {
-            return styled_link(line, &fading, None).into_any_element();
+            let text = styled_link(line, &fading, None, sel.as_ref());
+            self.selection
+                .borrow_mut()
+                .register(id, line.text.clone(), text.layout().clone());
+            return div().min_w_0().cursor_text().child(text).into_any_element();
         }
         let hot = HOVERED_LINK
             .with(std::cell::Cell::get)
             .filter(|(name, at, _)| (*name, *at) == id)
             .map(|(_, _, link)| link);
-        let text = styled_link(line, &fading, hot);
+        let text = styled_link(line, &fading, hot, sel.as_ref());
+        self.selection
+            .borrow_mut()
+            .register(id, line.text.clone(), text.layout().clone());
         let spans: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
         let ranges: Vec<_> = line
             .links
@@ -1811,16 +1947,24 @@ impl Workspace {
         let urls: Vec<String> = line.links.iter().map(|(_, u)| u.clone()).collect();
         let me = cx.entity().downgrade();
         let text = gpui::InteractiveText::new(id, text)
-            .on_click(ranges, move |ix, _, cx| match urls.get(ix) {
-                Some(url) => cx.open_url(url),
-                None => {
-                    let key = (id.0, id.1, ix - urls.len());
-                    let _ = me.update(cx, |this, cx| {
-                        if !this.open_pictures.remove(&key) {
-                            this.open_pictures.insert(key);
-                        }
-                        cx.notify();
-                    });
+            .on_click(ranges, move |ix, _, cx| {
+                let dragged = me
+                    .read_with(cx, |this, _| this.selection.borrow().just_dragged())
+                    .unwrap_or(false);
+                if dragged {
+                    return;
+                }
+                match urls.get(ix) {
+                    Some(url) => cx.open_url(url),
+                    None => {
+                        let key = (id.0, id.1, ix - urls.len());
+                        let _ = me.update(cx, |this, cx| {
+                            if !this.open_pictures.remove(&key) {
+                                this.open_pictures.insert(key);
+                            }
+                            cx.notify();
+                        });
+                    }
                 }
             })
             .on_hover(move |at, _, window, _| {
@@ -2034,12 +2178,18 @@ impl Workspace {
                     } else {
                         Vec::new()
                     };
+                    let sel = self.selection.borrow().range_for(on);
+                    let code_el = fading_text(code, &fading, sel.as_ref());
+                    self.selection
+                        .borrow_mut()
+                        .register(on, code.to_owned(), code_el.layout().clone());
                     div().min_w_0().child(
                         div()
                             .id(on)
                             .on_hover(Self::pointer_on(on, cx))
                             .relative()
                             .min_w_0()
+                            .cursor_text()
                             .opacity(shows)
                             .px(t.len(14.0))
                             .py(t.len(10.0))
@@ -2050,7 +2200,7 @@ impl Workspace {
                             .font_family(face::MONO)
                             .text_size(t.mono())
                             .text_color(Palette::text2())
-                            .child(fading_text(code, &fading))
+                            .child(code_el)
                             .child(
                                 div()
                                     .absolute()

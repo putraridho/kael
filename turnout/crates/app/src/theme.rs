@@ -97,10 +97,10 @@ impl Palette {
         lit(Self::text2(), Self::text(), light)
     }
     pub fn muted() -> Rgba {
-        pick(0x007C_766B, 0x0085_7E73)
+        pick(0x0092_8C81, 0x006F_695F)
     }
     pub fn faint() -> Rgba {
-        pick(0x0062_5D54, 0x00A8_A196)
+        pick(0x007A_746A, 0x008C_857A)
     }
     pub fn needs() -> Rgba {
         pick(0x00D9_A441, 0x00B0_7A12)
@@ -141,19 +141,27 @@ impl Palette {
         pick(0x0018_181B, 0x00F2_EFE9)
     }
     pub fn surface() -> Rgba {
-        pick(0x0020_2023, 0x00FB_FAF7)
+        pick(0x0026_262B, 0x00FB_FAF7)
     }
     pub fn raised() -> Rgba {
-        pick(0x0026_2529, 0x00FF_FFFF)
+        pick(0x002E_2E34, 0x00FF_FFFF)
     }
     pub fn hover() -> Rgba {
-        pick(0x002E_2D31, 0x00E8_E4DC)
+        pick(0x0036_353B, 0x00E8_E4DC)
     }
     pub fn line() -> Rgba {
-        pick(0x002C_2B28, 0x00E3_DFD6)
+        pick(0x0034_3338, 0x00E3_DFD6)
     }
     pub fn line_strong() -> Rgba {
-        pick(0x003A_3833, 0x00D2_CCC0)
+        pick(0x0046_444A, 0x00D2_CCC0)
+    }
+    /// The highlight behind text selected in the conversation.
+    pub fn selection() -> Hsla {
+        if LIGHT.load(Ordering::Relaxed) {
+            hsla(213.0 / 360.0, 0.88, 0.56, 0.24)
+        } else {
+            hsla(213.0 / 360.0, 0.78, 0.54, 0.34)
+        }
     }
     /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
     /// on the dark palette, where a light one would not show.

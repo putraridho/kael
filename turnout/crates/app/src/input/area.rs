@@ -1091,7 +1091,9 @@ impl Render for TextArea {
                 a.step(w, cx, |l| l.select_to(l.text().len()))
             }))
             .on_action(cx.listener(|a, _: &Copy, _, cx| {
-                a.copy_selection(cx);
+                if !a.copy_selection(cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|a, _: &Cut, w, cx| {
                 if a.copy_selection(cx) {
