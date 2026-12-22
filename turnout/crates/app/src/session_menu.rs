@@ -204,7 +204,7 @@ impl Workspace {
                         this.session.reasoning = !this.session.reasoning;
                         this.flipped_reasoning.clear();
                         this.menu = Some(Menu::Session);
-                        this.keep_steer();
+                        this.keep_steer(cx);
                         cx.notify();
                     })),
             )
@@ -302,7 +302,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.session.check = choice.clone();
                         this.menu = Some(Menu::Session);
-                        this.keep_steer();
+                        this.keep_steer(cx);
                         cx.notify();
                     })),
             );

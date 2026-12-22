@@ -3,7 +3,7 @@
 use gpui::{Keystroke, Result};
 use turnout_core::application::{Command, Provider, Steer, Update};
 use turnout_core::domain::asks::Approval;
-use turnout_core::domain::session::{Mode, Pick};
+use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::domain::steer_menu::Spot;
 use turnout_core::domain::transcript::{TurnEnd, TurnEvent};
 
@@ -271,5 +271,90 @@ fn a_card_is_left_scrolled_where_it_was_and_the_page_keys_move_it_first() -> Res
     w.click(w.row("One")?);
     w.pass(200);
     assert_eq!(at(&w)?, read_to);
+    Ok(())
+}
+
+/// One, Two and enough others to have the window let go of the ones opened first.
+fn many(file: &std::path::Path) -> Result<Tried> {
+    let more = (0..16).map(|i| chat(&format!("Other {i}"), "/w/others", 10 + i, turns(1, "a")));
+    let two = ["One", "Two"].map(|title| chat(title, "/w/repo", 5, turns(1, "a")));
+    let w = Tried::with(two.into_iter().chain(more).collect())?;
+    w.look(|w, _, _| w.chats.choices = crate::choices::Choices::new(Some(file.to_owned())))?;
+    Ok(w)
+}
+
+fn goes_to(w: &Tried, title: &str) -> Result<()> {
+    let folder = if title.starts_with("Other") { "/w/others" } else { "/w/repo" };
+    w.look(|w, _, cx| w.open(folder.into(), Some(title.into()), cx))?;
+    w.settle();
+    assert_eq!(w.on_screen()?, title);
+    Ok(())
+}
+
+/// Opens so many other chats that `title` is let go of.
+fn lets_go_of(w: &Tried, title: &str) -> Result<()> {
+    for i in 0..16 {
+        goes_to(w, &format!("Other {i}"))?;
+    }
+    assert!(w.look(|w, _, _| w.chat_of(title))?.is_none(), "{title} is still held");
+    Ok(())
+}
+
+#[test]
+fn a_chat_let_go_of_or_opened_after_a_restart_has_its_own_choices() -> Result<()> {
+    let folder = std::env::temp_dir().join(format!("turnout-own-choices-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let file = folder.join("chats.json");
+    let w = many(&file)?;
+    goes_to(&w, "One")?;
+    picks(&w, Mode::Ask)?;
+    w.look(|w, _, cx| {
+        w.session.effort = Effort::High;
+        w.keep_steer(cx);
+    })?;
+    goes_to(&w, "Two")?;
+    assert_eq!(mode(&w)?, Mode::Ask, "nothing was ever picked in it");
+    picks(&w, Mode::Auto)?;
+    lets_go_of(&w, "One")?;
+    assert_eq!(mode(&w)?, Mode::Auto, "opened for the first time after that pick");
+    goes_to(&w, "One")?;
+    assert_eq!(w.look(|w, _, _| (w.session.mode, w.session.effort))?, (Mode::Ask, Effort::High));
+
+    // Compacted, it goes on under another key; the chat before it is still there.
+    let one = w.newest_engine();
+    w.says(one, Update::Compacted { turns: 1 });
+    picks(&w, Mode::Plan)?;
+    runs(&w, one)?;
+    w.says(one, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
+    w.saved.chats().push(chat("One again", "/w/repo", 0, turns(1, "a")));
+    w.says(one, Update::Saved("One again".into()));
+    // The window closes with all of it on its way, and another opens.
+    w.look(|w, _, cx| drop(w.stop_all(cx)))?;
+    drop(w);
+    let w = many(&file)?;
+    w.saved.chats().push(chat("One again", "/w/repo", 0, turns(1, "a")));
+    picks(&w, Mode::Auto)?;
+    for (title, own) in [("One", Mode::Ask), ("One again", Mode::Plan), ("Two", Mode::Auto)] {
+        w.look(|w, _, cx| w.open("/w/repo".into(), Some(title.into()), cx))?;
+        w.settle();
+        assert_eq!(mode(&w)?, own, "{title}");
+    }
+
+    // A window beside this one.
+    let beside = many(&file)?;
+    goes_to(&beside, "One")?;
+    picks(&beside, Mode::Edit)?;
+    lets_go_of(&w, "One")?;
+    goes_to(&w, "One")?;
+    assert_eq!(mode(&w)?, Mode::Edit, "the last one picked for it, wherever that was");
+
+    w.look(|w, window, cx| {
+        w.ask_delete(&["One".to_owned()], window, cx);
+        w.delete_chats(window, cx);
+    })?;
+    w.settle();
+    let left = std::fs::read_to_string(&file)?;
+    assert!(!left.contains("\"One\"") && left.contains("\"One again\""), "{left}");
+    let _ = std::fs::remove_dir_all(&folder);
     Ok(())
 }

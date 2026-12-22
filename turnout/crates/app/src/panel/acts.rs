@@ -213,13 +213,11 @@ impl Workspace {
         self.write_store(
             move |store| store.delete(&keys),
             move |this, did, cx| match did {
-                Ok(_) => this.say(
-                    Bar::Done {
-                        text: done.done("Deleted"),
-                        undo: None,
-                    },
-                    cx,
-                ),
+                Ok(_) => {
+                    this.forget_choices(&done.ready, cx);
+                    let text = done.done("Deleted");
+                    this.say(Bar::Done { text, undo: None }, cx);
+                }
                 Err(e) => this.couldnt("delete", &e, cx),
             },
             cx,

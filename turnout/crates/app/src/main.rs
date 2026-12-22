@@ -7,6 +7,7 @@ mod card_body;
 mod card_keys;
 mod changes;
 mod chats;
+mod choices;
 mod commands;
 mod composer;
 mod conversation;

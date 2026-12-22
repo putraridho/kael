@@ -22,6 +22,7 @@ use turnout_core::domain::session::Session;
 use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
+use crate::choices::Choices;
 use crate::drafts::{Drafts, Slot};
 use crate::reading::{Left, Spot};
 use crate::transcript::goal::Goal;
@@ -33,7 +34,7 @@ pub(crate) type StartEngine =
     Rc<dyn Fn() -> (Box<dyn EnginePort>, UnboundedReceiver<Update>)>;
 
 /// How many chats nobody waits for stay loaded behind the one on screen. The one longest ago on
-/// screen goes first; its turns are in the store, and its draft and place are kept.
+/// screen goes first; its turns are in the store, and its draft, place and choices are kept.
 const KEPT_READY: usize = 12;
 
 /// How long a press on a saved chat waits for its turns to be read before it draws anything.
@@ -164,6 +165,8 @@ pub(crate) struct Chats {
     kept: Option<Steer>,
     /// How many of these the window has sent to be kept.
     keeps: u64,
+    /// Those of each saved chat.
+    pub(crate) choices: Choices,
     opening: Option<Opening>,
     /// Counts up for each new chat and each time one leaves the screen.
     count: u64,
@@ -180,6 +183,7 @@ impl Chats {
             typed: None,
             kept: None,
             keeps: 0,
+            choices: Choices::usual(),
             opening: None,
             count: 0,
         }
@@ -428,9 +432,11 @@ impl Workspace {
             Some(goal) => Some(goal.back_to()),
             None => self.reading.back_to(&key).map(BackTo::Asked),
         };
-        let read = cx
-            .background_executor()
-            .spawn(async move { history.open(&saved, back_to) });
+        let choices = self.chats.choices.file();
+        let read = cx.background_executor().spawn(async move {
+            let opened = history.open(&saved, back_to)?;
+            Some((opened, crate::choices::on_file(choices.as_deref(), &saved)))
+        });
         let slow = match cx.foreground_executor().block_with_timeout(READ_AT_ONCE, read) {
             Ok(found) => return self.show_read(folder, key, found, goal, cx),
             Err(slow) => slow,
@@ -452,13 +458,13 @@ impl Workspace {
         &mut self,
         folder: String,
         key: String,
-        found: Option<Opened>,
+        found: Option<(Opened, Option<Steer>)>,
         goal: Option<Goal>,
         cx: &mut Context<Self>,
     ) {
         match found {
-            Some(opened) => {
-                self.open_chat(folder, Some((key, opened)), cx);
+            Some((opened, choices)) => {
+                self.open_chat(folder, Some((key, opened, choices)), cx);
                 self.centre = Centre::Conversation;
                 if let Some(goal) = goal {
                     self.seek(goal, cx);
@@ -471,11 +477,12 @@ impl Workspace {
         }
     }
 
-    /// Loads a chat and puts it on screen: its engine starts behind it.
+    /// Loads a chat and puts it on screen: its engine starts behind it. A `saved` one comes with
+    /// its key and the choices on file for it.
     fn open_chat(
         &mut self,
         folder: String,
-        saved: Option<(String, Opened)>,
+        saved: Option<(String, Opened, Option<Steer>)>,
         cx: &mut Context<Self>,
     ) {
         let left = self.load_chat(folder, saved, cx);
@@ -486,12 +493,14 @@ impl Workspace {
     fn load_chat(
         &mut self,
         folder: String,
-        saved: Option<(String, Opened)>,
+        saved: Option<(String, Opened, Option<Steer>)>,
         cx: &mut Context<Self>,
     ) -> Chat {
-        let resume = saved.as_ref().map(|(key, _)| key.clone());
+        let resume = saved.as_ref().map(|(key, ..)| key.clone());
+        let mut own = None;
         let (mut session, shown, older) = match saved {
-            Some((key, Opened { conversation, older })) => {
+            Some((key, Opened { conversation, older }, on_file)) => {
+                own = self.chats.choices.opens(&key, on_file);
                 let shown = conversation.logged;
                 let session = Session::reopened(Some(key), folder.clone(), conversation);
                 (session, shown, older)
@@ -499,7 +508,9 @@ impl Workspace {
             None => (Session::new(folder.clone()), 0, None),
         };
         session.starting = true;
-        steer(&mut session, self.chats.kept.clone().unwrap_or_else(|| self.steer()));
+        let known = own.is_some() || self.chats.kept.is_some();
+        let last = || self.chats.kept.clone().unwrap_or_else(|| self.steer());
+        steer(&mut session, own.unwrap_or_else(last));
         let id = ChatId(self.chats.next());
         let (host, updates) = (self.chats.start)();
         host.send(Command::Open {
@@ -521,7 +532,12 @@ impl Workspace {
         chat.touched = true;
         chat.left = resume.as_deref().and_then(|key| self.reading.take(key));
         (chat.draft, chat.attachments) = self.drafts.take(&Slot::of(resume.as_deref(), &folder));
-        self.go_to(chat, cx)
+        let left = self.go_to(chat, cx);
+        // From here on they are its own, whatever is picked in other chats.
+        if known {
+            self.keep_choices(false, cx);
+        }
+        left
     }
 
     /// The turns before the ones the chat in the window's fields opened with were read: they go
@@ -750,17 +766,26 @@ impl Workspace {
     /// Takes in the mode, model, effort and helpers something else kept: what the next new chat
     /// starts with. A chat with turns keeps the ones it was given. A choice made here since the
     /// `keeps`th, in whichever chat, wins, on the screen as in what is kept.
-    pub(crate) fn take_steer(&mut self, kept: Steer, keeps: u64) {
+    ///
+    /// The first news of all is also for the chats opened before it, unless they have their own.
+    pub(crate) fn take_steer(&mut self, kept: Steer, keeps: u64, cx: &mut Context<Self>) {
         if keeps != self.chats.keeps || self.chats.kept.as_ref() == Some(&kept) {
             return;
         }
+        let first = self.chats.kept.is_none();
+        let choices = &mut self.chats.choices;
         let behind = self.chats.behind.iter_mut().map(|c| &mut c.session);
         for session in std::iter::once(&mut self.session).chain(behind) {
-            if session.turns.is_empty() {
+            let own = session.key.as_deref().is_some_and(|key| choices.knows(key));
+            if session.turns.is_empty() || (first && !own) {
                 steer(session, kept.clone());
+                if let Some(key) = &session.key {
+                    choices.set(key, kept.clone());
+                }
             }
         }
         self.chats.kept = Some(kept);
+        self.write_choices(cx);
     }
 
     /// Puts back the files the last turn changed, unless a turn runs that could lose by it. A
@@ -801,6 +826,7 @@ impl Workspace {
         }
         let stops = !running.is_empty();
         self.finish_writes(cx);
+        self.finish_choices(cx);
         let wait = stops.then(|| {
             cx.background_executor()
                 .timer(Duration::from_millis(180))

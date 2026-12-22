@@ -358,7 +358,7 @@ impl Workspace {
                 None => return,
             },
         }
-        self.keep_steer();
+        self.keep_steer(cx);
         cx.notify();
     }
 

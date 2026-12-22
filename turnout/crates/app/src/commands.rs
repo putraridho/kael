@@ -264,7 +264,7 @@ impl Workspace {
             Action::Effort => self.open_effort_menu(window, cx),
             Action::Orchestrate => {
                 self.session.orchestrate = !self.session.orchestrate;
-                self.keep_steer();
+                self.keep_steer(cx);
                 self.notice = Some(if self.session.orchestrate {
                     "Helpers are on for the next turn.".into()
                 } else {

@@ -616,6 +616,7 @@ impl Workspace {
             Update::Saved(key) => {
                 let first = self.session.key.is_none();
                 self.session.key = Some(key);
+                self.keep_choices(false, cx);
                 if first {
                     let title = self.session.title.clone();
                     self.host.send(Command::Rename(title));
@@ -627,7 +628,7 @@ impl Workspace {
                     self.steer_loaded();
                 }
             }
-            Update::Steer { steer, keeps } => self.take_steer(steer, keeps),
+            Update::Steer { steer, keeps } => self.take_steer(steer, keeps, cx),
             Update::Plans(p) => self.plans = p,
             Update::Models(m) => {
                 if std::mem::replace(&mut self.models, m).is_empty() {
@@ -987,11 +988,13 @@ impl Workspace {
         }
     }
 
-    /// Keep the mode, model, effort and helpers for the next session here and in jev-code.
-    pub(crate) fn keep_steer(&mut self) {
+    /// Keep the mode, model, effort and helpers for this chat, and for the next new one here and
+    /// in jev-code.
+    pub(crate) fn keep_steer(&mut self, cx: &mut Context<Self>) {
         let steer = self.steer();
         let keeps = self.chats.keep(steer.clone());
         self.host.send(Command::Keep { steer, keeps });
+        self.keep_choices(true, cx);
     }
 
     /// Asks the agent to commit or open a pull request, with jev-code's own prompts.

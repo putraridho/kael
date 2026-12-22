@@ -259,7 +259,7 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.session.mode = mode;
-                        this.keep_steer();
+                        this.keep_steer(cx);
                         cx.notify();
                     })),
             );
