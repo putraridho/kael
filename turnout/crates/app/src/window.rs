@@ -380,7 +380,7 @@ impl Workspace {
                 window,
                 |this, _, event: &FieldEvent, window, cx| match event {
                     FieldEvent::Submit => this.submit(window, cx),
-                    FieldEvent::Escape => this.stop(cx),
+                    FieldEvent::Escape => this.esc_or_stop(cx),
                     FieldEvent::Files => {
                         let files = this.composer.update(cx, |c, _| c.take_files());
                         this.attach_paths(files, cx);
@@ -1199,15 +1199,10 @@ impl Workspace {
         }
     }
 
-    /// Esc or Stop: ends the running turn.
-    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.selection_menu.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.selection.borrow_mut().clear() {
-            self.selection_pointer = None;
-            cx.notify();
+    /// Esc in the composer or the conversation: closes what is open over it, then lets go of the
+    /// selected text, and only then ends the running turn.
+    fn esc_or_stop(&mut self, cx: &mut Context<Self>) {
+        if self.leave_selection(cx) {
             return;
         }
         if self.commands(cx).is_some() {
@@ -1218,6 +1213,24 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.stop(cx);
+    }
+
+    /// Closes the selection's menu, or lets go of the text selected in the conversation. Returns
+    /// whether there was either to see.
+    fn leave_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let left = self.selection_menu.take().is_some() || {
+            self.selection_pointer = None;
+            self.selection.borrow_mut().clear()
+        };
+        if left {
+            cx.notify();
+        }
+        left
+    }
+
+    /// The Stop button: ends the running turn at once, whatever is selected or open.
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.session.busy() {
             // Nothing more of the answer shows after Stop: it ends where the screen got to.
             let last = self.session.turns.len().checked_sub(1);
@@ -1539,13 +1552,7 @@ impl Workspace {
     }
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection_menu.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.selection.borrow_mut().clear() {
-            self.selection_pointer = None;
-            cx.notify();
+        if self.leave_selection(cx) {
             return;
         }
         // The window's Esc outranks the fields' own, so a rename is cancelled here.
@@ -1574,7 +1581,7 @@ impl Workspace {
                 self.centre = Centre::Conversation;
                 cx.notify();
             }
-            EscStep::StopTurn => self.stop(cx),
+            EscStep::StopTurn => self.esc_or_stop(cx),
         }
     }
 
@@ -1693,10 +1700,9 @@ impl Render for Workspace {
                         )
                         .abs()
                             > 0.0;
-                        if near_edge {
-                            window.request_animation_frame();
-                        }
-                        if moved {
+                        // `Window::request_animation_frame` works only while drawing: in a mouse
+                        // handler like this one it panics. `ease` scrolls on from the next draw.
+                        if near_edge || moved {
                             cx.notify();
                         }
                     }
