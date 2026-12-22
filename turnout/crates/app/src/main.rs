@@ -3,6 +3,7 @@
 
 mod answers;
 mod attachments;
+mod card_body;
 mod card_keys;
 mod changes;
 mod commands;
@@ -14,6 +15,7 @@ mod drafts;
 mod elsewhere;
 mod file_facts;
 mod focus;
+mod floating;
 mod follow;
 mod icon;
 mod input;
@@ -29,6 +31,9 @@ mod session_menu;
 mod sessions;
 mod settings;
 mod status;
+mod steer_draw;
+mod steer_label;
+mod steer_menu;
 mod switches;
 mod text_check;
 mod theme;
@@ -146,6 +151,7 @@ fn main() {
                     title: Some("Turnout".into()),
                     ..Default::default()
                 }),
+                window_min_size: Some(size(px(window::LEAST.0), px(window::LEAST.1))),
                 app_id: Some("turnout".into()),
                 ..Default::default()
             };

@@ -6,6 +6,8 @@ pub mod cooldown_file;
 pub mod deepseek_balance;
 pub mod funding_probe;
 pub mod health_file;
+pub mod nanogpt_balance;
+pub mod oathbreaker_balance;
 pub mod plan_store;
 pub mod probe_cache;
 pub mod probe_facts;

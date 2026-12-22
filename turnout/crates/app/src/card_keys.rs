@@ -47,7 +47,7 @@ impl CardRows {
 
     /// Choice row `i` as a stop for Tab, ringed as every stop is when the keyboard put it
     /// there.
-    pub(crate) fn stop(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
+    fn stop(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
         match self.row(i) {
             Some(focus) => el.track_focus(focus).focus_visible(crate::ui::focus_ring),
             None => el,
@@ -153,8 +153,18 @@ impl Workspace {
         if let Some(target) = target {
             window.focus(&target, cx);
         }
-        cx.notify();
+        self.reveal_focused(window, cx);
         true
+    }
+
+    /// Choice row `i` of the card, scrolled into view when the keyboard reaches it, with as much
+    /// of the question over it as there's room for.
+    pub(crate) fn card_row(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
+        let reveals = self
+            .card_rows
+            .row(i)
+            .map(|own| self.reveals(own, &self.card_scroll.handle, true));
+        self.card_rows.stop(el, i).children(reveals)
     }
 
     /// Shows question `to` again, its answer kept, when it was reached before.
@@ -176,6 +186,7 @@ impl Workspace {
         if !std::mem::take(&mut self.card_moved) {
             return;
         }
+        self.card_scroll.to_top();
         let composer = self.composer.read(cx).focus_handle(cx);
         let held = window.focused(cx).map(|f| {
             if f == composer {

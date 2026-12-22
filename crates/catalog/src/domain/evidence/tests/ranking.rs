@@ -21,14 +21,14 @@ fn families_name(id: &str) -> &'static str {
 fn a_vendor_figure_is_used_only_when_no_independent_one_exists_and_is_discounted() {
     let fable = counted(families_name("claude-fable-5-2"), Benchmark::FrontierSwe).unwrap();
     assert_eq!(fable.source.origin, Origin::Vendor);
-    let expected = 0.7 * Benchmark::TerminalBench.normalized(66.16, 71.72) + 0.3 * 100.0 * VENDOR_DISCOUNT;
+    let expected = 0.7 * Benchmark::TerminalBench.normalized(66.16, 73.0) + 0.3 * 100.0 * VENDOR_DISCOUNT;
     assert!(close(score("claude-fable-5-2", Basis::Task(TaskType::HardDebug)), expected));
 }
 
 #[test]
 fn a_benchmark_without_a_figure_counts_as_zero_so_missing_evidence_never_helps() {
     let neon = score("gemini-4-neon", Basis::Task(TaskType::Security));
-    let tb = Benchmark::TerminalBench.normalized(63.64, 71.72);
+    let tb = Benchmark::TerminalBench.normalized(63.64, 73.0);
     assert!(close(neon, 0.35 * 100.0 + 0.35 * tb), "{neon}: Neon has no CyberBench figure");
     assert!(neon < score("claude-opus-5-5", Basis::Task(TaskType::Security)));
 }
@@ -105,10 +105,10 @@ fn quick_questions_and_simple_edits_may_use_light_models_and_frontier_work_only_
 }
 
 #[test]
-fn gpt_6_3_astra_leads_terminal_bench_and_outranks_6_2_astra_everywhere_both_are_measured() {
+fn gpt_6_3_astra_outranks_6_2_astra_everywhere_both_are_measured() {
     let tb = counted(families_name("gpt-6.3-astra"), Benchmark::TerminalBench).unwrap();
     assert_eq!((tb.value, tb.source.edition), (71.72, Some("4.1")));
-    assert_eq!(best_terminal_bench(), 71.72, "the best Terminal-Bench figure in the table");
+    assert_eq!(best_terminal_bench(), 73.0, "Claude Opus 5.6's run is the best Terminal-Bench figure in the table");
     for task in [TaskType::Feature, TaskType::HardDebug, TaskType::Security, TaskType::Review, TaskType::Unclear] {
         let b = Basis::Task(task);
         assert!(score("gpt-6.3-astra", b) > score("gpt-6.2-astra", b), "{task}");

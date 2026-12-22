@@ -114,3 +114,78 @@ use crate::application::provider_registry::{LateMerge, LateProbes};
         assert!(!rt.usable(NOW).contains(some_model(Codex)), "the refused answer does not make it routable");
         assert!(said.lock().unwrap().is_empty(), "and nobody is told it is ready: {:?}", said.lock().unwrap());
     }
+
+    #[derive(Debug)]
+    struct FakeProbeHost {
+        cached: Option<Vec<Availability>>,
+    }
+
+    impl crate::application::ports::ReadinessHost for FakeProbeHost {
+        fn readiness_key(&self, _provider: ProviderId) -> crate::domain::readiness::ReadinessKey {
+            crate::domain::readiness::ReadinessKey { cli: String::new(), account: String::new(), backend: String::new() }
+        }
+        fn project_key(&self, _provider: ProviderId, _dir: &std::path::Path) -> String { String::new() }
+        fn handshake(&self, _provider: ProviderId, _dir: std::path::PathBuf) -> crate::application::ports::BoxFuture<crate::domain::handshake::Handshake> {
+            Box::pin(std::future::ready(crate::domain::handshake::Handshake::unverified("ok")))
+        }
+        fn load_readiness(&self, _path: &std::path::Path) -> crate::domain::readiness::Readiness { Default::default() }
+        fn save_readiness(&self, _path: &std::path::Path, r: &crate::domain::readiness::Readiness) -> std::io::Result<crate::domain::readiness::Readiness> { Ok(r.clone()) }
+    }
+
+    impl crate::application::ports::ProviderHost for FakeProbeHost {
+        fn probe(&self, provider: ProviderId) -> crate::application::ports::BoxFuture<Availability> {
+            Box::pin(async move {
+                let delay = if provider == ProviderId::Claude { 25 } else { 0 };
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                availability(provider, State::Ready)
+            })
+        }
+        fn load_probe_cache(&self, _path: &std::path::Path, _now_ms: u64, _fp: u64) -> Option<Vec<Availability>> { self.cached.clone() }
+        fn save_probe_cache(&self, _path: &std::path::Path, _now_ms: u64, _fp: u64, _avail: &[Availability]) {}
+        fn load_cooldowns(&self, _path: &std::path::Path) -> crate::domain::reset_time::cooldowns::Cooldowns { Default::default() }
+        fn save_cooldowns(&self, _path: &std::path::Path, c: &crate::domain::reset_time::cooldowns::Cooldowns, _now_ms: u64) -> std::io::Result<crate::domain::reset_time::cooldowns::Cooldowns> { Ok(c.clone()) }
+        fn clear_cooldown(&self, _path: &std::path::Path, _p: ProviderId, _now_ms: u64) -> std::io::Result<crate::domain::reset_time::cooldowns::Cooldowns> { Ok(Default::default()) }
+        fn load_breakers(&self, _path: &std::path::Path) -> crate::domain::breaker::Breakers { Default::default() }
+        fn save_breakers(&self, _path: &std::path::Path, b: &crate::domain::breaker::Breakers) -> std::io::Result<crate::domain::breaker::Breakers> { Ok(b.clone()) }
+        fn reported_windows(&self) -> crate::domain::window_book::WindowBook { Default::default() }
+        fn file_stamp(&self, _path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> { None }
+        fn load_switches(&self, _path: &std::path::Path) -> crate::domain::switches::Switches { Default::default() }
+        fn save_switches(&self, _path: &std::path::Path, _s: &crate::domain::switches::Switches) -> std::io::Result<()> { Ok(()) }
+        fn resolve_reset_time(&self, _text: &str, _zone: Option<&str>) -> Option<u64> { None }
+        fn reset_zone_exists(&self, _zone: &str) -> bool { false }
+        fn plan_path(&self) -> Option<std::path::PathBuf> { None }
+        fn load_plans(&self, _path: &std::path::Path) -> std::collections::HashMap<ProviderId, kael_backend::PlanUsage> { Default::default() }
+        fn save_plans(&self, _path: &std::path::Path, _plans: &std::collections::HashMap<ProviderId, kael_backend::PlanUsage>) {}
+        fn plan_is_current(&self, _plan: &kael_backend::PlanUsage, _now_s: u64) -> bool { true }
+        fn latest_codex_plan(&self) -> Option<(kael_backend::PlanUsage, u64)> { None }
+        fn fetch_credit(&self, _provider: ProviderId, _key: String) -> crate::application::ports::BoxFuture<Option<crate::domain::credit::Credit>> {
+            Box::pin(std::future::ready(None))
+        }
+        fn env(&self, _name: &str) -> Option<String> { None }
+        fn now_ms(&self) -> u64 { NOW }
+        fn state_dir(&self) -> Option<std::path::PathBuf> { None }
+        fn fundings(&self) -> crate::domain::funding::Fundings { Default::default() }
+    }
+
+    #[tokio::test]
+    async fn start_cached_with_progress_reports_live_probes_and_skips_callback_on_cache_hit() {
+        use crate::application::provider_registry::ProbeCache;
+        use crate::domain::probe_source::ProbeSource;
+
+        let live_host = std::sync::Arc::new(FakeProbeHost { cached: None });
+        let mut live_seen = Vec::new();
+        let (rt, src) = Runtime::start_cached_with_progress(None, live_host, |a| live_seen.push(a.provider)).await;
+        assert_eq!(src, ProbeSource::Live);
+        assert_eq!(live_seen.len(), 7, "all 7 providers streamed live: {live_seen:?}");
+        assert_eq!(rt.avail.len(), 7);
+        assert_eq!(rt.avail[0].provider, ProviderId::Claude, "canonical order preserved");
+
+        let cached_host = std::sync::Arc::new(FakeProbeHost { cached: Some(rt.avail.clone()) });
+        let mut cache_seen = Vec::new();
+        let cache = Some(ProbeCache { path: std::path::PathBuf::from("/unused"), fingerprint: 1 });
+        let (_rt_cached, src_cached) = Runtime::start_cached_with_progress(cache, cached_host, |a| cache_seen.push(a.provider)).await;
+        assert_eq!(src_cached, ProbeSource::Cache);
+        assert!(cache_seen.is_empty(), "cache hits do not invoke progress callback");
+    }

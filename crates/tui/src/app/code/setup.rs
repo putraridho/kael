@@ -51,59 +51,126 @@ pub(super) fn probe_cache() -> Option<ProbeCache> {
 
 /// Probe the providers. On a terminal, when it has to ask the CLIs (that can take seconds),
 /// the boot screen ([`crate::render::boot`]) shows meanwhile and is erased once they have
-/// answered; a cached answer needs none.
-pub(super) async fn start_runtime(console: &Console, mode: ProbeMode) -> (Runtime, ProbeSource) {
+/// answered; a cached answer or `--startup-profile` (`allow_boot = false`) skips it with zero wait.
+pub(super) async fn start_runtime(console: &Console, mode: ProbeMode, allow_boot: bool) -> (Runtime, ProbeSource) {
     let cache = (mode == ProbeMode::Cached).then(probe_cache).flatten();
     let warm = cache.as_ref().is_some_and(|c| probecache::load(&c.path, log::now_ms(), c.fingerprint).is_some());
-    let live = !warm && console.err_style().enabled && std::io::stderr().is_terminal();
-    let probe = Runtime::start_cached(cache, std::sync::Arc::new(kael_providers::infrastructure::probe_facts::SystemProbes));
+    let live = allow_boot && !warm && console.err_style().enabled && std::io::stderr().is_terminal();
+    let host = std::sync::Arc::new(kael_providers::infrastructure::probe_facts::SystemProbes);
     if !live {
-        return probe.await;
+        return Runtime::start_cached(cache, host).await;
     }
-    boot_screen(console, probe).await
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let probe = Runtime::start_cached_with_progress(cache, host, move |a| {
+        let _ = tx.send(a.clone());
+    });
+    boot_screen(console, probe, rx, BOOT_LOCK_IN).await
 }
 
-/// Draw the boot screen until `probe` is done, then erase it and show the cursor again.
-async fn boot_screen<T>(console: &Console, probe: impl std::future::Future<Output = T>) -> T {
+const BOOT_SYNC_ON: &str = "\x1b[?2026h";
+const BOOT_SYNC_OFF: &str = "\x1b[?2026l";
+const BOOT_ERASE: &[u8] = b"\x1b[?2026h\x1b[2J\x1b[H\x1b[?25h\x1b[?2026l";
+/// Crisp lock-in beat after probing completes so the solid ink icon and settled `✓` marks
+/// register visually before the screen clears.
+const BOOT_LOCK_IN: std::time::Duration = std::time::Duration::from_millis(180);
+
+/// Format one tear-free boot-screen frame wrapped in terminal synchronized-update brackets.
+/// Clears each row with `\x1b[2K` BEFORE writing it so full-width rows never lose their final
+/// character under VT100 `pending_wrap`, and never emits a trailing `\r\n` on the bottom row.
+fn format_boot_frame(rows: &[String], height: usize, first: bool, resized: bool) -> String {
+    let mut out = String::from(BOOT_SYNC_ON);
+    if first {
+        out.push_str("\x1b[?25l\x1b[2J\x1b[H");
+    } else if resized {
+        out.push_str("\x1b[2J\x1b[H");
+    } else {
+        out.push_str("\x1b[H");
+    }
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push_str("\r\n");
+        }
+        out.push_str("\x1b[2K");
+        out.push_str(row);
+    }
+    if rows.is_empty() {
+        out.push_str("\x1b[J");
+    } else if rows.len() < height {
+        out.push_str("\r\n\x1b[J");
+    }
+    out.push_str(BOOT_SYNC_OFF);
+    out
+}
+
+/// Draw the boot screen until `probe` is done, reacting live as each provider reports over `rx`,
+/// holding briefly on the settled lock-in frame when motion is enabled, then erasing cleanly.
+async fn boot_screen<T>(
+    console: &Console,
+    probe: impl std::future::Future<Output = T>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<kael_providers::domain::availability::Availability>,
+    lock_in: std::time::Duration,
+) -> T {
     use crate::render::{boot, look::Look, motion::{Motion, FRAME}};
     use std::io::Write as _;
     let style = console.err_style();
     let (look, motion) = (Look::new(style), Motion::for_style(style));
-    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
     let started = std::time::Instant::now();
-    let mut shown = 0usize;
-    let mut draw = |since: std::time::Duration| {
-        let rows = boot::screen(&look, motion, env!("CARGO_PKG_VERSION"), since, width);
-        let mut out = String::from(if shown == 0 { "\x1b[?25l" } else { "\r" });
-        if shown > 1 {
-            out.push_str(&format!("\x1b[{}A", shown - 1));
-        }
-        out.push_str("\x1b[J");
-        out.push_str(&rows.join("\r\n"));
-        shown = rows.len();
+    let mut state = boot::BootState::default_providers();
+    let mut first = true;
+    let mut last_size = (0usize, 0usize);
+    let mut draw = |since: std::time::Duration, state: &boot::BootState| {
+        let (width, height) = crossterm::terminal::size()
+            .map_or((80, 24), |(w, h)| (if w == 0 { 80 } else { usize::from(w) }, if h == 0 { 24 } else { usize::from(h) }));
+        let rows = boot::center_vertically(
+            boot::screen(&look, motion, env!("CARGO_PKG_VERSION"), since, state, width, height),
+            height,
+        );
+        let resized = !first && (width, height) != last_size;
+        let out = format_boot_frame(&rows, height, first, resized);
+        first = false;
+        last_size = (width, height);
         let mut err = std::io::stderr().lock();
         let _ = err.write_all(out.as_bytes());
         let _ = err.flush();
-        shown
     };
-    draw(std::time::Duration::ZERO);
+    draw(std::time::Duration::ZERO, &state);
     tokio::pin!(probe);
-    let mut tick = tokio::time::interval(FRAME);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + FRAME, FRAME);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut rx_open = true;
     let done = loop {
         tokio::select! {
             done = &mut probe => break done,
+            avail = rx.recv(), if rx_open => {
+                match avail {
+                    Some(a) => {
+                        let elapsed = started.elapsed();
+                        state.record(&a, elapsed);
+                        while let Ok(more) = rx.try_recv() {
+                            state.record(&more, elapsed);
+                        }
+                        draw(elapsed, &state);
+                    }
+                    None => rx_open = false,
+                }
+            }
             _ = tick.tick(), if !motion.is_still() => {
-                draw(started.elapsed());
+                draw(started.elapsed(), &state);
             }
         }
     };
-    let rows = draw(started.elapsed());
-    let mut erase = String::from("\r");
-    if rows > 1 {
-        erase.push_str(&format!("\x1b[{}A", rows - 1));
+    let settled_at = started.elapsed();
+    while let Ok(avail) = rx.try_recv() {
+        state.record(&avail, settled_at);
     }
-    erase.push_str("\x1b[J\x1b[?25h");
-    eprint!("{erase}");
+    state.finish(settled_at);
+    draw(settled_at, &state);
+    if !motion.is_still() && !lock_in.is_zero() {
+        tokio::time::sleep(lock_in).await;
+    }
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(BOOT_ERASE);
+    let _ = err.flush();
     done
 }
 
@@ -211,6 +278,29 @@ pub(super) fn router_for(ts: TypeSafe) -> Router {
 #[cfg(test)]
 mod tests {
     use kael_shared::domain::audit::{Entry, Event, Outcome, Surface};
+
+    #[test]
+    fn boot_frame_clears_before_each_row_and_avoids_vt100_pending_wrap_and_scroll_bugs() {
+        let rows = vec!["row one".to_string(), "row two".to_string()];
+
+        let first = super::format_boot_frame(&rows, 24, true, false);
+        assert_eq!(first, "\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\r\n\x1b[J\x1b[?2026l");
+
+        let steady = super::format_boot_frame(&rows, 24, false, false);
+        assert_eq!(steady, "\x1b[?2026h\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\r\n\x1b[J\x1b[?2026l");
+
+        let resized = super::format_boot_frame(&rows, 24, false, true);
+        assert_eq!(resized, "\x1b[?2026h\x1b[2J\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\r\n\x1b[J\x1b[?2026l");
+
+        let exact = super::format_boot_frame(&rows, 2, false, false);
+        assert_eq!(exact, "\x1b[?2026h\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\x1b[?2026l");
+
+        let empty = super::format_boot_frame(&[], 24, false, false);
+        assert_eq!(empty, "\x1b[?2026h\x1b[H\x1b[J\x1b[?2026l");
+
+        assert!(!first.contains("\x1b[K") && !steady.contains("\x1b[K") && !exact.contains("\x1b[K"));
+        assert_eq!(super::BOOT_ERASE, b"\x1b[?2026h\x1b[2J\x1b[H\x1b[?25h\x1b[?2026l");
+    }
 
     #[test]
     fn the_trial_line_says_it_runs_without_the_side_or_why_it_does_not() {

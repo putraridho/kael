@@ -23,13 +23,13 @@ impl Mode {
     /// Every mode, in the picker's order.
     pub const ALL: [Mode; 4] = [Mode::Ask, Mode::Edit, Mode::Plan, Mode::Auto];
 
-    /// The mode's name in the picker.
+    /// The mode's name, wherever it shows. The kept settings use the engine's own names.
     pub fn label(self) -> &'static str {
         match self {
             Mode::Ask => "Ask",
             Mode::Edit => "Edit",
             Mode::Plan => "Plan",
-            Mode::Auto => "Auto",
+            Mode::Auto => "Full auto",
         }
     }
 
@@ -56,17 +56,6 @@ pub enum Pick {
     Model { provider: String, model: String },
 }
 
-impl Pick {
-    /// The picker's label.
-    pub fn label(&self) -> String {
-        match self {
-            Pick::Auto => "Auto".to_owned(),
-            Pick::Provider(p) => p.clone(),
-            Pick::Model { model, .. } => model.clone(),
-        }
-    }
-}
-
 /// How hard the model should think.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Effort {
@@ -76,6 +65,31 @@ pub enum Effort {
     Low,
     Medium,
     High,
+}
+
+impl Effort {
+    /// Every effort, in the menu's order.
+    pub const ALL: [Effort; 4] = [Effort::Default, Effort::Low, Effort::Medium, Effort::High];
+
+    /// Its name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Effort::Default => "Default",
+            Effort::Low => "Low",
+            Effort::Medium => "Medium",
+            Effort::High => "High",
+        }
+    }
+
+    /// A few words on what it's for.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Effort::Default => "Each model's own",
+            Effort::Low => "Quick edits",
+            Effort::Medium => "Most work",
+            Effort::High => "Hard bugs, reviews",
+        }
+    }
 }
 
 /// A mark on a saved session, shared with the terminal.

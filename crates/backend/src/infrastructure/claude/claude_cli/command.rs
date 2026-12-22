@@ -2,7 +2,7 @@
 
 use tokio::process::Command;
 
-use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING};
+use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::TurnRequest;
 
@@ -36,6 +36,9 @@ impl ClaudeBackend {
             .current_dir(&req.dir)
             .env(NO_BACKGROUND_ENV, "1")
             .envs(env.iter().map(|(k, v)| (k, v)));
+        if self.provider == crate::ProviderId::Claude {
+            cmd.env_remove(THINKING_ENV);
+        }
         if self.streaming {
             cmd.arg("--include-partial-messages");
         }

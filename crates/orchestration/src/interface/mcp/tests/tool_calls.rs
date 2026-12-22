@@ -19,7 +19,7 @@ async fn delegate_starts_a_task_and_wait_returns_its_report() {
     assert!(started.starts_with("started task t1") && started.contains("call wait") && started.contains("Nothing lands"), "{started}");
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None, messaging: false }]
+        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None, messaging: true }]
     );
     let r = send(&s, call(40, "wait", json!({}))).await;
     assert_eq!(r["result"]["isError"], false);
@@ -83,7 +83,7 @@ async fn delegate_takes_effort_but_never_the_worker_s_provider_or_model() {
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High), messaging: false }]
+        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High), messaging: true }]
     );
     for (key, value) in [("provider", json!("codex")), ("model", json!("gpt-6.1-sol"))] {
         let err = parse_delegate(&json!({ "brief": "x", key: value })).unwrap_err();
@@ -211,10 +211,10 @@ async fn the_planner_messages_as_the_planner_and_a_worker_cannot_call_its_tools(
 }
 
 #[tokio::test]
-async fn delegate_passes_messaging_on_only_when_asked() {
+async fn delegate_defaults_messaging_on_and_allows_opting_out() {
     let (s, api) = rig();
-    send(&s, call(72, "delegate", json!({ "brief": "a", "messaging": true }))).await;
-    send(&s, call(73, "delegate", json!({ "brief": "b" }))).await;
+    send(&s, call(72, "delegate", json!({ "brief": "a" }))).await;
+    send(&s, call(73, "delegate", json!({ "brief": "b", "messaging": false }))).await;
     let sent = api.delegated.lock().unwrap();
     assert!(sent[0].messaging && !sent[1].messaging);
 }

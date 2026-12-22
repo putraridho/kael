@@ -19,7 +19,7 @@ fn a_video_puts_the_best_measured_video_model_first_even_over_a_warm_model() {
     let mut st = on("claude-sonnet-5-5");
     let d = f.run(&mut st, Some(&sig(TaskType::Feature)), 5).unwrap();
     assert_eq!(d.spec.provider, Gemini, "{}", d.reason);
-    assert!(d.reason.contains("best measured for video: native video input: yes"), "{}", d.reason);
+    assert!(d.reason.contains("for video") && d.reason.contains("native video input: yes"), "{}", d.reason);
     assert!(d.reason.contains("vendor-reported"), "Google's own docs are the only source for Hydrogen: {}", d.reason);
 }
 

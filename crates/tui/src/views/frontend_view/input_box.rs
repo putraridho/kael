@@ -19,7 +19,7 @@ fn shell(app: &App) -> bool {
 
 /// The input rows and where the cursor is in them: `› text` (more rows for longer text,
 /// scrolling within [`INPUT_ROWS`]) and the underline in the empty colour.
-pub(super) fn input_box(app: &App, w: usize, th: &Theme) -> (Vec<String>, (usize, usize)) {
+pub(super) fn input_box(app: &App, w: usize, now: Instant, th: &Theme) -> (Vec<String>, (usize, usize)) {
     let lk = th.look();
     let text_w = w.saturating_sub(PROMPT_W).max(1);
     let ghost = app.ghost();
@@ -31,6 +31,7 @@ pub(super) fn input_box(app: &App, w: usize, th: &Theme) -> (Vec<String>, (usize
         };
         let [top, under] = look::input_line("›", "", &placeholder, w, false, &lk);
         let top = if ghost.is_some() { truncate_to_width(&format!("{top}    {}", lk.faint("→ to accept")), w) } else { top };
+        let under = if app.fullscreen { super::arrive::input_rule(app, under, w, now) } else { under };
         return (vec![top, under], (0, PROMPT_W));
     }
     let shell = shell(app);
@@ -54,7 +55,8 @@ pub(super) fn input_box(app: &App, w: usize, th: &Theme) -> (Vec<String>, (usize
         };
         rows.push(truncate_to_width(&format!("{lead} {line}{}", lk.faint(&rest)), w));
     }
-    rows.push(th.field(&look::rule(w)));
+    let under = th.field(&look::rule(w));
+    rows.push(if app.fullscreen { super::arrive::input_rule(app, under, w, now) } else { under });
     (rows, (cr - first, cursor_col))
 }
 

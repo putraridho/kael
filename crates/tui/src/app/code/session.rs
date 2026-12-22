@@ -31,7 +31,7 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     let mut timeline = Timeline::start(args.trace);
     let router = timeline.time(Phase::JevClient, || router_for(jev_client()));
     let began = timeline.now();
-    let (runtime, probes) = start_runtime(&console, ProbeMode::Cached).await;
+    let (runtime, probes) = start_runtime(&console, ProbeMode::Cached, !args.startup_profile).await;
     timeline.set_probe_source(probes);
     timeline.record(Phase::ProviderProbe, began);
     let saved = timeline.time(Phase::SavedState, || state_dir.as_deref().map(Saved::load).unwrap_or_default());

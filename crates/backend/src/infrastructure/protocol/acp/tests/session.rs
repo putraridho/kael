@@ -142,7 +142,40 @@ fn antigravity_third_party_quota_banner_with_no_usage_fails_instead_of_finishing
 
     let mut acp = Acp::for_agent(Agent::Antigravity);
     setup(&mut acp, Mode::Auto, None);
-    acp.parse(&update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":banner}})));
+    let explanation = format!("Antigravity prints this when exhausted:\n```\n{banner}\n```\nYou can switch to Gemini.");
+    acp.parse(&update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":explanation}})));
     let events = acp.parse(&json!({"id":5,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":25}}}));
-    assert!(matches!(events.last(), Some(Event::Finished(_))), "a real answer with reported usage finishes normally: {events:?}");
+    assert!(matches!(events.last(), Some(Event::Finished(_))), "a real answer quoting the banner finishes normally: {events:?}");
+}
+
+#[test]
+fn antigravity_mid_turn_usage_limit_after_tool_calls_and_usage_fails_with_banner_line() {
+    let mut acp = Acp::for_agent(Agent::Antigravity);
+    setup(&mut acp, Mode::Auto, None);
+    acp.parse(&update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call-1",
+        "kind": "edit",
+        "title": "Edit setup.mjs"
+    })));
+    acp.parse(&update(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call-1",
+        "status": "completed",
+        "content": []
+    })));
+    acp.parse(&update(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "Now I'll stop the session and start it again.\n"}
+    })));
+    let banner = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 3h37m33s.";
+    acp.parse(&update(json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": banner}
+    })));
+    let events = acp.parse(&json!({
+        "id": 5,
+        "result": {"stopReason": "end_turn", "usage": {"inputTokens": 332000, "outputTokens": 1200}}
+    }));
+    assert_eq!(events, vec![Event::Failed { message: banner.to_string() }]);
 }

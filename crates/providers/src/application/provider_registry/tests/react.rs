@@ -209,9 +209,9 @@ use crate::application::provider_registry::BlockReason;
         assert!(rt.usable(2_000).has_provider(ProviderId::Claude));
         assert!(rt.cooldowns.active(ProviderId::DeepSeek, 2_000).is_none(), "not a usage limit");
 
-        rt.note_credit(Credit { text: "$5.00 left".into(), spendable: true }, 500);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$5.00 left".into(), spendable: true }, 500);
         assert!(!rt.usable(2_000).has_provider(ProviderId::DeepSeek), "a balance read before the failure proves nothing");
-        rt.note_credit(Credit { text: "$5.00 left".into(), spendable: true }, 1_500);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$5.00 left".into(), spendable: true }, 1_500);
         assert!(rt.usable(2_000).has_provider(ProviderId::DeepSeek), "topped up: the hold ends by itself");
     }
 
@@ -240,15 +240,15 @@ use crate::application::provider_registry::BlockReason;
         let ready = |p| Availability { provider: p, state: State::Ready, plan: None, models: None, detail: String::new(), verified: true };
         let rt = Runtime::for_tests(vec![ready(ProviderId::Claude), ready(ProviderId::DeepSeek)]);
         assert!(rt.usable(1_000).has_provider(ProviderId::DeepSeek), "no reading yet: nothing is known against it");
-        rt.note_credit(Credit { text: "$-0.12 left".into(), spendable: false }, 900);
-        rt.note_credit(Credit { text: "$3.00 left".into(), spendable: true }, 800);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$-0.12 left".into(), spendable: false }, 900);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$3.00 left".into(), spendable: true }, 800);
         assert!(!rt.usable(1_000).has_provider(ProviderId::DeepSeek));
         assert!(rt.out_of_credit(ProviderId::DeepSeek) && !rt.out_of_credit(ProviderId::Claude));
         let why = rt.exclusion(ProviderId::DeepSeek, 1_000).unwrap();
         assert!(why.contains("no credit left") && why.contains("$-0.12 left") && why.contains("/providers refresh"), "{why}");
         assert_eq!(rt.credit_left(ProviderId::DeepSeek).as_deref(), Some("$-0.12 left"), "the balance is still shown");
         assert!(rt.render(1_000).contains("deepseek left out: no credit ($-0.12 left)"), "{}", rt.render(1_000));
-        rt.note_credit(Credit { text: "$3.00 left".into(), spendable: true }, 950);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$3.00 left".into(), spendable: true }, 950);
         assert!(rt.usable(1_000).has_provider(ProviderId::DeepSeek));
     }
 
@@ -262,8 +262,34 @@ use crate::application::provider_registry::BlockReason;
         assert!(rt.exclusion(ProviderId::DeepSeek, NOW).unwrap().contains("balance could not be verified"));
         assert!(rt.render(NOW).contains("deepseek left out: balance could not be verified"));
         assert!(rt.render_summary(NOW).contains("no provider is ready"));
-        rt.note_credit(Credit { text: "$1.00 left".into(), spendable: true }, NOW);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$1.00 left".into(), spendable: true }, NOW);
         assert!(rt.usable(NOW).has_provider(ProviderId::DeepSeek));
+
+        for provider in [ProviderId::Oathbreaker, ProviderId::NanoGpt] {
+            let mut host = Runtime::for_tests(vec![availability(provider, State::Ready)]);
+            host.fundings = Fundings::default().with(provider, Funding::ApiKey);
+            assert!(!host.credit_unverified(provider), "uncensored hosts do not block on unverified balance");
+            assert!(host.usable(NOW).has_provider(provider));
+        }
+    }
+
+    #[test]
+    fn deepseek_oathbreaker_and_nanogpt_keep_independent_balances() {
+        use crate::domain::credit::Credit;
+        let rt = Runtime::for_tests(vec![
+            availability(ProviderId::DeepSeek, State::Ready),
+            availability(ProviderId::Oathbreaker, State::Ready),
+            availability(ProviderId::NanoGpt, State::Ready),
+        ]);
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$-0.26 left (unavailable)".into(), spendable: false }, NOW);
+        rt.note_credit(ProviderId::Oathbreaker, Credit { text: "$14.66 left".into(), spendable: true }, NOW);
+        rt.note_credit(ProviderId::NanoGpt, Credit { text: "$129.46 left".into(), spendable: true }, NOW);
+        assert_eq!(rt.credit_left(ProviderId::DeepSeek).as_deref(), Some("$-0.26 left (unavailable)"));
+        assert_eq!(rt.credit_left(ProviderId::Oathbreaker).as_deref(), Some("$14.66 left"));
+        assert_eq!(rt.credit_left(ProviderId::NanoGpt).as_deref(), Some("$129.46 left"));
+        assert!(!rt.usable(NOW).has_provider(ProviderId::DeepSeek));
+        assert!(rt.usable(NOW).has_provider(ProviderId::Oathbreaker));
+        assert!(rt.usable(NOW).has_provider(ProviderId::NanoGpt));
     }
 
     #[test]
@@ -283,4 +309,21 @@ use crate::application::provider_registry::BlockReason;
         assert!(rt.unusable_models.contains(&(ProviderId::Gemini, "claude-opus-5-5-high".into())));
         assert!(rt.unusable_models.contains(&(ProviderId::Gemini, "claude-sonnet-5-5-high".into())));
         assert!(!rt.unusable_models.contains(&(ProviderId::Gemini, "gemini-4-neon-high".into())));
+    }
+
+    #[test]
+    fn antigravity_five_hour_third_party_usage_limit_skips_third_party_models() {
+        let mut rt = Runtime::for_tests(vec![availability(ProviderId::Gemini, State::Ready)]);
+        let mut excluded = HashSet::new();
+        let err = TurnError::new(
+            ErrorKind::ModelQuota { resets_at: Some("3h37m33s".into()) },
+            "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 3h37m33s.",
+        );
+        let note = rt.react(ProviderId::Gemini, "claude-opus-5-5-high", &err, &mut excluded, NOW).unwrap();
+        assert!(note.contains("3h37m33s"), "{note}");
+        assert!(rt.cooldown_left(ProviderId::Gemini, NOW).is_none());
+        assert!(rt.usable(NOW).has_provider(ProviderId::Gemini));
+        assert!(rt.unusable_models.contains(&(ProviderId::Gemini, "claude-opus-5-5-high".into())));
+        assert!(excluded.contains(&(ProviderId::Gemini, "claude-sonnet-5-5-high".into())));
+        assert!(!excluded.contains(&(ProviderId::Gemini, "gemini-4-neon-high".into())));
     }
