@@ -1,6 +1,7 @@
 //! The adapter onto jev-code's engine: every turn runs on `kael_embed::Engine`, in the same
-//! session store as the terminal. Commands arrive on a channel; a turn runs as its own task,
-//! so Stop and the answers to its waits get through while it runs.
+//! session store as the terminal. Commands arrive on a channel. Stop and the answers to a
+//! turn's waits are handled the moment they arrive; the commands that need the engine wait
+//! their turn in a queue of their own, so one held up by a running turn holds up nothing else.
 
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
 pub use kael_embed::serve_question_tool_if_asked;
@@ -13,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kael_embed as engine;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
 use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply};
@@ -62,14 +63,7 @@ impl EngineHost {
     pub fn start(runtime: &Handle, questions: bool) -> (Self, UnboundedReceiver<Update>) {
         let (commands, inbox) = unbounded_channel();
         let (updates, outbox) = unbounded_channel();
-        let host = Host {
-            engine: Arc::new(Mutex::new(None)),
-            updates,
-            waits: Arc::default(),
-            cancel: None,
-            questions,
-            carry: Arc::default(),
-        };
+        let host = Host::new(updates, questions);
         runtime.spawn(watch_elsewhere(
             host.engine.clone(),
             host.updates.clone(),
@@ -100,38 +94,61 @@ impl Waits {
 
 type Shared<T> = Arc<StdMutex<T>>;
 
+/// The engine, once a folder is open. A running turn holds it.
+type Slot = Arc<Mutex<Option<engine::Engine>>>;
+
+/// A command that needs the engine, with the switch that stops the turn it starts.
+struct Job {
+    command: Command,
+    cancel: engine::Cancel,
+}
+
+#[derive(Clone)]
 struct Host {
-    engine: Arc<Mutex<Option<engine::Engine>>>,
+    engine: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
-    cancel: Option<engine::Cancel>,
+    /// The switch of the turn asked for last, running or still queued.
+    cancel: Shared<Option<engine::Cancel>>,
     questions: bool,
     /// A `/compact` summary, sent ahead of the next message.
     carry: Shared<Option<String>>,
 }
 
+/// Whether `command` starts a turn, which Stop must be able to stop.
+fn starts_a_turn(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Send { .. } | Command::Canned { .. } | Command::Compact
+    )
+}
+
 impl Host {
-    async fn run(mut self, mut inbox: UnboundedReceiver<Command>) {
+    fn new(updates: UnboundedSender<Update>, questions: bool) -> Self {
+        Self {
+            engine: Arc::new(Mutex::new(None)),
+            updates,
+            waits: Arc::default(),
+            cancel: Arc::default(),
+            questions,
+            carry: Arc::default(),
+        }
+    }
+
+    /// Handles Stop, the answers to waits and Keep at once, none of which needs the engine,
+    /// and hands every other command, in order, to the engine's queue.
+    async fn run(self, mut inbox: UnboundedReceiver<Command>) {
+        let (jobs, queue) = unbounded_channel();
+        tokio::spawn(self.clone().work(queue));
         while let Some(command) = inbox.recv().await {
             match command {
-                Command::Open { folder, resume } => self.open(folder, resume).await,
                 Command::Keep(steer) => {
                     if let Some(state) = engine::state_dir() {
                         prefs::keep(&state, &steer);
                     }
                 }
-                Command::Send {
-                    text,
-                    attachments,
-                    steer,
-                } => self.send(text, None, attachments, steer),
-                Command::Canned { ask, steer } => {
-                    let prompt = self.canned(ask).await;
-                    self.send(ask.label().to_owned(), Some(prompt), Vec::new(), steer);
-                }
-                Command::Compact => self.compact(),
                 Command::Stop => {
-                    if let Some(cancel) = &self.cancel {
+                    if let Some(cancel) = lock(&self.cancel).as_ref() {
                         cancel.cancel();
                     }
                 }
@@ -147,12 +164,48 @@ impl Host {
                         let _ = sender.send(replies.into_iter().map(answer).collect());
                     }
                 }
-                Command::Undo => self.undo().await,
+                command => {
+                    let cancel = engine::Cancel::new();
+                    if starts_a_turn(&command) {
+                        *lock(&self.cancel) = Some(cancel.clone());
+                    }
+                    let _ = jobs.send(Job { command, cancel });
+                }
+            }
+        }
+    }
+
+    /// The engine's queue: each command takes the engine in the order it came, waiting
+    /// while a turn holds it. A turn keeps the engine until it ends, in a task of its own.
+    async fn work(self, mut queue: UnboundedReceiver<Job>) {
+        while let Some(Job { command, cancel }) = queue.recv().await {
+            let mut guard = self.engine.clone().lock_owned().await;
+            match command {
+                Command::Open { folder, resume } => {
+                    self.open(&mut guard, folder, resume).await;
+                }
+                Command::Send {
+                    text,
+                    attachments,
+                    steer,
+                } => self.send(guard, text, None, attachments, steer, cancel),
+                Command::Canned { ask, steer } => {
+                    let prompt = canned(guard.as_ref(), ask);
+                    let label = ask.label().to_owned();
+                    self.send(guard, label, Some(prompt), Vec::new(), steer, cancel);
+                }
+                Command::Compact => self.compact(guard, cancel),
+                Command::Undo => self.undo(guard.as_mut()),
                 Command::Rename(name) => {
-                    if let Some(eng) = self.engine.lock().await.as_mut() {
+                    if let Some(eng) = guard.as_mut() {
                         engine::name_session(eng, Some(&name));
                     }
                 }
+                // Handled in `run`, without the engine.
+                Command::Keep(_)
+                | Command::Stop
+                | Command::Approve { .. }
+                | Command::Answer { .. } => {}
             }
         }
     }
@@ -161,7 +214,12 @@ impl Host {
         let _ = self.updates.send(update);
     }
 
-    async fn open(&mut self, folder: String, resume: Option<String>) {
+    async fn open(
+        &self,
+        slot: &mut Option<engine::Engine>,
+        folder: String,
+        resume: Option<String>,
+    ) {
         let dir = PathBuf::from(&folder);
         let built = engine::build_desktop_engine_asking(
             dir.clone(),
@@ -211,40 +269,22 @@ impl Host {
                 .map(|(p, m)| (p.to_string(), m.to_owned()))
                 .collect(),
         ));
-        *self.engine.lock().await = Some(eng);
-    }
-
-    /// The `/commit` or `/pr` prompt for the open folder.
-    async fn canned(&self, ask: Canned) -> String {
-        let guard = self.engine.lock().await;
-        match ask {
-            Canned::Commit => engine::canned::commit_prompt(None),
-            Canned::PullRequest => {
-                let branch = guard
-                    .as_ref()
-                    .and_then(|e| engine::canned::current_branch(e.dir()));
-                let task = guard
-                    .as_ref()
-                    .and_then(|e| engine::saved_turns(e).into_iter().find(|t| !t.note))
-                    .map(|t| t.prompt);
-                engine::canned::pr_prompt(None, branch.as_deref(), task.as_deref())
-            }
-        }
+        *slot = Some(eng);
     }
 
     /// `/compact`: a read-only turn summarises the session; when a summary comes back, the
     /// engine starts a fresh session and the summary goes ahead of the next message.
-    fn compact(&mut self) {
-        let cancel = engine::Cancel::new();
-        self.cancel = Some(cancel.clone());
-        let (slot, updates, waits, carry) = (
-            self.engine.clone(),
+    fn compact(
+        &self,
+        mut guard: OwnedMutexGuard<Option<engine::Engine>>,
+        cancel: engine::Cancel,
+    ) {
+        let (updates, waits, carry) = (
             self.updates.clone(),
             self.waits.clone(),
             self.carry.clone(),
         );
         tokio::spawn(async move {
-            let mut guard = slot.lock().await;
             let Some(eng) = guard.as_mut() else { return };
             let turns = engine::saved_turns(eng).iter().filter(|t| !t.note).count();
             let prompt = engine::canned::compact_prompt(None, &eng.sessions);
@@ -276,21 +316,20 @@ impl Host {
         });
     }
 
+    /// Runs a turn in a task of its own, which keeps the engine (`guard`) until it ends.
     fn send(
-        &mut self,
+        &self,
+        mut guard: OwnedMutexGuard<Option<engine::Engine>>,
         text: String,
         prompt: Option<String>,
         attachments: Vec<String>,
         steer: Steer,
+        cancel: engine::Cancel,
     ) {
-        let cancel = engine::Cancel::new();
-        self.cancel = Some(cancel.clone());
-        let slot = self.engine.clone();
         let updates = self.updates.clone();
         let waits = self.waits.clone();
         let carry = self.carry.clone();
         tokio::spawn(async move {
-            let mut guard = slot.lock().await;
             let Some(eng) = guard.as_mut() else {
                 let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
                     "No folder is open.".into(),
@@ -397,9 +436,8 @@ impl Host {
         });
     }
 
-    async fn undo(&mut self) {
-        let mut guard = self.engine.lock().await;
-        let Some(eng) = guard.as_mut() else { return };
+    fn undo(&self, eng: Option<&mut engine::Engine>) {
+        let Some(eng) = eng else { return };
         let line = match eng.undo_last() {
             Ok(report) => {
                 let n = report
@@ -418,13 +456,27 @@ impl Host {
     }
 }
 
+/// The `/commit` or `/pr` prompt for the folder `eng` has open.
+fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
+    match ask {
+        Canned::Commit => engine::canned::commit_prompt(None),
+        Canned::PullRequest => {
+            let branch = eng.and_then(|e| engine::canned::current_branch(e.dir()));
+            let task = eng
+                .and_then(|e| engine::saved_turns(e).into_iter().find(|t| !t.note))
+                .map(|t| t.prompt);
+            engine::canned::pr_prompt(None, branch.as_deref(), task.as_deref())
+        }
+    }
+}
+
 /// How often Turnout looks at the session in the other program.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// While no turn runs here: says which session this window holds, takes in the turns the
 /// terminal saved into it, and tells the window where else it is open and what runs there.
 async fn watch_elsewhere(
-    slot: Arc<Mutex<Option<engine::Engine>>>,
+    slot: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
 ) {
@@ -454,12 +506,15 @@ async fn watch_elsewhere(
             continue;
         };
         engine::live::announce(&state, engine::live::DESKTOP, Some(&key), now_ms());
-        let alive = |pid: u32| engine::live::process_alive(pid);
-        let holders = engine::live::open_elsewhere(&state, &key, &|o| alive(o.pid));
-        let running = engine::live::running_elsewhere(&state, &key, &|m| alive(m.pid));
+        let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
+        let running = engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
         let came = engine::follow_session(eng);
         drop(guard);
-        let asking = running.as_ref().map(|m| (m.pid, place_of(&m.surface)));
+        let asking = running.as_ref().map(|m| Asking {
+            pid: m.pid,
+            since_ms: m.started_ms,
+            place: place_of(&m.surface),
+        });
         relayed.look(&state, asking, &waits, &updates);
         let now = Elsewhere {
             open_in: holders.first().map(|o| place_of(&o.surface)),
@@ -493,6 +548,15 @@ struct Relayed {
     shown: HashMap<String, Shown>,
 }
 
+/// The turn running elsewhere whose asks are relayed: its process, when it started (asks
+/// older than that were left by an earlier process given the same pid), and where it runs.
+#[derive(Clone, Copy)]
+struct Asking {
+    pid: u32,
+    since_ms: u64,
+    place: Place,
+}
+
 /// One relayed ask: Turnout's id for its card, and which kind of card it is.
 #[derive(Clone, Copy)]
 struct Shown {
@@ -501,16 +565,18 @@ struct Shown {
 }
 
 impl Relayed {
-    /// Show what the turn in process `asking` has posted and nobody has answered, and take
+    /// Show what the turn `asking` has posted and nobody has answered, and take
     /// down what was answered or settled since. No turn elsewhere takes everything down.
     fn look(
         &mut self,
         state: &Path,
-        asking: Option<(u32, Place)>,
+        asking: Option<Asking>,
         waits: &Shared<Waits>,
         updates: &UnboundedSender<Update>,
     ) {
-        let asks = asking.map_or_else(Vec::new, |(pid, _)| engine::live::posted(state, pid, 0));
+        let asks = asking.map_or_else(Vec::new, |a| {
+            engine::live::posted(state, a.pid, a.since_ms)
+        });
         let open: std::collections::HashSet<String> = asks.iter().map(|a| a.id.stem()).collect();
         self.shown.retain(|stem, shown| {
             if open.contains(stem) {
@@ -529,7 +595,7 @@ impl Relayed {
             }
             false
         });
-        let place = asking.map_or(Place::Terminal, |(_, place)| place);
+        let place = asking.map_or(Place::Terminal, |a| a.place);
         for ask in asks {
             let stem = ask.id.stem();
             if self.shown.contains_key(&stem) {
@@ -1160,6 +1226,15 @@ mod tests {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
+    /// The turn of process `pid` in the terminal, running since the epoch.
+    fn terminal(pid: u32) -> Option<Asking> {
+        Some(Asking {
+            pid,
+            since_ms: 0,
+            place: Place::Terminal,
+        })
+    }
+
     async fn settle_a_little() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -1183,7 +1258,7 @@ mod tests {
         let (updates, mut seen) = unbounded_channel();
         let waits: Shared<Waits> = Arc::default();
         let mut relayed = Relayed::default();
-        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(77), &waits, &updates);
 
         let Ok(Update::Approval(card)) = seen.try_recv() else {
             panic!("the approval shows first");
@@ -1201,7 +1276,7 @@ mod tests {
             .as_deref()
             .is_some_and(|n| n.contains("terminal")));
 
-        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(77), &waits, &updates);
         assert!(
             seen.try_recv().is_err(),
             "an ask already shown is not shown again"
@@ -1230,7 +1305,7 @@ mod tests {
         // The terminal settles both: the cards come down here.
         let _ = std::fs::remove_file(state.join("asks/77-1.json"));
         let _ = std::fs::remove_file(state.join("asks/77-2.json"));
-        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(77), &waits, &updates);
         let gone: Vec<Update> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
         assert!(matches!(
             gone.as_slice(),
@@ -1254,7 +1329,7 @@ mod tests {
         let (updates, mut seen) = unbounded_channel();
         let waits: Shared<Waits> = Arc::default();
         let mut relayed = Relayed::default();
-        relayed.look(&state, Some((78, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(78), &waits, &updates);
         let Ok(Update::Approval(card)) = seen.try_recv() else {
             panic!("the approval shows");
         };
@@ -1345,6 +1420,71 @@ mod tests {
         let failed = saved_turn(saved(&[], vec![], false, false));
         assert_eq!(failed.end, Some(TurnEnd::Failed(String::new())));
         assert_eq!(failed.answer, "Fixed.");
+    }
+
+    /// Waits up to a second for `done`.
+    async fn eventually(done: impl Fn() -> bool) -> bool {
+        for _ in 0..100 {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        done()
+    }
+
+    #[tokio::test]
+    async fn stop_and_answers_get_through_while_a_turn_holds_the_engine() {
+        let (updates, _seen) = unbounded_channel();
+        let host = Host::new(updates, false);
+        let (slot, waits, cancel) = (
+            host.engine.clone(),
+            host.waits.clone(),
+            host.cancel.clone(),
+        );
+        // A running turn holds the engine.
+        let turn = slot.lock().await;
+        let (commands, inbox) = unbounded_channel();
+        tokio::spawn(host.run(inbox));
+        // Commands that need the engine wait for it, behind the turn.
+        let _ = commands.send(Command::Rename("later".into()));
+        let _ = commands.send(Command::Undo);
+
+        let (allow, allowed) = oneshot::channel();
+        let (pick, picked) = oneshot::channel();
+        let (approval, questions) = {
+            let mut w = lock(&waits);
+            let approval = w.id_for("permission");
+            w.permissions.insert(approval, allow);
+            let questions = w.id_for("questions");
+            w.questions.insert(questions, pick);
+            (approval, questions)
+        };
+        let _ = commands.send(Command::Approve {
+            id: approval,
+            answer: ApprovalAnswer::Once,
+        });
+        let _ = commands.send(Command::Answer {
+            id: questions,
+            replies: vec![Reply::Skipped],
+        });
+        let second = std::time::Duration::from_secs(1);
+        assert!(matches!(
+            tokio::time::timeout(second, allowed).await,
+            Ok(Ok(Some(engine::Decision::Allow)))
+        ));
+        assert!(matches!(
+            tokio::time::timeout(second, picked).await,
+            Ok(Ok(answers)) if matches!(answers.as_slice(), [engine::QuestionAnswer::Declined])
+        ));
+
+        // A turn asked for while the engine is busy waits in the queue, and Stop still
+        // reaches it.
+        let _ = commands.send(Command::Compact);
+        let _ = commands.send(Command::Stop);
+        let stopped = || lock(&cancel).as_ref().is_some_and(engine::Cancel::is_cancelled);
+        assert!(eventually(stopped).await);
+        drop(turn);
     }
 
     #[test]
