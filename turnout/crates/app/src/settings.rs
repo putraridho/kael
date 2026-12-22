@@ -193,6 +193,7 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .overflow_y_scroll()
+                .track_scroll(&self.settings_scroll)
                 .px(t.len(48.0))
                 .py(t.len(32.0))
                 .child(crate::ui::enter(

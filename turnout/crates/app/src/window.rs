@@ -40,12 +40,15 @@ actions!(
         AllowOnce,
         OpenCommands,
         CloseWindow,
+        PageUp,
+        PageDown,
         Quit
     ]
 );
 
-/// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, and Cmd-+ / Cmd-- for the text size
-/// (Enter and Shift-Enter belong to the composer).
+/// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
+/// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
+/// Shift-Enter belong to the composer).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(crate::secondary!("n"), NewSession, None),
@@ -58,6 +61,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!("-"), TextSmaller, None),
         KeyBinding::new(crate::secondary!("w"), CloseWindow, None),
         KeyBinding::new(crate::secondary!("q"), Quit, None),
+        KeyBinding::new("pageup", PageUp, None),
+        KeyBinding::new("pagedown", PageDown, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![gpui::Menu::new("Turnout").items([
@@ -253,6 +258,8 @@ pub struct Workspace {
     pub(crate) reveal_focus: std::rc::Rc<std::cell::RefCell<Option<FocusHandle>>>,
     /// The changes view's list of diffs, so a file in the list beside it can be brought into view.
     pub(crate) changes_scroll: ScrollHandle,
+    /// The settings page's scroll, for Page Up and Page Down.
+    pub(crate) settings_scroll: ScrollHandle,
     /// Where the session menu and its "Check each turn's changes" row were last drawn (their
     /// tops), so the row's submenu opens level with it.
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
@@ -415,6 +422,7 @@ impl Workspace {
             tab_handles: std::cell::RefCell::new(HashMap::new()),
             reveal_focus: std::rc::Rc::default(),
             changes_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
             check_at: std::rc::Rc::default(),
             follow: crate::follow::Follow::default(),
             reveal: None,
@@ -628,6 +636,30 @@ impl Workspace {
     pub(crate) fn scroll_to_end(&mut self) {
         self.seen.borrow_mut().redraw_all();
         self.scroll.scroll_to_bottom();
+    }
+
+    /// A screenful up or down in the view in the middle: the conversation, the changes or the
+    /// settings page. Going up in the conversation stops following its end; reaching the end
+    /// follows it again.
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let scroll = if self.welcome {
+            return;
+        } else {
+            match self.centre {
+                Centre::Conversation => &self.scroll,
+                Centre::Changes => &self.changes_scroll,
+                Centre::Settings => &self.settings_scroll,
+            }
+        };
+        let offset = scroll.offset();
+        let y = crate::page::paged(
+            f32::from(offset.y),
+            f32::from(scroll.max_offset().y),
+            f32::from(scroll.bounds().size.height),
+            down,
+        );
+        scroll.set_offset(gpui::point(offset.x, px(y)));
+        cx.notify();
     }
 
     /// Whether step `step` of turn `turn` has been running long enough (a third of a second) to
@@ -1334,6 +1366,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &Quit, _, cx| {
                 cx.quit();
             }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, cx)))
             .size_full()
             .relative()
             .flex()
