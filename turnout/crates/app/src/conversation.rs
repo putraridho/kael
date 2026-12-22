@@ -116,7 +116,8 @@ impl Workspace {
             .flex_col()
             .w_full()
             .px(t.len(32.0))
-            .py(t.len(24.0))
+            .pt(t.len(24.0))
+            .pb(t.len(24.0) + px(self.room))
             .gap(t.len(18.0));
         if self.session.turns.is_empty() {
             column = column.child(self.first_run(t));
