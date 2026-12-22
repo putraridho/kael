@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 use gpui::{div, prelude::*, px, AnyElement, Context, Window};
 use turnout_core::domain::transcript::Turn;
 
-use crate::answers::AnswerBlocks;
+use crate::answers::{AnswerBlocks, Slice};
 use crate::theme::Type;
 use crate::window::Workspace;
 
 use super::Key;
 
-/// How many blocks of an answer make one part of it.
-const BLOCKS: usize = 4;
+/// The space between two blocks of an answer.
+const BLOCKS: f32 = 10.0;
 
 /// The space between two turns, at the default text size.
 const BETWEEN: f32 = 18.0;
@@ -61,9 +61,20 @@ impl Workspace {
         self.answers.borrow_mut().blocks(number, answer, comes)
     }
 
-    /// How many parts turn `number` has: its head, its answer a few blocks at a time, its foot.
+    /// How many parts turn `number` has: its head, ahead of it a long message a few dozen lines
+    /// at a time, then its answer piece by piece, and its foot.
     pub(super) fn part_count(&self, number: usize) -> usize {
-        2 + self.answer_blocks(number).len().div_ceil(BLOCKS)
+        self.sent_parts(number) + 2 + self.answer_blocks(number).slices().len()
+    }
+
+    /// How many parts the message that started turn `number` makes; none when it's short enough
+    /// to be in the turn's head.
+    fn sent_parts(&self, number: usize) -> usize {
+        let Some(turn) = self.session.turns.get(number) else {
+            return 0;
+        };
+        let cuts = self.answers.borrow_mut().sent(number, &turn.prompt).len();
+        if cuts > 1 { cuts } else { 0 }
     }
 
     /// About how tall turn `number` is at this width: what it holds, by the letter.
@@ -101,32 +112,51 @@ impl Workspace {
         let Some(turn) = this.session.turns.get(number) else {
             return div().into_any_element();
         };
-        if key.part == 0 {
+        let sent = this.sent_parts(number);
+        if key.part <= sent {
+            // What is over a turn is over its first part.
             let first = this.session.turns.whole() && number == this.session.turns.first_number();
+            let new = this.new_from == Some(number);
+            let head = if sent == 0 {
+                this.turn_head(number, turn, false, t, cx)
+            } else if key.part < sent {
+                this.sent_part(number, turn, key.part, sent, t, cx)
+            } else {
+                this.turn_head(number, turn, true, t, cx)
+            };
             return row()
-                .pt(t.len(if first { EDGE } else { BETWEEN }))
-                .gap(t.len(BETWEEN))
-                .children((this.new_from == Some(number)).then(|| crate::conversation::new_line(t)))
-                .child(this.turn_head(number, turn, t, cx))
+                .when(key.part == 0, |d| {
+                    d.pt(t.len(if first { EDGE } else { BETWEEN }))
+                        .gap(t.len(BETWEEN))
+                        .children(new.then(|| crate::conversation::new_line(t)))
+                })
+                .child(head)
                 .into_any_element();
         }
         let blocks = this.answer_blocks(number);
-        let from = (key.part - 1) * BLOCKS;
-        if from >= blocks.len() {
+        let nth = key.part - sent - 1;
+        let Some(slice) = blocks.slices().get(nth) else {
             let more = this.answer_shown(number).1;
             let foot = this.turn_foot(number, turn, more, t, cx);
             return row().child(foot).into_any_element();
-        }
+        };
         let comes = !this.turn_rests(number);
+        let (which, cut) = match slice {
+            Slice::Blocks(few) => (few.clone(), None),
+            Slice::Lines(at, cut) | Slice::Rows(at, cut) => (*at..at + 1, Some(cut)),
+        };
+        let goes_on = cut.is_some_and(|cut| cut.nth > 0);
         row()
-            .pt(t.len(if from == 0 { WITHIN } else { 10.0 }))
-            .gap(t.len(10.0))
-            .children(
-                blocks
-                    .from(from)
-                    .take(BLOCKS)
-                    .map(|(i, block)| this.answer_block(number, i, block, comes, t, cx)),
-            )
+            .pt(t.len(match nth {
+                0 => WITHIN,
+                _ if goes_on => 0.0,
+                _ => BLOCKS,
+            }))
+            .gap(t.len(BLOCKS))
+            .children(which.filter_map(|i| {
+                let block = blocks.block(i)?;
+                Some(this.answer_block((number, i), block, cut, comes, t, cx))
+            }))
             .into_any_element()
     }
 

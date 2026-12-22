@@ -11,10 +11,11 @@ use turnout_core::domain::transcript::{
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
+use crate::answers::{shown_code, Cut};
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
 use crate::status::Tone;
-use crate::motion::{rolled, unfold, First, Piece, Words};
+use crate::motion::{rolled, unfold, First, Piece, TextId, Words};
 use turnout_core::domain::motion::{Pace, REST_MS};
 use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
@@ -444,12 +445,78 @@ impl Workspace {
             .when(!self.providers.is_empty(), |d| d.child(list))
     }
 
+    /// Lines `nth` of `count` of a long message sent, which is drawn a stretch at a time: a box
+    /// as wide as a message gets, with its corners at its ends only.
+    pub(crate) fn sent_part(
+        &self,
+        index: usize,
+        turn: &Turn,
+        nth: usize,
+        count: usize,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let cuts = self.answers.borrow_mut().sent(index, &turn.prompt);
+        let lines = cuts.get(nth).and_then(|cut| turn.prompt.get(cut.clone()));
+        let (top, bottom) = (nth == 0, nth + 1 == count);
+        let popped = self.sent_popped(index);
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(t.len(6.0))
+            .children(top.then(|| self.sent_over(index, turn, popped, t, cx)).into_iter().flatten())
+            .child(
+                div()
+                    .relative()
+                    .top(px(6.0 * (1.0 - popped)))
+                    .opacity(popped)
+                    .w(gpui::relative(0.8))
+                    .cursor_text()
+                    .px(t.len(14.0))
+                    .bg(Palette::surface())
+                    .when(top, |d| d.pt(t.len(8.0)).rounded_t(Radius::PANEL))
+                    .when(bottom, |d| d.pb(t.len(8.0)).rounded_b(Radius::PANEL))
+                    .child(self.selectable_text(("sent", index), lines.unwrap_or_default())),
+            )
+    }
+
+    /// How far along its way in the message that started turn `index` is.
+    fn sent_popped(&self, index: usize) -> f32 {
+        let first = self.first(index);
+        let mut moving = self.moving.borrow_mut();
+        moving.share(Piece::Sent(index), 1.0, first, Pace::POP)
+    }
+
+    /// What is over a message sent: its files, and where it was typed.
+    fn sent_over(
+        &self,
+        index: usize,
+        turn: &Turn,
+        popped: f32,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut over = Vec::new();
+        if !turn.attachments.is_empty() {
+            // Attachments come up with the message, as one piece.
+            let files = self.sent_attachments(index, &turn.attachments, t, cx);
+            let files = div().relative().top(px(6.0 * (1.0 - popped))).child(files);
+            over.push(files.into_any_element());
+        }
+        if let Some(place) = turn.typed_in {
+            over.push(crate::elsewhere::typed_label(place, turn.asked_ms, t).into_any_element());
+        }
+        over
+    }
+
     /// The head of turn `index`: what was sent, who answers, what happened on the way and its
-    /// steps.
+    /// steps. A long message is drawn `apart`, over it.
     pub(crate) fn turn_head(
         &self,
         index: usize,
         turn: &Turn,
+        apart: bool,
         t: Type,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -459,23 +526,13 @@ impl Workspace {
         let mut sent = div().flex().flex_col().items_end().gap(t.len(6.0));
         let first = self.first(index);
         let gap = t.len(WITHIN);
-        let popped = self
-            .moving
-            .borrow_mut()
-            .share(Piece::Sent(index), 1.0, first, Pace::POP);
-        if !turn.attachments.is_empty() {
-            // Attachments come up with the message, as one piece.
-            sent = sent.child(
-                div()
-                    .relative()
-                    .top(px(6.0 * (1.0 - popped)))
-                    .child(self.sent_attachments(index, &turn.attachments, t, cx)),
-            );
+        let popped = self.sent_popped(index);
+        if !apart {
+            sent = sent.children(self.sent_over(index, turn, popped, t, cx));
+        } else {
+            sent = sent.pt(t.len(6.0));
         }
-        if let Some(place) = turn.typed_in {
-            sent = sent.child(crate::elsewhere::typed_label(place, turn.asked_ms, t));
-        }
-        if !turn.prompt.is_empty() {
+        if !turn.prompt.is_empty() && !apart {
             let sid = ("sent", index);
             let sel = self.selection.borrow().range_for(turn.prompt.len());
             let prompt_text = fading_text(&turn.prompt, &[], sel.as_ref());
@@ -2052,12 +2109,13 @@ impl Workspace {
             })
     }
 
-    /// Block `i` of the answer of turn `turn_index`; `comes` while the answer is coming in.
+    /// Block `i` of the answer of turn `turn_index`, or `cut` of it when it can be long; `comes`
+    /// while the answer is coming in.
     pub(crate) fn answer_block(
         &self,
-        turn_index: usize,
-        i: usize,
+        (turn_index, i): (usize, usize),
         block: &Block,
+        cut: Option<&Cut>,
         comes: bool,
         t: Type,
         cx: &mut Context<Self>,
@@ -2068,6 +2126,15 @@ impl Workspace {
             self.moving.borrow_mut().block(bid, i)
         } else {
             1.0
+        };
+        let nth = cut.map_or(0, |cut| cut.nth);
+        let (top, bottom) = (nth == 0, cut.is_none_or(|cut| cut.last));
+        // A box drawn a stretch at a time has its corners and its edges at its ends only.
+        let boxed = |d: Div| {
+            d.border_x_1()
+                .border_color(Palette::line())
+                .when(top, |d| d.border_t_1().rounded_t(Radius::CONTROL))
+                .when(bottom, |d| d.border_b_1().rounded_b(Radius::CONTROL))
         };
         match block {
             Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, live, t, cx)),
@@ -2110,19 +2177,18 @@ impl Workspace {
                         .child(self.prose_el(("prose", bid), line, live, t, cx)),
                 ),
             Block::Code(code) => {
-                // A line break that came in before its next line adds no empty line yet.
-                let code = if comes { code.trim_end() } else { code };
+                let whole = shown_code(code, comes);
+                let code = cut.and_then(|cut| whole.get(cut.of.clone())).unwrap_or(whole);
                 // A Copy button in the corner shows while the pointer is over the block.
-                let on = ("code", bid);
-                let shows_copy = self.moving.borrow_mut().buttons(
-                    on,
-                    self.over.contains(&on),
-                    false,
-                    REST_MS,
-                );
-                let copy = code.to_owned();
+                let on = ("code", bid * CUT_IDS + nth);
+                let copy = top.then(|| {
+                    let over = |id: &TextId| id.0 == "code" && id.1 / CUT_IDS == bid;
+                    let over = self.over.iter().any(over);
+                    let mut moving = self.moving.borrow_mut();
+                    (moving.buttons(("code", bid), over, false, REST_MS), whole.to_owned())
+                });
                 let fading = if live {
-                    self.moving.borrow_mut().fading(("code", bid), code)
+                    self.moving.borrow_mut().fading(on, code)
                 } else {
                     Vec::new()
                 };
@@ -2132,7 +2198,7 @@ impl Workspace {
                     .borrow_mut()
                     .register(on, code.to_owned(), code_el.layout().clone());
                 div().min_w_0().child(
-                    div()
+                    boxed(div())
                         .id(on)
                         .on_hover(Self::pointer_on(on, cx))
                         .relative()
@@ -2140,16 +2206,14 @@ impl Workspace {
                         .cursor_text()
                         .opacity(shows)
                         .px(t.len(14.0))
-                        .py(t.len(10.0))
-                        .rounded(Radius::CONTROL)
-                        .border_1()
-                        .border_color(Palette::line())
+                        .when(top, |d| d.pt(t.len(10.0)))
+                        .when(bottom, |d| d.pb(t.len(10.0)))
                         .bg(Palette::well())
                         .font_family(face::MONO)
                         .text_size(t.mono())
                         .text_color(Palette::text2())
                         .child(code_el)
-                        .child(
+                        .children(copy.map(|(shows_copy, copy)| {
                             div()
                                 .absolute()
                                 .top(t.len(4.0))
@@ -2169,8 +2233,8 @@ impl Workspace {
                                             this.notice = Some("Copied the code.".into());
                                             cx.notify();
                                         })),
-                                ),
-                        ),
+                                )
+                        })),
                 )
             }
             Block::Table { headers, rows } => {
@@ -2200,18 +2264,18 @@ impl Workspace {
                             }),
                     );
                 }
-                let mut table = div()
+                let mut table = boxed(div())
                     .flex()
                     .flex_col()
                     .opacity(shows)
                     .min_w_0()
-                    .rounded(Radius::CONTROL)
-                    .border_1()
-                    .border_color(Palette::line())
                     .overflow_hidden()
-                    .child(head);
+                    .children(top.then_some(head));
                 let last_row = rows.len().saturating_sub(1);
-                for (ri, r) in rows.iter().enumerate() {
+                let shown = cut.map_or(0..rows.len(), |cut| cut.of.clone());
+                let from = shown.start;
+                for (ri, r) in rows.get(shown).unwrap_or_default().iter().enumerate() {
+                    let ri = from + ri;
                     let mut row_el = div().flex().min_w_0().when(ri < last_row, |d| {
                         d.border_b_1().border_color(Palette::line())
                     });
@@ -2227,7 +2291,7 @@ impl Workspace {
                                 .text_color(Palette::text2())
                                 .when_some(cell, |d, line| {
                                     d.child(self.prose_el(
-                                        ("td", (bid * 64 + ri) * 32 + c),
+                                        ("td", (bid * CUT_IDS + ri) * 32 + c),
                                         line,
                                         live,
                                         t,
@@ -2246,7 +2310,10 @@ impl Workspace {
 }
 
 /// How far apart the blocks of two turns are numbered.
-const BLOCK_IDS: usize = 1_000_000;
+const BLOCK_IDS: usize = 100_000;
+
+/// How far apart the rows of two tables, and the stretches of two code blocks, are numbered.
+const CUT_IDS: usize = 100_000;
 
 /// A picture shown in the answer, with its words under it.
 fn picture(path: std::path::PathBuf, alt: &str, t: Type) -> Div {

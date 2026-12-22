@@ -249,6 +249,7 @@ impl Element for Turns {
             )
         };
         let height = f64::from(f32::from(bounds.size.height));
+        let scale = f64::from(window.scale_factor());
         let mut drawer = Drawer {
             chat: &self.chat,
             t,
@@ -283,7 +284,7 @@ impl Element for Turns {
                     !std::mem::replace(&mut any, true) || from.elapsed() < AHEAD
                 });
             let near = state.book.near(height * (READY + 1.0));
-            (placed(places, made, bounds), near, more)
+            (placed(places, made, bounds, scale), near, more)
         };
         if more {
             window.request_animation_frame();
@@ -332,18 +333,21 @@ impl Element for Turns {
     }
 }
 
-/// The parts `made`, each where `places` says, in the box `bounds`.
+/// The parts `made`, each where `places` says, in the box `bounds`, on a whole pixel of the
+/// screen (`scale` of them to one of ours) so that text is sharp and boxes in two parts have no
+/// seam.
 fn placed(
     places: Vec<(Key, f64)>,
     mut made: Vec<(Key, AnyElement, Pixels)>,
     bounds: Bounds<Pixels>,
+    scale: f64,
 ) -> Vec<Shown> {
     let place = |(key, y): (Key, f64)| {
         let at = made.iter().position(|(k, ..)| *k == key)?;
         let (_, el, height) = made.swap_remove(at);
         Some(Shown {
             key,
-            top: bounds.top() + px(y as f32),
+            top: bounds.top() + px(((y * scale).round() / scale) as f32),
             el,
             height,
         })

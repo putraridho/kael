@@ -4,15 +4,108 @@
 //! after it each frame, so a long answer streams without the whole of it being read again.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::prose::{blocks, closed_for_now, Block};
+
+/// How many blocks of an answer are drawn as one piece,
+const TOGETHER: usize = 4;
+
+/// how many lines of a code block or of a message sent,
+const LINES: usize = 40;
+
+/// and how many rows of a table.
+const ROWS: usize = 24;
+
+/// A piece of an answer that is drawn, and left out when it isn't near the screen, by itself.
+/// While an answer comes in its last piece changes and others come after it; the ones before
+/// stay as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slice {
+    /// A few blocks that follow each other.
+    Blocks(Range<usize>),
+    /// Some lines of a code block, as the bytes they are in it.
+    Lines(usize, Cut),
+    /// Some rows of a table.
+    Rows(usize, Cut),
+}
+
+/// A stretch of something long, and whether it is the first and the last one of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    pub nth: usize,
+    pub of: Range<usize>,
+    pub last: bool,
+}
+
+/// The stretches `ends` cuts something into, given where each one starts and ends.
+fn cuts(ranges: Vec<Range<usize>>) -> impl Iterator<Item = Cut> {
+    let count = ranges.len();
+    let cut = move |(nth, of)| Cut {
+        nth,
+        of,
+        last: nth + 1 == count,
+    };
+    ranges.into_iter().enumerate().map(cut)
+}
+
+/// Stretches of a text, as the bytes they are.
+type Ranges = Rc<Vec<Range<usize>>>;
+
+/// `text` a few dozen lines at a time, as the bytes they are; the line end between two is in
+/// neither.
+pub fn line_cuts(text: &str) -> Vec<Range<usize>> {
+    let ends = text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(at, _)| at);
+    let (mut out, mut from) = (Vec::new(), 0);
+    for end in ends.skip(LINES - 1).step_by(LINES) {
+        out.push(from..end);
+        from = end + 1;
+    }
+    out.push(from..text.len());
+    out
+}
+
+fn row_cuts(rows: usize) -> Vec<Range<usize>> {
+    let from = (0..rows.max(1)).step_by(ROWS);
+    from.map(|at| at..(at + ROWS).min(rows)).collect()
+}
+
+/// An answer's `blocks` in pieces.
+fn slices<'a>(blocks: impl Iterator<Item = &'a Block>, streaming: bool) -> Vec<Slice> {
+    let mut out: Vec<Slice> = Vec::new();
+    for (at, block) in blocks.enumerate() {
+        match (block, out.last_mut()) {
+            (Block::Code(code), _) => {
+                let ranges = line_cuts(shown_code(code, streaming));
+                out.extend(cuts(ranges).map(|cut| Slice::Lines(at, cut)));
+            }
+            (Block::Table { rows, .. }, _) => {
+                out.extend(cuts(row_cuts(rows.len())).map(|cut| Slice::Rows(at, cut)));
+            }
+            (_, Some(Slice::Blocks(few))) if few.len() < TOGETHER => few.end = at + 1,
+            _ => out.push(Slice::Blocks(at..at + 1)),
+        }
+    }
+    out
+}
+
+/// A code block's text as it is drawn: a line end that came in before its next line adds no
+/// empty line yet.
+pub fn shown_code(code: &str, streaming: bool) -> &str {
+    if streaming {
+        code.trim_end()
+    } else {
+        code
+    }
+}
 
 /// A turn's answer as blocks: the settled part, then the lines still coming in.
 #[derive(Clone, Default)]
 pub struct AnswerBlocks {
     settled: Rc<Vec<Block>>,
     tail: Rc<Vec<Block>>,
+    slices: Rc<Vec<Slice>>,
 }
 
 impl AnswerBlocks {
@@ -27,12 +120,15 @@ impl AnswerBlocks {
         self.settled.len() + self.tail.len()
     }
 
-    /// The blocks from the `from`th one on, each with its place.
-    pub fn from(&self, from: usize) -> impl Iterator<Item = (usize, &Block)> {
-        let settled = self.settled.get(from..).unwrap_or_default();
-        let tail = self.tail.get(from.saturating_sub(self.settled.len())..);
-        let blocks = settled.iter().chain(tail.unwrap_or_default());
-        blocks.enumerate().map(move |(i, b)| (from + i, b))
+    /// The `at`th block.
+    pub fn block(&self, at: usize) -> Option<&Block> {
+        let tail = || self.tail.get(at.checked_sub(self.settled.len())?);
+        self.settled.get(at).or_else(tail)
+    }
+
+    /// The pieces the blocks are drawn in, in order.
+    pub fn slices(&self) -> &[Slice] {
+        &self.slices
     }
 }
 
@@ -51,6 +147,8 @@ pub struct Reads {
 #[derive(Default)]
 pub struct Answers {
     turns: HashMap<usize, Entry>,
+    /// The messages sent, by turn: how long each is and its stretches of lines.
+    sent: HashMap<usize, (usize, Ranges)>,
     reads: Reads,
     /// The bytes [`Self::take_read`] told of.
     told: u64,
@@ -86,7 +184,7 @@ impl Answers {
                     .as_bytes()
                     .starts_with(&e.text.as_bytes()[..e.settled_at]) =>
             {
-                let AnswerBlocks { settled, tail } = e.blocks;
+                let AnswerBlocks { settled, tail, .. } = e.blocks;
                 // Drop the tail's hold so the settled blocks can grow in place.
                 drop(tail);
                 (e.settled_at, settled)
@@ -107,9 +205,12 @@ impl Answers {
         } else {
             blocks(rest)
         };
+        let tail = Rc::new(tail);
+        let pieces = slices(settled.iter().chain(tail.iter()), streaming);
         let shown = AnswerBlocks {
             settled,
-            tail: Rc::new(tail),
+            tail,
+            slices: Rc::new(pieces),
         };
         self.turns.insert(
             turn,
@@ -123,9 +224,20 @@ impl Answers {
         shown
     }
 
+    /// The stretches of lines of `text`, the message that started turn `turn`: see
+    /// [`line_cuts`].
+    pub fn sent(&mut self, turn: usize, text: &str) -> Ranges {
+        let cut = self.sent.entry(turn).or_default();
+        if cut.0 != text.len() || cut.1.is_empty() {
+            *cut = (text.len(), Rc::new(line_cuts(text)));
+        }
+        cut.1.clone()
+    }
+
     /// Forgets the answers of the turns that `kept` says no to: the ones far from the screen.
     pub fn keep(&mut self, kept: impl Fn(usize) -> bool) {
         self.turns.retain(|turn, _| kept(*turn));
+        self.sent.retain(|turn, _| kept(*turn));
     }
 
     /// How many bytes were read since this was last asked.
@@ -225,17 +337,48 @@ mod tests {
     }
 
     #[test]
-    fn blocks_from_a_place_on_are_the_last_of_all() {
-        let mut cache = Answers::default();
-        for streaming in [true, false] {
-            let blocks = cache.blocks(0, SAMPLE, streaming);
-            let every = all(&blocks);
-            for from in 0..=blocks.len() + 1 {
-                let rest: Vec<_> = blocks.from(from).map(|(i, b)| (i, b.clone())).collect();
-                let want: Vec<_> = every.iter().cloned().enumerate().skip(from).collect();
-                assert_eq!(rest, want);
-            }
+    fn long_text_is_cut_between_lines_and_nothing_is_lost() {
+        assert_eq!(line_cuts("").len(), 1);
+        let lines: Vec<String> = (0..95).map(|n| format!("line {n}")).collect();
+        for n in [1, 40, 41, 80, 95] {
+            let text = lines[..n].join("\n");
+            let cuts = line_cuts(&text);
+            assert_eq!(cuts.len(), n.div_ceil(LINES));
+            let parts: Vec<_> = cuts.iter().map(|r| &text[r.clone()]).collect();
+            assert_eq!(parts.join("\n"), text);
         }
+    }
+
+    #[test]
+    fn an_answer_that_comes_in_only_adds_pieces_at_its_end() {
+        let mut text = String::from("One.\n\nTwo.\n\n- a\n- b\n- c\n\n```\n");
+        for n in 0..90 {
+            text.push_str(&format!("code {n}\n"));
+        }
+        text.push_str("```\n\n| a | b |\n|---|---|\n");
+        for n in 0..60 {
+            text.push_str(&format!("| {n} | x |\n"));
+        }
+        text.push_str("\nEnd.\n");
+        let mut cache = Answers::default();
+        let mut before: Vec<Slice> = Vec::new();
+        for end in (1..=text.len()).step_by(7) {
+            let now = cache.blocks(0, &text[..end], true);
+            let same = before.len().saturating_sub(1);
+            assert!(now.slices().len() >= before.len(), "at {end}");
+            for (was, is) in before.iter().zip(now.slices()).take(same) {
+                // Only whether it is the last of its block may change.
+                let of = |s: &Slice| match s {
+                    Slice::Blocks(r) => (0, r.clone()),
+                    Slice::Lines(b, c) | Slice::Rows(b, c) => (b + 1, c.of.clone()),
+                };
+                assert_eq!(of(was), of(is), "at {end}");
+            }
+            before = now.slices().to_vec();
+        }
+        let all = cache.blocks(0, &text, false);
+        assert_eq!(all.slices().len(), 2 + 3 + 3 + 1);
+        assert_eq!(all.block(all.len() - 1), blocks("End.").first());
     }
 
     #[test]
