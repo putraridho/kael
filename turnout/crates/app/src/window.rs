@@ -48,10 +48,10 @@ actions!(
     ]
 );
 
-/// How much of the conversation's height may fill below the view while an answer streams before
-/// the view goes down to it (see `crate::follow::Follow::step`). Zero follows continuously so
-/// streaming text never overflows off-screen or lurches.
-const HOLD_SHARE: f32 = 0.0;
+/// How much of the conversation's height is kept free under an answer while it streams. The text
+/// fills it with nothing moving; once it is full the view goes down by as much in one move (see
+/// `crate::follow::Follow::step`), so new text is always in view and the rest rarely moves.
+const HOLD_SHARE: f32 = 0.3;
 
 /// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
 /// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
@@ -249,6 +249,8 @@ pub struct Workspace {
     pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
     /// Per-session layout and parsed-answer caches so re-opening a visited session is instant.
     session_views: HashMap<String, (crate::cull::Seen, crate::answers::Answers)>,
+    /// How much room is left under the conversation's text for an answer coming in, in pixels.
+    pub(crate) room: f32,
     /// Where the person left off in the other sessions.
     reading: crate::reading::Reading,
     /// Where the session just opened is to be shown, until it's laid out.
@@ -464,6 +466,7 @@ impl Workspace {
             open_pictures: HashSet::new(),
             seen: std::rc::Rc::default(),
             session_views: HashMap::new(),
+            room: 0.0,
             reading: Default::default(),
             opens_at: None,
             new_from: None,
@@ -584,6 +587,7 @@ impl Workspace {
                 self.watched = None;
                 self.over.clear();
                 self.new_from = opens.new_from;
+                self.room = 0.0;
                 let x = self.scroll.offset().x;
                 if let Some(spot) = opens.spot {
                     self.follow.stay();
@@ -986,8 +990,8 @@ impl Workspace {
         }
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
-        // While an answer comes in, let 30% of the view fill below it before moving
-        // (see `crate::follow`); a card waiting on the person is followed at once.
+        // While an answer comes in the view moves only once the room under it is full; a card
+        // waiting on the person is followed at once.
         let showing = self.reveal.is_some_and(|r| {
             self.session
                 .turns
@@ -1002,9 +1006,14 @@ impl Workspace {
         } else {
             0.0
         };
+        let (offset_y, most) = (f32::from(offset.y), f32::from(most));
+        let room = crate::follow::room(self.room, hold, most + offset_y);
+        // Room given up here is gone from the end by the time this frame is laid out.
+        let most = most - (self.room - room).max(0.0);
+        self.room = room;
         match self
             .follow
-            .step(f32::from(offset.y), f32::from(most), ease, hold)
+            .step(offset_y, most, ease, hold)
         {
             crate::follow::Move::Stay => {}
             crate::follow::Move::To(y) => {
