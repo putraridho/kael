@@ -3,11 +3,13 @@
 //! is a promise no model can keep. Every provider is told so ([`NOTE`]), and a turn that still
 //! did it gets a notice saying to ask again ([`notice`]).
 
-/// What every model is told, as a system note or after the prompt: wait for commands, and do
-/// not promise to come back.
+/// What every model is told, as a system note or after the prompt: wait for commands, do
+/// not promise to come back, and prefer `kael-grep` for shell code search.
 pub const NOTE: &str = "You cannot speak again until the user sends a message: nothing wakes you when a command finishes. \
 Run commands in the foreground and wait for them to finish before you answer; do not start them in the background (`&`, nohup, async or background task options) unless the user asks for that, \
-and never end your turn saying you will report back or update the user later.";
+and never end your turn saying you will report back or update the user later. \
+For shell code search, use `kael-grep` first, not `grep` or `rg` (gitignore-aware, binary-safe, token-capped, and pre-approved). \
+Its output is capped, so when it says `truncated`, narrow the search (a path, `-g '*.rs'`, `-m`, `-l`) or raise `--max-total` instead of switching tools.";
 
 /// The start of every notice, so a notice raised by a backend is not repeated by the turn.
 pub const NOTICE_PREFIX: &str = "\u{26a0} still running";
@@ -111,5 +113,6 @@ mod tests {
         assert!(notice(0, true).unwrap().starts_with(NOTICE_PREFIX));
         assert!(notice(2, true).unwrap().contains("2 commands"));
         assert!(with_note("fix it").starts_with("fix it\n\n(kael: You cannot speak again"));
+        assert!(with_note("fix it").contains("kael-grep"));
     }
 }

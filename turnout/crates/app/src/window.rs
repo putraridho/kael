@@ -247,6 +247,8 @@ pub struct Workspace {
     /// Where the turns were on the last frame, so the ones far out of view can stand in as
     /// empty boxes (see [`crate::cull`]).
     pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
+    /// Per-session layout and parsed-answer caches so re-opening a visited session is instant.
+    session_views: HashMap<String, (crate::cull::Seen, crate::answers::Answers)>,
     /// Where the person left off in the other sessions.
     reading: crate::reading::Reading,
     /// Where the session just opened is to be shown, until it's laid out.
@@ -287,8 +289,6 @@ pub struct Workspace {
     pub(crate) keyed: Option<gpui::ElementId>,
     /// When the last frame was drawn, for moves that go by time.
     drawn: Option<std::time::Instant>,
-    /// How many sessions this window has shown, so each one's conversation fades in once.
-    pub(crate) opened: usize,
     /// Where the pieces of the conversation that open, close and change their words are.
     pub(crate) moving: RefCell<crate::motion::Moving>,
     /// Active mouse text selection across the conversation.
@@ -463,6 +463,7 @@ impl Workspace {
             web_images: HashMap::new(),
             open_pictures: HashSet::new(),
             seen: std::rc::Rc::default(),
+            session_views: HashMap::new(),
             reading: Default::default(),
             opens_at: None,
             new_from: None,
@@ -479,7 +480,6 @@ impl Workspace {
             over: HashSet::new(),
             keyed: None,
             drawn: None,
-            opened: 0,
             moving: RefCell::default(),
             selection: RefCell::default(),
             selection_pointer: None,
@@ -582,12 +582,30 @@ impl Workspace {
                 self.selection_pointer = None;
                 self.selection_menu = None;
                 self.watched = None;
-                self.opened += 1;
                 self.over.clear();
                 self.new_from = opens.new_from;
-                self.opens_at = opens.spot;
-                self.follow = crate::follow::Follow::default();
-                self.scroll_to_end();
+                let x = self.scroll.offset().x;
+                if let Some(spot) = opens.spot {
+                    self.follow.stay();
+                    let at = self.seen.borrow().offset_for(spot.turn, px(spot.above));
+                    if let Some(y) = at {
+                        self.scroll.set_offset(gpui::point(x, y.min(px(0.0))));
+                        self.opens_at = None;
+                    } else {
+                        self.scroll.set_offset(gpui::point(x, px(0.0)));
+                        self.opens_at = Some(spot);
+                    }
+                } else {
+                    self.opens_at = None;
+                    self.follow = crate::follow::Follow::default();
+                    let end = self.seen.borrow().end_offset();
+                    if let Some(end) = end {
+                        self.scroll.set_offset(gpui::point(x, end));
+                        self.scroll.scroll_to_bottom();
+                    } else {
+                        self.scroll_to_end();
+                    }
+                }
                 self.diffs = None;
                 self.refresh_diffs(cx);
             }
@@ -711,25 +729,40 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Notes where the person is in the open session, and says how the one they go to, `key` with
-    /// `turns`, opens. Opening the same session again goes to its end.
+    /// Notes where the person is in the open session, caches its layout/answers, and says how
+    /// the one they go to, `key` with `turns`, opens. Opening the same session again goes to its
+    /// end.
     fn leave_for(
         &mut self,
         key: Option<&str>,
         turns: &[turnout_core::domain::transcript::Turn],
         now: u64,
     ) -> crate::reading::Opens {
-        let left = std::mem::take(&mut *self.seen.borrow_mut());
         if self.session.key.as_deref() == key {
             return crate::reading::Opens::default();
         }
+        let left_seen = std::mem::take(&mut *self.seen.borrow_mut());
+        let left_answers = std::mem::take(&mut *self.answers.borrow_mut());
         if let Some(from) = &self.session.key {
-            let top = left.at_top().filter(|_| !self.follow.following());
+            let top = left_seen.at_top().filter(|_| !self.follow.following());
             let spot = top.map(|(turn, above)| crate::reading::Spot {
                 turn,
                 above: above.into(),
             });
             self.reading.leave(from, spot, now);
+            if self.session_views.len() >= 24 && !self.session_views.contains_key(from) {
+                if let Some(evict) = self.session_views.keys().next().cloned() {
+                    self.session_views.remove(&evict);
+                }
+            }
+            self.session_views
+                .insert(from.clone(), (left_seen, left_answers));
+        }
+        if let Some(key) = key {
+            if let Some((cached_seen, cached_answers)) = self.session_views.remove(key) {
+                *self.seen.borrow_mut() = cached_seen;
+                *self.answers.borrow_mut() = cached_answers;
+            }
         }
         key.map_or_else(Default::default, |key| {
             self.reading.opens(key, turns.iter().map(|t| t.asked_ms))
@@ -737,7 +770,7 @@ impl Workspace {
     }
 
     /// Puts the view where the person left off, once the session just opened is laid out. Returns
-    /// whether that is still to come; the session has only started to fade in then.
+    /// whether that is still to come.
     fn show_opened_spot(&mut self, window: &mut Window) -> bool {
         let Some(spot) = self.opens_at else {
             return false;
@@ -747,9 +780,8 @@ impl Workspace {
         let Some(y) = at else {
             return true;
         };
-        let end = -self.scroll.max_offset().y;
         let x = self.scroll.offset().x;
-        self.scroll.set_offset(gpui::point(x, y.min(px(0.0)).max(end)));
+        self.scroll.set_offset(gpui::point(x, y.min(px(0.0))));
         self.follow.stay();
         self.opens_at = None;
         false
@@ -1372,6 +1404,14 @@ impl Workspace {
 
     /// Opens a saved session, or a new one in the same folder.
     pub(crate) fn open(&mut self, folder: String, resume: Option<String>, cx: &mut Context<Self>) {
+        if resume.is_some() && self.session.key == resume {
+            self.centre = Centre::Conversation;
+            self.new_from = None;
+            self.opens_at = None;
+            self.land();
+            cx.notify();
+            return;
+        }
         if self.session.busy() {
             self.notice = Some(STOP_BEFORE_SWITCH.into());
             cx.notify();

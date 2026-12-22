@@ -15,6 +15,10 @@ const MESSAGING_NOTE: &str = "You can talk to the planner and to the other worke
 const REPORT_LIMIT: &str = "Only the first 4,000 characters of your report reach the planner and the rest is lost: \
      put the most important findings first, one line each, and keep the whole report under about 3,500 characters.";
 
+/// What every worker is told about shell code search.
+const SEARCH_HINT: &str = "For shell code search, use `kael-grep` first, not `grep` or `rg` (gitignore-aware, binary-safe, token-capped, and pre-approved); \
+     when it says `truncated`, narrow the search (a path, `-g '*.rs'`, `-m`, `-l`) or raise `--max-total` instead of switching tools.";
+
 /// What a worker is told before the brief: where it may work and how to report.
 pub fn worker_prompt(brief: &str, files: &[String], read_only: bool) -> String {
     worker_prompt_with(brief, files, read_only, false)
@@ -32,14 +36,14 @@ pub fn worker_prompt_with(brief: &str, files: &[String], read_only: bool, messag
         format!(
             "You are a worker on one READ-ONLY piece of a larger task. Rules: read and investigate inside the current \
              directory only; do not create, change or delete any file, and do not run commands that change the project; do \
-             not use the network. When you are done, reply with a report of what you found, with file paths and line \
+             not use the network. {SEARCH_HINT} When you are done, reply with a report of what you found, with file paths and line \
              numbers where they help. {REPORT_LIMIT}"
         )
     } else {
         format!(
             "You are a worker on one piece of a larger task. Rules: work only inside the current directory (your own git \
              worktree) and do not read or write outside it; do not use the network; do not commit or touch git branches. \
-             Run the project's tests before you finish: your work is merged only if they pass. When you are done, reply \
+             {SEARCH_HINT} Run the project's tests before you finish: your work is merged only if they pass. When you are done, reply \
              with a short report: what you changed, and anything you could not do. {REPORT_LIMIT}"
         )
     };
@@ -84,6 +88,7 @@ mod tests {
         for read_only in [true, false] {
             let p = worker_prompt("x", &[], read_only);
             assert!(p.contains("first 4,000 characters") && p.contains("most important findings first"), "{p}");
+            assert!(p.contains("kael-grep"), "{p}");
         }
     }
 

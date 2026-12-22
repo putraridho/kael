@@ -36,6 +36,7 @@ scripts/land.sh                    # push branch, wait for GitHub CI, fast-forwa
 - Releases bump the version in both `[package]` and `[workspace.package]` in root `Cargo.toml` (plus `CHANGELOG.md` on its own PR; see `docs/release-checklist.md`).
 - Keep terminal output free of escape bytes under pipes, `-p`, `--no-color`, and `NO_COLOR`; respect `KAEL_THEME` (`JEV_THEME`).
 - Keep the transcript as the single canonical history across routed turns; `README.md` is newcomer-only (details in `docs/guide.md`).
+- Use `kael-grep` first for shell code search, not `grep` or `rg` (gitignore-aware, binary-safe, token-capped, and pre-approved). When its output is capped, narrow the search (path, `-g`, `-m`, `-l`) or raise `--max-total` rather than switching tools.
 
 ## Gotchas
 
