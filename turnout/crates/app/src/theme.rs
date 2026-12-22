@@ -195,6 +195,10 @@ impl Palette {
     }
     /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
     /// on the dark palette, where a light one would not show.
+    /// Laid over the window behind what has it all to itself for a moment.
+    pub fn dim() -> Hsla {
+        hsla(0.0, 0.0, 0.0, if light() { 0.08 } else { 0.22 })
+    }
     pub fn shadow() -> Hsla {
         if LIGHT.load(Ordering::Relaxed) {
             hsla(0.0, 0.0, 0.0, 0.18)
@@ -343,6 +347,10 @@ impl Type {
     /// Body text.
     pub fn body(self) -> Pixels {
         self.scale(13.0)
+    }
+    /// The words typed in a field that stands by itself.
+    pub fn lead(self) -> Pixels {
+        self.scale(15.0)
     }
     /// Small text: labels, meta.
     pub fn small(self) -> Pixels {

@@ -21,7 +21,7 @@ use gpui::{
 use super::history::Recall;
 use super::ink::{Ink, Mode};
 use super::lines::{Lines, Rows};
-use super::undo::{EditKind, Snapshot, Undo as Steps};
+use super::undo::{EditKind, Undo as Steps};
 use super::{paint, FieldEvent};
 
 #[allow(clippy::disallowed_types, missing_docs)]
@@ -210,9 +210,6 @@ pub struct TextArea {
     /// The draft's own undo steps, kept aside while Up shows sent messages: a walk through
     /// them is no step to undo, and the draft's steps come back with it.
     draft_steps: Option<Steps>,
-    /// The text put aside while the field shows something else for a moment (the command menu's
-    /// "/"), empty or not, with its caret and its undo steps, for the owner to bring back.
-    aside: Option<(Snapshot, Steps)>,
     /// Whether pasted files (and images) are handed to the owner instead of pasted as text.
     takes_files: bool,
     /// Files pasted and not yet collected.
@@ -278,7 +275,6 @@ impl TextArea {
             history: true,
             steps: Steps::default(),
             draft_steps: None,
-            aside: None,
             takes_files: false,
             files: Vec::new(),
         }
@@ -418,40 +414,15 @@ impl TextArea {
         }
     }
 
-    /// Shows `text` for a moment, putting what was written aside until [`Self::bring_back`].
-    /// Text already aside stays: the first draft is the one to keep.
-    pub fn set_aside(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.aside.is_none() {
-            let steps = std::mem::take(&mut self.steps);
-            self.aside = Some((self.lines.snapshot(), steps));
-            self.lines.take();
-        }
-        self.set_text(text, cx);
-    }
-
-    /// Puts the text set aside back as it was, in place of what is shown; with nothing aside,
-    /// what is shown stays.
-    pub fn bring_back(&mut self, cx: &mut Context<Self>) {
-        if let Some((was, steps)) = self.aside.take() {
-            self.set_text(&was.text, cx);
-            self.lines.restore(was);
-            self.steps = steps;
-        }
-    }
-
     /// Whether Undo would do something.
     pub fn can_undo(&self) -> bool {
         self.steps.can_undo()
     }
 
     /// Swaps the draft for `text` (another session's, or nothing for a new one) and returns
-    /// the draft it replaced, with any text set aside counted as the draft. Undo, the walk
-    /// through sent messages and the text aside start over.
+    /// the draft it replaced. Undo and the walk through sent messages start over.
     pub fn swap_draft(&mut self, text: &str, cx: &mut Context<Self>) -> String {
-        let draft = self
-            .aside
-            .take()
-            .map_or_else(|| self.lines.text().to_owned(), |(was, _)| was.text);
+        let draft = self.lines.text().to_owned();
         self.recall.end();
         let text = self.fit(text).into_owned();
         self.lines.set(&text);

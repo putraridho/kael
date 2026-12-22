@@ -70,9 +70,12 @@ impl Workspace {
                         .border_1()
                         .border_color(Palette::line_strong())
                         .bg(Palette::well())
-                        // A click anywhere else keeps a changed title, as Enter does.
+                        // A click anywhere else keeps a changed title, as Enter does; one on or
+                        // beside Cmd-K, which lies over it, is none here.
                         .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                            this.finish_rename(false, window, cx);
+                            if this.palette.is_none() {
+                                this.finish_rename(false, window, cx);
+                            }
                         }))
                         .child(field.clone())
                         .into_any_element(),

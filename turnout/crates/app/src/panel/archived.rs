@@ -36,7 +36,7 @@ impl Workspace {
     }
 
     /// Opens the archived chats in place of the list.
-    pub(super) fn show_archived(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_archived(&mut self, cx: &mut Context<Self>) {
         let p = &mut self.panel;
         p.view = View::Archived;
         p.picked.clear();

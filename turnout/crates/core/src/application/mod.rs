@@ -6,7 +6,7 @@ use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
 use crate::domain::session::{
     Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
 };
-use crate::domain::sidebar::find::Hit;
+use crate::domain::palette::find::Hit;
 use crate::domain::transcript::{Turn, TurnEvent};
 use crate::domain::turns::Older;
 

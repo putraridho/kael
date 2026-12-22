@@ -39,7 +39,6 @@ actions!(
         StopTurn,
         TextLarger,
         TextSmaller,
-        OpenCommands,
         CloseWindow,
         PageUp,
         PageDown,
@@ -57,12 +56,11 @@ const HOLD_SHARE: f64 = 0.3;
 
 /// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
 /// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
-/// Shift-Enter belong to the composer).
+/// Shift-Enter belong to the composer; Cmd-K is [`crate::palette`]'s).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(crate::secondary!("n"), NewSession, None),
         KeyBinding::new(crate::secondary!(","), OpenSettings, None),
-        KeyBinding::new(crate::secondary!("k"), OpenCommands, None),
         KeyBinding::new("escape", StopTurn, None),
         KeyBinding::new(crate::secondary!("="), TextLarger, None),
         KeyBinding::new(crate::secondary!("+"), TextLarger, None),
@@ -206,10 +204,14 @@ pub struct Workspace {
     pub(crate) menu: Option<Menu>,
     /// What drawing the message box's menu needs, open or not.
     pub(crate) steer_view: crate::steer_menu::SteerView,
-    /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
-    pub(crate) commands_hidden: bool,
-    /// What the command menu finds and where the person is in it.
-    pub(crate) finding: crate::finding::Finding,
+    /// The command menu over a "/" in the composer.
+    pub(crate) slash: crate::commands::Slash,
+    /// Cmd-K, while it is open.
+    pub(crate) palette: Option<crate::palette::Open>,
+    /// What Cmd-K gave the keyboard back to, which keeps it though the mouse shut that.
+    pub(crate) given_back: Option<FocusHandle>,
+    /// Whether the window is too narrow for both side panels.
+    pub(crate) narrow: bool,
     /// Unsent drafts of the sessions that aren't open, a new session's too: switching back
     /// brings its draft back.
     pub(crate) drafts: crate::drafts::Drafts,
@@ -368,9 +370,15 @@ impl Workspace {
                 .update(cx, |this, cx| {
                     // First, as it notes which key is down, whoever takes it.
                     this.steer_key(&key, window, cx)
-                        || this.panel_key(&key, window, cx)
-                        || (!key.modifiers.modified() && this.arrow(&key.key, cx))
-                        || this.card_key(&key, window, cx)
+                        || match this.palette_key(&key, window, cx) {
+                            // Nothing behind it hears a key.
+                            Some(took) => took,
+                            None => {
+                                this.panel_key(&key, window, cx)
+                                    || (!key.modifiers.modified() && this.arrow(&key.key, cx))
+                                    || this.card_key(&key, window, cx)
+                            }
+                        }
                 })
                 .unwrap_or(false);
             if took {
@@ -396,10 +404,9 @@ impl Workspace {
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
                         this.steer_typed(&text, cx);
-                        this.commands_typed(&text, window, cx);
-                        // A search typed over a form is no answer to it.
-                        let answers = this.picks.as_mut().filter(|_| !this.finding.by_key);
-                        if let (Some(qs), Some(picks)) = (&this.session.questions, answers) {
+                        this.commands_typed(&text);
+                        let picks = this.picks.as_mut();
+                        if let (Some(qs), Some(picks)) = (&this.session.questions, picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
                             picks.type_other(qs, qi, &text);
                         }
@@ -454,8 +461,10 @@ impl Workspace {
             workers_open: true,
             menu: None,
             steer_view: crate::steer_menu::SteerView::default(),
-            commands_hidden: false,
-            finding: crate::finding::Finding::default(),
+            slash: crate::commands::Slash::default(),
+            palette: None,
+            given_back: None,
+            narrow: false,
             drafts: crate::drafts::Drafts::default(),
             title_edit: None,
             tagging: false,
@@ -1515,7 +1524,10 @@ impl Render for Workspace {
             self.shut_steer(cx);
         }
         crate::tooltip::set_menu_open(
-            self.menu.is_some() || self.panel.menu.is_some() || self.commands(cx).is_some(),
+            self.menu.is_some()
+                || self.panel.menu.is_some()
+                || self.palette.is_some()
+                || self.commands(cx).is_some(),
         );
         self.ease(window);
         self.keep_title_edit(window, cx);
@@ -1531,19 +1543,12 @@ impl Render for Workspace {
             ),
         });
         self.fit_message_box(window.viewport_size().height, t, cx);
-        self.finding.window = window.viewport_size().height;
+        self.slash.window = window.viewport_size().height;
         let viewport_w = f32::from(window.viewport_size().width);
         let narrow = viewport_w < NARROW;
-        let left_open = if narrow {
-            self.left_narrow
-        } else {
-            self.left_open
-        };
-        let right = if narrow {
-            self.right_narrow
-        } else {
-            self.right_open
-        };
+        self.narrow = narrow;
+        let left_open = self.sessions_shown();
+        let right = self.details_shown();
         self.panel.shown = left_open;
         let left_w = clamp_panel_width(PanelSide::Left, self.left_shown(t), viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
@@ -1558,6 +1563,7 @@ impl Render for Workspace {
         let settings = (!self.welcome && self.centre == Centre::Settings)
             .then(|| self.settings_view(t, viewport_w, cx));
         let preview = self.preview_view(t, cx);
+        let palette = self.palette_view(t, window, cx);
         self.read_wanted_files(cx);
         div()
             .id("turnout")
@@ -1598,8 +1604,8 @@ impl Render for Workspace {
                     }
                 }
             }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if this.yes_key(e, cx) {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if this.yes_key(e, cx) || this.palette_flips(e, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1635,9 +1641,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::escape))
-            .on_action(
-                cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
-            )
             .on_action(cx.listener(|this, _: &TextLarger, _, cx| {
                 this.set_text_size(Self::t(cx).size.larger(), cx)
             }))
@@ -1710,6 +1713,7 @@ impl Render for Workspace {
             .children(self.steer_menu_view(t, window, cx))
             .children(self.selection_context_menu(t, window, cx))
             .children(self.panel_menu(t, window, cx))
+            .children(palette)
     }
 }
 
@@ -1782,11 +1786,7 @@ impl Workspace {
             .border_b_1()
             .border_color(Palette::line())
             .when(!in_settings, |d| {
-                let shown = if narrow {
-                    self.left_narrow
-                } else {
-                    self.left_open
-                };
+                let shown = self.sessions_shown();
                 let news = self.panel.news().filter(|_| !shown);
                 d.child(
                     icon_button(
@@ -1800,15 +1800,7 @@ impl Workspace {
                         crate::ui::dot(Some(color)).absolute().top(px(3.0)).right(px(3.0))
                     }))
                     .tooltip(crate::tooltip::text("Sessions"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if narrow {
-                            this.left_narrow = !this.left_narrow;
-                            this.right_narrow &= !this.left_narrow;
-                        } else {
-                            this.left_open = !this.left_open;
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.flip_sessions(cx))),
                 )
             })
             .child(
@@ -1941,25 +1933,52 @@ impl Workspace {
                 )
             })
             .when(!in_settings, |d| {
-                let open = if narrow {
-                    self.right_narrow
-                } else {
-                    self.right_open
-                };
                 d.child(
-                    icon_button("toggle-details", Icon::PanelRight, open, t)
+                    icon_button("toggle-details", Icon::PanelRight, self.details_shown(), t)
                         .tooltip(crate::tooltip::text("Details"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if narrow {
-                                this.right_narrow = !this.right_narrow;
-                                this.left_narrow &= !this.right_narrow;
-                            } else {
-                                this.right_open = !this.right_open;
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.flip_details(cx))),
                 )
             })
+    }
+
+    /// Whether the panel of chats is open.
+    pub(crate) fn sessions_shown(&self) -> bool {
+        if self.narrow {
+            self.left_narrow
+        } else {
+            self.left_open
+        }
+    }
+
+    /// Whether the details pane is open.
+    pub(crate) fn details_shown(&self) -> bool {
+        if self.narrow {
+            self.right_narrow
+        } else {
+            self.right_open
+        }
+    }
+
+    /// Opens the panel of chats, or hides it; at a narrow width it takes the place of Details.
+    pub(crate) fn flip_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.left_narrow = !self.left_narrow;
+            self.right_narrow &= !self.left_narrow;
+        } else {
+            self.left_open = !self.left_open;
+        }
+        cx.notify();
+    }
+
+    /// Opens the details pane, or hides it; at a narrow width it takes the place of Sessions.
+    pub(crate) fn flip_details(&mut self, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.right_narrow = !self.right_narrow;
+            self.left_narrow &= !self.right_narrow;
+        } else {
+            self.right_open = !self.right_open;
+        }
+        cx.notify();
     }
 
     /// Opens the details pane, whatever the window's width: at a narrow width it takes the

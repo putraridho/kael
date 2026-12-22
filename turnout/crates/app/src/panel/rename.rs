@@ -128,9 +128,10 @@ impl Workspace {
         );
     }
 
-    /// The field shuts once the keyboard has left it, or its row is gone.
+    /// The field shuts once the keyboard has left it, other than to Cmd-K, which gives it back.
     pub(super) fn keep_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rename) = &mut self.panel.rename else {
+        let borrowed = self.palette.is_some();
+        let Some(rename) = self.panel.rename.as_mut().filter(|_| !borrowed) else {
             return;
         };
         let focus = rename.field.read(cx).focus_handle(cx);

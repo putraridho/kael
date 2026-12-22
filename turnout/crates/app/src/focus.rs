@@ -160,13 +160,24 @@ impl Workspace {
     /// focused, the window itself is (a click on the conversation), or a button is after a
     /// click. A button reached with Tab, and the title being renamed, keep it.
     /// While Settings or Changes hide the composer, the window itself keeps the keyboard, so
-    /// its keys (Esc to go back) still reach it.
-    pub(crate) fn keep_typing_target(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// its keys (Esc to go back) still reach it. While Cmd-K is open its field has it.
+    pub(crate) fn keep_typing_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.welcome {
+            return;
+        }
+        if let Some(field) = self.palette_field(cx) {
+            if !field.is_focused(window) {
+                window.focus(&field, cx);
+            }
             return;
         }
         let composer = self.composer.read(cx).focus_handle(cx);
         let focused = window.focused(cx);
+        // Gone back to with a click beside Cmd-K, a button keeps the keyboard as it had it.
+        self.given_back = self.given_back.take().filter(|f| focused.as_ref() == Some(f));
+        if self.given_back.is_some() {
+            return;
+        }
         if focused.as_ref().is_some_and(|f| self.panel.typing(f, cx)) {
             return;
         }
@@ -204,7 +215,7 @@ impl Workspace {
     /// back to the composer (to the window while Settings or Changes hide it) rather than
     /// nowhere.
     pub(crate) fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.welcome {
+        if self.welcome || self.palette.is_some() {
             return;
         }
         let to = if self.centre == Centre::Conversation {
@@ -218,8 +229,9 @@ impl Workspace {
     /// The title field shuts once the keyboard has left it (Tab, a click on a button or the
     /// composer), keeping a changed title as Enter does. Switching to another window keeps
     /// it open: the field still has the window's keyboard.
+    /// Cmd-K only borrows it.
     pub(crate) fn keep_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, _)) = &self.title_edit else {
+        let Some((field, _)) = self.title_edit.as_ref().filter(|_| self.palette.is_none()) else {
             return;
         };
         let here = field.read(cx).focus_handle(cx);
@@ -258,7 +270,7 @@ impl Workspace {
 
     /// Whether a button (or a row of a card) has the keyboard: neither the message box, the title
     /// being renamed nor the window itself.
-    fn on_button(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn on_button(&self, window: &Window, cx: &App) -> bool {
         let Some(focused) = window.focused(cx) else {
             return false;
         };

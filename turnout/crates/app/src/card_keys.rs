@@ -99,8 +99,8 @@ impl Workspace {
         if e.keystroke.key != "enter" || e.keystroke.modifiers != Modifiers::secondary_key(cx) {
             return false;
         }
-        // The card is behind the open menu then.
-        let behind = self.steering().is_some() || self.commands(cx).is_some();
+        // The card is behind what is open then.
+        let behind = self.steering().is_some() || self.palette.is_some();
         if behind || self.steer_view.repeats(e) {
             return true;
         }

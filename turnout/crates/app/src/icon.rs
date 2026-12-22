@@ -66,11 +66,12 @@ pub enum Icon {
     Moon,
     Trash,
     Select,
+    Chat,
 }
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 56] = [
+    pub const ALL: [Icon; 57] = [
         Icon::Plus,
         Icon::Search,
         Icon::Attach,
@@ -127,6 +128,7 @@ impl Icon {
         Icon::Moon,
         Icon::Trash,
         Icon::Select,
+        Icon::Chat,
     ];
 
     /// Its name in the design.
@@ -188,6 +190,7 @@ impl Icon {
             Icon::Moon => "moon",
             Icon::Trash => "trash",
             Icon::Select => "select",
+            Icon::Chat => "chat",
         }
     }
 
@@ -250,6 +253,7 @@ impl Icon {
             Icon::Moon => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
             Icon::Trash => r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#,
             Icon::Select => r#"<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>"#,
+            Icon::Chat => r#"<path d="M20 4H4a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 4 17h3v3.500l4.500-3.500H20a1.500 1.500 0 0 0 1.500-1.500v-10A1.500 1.500 0 0 0 20 4Z"/>"#,
         }
     }
 

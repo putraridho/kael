@@ -11,7 +11,7 @@ pub use kael_embed::Sought;
 use crate::application::{BackTo, HistoryPort, OlderRead, Opened};
 use crate::domain::elsewhere::Place;
 use crate::domain::session::{Conversation, SessionMark, SessionRow, Spent};
-use crate::domain::sidebar::find::{Hit, Said};
+use crate::domain::palette::find::{Hit, Said};
 use crate::domain::turns::{Older, Turns};
 use crate::infrastructure::engine::{context_window, shown_turns};
 

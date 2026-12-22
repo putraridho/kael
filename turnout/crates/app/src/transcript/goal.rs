@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::{point, px, size, AvailableSpace, Context, Entity, Pixels, Window};
 use turnout_core::application::BackTo;
 use turnout_core::domain::live::ChatId;
-use turnout_core::domain::sidebar::find::Said;
+use turnout_core::domain::palette::find::Said;
 use turnout_core::infrastructure::history::Sought;
 
 use super::Key;

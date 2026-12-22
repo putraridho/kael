@@ -1,144 +1,119 @@
-//! The command menu: "/" in the composer, or ⌘K, which also finds any chat (see
-//! [`crate::finding`]). Most entries Turnout does itself; Compact, Commit and Pull request run a
-//! turn.
+//! The commands: the menu over the composer while it holds a "/", and what each command does,
+//! from there or from Cmd-K ([`crate::palette`]). Most Turnout does itself; Compact, Commit and
+//! Pull request run a turn.
 
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::Focusable;
-use gpui::{anchored, deferred, div, px, Anchor, ClipboardItem, Context, FontWeight, Window};
+use gpui::{
+    anchored, deferred, div, px, Anchor, ClipboardItem, Context, FontWeight, Pixels, ScrollHandle,
+    Window,
+};
 use turnout_core::application::Canned;
-use turnout_core::domain::palette::{by_name, matching, Action, Entry};
+use turnout_core::domain::palette::{
+    by_name, matching, offered, unavailable, Action, Entry, Group, State,
+};
 use turnout_core::domain::session::SessionMark;
-use turnout_core::domain::sidebar::find::{By, Found};
+use turnout_core::infrastructure::diff::Diffs;
 
-use crate::finding::RowId;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{cmd, kbd, menu_label};
 use crate::window::{Centre, Workspace};
 
-/// A row of the menu.
-#[derive(Clone, Copy)]
-enum Item<'a> {
-    Command(Entry),
-    Chat(&'a Found),
+/// The menu over the composer.
+#[derive(Default)]
+pub(crate) struct Slash {
+    /// Esc or a click elsewhere shut it over the "/" that is still there.
+    pub(crate) hidden: bool,
+    /// The command picked with the arrows.
+    picked: Option<Action>,
+    scroll: ScrollHandle,
+    /// How tall the window is.
+    pub(crate) window: Pixels,
 }
 
-impl Item<'_> {
-    fn id(self) -> RowId {
-        match self {
-            Item::Command(entry) => RowId::Command(entry.action),
-            Item::Chat(found) => RowId::Chat(found.chat.id.clone()),
-        }
-    }
-
-    /// The heading it stands under.
-    fn heading(self) -> &'static str {
-        match self {
-            Item::Command(entry) => entry.group.label(),
-            Item::Chat(_) => "Chats",
-        }
-    }
+/// What the composer's text asks of the menu.
+pub(crate) struct Asked {
+    pub(crate) entries: Vec<Entry>,
+    /// The words after the command.
+    arg: String,
+    /// Why the command typed by its name can't run now.
+    why_not: Option<&'static str>,
 }
 
 impl Workspace {
-    /// The entries the composer's text asks for, and the words after the command; `None` while
-    /// the menu is shut. Over a card only its key opens it: a "/" typed there answers the card.
-    pub(crate) fn commands(&self, cx: &Context<Self>) -> Option<(Vec<Entry>, String)> {
-        let card = self.session.approval.is_some() || self.session.questions.is_some();
-        let by_key = self.finding.by_key;
-        if self.commands_hidden || self.centre != Centre::Conversation || (card && !by_key) {
+    /// What decides which commands can run.
+    pub(crate) fn state_now(&self) -> State {
+        let chat = &self.session;
+        State {
+            started: !chat.turns.is_empty(),
+            answered: chat.turns.iter().rev().any(|t| !t.answer.trim().is_empty()),
+            saved: chat.key.is_some(),
+            busy: chat.busy(),
+            runs_elsewhere: chat.elsewhere.turn.is_some(),
+            pinned: self.pinned(),
+            measured: chat.context.is_some_and(|(_, size)| size > 0),
+            spent: chat.spent.turns > 0,
+            changed: !self.changed_files().is_empty(),
+            undoable: chat.undoable,
+            no_git: matches!(self.diffs, Some(Diffs::NotGit)),
+            helpers: chat.orchestrate,
+            in_settings: self.centre == Centre::Settings,
+            sessions_shown: self.panel.shown,
+            details_shown: self.details_shown(),
+            light: crate::theme::light(),
+        }
+    }
+
+    /// The commands the composer's text asks for; `None` while the menu is shut. Over a card
+    /// there is none: a "/" typed there answers the card.
+    pub(crate) fn commands(&self, cx: &Context<Self>) -> Option<Asked> {
+        let text = self.composer.read(cx).text();
+        let shut = self.slash.hidden || self.asking() || self.centre != Centre::Conversation;
+        if shut || !text.starts_with('/') {
             return None;
         }
-        let (mut found, arg) = matching(self.composer.read(cx).text())?;
-        found.retain(|entry| !by_key || entry.means(arg));
-        Some((found, arg.to_owned()))
+        let now = self.state_now();
+        let (entries, arg) = matching(text, &offered(&now))?;
+        let named = by_name(text).filter(|e| {
+            entries.is_empty() && (arg.is_empty() || e.action == Action::Rename)
+        });
+        Some(Asked {
+            why_not: named.and_then(|e| unavailable(e.action, &now)),
+            entries,
+            arg: arg.to_owned(),
+        })
     }
 
-    /// The rows of the menu: the commands, then the chats.
-    fn menu_rows(&self, cx: &Context<Self>) -> Option<(Vec<Item<'_>>, String)> {
-        let (found, arg) = self.commands(cx)?;
-        let chats = self.finding.chats.iter().map(Item::Chat);
-        Some((found.into_iter().map(Item::Command).chain(chats).collect(), arg))
-    }
-
-    /// Whether the menu has no row.
-    pub(crate) fn menu_empty(&self, cx: &Context<Self>) -> bool {
-        self.menu_rows(cx).is_none_or(|(items, _)| items.is_empty())
-    }
-
-    /// ⌘K: starts a command or a search for a chat in the composer. A draft there is put aside
-    /// and comes back when the menu shuts or its command has run; a "/" just typed goes on as
-    /// the search.
-    pub(crate) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.welcome {
-            return;
-        }
-        self.centre = Centre::Conversation;
-        self.menu = None;
-        self.preview = None;
-        let area = self.composer.read(cx).focus_handle(cx);
-        window.focus(&area, cx);
-        if self.commands(cx).is_none() {
-            self.composer.update(cx, |a, cx| a.set_aside("/", cx));
-        }
-        self.commands_hidden = false;
-        self.finding.by_key = true;
-        self.find_chats(window, cx);
-    }
-
-    /// Esc or a click elsewhere: shuts the command menu, and puts back the draft ⌘K set aside.
+    /// Esc or a click elsewhere: shuts the menu. It stays shut until the "/" goes.
     pub(crate) fn close_commands(&mut self, cx: &mut Context<Self>) {
-        self.leave_commands(cx);
+        self.slash.hidden = self.composer.read(cx).text().starts_with('/');
+        self.slash.picked = None;
         cx.notify();
     }
 
-    /// The menu is done with: the draft ⌘K set aside comes back. One that starts with "/" doesn't
-    /// open it again.
-    pub(crate) fn leave_commands(&mut self, cx: &mut Context<Self>) {
-        self.composer.update(cx, |a, cx| a.bring_back(cx));
-        self.commands_hidden = self.composer.read(cx).text().starts_with('/');
-        self.finding.stop();
+    /// The composer's text is `text` now.
+    pub(crate) fn commands_typed(&mut self, text: &str) {
+        self.slash.picked = None;
+        self.slash.hidden &= text.starts_with('/');
     }
 
-    /// The composer's text is `text` now. With all of it deleted, the "/" too, the draft ⌘K set
-    /// aside comes back; other words in its place are what is searched for next.
-    pub(crate) fn commands_typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !text.starts_with('/') {
-            if self.finding.by_key && !text.is_empty() {
-                let text = format!("/{text}");
-                self.composer.update(cx, |a, cx| a.set_text(&text, cx));
-                return;
-            }
-            self.leave_commands(cx);
-        }
-        self.find_chats(window, cx);
-    }
-
-    /// The highlighted row of `items`: the one picked with the arrows, else the command typed
-    /// by its name, else, once ⌘K opened the menu and what is typed is no command, the first
-    /// chat. `None` with none of them, when Enter runs nothing.
-    fn highlighted(&self, items: &[Item], cx: &Context<Self>) -> Option<usize> {
-        let at = |id: &RowId| items.iter().position(|i| i.id() == *id);
-        if let Some(picked) = self.finding.picked.as_ref().and_then(at) {
-            return Some(picked);
-        }
-        let named = by_name(self.composer.read(cx).text());
-        if let Some(named) = named.and_then(|e| at(&RowId::Command(e.action))) {
-            return Some(named);
-        }
-        let search = self.finding.by_key && self.finding.search.on();
-        (search && matches!(items.first(), Some(Item::Chat(_)))).then_some(0)
+    /// The highlighted one of `entries`: the one picked with the arrows, else the one typed by
+    /// its name. `None` with neither, when Enter runs nothing.
+    fn highlighted(&self, entries: &[Entry], cx: &Context<Self>) -> Option<usize> {
+        let at = |action: Action| entries.iter().position(|e| e.action == action);
+        let named = || by_name(self.composer.read(cx).text()).and_then(|e| at(e.action));
+        self.slash.picked.and_then(at).or_else(named)
     }
 
     /// Moves the highlight up or down, wrapping, and brings it into view; from no highlight,
     /// Down takes the first row and Up the last.
     pub(crate) fn command_step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some((items, _)) = self.menu_rows(cx) else {
+        let Some(Asked { entries, .. }) = self.commands(cx) else {
             return;
         };
-        let n = items.len() as isize;
-        let at = match self.highlighted(&items, cx) {
+        let n = entries.len() as isize;
+        let at = match self.highlighted(&entries, cx) {
             _ if n == 0 => return,
             Some(at) => (at as isize + by).rem_euclid(n),
             None if by < 0 => n - 1,
@@ -146,53 +121,34 @@ impl Workspace {
         };
         let at = usize::try_from(at).unwrap_or(0);
         // Its place among what the list holds: a heading stands over the first of each group.
-        let headed = |i: usize| i == 0 || items[i].heading() != items[i - 1].heading();
+        let headed = |i: usize| i == 0 || entries[i].group != entries[i - 1].group;
         let headings = (0..=at).filter(|i| headed(*i)).count();
-        let place = at + headings;
         let with_heading = headed(at) && (by < 0 || at == 0);
-        self.finding.scroll.scroll_to_item(place - usize::from(with_heading));
-        self.finding.picked = items.get(at).map(|i| i.id());
+        let place = at + headings - usize::from(with_heading);
+        self.slash.scroll.scroll_to_item(place);
+        self.slash.picked = entries.get(at).map(|e| e.action);
         cx.notify();
     }
 
-    /// Enter with the menu open: runs the highlighted row. False when the text goes as a message
-    /// instead: a "/" typed by hand that is no command and in no chat's name. True with matches
-    /// but none highlighted, so a word that only matches a label (like "changes" in "Commit the
-    /// changes") runs nothing and isn't sent, and always once ⌘K opened the menu.
+    /// Enter with the menu open: runs the highlighted command. False when the text goes as a
+    /// message instead: it is no command. True with matches but none highlighted, so a word that
+    /// only matches a label (like "changes" in "Commit the changes") runs nothing and isn't sent.
     pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((items, arg)) = self.menu_rows(cx) else {
+        let Some(asked) = self.commands(cx) else {
             return false;
         };
-        match self.highlighted(&items, cx).and_then(|at| items.get(at).copied()) {
-            Some(Item::Command(entry)) => self.run_command(entry.action, arg, window, cx),
-            Some(Item::Chat(found)) => {
-                let found = found.clone();
-                self.press_found(&found, window, cx);
+        let at = self.highlighted(&asked.entries, cx);
+        match at.and_then(|at| asked.entries.get(at)) {
+            Some(entry) => {
+                self.run_typed(entry.action, asked.arg, window, cx);
+                true
             }
-            None if self.finding.by_key => {
-                if items.is_empty() {
-                    self.open_when_found();
-                }
-            }
-            None => return !sends(&items),
+            None => !asked.entries.is_empty() || asked.why_not.is_some(),
         }
-        true
     }
 
-    /// The titles of the chats the menu shows, the highlighted one after "> ".
-    #[cfg(test)]
-    pub(crate) fn menu_chats(&self, cx: &Context<Self>) -> Option<Vec<String>> {
-        let (items, _) = self.menu_rows(cx)?;
-        let at = self.highlighted(&items, cx);
-        let title = |(i, item): (usize, &Item)| match item {
-            Item::Command(_) => None,
-            Item::Chat(f) if at == Some(i) => Some(format!("> {}", f.chat.title)),
-            Item::Chat(f) => Some(f.chat.title.clone()),
-        };
-        Some(items.iter().enumerate().filter_map(title).collect())
-    }
-
-    fn run_command(
+    /// Runs a command of the menu, in place of the "/" typed for it.
+    fn run_typed(
         &mut self,
         action: Action,
         arg: String,
@@ -202,28 +158,32 @@ impl Workspace {
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
-        self.leave_commands(cx);
-        if action == Action::Rename && arg.is_empty() {
-            self.start_rename(window, cx);
+        self.run_command(action, arg, window, cx);
+    }
+
+    /// Does what `action` says, if it can be done now; `arg` is what was typed after its name.
+    pub(crate) fn run_command(
+        &mut self,
+        action: Action,
+        arg: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = unavailable(action, &self.state_now()) {
+            self.notice = Some(why.into());
+            cx.notify();
             return;
         }
         self.notice = None;
         match action {
             Action::Context => {
-                self.notice = Some(match self.session.context {
-                    Some((used, size)) if size > 0 && self.session.context_estimated => format!(
-                        "The chat is about {}% full: about {} of {} tokens, an estimate of the saved chat until a turn reports how full it is.",
-                        self.session.context_percent().unwrap_or(0),
-                        tokens(used),
-                        tokens(size)
-                    ),
-                    Some((used, size)) if size > 0 => format!(
-                        "The chat is {}% full: {} of {} tokens.",
-                        self.session.context_percent().unwrap_or(0),
-                        tokens(used),
-                        tokens(size)
-                    ),
-                    _ => "How full the chat is shows once a turn finishes.".into(),
+                let (used, size) = self.session.context.unwrap_or_default();
+                let (used, size) = (tokens(used), tokens(size));
+                let full = self.session.context_percent().unwrap_or(0);
+                self.notice = Some(if self.session.context_estimated {
+                    format!("The chat is about {full}% full: about {used} of {size} tokens, an estimate of the saved chat until a turn reports how full it is.")
+                } else {
+                    format!("The chat is {full}% full: {used} of {size} tokens.")
                 });
             }
             Action::Compact => self.compact(cx),
@@ -232,27 +192,14 @@ impl Workspace {
             Action::PullRequest => self.ask_canned(Canned::PullRequest, cx),
             Action::Copy => self.copy_last_answer(cx),
             Action::Export => self.export(cx),
+            Action::Rename if arg.is_empty() => self.start_rename(window, cx),
             Action::Rename => self.rename(arg, cx),
             Action::New => {
                 let folder = self.session.folder.clone();
-                self.new_chat(folder, cx);
+                self.new_chat_in(&folder, window, cx);
             }
-            Action::Pin => {
-                if self.session.key.is_some() {
-                    self.mark_session(SessionMark::Pin(!self.pinned()), cx);
-                } else {
-                    self.notice = Some("You can pin a chat after its first turn.".into());
-                }
-            }
-            Action::Archive => {
-                if self.session.key.is_none() {
-                    self.notice = Some("You can archive a chat after its first turn.".into());
-                } else if self.session.busy() {
-                    self.notice = Some("Stop the running turn before you archive.".into());
-                } else {
-                    self.mark_session(SessionMark::Archive(true), cx);
-                }
-            }
+            Action::Pin => self.mark_session(SessionMark::Pin(!self.pinned()), cx),
+            Action::Archive => self.mark_session(SessionMark::Archive(true), cx),
             Action::Model => self.open_model_menu(window, cx),
             Action::Effort => self.open_effort_menu(window, cx),
             Action::Orchestrate => {
@@ -270,6 +217,10 @@ impl Workspace {
             }
             Action::Diff => self.show_changes(cx),
             Action::Undo => self.put_files_back(cx),
+            Action::Folder => self.choose_folder(cx),
+            Action::Sessions => self.flip_sessions(cx),
+            Action::Details => self.flip_details(cx),
+            Action::Theme => self.flip_theme(cx),
             Action::Settings => self.centre = Centre::Settings,
         }
         if self.notice.is_some() {
@@ -355,12 +306,10 @@ impl Workspace {
 
     /// The menu over the composer, or nothing while it's shut.
     pub(crate) fn command_menu(&self, t: Type, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (items, _) = self.menu_rows(cx)?;
-        let at = self.highlighted(&items, cx);
-        let (by_key, waiting) = (self.finding.by_key, self.finding.search.waiting());
+        let Asked { entries, why_not, .. } = self.commands(cx)?;
+        let at = self.highlighted(&entries, cx);
         // Under the window's edge, with the message box it is typed in still in sight.
-        let room = (self.finding.window - t.len(180.0) - px(18.0)).max(t.len(120.0));
-        let tall = t.len(440.0).min(room);
+        let room = (self.slash.window - t.len(180.0) - px(18.0)).max(t.len(120.0));
         let head = div()
             .flex()
             .items_center()
@@ -381,7 +330,7 @@ impl Workspace {
                     .flex_1()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("Type a command, or any words from a chat"),
+                    .child("Type to filter"),
             )
             .child(
                 div()
@@ -396,103 +345,33 @@ impl Workspace {
             .id("command-list")
             .flex()
             .flex_col()
-            // As tall whatever it holds, so no row moves while more are found; small with nothing.
-            .when(!items.is_empty() || (by_key && !self.finding.none), |d| d.h(tall))
+            .max_h(t.len(440.0).min(room))
             .overflow_y_scroll()
-            .track_scroll(&self.finding.scroll)
+            .track_scroll(&self.slash.scroll)
             .p(t.len(4.0));
-        if items.is_empty() {
-            let says = match (waiting, by_key) {
-                (true, true) => "Looking through your chats\u{2026}",
-                (true, false) => "Looking through your chats. Enter sends it as a message.",
-                (false, true) => "No matching command or chat.",
-                (false, false) => "No matching command or chat. Enter sends it as a message.",
-            };
+        if entries.is_empty() {
             list = list.child(
                 div()
                     .px(t.len(8.0))
                     .py(t.len(10.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child(says),
+                    .child(why_not.unwrap_or("No matching command. Enter sends it as a message.")),
             );
         }
-        let mut heading = "";
-        for (i, item) in items.iter().enumerate() {
-            if item.heading() != heading {
-                heading = item.heading();
-                list = list.child(menu_label(heading, t));
+        let mut group: Option<Group> = None;
+        for (i, entry) in entries.iter().enumerate() {
+            if group.replace(entry.group) != Some(entry.group) {
+                list = list.child(menu_label(entry.group.label(), t));
             }
-            match item {
-                Item::Command(e) => {
-                    let mut words = div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_baseline()
-                        .gap(t.len(8.0))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(t.body())
-                                .text_color(Palette::text())
-                                .child(e.label),
-                        );
-                    if !e.hint.is_empty() {
-                        words = words.child(
-                            div()
-                                .truncate()
-                                .text_size(t.small())
-                                .text_color(Palette::muted())
-                                .child(e.hint),
-                        );
-                    }
-                    let action = e.action;
-                    list = list.child(
-                        div()
-                            .id(("command", i))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(t.len(12.0))
-                            .h(t.len(30.0))
-                            .px(t.len(8.0))
-                            .rounded(Radius::ROW)
-                            .cursor_pointer()
-                            .when(at == Some(i), |d| d.bg(Palette::hover()))
-                            .hover(|d| d.bg(Palette::hover()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let arg =
-                                    this.commands(cx).map(|(_, a)| a).unwrap_or_default();
-                                this.run_command(action, arg, window, cx);
-                            }))
-                            .child(words)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family(face::MONO)
-                                    .text_size(t.mono())
-                                    .text_color(Palette::muted())
-                                    .child(format!("/{}", e.slug)),
-                            ),
-                    );
-                }
-                Item::Chat(found) => {
-                    list = list.child(self.found_row(i, found, at == Some(i), t, cx));
-                }
-            }
+            list = list.child(self.command_row(i, entry, at == Some(i), t, cx));
         }
         // Nothing is highlighted: Enter waits for a pick, so say how to pick.
-        let picks = !items.is_empty() && at.is_none();
-        let does = match at.and_then(|at| items.get(at)) {
-            Some(Item::Chat(found)) if found.said.is_some() => "Enter opens the chat at these words.",
-            Some(Item::Chat(_)) => "Enter opens the chat.",
-            None if picks && !by_key && sends(&items) => {
-                "Enter sends it as a message. Pick a chat with"
-            }
-            None if picks => "Enter runs a command typed by its name. Pick another with",
-            None => "",
-            _ => "Compact, commit and pull request ask the AI.",
+        let picks = !entries.is_empty() && at.is_none();
+        let does = match (picks, entries.is_empty()) {
+            (true, _) => "Enter runs a command typed by its name. Pick another with",
+            (false, true) => "",
+            (false, false) => "Compact, commit and pull request ask the AI.",
         };
         let foot = div()
             .flex()
@@ -508,7 +387,7 @@ impl Workspace {
             .map(|d| match picks {
                 true => d.child(kbd("↑", t)).child(kbd("↓", t)),
                 false => d
-                    .child(div().flex_none().child("Also opens with"))
+                    .child(div().flex_none().child("Find a chat with"))
                     .child(kbd(cmd(), t))
                     .child(kbd("K", t)),
             });
@@ -537,12 +416,64 @@ impl Workspace {
             .with_priority(1),
         )
     }
-}
 
-/// Whether Enter sends what was typed by hand after a "/", with these rows under it and none of
-/// them highlighted: chats that only have it said in them don't keep it from being a message.
-fn sends(items: &[Item]) -> bool {
-    items.iter().all(|i| matches!(i, Item::Chat(found) if found.by == By::Said))
+    fn command_row(
+        &self,
+        i: usize,
+        entry: &Entry,
+        lit: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hint = (!entry.hint.is_empty()).then(|| {
+            div()
+                .truncate()
+                .text_size(t.small())
+                .text_color(Palette::muted())
+                .child(entry.hint)
+        });
+        let action = entry.action;
+        div()
+            .id(("command", i))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.len(12.0))
+            .h(t.len(30.0))
+            .px(t.len(8.0))
+            .rounded(Radius::ROW)
+            .cursor_pointer()
+            .when(lit, |d| d.bg(Palette::hover()))
+            .hover(|d| d.bg(Palette::hover()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let arg = this.commands(cx).map(|asked| asked.arg).unwrap_or_default();
+                this.run_typed(action, arg, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(t.len(8.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t.body())
+                            .text_color(Palette::text())
+                            .child(entry.label),
+                    )
+                    .children(hint),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(face::MONO)
+                    .text_size(t.mono())
+                    .text_color(Palette::muted())
+                    .child(format!("/{}", entry.slug)),
+            )
+    }
 }
 
 /// What the session's turns spent, as `/cost` says it. Turns with no token counts (their

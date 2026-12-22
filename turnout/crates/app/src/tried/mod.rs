@@ -3,7 +3,7 @@
 //! tested where they are; here is what only shows once they work together.
 
 mod chats;
-mod finds;
+mod palette;
 mod panel;
 mod platform;
 mod steer;
@@ -25,7 +25,8 @@ use turnout_core::application::{
 };
 use turnout_core::domain::motion::Motion;
 use turnout_core::domain::session::{Conversation, SessionMark, SessionRow, Spent};
-use turnout_core::domain::sidebar::find::{Hit, Said};
+use turnout_core::domain::palette::find::{Hit, Said};
+use turnout_core::domain::palette::Row;
 use turnout_core::domain::transcript::{Turn, TurnEnd};
 use turnout_core::domain::turns::{Older, Turns};
 use turnout_core::infrastructure::engine::now_ms;
@@ -447,7 +448,9 @@ impl Tried {
     fn keyboard_on(&self) -> Result<&'static str> {
         self.look(|w, window, cx| {
             let on = |handle: &gpui::FocusHandle| handle.is_focused(window);
-            if on(&w.composer.read(cx).focus_handle(cx)) {
+            if w.palette_field(cx).is_some_and(|field| on(&field)) {
+                "search"
+            } else if on(&w.composer.read(cx).focus_handle(cx)) {
                 "message"
             } else if on(&w.panel.list) {
                 "list"
@@ -477,10 +480,21 @@ impl Tried {
         Err(std::io::Error::other("Tab never reaches the list"))?
     }
 
-    /// The titles of the chats the command menu shows, the highlighted one as "> title"; none
-    /// when it is shut.
+    /// The rows Cmd-K shows, chats by their titles and commands as "/name", the picked one after
+    /// "> "; none when it is shut.
     fn finds(&self) -> Result<Option<Vec<String>>> {
-        self.look(|w, _, cx| w.menu_chats(cx))
+        self.look(|w, _, _| {
+            let finder = &w.palette.as_ref()?.finder;
+            let at = finder.at();
+            let name = |(i, row): (usize, &Row)| {
+                let name = match row {
+                    Row::Chat(found) => found.chat.title.clone(),
+                    Row::Command(entry, _) => format!("/{}", entry.slug),
+                };
+                if at == Some(i) { format!("> {name}") } else { name }
+            };
+            Some(finder.rows().iter().enumerate().map(name).collect())
+        })
     }
 
     /// The title of the chat on screen.

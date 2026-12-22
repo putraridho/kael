@@ -5,7 +5,7 @@ use gpui::Context;
 use turnout_core::application::{BackTo, Command, EnginePort, HistoryPort, Opened, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
 use turnout_core::domain::session::{Conversation, Pick, Session, SessionRow};
-use turnout_core::domain::sidebar::find::Hit;
+use turnout_core::domain::palette::find::Hit;
 use turnout_core::domain::steer_menu::Sub;
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
 use turnout_core::infrastructure::engine::now_ms;
