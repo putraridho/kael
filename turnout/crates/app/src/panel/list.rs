@@ -108,7 +108,7 @@ impl Workspace {
                     .children(count),
             );
         };
-        let (id, says) = (first.id, say::need_you(waiting));
+        let says = say::need_you(waiting);
         let tip = format!("Go to \u{201c}{}\u{201d}", first.title);
         place.child(
             div()
@@ -130,20 +130,21 @@ impl Workspace {
                 .tab_index(0)
                 .focus_visible(crate::ui::focus_ring)
                 .tooltip(crate::tooltip::text(if room { tip } else { format!("{says}. {tip}") }))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    // Its row is in none of the archived ones.
-                    if this.panel.view == View::Archived {
-                        this.leave_archived(cx);
-                    }
-                    this.centre = crate::window::Centre::Conversation;
-                    this.show_chat(id, cx);
-                    this.type_message(window, cx);
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.go_to_waiting(window, cx)))
                 .map(|d| match room {
                     true => d.child(says),
                     false => d.child(Icon::NeedsYou.view(t.len(14.0), Palette::needs())),
                 }),
         )
+    }
+
+    /// Goes to the chat that has waited longest for the person, and to its row.
+    pub(crate) fn go_to_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.panel.waiting().1.map(|c| c.id) {
+            self.back_to_chats(cx);
+            self.show_chat(id, cx);
+            self.type_message(window, cx);
+        }
     }
 
     pub(super) fn hide_button(&self, t: Type, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -500,11 +501,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.view == View::Archived {
-            self.leave_archived(cx);
-        }
-        self.open(folder.to_owned(), None, cx);
+        self.new_chat(folder.to_owned(), cx);
         self.type_message(window, cx);
+    }
+
+    /// A new chat in `folder`, whichever way it was asked for. It is in no list of archived
+    /// chats or of finds, so every chat shows again.
+    pub(crate) fn new_chat(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.back_to_chats(cx);
+        self.open(folder, None, cx);
     }
 }
 

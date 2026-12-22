@@ -1,11 +1,12 @@
 //! The archived chats: a list of their own, each to look at, bring back or delete.
 
-use gpui::{div, prelude::*, Context, Div, FontWeight, Window};
+use gpui::{div, prelude::*, App, Context, Div, Focusable, FontWeight, Window};
 
-use turnout_core::domain::sidebar::say;
+use turnout_core::domain::sidebar::{say, ChatLine, Line};
 
 use super::list::BOX;
-use super::View;
+use super::{Panel, View};
+use crate::focus::EscOpen;
 use crate::icon::Icon;
 use crate::theme::{Palette, Type};
 use crate::ui::icon_button;
@@ -64,7 +65,7 @@ impl Workspace {
     }
 
     /// Back to the list, or to what was searched.
-    pub(super) fn leave_archived(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_archived(&mut self, cx: &mut Context<Self>) {
         let p = &mut self.panel;
         p.view = if p.search.on() {
             View::Found
@@ -80,43 +81,51 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc in the panel or with something of it open: the innermost thing shuts. False when
-    /// there was nothing.
-    pub(crate) fn panel_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        use gpui::Focusable;
-        if self.welcome || self.centre == crate::window::Centre::Settings {
-            return false;
-        }
-        cx.notify();
-        if self.panel.menu.take().is_some() {
-            return true;
-        }
-        if self.panel.rename.is_some() {
-            self.end_row_rename(false, window, cx);
-            return true;
-        }
-        if matches!(self.panel.bar, Some(super::Bar::Delete(_))) {
-            self.keep_chats(window, cx);
-            return true;
-        }
-        if !self.panel.picked.is_empty() {
-            self.panel.picked.clear();
-            return true;
-        }
-        let field = self.panel.field.read(cx).focus_handle(cx);
-        let in_field = field.is_focused(window);
-        // From anywhere, unless Esc has a turn to stop.
-        let archived = self.panel.view == View::Archived && !self.session.busy();
-        if !in_field && !archived && !self.panel.list.is_focused(window) {
-            return false;
-        }
-        if self.panel.view == View::Archived {
+    /// The list of every chat shows again, with no search over it and the open chat's row in
+    /// view: for what puts a chat on screen that isn't among the ones that show.
+    pub(crate) fn back_to_chats(&mut self, cx: &mut Context<Self>) {
+        let archived = self.panel.view == View::Archived;
+        let searched = !self.panel.search.text().is_empty();
+        if archived {
             self.leave_archived(cx);
-        } else if !self.panel.search.text().is_empty() {
-            self.clear_search(cx);
-        } else {
-            self.type_message(window, cx);
         }
-        true
+        if searched {
+            self.clear_search(cx);
+        }
+        if archived || searched {
+            self.panel.open_at = None;
+            self.panel.stale = true;
+        }
+    }
+
+    /// [`Self::back_to_chats`], unless the chat that `it` holds for is among what was searched
+    /// for: then the finds stay, the next one a click away.
+    pub(crate) fn back_unless_found(
+        &mut self,
+        it: impl Fn(&ChatLine) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &self.panel;
+        let mut lines = p.found.lines.iter().filter_map(Line::chat);
+        if p.view != View::Found || !lines.any(it) {
+            self.back_to_chats(cx);
+        }
+    }
+}
+
+impl Panel {
+    /// `open`, with what is open of the panel, for Esc. What a hidden panel shows doesn't count.
+    pub(crate) fn esc_open(&self, open: EscOpen, window: &Window, cx: &App) -> EscOpen {
+        let field = self.field.read(cx).focus_handle(cx);
+        EscOpen {
+            row_menu: self.menu.is_some(),
+            row_rename: self.rename.is_some(),
+            delete: self.shown && matches!(self.bar, Some(super::Bar::Delete(_))),
+            picked: self.shown && !self.picked.is_empty(),
+            in_panel: field.is_focused(window) || self.list.is_focused(window),
+            archived: self.shown && self.view == View::Archived,
+            search: self.shown && !self.search.text().is_empty(),
+            ..open
+        }
     }
 }

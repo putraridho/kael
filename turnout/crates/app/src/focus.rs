@@ -32,9 +32,18 @@ pub fn bind_keys(cx: &mut App) {
 /// What is open when Esc is pressed, for [`esc_step`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct EscOpen {
-    /// A button (reached with Tab, or clicked) had the keyboard and gave it back to the
-    /// composer.
-    pub button: bool,
+    /// Text of the conversation is selected, or the menu of such a selection shows.
+    pub selection: bool,
+    /// The menu of a chat's or folder's row in the panel shows.
+    pub row_menu: bool,
+    /// A chat is being renamed in its row.
+    pub row_rename: bool,
+    /// The panel asks whether to delete.
+    pub delete: bool,
+    /// Chats are picked in the panel.
+    pub picked: bool,
+    /// The panel's search field or its list has the keyboard.
+    pub in_panel: bool,
     /// The title is being renamed.
     pub rename: bool,
     /// A picture preview shows.
@@ -43,38 +52,73 @@ pub(crate) struct EscOpen {
     pub menu: bool,
     /// Settings or Changes shows in place of the conversation.
     pub page: bool,
+    /// A button has the keyboard, reached with Tab or clicked.
+    pub button: bool,
+    /// The commands show over the message box.
+    pub commands: bool,
+    /// The panel shows the archived chats.
+    pub archived: bool,
+    /// The panel shows what a search found.
+    pub search: bool,
 }
 
 /// What one Esc does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EscStep {
-    /// Only gives the keyboard back to the composer (done already).
-    ToBox,
+    Unselect,
+    CloseRowMenu,
+    EndRowRename,
+    /// Answers the panel's question with Keep.
+    KeepChats,
+    StopPicking,
     EndRename,
     ClosePreview,
     CloseMenu,
     /// Back to the conversation from Settings or Changes.
     ClosePage,
+    /// Only gives the keyboard back to the message box.
+    ToBox,
+    CloseCommands,
+    /// Back to the list, or to what was searched.
+    LeaveArchived,
+    ClearSearch,
     StopTurn,
 }
 
-/// What Esc does: the innermost thing open shuts, so one press closes Settings (or its open
-/// menu first) whatever has the keyboard. Only in the conversation does Esc on a button just
-/// give the keyboard back to the composer, rather than stopping the turn.
+/// What Esc does, wherever it is pressed: one press, one step, the innermost thing first.
+///
+/// 1. What lies over everything or waits for an answer: a selection, a row's menu, a rename in a
+///    row, the question before a delete, picked chats.
+/// 2. With the keyboard in the panel, what the panel shows: Archived, then the search; with
+///    neither, the keyboard goes back to the message box.
+/// 3. What is open over the conversation or in its place: the title's rename, a preview, a menu,
+///    a page. One press closes Settings, whatever has the keyboard in it.
+/// 4. A button gives the keyboard back to the message box.
+/// 5. From the message box: the commands over it, then Archived or a search left on in the panel,
+///    as a person who is done with a search presses Esc wherever they type.
+/// 6. Only with none of these does it stop the turn.
 pub(crate) fn esc_step(open: EscOpen) -> EscStep {
-    if open.rename {
-        EscStep::EndRename
-    } else if open.preview {
-        EscStep::ClosePreview
-    } else if open.menu {
-        EscStep::CloseMenu
-    } else if open.page {
-        EscStep::ClosePage
-    } else if open.button {
-        EscStep::ToBox
-    } else {
-        EscStep::StopTurn
-    }
+    let in_panel = |step: bool| open.in_panel && step;
+    let steps = [
+        (open.selection, EscStep::Unselect),
+        (open.row_menu, EscStep::CloseRowMenu),
+        (open.row_rename, EscStep::EndRowRename),
+        (open.delete, EscStep::KeepChats),
+        (open.picked, EscStep::StopPicking),
+        (in_panel(open.archived), EscStep::LeaveArchived),
+        (in_panel(open.search), EscStep::ClearSearch),
+        (in_panel(true), EscStep::ToBox),
+        (open.rename, EscStep::EndRename),
+        (open.preview, EscStep::ClosePreview),
+        (open.menu, EscStep::CloseMenu),
+        (open.page, EscStep::ClosePage),
+        (open.button, EscStep::ToBox),
+        (open.commands, EscStep::CloseCommands),
+        (open.archived, EscStep::LeaveArchived),
+        (open.search, EscStep::ClearSearch),
+    ];
+    let first = steps.into_iter().find(|(open, _)| *open);
+    first.map_or(EscStep::StopTurn, |(_, step)| step)
 }
 
 /// What a button can be scrolled into view in.
@@ -210,23 +254,65 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc with a button focused (reached with Tab): the composer takes the keyboard back, so
-    /// typing goes there again. False when nothing but the composer or a field had it.
-    pub(crate) fn leave_button(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let composer = self.composer.read(cx).focus_handle(cx);
+    /// Whether a button (or a row of a card) has the keyboard: neither the message box, the title
+    /// being renamed nor the window itself.
+    fn on_button(&self, window: &Window, cx: &App) -> bool {
         let Some(focused) = window.focused(cx) else {
             return false;
         };
-        let field = self
-            .title_edit
-            .as_ref()
-            .is_some_and(|(f, _)| f.read(cx).focus_handle(cx) == focused);
-        if focused == composer || focused == self.focus_handle(cx) || field {
-            return false;
+        let title = self.title_edit.as_ref();
+        focused != self.composer.read(cx).focus_handle(cx)
+            && focused != self.focus_handle(cx)
+            && title.is_none_or(|(f, _)| f.read(cx).focus_handle(cx) != focused)
+    }
+
+    /// What is open now, for [`esc_step`].
+    fn esc_open(&self, window: &Window, cx: &Context<Self>) -> EscOpen {
+        let open = EscOpen {
+            selection: self.selection_menu.is_some() || self.selection.borrow().has_selection(),
+            rename: self.title_edit.is_some(),
+            preview: self.preview.is_some(),
+            menu: self.menu.is_some(),
+            page: self.centre != Centre::Conversation,
+            button: self.on_button(window, cx),
+            commands: self.commands(cx).is_some(),
+            ..EscOpen::default()
+        };
+        if self.welcome || self.centre == Centre::Settings {
+            return open;
         }
-        window.focus(&composer, cx);
+        self.panel.esc_open(open, window, cx)
+    }
+
+    /// Esc: see [`esc_step`].
+    pub(crate) fn press_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        true
+        match esc_step(self.esc_open(window, cx)) {
+            EscStep::Unselect => self.leave_selection(),
+            EscStep::CloseRowMenu => self.panel.menu = None,
+            EscStep::EndRowRename => self.end_row_rename(false, window, cx),
+            EscStep::KeepChats => self.keep_chats(window, cx),
+            EscStep::StopPicking => self.panel.picked.clear(),
+            EscStep::EndRename => self.end_rename(window, cx),
+            EscStep::ClosePreview => {
+                self.preview = None;
+                self.type_message(window, cx);
+            }
+            EscStep::CloseMenu => {
+                // An open menu (Settings' code size, say) closes alone; the page under it stays.
+                self.menu = None;
+                self.type_message(window, cx);
+            }
+            EscStep::ClosePage => {
+                self.centre = Centre::Conversation;
+                self.type_message(window, cx);
+            }
+            EscStep::ToBox => self.type_message(window, cx),
+            EscStep::CloseCommands => self.close_commands(cx),
+            EscStep::LeaveArchived => self.leave_archived(cx),
+            EscStep::ClearSearch => self.clear_search(cx),
+            EscStep::StopTurn => self.stop(cx),
+        }
     }
 
     /// `el` (a button or row, with `id`) as a tab stop that scrolls into view inside `scroll`
@@ -346,6 +432,73 @@ mod tests {
             ..button
         };
         assert_eq!(esc_step(rename), EscStep::EndRename);
+    }
+
+    #[test]
+    fn one_esc_after_the_other_goes_from_the_innermost_thing_to_the_turn() {
+        // Everything at once, each step gone once it is taken.
+        let mut open = EscOpen {
+            selection: true,
+            row_menu: true,
+            row_rename: true,
+            delete: true,
+            picked: true,
+            in_panel: false,
+            rename: true,
+            preview: true,
+            menu: true,
+            page: true,
+            button: true,
+            commands: true,
+            archived: true,
+            search: true,
+        };
+        let mut steps = Vec::new();
+        while steps.last() != Some(&EscStep::StopTurn) && steps.len() < 20 {
+            let step = esc_step(open);
+            match step {
+                EscStep::Unselect => open.selection = false,
+                EscStep::CloseRowMenu => open.row_menu = false,
+                EscStep::EndRowRename => open.row_rename = false,
+                EscStep::KeepChats => open.delete = false,
+                EscStep::StopPicking => open.picked = false,
+                EscStep::EndRename => open.rename = false,
+                EscStep::ClosePreview => open.preview = false,
+                EscStep::CloseMenu => open.menu = false,
+                EscStep::ClosePage => open.page = false,
+                EscStep::ToBox => (open.button, open.in_panel) = (false, false),
+                EscStep::CloseCommands => open.commands = false,
+                EscStep::LeaveArchived => open.archived = false,
+                EscStep::ClearSearch => open.search = false,
+                EscStep::StopTurn => {}
+            }
+            steps.push(step);
+        }
+        use EscStep::*;
+        let order = [
+            Unselect, CloseRowMenu, EndRowRename, KeepChats, StopPicking, EndRename, ClosePreview,
+            CloseMenu, ClosePage, ToBox, CloseCommands, LeaveArchived, ClearSearch, StopTurn,
+        ];
+        assert_eq!(steps, order);
+    }
+
+    #[test]
+    fn esc_in_the_panel_goes_through_what_it_shows_before_what_is_beside_it() {
+        let mut open = EscOpen {
+            in_panel: true,
+            archived: true,
+            search: true,
+            page: true,
+            commands: true,
+            ..EscOpen::default()
+        };
+        assert_eq!(esc_step(open), EscStep::LeaveArchived);
+        open.archived = false;
+        assert_eq!(esc_step(open), EscStep::ClearSearch);
+        open.search = false;
+        assert_eq!(esc_step(open), EscStep::ToBox);
+        open.in_panel = false;
+        assert_eq!(esc_step(open), EscStep::ClosePage);
     }
 
     #[test]

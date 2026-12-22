@@ -191,6 +191,7 @@ impl Workspace {
         });
         self.bring_back_draft(cx);
         self.command_at = None;
+        self.back_unless_found(|c| c.key.as_deref() == Some(&key), cx);
         self.open(folder, Some(key), cx);
     }
 
@@ -242,7 +243,7 @@ impl Workspace {
             Action::Rename => self.rename(arg, cx),
             Action::New => {
                 let folder = self.session.folder.clone();
-                self.open(folder, None, cx);
+                self.new_chat(folder, cx);
             }
             Action::Pin => {
                 if self.session.key.is_some() {

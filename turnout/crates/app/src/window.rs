@@ -27,7 +27,6 @@ use turnout_core::domain::transcript::TurnEvent;
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::chats::{pump, Chats, StartEngine};
-use crate::focus::{esc_step, EscOpen, EscStep};
 use crate::input::{FieldEvent, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 use crate::transcript::ChatScroll;
@@ -388,7 +387,7 @@ impl Workspace {
                 window,
                 |this, _, event: &FieldEvent, window, cx| match event {
                     FieldEvent::Submit => this.submit(window, cx),
-                    FieldEvent::Escape => this.esc_or_stop(cx),
+                    FieldEvent::Escape => this.press_escape(window, cx),
                     FieldEvent::Files => {
                         let files = this.composer.update(cx, |c, _| c.take_files());
                         this.attach_paths(files, cx);
@@ -1156,34 +1155,12 @@ impl Workspace {
         }
     }
 
-    /// Esc in the composer or the conversation: closes what is open over it, then lets go of the
-    /// selected text, and only then ends the running turn.
-    fn esc_or_stop(&mut self, cx: &mut Context<Self>) {
-        if self.leave_selection(cx) {
-            return;
-        }
-        if self.commands(cx).is_some() {
-            self.close_commands(cx);
-            return;
-        }
-        if self.menu.take().is_some() {
-            cx.notify();
-            return;
-        }
-        self.stop(cx);
-    }
-
-    /// Closes the selection's menu, or lets go of the text selected in the conversation. Returns
-    /// whether there was either to see.
-    fn leave_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let left = self.selection_menu.take().is_some() || {
+    /// Closes the selection's menu, or else lets go of the text selected in the conversation.
+    pub(crate) fn leave_selection(&mut self) {
+        if self.selection_menu.take().is_none() {
             self.selection_pointer = None;
-            self.selection.borrow_mut().clear()
-        };
-        if left {
-            cx.notify();
+            self.selection.borrow_mut().clear();
         }
-        left
     }
 
     /// The Stop button: ends the running turn at once, whatever is selected or open.
@@ -1376,7 +1353,7 @@ impl Workspace {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
                     let folder = path.display().to_string();
-                    let _ = this.update(cx, |this, cx| this.open(folder, None, cx));
+                    let _ = this.update(cx, |this, cx| this.new_chat(folder, cx));
                 }
             }
             Ok(Ok(None)) => {}
@@ -1498,37 +1475,7 @@ impl Workspace {
     }
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_selection(cx) || self.panel_escape(window, cx) {
-            return;
-        }
-        // The window's Esc outranks the fields' own, so a rename is cancelled here.
-        // A button that has the keyboard gives it back to the composer; in the conversation
-        // with nothing else open, that's all this Esc does (see `esc_step`).
-        let open = EscOpen {
-            button: self.leave_button(window, cx),
-            rename: self.title_edit.is_some(),
-            preview: self.preview.is_some(),
-            menu: self.menu.is_some(),
-            page: self.centre != Centre::Conversation,
-        };
-        match esc_step(open) {
-            EscStep::ToBox => {}
-            EscStep::EndRename => self.end_rename(window, cx),
-            EscStep::ClosePreview => {
-                self.preview = None;
-                cx.notify();
-            }
-            EscStep::CloseMenu => {
-                // An open menu (Settings' code size, say) closes alone; the page under it stays.
-                self.menu = None;
-                cx.notify();
-            }
-            EscStep::ClosePage => {
-                self.centre = Centre::Conversation;
-                cx.notify();
-            }
-            EscStep::StopTurn => self.esc_or_stop(cx),
-        }
+        self.press_escape(window, cx);
     }
 
     /// Sets the text size for every window.

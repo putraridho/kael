@@ -78,7 +78,7 @@ impl Workspace {
 
     /// Shuts the field, keeping a changed title that isn't empty when `keep`. The keyboard goes
     /// back to the list.
-    pub(super) fn end_row_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn end_row_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.panel.rename.take() else {
             return;
         };

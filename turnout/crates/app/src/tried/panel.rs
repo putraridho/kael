@@ -1,7 +1,7 @@
 //! The panel, tried.
 
 use gpui::{Modifiers, MouseButton, Result};
-use turnout_core::application::Update;
+use turnout_core::application::{Command, Update};
 use turnout_core::domain::asks::Approval;
 
 use super::{chat, turns, Chat, Tried};
@@ -132,7 +132,115 @@ fn a_find_that_is_archived_says_so_and_leads_there() -> Result<()> {
     w.click(w.row("Zebra crossing")?);
     assert_eq!(w.on_screen()?, "Zebra crossing");
     w.keys("ctrl-n")?;
-    assert_eq!(w.lines()?, ["1 archived"], "a new chat is in no list of archived ones");
+    assert_eq!(w.typed()?.1, "", "a new chat is in no list of archived ones, or of finds");
+    assert!(w.lines()?.contains(&"Fix the parser".to_owned()));
+    Ok(())
+}
+
+/// Has the engine started last be ready, and sends `message` to it.
+fn sends(w: &Tried, message: &str) -> Result<usize> {
+    let engine = w.newest_engine();
+    w.says(engine, Update::Ready { came: Vec::new(), context: None });
+    w.types(message);
+    w.keys("enter")?;
+    Ok(engine)
+}
+
+/// Finds the chats that have "gateway" and opens the one there is.
+fn finds_the_gateway(w: &Tried) -> Result<()> {
+    w.keys("ctrl-f")?;
+    w.types("gateway");
+    w.keys("enter")?;
+    w.pass(300);
+    assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("Port the gateway", "message"));
+    assert_eq!(w.lines()?, ["Port the gateway"], "the finds stay, for the next one");
+    Ok(())
+}
+
+fn stops(w: &Tried, engine: usize) -> bool {
+    let engines = w.engines.borrow();
+    engines.get(engine).is_some_and(|e| e.told.iter().any(|c| matches!(c, Command::Stop)))
+}
+
+#[test]
+fn esc_clears_a_search_left_on_or_leaves_archived_before_it_stops_the_turn() -> Result<()> {
+    let w = Tried::with(some())?;
+    let all = w.lines()?.len();
+    finds_the_gateway(&w)?;
+    let engine = sends(&w, "go on")?;
+    assert_eq!(w.lines()?, ["Port the gateway"], "the chat is among the finds");
+    w.keys("escape")?;
+    assert_eq!((w.typed()?.1.as_str(), stops(&w, engine)), ("", false));
+    assert!(w.lines()?.len() >= all);
+
+    w.click(w.row("Archived")?);
+    assert_eq!((w.lines()?, w.keyboard_on()?), (vec!["Zebra crossing".to_owned()], "message"));
+    w.keys("escape")?;
+    assert!(w.lines()?.len() >= all && !stops(&w, engine));
+
+    // A search in a panel that is hidden is in nobody's way.
+    w.keys("ctrl-f")?;
+    w.types("gateway");
+    w.keys("enter")?;
+    w.look(|w, _, cx| {
+        w.left_open = false;
+        cx.notify();
+    })?;
+    w.settle();
+    w.keys("escape")?;
+    assert!(stops(&w, engine));
+    Ok(())
+}
+
+#[test]
+fn a_search_left_on_makes_way_for_a_chat_that_is_not_among_its_finds() -> Result<()> {
+    let w = Tried::with(some())?;
+    let whole = |w: &Tried, why: &str| -> Result<()> {
+        let lines = w.lines()?;
+        assert_eq!(w.typed()?.1, "", "{why}");
+        assert!(lines.contains(&"Draft the notes".to_owned()), "{why}: {lines:?}");
+        Ok(())
+    };
+    // A turn that waits, to go back to.
+    w.click(w.row("Fix the parser")?);
+    let waits = sends(&w, "go")?;
+    for (route, to_new) in [("ctrl-n", true), ("/new", true), ("the folder box", true), ("needs you", false)] {
+        finds_the_gateway(&w)?;
+        match route {
+            "ctrl-n" => w.keys("ctrl-n")?,
+            "/new" => {
+                w.types("/new");
+                w.keys("enter")?;
+            }
+            "the folder box" => w.look(|w, _, cx| w.new_chat("/w/other".into(), cx))?,
+            _ => {
+                w.says(waits, Update::Approval(Approval {
+                    id: 1,
+                    tool: "Bash".into(),
+                    summary: "ls".into(),
+                    ..Approval::default()
+                }));
+                w.look(|w, window, cx| w.go_to_waiting(window, cx))?;
+            }
+        }
+        w.settle();
+        whole(&w, route)?;
+        assert_eq!(w.look(|w, _, _| w.session.untouched())?, to_new, "{route}");
+    }
+    assert_eq!(w.on_screen()?, "Fix the parser");
+
+    // Sent in a chat the search doesn't have: the new one, with the search typed after it.
+    w.keys("ctrl-n ctrl-f")?;
+    w.types("gateway");
+    w.pass(300);
+    w.click(w.middle());
+    sends(&w, "something else")?;
+    whole(&w, "sending")?;
+    let open = w.look(|w, _, _| {
+        let mut chats = w.panel.pane().lines.iter().filter_map(|l| l.chat());
+        chats.any(|c| c.open && c.runs_here())
+    })?;
+    assert!(open, "its row is there, and open");
     Ok(())
 }
 

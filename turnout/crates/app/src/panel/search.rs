@@ -244,12 +244,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
         self.panel.field.update(cx, |f, cx| f.set_text("", cx));
     }
 
     /// The keyboard goes to the message box.
-    pub(super) fn type_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn type_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx).focus_handle(cx);
         window.focus(&composer, cx);
         cx.notify();

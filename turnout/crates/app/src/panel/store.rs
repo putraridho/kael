@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 use turnout_core::application::HistoryPort;
 use turnout_core::domain::session::SessionMark;
 
-use super::{Bar, View};
+use super::Bar;
 use crate::window::Workspace;
 
 type Store = dyn HistoryPort + Send + Sync;
@@ -123,10 +123,9 @@ impl Workspace {
     /// A message goes out in the chat in the window's fields: one that was archived has new work
     /// in it, so it comes back into the list.
     pub(crate) fn unarchive_sent(&mut self, cx: &mut Context<Self>) {
-        // The chat it goes out in is in no list of archived ones.
-        if self.panel.view == View::Archived {
-            self.leave_archived(cx);
-        }
+        // It is in no list of archived ones from now on, and may not be what was searched for.
+        let here = self.chat_here();
+        self.back_unless_found(|c| c.live == Some(here), cx);
         let Some(key) = self.session.key.clone() else {
             return;
         };
