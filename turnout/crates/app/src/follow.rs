@@ -12,7 +12,7 @@ pub(crate) enum Move {
     /// Leave the view where the person put it.
     Stay,
     /// Put the view's offset here and ask for another frame.
-    To(f32),
+    To(f64),
     /// The view shows the end as last laid out; look again once this frame is laid out, since
     /// it may push the end further down.
     Recheck,
@@ -23,13 +23,13 @@ pub(crate) enum Move {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Follow {
     stuck: bool,
-    put: Option<f32>,
-    goal: Option<f32>,
+    put: Option<f64>,
+    goal: Option<f64>,
     /// The person just sent something: the view goes to the end in one move, whatever `hold`
     /// says, and is there before it holds again.
     landing: Landing,
     /// How far the view could scroll when the person opened something in it.
-    opened: Option<f32>,
+    opened: Option<f64>,
 }
 
 impl Default for Follow {
@@ -56,24 +56,24 @@ enum Landing {
 }
 
 /// How close to the end (in pixels) still counts as being at it.
-const AT_END: f32 = 2.0;
+const AT_END: f64 = 2.0;
 
 /// The share of the way left that a move down covers in a 60th of a second.
-const FOLLOW_SHARE: f32 = 0.4;
+const FOLLOW_SHARE: f64 = 0.4;
 
 /// The same for the move that brings a message just sent to the bottom.
-const LAND_SHARE: f32 = 0.45;
+const LAND_SHARE: f64 = 0.45;
 
 /// The share of the way left covered in `frames` 60ths of a second, so a move takes as long on a
 /// fast screen as on a slow one.
-fn covered(share: f32, frames: f32) -> f32 {
+fn covered(share: f64, frames: f64) -> f64 {
     1.0 - (1.0 - share).powf(frames)
 }
 
 /// The room to keep under the conversation's text: `hold` while an answer comes in. After that,
 /// what is left of it (`now`) stays, so the end of an answer moves nothing, and goes as the end
 /// of the conversation gets `below` the view: under more text, or as the person scrolls up.
-pub(crate) fn room(now: f32, hold: f32, below: f32) -> f32 {
+pub(crate) fn room(now: f64, hold: f64, below: f64) -> f64 {
     if hold > 0.0 {
         hold
     } else {
@@ -92,7 +92,7 @@ impl Follow {
     /// up for every new line many times a second, which reads as flicker. Text that comes in
     /// during the move waits for the next one. 0 follows the end at once and all the way (a
     /// card docked, the turn ended).
-    pub(crate) fn step(&mut self, offset: f32, most: f32, ease: Option<f32>, hold: f32) -> Move {
+    pub(crate) fn step(&mut self, offset: f64, most: f64, ease: Option<f64>, hold: f64) -> Move {
         let hold = if self.landing == Landing::No { hold } else { 0.0 };
         let end = -most.max(0.0);
         if self.opened.is_some_and(|was| most > was + 1.0) {
@@ -167,8 +167,19 @@ impl Follow {
 
     /// Notes that the person opened something in the conversation, which could scroll `most`
     /// then: once it grows, the view stays on what they opened instead of going to the new end.
-    pub(crate) fn opened(&mut self, most: f32) {
+    pub(crate) fn opened(&mut self, most: f64) {
         self.opened = Some(most);
+    }
+
+    /// The offsets counted from the top of the conversation changed by `by` with nothing on
+    /// screen moving: text over the view turned out taller or shorter than was thought.
+    pub(crate) fn corrected(&mut self, by: f64) {
+        let moved = |at: &mut f64| *at += by;
+        self.put.as_mut().map(moved);
+        self.goal.as_mut().map(moved);
+        if let Some(most) = &mut self.opened {
+            *most -= by;
+        }
     }
 
     /// Whether the person follows the end.
@@ -238,8 +249,8 @@ mod tests {
         let (mut text, mut offset, mut moves) = (1000.0, 0.0, 0);
         for _ in 0..2000 {
             text += 1.0;
-            let most: f32 = text + hold - 600.0;
-            offset = f32::max(offset, -most);
+            let most: f64 = text + hold - 600.0;
+            offset = f64::max(offset, -most);
             if let Move::To(y) = f.step(offset, most, Some(1.0), hold) {
                 moves += 1;
                 offset = y;
@@ -247,6 +258,24 @@ mod tests {
         }
         assert!(moves < 200, "{moves} frames of 2000 moved");
         assert!(text + offset <= 600.0 + 30.0, "the newest text is in view");
+    }
+
+    #[test]
+    fn a_height_over_the_view_that_was_wrong_is_no_scroll_by_the_person() {
+        let mut f = Follow::default();
+        f.step(-5000.0, 5000.0, Some(1.0), 200.0);
+        let Move::To(y) = f.step(-5000.0, 5400.0, Some(1.0), 200.0) else {
+            panic!("should move");
+        };
+        // What is over the view is 800 less than was thought.
+        f.corrected(800.0);
+        let Move::To(next) = f.step(y + 800.0, 4600.0, Some(1.0), 200.0) else {
+            panic!("the move goes on");
+        };
+        assert!(f.following() && next < y + 800.0 && next > -4600.0);
+        f.stay();
+        f.corrected(800.0);
+        assert!(!f.following());
     }
 
     #[test]
@@ -311,7 +340,7 @@ mod tests {
     #[test]
     fn a_fast_stream_moves_the_view_a_few_times_not_every_frame() {
         let mut f = Follow::default();
-        let (mut offset, mut most, mut starts) = (-500.0_f32, 500.0_f32, 0);
+        let (mut offset, mut most, mut starts) = (-500.0_f64, 500.0_f64, 0);
         // Six lines of 29 px a second, for ten seconds at 60 frames a second, easing on.
         for _ in 0..600 {
             most += 6.0 * 29.0 / 60.0;
@@ -365,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_move_takes_as_long_at_120_frames_a_second() {
-        let time = |frames: f32| {
+        let time = |frames: f64| {
             let mut f = Follow::default();
             f.land();
             let (mut offset, mut took) = (0.0, 0.0);

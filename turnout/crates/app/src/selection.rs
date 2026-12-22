@@ -8,19 +8,59 @@ use std::ops::Range;
 use gpui::{Bounds, Pixels, Point, TextLayout};
 
 use crate::motion::TextId;
+use crate::transcript::Key;
 
-/// One selectable piece of text drawn on the last painted frame, in visual order.
+/// One selectable piece of text, in visual order in its part.
 struct Entry {
     id: TextId,
     text: String,
     layout: TextLayout,
 }
 
-/// One endpoint of a selection: which text block and byte offset within it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The texts of one part of a turn.
+struct Part {
+    key: Key,
+    texts: Vec<Entry>,
+}
+
+/// A text by its place in the chat: the part it is in and which one it is there. Texts compare
+/// as they follow each other, on screen or not.
+type At = (Key, usize);
+
+/// One endpoint of a selection: a place in a text, and what is around it there, so it can be
+/// told after the text left the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Pos {
+    at: At,
     id: TextId,
     byte: usize,
+    /// The word there.
+    word: Range<usize>,
+    /// How long the text is.
+    len: usize,
+}
+
+impl Pos {
+    fn new(at: At, entry: &Entry, byte: usize) -> Self {
+        Self {
+            at,
+            id: entry.id,
+            byte,
+            word: word_bounds(&entry.text, byte),
+            len: entry.text.len(),
+        }
+    }
+
+    fn with(&self, byte: usize) -> Self {
+        Self {
+            byte,
+            ..self.clone()
+        }
+    }
+
+    fn order(&self) -> (At, usize) {
+        (self.at, self.byte)
+    }
 }
 
 /// How drag-selection snaps as the pointer moves.
@@ -35,11 +75,10 @@ enum Granularity {
 /// Active text selection in the conversation pane.
 #[derive(Default)]
 pub(crate) struct ChatSelection {
-    /// Entries from the last completed frame (used for hit-testing, `range_for`, and copying).
-    entries: Vec<Entry>,
-    /// Entries being collected during the current render pass; swapped into `entries` at
-    /// `end_frame()` so `range_for()` always sees the complete visual order across all blocks.
-    pending: Vec<Entry>,
+    /// The parts on screen in the last completed frame, top to bottom.
+    parts: Vec<Part>,
+    /// The parts built since, in any order.
+    pending: Vec<Part>,
     /// Initial anchor span (equal start/end for Char, word bounds for Word, full block for Block).
     anchor_start: Option<Pos>,
     anchor_end: Option<Pos>,
@@ -51,21 +90,56 @@ pub(crate) struct ChatSelection {
 }
 
 impl ChatSelection {
-    /// Starts collecting selectable blocks for a new render pass without discarding the previous
-    /// frame's complete block list yet.
+    /// Starts collecting the texts of a new frame.
     pub(crate) fn begin_frame(&mut self) {
         self.pending.clear();
     }
 
-    /// Registers one selectable text piece in paint order for the current render pass.
-    pub(crate) fn register(&mut self, id: TextId, text: String, layout: TextLayout) {
-        self.pending.push(Entry { id, text, layout });
+    /// What is registered from here on is in part `key`.
+    pub(crate) fn begin_part(&mut self, key: Key) {
+        self.pending.push(Part {
+            key,
+            texts: Vec::new(),
+        });
     }
 
-    /// Commits the current render pass's registered blocks as the active layout list.
-    pub(crate) fn end_frame(&mut self) {
-        std::mem::swap(&mut self.entries, &mut self.pending);
-        self.pending.clear();
+    /// Takes back the part begun last, which isn't shown: its texts, in order.
+    pub(crate) fn take_part(&mut self) -> Vec<(TextId, String)> {
+        let part = self.pending.pop();
+        let texts = part.map(|p| p.texts).unwrap_or_default();
+        texts.into_iter().map(|e| (e.id, e.text)).collect()
+    }
+
+    /// Registers one selectable text of the part begun last, in visual order.
+    pub(crate) fn register(&mut self, id: TextId, text: String, layout: TextLayout) {
+        if let Some(part) = self.pending.last_mut() {
+            part.texts.push(Entry { id, text, layout });
+        }
+    }
+
+    /// The frame shows the parts `shown`, of those begun.
+    pub(crate) fn end_frame(&mut self, shown: &[Key]) {
+        self.parts.clear();
+        self.parts.append(&mut self.pending);
+        self.parts.retain(|p| shown.contains(&p.key));
+        self.parts.sort_by_key(|p| p.key);
+        self.parts.dedup_by_key(|p| p.key);
+        // A text may have another place in its part now (a step over it was opened).
+        for pos in [&mut self.anchor_start, &mut self.anchor_end, &mut self.head] {
+            let Some(pos) = pos else { continue };
+            let part = self.parts.iter().find(|p| p.key == pos.at.0);
+            if let Some(nth) = part.and_then(|p| p.texts.iter().position(|e| e.id == pos.id)) {
+                pos.at.1 = nth;
+            }
+        }
+    }
+
+    /// The texts on screen, top to bottom.
+    fn entries(&self) -> impl Iterator<Item = (At, &Entry)> {
+        self.parts.iter().flat_map(|part| {
+            let texts = part.texts.iter().enumerate();
+            texts.map(|(nth, entry)| ((part.key, nth), entry))
+        })
     }
 
     /// Whether a drag-selection is currently in progress.
@@ -75,10 +149,7 @@ impl ChatSelection {
 
     /// Whether a non-empty text range is currently selected.
     pub(crate) fn has_selection(&self) -> bool {
-        let Some((s_ix, s_byte, e_ix, e_byte)) = self.ordered_endpoints() else {
-            return false;
-        };
-        s_ix != e_ix || s_byte != e_byte
+        self.ends().is_some_and(|(start, end)| start.order() != end.order())
     }
 
     /// Whether the most recent mouse interaction dragged across text (used to suppress link
@@ -122,56 +193,39 @@ impl ChatSelection {
             self.dragged = true;
             return true;
         }
-        let Some(entry) = self.entries.iter().find(|e| e.id == target.id) else {
-            return self.clear();
-        };
-        let id = entry.id;
-        if click_count >= 3 {
-            self.granularity = Granularity::Block;
-            self.anchor_start = Some(Pos { id, byte: 0 });
-            self.anchor_end = Some(Pos {
-                id,
-                byte: entry.text.len(),
-            });
-            self.head = self.anchor_end;
-            self.dragging = true;
+        let (granularity, start, end) = if click_count >= 3 {
+            (Granularity::Block, 0, target.len)
         } else if click_count == 2 {
-            let word = word_bounds(&entry.text, target.byte);
-            self.granularity = Granularity::Word;
-            self.anchor_start = Some(Pos {
-                id,
-                byte: word.start,
-            });
-            self.anchor_end = Some(Pos { id, byte: word.end });
-            self.head = self.anchor_end;
-            self.dragging = true;
+            (Granularity::Word, target.word.start, target.word.end)
         } else {
-            self.granularity = Granularity::Char;
-            self.anchor_start = Some(target);
-            self.anchor_end = Some(target);
-            self.head = Some(target);
-            self.dragging = true;
-        }
+            (Granularity::Char, target.byte, target.byte)
+        };
+        self.granularity = granularity;
+        self.anchor_start = Some(target.with(start));
+        self.anchor_end = Some(target.with(end));
+        self.head.clone_from(&self.anchor_end);
+        self.dragging = true;
         true
     }
 
     /// Extends an active drag selection to `pos`, snapping by character, word, or block.
     pub(crate) fn mouse_move(&mut self, pos: Point<Pixels>) -> bool {
-        if !self.dragging || self.entries.is_empty() {
+        if !self.dragging {
             return false;
         }
         let Some(target) = self.hit_or_nearest(pos) else {
             return false;
         };
-        if self.head != Some(target) {
-            self.head = Some(target);
-            if self.anchor_start != Some(target) || self.anchor_end != Some(target) {
-                self.dragged = true;
-            }
-            true
-        } else {
-            false
+        let spot = Some((target.id, target.byte));
+        let of = |pos: &Option<Pos>| pos.as_ref().map(|p| (p.id, p.byte));
+        if of(&self.head) == spot {
+            return false;
         }
+        if of(&self.anchor_start) != spot || of(&self.anchor_end) != spot {
+            self.dragged = true;
+        }
+        self.head = Some(target);
+        true
     }
 
     /// Ends an active drag without clearing the highlighted text.
@@ -179,109 +233,76 @@ impl ChatSelection {
         self.dragging = false;
     }
 
-    /// The selected byte range within block `id`, if any.
-    pub(crate) fn range_for(&self, id: TextId) -> Option<Range<usize>> {
-        let (s_ix, s_byte, e_ix, e_byte) = self.ordered_endpoints()?;
-        let my_ix = self.entries.iter().position(|e| e.id == id)?;
-        if my_ix < s_ix || my_ix > e_ix {
-            return None;
-        }
-        let len = self.entries[my_ix].text.len();
-        let range = if s_ix == e_ix {
-            s_byte.min(len)..e_byte.min(len)
-        } else if my_ix == s_ix {
-            s_byte.min(len)..len
-        } else if my_ix == e_ix {
-            0..e_byte.min(len)
-        } else {
-            0..len
-        };
-        (!range.is_empty()).then_some(range)
+    /// The selected bytes of text `id`, `len` long, which is about to be registered.
+    pub(crate) fn range_for(&self, len: usize) -> Option<Range<usize>> {
+        let part = self.pending.last()?;
+        let (start, end) = self.ends()?;
+        selected((part.key, part.texts.len()), len, &start, &end)
     }
 
-    /// The full selected text across one or more blocks, ready for the clipboard.
-    /// Blocks sitting on the same horizontal row (such as table cells) are joined with tabs;
-    /// stacked blocks are joined with newlines.
-    pub(crate) fn selected_text(&self) -> Option<String> {
-        let (s_ix, s_byte, e_ix, e_byte) = self.ordered_endpoints()?;
+    /// The parts the selection starts and ends in.
+    pub(crate) fn parts(&self) -> Option<(Key, Key)> {
+        let (start, end) = self.ends()?;
+        (start.order() != end.order()).then_some((start.at.0, end.at.0))
+    }
+
+    /// The selected text, ready for the clipboard, of `parts`: every part from the one it starts
+    /// in to the one it ends in, with its texts. Texts on the same horizontal row (such as table
+    /// cells) are joined with tabs; stacked ones with line ends.
+    pub(crate) fn text_of(&self, parts: Vec<(Key, Vec<(TextId, String)>)>) -> Option<String> {
+        let (start, end) = self.ends()?;
         let mut out = String::new();
         let mut prev: Option<TextId> = None;
-        for (ix, entry) in self.entries.iter().enumerate() {
-            if ix < s_ix || ix > e_ix {
-                continue;
-            }
-            let len = entry.text.len();
-            let range = if s_ix == e_ix {
-                s_byte.min(len)..e_byte.min(len)
-            } else if ix == s_ix {
-                s_byte.min(len)..len
-            } else if ix == e_ix {
-                0..e_byte.min(len)
-            } else {
-                0..len
-            };
-            let Some(slice) = entry.text.get(range) else {
-                continue;
-            };
-            if slice.is_empty() {
-                continue;
-            }
-            if let Some(prev_id) = prev {
-                if same_table_row(prev_id, entry.id) {
-                    out.push('\t');
-                } else {
-                    out.push('\n');
+        for (key, texts) in parts {
+            for (nth, (id, text)) in texts.into_iter().enumerate() {
+                let range = selected((key, nth), text.len(), &start, &end);
+                let Some(slice) = range.and_then(|r| text.get(r)) else {
+                    continue;
+                };
+                if let Some(prev) = prev {
+                    out.push(if same_table_row(prev, id) { '\t' } else { '\n' });
                 }
+                out.push_str(slice);
+                prev = Some(id);
             }
-            out.push_str(slice);
-            prev = Some(entry.id);
         }
         (!out.is_empty()).then_some(out)
     }
 
-    /// Resolves `(anchor_start, anchor_end, head)` into ordered `(start_ix, start_byte, end_ix,
-    /// end_byte)` with granularity snapping applied to `head`.
-    fn ordered_endpoints(&self) -> Option<(usize, usize, usize, usize)> {
-        let (a_start, a_end, head) = (self.anchor_start?, self.anchor_end?, self.head?);
-        let a_ix = self.entries.iter().position(|e| e.id == a_start.id)?;
-        let h_ix = self.entries.iter().position(|e| e.id == head.id)?;
-        let h_entry = &self.entries[h_ix];
-
-        let before = h_ix < a_ix || (h_ix == a_ix && head.byte < a_start.byte);
-        let after = h_ix > a_ix || (h_ix == a_ix && head.byte > a_end.byte);
-
-        if before {
-            let start_byte = match self.granularity {
+    /// Where the selection starts and ends, in the order of the chat, with the head's snapping to
+    /// words or blocks.
+    fn ends(&self) -> Option<(Pos, Pos)> {
+        let (from, to, head) = (
+            self.anchor_start.as_ref()?,
+            self.anchor_end.as_ref()?,
+            self.head.as_ref()?,
+        );
+        Some(if head.order() < from.order() {
+            let byte = match self.granularity {
                 Granularity::Char => head.byte,
-                Granularity::Word => word_bounds(&h_entry.text, head.byte).start,
+                Granularity::Word => head.word.start,
                 Granularity::Block => 0,
             };
-            Some((h_ix, start_byte, a_ix, a_end.byte))
-        } else if after {
-            let end_byte = match self.granularity {
+            (head.with(byte), to.clone())
+        } else if head.order() > to.order() {
+            let byte = match self.granularity {
                 Granularity::Char => head.byte,
-                Granularity::Word => word_bounds(&h_entry.text, head.byte).end,
-                Granularity::Block => h_entry.text.len(),
+                Granularity::Word => head.word.end,
+                Granularity::Block => head.len,
             };
-            Some((a_ix, a_start.byte, h_ix, end_byte))
+            (from.clone(), head.with(byte))
         } else {
-            Some((a_ix, a_start.byte, a_ix, a_end.byte))
-        }
+            (from.clone(), to.clone())
+        })
     }
 
     fn hit_or_nearest(&self, pos: Point<Pixels>) -> Option<Pos> {
-        if let Some(entry) = self
-            .entries
-            .iter()
-            .find(|e| e.layout.bounds().contains(&pos))
-        {
-            return Some(Pos {
-                id: entry.id,
-                byte: byte_at(&entry.layout, &entry.text, pos),
-            });
+        let on = |(_, e): &(At, &Entry)| e.layout.bounds().contains(&pos);
+        if let Some((at, entry)) = self.entries().find(on) {
+            return Some(Pos::new(at, entry, byte_at(&entry.layout, &entry.text, pos)));
         }
-        let mut best: Option<((f32, f32), &Entry, usize)> = None;
-        for entry in &self.entries {
+        let mut best: Option<((f32, f32), At, &Entry, usize)> = None;
+        for (at, entry) in self.entries() {
             let b = entry.layout.bounds();
             let top = f32::from(b.origin.y);
             let bottom = f32::from(b.origin.y + b.size.height);
@@ -312,15 +333,22 @@ impl ChatSelection {
                 byte_at(&entry.layout, &entry.text, pos)
             };
             let key = (dy, dx);
-            if best.is_none_or(|(d, _, _)| key < d) {
-                best = Some((key, entry, byte));
+            if best.is_none_or(|(d, ..)| key < d) {
+                best = Some((key, at, entry, byte));
             }
         }
-        best.map(|(_, entry, byte)| Pos {
-            id: entry.id,
-            byte,
-        })
+        best.map(|(_, at, entry, byte)| Pos::new(at, entry, byte))
     }
+}
+
+/// The bytes of the text at `at`, `len` long, that are between `start` and `end`.
+fn selected(at: At, len: usize, start: &Pos, end: &Pos) -> Option<Range<usize>> {
+    if at < start.at || at > end.at {
+        return None;
+    }
+    let from = if at == start.at { start.byte.min(len) } else { 0 };
+    let to = if at == end.at { end.byte.min(len) } else { len };
+    (from < to).then_some(from..to)
 }
 
 /// Whether two block IDs belong to the same markdown table row (joined with tabs when copied).
@@ -420,52 +448,112 @@ mod tests {
         );
     }
 
+    const TEXTS: [(usize, &str); 5] = [
+        (1, "first block"),
+        (2, "second block"),
+        (3, "third"),
+        (4, "fourth one"),
+        (5, "fifth"),
+    ];
+
+    /// Two texts in part 0, two in part 1, one in the next turn.
+    fn key_of(id: usize) -> Key {
+        Key {
+            turn: 7 + id / 5,
+            part: usize::from(id > 2 && id < 5),
+        }
+    }
+
+    /// Draws the texts `ids`, the last part first, as a scroll up lays them out.
+    fn draw(sel: &mut ChatSelection, ids: &[usize]) {
+        let mut keys: Vec<Key> = ids.iter().map(|id| key_of(*id)).collect();
+        keys.dedup();
+        sel.begin_frame();
+        for key in keys.iter().rev() {
+            sel.begin_part(*key);
+            for (id, text) in TEXTS.iter().filter(|(id, _)| ids.contains(id) && key_of(*id) == *key) {
+                sel.register(("prose", *id), (*text).into(), TextLayout::default());
+            }
+        }
+        sel.end_frame(&keys);
+    }
+
+    fn pos(sel: &ChatSelection, id: usize, byte: usize) -> Option<Pos> {
+        let mut entries = sel.entries();
+        let (at, entry) = entries.find(|(_, e)| e.id.1 == id)?;
+        Some(Pos::new(at, entry, byte))
+    }
+
+    fn select(sel: &mut ChatSelection, from: (usize, usize), to: (usize, usize)) {
+        sel.anchor_start = pos(sel, from.0, from.1);
+        sel.anchor_end.clone_from(&sel.anchor_start);
+        sel.head = pos(sel, to.0, to.1);
+    }
+
+    fn copied(sel: &ChatSelection) -> Option<String> {
+        let part = |ids: &[usize]| {
+            let texts = TEXTS.iter().filter(|(id, _)| ids.contains(id));
+            let texts = texts.map(|(id, text)| (("prose", *id), (*text).to_owned()));
+            (key_of(ids[0]), texts.collect())
+        };
+        sel.text_of(vec![part(&[1, 2]), part(&[3, 4]), part(&[5])])
+    }
+
     #[test]
     fn a_plain_click_leaves_nothing_to_clear() {
         let mut sel = ChatSelection::default();
-        sel.register(("prose", 1), "first block".into(), TextLayout::default());
-        sel.end_frame();
-        let at = |byte| {
-            Some(Pos {
-                id: ("prose", 1),
-                byte,
-            })
-        };
-        (sel.anchor_start, sel.anchor_end, sel.head) = (at(3), at(3), at(3));
+        draw(&mut sel, &[1]);
+        select(&mut sel, (1, 3), (1, 3));
         assert!(!sel.clear(), "Esc after a click goes on to stop the turn");
         assert_eq!(sel.head, None);
-
-        (sel.anchor_start, sel.anchor_end, sel.head) = (at(3), at(3), at(7));
+        select(&mut sel, (1, 3), (1, 7));
         assert!(sel.clear(), "Esc with text selected only lets go of it");
         assert!(!sel.clear());
     }
 
     #[test]
-    fn multi_block_selection_survives_render_pass_with_double_buffering() {
+    fn a_selection_is_drawn_while_the_next_frame_is_built() {
         let mut sel = ChatSelection::default();
+        draw(&mut sel, &[1, 2, 3]);
+        select(&mut sel, (1, 6), (2, 6));
         sel.begin_frame();
+        sel.begin_part(key_of(1));
+        assert_eq!(sel.range_for(11), Some(6..11));
         sel.register(("prose", 1), "first block".into(), TextLayout::default());
+        assert_eq!(sel.range_for(12), Some(0..6));
         sel.register(("prose", 2), "second block".into(), TextLayout::default());
-        sel.end_frame();
+        sel.begin_part(key_of(3));
+        assert_eq!(sel.range_for(5), None);
+        sel.end_frame(&[key_of(1)]);
+        assert_eq!(copied(&sel).as_deref(), Some("block\nsecond"));
+    }
 
-        sel.anchor_start = Some(Pos {
-            id: ("prose", 1),
-            byte: 6,
-        });
-        sel.anchor_end = sel.anchor_start;
-        sel.head = Some(Pos {
-            id: ("prose", 2),
-            byte: 6,
-        });
-
-        // Simulate next frame starting: range_for must STILL work for both blocks!
+    #[test]
+    fn a_selection_whose_ends_left_the_screen_is_still_whole() {
+        let mut sel = ChatSelection::default();
+        draw(&mut sel, &[1, 2]);
+        select(&mut sel, (1, 6), (2, 6));
+        // Dragged on over the edge: the start is out of view, then the end is too.
+        draw(&mut sel, &[3, 4, 5]);
+        sel.head = pos(&sel, 5, 3);
+        assert_eq!(copied(&sel).as_deref(), Some("block\nsecond block\nthird\nfourth one\nfif"));
+        draw(&mut sel, &[3, 4]);
+        assert!(sel.has_selection());
+        assert_eq!(sel.parts(), Some((key_of(1), key_of(5))));
         sel.begin_frame();
-        assert_eq!(sel.range_for(("prose", 1)), Some(6..11));
-        assert_eq!(sel.range_for(("prose", 2)), Some(0..6));
-        sel.register(("prose", 1), "first block".into(), TextLayout::default());
-        sel.register(("prose", 2), "second block".into(), TextLayout::default());
-        sel.end_frame();
+        sel.begin_part(key_of(3));
+        assert_eq!(sel.range_for(5), Some(0..5), "what is between is marked");
+    }
 
-        assert_eq!(sel.selected_text().as_deref(), Some("block\nsecond"));
+    #[test]
+    fn words_snap_at_an_end_out_of_view_and_backwards() {
+        let mut sel = ChatSelection::default();
+        draw(&mut sel, &[3, 4, 5]);
+        sel.granularity = Granularity::Word;
+        select(&mut sel, (5, 0), (5, 5));
+        sel.anchor_end.clone_from(&sel.head);
+        sel.head = pos(&sel, 4, 8);
+        draw(&mut sel, &[1]);
+        assert_eq!(copied(&sel).as_deref(), Some("one\nfifth"));
     }
 }

@@ -11,7 +11,6 @@ use turnout_core::domain::transcript::{
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
-use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
 use crate::status::Tone;
@@ -22,6 +21,7 @@ use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, enter, Button, Kind};
 use crate::web_image::WebImage;
+use crate::transcript::{Turns, TURN, WITHIN};
 use crate::window::Workspace;
 
 /// "0:42" or "12:05" for a span in ms.
@@ -36,7 +36,6 @@ pub fn clock(ms: u64) -> String {
 
 impl Workspace {
     pub(crate) fn conversation(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
-        self.selection.borrow_mut().begin_frame();
         let header = div()
             .flex()
             .flex_none()
@@ -100,9 +99,8 @@ impl Workspace {
                     .child(
                         match self
                             .session
-                            .turns
-                            .first()
-                            .map(|first| crate::attachments::wall_clock(first.asked_ms))
+                            .began_ms()
+                            .map(crate::attachments::wall_clock)
                             .filter(|when| !when.is_empty())
                         {
                             Some(when) => format!("Started {when}"),
@@ -111,78 +109,6 @@ impl Workspace {
                     ),
             )
             .child(self.session_actions(t, cx));
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .px(t.len(32.0))
-            .pt(t.len(24.0))
-            .pb(t.len(24.0) + px(self.room))
-            .gap(t.len(18.0));
-        if self.session.turns.is_empty() {
-            column = column.child(self.first_run(t));
-        }
-        // Turns far out of view stand in as empty boxes of their height (see `crate::cull`).
-        // With turns there is no first-run card, so turn `i` is child `i`.
-        let ids: Vec<TurnId> = self
-            .session
-            .turns
-            .iter()
-            .map(|turn| TurnId {
-                asked_ms: turn.asked_ms,
-                prompt: turn.prompt.len(),
-                answer: turn.answer.len(),
-                steps: turn.steps.len(),
-                finished: !turn.running(),
-            })
-            .collect();
-        let after = self.after_turns(t);
-        let plan = self
-            .seen
-            .borrow()
-            .plan(&ids, self.scroll.offset().y, t);
-        let drew_all = plan.iter().all(Option::is_none);
-        for (i, (turn, stand_in)) in self.session.turns.iter().zip(&plan).enumerate() {
-            let el = match stand_in {
-                Some(height) => div().flex_none().h(*height).into_any_element(),
-                None => self
-                    .turn_view(i, turn, t, cx)
-                    .id(("turn", i))
-                    .on_hover(Self::pointer_on(("turn", i), cx))
-                    .into_any_element(),
-            };
-            let el = if self.new_from == Some(i) && stand_in.is_none() {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(t.len(18.0))
-                    .child(new_line(t))
-                    .child(el)
-                    .into_any_element()
-            } else {
-                el
-            };
-            column = column.child(el);
-        }
-        if !ids.is_empty() {
-            let (seen, scroll) = (self.seen.clone(), self.scroll.clone());
-            column = column.on_children_prepainted(move |bounds, window, _| {
-                let resized = seen.borrow_mut().record(
-                    ids.clone(),
-                    &bounds,
-                    scroll.offset().y,
-                    scroll.bounds(),
-                    t,
-                    drew_all,
-                );
-                if resized {
-                    window.refresh();
-                }
-            });
-        }
-        column = column.children(after);
-        self.selection.borrow_mut().end_frame();
         div()
             .flex()
             .flex_col()
@@ -201,8 +127,6 @@ impl Workspace {
                             .id("conversation")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -226,7 +150,10 @@ impl Workspace {
                                     }
                                 }),
                             )
-                            .child(column),
+                            .child(Turns {
+                                chat: cx.entity(),
+                                t,
+                            }),
                     )
                     .children(self.jump_button(t, cx)),
             )
@@ -286,8 +213,8 @@ impl Workspace {
     }
 
     /// What follows the turns: a turn running in another program, that the session is open in
-    /// two places, and the last notice.
-    fn after_turns(&self, t: Type) -> Vec<gpui::AnyElement> {
+    /// two places, and the last notice, which `comes` in.
+    pub(crate) fn after_turns(&self, comes: bool, t: Type) -> Vec<gpui::AnyElement> {
         let mut after = Vec::new();
         if let Some(there) = &self.session.elsewhere.turn {
             after.push(crate::elsewhere::running_there(there, t).into_any_element());
@@ -300,7 +227,11 @@ impl Workspace {
                 .text_size(t.small())
                 .text_color(Palette::text2())
                 .child(notice.clone());
-            after.push(enter(SharedString::from(notice.clone()), line, 4.0).into_any_element());
+            after.push(if comes {
+                enter(SharedString::from(notice.clone()), line, 4.0).into_any_element()
+            } else {
+                line.into_any_element()
+            });
         }
         after
     }
@@ -429,7 +360,7 @@ impl Workspace {
     /// The mark in front of the status words: the working mark while the turn runs, then how it
     /// ended, or a dot in `color`. One gives way to the next over half a second.
     fn status_mark(&self, tone: Tone, color: Hsla, light: Option<u64>, t: Type) -> Div {
-        let first = self.first(self.session.turns.len().saturating_sub(1));
+        let first = self.first(self.session.turns.last_number().unwrap_or(0));
         let now = match tone {
             Tone::Busy => 0,
             Tone::Done => 1,
@@ -464,7 +395,7 @@ impl Workspace {
             .children(place(crate::ui::dot(Some(color)).into_any_element(), shows[3]))
     }
 
-    fn first_run(&self, t: Type) -> Div {
+    pub(crate) fn first_run(&self, t: Type) -> Div {
         let mut list = div().flex().flex_col().min_w_0().gap(t.len(6.0));
         for p in &self.providers {
             list = list.child(
@@ -513,12 +444,21 @@ impl Workspace {
             .when(!self.providers.is_empty(), |d| d.child(list))
     }
 
-    fn turn_view(&self, index: usize, turn: &Turn, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut col = div().flex().flex_col().min_w_0().gap(t.len(12.0));
+    /// The head of turn `index`: what was sent, who answers, what happened on the way and its
+    /// steps.
+    pub(crate) fn turn_head(
+        &self,
+        index: usize,
+        turn: &Turn,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut col = div().flex().flex_col().min_w_0().gap(t.len(WITHIN));
+        let last = self.session.turns.last_number() == Some(index);
         // What was sent.
         let mut sent = div().flex().flex_col().items_end().gap(t.len(6.0));
         let first = self.first(index);
-        let gap = t.len(12.0);
+        let gap = t.len(WITHIN);
         let popped = self
             .moving
             .borrow_mut()
@@ -537,7 +477,7 @@ impl Workspace {
         }
         if !turn.prompt.is_empty() {
             let sid = ("sent", index);
-            let sel = self.selection.borrow().range_for(sid);
+            let sel = self.selection.borrow().range_for(turn.prompt.len());
             let prompt_text = fading_text(&turn.prompt, &[], sel.as_ref());
             self.selection
                 .borrow_mut()
@@ -580,7 +520,7 @@ impl Workspace {
         // A `!command` is a turn of one step with no model behind it.
         let shell = turnout_core::domain::transcript::shell_command(&turn.prompt).is_some();
         let (state, state_color): (&str, Hsla) = match &turn.end {
-            None if index + 1 == self.session.turns.len()
+            None if last
                 && (self.session.approval.is_some() || self.session.questions.is_some()) =>
             {
                 ("Needs you", Palette::needs().into())
@@ -649,7 +589,7 @@ impl Workspace {
                 )
             })
             // While the newest turn runs, the line above the message box says what it's doing.
-            .when(turn.end.is_some() || index + 1 < self.session.turns.len(), |d| {
+            .when(turn.end.is_some() || !last, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -705,17 +645,22 @@ impl Workspace {
             col = col.child(work);
         }
 
-        // The answer, shown a little more each frame while it comes in.
-        let (answer, revealing) = match self.reveal {
-            Some(r) if r.turn == index && r.shown < turn.answer.len() => {
-                (turn.answer.get(..r.shown).unwrap_or(&turn.answer), true)
-            }
-            _ => (turn.answer.as_str(), false),
-        };
-        if !answer.is_empty() {
-            col = col.child(self.answer_body(index, answer, running || revealing, t, cx));
-        }
+        col
+    }
 
+    /// The foot of turn `index`: the files it changed and how it ended, with the space over
+    /// each. `revealing` while some of its answer is still to show.
+    pub(crate) fn turn_foot(
+        &self,
+        index: usize,
+        turn: &Turn,
+        revealing: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (first, running, gap) = (self.first(index), turn.running(), t.len(WITHIN));
+        // The empty box at the top keeps the space over whatever comes first.
+        let mut col = div().flex().flex_col().min_w_0().gap(gap).child(div().flex_none());
         // Files it changed.
         let files = turn.files();
         if !files.is_empty() && !running && !revealing {
@@ -739,7 +684,7 @@ impl Workspace {
 
         // How it ended, when that needs saying. Its files can be put back only while the
         // engine still keeps them (once, for a turn run in this window).
-        let last = index + 1 == self.session.turns.len();
+        let last = self.session.turns.last_number() == Some(index);
         let undo = !files.is_empty() && self.session.undoable;
         match &turn.end {
             Some(TurnEnd::Failed(why)) => {
@@ -832,8 +777,8 @@ impl Workspace {
                     .render(t);
                 let tab = gpui::ElementId::from(("copy-turn-tab", index));
                 let shows = self.moving.borrow_mut().buttons(
-                    ("turn", index),
-                    self.over.contains(&("turn", index)),
+                    (TURN, index),
+                    self.over.contains(&(TURN, index)),
                     self.keyed.as_ref() == Some(&tab),
                     REST_MS,
                 );
@@ -1216,7 +1161,7 @@ impl Workspace {
 
     /// Plain text registered for mouse selection across the conversation.
     fn selectable_text(&self, id: (&'static str, usize), text: &str) -> StyledText {
-        let sel = self.selection.borrow().range_for(id);
+        let sel = self.selection.borrow().range_for(text.len());
         let styled = fading_text(text, &[], sel.as_ref());
         self.selection
             .borrow_mut()
@@ -1321,7 +1266,7 @@ impl Workspace {
 }
 
 /// The line above what came in while the person was in another session.
-fn new_line(t: Type) -> Div {
+pub(crate) fn new_line(t: Type) -> Div {
     let rule = || div().flex_1().h(px(1.0)).bg(Palette::line());
     div()
         .flex()
@@ -1614,10 +1559,10 @@ impl Workspace {
         let now = now_ms();
         self.session
             .turns
-            .get(..index)?
-            .iter()
+            .numbered()
             .rev()
-            .flat_map(|turn| failed_models(&turn.switches))
+            .skip_while(|(number, _)| *number >= index)
+            .flat_map(|(_, turn)| failed_models(&turn.switches))
             .find(|f| f.back.as_deref().and_then(|b| back_at(b, now)).is_some())
             .map(|f| Failed {
                 how: "is still past its usage limit".into(),
@@ -1932,7 +1877,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let sel = self.selection.borrow().range_for(id);
+        let sel = self.selection.borrow().range_for(line.text.len());
         if line.links.is_empty() && line.pictures.is_empty() {
             let text = styled_link(line, &fading, None, sel.as_ref());
             self.selection
@@ -2107,208 +2052,201 @@ impl Workspace {
             })
     }
 
-    fn answer_body(
+    /// Block `i` of the answer of turn `turn_index`; `comes` while the answer is coming in.
+    pub(crate) fn answer_block(
         &self,
         turn_index: usize,
-        text: &str,
-        streaming: bool,
+        i: usize,
+        block: &Block,
+        comes: bool,
         t: Type,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut col = div().flex().flex_col().min_w_0().gap(t.len(10.0));
-        // While it streams, the last line can stop inside a marker (`**[QAD-204](https://lin`);
-        // close it for now so the words show, not the half-written marks.
-        // A finished answer is read once and kept; one still coming in reads only its last lines.
-        let blocks = self
-            .answers
-            .borrow_mut()
-            .blocks(turn_index, text, streaming);
         let live = self.first(turn_index) == First::Grow;
-        let base = turn_index.saturating_mul(10_000);
-        for (i, block) in blocks.iter().enumerate() {
-            let bid = base + i;
-            let shows = if live {
-                self.moving.borrow_mut().block(bid)
-            } else {
-                1.0
-            };
-            col = col.child(match block {
-                Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, live, t, cx)),
-                Block::Heading { level, line } => div()
-                    .min_w_0()
-                    .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
-                    .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.prose_el(("prose", bid), line, live, t, cx)),
-                Block::Quote(line) => div()
-                    .min_w_0()
-                    .opacity(shows)
-                    .pl(t.len(12.0))
-                    .border_l_2()
-                    .border_color(Palette::line())
-                    .text_color(Palette::text2())
-                    .child(self.prose_el(("prose", bid), line, live, t, cx)),
-                Block::Rule => div().opacity(shows).h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
-                Block::Item {
-                    depth,
-                    marker,
-                    line,
-                } => div()
+        let bid = turn_index.saturating_mul(BLOCK_IDS).saturating_add(i);
+        let shows = if live {
+            self.moving.borrow_mut().block(bid, i)
+        } else {
+            1.0
+        };
+        match block {
+            Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, live, t, cx)),
+            Block::Heading { level, line } => div()
+                .min_w_0()
+                .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
+                .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
+                .font_weight(FontWeight::MEDIUM)
+                .child(self.prose_el(("prose", bid), line, live, t, cx)),
+            Block::Quote(line) => div()
+                .min_w_0()
+                .opacity(shows)
+                .pl(t.len(12.0))
+                .border_l_2()
+                .border_color(Palette::line())
+                .text_color(Palette::text2())
+                .child(self.prose_el(("prose", bid), line, live, t, cx)),
+            Block::Rule => div().opacity(shows).h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
+            Block::Item {
+                depth,
+                marker,
+                line,
+            } => div()
+                .flex()
+                .min_w_0()
+                .gap(t.len(8.0))
+                .pl(t.len(18.0 * *depth as f32))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(t.len(12.0))
+                        .opacity(shows)
+                        .text_color(Palette::muted())
+                        .child(marker.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.prose_el(("prose", bid), line, live, t, cx)),
+                ),
+            Block::Code(code) => {
+                // A line break that came in before its next line adds no empty line yet.
+                let code = if comes { code.trim_end() } else { code };
+                // A Copy button in the corner shows while the pointer is over the block.
+                let on = ("code", bid);
+                let shows_copy = self.moving.borrow_mut().buttons(
+                    on,
+                    self.over.contains(&on),
+                    false,
+                    REST_MS,
+                );
+                let copy = code.to_owned();
+                let fading = if live {
+                    self.moving.borrow_mut().fading(("code", bid), code)
+                } else {
+                    Vec::new()
+                };
+                let sel = self.selection.borrow().range_for(code.len());
+                let code_el = fading_text(code, &fading, sel.as_ref());
+                self.selection
+                    .borrow_mut()
+                    .register(on, code.to_owned(), code_el.layout().clone());
+                div().min_w_0().child(
+                    div()
+                        .id(on)
+                        .on_hover(Self::pointer_on(on, cx))
+                        .relative()
+                        .min_w_0()
+                        .cursor_text()
+                        .opacity(shows)
+                        .px(t.len(14.0))
+                        .py(t.len(10.0))
+                        .rounded(Radius::CONTROL)
+                        .border_1()
+                        .border_color(Palette::line())
+                        .bg(Palette::well())
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .text_color(Palette::text2())
+                        .child(code_el)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(t.len(4.0))
+                                .right(t.len(4.0))
+                                .opacity(shows_copy)
+                                .when(shows_copy == 0.0, |d| d.invisible())
+                                .child(
+                                    Button::new(("copy-code", bid), "Copy")
+                                        .icon(Icon::Copy)
+                                        .kind(Kind::Quiet)
+                                        .render(t)
+                                        .bg(Palette::well())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui::ClipboardItem::new_string(copy.clone()),
+                                            );
+                                            this.notice = Some("Copied the code.".into());
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            }
+            Block::Table { headers, rows } => {
+                let cols = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                    .max(1);
+                let mut head = div()
                     .flex()
                     .min_w_0()
-                    .gap(t.len(8.0))
-                    .pl(t.len(18.0 * *depth as f32))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(t.len(12.0))
-                            .opacity(shows)
-                            .text_color(Palette::muted())
-                            .child(marker.clone()),
-                    )
-                    .child(
+                    .bg(Palette::chrome())
+                    .border_b_1()
+                    .border_color(Palette::line());
+                for c in 0..cols {
+                    let cell = headers.get(c);
+                    head = head.child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.prose_el(("prose", bid), line, live, t, cx)),
-                    ),
-                Block::Code(code) => {
-                    // A line break that came in before its next line adds no empty line yet.
-                    let code = if streaming { code.trim_end() } else { code };
-                    // A Copy button in the corner shows while the pointer is over the block.
-                    let on = ("code", bid);
-                    let shows_copy = self.moving.borrow_mut().buttons(
-                        on,
-                        self.over.contains(&on),
-                        false,
-                        REST_MS,
+                            .px(t.len(10.0))
+                            .py(t.len(6.0))
+                            .text_size(t.small())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Palette::text())
+                            .when_some(cell, |d, line| {
+                                d.child(self.prose_el(("th", bid * 64 + c), line, live, t, cx))
+                            }),
                     );
-                    let copy = code.to_owned();
-                    let fading = if live {
-                        self.moving.borrow_mut().fading(("code", bid), code)
-                    } else {
-                        Vec::new()
-                    };
-                    let sel = self.selection.borrow().range_for(on);
-                    let code_el = fading_text(code, &fading, sel.as_ref());
-                    self.selection
-                        .borrow_mut()
-                        .register(on, code.to_owned(), code_el.layout().clone());
-                    div().min_w_0().child(
-                        div()
-                            .id(on)
-                            .on_hover(Self::pointer_on(on, cx))
-                            .relative()
-                            .min_w_0()
-                            .cursor_text()
-                            .opacity(shows)
-                            .px(t.len(14.0))
-                            .py(t.len(10.0))
-                            .rounded(Radius::CONTROL)
-                            .border_1()
-                            .border_color(Palette::line())
-                            .bg(Palette::well())
-                            .font_family(face::MONO)
-                            .text_size(t.mono())
-                            .text_color(Palette::text2())
-                            .child(code_el)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(t.len(4.0))
-                                    .right(t.len(4.0))
-                                    .opacity(shows_copy)
-                                    .when(shows_copy == 0.0, |d| d.invisible())
-                                    .child(
-                                        Button::new(("copy-code", bid), "Copy")
-                                            .icon(Icon::Copy)
-                                            .kind(Kind::Quiet)
-                                            .render(t)
-                                            .bg(Palette::well())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.write_to_clipboard(
-                                                    gpui::ClipboardItem::new_string(copy.clone()),
-                                                );
-                                                this.notice = Some("Copied the code.".into());
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    )
                 }
-                Block::Table { headers, rows } => {
-                    let cols = headers
-                        .len()
-                        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-                        .max(1);
-                    let mut head = div()
-                        .flex()
-                        .min_w_0()
-                        .bg(Palette::chrome())
-                        .border_b_1()
-                        .border_color(Palette::line());
+                let mut table = div()
+                    .flex()
+                    .flex_col()
+                    .opacity(shows)
+                    .min_w_0()
+                    .rounded(Radius::CONTROL)
+                    .border_1()
+                    .border_color(Palette::line())
+                    .overflow_hidden()
+                    .child(head);
+                let last_row = rows.len().saturating_sub(1);
+                for (ri, r) in rows.iter().enumerate() {
+                    let mut row_el = div().flex().min_w_0().when(ri < last_row, |d| {
+                        d.border_b_1().border_color(Palette::line())
+                    });
                     for c in 0..cols {
-                        let cell = headers.get(c);
-                        head = head.child(
+                        let cell = r.get(c);
+                        row_el = row_el.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .px(t.len(10.0))
                                 .py(t.len(6.0))
                                 .text_size(t.small())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Palette::text())
+                                .text_color(Palette::text2())
                                 .when_some(cell, |d, line| {
-                                    d.child(self.prose_el(("th", bid * 64 + c), line, live, t, cx))
+                                    d.child(self.prose_el(
+                                        ("td", (bid * 64 + ri) * 32 + c),
+                                        line,
+                                        live,
+                                        t,
+                                        cx,
+                                    ))
                                 }),
                         );
                     }
-                    let mut table = div()
-                        .flex()
-                        .flex_col()
-                        .opacity(shows)
-                        .min_w_0()
-                        .rounded(Radius::CONTROL)
-                        .border_1()
-                        .border_color(Palette::line())
-                        .overflow_hidden()
-                        .child(head);
-                    let last_row = rows.len().saturating_sub(1);
-                    for (ri, r) in rows.iter().enumerate() {
-                        let mut row_el = div().flex().min_w_0().when(ri < last_row, |d| {
-                            d.border_b_1().border_color(Palette::line())
-                        });
-                        for c in 0..cols {
-                            let cell = r.get(c);
-                            row_el = row_el.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px(t.len(10.0))
-                                    .py(t.len(6.0))
-                                    .text_size(t.small())
-                                    .text_color(Palette::text2())
-                                    .when_some(cell, |d, line| {
-                                        d.child(self.prose_el(
-                                            ("td", (bid * 64 + ri) * 32 + c),
-                                            line,
-                                            live,
-                                            t,
-                                            cx,
-                                        ))
-                                    }),
-                            );
-                        }
-                        table = table.child(row_el);
-                    }
-                    table
+                    table = table.child(row_el);
                 }
-                Block::Image { alt, src } => self.inline_image(bid, alt, src, t, cx),
-            });
+                table
+            }
+            Block::Image { alt, src } => self.inline_image(bid, alt, src, t, cx),
         }
-        col
     }
 }
+
+/// How far apart the blocks of two turns are numbered.
+const BLOCK_IDS: usize = 1_000_000;
 
 /// A picture shown in the answer, with its words under it.
 fn picture(path: std::path::PathBuf, alt: &str, t: Type) -> Div {

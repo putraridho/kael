@@ -2,7 +2,7 @@
 //! Built only with the `demo` feature: `TURNOUT_DEMO=<scene> turnout`.
 
 use gpui::Context;
-use turnout_core::application::{Command, EnginePort, HistoryPort, PlanRow, PlanWindow, Provider, Update};
+use turnout_core::application::{Command, EnginePort, HistoryPort, Opened, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
 use turnout_core::domain::session::{Conversation, Pick, Session, SessionRow};
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
@@ -70,13 +70,16 @@ impl HistoryPort for Saved {
         Vec::new()
     }
 
-    fn turns(&self, key: &str) -> Option<Conversation> {
+    fn open(&self, key: &str, _: Option<u64>) -> Option<Opened> {
         let row = self.sessions(usize::MAX).into_iter().find(|r| r.key == key)?;
-        Some(Conversation {
-            title: row.title,
-            folder: row.folder,
-            turns: vec![done_turn()],
-            context: None,
+        Some(Opened {
+            conversation: Conversation {
+                title: row.title,
+                folder: row.folder,
+                turns: vec![done_turn()].into(),
+                ..Conversation::default()
+            },
+            older: None,
         })
     }
 }
@@ -237,8 +240,12 @@ fn failed_turn() -> Turn {
 
 /// Puts a saved session with `turns` on screen.
 fn open(ws: &mut Workspace, turns: Vec<Turn>) {
-    let (key, title) = ("now".to_owned(), "Empty input error".to_owned());
-    ws.session = Session::reopened(Some(key), title, "/tmp/parser".into(), turns, None);
+    let saved = Conversation {
+        title: "Empty input error".into(),
+        turns: turns.into(),
+        ..Conversation::default()
+    };
+    ws.session = Session::reopened(Some("now".into()), "/tmp/parser".into(), saved);
 }
 
 /// Puts the window in the state `scene` names.

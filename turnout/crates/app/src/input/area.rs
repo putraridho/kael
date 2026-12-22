@@ -584,6 +584,13 @@ impl TextArea {
         self.moved(window, cx);
     }
 
+    /// With nothing typed in the message box, Home and End are for the conversation.
+    fn pass_on_empty(&self, cx: &mut Context<Self>) {
+        if !self.single_line && self.lines.text().is_empty() {
+            cx.propagate();
+        }
+    }
+
     /// Home or End: the start or end of the row on screen.
     fn row_end(&self, end: bool) -> usize {
         let caret = self.lines.caret();
@@ -1073,10 +1080,12 @@ impl Render for TextArea {
             }))
             .on_action(cx.listener(|a, _: &SelectAll, w, cx| a.step(w, cx, Lines::select_all)))
             .on_action(cx.listener(|a, _: &Home, w, cx| {
+                a.pass_on_empty(cx);
                 let to = a.row_end(false);
                 a.step(w, cx, |l| l.move_to(to));
             }))
             .on_action(cx.listener(|a, _: &End, w, cx| {
+                a.pass_on_empty(cx);
                 let to = a.row_end(true);
                 a.step(w, cx, |l| l.move_to(to));
             }))
@@ -1088,10 +1097,14 @@ impl Render for TextArea {
                 let to = a.row_end(true);
                 a.step(w, cx, |l| l.select_to(to));
             }))
-            .on_action(cx.listener(|a, _: &Top, w, cx| a.step(w, cx, |l| l.move_to(0))))
-            .on_action(
-                cx.listener(|a, _: &Bottom, w, cx| a.step(w, cx, |l| l.move_to(l.text().len()))),
-            )
+            .on_action(cx.listener(|a, _: &Top, w, cx| {
+                a.pass_on_empty(cx);
+                a.step(w, cx, |l| l.move_to(0));
+            }))
+            .on_action(cx.listener(|a, _: &Bottom, w, cx| {
+                a.pass_on_empty(cx);
+                a.step(w, cx, |l| l.move_to(l.text().len()));
+            }))
             .on_action(cx.listener(|a, _: &SelectTop, w, cx| a.step(w, cx, |l| l.select_to(0))))
             .on_action(cx.listener(|a, _: &SelectBottom, w, cx| {
                 a.step(w, cx, |l| l.select_to(l.text().len()))

@@ -30,6 +30,7 @@ use crate::chats::{pump, Chats, StartEngine};
 use crate::focus::{esc_step, EscOpen, EscStep};
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
+use crate::transcript::ChatScroll;
 
 actions!(
     turnout,
@@ -44,6 +45,8 @@ actions!(
         CloseWindow,
         PageUp,
         PageDown,
+        ChatStart,
+        ChatEnd,
         CopySelection,
         Quit
     ]
@@ -52,7 +55,7 @@ actions!(
 /// How much of the conversation's height is kept free under an answer while it streams. The text
 /// fills it with nothing moving; once it is full the view goes down by as much in one move (see
 /// `crate::follow::Follow::step`), so new text is always in view and the rest rarely moves.
-const HOLD_SHARE: f32 = 0.3;
+const HOLD_SHARE: f64 = 0.3;
 
 /// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
 /// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
@@ -71,6 +74,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!("q"), Quit, None),
         KeyBinding::new("pageup", PageUp, None),
         KeyBinding::new("pagedown", PageDown, None),
+        KeyBinding::new("home", ChatStart, None),
+        KeyBinding::new("end", ChatEnd, None),
+        KeyBinding::new(crate::secondary!("home"), ChatStart, None),
+        KeyBinding::new(crate::secondary!("end"), ChatEnd, None),
+        KeyBinding::new(crate::secondary!("up"), ChatStart, None),
+        KeyBinding::new(crate::secondary!("down"), ChatEnd, None),
         KeyBinding::new(crate::secondary!("c"), CopySelection, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -243,15 +252,14 @@ pub struct Workspace {
     /// Pictures inside a sentence that the person opened by pressing their chip: the line they
     /// are in and which picture of it.
     pub(crate) open_pictures: HashSet<(&'static str, usize, usize)>,
-    /// Where the turns were on the last frame, so the ones far out of view can stand in as
-    /// empty boxes (see [`crate::cull`]).
-    pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
     /// How much room is left under the conversation's text for an answer coming in, in pixels.
-    pub(crate) room: f32,
+    pub(crate) room: f64,
     /// Where the person left off in the sessions that aren't held any more.
     pub(crate) reading: crate::reading::Reading,
-    /// Where the session just opened is to be shown, until it's laid out.
-    pub(crate) opens_at: Option<crate::reading::Spot>,
+    /// Home was pressed before the first turns were read: the view goes to them once they are.
+    pub(crate) wants_start: bool,
+    /// The person asked for the chat as a file before all of it was read.
+    pub(crate) wants_export: bool,
     /// The first turn that came in while the person was in another session.
     pub(crate) new_from: Option<usize>,
     /// Which of the AI's questions is showing.
@@ -263,7 +271,10 @@ pub struct Workspace {
     /// Another question shows since the last frame: a choice of the old one loses the keyboard.
     pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
-    pub(crate) scroll: ScrollHandle,
+    /// The notice last drawn, and since when.
+    pub(crate) noted: Option<(String, std::time::Instant)>,
+    /// Where the conversation is scrolled to.
+    pub(crate) scroll: ChatScroll,
     /// The panel of chats at the left.
     pub(crate) panel: crate::panel::Panel,
     /// The details pane's scroll, so a row reached with Tab can be scrolled into view.
@@ -409,6 +420,7 @@ impl Workspace {
         host.send(Command::Open {
             folder: folder.clone(),
             resume: None,
+            shown: 0,
         });
         // Closing the only window quits, by the way that lets running turns end first.
         window.on_window_should_close(cx, |_, cx| {
@@ -465,13 +477,14 @@ impl Workspace {
             files: crate::file_facts::FileFacts::default(),
             web_images: HashMap::new(),
             open_pictures: HashSet::new(),
-            seen: std::rc::Rc::default(),
             room: 0.0,
             reading: Default::default(),
-            opens_at: None,
+            wants_start: false,
+            wants_export: false,
             new_from: None,
             notice: None,
-            scroll: ScrollHandle::new(),
+            noted: None,
+            scroll: ChatScroll::default(),
             panel,
             details_scroll: ScrollHandle::new(),
             tab_handles: std::cell::RefCell::new(HashMap::new()),
@@ -537,10 +550,11 @@ impl Workspace {
     pub(crate) fn take(&mut self, update: Update, cx: &mut Context<Self>) {
         let now = now_ms();
         match update {
-            Update::Ready { turns, context } => {
-                let before = self.session.turns.len();
-                self.session.ready(turns, context);
-                if self.session.turns.len() != before {
+            Update::Ready { came, context } => {
+                let more = !came.is_empty();
+                self.turns_come();
+                self.session.ready(came, context);
+                if more {
                     self.refresh_diffs(cx);
                 }
             }
@@ -555,6 +569,7 @@ impl Workspace {
                     self.end_tick();
                 }
                 if ended {
+                    self.session.turns.count_edits();
                     self.refresh_diffs(cx);
                 }
             }
@@ -614,8 +629,8 @@ impl Workspace {
                 self.selection_pointer = None;
                 self.selection_menu = None;
                 self.watched = None;
-                let summary = self.session.turns.pop();
-                self.session.turns = summary.into_iter().collect();
+                self.session.turns.keep_last();
+                self.session.started_ms = 0;
                 self.session.key = None;
                 self.session.context = None;
                 self.session.undoable = false;
@@ -634,6 +649,7 @@ impl Workspace {
                 }
             }
             Update::Followed { turns, place } => {
+                self.turns_come();
                 self.session.followed(turns, place);
                 self.refresh_diffs(cx);
                 self.reload_saved(cx);
@@ -658,50 +674,36 @@ impl Workspace {
         self.card_rows.fit(choices.max().unwrap_or(0), cx);
     }
 
-    /// Puts the view where the person left off, once the session just opened is laid out. Returns
-    /// whether that is still to come.
-    fn show_opened_spot(&mut self, window: &mut Window) -> bool {
-        let Some(spot) = self.opens_at else {
-            return false;
-        };
-        window.request_animation_frame();
-        let at = self.seen.borrow().offset_for(spot.turn, px(spot.above));
-        let Some(y) = at else {
-            return true;
-        };
-        let x = self.scroll.offset().x;
-        self.scroll.set_offset(gpui::point(x, y.min(px(0.0))));
-        self.follow.stay();
-        self.opens_at = None;
-        false
+    /// Turns of another program are about to go in ahead of one that runs here, which then has
+    /// another place.
+    fn turns_come(&self) {
+        if let Some(last) = self.session.turns.last_number() {
+            self.scroll.doubt_from(last);
+        }
     }
 
     /// The person opened something in the conversation: once the turn has ended, the view stays
     /// on it. While one runs, the newest text is still followed.
     pub(crate) fn stay_on_opened(&mut self) {
         if !self.session.busy() {
-            self.follow
-                .opened(f32::from(self.scroll.max_offset().y));
+            self.follow.opened(self.scroll.most());
         }
     }
 
     /// Whether the person has scrolled up from the conversation's end, by more than a line or two.
     pub(crate) fn away_from_end(&self) -> bool {
-        let left = self.scroll.max_offset().y + self.scroll.offset().y;
-        !self.follow.following() && left > px(48.0)
+        !self.follow.following() && self.scroll.most() + self.scroll.y() > 48.0
     }
 
     /// Goes to the end of the conversation in one move, for a message just sent or a press on
     /// the arrow. From further than a view away it starts a view short of the end, so a long
     /// conversation doesn't rush past.
     pub(crate) fn land(&mut self) {
-        let view = self.scroll.bounds().size.height;
-        let offset = self.scroll.offset();
-        let near = view - self.scroll.max_offset().y;
-        if offset.y > near && near < px(0.0) {
-            self.scroll.set_offset(gpui::point(offset.x, near));
+        let view = self.scroll.view();
+        if self.scroll.most() + self.scroll.y() > view {
+            self.scroll.to_end(view);
         }
-        self.seen.borrow_mut().redraw_all();
+        self.wants_start = false;
         self.follow.land();
     }
 
@@ -725,25 +727,46 @@ impl Workspace {
         }
     }
 
-    /// Jumps to the end of the conversation, drawing every turn on the way there in full: the
-    /// ones near the end may have stood in as empty boxes while the person was further up.
+    /// Jumps to the end of the conversation.
     pub(crate) fn scroll_to_end(&mut self) {
-        self.seen.borrow_mut().redraw_all();
-        self.scroll.scroll_to_bottom();
+        self.scroll.to_end(0.0);
+    }
+
+    /// Goes to the start of the conversation. While its first turns are still being read, the
+    /// view goes on to them as they come in.
+    fn chat_start(&mut self, _: &ChatStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome || self.centre != Centre::Conversation {
+            return;
+        }
+        self.scroll.to_start();
+        self.follow.stay();
+        self.wants_start = !self.session.turns.whole();
+        cx.notify();
+    }
+
+    /// Goes to the end of the conversation and follows it.
+    fn chat_end(&mut self, _: &ChatEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.welcome && self.centre == Centre::Conversation {
+            self.land();
+            cx.notify();
+        }
     }
 
     /// A screenful up or down in the view in the middle: the conversation, the changes or the
     /// settings page. Going up in the conversation stops following its end; reaching the end
     /// follows it again.
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
-        let scroll = if self.welcome {
-            return;
-        } else {
-            match self.centre {
-                Centre::Conversation => &self.scroll,
-                Centre::Changes => &self.changes_scroll,
-                Centre::Settings => &self.settings_scroll,
+        let scroll = match self.centre {
+            _ if self.welcome => return,
+            Centre::Conversation => {
+                let step = crate::page::step(self.scroll.view());
+                self.scroll.by(if down { -step } else { step });
+                self.wants_start = false;
+                cx.notify();
+                return;
             }
+            Centre::Changes => &self.changes_scroll,
+            Centre::Settings => &self.settings_scroll,
         };
         let offset = scroll.offset();
         let y = crate::page::paged(
@@ -776,7 +799,7 @@ impl Workspace {
     /// Notes the turn running now, and forgets how the pieces of an earlier one in its place
     /// stood.
     fn watch_turn(&mut self) {
-        let Some(last) = self.session.turns.len().checked_sub(1) else {
+        let Some(last) = self.session.turns.last_number() else {
             return;
         };
         let turn = &self.session.turns[last];
@@ -816,7 +839,7 @@ impl Workspace {
     /// either has further to go. A scroll up by the person stops the following.
     fn ease(&mut self, window: &mut Window) {
         // Note when the running step changed; ask for frames until it has run long enough to name.
-        let running = self.session.turns.len().checked_sub(1).and_then(|last| {
+        let running = self.session.turns.last_number().and_then(|last| {
             let steps = &self.session.turns[last].steps;
             steps
                 .iter()
@@ -842,7 +865,7 @@ impl Workspace {
         let frames = if gone > 12.0 { 1.0 } else { gone.max(0.1) };
         let ease = (!still).then_some(frames);
         // Show a bit more of the answer coming in (all of it at once with motion reduced).
-        self.reveal = match self.session.turns.len().checked_sub(1) {
+        self.reveal = match self.session.turns.last_number() {
             Some(last) if !still => {
                 let turn = &self.session.turns[last];
                 let mut reveal = match self.reveal {
@@ -857,30 +880,19 @@ impl Workspace {
             }
             _ => None,
         };
-        if self.show_opened_spot(window) {
-            return;
-        }
         // Smooth edge auto-scroll while drag-selecting text near/past the top or bottom of chat.
         if self.selection.borrow().dragging() {
             if let Some(pos) = self.selection_pointer {
                 let delta = crate::selection::edge_scroll_delta(pos, self.scroll.bounds());
-                if delta.abs() > 0.0 {
-                    let offset = self.scroll.offset();
-                    let min_y = -self.scroll.max_offset().y;
-                    let next_y = (offset.y + px(delta * frames.min(2.0)))
-                        .min(px(0.0))
-                        .max(min_y);
-                    if next_y != offset.y {
-                        self.scroll.set_offset(gpui::point(offset.x, next_y));
-                        self.follow.stay();
-                        self.selection.borrow_mut().mouse_move(pos);
-                        window.request_animation_frame();
-                    }
+                if delta != 0.0 && self.scroll.by(f64::from(delta * frames.min(2.0))) {
+                    self.follow.stay();
+                    self.selection.borrow_mut().mouse_move(pos);
+                    window.request_animation_frame();
                 }
             }
         }
         // Keep the end in sight while the person follows it, whatever pushed it down.
-        let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
+        let (offset, most) = (self.scroll.y(), self.scroll.most());
         // While an answer comes in the view moves only once the room under it is full; a card
         // waiting on the person is followed at once.
         let showing = self.reveal.is_some_and(|r| {
@@ -893,22 +905,21 @@ impl Workspace {
             && self.session.approval.is_none()
             && self.session.questions.is_none();
         let hold = if streaming {
-            f32::from(self.scroll.bounds().size.height) * HOLD_SHARE
+            self.scroll.view() * HOLD_SHARE
         } else {
             0.0
         };
-        let (offset_y, most) = (f32::from(offset.y), f32::from(most));
-        let room = crate::follow::room(self.room, hold, most + offset_y);
+        let room = crate::follow::room(self.room, hold, most + offset);
         // Room given up here is gone from the end by the time this frame is laid out.
         let most = most - (self.room - room).max(0.0);
         self.room = room;
         match self
             .follow
-            .step(offset_y, most, ease, hold)
+            .step(offset, most, ease.map(f64::from), hold)
         {
             crate::follow::Move::Stay => {}
             crate::follow::Move::To(y) => {
-                self.scroll.set_offset(gpui::point(offset.x, px(y)));
+                self.scroll.to(y);
                 window.request_animation_frame();
             }
             crate::follow::Move::Recheck => {
@@ -917,7 +928,7 @@ impl Workspace {
                 let scroll = self.scroll.clone();
                 let view = window.current_view();
                 window.on_next_frame(move |_, cx| {
-                    if -scroll.offset().y < scroll.max_offset().y - px(1.0) {
+                    if -scroll.y() < scroll.most() - 1.0 {
                         cx.notify(view);
                     }
                 });
@@ -1078,7 +1089,7 @@ impl Workspace {
     }
 
     /// Draws what loops again a beat from now, if that isn't coming already.
-    fn beat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn beat(&mut self, cx: &mut Context<Self>) {
         if self.beat.is_some() {
             return;
         }
@@ -1147,7 +1158,7 @@ impl Workspace {
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.session.busy() {
             // Nothing more of the answer shows after Stop: it ends where the screen got to.
-            let last = self.session.turns.len().checked_sub(1);
+            let last = self.session.turns.last_number();
             let shown = self
                 .reveal
                 .filter(|r| Some(r.turn) == last)
@@ -1400,7 +1411,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.files.learn(learned);
                 // A file read in can change a turn's height (a picture shows): measure them all.
-                this.seen.borrow_mut().redraw_all();
+                this.scroll.look_again();
                 cx.notify();
             });
         })
@@ -1424,7 +1435,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let got = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.seen.borrow_mut().redraw_all();
+                this.scroll.look_again();
                 this.web_images.insert(
                     url,
                     match got {
@@ -1553,19 +1564,7 @@ impl Render for Workspace {
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
             Centre::Conversation => {
-                self.answers.get_mut().keep_first(self.session.turns.len());
-                let read = self.answers.get_mut().reads().bytes;
-                let started = std::time::Instant::now();
-                let view = self.conversation(t, cx).into_any_element();
-                if self.moving.get_mut().take_more() {
-                    window.request_animation_frame();
-                }
-                if self.moving.get_mut().take_loops() {
-                    self.beat(cx);
-                }
-                let read = self.answers.get_mut().reads().bytes - read;
-                crate::redraw::frame(started.elapsed(), read);
-                view
+                self.conversation(t, cx).into_any_element()
             }
             Centre::Changes => self.changes(t, cx).into_any_element(),
             Centre::Settings => div().into_any_element(),
@@ -1667,8 +1666,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, cx)))
+            .on_action(cx.listener(Self::chat_start))
+            .on_action(cx.listener(Self::chat_end))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
-                if let Some(text) = this.selection.borrow().selected_text() {
+                if let Some(text) = this.selected_text(cx) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                     this.notice = Some("Copied selection.".into());
                     cx.notify();
@@ -1751,7 +1752,7 @@ impl Workspace {
                     .hint(crate::ui::shortcut("C"))
                     .render(t)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(text) = this.selection.borrow().selected_text() {
+                        if let Some(text) = this.selected_text(cx) {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                             this.notice = Some("Copied selection.".into());
                         }
@@ -2064,17 +2065,7 @@ impl Workspace {
 
     /// The files the session's turns edited, each once, with the edits' counts summed.
     pub(crate) fn edited_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
-        let mut out: Vec<turnout_core::domain::transcript::Edit> = Vec::new();
-        for edit in self.session.turns.iter().flat_map(|t| t.files()) {
-            match out.iter_mut().find(|e| e.path == edit.path) {
-                Some(e) => {
-                    e.added += edit.added;
-                    e.removed += edit.removed;
-                }
-                None => out.push(edit),
-            }
-        }
-        out
+        self.session.turns.edited()
     }
 }
 

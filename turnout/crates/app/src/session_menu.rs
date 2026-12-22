@@ -37,7 +37,7 @@ impl Workspace {
         let open = matches!(self.menu, Some(Menu::Session | Menu::Check));
         let button = icon_button("session-more", Icon::More, open, t);
         let button = self
-            .revealing(button, "session-more-tab", &self.scroll, cx)
+            .revealing(button, "session-more-tab", &crate::focus::InView, cx)
             .tooltip(crate::tooltip::text("Session actions"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = if matches!(this.menu, Some(Menu::Session | Menu::Check)) {
@@ -382,9 +382,6 @@ impl Workspace {
         );
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        // The title sits at the top of the conversation: bring it into view to edit it.
-        self.scroll
-            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         self.title_edit = Some((field, events));
         cx.notify();
     }

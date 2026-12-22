@@ -3,8 +3,11 @@
 //! receives into its [`Session`](crate::domain::session::Session).
 
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
-use crate::domain::session::{Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow};
+use crate::domain::session::{
+    Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
+};
 use crate::domain::transcript::{Turn, TurnEvent};
+use crate::domain::turns::Older;
 
 /// How the next turn is steered, sent with every message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -44,6 +47,8 @@ pub enum Command {
     Open {
         folder: String,
         resume: Option<String>,
+        /// How many turns its log had when the window read it.
+        shown: usize,
     },
     /// Keep the mode, model, effort and helpers for the next session, here and in jev-code.
     Keep(Steer),
@@ -144,11 +149,11 @@ impl PlanRow {
 /// Something the engine tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// The chat's engine is ready, with the turns it holds: those the window showed from the
-    /// store already, and any saved since.
+    /// The chat's engine is ready.
     Ready {
-        turns: Vec<Turn>,
-        /// The engine's estimate of the context those turns fill and the window of the model
+        /// The turns saved since the window read the others from the store.
+        came: Vec<Turn>,
+        /// The engine's estimate of the context all its turns fill and the window of the model
         /// the last one ran on; `None` with no turns or no known window.
         context: Option<(u64, u64)>,
     },
@@ -200,6 +205,23 @@ pub trait EnginePort {
     fn send(&self, command: Command);
 }
 
+/// A saved conversation as it opens.
+pub struct Opened {
+    pub conversation: Conversation,
+    /// Reads the turns before the ones in `conversation`; `None` when it has them all. It takes
+    /// longer the longer the session is, so it isn't for the window's own thread.
+    pub older: Option<Box<dyn FnOnce() -> OlderRead + Send>>,
+}
+
+/// What [`Opened::older`] reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlderRead {
+    pub turns: Older,
+    pub spent: Spent,
+    /// The engine's estimate of the context all the session's turns fill, and the window.
+    pub context: Option<(u64, u64)>,
+}
+
 /// The saved sessions, as the sessions list sees them.
 pub trait HistoryPort {
     /// The newest sessions of every folder, pinned first.
@@ -233,8 +255,10 @@ pub trait HistoryPort {
     fn archived(&self, limit: usize) -> Vec<SessionRow>;
 
     /// The conversation saved under `key`, from the store alone, so it can be shown before an
-    /// engine is ready; `None` when it isn't saved (any more).
-    fn turns(&self, key: &str) -> Option<Conversation>;
+    /// engine is ready; `None` when it isn't saved (any more). Of a long one only the newest
+    /// turns are read, back to the one asked at `back_to` at least, and the way to read the
+    /// ones before comes with it.
+    fn open(&self, key: &str, back_to: Option<u64>) -> Option<Opened>;
 
     /// Changes whenever a session is saved, started or removed, in either program: cheap to
     /// read, so the list can look often and reload only when it changed.

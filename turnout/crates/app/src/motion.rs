@@ -37,8 +37,9 @@ pub(crate) enum Piece {
 }
 
 impl Piece {
-    fn turn(self) -> usize {
-        match self {
+    /// The turn it is of, if it is of one.
+    fn turn(self) -> Option<usize> {
+        Some(match self {
             Piece::Switch(turn)
             | Piece::SwitchDetails(turn)
             | Piece::Note(turn, _)
@@ -52,8 +53,8 @@ impl Piece {
             | Piece::PlanDone(turn)
             | Piece::Files(turn)
             | Piece::Sent(turn) => turn,
-            Piece::Status | Piece::Mark(_) | Piece::Queue | Piece::Queued(_) => 0,
-        }
+            Piece::Status | Piece::Mark(_) | Piece::Queue | Piece::Queued(_) => return None,
+        })
     }
 }
 
@@ -120,8 +121,16 @@ pub(crate) struct Moving {
     began: Instant,
     folds: HashMap<Piece, Fold>,
     lines: HashMap<Piece, Roll<Words>>,
-    /// The texts of the answer coming in, by the id each is drawn with.
-    inks: HashMap<TextId, Ink>,
+    /// The texts of the answer coming in, by the id each is drawn with, and the frame each was
+    /// last drawn in.
+    inks: HashMap<TextId, (Ink, u64)>,
+    /// Counts the frames drawn.
+    frame: u64,
+    /// How many blocks the answer coming in had on the last frame. Only one that wasn't there
+    /// then is new; the text of another that comes into view was there, out of sight.
+    blocks: usize,
+    /// The block being drawn is new or was in view, so what is new in it just came in.
+    new_block: bool,
     /// Buttons that come and go, by what they act on.
     buttons: HashMap<TextId, Appearing>,
     /// Whether something drawn this frame has further to go.
@@ -140,6 +149,9 @@ impl Default for Moving {
             folds: HashMap::new(),
             lines: HashMap::new(),
             inks: HashMap::new(),
+            frame: 0,
+            blocks: 0,
+            new_block: true,
             buttons: HashMap::new(),
             more: false,
             loops: false,
@@ -293,10 +305,13 @@ impl Moving {
             return Fading::new();
         }
         let now = self.now();
-        let ink = self.inks.entry(id).or_default();
-        if self.arriving {
+        let fresh = (Ink::default(), if self.new_block { self.frame } else { 0 });
+        let (ink, drawn) = self.inks.entry(id).or_insert(fresh);
+        // What came in while it was out of sight is there when it comes back into view.
+        if self.arriving || *drawn + 1 < self.frame {
             ink.settle(text.len());
         }
+        *drawn = self.frame;
         ink.grow(text.len(), now);
         let mut fading = ink.fading(now);
         self.more |= !fading.is_empty();
@@ -314,9 +329,11 @@ impl Moving {
         fading
     }
 
-    /// How much of block `id` of the answer coming in shows: its box, its marker or its rule
-    /// fades in once, when its first words do.
-    pub(crate) fn block(&mut self, id: usize) -> f32 {
+    /// How much of block `id` of the answer coming in shows, the `nth` of it: its box, its
+    /// marker or its rule fades in once, when its first words do.
+    pub(crate) fn block(&mut self, id: usize, nth: usize) -> f32 {
+        let drawn = |(_, drawn): &(Ink, u64)| drawn + 1 >= self.frame;
+        self.new_block = nth >= self.blocks || self.inks.get(&("block", id)).is_some_and(drawn);
         self.fading(("block", id), " ")
             .first()
             .map_or(1.0, |(_, shows)| *shows)
@@ -357,14 +374,28 @@ impl Moving {
     /// is due.
     pub(crate) fn take_more(&mut self) -> bool {
         self.arriving = false;
+        self.frame += 1;
         std::mem::take(&mut self.more)
+    }
+
+    /// Notes that the answer coming in had `blocks` blocks on the frame just drawn.
+    pub(crate) fn came(&mut self, blocks: usize) {
+        self.blocks = blocks;
     }
 
     /// Forgets the pieces of turn `turn` and the ones after it: another turn is there now.
     pub(crate) fn forget_from(&mut self, turn: usize) {
-        self.folds.retain(|piece, _| piece.turn() < turn);
-        self.lines.retain(|piece, _| piece.turn() < turn);
+        self.keep(|of| of < turn);
         self.inks.clear();
+        self.blocks = 0;
+    }
+
+    /// Forgets the pieces of the turns `kept` says no to. One that rests is drawn as it was when
+    /// it comes back into view.
+    pub(crate) fn keep(&mut self, kept: impl Fn(usize) -> bool) {
+        let kept = |piece: &Piece| piece.turn().is_none_or(&kept);
+        self.folds.retain(|piece, _| kept(piece));
+        self.lines.retain(|piece, _| kept(piece));
     }
 }
 

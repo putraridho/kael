@@ -77,6 +77,37 @@ pub(crate) fn esc_step(open: EscOpen) -> EscStep {
     }
 }
 
+/// What a button can be scrolled into view in.
+pub(crate) trait Scrolls: Clone + 'static {
+    /// The box it shows in.
+    fn view(&self) -> Bounds<Pixels>;
+    /// Scrolls by `by`, up when it is more than nothing, as far as there is something.
+    fn nudge(&self, by: Pixels);
+}
+
+impl Scrolls for ScrollHandle {
+    fn view(&self) -> Bounds<Pixels> {
+        self.bounds()
+    }
+
+    fn nudge(&self, by: Pixels) {
+        let (now, most) = (self.offset(), self.max_offset().y.max(gpui::px(0.0)));
+        self.set_offset(gpui::point(now.x, (now.y + by).clamp(-most, gpui::px(0.0))));
+    }
+}
+
+/// What is always in view, as in a header, has nothing to scroll.
+#[derive(Clone)]
+pub(crate) struct InView;
+
+impl Scrolls for InView {
+    fn view(&self) -> Bounds<Pixels> {
+        Bounds::default()
+    }
+
+    fn nudge(&self, _: Pixels) {}
+}
+
 impl Workspace {
     /// Gives the composer the keyboard when nothing that takes typing has it: nothing is
     /// focused, the window itself is (a click on the conversation), or a button is after a
@@ -196,7 +227,7 @@ impl Workspace {
         &self,
         el: Stateful<Div>,
         id: impl Into<ElementId>,
-        scroll: &ScrollHandle,
+        scroll: &impl Scrolls,
         cx: &mut App,
     ) -> Stateful<Div> {
         let handle = self
@@ -225,42 +256,29 @@ impl Workspace {
 
 /// Scrolls `scroll` just far enough to show `item` (where it is now on screen), with a little
 /// room around it, on the next frame.
-fn scroll_into_view(scroll: &ScrollHandle, item: Bounds<Pixels>, window: &mut Window) {
-    let view = scroll.bounds();
-    let offset = scroll.offset();
-    let y = shift_into_view(
-        offset.y,
-        (item.top(), item.bottom()),
-        (view.top(), view.bottom()),
-        scroll.max_offset().y,
-    );
-    if y != offset.y {
+fn scroll_into_view(scroll: &impl Scrolls, item: Bounds<Pixels>, window: &mut Window) {
+    let view = scroll.view();
+    let by = shift_into_view((item.top(), item.bottom()), (view.top(), view.bottom()));
+    if by != gpui::px(0.0) {
         let scroll = scroll.clone();
         window.on_next_frame(move |window, _| {
-            scroll.set_offset(gpui::point(offset.x, y));
+            scroll.nudge(by);
             window.refresh();
         });
     }
 }
 
-/// The scroll offset (0 at the top, negative further down, no lower than `-most`) that shows
-/// an item spanning `item` (top, bottom on screen) inside a view spanning `view`, given the
-/// offset `now`: moved only as far as needed, keeping a margin.
-fn shift_into_view(
-    now: Pixels,
-    item: (Pixels, Pixels),
-    view: (Pixels, Pixels),
-    most: Pixels,
-) -> Pixels {
+/// How far to scroll, up when it is more than nothing, to show an item spanning `item` (top,
+/// bottom on screen) inside a view spanning `view`: only as far as needed, keeping a margin.
+fn shift_into_view(item: (Pixels, Pixels), view: (Pixels, Pixels)) -> Pixels {
     let margin = gpui::px(12.0);
-    let to = if item.0 < view.0 + margin {
-        now + (view.0 + margin - item.0)
+    if item.0 < view.0 + margin {
+        view.0 + margin - item.0
     } else if item.1 > view.1 - margin {
-        now - (item.1 - (view.1 - margin))
+        view.1 - margin - item.1
     } else {
-        now
-    };
-    to.clamp(-most.max(gpui::px(0.0)), gpui::px(0.0))
+        gpui::px(0.0)
+    }
 }
 
 #[cfg(test)]
@@ -308,23 +326,10 @@ mod tests {
     fn an_item_out_of_sight_scrolls_just_into_view() {
         let view = (px(100.0), px(500.0));
         // Below the view: up by its overshoot and the margin.
-        assert_eq!(
-            shift_into_view(px(0.0), (px(600.0), px(630.0)), view, px(1000.0)),
-            px(-142.0)
-        );
-        // Above it: back down, no further than the top.
-        assert_eq!(
-            shift_into_view(px(-300.0), (px(40.0), px(70.0)), view, px(1000.0)),
-            px(-228.0)
-        );
-        assert_eq!(
-            shift_into_view(px(-20.0), (px(-200.0), px(-170.0)), view, px(1000.0)),
-            px(0.0)
-        );
+        assert_eq!(shift_into_view((px(600.0), px(630.0)), view), px(-142.0));
+        // Above it: back down.
+        assert_eq!(shift_into_view((px(40.0), px(70.0)), view), px(72.0));
         // In view: stays.
-        assert_eq!(
-            shift_into_view(px(-50.0), (px(200.0), px(230.0)), view, px(1000.0)),
-            px(-50.0)
-        );
+        assert_eq!(shift_into_view((px(200.0), px(230.0)), view), px(0.0));
     }
 }

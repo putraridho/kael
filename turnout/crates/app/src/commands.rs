@@ -316,6 +316,11 @@ impl Workspace {
 
     /// Writes the chat to a Markdown file in Downloads (else home) and shows it.
     pub(crate) fn export(&mut self, cx: &mut Context<Self>) {
+        // The first turns of a long chat may still be coming in.
+        self.wants_export = !self.session.turns.whole();
+        if self.wants_export {
+            return;
+        }
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
@@ -337,7 +342,7 @@ impl Workspace {
 
     fn markdown(&self) -> String {
         let mut out = format!("# {}\n\n", self.session.title);
-        for turn in &self.session.turns {
+        for turn in self.session.turns.iter() {
             out.push_str("**You:** ");
             out.push_str(turn.prompt.trim());
             out.push_str("\n\n");

@@ -14,16 +14,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, ScrollHandle, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
-use turnout_core::application::{Command, EnginePort, Steer, Update};
+use turnout_core::application::{Command, EnginePort, OlderRead, Opened, Steer, Update};
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
-use turnout_core::domain::session::{Conversation, Session};
+use turnout_core::domain::session::Session;
 use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::drafts::{Drafts, Slot};
 use crate::reading::{Left, Spot};
+use crate::transcript::ChatScroll;
 use crate::window::{Centre, Workspace};
 
 /// Starts an engine for one chat: where its commands go, and what it says.
@@ -68,12 +69,12 @@ pub(crate) struct Chat {
     diff_target: Option<String>,
     answers: RefCell<crate::answers::Answers>,
     open_pictures: HashSet<(&'static str, usize, usize)>,
-    seen: Rc<RefCell<crate::cull::Seen>>,
-    room: f32,
-    opens_at: Option<Spot>,
+    room: f64,
+    wants_start: bool,
+    wants_export: bool,
     new_from: Option<usize>,
     notice: Option<String>,
-    scroll: ScrollHandle,
+    scroll: ChatScroll,
     changes_scroll: ScrollHandle,
     follow: crate::follow::Follow,
     moving: RefCell<crate::motion::Moving>,
@@ -108,12 +109,12 @@ impl Chat {
             diff_target: None,
             answers: RefCell::default(),
             open_pictures: HashSet::new(),
-            seen: Rc::default(),
             room: 0.0,
-            opens_at: None,
+            wants_start: false,
+            wants_export: false,
             new_from: None,
             notice: None,
-            scroll: ScrollHandle::new(),
+            scroll: ChatScroll::default(),
             changes_scroll: ScrollHandle::new(),
             follow: crate::follow::Follow::default(),
             moving: RefCell::default(),
@@ -225,7 +226,7 @@ impl Workspace {
         swap_fields!(self, chat;
             host session attachments workers_open open_steps flipped_reasoning open_outputs
             open_switches picks page reached diffs diff_open diff_target answers open_pictures
-            seen room opens_at new_from notice scroll changes_scroll follow moving selection
+            room wants_start wants_export new_from notice scroll changes_scroll follow moving selection
             watched reveal);
         std::mem::swap(&mut self.chats.here, &mut chat.id);
         std::mem::swap(&mut self.chats.pump, &mut chat.pump);
@@ -354,7 +355,6 @@ impl Workspace {
         if self.session.key.as_deref() == Some(&key) {
             self.centre = Centre::Conversation;
             self.new_from = None;
-            self.opens_at = None;
             self.land();
         } else if let Some(id) = self.chat_of(&key) {
             self.show_chat(id, cx);
@@ -369,9 +369,10 @@ impl Workspace {
     /// the chat before, which stays meanwhile rather than an empty one.
     fn read_chat(&mut self, folder: String, key: String, cx: &mut Context<Self>) {
         let (history, saved) = (self.history.clone(), key.clone());
+        let back_to = self.reading.back_to(&key);
         let read = cx
             .background_executor()
-            .spawn(async move { history.turns(&saved) });
+            .spawn(async move { history.open(&saved, back_to) });
         let slow = match cx.foreground_executor().block_with_timeout(READ_AT_ONCE, read) {
             Ok(found) => return self.show_read(folder, key, found, cx),
             Err(slow) => slow,
@@ -393,12 +394,12 @@ impl Workspace {
         &mut self,
         folder: String,
         key: String,
-        found: Option<Conversation>,
+        found: Option<Opened>,
         cx: &mut Context<Self>,
     ) {
         match found {
-            Some(conversation) => {
-                self.open_chat(folder, Some((key, conversation)), cx);
+            Some(opened) => {
+                self.open_chat(folder, Some((key, opened)), cx);
                 self.centre = Centre::Conversation;
             }
             None => {
@@ -412,7 +413,7 @@ impl Workspace {
     fn open_chat(
         &mut self,
         folder: String,
-        saved: Option<(String, Conversation)>,
+        saved: Option<(String, Opened)>,
         cx: &mut Context<Self>,
     ) {
         let left = self.load_chat(folder, saved, cx);
@@ -423,15 +424,17 @@ impl Workspace {
     fn load_chat(
         &mut self,
         folder: String,
-        saved: Option<(String, Conversation)>,
+        saved: Option<(String, Opened)>,
         cx: &mut Context<Self>,
     ) -> Chat {
         let resume = saved.as_ref().map(|(key, _)| key.clone());
-        let mut session = match saved {
-            Some((key, c)) => {
-                Session::reopened(Some(key), c.title, folder.clone(), c.turns, c.context)
+        let (mut session, shown, older) = match saved {
+            Some((key, Opened { conversation, older })) => {
+                let shown = conversation.logged;
+                let session = Session::reopened(Some(key), folder.clone(), conversation);
+                (session, shown, older)
             }
-            None => Session::new(folder.clone()),
+            None => (Session::new(folder.clone()), 0, None),
         };
         session.starting = true;
         steer(&mut session, self.chats.kept.clone().unwrap_or_else(|| self.steer()));
@@ -440,12 +443,39 @@ impl Workspace {
         host.send(Command::Open {
             folder: folder.clone(),
             resume: resume.clone(),
+            shown,
         });
+        if let Some(older) = older {
+            let read = cx.background_executor().spawn(async move { older() });
+            cx.spawn(async move |this, cx| {
+                let read = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.with_chat(id, cx, |this, cx| this.older_came(read, cx));
+                });
+            })
+            .detach();
+        }
         let mut chat = Chat::new(id, host, pump(id, updates, cx), session);
         chat.touched = true;
         chat.left = resume.as_deref().and_then(|key| self.reading.take(key));
         (chat.draft, chat.attachments) = self.drafts.take(&Slot::of(resume.as_deref(), &folder));
         self.go_to(chat, cx)
+    }
+
+    /// The turns before the ones the chat in the window's fields opened with were read: they go
+    /// over the others, and nothing on screen moves.
+    fn older_came(&mut self, read: OlderRead, cx: &mut Context<Self>) {
+        self.session.older_came(read.turns, read.spent, read.context);
+        if std::mem::take(&mut self.wants_start) {
+            self.scroll.to_start();
+        }
+        if std::mem::take(&mut self.wants_export) {
+            self.export(cx);
+        }
+        self.refresh_diffs(cx);
+        if !self.chats.taking_in() {
+            cx.notify();
+        }
     }
 
     /// Puts a loaded chat on screen as it was left, with what came in since.
@@ -465,14 +495,13 @@ impl Workspace {
     fn go_to(&mut self, mut chat: Chat, cx: &mut Context<Self>) -> Chat {
         // A title being changed belongs to the chat being left.
         self.keep_title(cx);
-        let top = self.seen.borrow().at_top();
+        let top = self.scroll.at_top().filter(|_| !self.follow.following());
         let left = Left {
-            spot: top
-                .filter(|_| !self.follow.following())
-                .map(|(turn, above)| Spot {
-                    turn,
-                    above: above.into(),
-                }),
+            spot: top.map(|(key, above)| Spot {
+                key,
+                asked_ms: self.session.turns.get(key.turn).map_or(0, |t| t.asked_ms),
+                above,
+            }),
             at_ms: now_ms(),
         };
         self.host.send(Command::Shown(false));
@@ -502,7 +531,7 @@ impl Workspace {
     fn arrive(&mut self, was: Option<Left>, touched: bool, cx: &mut Context<Self>) {
         // What came in while it was away is there; only what comes from here on moves.
         self.moving.get_mut().arrive();
-        let last = self.session.turns.len().checked_sub(1);
+        let last = self.session.turns.last_number();
         let running = last.filter(|_| self.session.busy());
         self.watched = running.map(|at| (at, self.session.turns[at].asked_ms));
         self.reveal = running.map(|at| Reveal::new(at, self.session.turns[at].answer.len()));
@@ -523,16 +552,16 @@ impl Workspace {
         self.card_moved = self.session.questions.is_some();
 
         let opens = was.map_or_else(Default::default, |was| {
-            was.opens(self.session.turns.iter().map(|t| t.asked_ms))
+            was.opens(self.session.turns.numbered().map(|(n, t)| (n, t.asked_ms)))
         });
-        let kept_place = was.is_some_and(|w| w.spot.is_some()) && self.seen.borrow().laid_out();
+        let kept_place = was.is_some_and(|w| w.spot.is_some()) && self.scroll.laid_out();
         if kept_place {
-            // Nothing over its place changed, so the scroll it was left at still shows it.
+            // It stays on the part it was left at, whatever came in over or under that.
             self.new_from = opens.new_from.or(self.new_from);
         } else {
             self.new_from = opens.new_from;
-            self.opens_at = opens.spot;
-            if opens.spot.is_some() {
+            if let Some(spot) = opens.spot {
+                self.scroll.to_part(spot.key, spot.above);
                 self.follow.stay();
             } else if touched {
                 self.follow = crate::follow::Follow::default();

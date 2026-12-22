@@ -3,9 +3,10 @@
 
 use kael_embed as engine;
 
-use crate::application::HistoryPort;
+use crate::application::{HistoryPort, OlderRead, Opened};
 use crate::domain::elsewhere::Place;
-use crate::domain::session::{Conversation, SessionMark, SessionRow};
+use crate::domain::session::{Conversation, SessionMark, SessionRow, Spent};
+use crate::domain::turns::{Older, Turns};
 use crate::infrastructure::engine::{context_window, shown_turns};
 
 /// The place a program holding a session is, from what it wrote.
@@ -16,6 +17,13 @@ pub fn place_of(surface: &str) -> Place {
         Place::Terminal
     }
 }
+
+/// How many of a session's turns are read at once when it opens, enough for a tall window even
+/// when each is a line or two;
+const NEWEST_TURNS: usize = 40;
+
+/// fewer when they take this many bytes as saved, a few windows of text.
+const NEWEST_BYTES: usize = 192 * 1024;
 
 /// jev-code's session store.
 pub struct SavedSessions;
@@ -88,14 +96,43 @@ impl HistoryPort for SavedSessions {
         rows(engine::archived_page(limit).chats)
     }
 
-    fn turns(&self, key: &str) -> Option<Conversation> {
-        let saved = engine::saved_conversation(std::path::Path::new(key))?;
-        let context = context_window(saved.turns.iter().rfind(|t| !t.note), saved.context_tokens);
-        Some(Conversation {
-            title: saved.title,
-            folder: saved.project.display().to_string(),
-            turns: shown_turns(saved.turns),
-            context,
+    fn open(&self, key: &str, back_to: Option<u64>) -> Option<Opened> {
+        let reach = engine::Reach {
+            turns: NEWEST_TURNS,
+            bytes: NEWEST_BYTES,
+            back_to,
+        };
+        let read = engine::newest_turns(std::path::Path::new(key), reach)?;
+        let saved = read.conversation;
+        // The estimate counts the older turns too, once they are read.
+        let last = saved.turns.iter().rfind(|t| !t.note).cloned();
+        let tokens = saved.context_tokens;
+        let before = read.logged.saturating_sub(saved.turns.len());
+        let newest = shown_turns(saved.turns);
+        let (turns, context) = match &read.older {
+            Some(_) => (Turns::newest(before, newest), None),
+            None => (newest.into(), context_window(last.as_ref(), tokens)),
+        };
+        Some(Opened {
+            conversation: Conversation {
+                title: saved.title,
+                folder: saved.project.display().to_string(),
+                turns,
+                started_ms: read.started_ms,
+                context,
+                logged: read.logged,
+            },
+            older: read.older.map(|older| {
+                Box::new(move || {
+                    let (turns, before) = older.read();
+                    let turns = shown_turns(turns);
+                    OlderRead {
+                        spent: Spent::of_saved(&turns),
+                        turns: Older::new(turns),
+                        context: context_window(last.as_ref(), tokens + before),
+                    }
+                }) as Box<dyn FnOnce() -> OlderRead + Send>
+            }),
         })
     }
 

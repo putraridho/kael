@@ -17,14 +17,22 @@ pub struct AnswerBlocks {
 
 impl AnswerBlocks {
     /// Every block, in order.
+    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = &Block> {
         self.settled.iter().chain(self.tail.iter())
     }
 
     /// How many blocks there are.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.settled.len() + self.tail.len()
+    }
+
+    /// The blocks from the `from`th one on, each with its place.
+    pub fn from(&self, from: usize) -> impl Iterator<Item = (usize, &Block)> {
+        let settled = self.settled.get(from..).unwrap_or_default();
+        let tail = self.tail.get(from.saturating_sub(self.settled.len())..);
+        let blocks = settled.iter().chain(tail.unwrap_or_default());
+        blocks.enumerate().map(move |(i, b)| (from + i, b))
     }
 }
 
@@ -44,6 +52,8 @@ pub struct Reads {
 pub struct Answers {
     turns: HashMap<usize, Entry>,
     reads: Reads,
+    /// The bytes [`Self::take_read`] told of.
+    told: u64,
 }
 
 /// What is kept for one turn.
@@ -113,12 +123,20 @@ impl Answers {
         shown
     }
 
-    /// Forgets the turns from `count` on, as when a session with fewer turns opens.
-    pub fn keep_first(&mut self, count: usize) {
-        self.turns.retain(|turn, _| *turn < count);
+    /// Forgets the answers of the turns that `kept` says no to: the ones far from the screen.
+    pub fn keep(&mut self, kept: impl Fn(usize) -> bool) {
+        self.turns.retain(|turn, _| kept(*turn));
+    }
+
+    /// How many bytes were read since this was last asked.
+    pub fn take_read(&mut self) -> u64 {
+        let new = self.reads.bytes - self.told;
+        self.told = self.reads.bytes;
+        new
     }
 
     /// How much reading has been done.
+    #[cfg(test)]
     pub fn reads(&self) -> Reads {
         self.reads
     }
@@ -207,6 +225,20 @@ mod tests {
     }
 
     #[test]
+    fn blocks_from_a_place_on_are_the_last_of_all() {
+        let mut cache = Answers::default();
+        for streaming in [true, false] {
+            let blocks = cache.blocks(0, SAMPLE, streaming);
+            let every = all(&blocks);
+            for from in 0..=blocks.len() + 1 {
+                let rest: Vec<_> = blocks.from(from).map(|(i, b)| (i, b.clone())).collect();
+                let want: Vec<_> = every.iter().cloned().enumerate().skip(from).collect();
+                assert_eq!(rest, want);
+            }
+        }
+    }
+
+    #[test]
     fn a_changed_answer_is_read_again() {
         let mut cache = Answers::default();
         cache.blocks(0, "Old text.\n\nMore old.", false);
@@ -227,7 +259,7 @@ mod tests {
         cache.blocks(1, "One.", false);
         assert_eq!(all(&cache.blocks(0, "Zero.", false)), blocks("Zero."));
         assert_eq!(cache.reads().kept, 1);
-        cache.keep_first(1);
+        cache.keep(|turn| turn < 1);
         let before = cache.reads().bytes;
         cache.blocks(1, "One.", false);
         assert_eq!(

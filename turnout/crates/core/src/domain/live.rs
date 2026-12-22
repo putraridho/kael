@@ -92,7 +92,7 @@ fn line(session: &Session, unseen: bool, now_ms: u64) -> String {
         },
         Status::Idle if unseen => "Finished".into(),
         Status::Idle if stopped(session) => "Stopped".into(),
-        Status::Idle => match session.turns.len() {
+        Status::Idle => match session.turns.count() {
             0 => "No turns yet".into(),
             1 => "1 turn".into(),
             n => format!("{n} turns"),

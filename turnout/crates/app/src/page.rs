@@ -4,6 +4,11 @@
 /// How much of a screenful one press moves, so a line or two of what was in view stays in view.
 const KEEP: f32 = 0.88;
 
+/// How far one press goes in a view `height` tall.
+pub(crate) fn step(height: f64) -> f64 {
+    (height * f64::from(KEEP)).max(1.0)
+}
+
 /// The scroll offset one press of Page Up or Page Down leaves: `offset` is the view's offset (0
 /// at the top, negative further down), `most` how far it can scroll and `height` how tall it is,
 /// all in pixels. It stops at the top and at the end.

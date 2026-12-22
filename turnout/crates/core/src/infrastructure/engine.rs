@@ -321,8 +321,8 @@ impl Host {
             }
             let cancel = asked.cancel;
             match command {
-                Command::Open { folder, resume } => {
-                    self.open(&mut guard, folder, resume).await;
+                Command::Open { folder, resume, shown } => {
+                    self.open(&mut guard, folder, resume, shown).await;
                 }
                 Command::Send {
                     text,
@@ -365,6 +365,7 @@ impl Host {
         slot: &mut Option<engine::Engine>,
         folder: String,
         resume: Option<String>,
+        shown: usize,
     ) {
         let dir = PathBuf::from(&folder);
         let built = {
@@ -397,13 +398,15 @@ impl Host {
         }
         self.tell(Update::Providers(providers(&eng)));
         self.await_a_model(&mut eng).await;
-        let saved = engine::saved_turns(&eng);
-        let context = context_window(
-            saved.iter().rfind(|t| !t.note),
-            eng.sessions.context_tokens_estimate(),
-        );
+        let newest = eng.sessions.turns().saturating_sub(shown);
+        let mut last = engine::saved_turns_from(&eng, eng.sessions.turns().saturating_sub(8));
+        last.retain(|t| !t.note);
+        let context = context_window(last.last(), eng.sessions.context_tokens_estimate());
         self.tell(Update::Ready {
-            turns: shown_turns(saved),
+            came: match newest {
+                0 => Vec::new(),
+                _ => shown_turns(engine::saved_turns_from(&eng, shown)),
+            },
             context,
         });
         self.tell(Update::Providers(providers(&eng)));
