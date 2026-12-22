@@ -118,8 +118,11 @@ impl Pane {
         }
     }
 
-    /// Brings the wanted line into view, by no more than it takes.
-    fn show_wanted(&mut self) {
+    /// Brings the wanted line into view, by no more than it takes; but where it goes up to one
+    /// that shows from the top of the list too, it goes all the way there, unless the arrows are
+    /// at work (`keyed`): what stands over it is what waits for the person. Until the lines and
+    /// the view are `settled` it stays wanted.
+    fn show_wanted(&mut self, keyed: bool, settled: bool) {
         let view = f32::from(self.scroll.bounds().size.height);
         if view <= 0.0 {
             return;
@@ -130,6 +133,7 @@ impl Pane {
         let Some(i) = self.spots.iter().position(|s| s.line.id() == wanted) else {
             return;
         };
+        self.reveal = (!settled).then_some(wanted);
         // The heading over the first line of a group comes along.
         let from = match i.checked_sub(1).and_then(|over| self.spots.get(over)) {
             Some(over) if matches!(over.line, Line::Heading(_) | Line::Folder(_)) => over.top,
@@ -140,13 +144,22 @@ impl Pane {
         let offset = self.scroll.offset();
         let y = -f32::from(offset.y);
         let new = if from - room < y {
-            (from - room).max(0.0)
+            let from_top = !keyed && to + room <= view;
+            if from_top { 0.0 } else { (from - room).max(0.0) }
         } else if to + room > y + view {
             to + room - view
         } else {
             return;
         };
         self.scroll.set_offset(point(offset.x, px(-new)));
+    }
+
+    /// The keyboard begins at the open chat, or else at the first line.
+    pub(super) fn start(&mut self) {
+        let open = self.lines.iter().find(|l| l.chat().is_some_and(|c| c.open));
+        let first = || keys::step(&self.lines, None, keys::Go::First);
+        self.at = open.map(Line::id).or_else(first);
+        self.reveal.clone_from(&self.at);
     }
 
     /// Whether the line at `i` is in view, or near it.
@@ -213,7 +226,15 @@ impl Workspace {
             let lines = settled(&p.archived.lines);
             p.archived.lay_out(lines, t);
         }
-        p.pane_mut().show_wanted();
+        // The view is known from the frame before: not yet how much of it the foot takes, nor
+        // that of a list that didn't show.
+        let around = (p.shown, p.view, p.bar.is_some() || !p.picked.is_empty());
+        let same = std::mem::replace(&mut p.around, around) == around;
+        if !same {
+            window.request_animation_frame();
+        }
+        let (keyed, settled) = (p.keyed, same && p.turning.is_none());
+        p.pane_mut().show_wanted(keyed, settled);
         if p.shown && !still && p.turns_a_mark() {
             self.beat(cx);
         }
@@ -373,11 +394,7 @@ impl Workspace {
             }
             return;
         }
-        let open = pane.lines.iter().find(|l| l.chat().is_some_and(|c| c.open));
-        pane.at = open
-            .map(Line::id)
-            .or_else(|| keys::step(&pane.lines, None, keys::Go::First));
-        pane.reveal.clone_from(&pane.at);
+        pane.start();
     }
 
     /// The pointer came onto the list, moved on it, or left.

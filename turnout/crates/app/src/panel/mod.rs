@@ -161,6 +161,8 @@ pub(crate) struct Panel {
     turning: Option<(Instant, Vec<(Line, Step)>)>,
     /// The open chat's line and whether it was in Active, to bring it into view when it moves.
     open_at: Option<(LineId, bool)>,
+    /// Whether the last frame showed it, which list, and whether its foot said something.
+    around: (bool, View, bool),
     /// This frame shows the keyboard on the list.
     pub(crate) keyed: bool,
     /// Whether it is on screen.
@@ -236,6 +238,7 @@ impl Panel {
             waits: None,
             turning: None,
             open_at: None,
+            around: (true, View::Chats, false),
             keyed: false,
             shown: true,
             whole: cx.focus_handle(),

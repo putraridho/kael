@@ -3,6 +3,7 @@
 use gpui::{Modifiers, MouseButton, Result};
 use turnout_core::application::{Command, Update};
 use turnout_core::domain::asks::Approval;
+use turnout_core::domain::motion::Motion;
 
 use super::{chat, turns, Chat, Tried};
 
@@ -342,6 +343,88 @@ fn every_chat_that_waits_is_counted_and_the_one_to_go_to_is_not_the_open_one() -
     assert_eq!(waits(&w)?, (1, Some("Port the gateway".into())));
     asks("Fix the parser")?;
     assert_eq!(waits(&w)?, (2, Some("Port the gateway".into())));
+    Ok(())
+}
+
+/// Chats in ten folders, four in each, the newest first: more than the list has room for.
+fn many() -> Vec<Chat> {
+    let one = |i: u64| chat(&format!("chat {i}"), &format!("/w/f{}", i / 4), i + 1, turns(1, "a"));
+    (0..40).map(one).collect()
+}
+
+/// How far down the list is scrolled.
+fn scrolled(w: &Tried) -> Result<f32> {
+    w.look(|w, _, _| -f32::from(w.panel.pane().scroll.offset().y))
+}
+
+/// Whether all of the row called `title` is in the list's view.
+fn in_view(w: &Tried, title: &str) -> Result<bool> {
+    let (at, list) = (w.row(title)?.y, w.look(|w, _, _| w.panel.pane().scroll.bounds())?);
+    Ok(at - gpui::px(15.0) >= list.top() && at + gpui::px(15.0) <= list.bottom())
+}
+
+#[test]
+fn a_chat_that_goes_into_active_takes_the_list_to_what_needs_the_person() -> Result<()> {
+    let w = Tried::with(many())?;
+    w.click(w.row("chat 0")?);
+    let engine = sends(&w, "go")?;
+    w.says(engine, Update::Approval(Approval {
+        id: 1,
+        tool: "Bash".into(),
+        summary: "ls".into(),
+        ..Approval::default()
+    }));
+    for by in ["mouse", "cmd-k"] {
+        w.wheel(w.row("chat 1")?, 600.0);
+        assert!(scrolled(&w)? > 300.0);
+        if by == "mouse" {
+            w.click(w.row("chat 22")?);
+        } else {
+            w.keys("ctrl-k")?;
+            w.types("chat 30");
+            w.keys("enter")?;
+        }
+        w.moves_to(w.middle());
+        sends(&w, "go on")?;
+        w.pass(100);
+        assert_eq!(scrolled(&w)?, 0.0, "{by}");
+        assert!(in_view(&w, "chat 0")? && in_view(&w, &w.on_screen()?)?, "{by}");
+    }
+    // The arrows only go as far as they have to.
+    w.to_list()?;
+    w.keys("end pageup pageup pageup")?;
+    let mut was = scrolled(&w)?;
+    while was > 0.0 {
+        w.keys("up")?;
+        let now = scrolled(&w)?;
+        assert!(was - now <= 80.0, "from {was} to {now}");
+        was = now;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_restored_chat_is_in_view_over_the_line_that_says_so() -> Result<()> {
+    for motion in [Motion::Reduced, Motion::Full] {
+        for title in ["chat 22", "chat 27", "chat 38", "chat 39"] {
+            let mut chats = many();
+            for chat in chats.iter_mut().filter(|c| c.row.title == title) {
+                chat.archived = true;
+            }
+            let w = Tried::moving(chats, motion)?;
+            w.look(|w, _, cx| w.show_archived(cx))?;
+            w.settle();
+            w.click(w.row(title)?);
+            w.keys("ctrl-k")?;
+            w.types("restore");
+            w.keys("enter")?;
+            if motion == Motion::Full {
+                w.rest();
+            }
+            assert!(w.look(|w, _, _| w.panel.bar.is_some())?);
+            assert!(in_view(&w, title)?, "{title}, {motion:?}");
+        }
+    }
     Ok(())
 }
 
