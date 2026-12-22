@@ -120,6 +120,34 @@ pub fn search_page_in(state_dir: &Path, query: &str, cursor: Option<&str>, limit
     ChatPage { chats: found.into_iter().map(SavedChat::from).collect(), next }
 }
 
+/// The archived sessions whose text matches every word of `query`, best match first, at most
+/// `limit`: what [`search_page`] leaves out.
+pub fn search_archived(query: &str, limit: usize) -> ChatPage {
+    state().map_or(ChatPage { chats: Vec::new(), next: None }, |s| search_archived_in(&s, query, limit))
+}
+
+/// [`search_archived`] for `state_dir`.
+pub fn search_archived_in(state_dir: &Path, query: &str, limit: usize) -> ChatPage {
+    let found = session_file::search_archived(state_dir, query, limit).unwrap_or_default();
+    ChatPage { chats: found.into_iter().map(SavedChat::from).collect(), next: None }
+}
+
+/// The words of a search, to mark them in a text by the rule [`search_page`] finds them by, and
+/// where they were said.
+pub use kael_session::domain::said::{Said, Sought};
+
+/// Where in each of the sessions `keys` the words of `query` were said, in the order of `keys`:
+/// the turn that holds most of them, and the words around them there. `None` for one where only
+/// the title answers. Reads each of them whole, so it isn't for the window's own thread.
+pub fn said_in(keys: &[PathBuf], query: &str) -> Vec<Option<Said>> {
+    state().map_or_else(|| vec![None; keys.len()], |s| said_in_state(&s, keys, query))
+}
+
+/// [`said_in`] for `state_dir`.
+pub fn said_in_state(state_dir: &Path, keys: &[PathBuf], query: &str) -> Vec<Option<Said>> {
+    session_file::said_in(state_dir, keys, query).unwrap_or_else(|_| vec![None; keys.len()])
+}
+
 /// The archived sessions in the default state folder, newest first, at most `limit`.
 pub fn archived_page(limit: usize) -> ChatPage {
     state().map_or(ChatPage { chats: Vec::new(), next: None }, |s| archived_page_in(&s, limit))
@@ -364,6 +392,22 @@ mod tests {
         let hits = search_page_in(state.path(), "flaky", None, 10);
         assert_eq!(hits.chats.len(), 1);
         assert_eq!(hits.next, None);
+    }
+
+    #[test]
+    fn a_search_says_where_the_words_were_said_and_archived_sessions_are_asked_apart() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let (here, away) = (save(state.path(), project.path(), "Why is the lexer slow", 1_000), save(state.path(), project.path(), "The lexer again", 2_000));
+        mark_chats_in(state.path(), std::slice::from_ref(&away), &Mark::Archive(true)).unwrap();
+        let listed = search_page_in(state.path(), "lex", None, 10).chats;
+        assert_eq!(listed.iter().map(|c| &c.path).collect::<Vec<_>>(), [&here]);
+        let archived = search_archived_in(state.path(), "lex", 10).chats;
+        assert_eq!(archived.iter().map(|c| &c.path).collect::<Vec<_>>(), [&away]);
+        let said = said_in_state(state.path(), &[here, PathBuf::from("/gone")], "lex slow");
+        assert_eq!(said.len(), 2);
+        assert_eq!(said[0].as_ref().map(|s| (s.text.as_str(), s.marks.len(), s.from_end)), Some(("\u{2026}is the lexer slow", 2, 1)));
+        assert_eq!(said[1], None);
     }
 
     #[test]

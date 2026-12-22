@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
+use crate::domain::said::{Said, Sought};
 use crate::domain::saved_session::SavedSession;
 use crate::domain::session_meta::{Meta, MetaStore};
 use crate::infrastructure::saved_session_wire;
@@ -511,11 +512,21 @@ pub fn summary(conn: &Connection, key: &Path) -> std::io::Result<Option<Summary>
 /// One page of the sessions whose text matches every word of `query`, best match first
 /// (archived and empty ones left out): up to `limit`, skipping the first `offset`.
 pub fn search_page(conn: &Connection, query: &str, offset: usize, limit: usize) -> std::io::Result<Vec<Summary>> {
+    search_where(conn, query, false, offset, limit)
+}
+
+/// [`search_page`] among the archived sessions: up to `limit` of them, best match first.
+pub fn search_archived(conn: &Connection, query: &str, limit: usize) -> std::io::Result<Vec<Summary>> {
+    search_where(conn, query, true, 0, limit)
+}
+
+fn search_where(conn: &Connection, query: &str, archived: bool, offset: usize, limit: usize) -> std::io::Result<Vec<Summary>> {
     let Some(expr) = match_expression(query) else { return Ok(Vec::new()) };
     refresh_index(conn)?;
+    let archived = i64::from(archived);
     let sql = format!(
         "SELECT {SUMMARY_COLUMNS} FROM sessions_text t JOIN sessions s ON s.id = t.rowid LEFT JOIN marks m ON m.key = s.mark_key
-         WHERE sessions_text MATCH ?1 AND s.turns > 0 AND coalesce(m.archived, 0) = 0 ORDER BY t.rank LIMIT ?2 OFFSET ?3"
+         WHERE sessions_text MATCH ?1 AND s.turns > 0 AND coalesce(m.archived, 0) = {archived} ORDER BY t.rank LIMIT ?2 OFFSET ?3"
     );
     let mut stmt = conn.prepare(&sql).map_err(io)?;
     let found = stmt
@@ -524,6 +535,14 @@ pub fn search_page(conn: &Connection, query: &str, offset: usize, limit: usize) 
         .filter_map(Result::ok)
         .collect();
     Ok(found)
+}
+
+/// Where in the session stored under `key` the words of `query` were said: the turn that holds
+/// most of them, and what stands around them there. `None` when none does (only its title
+/// answers), or it isn't stored.
+pub fn said_in(conn: &Connection, key: &Path, query: &Sought) -> Option<Said> {
+    let body: String = conn.query_row("SELECT body FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0)).ok()?;
+    query.said_in(saved_session_wire::parse(&body).ok()?.sessions.log())
 }
 
 /// Each word of `query` as a quoted prefix term, so punctuation typed is never syntax;
@@ -957,6 +976,50 @@ mod tests {
         assert_eq!((one.len(), two.len()), (2, 2), "four, the archived one left out");
         assert!(one.iter().chain(&two).all(|s| s.title.starts_with("lexer pass")));
         assert!(search_page(&db, "  ", 0, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn archived_sessions_are_searched_apart() {
+        let state = temp("search-archived");
+        let mut db = open(&state).unwrap();
+        for i in 0..3u64 {
+            let key = state.join(format!("sessions/x/{i}-1.json"));
+            save(&mut db, &key, &saved("/p", &format!("zebra {i}"), "ok", i), None, |_| unreachable!()).unwrap();
+        }
+        change_marks(&mut db, &[state.join("sessions/x/1-1.json")], &|m| m.archived = true).unwrap();
+        let there = search_archived(&db, "zeb", 10).unwrap();
+        assert_eq!(there.iter().map(|s| (s.title.as_str(), s.archived)).collect::<Vec<_>>(), [("zebra 1", true)]);
+        assert_eq!(search_page(&db, "zeb", 0, 10).unwrap().len(), 2);
+    }
+
+    /// The index's tokenizer and [`Sought`] must take the same words for a match, or a session is
+    /// found whose turn can't be.
+    #[test]
+    fn the_words_said_are_found_by_the_rule_of_the_index() {
+        let state = temp("said-rule");
+        let mut db = open(&state).unwrap();
+        let texts = [
+            "Fix the parser, please.", "don\u{2019}t un-parse", "un CAF\u{c9} noir", "cafe\u{301} au lait", "src/main.rs:42", "C++ and C#",
+            "snake_case and kebab-case", "\u{89e3}\u{6790}\u{5668}\u{7684}\u{7a7a}\u{884c}", "version 1.51.1", "\u{1e00}\u{1e96} \u{17e}lut\u{fd} k\u{16f}\u{148}", "\u{391}\u{3a3} \u{3bb}\u{3cc}\u{3b3}\u{3bf}\u{3c2}", "emoji \u{1f600} here", "",
+        ];
+        let queries = [
+            "pars", "Parser fix", "don't", "don t", "parse un", "cafe", "caf\u{e9} noir", "main.rs", "rs:4", "c++", "c", "case_and", "snake_case", "case snake",
+            "\u{89e3}\u{6790}", "\u{6790}\u{5668}", "1.51", "51.1", "a\u{331}", "zluty kun", "\u{3b1}\u{3c3}", "\u{3bb}\u{3cc}\u{3b3}\u{3bf}\u{3c3}", "\u{3bb}\u{3bf}\u{3b3}", "emoji here", "smile", "please fix parser",
+        ];
+        let key = |i: usize| state.join(format!("sessions/x/{i}-1.json"));
+        for (i, text) in texts.iter().enumerate() {
+            save(&mut db, &key(i), &saved("/p", "\u{2014}", text, i as u64), None, |_| unreachable!()).unwrap();
+        }
+        for query in queries {
+            let by_index = search(&db, query).unwrap();
+            let sought = Sought::of(query);
+            let count = query.split_whitespace().count();
+            for (i, text) in texts.iter().enumerate() {
+                let here = sought.held([*text]).0 == count;
+                assert_eq!(here, by_index.contains(&key(i)), "{query:?} in {text:?}");
+                assert_eq!(said_in(&db, &key(i), &sought).is_some(), sought.held([*text]).0 > 0, "{query:?} in {text:?}");
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod catch_up;
 pub mod context_intelligence;
+pub mod said;
 pub mod saved_session;
 pub mod session_meta;
 pub mod session_log;

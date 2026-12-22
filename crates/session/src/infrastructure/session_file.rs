@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::application::ports::{SavedAt, SessionStore};
+use crate::domain::said::{Said, Sought};
 use crate::domain::session_meta::{Meta, MetaStore};
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use crate::infrastructure::session_db;
@@ -204,6 +205,17 @@ pub fn archived_page(state_dir: &Path, limit: usize) -> std::io::Result<Vec<sess
 /// One page of the sessions whose text matches `query`, best first.
 pub fn search_page(state_dir: &Path, query: &str, offset: usize, limit: usize) -> std::io::Result<Vec<session_db::Summary>> {
     session_db::search_page(&session_db::open(state_dir)?, query, offset, limit)
+}
+
+/// The archived sessions whose text matches `query`, best first, at most `limit`.
+pub fn search_archived(state_dir: &Path, query: &str, limit: usize) -> std::io::Result<Vec<session_db::Summary>> {
+    session_db::search_archived(&session_db::open(state_dir)?, query, limit)
+}
+
+/// Where in each of the sessions `keys` the words of `query` were said, in their order.
+pub fn said_in(state_dir: &Path, keys: &[PathBuf], query: &str) -> std::io::Result<Vec<Option<Said>>> {
+    let (db, sought) = (session_db::open(state_dir)?, Sought::of(query));
+    Ok(keys.iter().map(|key| session_db::said_in(&db, key, &sought)).collect())
 }
 
 /// The list summary of the session stored under `key`.
