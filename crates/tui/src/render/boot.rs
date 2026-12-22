@@ -14,8 +14,8 @@
 //!                          the right model for every turn
 //!                      ──────────────────────────────────────
 //!
-//!                      ✓ claude   ✓ codex   ● gemini   ○ grok
-//!                      ● deepseek   ◌ oathbreaker   ● nanogpt
+//!                      ● claude   ● codex   · gemini   ○ grok
+//!                      · deepseek   ◌ oathbreaker   · nanogpt
 //!
 //!                ●●●●●○○○○○  checking your AI accounts · 4/7 · 0.6s
 //! ```
@@ -426,9 +426,9 @@ fn render_chip(chip: &ProbeChip, index: usize, look: &Look, motion: Motion, sinc
             } else {
                 Role::Secondary
             };
-            format!("{} {}", look.paint(dot_role, "●"), look.paint(name_role, chip.name))
+            format!("{} {}", look.paint(dot_role, "·"), look.paint(name_role, chip.name))
         }
-        ProbeStatus::Ready => format!("{} {}", look.added("✓"), look.ink(chip.name)),
+        ProbeStatus::Ready => format!("{} {}", look.added("●"), look.ink(chip.name)),
         ProbeStatus::NeedsLogin => format!("{} {}", look.decide("◌"), look.faint(chip.name)),
         ProbeStatus::Off => format!("{} {}", look.empty("○"), look.faint(chip.name)),
         ProbeStatus::TimedOut => format!("{} {}", look.alert("✗"), look.faint(chip.name)),
@@ -447,12 +447,12 @@ fn compact_summary_line(look: &Look, motion: Motion, since: Duration, state: &Bo
     let timed_out = state.providers.iter().filter(|p| p.status == ProbeStatus::TimedOut).count();
 
     if !state.is_settled() && checking > 0 {
-        let checking_part = format!("{} {}", look.paint(motion.pulse(since), "●"), look.secondary(&format!("{checking} checking")));
+        let checking_part = format!("{} {}", look.paint(motion.pulse(since), "·"), look.secondary(&format!("{checking} checking")));
         if !ready.is_empty() {
             for max_names in [2usize, 1] {
                 let mut parts = Vec::new();
                 for &name in ready.iter().take(max_names) {
-                    parts.push(format!("{} {}", look.added("✓"), look.ink(name)));
+                    parts.push(format!("{} {}", look.added("●"), look.ink(name)));
                 }
                 if ready.len() > max_names {
                     parts.push(look.secondary(&format!("+{}", ready.len() - max_names)));
@@ -463,7 +463,7 @@ fn compact_summary_line(look: &Look, motion: Motion, since: Duration, state: &Bo
                     return cand;
                 }
             }
-            let counts = format!("{} {}  {checking_part}", look.added("✓"), look.ink(&format!("{} ready", ready.len())));
+            let counts = format!("{} {}  {checking_part}", look.added("●"), look.ink(&format!("{} ready", ready.len())));
             if display_width(&counts) <= width {
                 return counts;
             }
@@ -472,7 +472,7 @@ fn compact_summary_line(look: &Look, motion: Motion, since: Duration, state: &Bo
     }
 
     if !ready.is_empty() {
-        let ready_part = format!("{} {}", look.added("✓"), look.ink(&format!("{} ready", ready.len())));
+        let ready_part = format!("{} {}", look.added("●"), look.ink(&format!("{} ready", ready.len())));
         let login_part = (login > 0).then(|| format!("{} {}", look.decide("◌"), look.faint(&format!("{login} login"))));
         let timeout_part = (timed_out > 0).then(|| format!("{} {}", look.alert("✗"), look.faint(&format!("{timed_out} timeout"))));
 
@@ -694,8 +694,8 @@ mod tests {
             assert_eq!(rows[5].trim(), TAGLINE);
             assert_eq!(rows[6].trim(), "─".repeat(FULL_RULE_WIDTH));
             assert!(rows[7].is_empty());
-            assert_eq!(rows[8].trim(), "✓ claude   ✓ codex   ● gemini   ○ grok");
-            assert_eq!(rows[9].trim(), "● deepseek   ◌ oathbreaker   ● nanogpt");
+            assert_eq!(rows[8].trim(), "● claude   ● codex   · gemini   ○ grok");
+            assert_eq!(rows[9].trim(), "· deepseek   ◌ oathbreaker   · nanogpt");
             assert_eq!(display_width(rows[8].trim()), FULL_RULE_WIDTH, "top provider row matches rule width");
             assert_eq!(display_width(rows[9].trim()), FULL_RULE_WIDTH, "bottom provider row matches rule width");
             assert!(rows[10].is_empty());
@@ -739,9 +739,9 @@ mod tests {
         assert!(rows[0].contains(&lk.faint(RING[0])));
         assert!(!rows[0].contains(&lk.added(DOT[0])));
 
-        assert!(rows[8].contains(&format!("{} {}", lk.added("✓"), lk.ink("claude"))));
-        assert!(rows[8].contains(&format!("{} {}", lk.added("✓"), lk.ink("codex"))));
-        assert!(rows[8].contains(&format!("{} {}", lk.added("✓"), lk.ink("gemini"))));
+        assert!(rows[8].contains(&format!("{} {}", lk.added("●"), lk.ink("claude"))));
+        assert!(rows[8].contains(&format!("{} {}", lk.added("●"), lk.ink("codex"))));
+        assert!(rows[8].contains(&format!("{} {}", lk.added("●"), lk.ink("gemini"))));
         assert!(rows[8].contains(&format!("{} {}", lk.empty("○"), lk.faint("grok"))));
         assert!(rows[9].contains(&format!("{} {}", lk.empty("○"), lk.faint("deepseek"))));
         assert!(rows[9].contains(&format!("{} {}", lk.decide("◌"), lk.faint("oathbreaker"))));
@@ -820,7 +820,7 @@ mod tests {
         assert_eq!(compact[0].trim(), "●  ○  ●   K A E L   1.66.2");
         assert_eq!(compact[1].trim(), "●  ●  ○   the right model for every turn");
         assert_eq!(compact[2].trim(), "●  ○  ●");
-        assert_eq!(compact[3].trim(), "✓ claude  ✓ codex  ● 3 checking");
+        assert_eq!(compact[3].trim(), "● claude  ● codex  · 3 checking");
         assert!(compact[4].is_empty());
         assert_eq!(compact[5].trim(), "●●●●●○○○○○  checking your AI accounts · 4/7 · 0.6s");
 
@@ -834,7 +834,7 @@ mod tests {
         long_names.record(&avail(ProviderId::Oathbreaker, State::Ready), Duration::from_millis(180));
         long_names.record(&avail(ProviderId::NanoGpt, State::Ready), Duration::from_millis(220));
         let compact_long = screen(&plain(), Motion::STILL, "1.66.2", Duration::from_millis(300), &long_names, 40, 7);
-        assert_eq!(compact_long[3].trim(), "✓ deepseek  +2  ● 4 checking");
+        assert_eq!(compact_long[3].trim(), "● deepseek  +2  · 4 checking");
         assert!(display_width(&compact_long[3]) <= 40);
 
         let mut none_ready = BootState::default_providers();
