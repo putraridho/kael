@@ -29,6 +29,54 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// What is open when Esc is pressed, for [`esc_step`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EscOpen {
+    /// A button (reached with Tab, or clicked) had the keyboard and gave it back to the
+    /// composer.
+    pub button: bool,
+    /// The title is being renamed.
+    pub rename: bool,
+    /// A picture preview shows.
+    pub preview: bool,
+    /// A menu shows.
+    pub menu: bool,
+    /// Settings or Changes shows in place of the conversation.
+    pub page: bool,
+}
+
+/// What one Esc does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EscStep {
+    /// Only gives the keyboard back to the composer (done already).
+    ToBox,
+    EndRename,
+    ClosePreview,
+    CloseMenu,
+    /// Back to the conversation from Settings or Changes.
+    ClosePage,
+    StopTurn,
+}
+
+/// What Esc does: the innermost thing open shuts, so one press closes Settings (or its open
+/// menu first) whatever has the keyboard. Only in the conversation does Esc on a button just
+/// give the keyboard back to the composer, rather than stopping the turn.
+pub(crate) fn esc_step(open: EscOpen) -> EscStep {
+    if open.rename {
+        EscStep::EndRename
+    } else if open.preview {
+        EscStep::ClosePreview
+    } else if open.menu {
+        EscStep::CloseMenu
+    } else if open.page {
+        EscStep::ClosePage
+    } else if open.button {
+        EscStep::ToBox
+    } else {
+        EscStep::StopTurn
+    }
+}
+
 impl Workspace {
     /// Gives the composer the keyboard when nothing that takes typing has it: nothing is
     /// focused, the window itself is (a click on the conversation), or a button is after a
@@ -216,6 +264,42 @@ fn shift_into_view(
 mod tests {
     use super::*;
     use gpui::px;
+
+    #[test]
+    fn one_esc_closes_settings_whatever_has_the_keyboard() {
+        let page = EscOpen {
+            page: true,
+            ..EscOpen::default()
+        };
+        assert_eq!(esc_step(page), EscStep::ClosePage);
+        // Opened with a click on the gear, or after picking a code size: the button has it.
+        let clicked = EscOpen {
+            button: true,
+            ..page
+        };
+        assert_eq!(esc_step(clicked), EscStep::ClosePage);
+        // A menu open in it shuts first, Settings stays.
+        let menu = EscOpen {
+            menu: true,
+            ..clicked
+        };
+        assert_eq!(esc_step(menu), EscStep::CloseMenu);
+    }
+
+    #[test]
+    fn esc_on_a_button_in_the_conversation_only_returns_typing() {
+        let button = EscOpen {
+            button: true,
+            ..EscOpen::default()
+        };
+        assert_eq!(esc_step(button), EscStep::ToBox);
+        assert_eq!(esc_step(EscOpen::default()), EscStep::StopTurn);
+        let rename = EscOpen {
+            rename: true,
+            ..button
+        };
+        assert_eq!(esc_step(rename), EscStep::EndRename);
+    }
 
     #[test]
     fn an_item_out_of_sight_scrolls_just_into_view() {

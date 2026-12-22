@@ -25,6 +25,7 @@ use turnout_core::domain::transcript::{reveal_step, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::drafts::Slot;
+use crate::focus::{esc_step, EscOpen, EscStep};
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 
@@ -1171,24 +1172,32 @@ impl Workspace {
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
         // The window's Esc outranks the fields' own, so a rename is cancelled here.
-        // A button reached with Tab gives the keyboard back to the composer; with nothing
-        // else open, that's all this Esc does.
-        let left = self.leave_button(window, cx);
-        if left && self.menu.is_none() && self.preview.is_none() && self.title_edit.is_none() {
-            return;
-        }
-        if self.title_edit.is_some() {
-            self.end_rename(window, cx);
-        } else if self.preview.take().is_some() {
-            cx.notify();
-        } else if self.menu.take().is_some() {
-            // An open menu (Settings' code size, say) closes alone; the page under it stays.
-            cx.notify();
-        } else if self.centre != Centre::Conversation {
-            self.centre = Centre::Conversation;
-            cx.notify();
-        } else {
-            self.stop(cx);
+        // A button that has the keyboard gives it back to the composer; in the conversation
+        // with nothing else open, that's all this Esc does (see `esc_step`).
+        let open = EscOpen {
+            button: self.leave_button(window, cx),
+            rename: self.title_edit.is_some(),
+            preview: self.preview.is_some(),
+            menu: self.menu.is_some(),
+            page: self.centre != Centre::Conversation,
+        };
+        match esc_step(open) {
+            EscStep::ToBox => {}
+            EscStep::EndRename => self.end_rename(window, cx),
+            EscStep::ClosePreview => {
+                self.preview = None;
+                cx.notify();
+            }
+            EscStep::CloseMenu => {
+                // An open menu (Settings' code size, say) closes alone; the page under it stays.
+                self.menu = None;
+                cx.notify();
+            }
+            EscStep::ClosePage => {
+                self.centre = Centre::Conversation;
+                cx.notify();
+            }
+            EscStep::StopTurn => self.stop(cx),
         }
     }
 
