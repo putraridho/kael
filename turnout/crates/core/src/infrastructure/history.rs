@@ -5,7 +5,8 @@ use kael_embed as engine;
 
 use crate::application::HistoryPort;
 use crate::domain::elsewhere::Place;
-use crate::domain::session::{SessionMark, SessionRow};
+use crate::domain::session::{Conversation, SessionMark, SessionRow};
+use crate::infrastructure::engine::{context_window, shown_turns};
 
 /// The place a program holding a session is, from what it wrote.
 pub fn place_of(surface: &str) -> Place {
@@ -19,28 +20,32 @@ pub fn place_of(surface: &str) -> Place {
 /// jev-code's session store.
 pub struct SavedSessions;
 
+/// The rows for `chats`, each with where else it is open now.
+fn rows(chats: Vec<engine::SavedChat>) -> Vec<SessionRow> {
+    let open: Vec<engine::live::Open> = engine::state_dir()
+        .map(|state| engine::live::others(&state, &|o| engine::live::process_alive(o.pid)))
+        .unwrap_or_default();
+    chats
+        .into_iter()
+        .map(|c| SessionRow {
+            also_open: open
+                .iter()
+                .find(|o| std::path::Path::new(&o.session) == c.path)
+                .map(|o| place_of(&o.surface)),
+            key: c.path.display().to_string(),
+            title: c.title,
+            folder: c.project.display().to_string(),
+            saved_ms: c.saved_ms,
+            turns: c.turns,
+            pinned: c.pinned,
+            tags: c.tags,
+        })
+        .collect()
+}
+
 impl HistoryPort for SavedSessions {
     fn sessions(&self, limit: usize) -> Vec<SessionRow> {
-        let open: Vec<engine::live::Open> = engine::state_dir()
-            .map(|state| engine::live::others(&state, &|o| engine::live::process_alive(o.pid)))
-            .unwrap_or_default();
-        engine::chat_page(None, limit)
-            .chats
-            .into_iter()
-            .map(|c| SessionRow {
-                also_open: open
-                    .iter()
-                    .find(|o| std::path::Path::new(&o.session) == c.path)
-                    .map(|o| place_of(&o.surface)),
-                key: c.path.display().to_string(),
-                title: c.title,
-                folder: c.project.display().to_string(),
-                saved_ms: c.saved_ms,
-                turns: c.turns,
-                pinned: c.pinned,
-                tags: c.tags,
-            })
-            .collect()
+        rows(engine::chat_page(None, limit).chats)
     }
 
     fn mark(&self, key: &str, mark: SessionMark) -> Result<(), String> {
@@ -53,6 +58,45 @@ impl HistoryPort for SavedSessions {
             ),
         };
         engine::mark_chat(std::path::Path::new(key), &mark)
+    }
+
+    fn rename(&self, key: &str, name: &str) -> Result<(), String> {
+        let path = std::path::Path::new(key);
+        // The turn running there would save over a session changed under it as a new one.
+        let running = engine::state_dir().and_then(|state| {
+            engine::live::running_elsewhere(&state, path, &engine::live::marker_alive)
+        });
+        if let Some(there) = running {
+            return Err(format!(
+                "A turn is running in it {}. Rename it once that ends.",
+                place_of(&there.surface).phrase()
+            ));
+        }
+        engine::rename_chat(path, name)
+    }
+
+    fn delete(&self, keys: &[String]) -> Result<usize, String> {
+        let keys: Vec<std::path::PathBuf> = keys.iter().map(Into::into).collect();
+        engine::delete_chats(&keys)
+    }
+
+    fn search(&self, query: &str, limit: usize) -> Vec<SessionRow> {
+        rows(engine::search_page(query, None, limit).chats)
+    }
+
+    fn archived(&self, limit: usize) -> Vec<SessionRow> {
+        rows(engine::archived_page(limit).chats)
+    }
+
+    fn turns(&self, key: &str) -> Option<Conversation> {
+        let saved = engine::saved_conversation(std::path::Path::new(key))?;
+        let context = context_window(saved.turns.iter().rfind(|t| !t.note), saved.context_tokens);
+        Some(Conversation {
+            title: saved.title,
+            folder: saved.project.display().to_string(),
+            turns: shown_turns(saved.turns),
+            context,
+        })
     }
 
     fn stamp(&self) -> u64 {

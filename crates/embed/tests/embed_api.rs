@@ -20,6 +20,11 @@ fn the_audit_log_export_keeps_its_signature() {
 fn the_session_marks_and_workspace_exports_keep_their_signatures() {
     let _: fn(&std::path::Path, &kael_embed::Mark) -> Result<(), String> = kael_embed::mark_chat;
     let _: fn(usize) -> kael_embed::ChatPage = kael_embed::archived_page;
+    let _: fn(&str, Option<&str>, usize) -> kael_embed::ChatPage = kael_embed::search_page;
+    let _: fn(&[PathBuf]) -> Result<usize, String> = kael_embed::delete_chats;
+    let _: fn(&std::path::Path, &str) -> Result<(), String> = kael_embed::rename_chat;
+    let _: fn(&std::path::Path) -> Option<kael_embed::SavedConversation> = kael_embed::saved_conversation;
+    let _ = |c: kael_embed::SavedConversation| -> (String, PathBuf, Vec<kael_embed::SavedTurn>, usize) { (c.title, c.project, c.turns, c.context_tokens) };
     let _: fn(&kael_embed::workspace::RuleRequest) -> Result<String, String> = kael_embed::workspace::compose_rule;
     let _: fn(&kael_embed::workspace::Places, &str, bool) -> Result<(), String> = kael_embed::workspace::set_skill_enabled;
 }

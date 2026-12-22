@@ -37,8 +37,8 @@ pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, build_desktop_engine_asking, catalog_models, model_context_window, provider_readiness, DesktopEngine, ProviderReadiness,
 };
 pub use kael_turn::infrastructure::desktop_history::{
-    archived_page, chat_page, follow_session, mark_chat, name_session, saved_chat, saved_turns, search_page,
-    ChatPage, SavedChat, SavedTurn,
+    archived_page, chat_page, delete_chats, follow_session, mark_chat, name_session, rename_chat, saved_chat,
+    saved_conversation, saved_turns, search_page, ChatPage, SavedChat, SavedConversation, SavedTurn,
 };
 
 /// Call first thing in `main`: started by an agent as the `ask_user` tool's server, the

@@ -327,6 +327,23 @@ pub fn get(conn: &Connection, key: &Path) -> std::io::Result<Option<Row>> {
     Ok(found.and_then(|(k, b, r)| row_of(k, b, r)))
 }
 
+/// The revision the session stored under `key` is at, read without its turns.
+pub fn revision(conn: &Connection, key: &Path) -> std::io::Result<Option<u64>> {
+    conn.query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0).map(to_u64)).optional().map_err(io)
+}
+
+/// Names the session stored under `key` as the person's own choice, one revision on, so a
+/// program that holds it reads the name before it saves again. When it was last saved stays,
+/// so it keeps its place in the lists. False when there is no such session.
+pub fn rename(conn: &mut Connection, key: &Path, name: &str) -> std::io::Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
+    let Some(mut row) = get(&tx, key)? else { return Ok(false) };
+    row.saved.sessions.set_name(Some(name));
+    insert(&tx, key, &row.saved, row.rev + 1)?;
+    tx.commit().map_err(io)?;
+    Ok(true)
+}
+
 /// Whether a session is stored under `key`.
 pub fn exists(conn: &Connection, key: &Path) -> bool {
     conn.query_row("SELECT 1 FROM sessions WHERE key = ?1", params![key_text(key)], |_| Ok(()))
@@ -671,6 +688,21 @@ mod tests {
 
         assert_eq!(delete_many(&mut db, &keys).unwrap(), 2, "the missing one is not counted");
         assert_eq!((count(&db, "sessions"), count(&db, "sessions_text"), count(&db, "marks")), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_rename_is_the_person_s_name_and_moves_nothing_but_the_revision() {
+        let dir = temp("rename");
+        let mut db = open(&dir).unwrap();
+        let key = dir.join("sessions/a/1-1.json");
+        save(&mut db, &key, &saved("/p", "fix the parser", "done", 5), None, |_| unreachable!()).unwrap();
+        assert!(rename(&mut db, &key, "Parser fixes").unwrap());
+        let row = get(&db, &key).unwrap().unwrap();
+        assert_eq!((row.saved.sessions.title().as_deref(), row.saved.saved_ms, row.rev), (Some("Parser fixes"), 5, 2));
+        assert!(!row.saved.sessions.wants_generated_name(), "a name the person gave is never replaced");
+        assert_eq!(revision(&db, &key).unwrap(), Some(2));
+        assert_eq!(search(&db, "fixes").unwrap(), [key.clone()], "found by its new name");
+        assert!(!rename(&mut db, &dir.join("sessions/a/none.json"), "x").unwrap());
     }
 
     #[test]
