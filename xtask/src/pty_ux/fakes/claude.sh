@@ -79,6 +79,10 @@ case "$last" in
       emit '{"type":"result","subtype":"error","is_error":true,"result":"segmentation fault"}'
       exit 0
     fi
+    if [ -e "$FAKE_PIDS/planner-limit" ]; then
+      emit '{"type":"result","subtype":"error","is_error":true,"result":"You have hit your limit · resets 11pm (UTC)"}'
+      exit 0
+    fi
     printf '%s' "$prompt" > "$FAKE_PIDS/collect-prompt.txt"
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
     emit '{"type":"assistant","message":{"content":[{"type":"text","text":"FAKE COLLECTED"}]}}'

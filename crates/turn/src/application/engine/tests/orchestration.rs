@@ -197,16 +197,36 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
     }
 }
 
+/// Every model of `provider`, as an open piece names them.
+fn all_of(provider: kael_shared::ProviderId) -> Vec<String> {
+    kael_catalog::domain::model_table::every_model_of(provider).map(|(p, m)| format!("{p}:{m}")).collect()
+}
+
 #[tokio::test]
 async fn what_the_request_ruled_out_holds_for_the_turn_that_collects_its_work() {
     let mut r = orchestrating(rig(&[Claude, Codex]));
-    let ruled_out: Vec<String> = kael_catalog::domain::model_table::every_model_of(Codex).map(|(p, m)| format!("{p}:{m}")).collect();
-    r.engine.call_planner_back("codex:gpt-6.1-sol", &ruled_out);
+    r.engine.call_planner_back("codex:gpt-6.1-sol", &all_of(Codex));
     r.engine.run("[workers] collect them", &mut r.ui).await;
+    r.engine.planner_called();
     assert_eq!(r.started()[0].provider, Claude, "another planner takes over, not a ruled out one");
+    assert!(r.ui.routes[0].contains("not using codex, as you asked"), "{:?}", r.ui.routes);
     let args = r.attached.lock().unwrap()[0].1.args.clone();
     let avoid = args.iter().position(|a| a == "--avoid").map(|i| args[i + 1].clone()).unwrap_or_default();
     assert!(avoid.contains("codex:gpt-6.1-sol"), "nor do its workers: {args:?}");
+}
+
+#[tokio::test]
+async fn work_that_only_ruled_out_models_could_collect_is_left_and_no_model_is_sent_anything() {
+    for providers in [vec![Codex], vec![Codex, Gemini]] {
+        let mut r = orchestrating(rig(&providers));
+        r.engine.call_planner_back("claude:claude-opus-5-5", &all_of(Codex));
+        let report = r.engine.run("[workers] collect them", &mut r.ui).await;
+        r.engine.planner_called();
+        assert_ne!(report.status, TurnStatus::Answered);
+        assert!(r.started().is_empty(), "{:?}", r.started());
+        r.turn("explain the parser", want(TaskType::Explain)).await;
+        assert_eq!(r.started().len(), 1, "the ask was that request's alone");
+    }
 }
 
 #[tokio::test]

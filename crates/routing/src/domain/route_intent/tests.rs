@@ -113,3 +113,16 @@ fn a_message_on_its_own_takes_its_lasting_asks_too() {
     let intent = RouteIntent::of_message(PromptRoute::read("from now on never use opus"));
     assert!(intent.rules_out(Claude, "claude-opus-5-5"));
 }
+
+#[test]
+fn work_that_goes_on_keeps_what_its_message_ruled_out() {
+    for (message, clause) in [("fix it, don't use codex", "not using codex, as you asked"), ("fix it, avoid gpt-6.1-sol", "not using gpt-6.1-sol, as you asked")] {
+        let first = RouteIntent::of_message(PromptRoute::read(message));
+        let ruled_out = first.ruled_out_models();
+        assert!(!ruled_out.is_empty(), "{message}");
+        let later = RouteIntent::going_on(&SessionAsks::default(), &ruled_out);
+        assert_eq!(later.ruled_out_models(), ruled_out, "{message}");
+        assert_eq!(later.avoid_clauses(), vec![clause.to_string()]);
+    }
+    assert!(RouteIntent::going_on(&SessionAsks::default(), &[]).is_empty());
+}

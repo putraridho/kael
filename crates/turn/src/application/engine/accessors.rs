@@ -243,10 +243,14 @@ impl Engine {
 
     /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
     /// started them, when that can still serve, else to another planner, and Jev is not asked.
-    /// The models in `avoid` stay out of it as the request asked. Holds until
-    /// [`Engine::planner_called`].
+    /// The models in `avoid` stay out of it, as the request the work is for asked, but not the
+    /// ones there because their provider refused them: whether it still does is known here. Holds
+    /// until [`Engine::planner_called`].
     pub fn call_planner_back(&mut self, planner: &str, avoid: &[String]) {
-        self.calling_back = Some((planner.to_string(), avoid.to_vec()));
+        let refused: Vec<String> = self.runtime.unusable_pairs().into_iter().map(|(p, m)| format!("{p}:{m}")).collect();
+        let asked: Vec<String> = avoid.iter().filter(|pair| !refused.contains(pair)).cloned().collect();
+        self.asked = RouteIntent::going_on(&self.session_asks, &asked);
+        self.calling_back = Some(planner.to_string());
     }
 
     /// Whether the turn collects the workers' results.
@@ -257,6 +261,7 @@ impl Engine {
     /// The turn that collects the workers' results is over.
     pub fn planner_called(&mut self) {
         self.calling_back = None;
+        self.settle_asks();
     }
 
     pub fn set_orchestrate(&mut self, on: bool) {

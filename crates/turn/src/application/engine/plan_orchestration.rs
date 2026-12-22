@@ -44,7 +44,7 @@ impl Engine {
     ) -> (Outcome, bool) {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
         let swarm = self.swarm_asked.unwrap_or_else(|| orchestrate::wants_swarm(prompt));
-        if let Some((planner, _)) = &self.calling_back {
+        if let Some(planner) = &self.calling_back {
             return (self.returning_planner(planner, normal, tool_ready, input, base), false);
         }
         let allowed = if swarm { self.may_swarm() } else { self.may_orchestrate() };
@@ -63,9 +63,6 @@ impl Engine {
     fn returning_planner(&self, planner: &str, normal: &RouteDecision, tool_ready: bool, input: &RouteInput, base: &RoutingState) -> Outcome {
         let allowed = self.may_swarm();
         let mcp = if allowed { self.mcp_providers() } else { Vec::new() };
-        let ruled_out = |p: ProviderId, m: &str| self.calling_back.iter().any(|(_, avoid)| avoid.contains(&format!("{p}:{m}")));
-        let usable = input.usable.filter(|p, m| !ruled_out(p, m));
-        let input = &RouteInput { usable: &usable, ..*input };
         let same = planner.split_once(':').and_then(|(p, id)| catalog::find(p.parse().ok()?, id)).filter(|s| input.usable.contains(s));
         orchestrate::choose_swarm_planner(allowed, same.unwrap_or(normal.spec), tool_ready, &mcp, |keep| top_route(keep, normal, input, base))
     }
@@ -94,7 +91,6 @@ impl Engine {
             }
             Outcome::Planner(spec) => {
                 let mut avoid = self.asked.ruled_out_models();
-                avoid.extend(self.calling_back.iter().flat_map(|(_, ruled_out)| ruled_out.iter().filter(|pair| !avoid.contains(pair)).cloned()).collect::<Vec<_>>());
                 for (p, m) in self.runtime.unusable_pairs() {
                     let pair = format!("{p}:{m}");
                     if !avoid.contains(&pair) {

@@ -1,6 +1,5 @@
 //! A whole delegation: judge the brief, then run workers until one succeeds.
 
-
 use serde_json::Value;
 
 use kael_judgment::domain::want::ProviderWant;

@@ -17,6 +17,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_recipes_next_step_waits_for_the_workers_of_the_one_before),
     scenario!(a_check_runs_again_only_when_the_workers_fix_is_merged),
     scenario!(a_model_ruled_out_in_the_request_stays_out_when_the_work_is_collected),
+    scenario!(a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit),
     scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
     scenario!(workers_are_collected_after_the_daemon_was_switched_off),
@@ -538,6 +539,23 @@ fn a_model_ruled_out_in_the_request_stays_out_when_the_work_is_collected(w: &Wor
         if !config.contains("--avoid") || !config.contains("codex:") {
             fail!("codex is ruled out for the whole request, the {step} turn too:\n{config}");
         }
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit(w: &World) -> R {
+    w.add_planner()?;
+    w.add_codex()?;
+    std::fs::write(path_in(&w.pids, "planner-limit"), "")?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-limit")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("Don't use codex. swarm splitwork please\r")?;
+    p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("finished work is kept, but not merged yet", 40, "what becomes of the work")?;
+    if p.printed().contains("continuing on codex") || p.printed().contains("FAKE CODEX") {
+        fail!("codex was ruled out:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }

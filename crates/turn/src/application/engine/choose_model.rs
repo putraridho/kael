@@ -253,6 +253,9 @@ impl Engine {
             }
         };
         let (outcome, swarm) = self.plan_orchestration(prompt, signals, &decision, &input, base);
+        if let (true, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(why)) = (self.collects_work(), &outcome) {
+            return Err(NoRoute::Refused { why: format!("No model that is left can collect your workers' work: {why}.") });
+        }
         let team = self.team_score(signals, &decision, &outcome);
         let (spec, reason, mcp) = self.apply_orchestration(outcome, swarm, &decision, Some(&conversation));
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
