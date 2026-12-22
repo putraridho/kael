@@ -31,7 +31,7 @@ impl Workspace {
             .px(t.len(32.0))
             .pb(t.len(20.0))
             .gap(t.len(8.0));
-        dock.child(
+        dock.children(self.status_line(t, cx)).child(
             div()
                 .flex()
                 .flex_col()
