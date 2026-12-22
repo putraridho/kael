@@ -80,6 +80,10 @@ impl Hosted for Lazy {
         self.cell.get().map(|d| d.task_counts()).unwrap_or_default()
     }
 
+    fn keeps_work(&self) -> bool {
+        self.cell.get().is_some_and(|d| d.keeps_work())
+    }
+
     fn renew(&self, hello: &Hello) {
         self.replan(Plan { look_again: true, ..plan_of(hello) });
     }

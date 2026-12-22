@@ -85,6 +85,10 @@ case "$last" in
     emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE COLLECTED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0
     ;;
+  *'collect the finished work'*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
+    answer="FAKE MERGED BY HAND"
+    ;;
   *splitwork*)
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
     answer="FAKE HANDED OUT"

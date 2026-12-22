@@ -111,6 +111,10 @@ pub(super) struct Welcome {
 /// A delegator the daemon hosts: the API, and how much it still holds.
 pub(super) trait Hosted: DelegateApi + MailboxApi {
     fn counts(&self) -> TaskCounts;
+    /// Whether finished work is kept here that nobody has merged or discarded.
+    fn keeps_work(&self) -> bool {
+        false
+    }
     /// The conversation's next planner connected: take its plan (planner, avoided models).
     fn renew(&self, _hello: &Hello) {}
 }
@@ -217,11 +221,11 @@ impl Host {
         serve_lines(read, write, server, Ending::DropWaits).await;
     }
 
-    /// Whether `hello` comes from a conversation whose tasks this daemon still holds: it may
-    /// collect them though its own settings, keys or version have changed since.
+    /// Whether `hello` comes from a conversation whose work this daemon still holds: it may
+    /// collect it though its own settings, keys or version have changed since.
     fn holds_work_of(&self, hello: &Hello) -> bool {
         let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
-        lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default())
+        lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default() || h.keeps_work())
     }
 
     /// Whether `hello` may use this daemon.

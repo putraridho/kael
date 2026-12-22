@@ -109,6 +109,7 @@ impl Repl {
     /// collected yet; `None` when there are none.
     fn open_work(&self) -> Option<OpenWork> {
         let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
+        worker_tasks_file::note_cut_off(&state, &conversation);
         let tasks = worker_tasks_file::open_tasks(&state, &conversation)?;
         let (open, _) = self.open_workers();
         let parts: Vec<(String, bool)> = open

@@ -19,8 +19,8 @@ pub(super) enum Next {
     CallBack { planner: String, ended: usize, cut_off: bool },
     /// They ended, but cannot be collected now: say so, once.
     Held { ended: usize, why: CallBackBlocked },
-    /// Kael called their planner back often enough and they are still not collected: say so.
-    GivenUp { ended: usize },
+    /// Kael called their planner back often enough and it was never done: say this.
+    GivenUp(String),
     /// Their server is gone, and with it the ones that still ran: say so.
     Lost { running: usize },
 }
@@ -47,8 +47,12 @@ pub(super) fn left_behind(app: &mut App, conversation: Option<&str>) -> Option<S
     }
     (app.team, app.running_said, app.held_said) = (None, 0, false);
     let open = app.open_tasks.take()?;
-    let (n, state) = if open.running > 0 { (open.running, "still at work on") } else { (open.ended, "done with") };
-    Some(format!("{} {} {state} the conversation you left. Kael collects the work when you /resume it.", pieces(n), if n == 1 { "is" } else { "are" }))
+    let (n, state) = match (open.running, open.ended) {
+        (0, ended) => (ended, "finished work for"),
+        (1, _) => (1, "is still at work on"),
+        (running, _) => (running, "are still at work on"),
+    };
+    Some(format!("{} {state} the conversation you left. Kael collects the work when you /resume it.", pieces(n)))
 }
 
 /// Decide what to do about the open pieces, taking the call on when it is to be made. Called
@@ -76,15 +80,16 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
         Taken::Yes => Next::CallBack { planner: open.planner, ended: open.ended, cut_off: open.cut_off },
         Taken::NotNow => Next::Nothing,
         Taken::GivenUp if std::mem::replace(&mut app.held_said, true) => Next::Nothing,
-        Taken::GivenUp => Next::GivenUp { ended: open.ended },
+        Taken::GivenUp => Next::GivenUp(give_up(app, state, &conversation, open.ended, open.cut_off)),
     }
 }
 
 /// The turn that was to collect the pieces is over: what to tell the person when they are
 /// still not in (a limit, Esc, a planner that did not collect them). `app` has read them again.
 pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, answered: bool) -> Option<String> {
-    let tries = tasks::call_back_ended(state_dir?, app.conversation.as_deref()?);
-    let Some(ended) = app.open_tasks.as_ref().map(|open| if open.ready() { open.ended } else { 0 }) else {
+    let (state, conversation) = (state_dir?, app.conversation.clone()?);
+    let tries = tasks::call_back_ended(state, &conversation);
+    let Some((ended, cut_off)) = app.open_tasks.as_ref().map(|open| (if open.ready() { open.ended } else { 0 }, open.cut_off)) else {
         let unmerged = app.workers.iter().filter(|w| w.state == WorkerState::Done && w.away.is_none()).count();
         return (!answered && unmerged > 0).then(|| format!("Kael stopped before it had dealt with everything: {}", kept(unmerged)));
     };
@@ -93,21 +98,43 @@ pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, answered: bool
     }
     if tries.is_some_and(|tries| tries >= tasks::CALL_BACK_TRIES) {
         app.held_said = true;
-        return Some(given_up(ended));
+        return Some(give_up(app, state, &conversation, ended, cut_off));
+    }
+    if cut_off && tasks::unmerged(state, &conversation) == 0 {
+        return Some("Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on after your next message is answered.".into());
     }
     let whose = if ended == 1 { "worker's" } else { "workers'" };
     Some(format!("The {whose} finished work is kept, but not merged yet. Kael tries again after your next message is answered."))
 }
 
 fn kept(ended: usize) -> String {
-    let whose = if ended == 1 { "worker's" } else { "workers'" };
-    format!("{ended} {whose} finished work is kept, not merged. To merge it, send: swarm, collect the finished work")
+    format!("{} To merge it, send: {COLLECT_BY_HAND}", not_merged(ended))
 }
 
-/// What they read when Kael no longer tries to collect the pieces.
-pub(super) fn given_up(ended: usize) -> String {
-    format!("Kael could not collect it: {}", kept(ended))
+fn not_merged(ended: usize) -> String {
+    let whose = if ended == 1 { "worker's" } else { "workers'" };
+    format!("{ended} {whose} finished work is kept, not merged.")
 }
+
+/// What has a planner collect finished work that Kael left.
+const COLLECT_BY_HAND: &str = "swarm, collect the finished work";
+
+/// Kael no longer tries to collect the pieces: what they read then. Pieces whose results were
+/// handed over before Kael was closed (`cut_off`) are let go of: a worker's record says whether
+/// its work is merged, and nothing else is open.
+fn give_up(app: &mut App, state: &Path, conversation: &str, ended: usize, cut_off: bool) -> String {
+    if !cut_off {
+        return format!("Kael could not collect it: {}", kept(ended));
+    }
+    let unmerged = tasks::unmerged(state, conversation);
+    tasks::forget(state, conversation);
+    app.open_tasks = None;
+    if unmerged == 0 { NOTHING_TO_MERGE.into() } else { format!("Kael could not finish collecting it: {}", kept(unmerged)) }
+}
+
+/// What they read when no finished work waits any more and Kael never got to the end of the turn
+/// that collected it.
+const NOTHING_TO_MERGE: &str = "Nothing of your workers' is left to merge, but Kael was stopped before it had checked it all. Look at the changes before you rely on them.";
 
 /// A message of the person's was answered: a call that came to nothing before (a limit, Esc) may
 /// be made again.
@@ -175,15 +202,26 @@ fn pieces(n: usize) -> String {
     if n == 1 { "1 worker".into() } else { format!("{n} workers") }
 }
 
-/// What they read when they close Kael while workers run, or (`cut_off`) while it collects their
-/// work.
-pub(super) fn on_quit(app: &App, cut_off: bool) -> Option<String> {
-    if cut_off {
+/// What they read when they close Kael while workers run, when finished work waits, or
+/// (`cut_off`) while it collects their work.
+pub(super) fn on_quit(app: &App, state_dir: Option<&Path>, cut_off: bool) -> Option<String> {
+    let (state, conversation) = (state_dir?, app.conversation.as_deref()?);
+    let spent = tasks::tries(state, conversation) >= tasks::CALL_BACK_TRIES;
+    if cut_off && !spent {
         return Some("Kael had not finished collecting your workers' work. It goes on when you open this conversation again: kael -c".into());
     }
-    let open = app.open_tasks.as_ref().filter(|open| app.workers_outlive_turns && tasks::server_alive(open))?;
-    let (n, what) = if open.running > 0 { (open.running, "still working") } else { (open.ended, "finished") };
-    Some(format!("{} {} {what}. Kael collects the work when you open this conversation again: kael -c", pieces(n), if n == 1 { "is" } else { "are" }))
+    let open = app.open_tasks.as_ref();
+    let ended = if cut_off || open.is_some_and(|open| open.cut_off) { tasks::unmerged(state, conversation) } else { open.map_or(0, |open| open.ended) };
+    if cut_off || open.is_some_and(|open| open.running == 0) {
+        return Some(match (spent, ended) {
+            (true, 0) => NOTHING_TO_MERGE.into(),
+            (true, _) => format!("{} To merge it, open this conversation again (kael -c) and send: {COLLECT_BY_HAND}", not_merged(ended)),
+            (false, _) => format!("{} finished. Kael collects the work when you open this conversation again: kael -c", pieces(ended.max(1))),
+        });
+    }
+    let running = app.open_tasks.as_ref().filter(|open| app.workers_outlive_turns && tasks::server_alive(open))?.running;
+    let are = if running == 1 { "is" } else { "are" };
+    Some(format!("{} {are} still working. Kael collects the work when you open this conversation again: kael -c", pieces(running)))
 }
 
 /// What they read when the pieces have ended but cannot be collected yet.
@@ -247,7 +285,7 @@ mod tests {
         person_was_answered(&app, Some(&state));
         assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "nor forever, and that was said");
         app.held_said = false;
-        assert_eq!(next(&mut app, Some(&state), None), Next::GivenUp { ended: 2 }, "a conversation opened again says it once");
+        assert_eq!(next(&mut app, Some(&state), None), Next::GivenUp(last.clone()), "a conversation opened again says it once");
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -284,6 +322,45 @@ mod tests {
         read(&mut app, Some(&state));
         assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 1 });
         assert_eq!(next(&mut app, Some(&state), None), call(1));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn work_cut_off_for_the_last_time_is_let_go_of_with_what_is_true_of_it() {
+        let (mut app, state) = at("cut-off", 0, 0, ProcLiveness.me());
+        let cut_off = |app: &mut App| {
+            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), cut_off: true });
+            read(app, Some(&state));
+        };
+        cut_off(&mut app);
+        for _ in 0..2 {
+            assert_eq!(next(&mut app, Some(&state), None), Next::CallBack { planner: "claude:m".into(), ended: 2, cut_off: true });
+            assert!(call_ended(&mut app, Some(&state), false).unwrap().starts_with("Nothing is left to merge, but"));
+            person_was_answered(&app, Some(&state));
+        }
+        assert!(on_quit(&app, Some(&state), false).unwrap().contains("Kael collects the work when you open"));
+        assert!(matches!(next(&mut app, Some(&state), None), Next::CallBack { .. }));
+        assert_eq!(on_quit(&app, Some(&state), true).as_deref(), Some(NOTHING_TO_MERGE), "nothing goes on after the last try");
+        assert_eq!(call_ended(&mut app, Some(&state), false).as_deref(), Some(NOTHING_TO_MERGE));
+        read(&mut app, Some(&state));
+        assert_eq!((app.open_tasks.clone(), next(&mut app, Some(&state), None)), (None, Next::Nothing), "and it is said once");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn what_kael_gave_up_on_is_not_promised_when_they_quit() {
+        let (mut app, state) = at("quit", 0, 2, ProcLiveness.me());
+        assert_eq!(on_quit(&app, Some(&state), false).as_deref(), Some("2 workers finished. Kael collects the work when you open this conversation again: kael -c"));
+        for _ in 0..tasks::CALL_BACK_TRIES {
+            assert_eq!(next(&mut app, Some(&state), None), call(2));
+            call_ended(&mut app, Some(&state), false);
+            person_was_answered(&app, Some(&state));
+        }
+        let text = on_quit(&app, Some(&state), false).unwrap();
+        assert_eq!(text, "2 workers' finished work is kept, not merged. To merge it, open this conversation again (kael -c) and send: swarm, collect the finished work");
+        note(&state, 0, 0, 9, ProcLiveness.me());
+        read(&mut app, Some(&state));
+        assert_eq!(on_quit(&app, Some(&state), false), None);
         let _ = std::fs::remove_dir_all(&state);
     }
 

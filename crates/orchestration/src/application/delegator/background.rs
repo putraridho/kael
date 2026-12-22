@@ -13,8 +13,9 @@ use crate::domain::open_tasks::OpenTasks;
 const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task has been collected";
 
 /// The same for a planner that was called back, whose tasks may be gone with their server.
-const NOTHING_LEFT: &str = "every task has been collected. If one you handed out is missing here, its background process ended before it did: \
-tell the user, and do that piece again only if the request still needs it";
+const NOTHING_LEFT: &str = "every task has been collected, and no finished worker's changes wait to be merged: what was handed out is merged, was \
+discarded, or was lost with its background process. Look at the working tree to see which, tell the user, and do a piece again only if it is missing \
+there and the request still needs it";
 
 /// What a planner that waits is told to do about the tasks that still run.
 const WAIT_AGAIN: &str = "Call wait again to collect them.";
@@ -145,7 +146,7 @@ impl Delegator {
     pub async fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
         match self.wait_for(ids, timeout, any).await? {
             Some(wanted) => Ok(self.collect(wanted, timeout, WAIT_AGAIN).await),
-            None => Ok(NOTHING_TO_WAIT_FOR.into()),
+            None => Ok(self.nothing_open(NOTHING_TO_WAIT_FOR)),
         }
     }
 
@@ -153,7 +154,7 @@ impl Delegator {
     /// while it waits (its planner left) takes nothing, and one dropped while the results
     /// are collected cannot stop a worker's patch halfway onto the main tree.
     pub async fn wait_detached(self: Arc<Self>, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
-        let Some(wanted) = self.wait_for(ids, timeout, any).await? else { return Ok(NOTHING_TO_WAIT_FOR.into()) };
+        let Some(wanted) = self.wait_for(ids, timeout, any).await? else { return Ok(self.nothing_open(NOTHING_TO_WAIT_FOR)) };
         tokio::spawn(async move { self.collect(wanted, timeout, WAIT_AGAIN).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
     }
 
@@ -163,24 +164,39 @@ impl Delegator {
     pub async fn collect_ended(self: &Arc<Self>, ids: Option<Vec<String>>) -> Result<String, String> {
         let wanted = self.wanted_tasks(ids)?;
         if wanted.is_empty() {
-            self.note_tasks();
-            return Ok(self.kept_for_review().unwrap_or_else(|| NOTHING_LEFT.into()));
+            return Ok(self.nothing_open(NOTHING_LEFT));
         }
         let me = Arc::clone(self);
-        tokio::spawn(async move { me.collect(wanted, None, END_YOUR_TURN).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
+        let collected = tokio::spawn(async move { me.collect(wanted, None, END_YOUR_TURN).await }).await.map_err(|e| format!("collecting the results failed: {e}"))?;
+        let earlier = if self.task_counts() == TaskCounts::default() { self.kept_for_review(&collected) } else { None };
+        Ok(earlier.map_or(collected.clone(), |earlier| format!("{collected}\n\n{earlier}")))
+    }
+
+    /// The answer when no task is left to collect: the finished work that is still kept, or
+    /// `nothing`.
+    fn nothing_open(&self, nothing: &str) -> String {
+        self.note_tasks();
+        self.kept_for_review("").unwrap_or_else(|| nothing.into())
+    }
+
+    /// Whether finished work waits here for a `merge` or a `discard`, its task collected or not.
+    pub fn keeps_work(&self) -> bool {
+        lock(&self.live).values().any(|w| !w.running && w.path.is_some())
     }
 
     /// The finished workers no task stands for any more, whose changes are still kept: their
-    /// server ended before their work was collected, or the person stopped the rest.
-    fn kept_for_review(&self) -> Option<String> {
+    /// server ended before their work was collected, Kael was closed while it was, or the person
+    /// stopped the rest. Without those that `reported` names.
+    fn kept_for_review(&self, reported: &str) -> Option<String> {
+        let named: std::collections::HashSet<&str> = reported.split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c))).collect();
         let kept: Vec<String> = lock(&self.live)
             .iter()
-            .filter(|(_, w)| !w.running && w.path.is_some())
+            .filter(|(id, w)| !w.running && w.path.is_some() && !named.contains(id.as_str()))
             .map(|(id, w)| if w.part.title.is_empty() { format!("- {id}") } else { format!("- {id}: {}", w.part.title) })
             .collect();
         (!kept.is_empty()).then(|| {
             format!(
-                "No task is left to collect, but these workers finished and their changes are kept, not merged, and may not have been tested. \
+                "No task is left for these workers, but they finished and their changes are kept, not merged, and may not have been tested. \
                  Read each with show_diff, then merge or discard it:\n{}",
                 kept.join("\n")
             )
@@ -274,11 +290,12 @@ impl Delegator {
         blocks.join("\n\n")
     }
 
-    /// The task numbers `ids` names, each once, or every uncollected task when `None`.
+    /// The task numbers `ids` names, each once, or every uncollected task when `None`. None when
+    /// no task is left and finished work is still kept: that is what the caller then hears of.
     pub(super) fn wanted_tasks(&self, ids: Option<Vec<String>>) -> Result<Vec<u64>, String> {
         self.stop_if_asked();
         let tasks = lock(&self.tasks);
-        let Some(ids) = ids else { return Ok(tasks.keys().copied().collect()) };
+        let Some(ids) = ids.filter(|_| !tasks.is_empty() || !self.keeps_work()) else { return Ok(tasks.keys().copied().collect()) };
         if ids.is_empty() {
             return Err("`task_ids` is empty: name the tasks, or leave it out to wait for every task".into());
         }

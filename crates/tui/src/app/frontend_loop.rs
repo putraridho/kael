@@ -222,7 +222,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 match call_back::next(&mut app, state_dir.as_deref(), blocked) {
                     call_back::Next::Nothing => {}
                     call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, why), style),
-                    call_back::Next::GivenUp { ended } => say(&mut screen, &mut app, &call_back::given_up(ended), style),
+                    call_back::Next::GivenUp(text) => say(&mut screen, &mut app, &text, style),
                     call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
                     call_back::Next::CallBack { planner, ended, cut_off } => {
                         say(&mut screen, &mut app, &call_back::collecting(ended, cut_off), style);
@@ -415,7 +415,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         drop(events);
         keys_off();
     }
-    if let Some(text) = call_back::on_quit(&app, cut_off) {
+    if let Some(text) = call_back::on_quit(&app, state_dir.as_deref(), cut_off) {
         eprintln!("  {text}");
     }
     if let Some((mut repl, _)) = idle {

@@ -240,5 +240,10 @@ async fn stopping_everything_ends_the_running_workers_and_collects_nothing() {
     assert!(wt.applied.lock().unwrap().is_empty());
     let next = d.start(brief("three"));
     ended(&d, &next).await;
-    assert!(d.collect_ended(None).await.unwrap().contains(&format!("task {next}")), "new pieces run as ever");
+    let both = d.collect_ended(None).await.unwrap();
+    assert!(both.contains(&format!("task {next}")), "new pieces run as ever: {both}");
+    assert_eq!(both.matches("\n- w").count(), 1, "and the earlier one is still named, the new one once: {both}");
+    for wait in [d.wait(None, None, false).await, d.wait(Some(vec!["t1".into()]), None, false).await] {
+        assert!(wait.unwrap().contains("their changes are kept"), "a planner that waits hears of them too");
+    }
 }

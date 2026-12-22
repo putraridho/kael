@@ -10,16 +10,21 @@ use serde_json::{json, Value};
 use crate::application::ports::Liveness;
 use crate::domain::open_tasks::OpenTasks;
 use crate::domain::worker::Owner;
-use crate::infrastructure::worker_file::conversation_file_name;
+use crate::infrastructure::worker_file::{conversation_file_name, Store};
 
 fn file(workers: &Path, conversation: &str, ext: &str) -> PathBuf {
     workers.join("tasks").join(format!("{}.{ext}", conversation_file_name(conversation)))
 }
 
-/// Write `tasks` down under the `workers` folder, or take the file away when there are none.
+/// Write `tasks` down under the `workers` folder, or take the file away when there are none. A
+/// server that has none says nothing of the ones that another live server still holds.
 pub(crate) fn note(workers: &Path, conversation: &str, tasks: &OpenTasks) {
     let path = file(workers, conversation, "json");
     if tasks.running == 0 && tasks.ended == 0 {
+        let held = std::fs::read_to_string(&path).ok().and_then(|text| parse(&text));
+        if held.is_some_and(|held| !held.cut_off && held.server != tasks.server && server_alive(&held)) {
+            return;
+        }
         let _ = std::fs::remove_file(path);
         if !claim_of(workers, conversation).is_some_and(|c| c.calling) {
             let _ = std::fs::remove_file(file(workers, conversation, "called"));
@@ -160,8 +165,9 @@ pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -
     .unwrap_or(Taken::NotNow)
 }
 
-/// Kael was closed in the turn that collected `conversation`'s pieces, after their server handed
-/// the results over: note the pieces again, so their planner is called back to go on.
+/// Look whether Kael was closed in the turn that collected `conversation`'s pieces. The call is
+/// over then, and when their server had already handed the results over, the pieces are noted again,
+/// so their planner is called back to go on.
 pub fn note_cut_off(state_dir: &Path, conversation: &str) {
     use super::process_liveness::ProcLiveness;
     let workers = state_dir.join("workers");
@@ -169,12 +175,54 @@ pub fn note_cut_off(state_dir: &Path, conversation: &str) {
         return;
     }
     with_claim(state_dir, conversation, |claim| {
-        let cut_off = claim.filter(|c| c.calling && !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start }));
-        if let Some(c) = cut_off.filter(|_| !file(&workers, conversation, "json").exists()) {
-            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner, noted_ms: c.noted_ms, server: ProcLiveness.me(), cut_off: true });
+        let Some(c) = claim.filter(|c| c.calling && !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start })) else { return (None, ()) };
+        if !file(&workers, conversation, "json").exists() {
+            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner.clone(), noted_ms: c.noted_ms, server: ProcLiveness.me(), cut_off: true });
         }
+        (Some(Claim { calling: false, ..c }), ())
+    });
+}
+
+/// Let go of pieces that were being collected when Kael was closed: it will not go on with them.
+/// What is not merged of them stays in the worker list, for a planner's next `wait`.
+pub fn forget(state_dir: &Path, conversation: &str) {
+    let workers = state_dir.join("workers");
+    with_claim(state_dir, conversation, |_| {
+        let _ = std::fs::remove_file(file(&workers, conversation, "json"));
+        let _ = std::fs::remove_file(file(&workers, conversation, "called"));
         (None, ())
     });
+}
+
+/// The finished workers of `conversation` whose changes nobody has merged or discarded, by the
+/// server that has them.
+fn unmerged_by_owner(state_dir: &Path, conversation: &str) -> Vec<Option<Owner>> {
+    use crate::application::ports::Records as _;
+    let saved = Store { dir: state_dir.join("workers") }.load();
+    saved.into_iter().filter(|s| !s.running && s.conversation.as_deref() == Some(conversation)).map(|s| s.owner).collect()
+}
+
+/// How many finished workers of `conversation` have changes that nobody has merged or discarded.
+pub fn unmerged(state_dir: &Path, conversation: &str) -> usize {
+    unmerged_by_owner(state_dir, conversation).len()
+}
+
+/// The processes that may hold `conversation`'s open pieces, the likeliest first; none when it
+/// has no open pieces.
+pub(crate) fn holders(state_dir: &Path, conversation: &str) -> Vec<u32> {
+    let Some(open) = open_tasks(state_dir, conversation) else { return Vec::new() };
+    let mut pids = vec![open.server.pid];
+    for owner in unmerged_by_owner(state_dir, conversation).into_iter().flatten() {
+        if !pids.contains(&owner.pid) {
+            pids.push(owner.pid);
+        }
+    }
+    pids
+}
+
+/// How many times Kael has called the planner of `conversation`'s open pieces back.
+pub fn tries(state_dir: &Path, conversation: &str) -> u32 {
+    claim_of(&state_dir.join("workers"), conversation).map_or(0, |c| c.tries)
 }
 
 /// Whether Kael has stopped calling the planner back for `tasks` ([`Taken::GivenUp`]).
@@ -369,6 +417,14 @@ mod tests {
         assert_eq!(call_back_ended(&state, "a"), None);
         note_cut_off(&state, "a");
         assert_eq!(open_tasks(&state, "a"), None, "it is done");
+        assert_eq!(take_call_back(&state, "a", &tasks(0, 2, 5)), Taken::NotNow);
+        note(&workers, "a", &tasks(0, 2, 5));
+        assert_eq!(take_call_back(&state, "a", &tasks(0, 2, 5)), Taken::Yes);
+        with_claim(&state, "a", |claim| (claim.map(|c| Claim { pid: u32::MAX - 7, start: Some(1), ..c }), ()));
+        note_cut_off(&state, "a");
+        note(&workers, "a", &tasks(0, 0, 9));
+        note_cut_off(&state, "a");
+        assert_eq!(open_tasks(&state, "a"), None, "a turn of the person's collected them meanwhile");
         let _ = std::fs::remove_dir_all(&state);
     }
 

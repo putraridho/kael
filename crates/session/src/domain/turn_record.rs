@@ -28,9 +28,7 @@ impl TurnRecord {
     pub fn is_call_back(&self) -> bool {
         self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
     }
-}
 
-impl TurnRecord {
     /// What was asked, as a person reads it back: Kael's own request by its label.
     pub fn asked(&self) -> &str {
         if self.is_call_back() { CALL_BACK_LABEL } else { self.prompt.trim() }

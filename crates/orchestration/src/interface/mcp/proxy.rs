@@ -29,12 +29,17 @@ async fn reach(state: &Path, hello: &Hello) -> Option<Linked> {
     knock(read_address(state, &hello.env).filter(|a| a.version == VERSION)?, hello).await
 }
 
-/// Reach the daemon that still holds the tasks of `hello`'s conversation. It can be another
+/// Reach the daemon that still holds the open work of `hello`'s conversation. It can be another
 /// than the one its environment names: the settings, the keys, the version or the client that
 /// starts this server changed since the workers did, or the daemon is off by now.
 pub(super) async fn reach_holder(state: &Path, hello: &Hello) -> Option<Linked> {
-    let open = worker_tasks_file::open_tasks(state, hello.conversation.as_deref()?)?;
-    knock(address_of(state, open.server.pid)?, hello).await
+    for pid in worker_tasks_file::holders(state, hello.conversation.as_deref()?) {
+        let Some(address) = address_of(state, pid) else { continue };
+        if let Some(linked) = knock(address, hello).await {
+            return Some(linked);
+        }
+    }
+    None
 }
 
 /// Connect to the daemon at `address` and say `hello` with its token.
@@ -52,8 +57,9 @@ async fn knock(address: Address, hello: &Hello) -> Option<Linked> {
     welcome.ok.then_some(Linked { read, write })
 }
 
-/// The daemon for `state` (first the one that holds the conversation's tasks), started with `start` when none of this build answers. `None`
-/// when it cannot be reached: the caller then runs the workers itself, as before.
+/// The daemon for `state`: first the one that holds the conversation's open work, then this
+/// build's, started with `start` when it does not answer. `None` when it cannot be reached: the
+/// caller then runs the workers itself, as before.
 pub(super) async fn connect(state: &Path, hello: &Hello, start: impl FnOnce() -> std::io::Result<()>) -> Option<Linked> {
     if let Some(linked) = reach_holder(state, hello).await {
         return Some(linked);
