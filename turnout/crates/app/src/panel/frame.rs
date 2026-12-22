@@ -362,7 +362,7 @@ impl Workspace {
         let p = &mut self.panel;
         p.keyed = p.list.is_focused(window) && window.last_input_was_keyboard();
         p.searching = p.field.read(cx).focus_handle(cx).is_focused(window);
-        if !p.list.is_focused(window) || p.pane().at.is_some() {
+        if !p.keyed || p.pane().at.is_some() {
             return;
         }
         let pane = p.pane_mut();

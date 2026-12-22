@@ -6,6 +6,7 @@ use turnout_core::domain::sidebar::keys::folder_above;
 use turnout_core::domain::sidebar::{ChatLine, Line, LineId};
 
 use super::{RowMenu, View};
+use crate::drafts::Slot;
 use crate::icon::Icon;
 use crate::theme::{Palette, Type};
 use crate::ui::{divider, menu, MenuRow};
@@ -18,6 +19,8 @@ pub(crate) enum Of {
     Chats(Vec<String>),
     /// A folder.
     Folder(String),
+    /// The unsent new chat of a folder.
+    Draft(String),
 }
 
 /// What a row of a menu does.
@@ -32,6 +35,7 @@ enum Act {
     New,
     Fold(bool),
     SelectAll,
+    Discard,
 }
 
 /// A row of a menu.
@@ -72,7 +76,7 @@ impl Item {
             Act::Select | Act::SelectAll => Icon::Select,
             Act::Archive => Icon::Archive,
             Act::Restore => Icon::Rewind,
-            Act::Delete => Icon::Trash,
+            Act::Delete | Act::Discard => Icon::Trash,
             Act::New => Icon::Plus,
             Act::Fold(true) => Icon::ChevronDown,
             Act::Fold(false) => Icon::ChevronRight,
@@ -152,10 +156,22 @@ impl Workspace {
 
     /// Opens the menu of the chat on `line` at `at`: the picked chats' when it is one of them.
     pub(super) fn chat_menu(&mut self, line: &LineId, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let p = &mut self.panel;
         let LineId::Chat(key) = line else {
+            let draft = p.pane().lines.iter().filter_map(Line::chat);
+            let draft = draft.filter(|c| c.draft && c.id == *line).map(|c| &c.folder);
+            if let Some(folder) = draft.cloned().next() {
+                p.menu = Some(RowMenu {
+                    of: Of::Draft(folder),
+                    at,
+                    line: line.clone(),
+                    on: None,
+                });
+                self.menu = None;
+                cx.notify();
+            }
             return;
         };
-        let p = &mut self.panel;
         let keys = if p.picked.has(key) {
             p.picked.keys().to_vec()
         } else {
@@ -231,6 +247,7 @@ impl Workspace {
                 chat_items(&refs, busy, p.view == View::Archived)
             }
             Some(Of::Folder(folder)) => folder_items(!p.fold.closed.contains(folder)),
+            Some(Of::Draft(_)) => vec![Item::new(Act::Discard, "Discard the draft")],
             None => Vec::new(),
         }
     }
@@ -258,7 +275,7 @@ impl Workspace {
         let at = placed(open.at, (width, height), (vp.width, vp.height));
         let mut list = menu(t).w(width);
         for (i, item) in items.into_iter().enumerate() {
-            let red = item.act == Act::Delete && item.why_not.is_none();
+            let red = matches!(item.act, Act::Delete | Act::Discard) && item.why_not.is_none();
             let mut row = MenuRow::new(("row-menu", i), item.label.clone())
                 .lead(item.icon().view(
                     t.icon(),
@@ -330,8 +347,12 @@ impl Workspace {
                 Act::Archive => self.archive_chats(&keys, cx),
                 Act::Restore => self.restore_chats(&keys, cx),
                 Act::Delete => self.ask_delete(&keys, window, cx),
-                Act::New | Act::Fold(_) | Act::SelectAll => {}
+                _ => {}
             },
+            Of::Draft(folder) => {
+                self.drafts.take(&Slot::New(folder));
+                self.panel.changed_by_hand();
+            }
             Of::Folder(folder) => match item.act {
                 Act::New => self.new_chat_in(&folder, cx),
                 Act::Fold(open) => self.fold_folder(&folder, open, cx),

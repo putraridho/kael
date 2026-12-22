@@ -185,7 +185,7 @@ impl Workspace {
                     .child(age(now_ms().saturating_sub(chat.when_ms)))
                     .into_any_element(),
             };
-            let has_menu = chat.key.is_some() && !going;
+            let has_menu = (chat.key.is_some() || chat.draft) && !going;
             let shown = (keyed || menu_open) && has_menu;
             div()
                 .child(

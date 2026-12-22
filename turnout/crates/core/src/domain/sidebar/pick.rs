@@ -5,8 +5,11 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Picked {
     keys: Vec<String>,
-    /// Where a Shift-click counts from.
+    /// Where Shift counts from.
     from: Option<String>,
+    /// The ones picked when that was set: what Shift reaches comes on top of them, and goes again
+    /// when it reaches less far.
+    base: Vec<String>,
 }
 
 impl Picked {
@@ -37,7 +40,20 @@ impl Picked {
         } else {
             self.keys.push(key.to_owned());
         }
+        self.count_from(key);
+    }
+
+    /// Shift counts from `key` on, with the ones picked now kept whatever it reaches.
+    fn count_from(&mut self, key: &str) {
         self.from = Some(key.to_owned());
+        self.base.clone_from(&self.keys);
+    }
+
+    /// Has Shift count from `key`, picked or not, unless some are picked already.
+    pub fn begin(&mut self, key: &str) {
+        if self.keys.is_empty() {
+            self.count_from(key);
+        }
     }
 
     /// Picks every chat of `shown` (the keys in the order they show) from the last one flipped,
@@ -47,19 +63,20 @@ impl Picked {
         let Some(to) = at(key) else {
             return;
         };
-        let from = self
+        let start = self
             .from
             .as_deref()
             .and_then(at)
             .or_else(|| open.and_then(at))
             .unwrap_or(to);
-        for k in &shown[from.min(to)..=from.max(to)] {
+        if self.from.as_deref() != Some(shown[start]) {
+            self.count_from(shown[start]);
+        }
+        self.keys.clone_from(&self.base);
+        for k in &shown[start.min(to)..=start.max(to)] {
             if !self.has(k) {
                 self.keys.push((*k).to_owned());
             }
-        }
-        if self.from.is_none() {
-            self.from = shown.get(from).map(|k| (*k).to_owned());
         }
     }
 
@@ -71,11 +88,14 @@ impl Picked {
                 self.keys.push(k.to_owned());
             }
         }
+        self.from = None;
+        self.base.clone_from(&self.keys);
     }
 
     /// Lets go of the ones that are no longer there.
     pub fn retain(&mut self, there: impl Fn(&str) -> bool) {
         self.keys.retain(|k| there(k));
+        self.base.retain(|k| there(k));
         if self.from.as_deref().is_some_and(|k| !there(k)) {
             self.from = None;
         }
@@ -112,8 +132,11 @@ mod tests {
         p.reach(&SHOWN, None, "e");
         assert_eq!(p.keys(), ["c", "d", "e"]);
         p.reach(&SHOWN, None, "b");
-        assert_eq!(p.keys(), ["c", "d", "e", "b"], "still from the one flipped");
-        assert_eq!(p.len(), 4);
+        assert_eq!(p.keys(), ["c", "b"], "from the one flipped, and no further");
+        assert_eq!(p.len(), 2);
+        p.flip("e");
+        p.reach(&SHOWN, None, "d");
+        assert_eq!(p.keys(), ["c", "b", "e", "d"], "the ones before stay");
     }
 
     #[test]
@@ -126,6 +149,18 @@ mod tests {
         assert_eq!(p.keys(), ["d"]);
         p.reach(&SHOWN, None, "zz");
         assert_eq!(p.keys(), ["d"], "one that isn't shown reaches nothing");
+    }
+
+    #[test]
+    fn with_the_arrows_shift_starts_on_the_line_the_keyboard_is_on() {
+        let mut p = Picked::default();
+        p.begin("c");
+        assert!(p.is_empty());
+        p.reach(&SHOWN, Some("a"), "b");
+        assert_eq!(p.keys(), ["b", "c"]);
+        p.begin("e");
+        p.reach(&SHOWN, None, "c");
+        assert_eq!(p.keys(), ["c"], "back where it began");
     }
 
     #[test]

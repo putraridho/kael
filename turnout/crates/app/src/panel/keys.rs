@@ -93,6 +93,9 @@ impl Workspace {
             if m.modified() && !only_shift {
                 return false;
             }
+            if let (true, Some(LineId::Chat(key))) = (only_shift, self.panel.pane().at.clone()) {
+                self.panel.picked.begin(&key);
+            }
             let pane = self.panel.pane_mut();
             pane.at = keys::step(&pane.lines, pane.at.as_ref(), go);
             pane.reveal.clone_from(&pane.at);
