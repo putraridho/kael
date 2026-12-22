@@ -15,6 +15,19 @@ use crate::domain::outcomes::Outcomes;
 use crate::domain::verify_mode::VerifyMode;
 use super::Engine;
 
+/// Why a planner cannot be called back to collect its workers' results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallBackBlocked {
+    /// Nothing may merge in plan mode.
+    PlanMode,
+    /// Routing is off, so no turn plans.
+    RoutingOff,
+    /// Every turn goes to an uncensored model, which plans nothing.
+    Uncensored,
+    /// `kael-delegate-mcp` is not installed beside Kael.
+    NoTool,
+}
+
 impl Engine {
     /// The project's places for judging grants: its folder, the home and temp folders, and
     /// the disk they are on.
@@ -188,10 +201,19 @@ impl Engine {
         }
     }
 
-    /// Whether a planner could be called back now: not in plan mode, where nothing may merge, nor
-    /// while routing is off or turns go to an uncensored model, which plan nothing.
-    pub fn can_call_back(&self) -> bool {
-        self.enabled && self.may_swarm() && self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some())
+    /// Why no planner can be called back now; `None` when one can.
+    pub fn call_back_blocked(&self) -> Option<CallBackBlocked> {
+        if self.mode == kael_approval::domain::mode::Mode::Plan {
+            Some(CallBackBlocked::PlanMode)
+        } else if !self.enabled {
+            Some(CallBackBlocked::RoutingOff)
+        } else if !self.may_swarm() {
+            Some(CallBackBlocked::Uncensored)
+        } else if self.orch_setup.as_ref().is_none_or(|s| s.bin.is_none()) {
+            Some(CallBackBlocked::NoTool)
+        } else {
+            None
+        }
     }
 
     /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who

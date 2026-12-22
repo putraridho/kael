@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use kael_orchestration::infrastructure::worker_tasks_file as tasks;
+use kael_turn::application::engine::CallBackBlocked;
 
 use crate::app::screen_state::{App, TeamSpan};
 
@@ -15,11 +16,10 @@ pub(super) enum Next {
     Nothing,
     /// Give this planner (`provider:model`) a turn to collect them.
     CallBack { planner: String, ended: usize },
-    /// They ended, but nothing may merge now (plan mode, routing off): say so, once.
-    Held(usize),
-    /// Their server is gone, and with it what still ran: say so, once. The work of the
-    /// `ended` ones is kept.
-    Lost { ended: usize },
+    /// They ended, but cannot be collected now: say so, once.
+    Held { ended: usize, why: CallBackBlocked },
+    /// Their server is gone, and with it the ones that still ran: say so.
+    Lost { running: usize },
 }
 
 /// Read the open pieces of the app's conversation again.
@@ -44,26 +44,44 @@ pub(super) fn left_behind(app: &mut App, conversation: Option<&str>) -> Option<S
 
 /// Decide what to do about the open pieces, taking the call on when it is to be made. Called
 /// between turns, with nothing queued: what the person typed goes first.
-pub(super) fn next(app: &mut App, state_dir: Option<&Path>, can_call_back: bool) -> Next {
+pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<CallBackBlocked>) -> Next {
     let (Some(state), Some(conversation), Some(open)) = (state_dir, app.conversation.clone(), app.open_tasks.clone()) else { return Next::Nothing };
-    if !tasks::server_alive(&open) {
-        tasks::forget(state, &conversation);
-        app.open_tasks = None;
-        app.team = None;
-        return Next::Lost { ended: open.ended };
+    if open.running > 0 {
+        if tasks::server_alive(&open) {
+            return Next::Nothing;
+        }
+        tasks::server_gone(state, &conversation, &open);
+        read(app, state_dir);
+        if app.open_tasks.is_none() {
+            app.team = None;
+        }
+        return Next::Lost { running: open.running };
     }
     if !open.ready() {
         return Next::Nothing;
     }
-    if !can_call_back {
-        return if std::mem::replace(&mut app.held_said, true) { Next::Nothing } else { Next::Held(open.ended) };
+    if let Some(why) = blocked {
+        return if std::mem::replace(&mut app.held_said, true) { Next::Nothing } else { Next::Held { ended: open.ended, why } };
     }
     if tasks::take_call_back(state, &conversation, &open) { Next::CallBack { planner: open.planner, ended: open.ended } } else { Next::Nothing }
 }
 
-/// A turn of the person's ended: a call that came to nothing before (a limit, Esc) may be made
-/// again.
-pub(super) fn person_had_a_turn(app: &App, state_dir: Option<&Path>) {
+/// The turn that was to collect the pieces is over: what to tell the person when they are
+/// still not collected (a limit, Esc, a planner that did not). `app` has read them again.
+pub(super) fn call_ended(app: &App, state_dir: Option<&Path>) -> Option<String> {
+    let tries = tasks::call_back_ended(state_dir?, app.conversation.as_deref()?)?;
+    let open = app.open_tasks.as_ref().filter(|open| open.ready())?;
+    let kept = if open.ended == 1 { "The worker's finished work is kept, but not merged yet." } else { "The workers' finished work is kept, but not merged yet." };
+    Some(if tries < tasks::CALL_BACK_TRIES {
+        format!("{kept} Kael tries again after your next message is answered.")
+    } else {
+        format!("{kept} Kael tried {tries} times and leaves it now. To try again, send: swarm, collect the finished work")
+    })
+}
+
+/// A message of the person's was answered: a call that came to nothing before (a limit, Esc) may
+/// be made again.
+pub(super) fn person_was_answered(app: &App, state_dir: Option<&Path>) {
     if let (Some(state), Some(conversation)) = (state_dir, app.conversation.as_deref()) {
         tasks::allow_again(state, conversation);
     }
@@ -99,6 +117,7 @@ pub(super) fn collecting(ended: usize) -> String {
 /// Stop every worker of the conversation: what to tell the person, and whether it was done.
 pub(super) fn stop(app: &mut App, state_dir: Option<&Path>) -> (String, bool) {
     let running = app.running_workers();
+    let ended = app.open_tasks.as_ref().map_or(0, |open| open.ended);
     let asked = match (state_dir, app.conversation.as_deref()) {
         (Some(state), Some(conversation)) => tasks::stop(state, conversation).map_err(|e| e.to_string()),
         _ => Err("this conversation keeps no state".into()),
@@ -109,7 +128,12 @@ pub(super) fn stop(app: &mut App, state_dir: Option<&Path>) -> (String, bool) {
     app.open_tasks = None;
     app.team = None;
     app.running_said = 0;
-    (format!("Stopped {}. Nothing of theirs was merged.", pieces(running)), true)
+    let kept = match ended {
+        0 => " Nothing of theirs was merged.".into(),
+        1 => " 1 had finished: its work is kept, not merged. To merge it, send: swarm, collect the finished work".into(),
+        n => format!(" {n} had finished: their work is kept, not merged. To merge it, send: swarm, collect the finished work"),
+    };
+    (format!("Stopped {}.{kept}", pieces(running)), true)
 }
 
 fn pieces(n: usize) -> String {
@@ -117,23 +141,19 @@ fn pieces(n: usize) -> String {
 }
 
 /// What they read when the pieces have ended but cannot be collected yet.
-pub(super) fn held(ended: usize, plan_mode: bool) -> String {
-    let done = pieces(ended);
-    if plan_mode {
-        format!("{done} finished. Nothing merges in plan mode: Kael collects the work once you leave it (shift-tab).")
-    } else {
-        format!("{done} finished. Kael collects the work once routing is on again.")
-    }
+pub(super) fn held(ended: usize, why: CallBackBlocked) -> String {
+    let when = match why {
+        CallBackBlocked::PlanMode => "Nothing merges in plan mode: Kael collects the work once you leave it (shift-tab).",
+        CallBackBlocked::RoutingOff => "Kael collects the work once routing is on again (/provider auto).",
+        CallBackBlocked::Uncensored => "Kael collects the work once your messages no longer go to an uncensored model.",
+        CallBackBlocked::NoTool => "Kael cannot collect the work: kael-delegate-mcp is missing beside it. Reinstall Kael, then it does.",
+    };
+    format!("{} finished. {when}", pieces(ended))
 }
 
 /// What they read when the server that ran the workers is gone.
-pub(super) fn lost(ended: usize) -> String {
-    let gone = "the workers' background process is gone";
-    if ended == 0 {
-        format!("{gone}, so they stopped before they finished. Ask again to go on.")
-    } else {
-        format!("{gone} before their work was collected. What {} finished is kept: ask Kael to merge it, or see /agents.", pieces(ended))
-    }
+pub(super) fn lost(running: usize) -> String {
+    format!("The background process of your workers ended before {} finished, so that work is lost. Ask again for what is missing.", pieces(running))
 }
 
 #[cfg(test)]
@@ -158,34 +178,70 @@ mod tests {
         Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server });
     }
 
+    fn call(ended: usize) -> Next {
+        Next::CallBack { planner: "claude:m".into(), ended }
+    }
+
     #[test]
     fn the_planner_is_called_back_once_when_every_worker_ended() {
         let (mut app, state) = at("once", 1, 1, ProcLiveness.me());
-        assert_eq!(next(&mut app, Some(&state), true), Next::Nothing, "one still runs");
+        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "one still runs");
         note(&state, 0, 2, 2, ProcLiveness.me());
         read(&mut app, Some(&state));
-        assert_eq!(next(&mut app, Some(&state), true), Next::CallBack { planner: "claude:m".into(), ended: 2 });
-        assert_eq!(next(&mut app, Some(&state), true), Next::Nothing, "a call that came to nothing is not repeated by itself");
-        person_had_a_turn(&app, Some(&state));
-        assert_eq!(next(&mut app, Some(&state), true), Next::CallBack { planner: "claude:m".into(), ended: 2 });
+        assert_eq!(next(&mut app, Some(&state), None), call(2));
+        assert_eq!(call_ended(&app, Some(&state)).as_deref(), Some("The workers' finished work is kept, but not merged yet. Kael tries again after your next message is answered."));
+        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "a call that came to nothing is not repeated by itself");
+        for _ in 0..2 {
+            person_was_answered(&app, Some(&state));
+            assert_eq!(next(&mut app, Some(&state), None), call(2));
+            assert!(call_ended(&app, Some(&state)).is_some());
+        }
+        person_was_answered(&app, Some(&state));
+        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "nor forever");
         let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
-    fn finished_work_waits_while_nothing_may_merge_and_that_is_said_once() {
-        let (mut app, state) = at("held", 0, 2, ProcLiveness.me());
-        assert_eq!(next(&mut app, Some(&state), false), Next::Held(2));
-        assert_eq!(next(&mut app, Some(&state), false), Next::Nothing);
-        assert_eq!(next(&mut app, Some(&state), true), Next::CallBack { planner: "claude:m".into(), ended: 2 });
-        let _ = std::fs::remove_dir_all(&state);
-    }
-
-    #[test]
-    fn workers_whose_server_is_gone_are_said_to_be_lost_once() {
-        let (mut app, state) = at("lost", 2, 0, Owner { pid: u32::MAX - 7, start: Some(1) });
-        assert_eq!(next(&mut app, Some(&state), true), Next::Lost { ended: 0 });
+    fn a_call_that_collected_them_says_nothing_more() {
+        let (mut app, state) = at("collected", 0, 1, ProcLiveness.me());
+        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        note(&state, 0, 0, 3, ProcLiveness.me());
         read(&mut app, Some(&state));
-        assert_eq!(next(&mut app, Some(&state), true), Next::Nothing);
+        assert_eq!(call_ended(&app, Some(&state)), None);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn finished_work_waits_while_it_cannot_be_collected_and_that_is_said_once() {
+        let (mut app, state) = at("held", 0, 2, ProcLiveness.me());
+        let plan = Some(CallBackBlocked::PlanMode);
+        assert_eq!(next(&mut app, Some(&state), plan), Next::Held { ended: 2, why: CallBackBlocked::PlanMode });
+        assert_eq!(next(&mut app, Some(&state), plan), Next::Nothing);
+        assert_eq!(next(&mut app, Some(&state), None), call(2));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_dead_server_loses_what_ran_and_what_finished_is_still_collected() {
+        let gone = Owner { pid: u32::MAX - 7, start: Some(1) };
+        let (mut app, state) = at("lost", 2, 0, gone.clone());
+        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 2 });
+        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing);
+        note(&state, 1, 1, 5, gone);
+        read(&mut app, Some(&state));
+        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 1 });
+        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn stopping_says_what_becomes_of_finished_work() {
+        let (mut app, state) = at("stop", 2, 0, ProcLiveness.me());
+        assert_eq!(stop(&mut app, Some(&state)), ("Stopped 2 workers. Nothing of theirs was merged.".into(), true));
+        read(&mut app, Some(&state));
+        assert_eq!(app.open_tasks, None);
+        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me() });
+        assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 had finished: its work is kept, not merged."));
         let _ = std::fs::remove_dir_all(&state);
     }
 

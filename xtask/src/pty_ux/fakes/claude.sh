@@ -73,8 +73,16 @@ case "$prompt" in
 esac
 case "$last" in
   *'Every task you handed to workers has ended'*)
+    if [ -s "$FAKE_PIDS/planner-fails" ]; then
+      left=$(cat "$FAKE_PIDS/planner-fails")
+      printf '%s' "${left#x}" > "$FAKE_PIDS/planner-fails"
+      emit '{"type":"result","subtype":"error","is_error":true,"result":"segmentation fault"}'
+      exit 0
+    fi
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
-    answer="FAKE COLLECTED"
+    emit '{"type":"assistant","message":{"content":[{"type":"text","text":"FAKE COLLECTED"}]}}'
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE COLLECTED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
     ;;
   *splitwork*)
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out

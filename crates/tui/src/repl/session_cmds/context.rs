@@ -83,7 +83,7 @@ impl Repl {
         }
         let turns = self.log.turns().len();
         let waiting = std::mem::take(&mut self.carry);
-        self.fresh_session();
+        self.continued_session();
         self.carry.push(compact_note(&report.text));
         self.carry.extend(waiting);
         let noun = if turns == 1 { "turn" } else { "turns" };

@@ -61,6 +61,9 @@ pub(super) struct Server {
     /// Kael calls this planner back when its workers have ended, so `wait` never holds its
     /// turn: it collects what has ended.
     pub(super) called_back: bool,
+    /// Kael's settings, keys or version changed since these workers started: this planner may
+    /// collect them, and starts none that would run with the old ones.
+    pub(super) only_collects: bool,
 }
 
 /// One line in, at most one line out. A notification (no `id`) never gets a reply.

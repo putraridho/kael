@@ -12,6 +12,10 @@ use crate::domain::open_tasks::OpenTasks;
 /// What [`Delegator::wait`] says when nothing is left to collect.
 const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task has been collected";
 
+/// The same for a planner that was called back, whose tasks may be gone with their server.
+const NOTHING_LEFT: &str = "every task has been collected. If one you handed out is missing here, its background process ended before it did: \
+tell the user, and do that piece again only if the request still needs it";
+
 /// What a planner that waits is told to do about the tasks that still run.
 const WAIT_AGAIN: &str = "Call wait again to collect them.";
 /// The same for one that Kael calls back.
@@ -159,10 +163,28 @@ impl Delegator {
     pub async fn collect_ended(self: &Arc<Self>, ids: Option<Vec<String>>) -> Result<String, String> {
         let wanted = self.wanted_tasks(ids)?;
         if wanted.is_empty() {
-            return Ok(NOTHING_TO_WAIT_FOR.into());
+            self.note_tasks();
+            return Ok(self.kept_for_review().unwrap_or_else(|| NOTHING_LEFT.into()));
         }
         let me = Arc::clone(self);
         tokio::spawn(async move { me.collect(wanted, None, END_YOUR_TURN).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
+    }
+
+    /// The finished workers no task stands for any more, whose changes are still kept: their
+    /// server ended before their work was collected, or the person stopped the rest.
+    fn kept_for_review(&self) -> Option<String> {
+        let kept: Vec<String> = lock(&self.live)
+            .iter()
+            .filter(|(_, w)| !w.running && w.path.is_some())
+            .map(|(id, w)| if w.part.title.is_empty() { format!("- {id}") } else { format!("- {id}: {}", w.part.title) })
+            .collect();
+        (!kept.is_empty()).then(|| {
+            format!(
+                "No task is left to collect, but these workers finished and their changes are kept, not merged, and may not have been tested. \
+                 Read each with show_diff, then merge or discard it:\n{}",
+                kept.join("\n")
+            )
+        })
     }
 
     /// Wait as [`Self::wait`] says and take nothing: the tasks to collect, or `None` when

@@ -26,6 +26,15 @@ impl Engine {
         self.trial.new_session();
     }
 
+    /// `/compact`: a new session that carries on the running conversation, workers included.
+    pub fn continue_session(&mut self) {
+        let conversation = self.conversation_key();
+        self.new_session();
+        if let Some(conversation) = conversation {
+            self.sessions.carry_on(conversation);
+        }
+    }
+
     /// Point a test engine at a state folder after it was built.
     #[cfg(any(test, feature = "testing"))]
     pub fn set_state_dir(&mut self, dir: Option<std::path::PathBuf>) {
@@ -41,8 +50,12 @@ impl Engine {
     /// The key this conversation's workers carry, so each conversation lists and adopts only
     /// its own: its saved session's file name once saved, else the name its first save will
     /// take (`{started ms}-{pid}`, as [`kael_session::application::ports::SessionStore::new_session_file`] names it). `None`
-    /// before the conversation's first turn, and after `/new`.
+    /// before the conversation's first turn, and after `/new`. A compacted conversation keeps
+    /// the key it had: its workers go on, and it is still the same conversation to the person.
     pub fn conversation_key(&self) -> Option<String> {
+        if let Some(before) = self.sessions.carries_on() {
+            return Some(before.to_string());
+        }
         if let Some(stem) = self.session_file.as_deref().and_then(|p| p.file_stem()?.to_str()) {
             return Some(stem.to_string());
         }
@@ -85,7 +98,11 @@ impl Engine {
             sessions: self.sessions.clone(),
             current: self.routing.current.clone(),
         };
+        let conversation = self.session_file.is_some().then(|| self.conversation_key()).flatten();
         let at = self.session_store.save_session(&state, &path, &saved, self.session_rev)?;
+        if let Some(conversation) = conversation.filter(|_| at.key != path) {
+            self.sessions.carry_on(conversation);
+        }
         self.session_store.prune(&state, &self.dir, &at.key);
         self.session_file = Some(at.key);
         self.session_rev = Some(at.rev);

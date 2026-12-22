@@ -204,15 +204,24 @@ impl Host {
             Ok(Err(e)) => return refuse(&mut write, &e).await,
             Err(_) => return refuse(&mut write, "no hello in time").await,
         };
-        if let Err(e) = self.admit(&hello) {
-            return refuse(&mut write, &e).await;
-        }
+        let only_collects = match self.admit(&hello) {
+            Ok(()) => false,
+            Err(_) if self.holds_work_of(&hello) => true,
+            Err(e) => return refuse(&mut write, &e).await,
+        };
         if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
             return;
         }
         let hosted = self.hosted(&hello);
-        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role(), called_back: hello.called_back };
+        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role(), called_back: hello.called_back, only_collects };
         serve_lines(read, write, server, Ending::DropWaits).await;
+    }
+
+    /// Whether `hello` comes from a conversation whose tasks this daemon still holds: it may
+    /// collect them though its own settings, keys or version have changed since.
+    fn holds_work_of(&self, hello: &Hello) -> bool {
+        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default())
     }
 
     /// Whether `hello` may use this daemon.
@@ -282,6 +291,15 @@ fn lock_file(env: &str) -> String {
 pub fn read_address(state: &Path, env: &str) -> Option<Address> {
     let address: Address = serde_json::from_str(&std::fs::read_to_string(state.join(address_file(env))).ok()?).ok()?;
     (address.env == env).then_some(address)
+}
+
+/// The address of the daemon with this `pid`, whatever its environment and build.
+pub(super) fn address_of(state: &Path, pid: u32) -> Option<Address> {
+    let files = std::fs::read_dir(state).ok()?.flatten().filter(|f| {
+        let name = f.file_name();
+        name.to_str().is_some_and(|n| n.starts_with(ADDRESS_PREFIX) && n.ends_with(".json"))
+    });
+    files.filter_map(|f| serde_json::from_str::<Address>(&std::fs::read_to_string(f.path()).ok()?).ok()).find(|a| a.pid == pid)
 }
 
 /// Whether a variable changes how workers run: jev's own settings, and the keys, tokens,

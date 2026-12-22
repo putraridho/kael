@@ -90,6 +90,27 @@ async fn a_conversation_keeps_one_key_for_its_workers_across_saving_and_resuming
 }
 
 #[tokio::test]
+async fn a_compacted_conversation_keeps_its_workers_also_once_resumed() {
+    let (repo, state) = (Repo::new("compacted-key", false), StateDir::new("compacted-key"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    r.turn("first request", want(TaskType::Feature)).await;
+    let (key, first) = (r.engine.conversation_key().unwrap(), r.engine.session_path().unwrap().to_path_buf());
+    r.engine.continue_session();
+    assert_eq!(r.engine.sessions.turns(), 0, "a fresh session");
+    r.engine.now = Box::new(|| NOW + 60_000);
+    r.turn("second request", want(TaskType::Feature)).await;
+    assert_ne!(r.engine.session_path().unwrap(), first, "the full conversation stays saved as it was");
+    assert_eq!(r.engine.conversation_key().as_deref(), Some(key.as_str()));
+
+    let mut again = persisting(&repo, &state, &[Claude]);
+    again.engine.now = Box::new(|| NOW + 120_000);
+    again.engine.resume().unwrap();
+    assert_eq!(again.engine.conversation_key().as_deref(), Some(key.as_str()));
+    again.engine.new_session();
+    assert_eq!(again.engine.conversation_key(), None);
+}
+
+#[tokio::test]
 async fn a_saved_turn_keeps_when_it_was_asked_and_its_route_line() {
     let (repo, state) = (Repo::new("persist-shown", false), StateDir::new("persist-shown"));
     session_of(&repo, &state, &["first request"], NOW + 60_000).await;

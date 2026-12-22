@@ -216,14 +216,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     task = Some(started);
                 }
             } else if !app.quit_after_turn && app.waiting_since().is_none() {
-                let can = idle.as_ref().is_some_and(|(r, _)| r.engine.can_call_back());
-                match call_back::next(&mut app, state_dir.as_deref(), can) {
+                let blocked = idle.as_ref().and_then(|(r, _)| r.engine.call_back_blocked());
+                match call_back::next(&mut app, state_dir.as_deref(), blocked) {
                     call_back::Next::Nothing => {}
-                    call_back::Next::Held(ended) => {
-                        let text = call_back::held(ended, app.mode == kael_approval::domain::mode::Mode::Plan);
-                        say(&mut screen, &mut app, &text, style);
-                    },
-                    call_back::Next::Lost { ended } => say(&mut screen, &mut app, &call_back::lost(ended), style),
+                    call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, why), style),
+                    call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
                     call_back::Next::CallBack { planner, ended } => {
                         say(&mut screen, &mut app, &call_back::collecting(ended), style);
                         calling_back = true;
@@ -327,6 +324,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
             done = finished(&mut task) => {
                 let mut after = Vec::new();
+                while let Ok(msg) = rx.try_recv() {
+                    after.extend(app.on_front(msg));
+                }
                 match done {
                     Some((repl, stops, flow)) => {
                         let flow_code = match flow {
@@ -344,8 +344,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         call_back::read(&mut app, state_dir.as_deref());
                         let since = app.turn_started_ms.take();
                         let turn_ran = since.is_some();
-                        if !std::mem::take(&mut calling_back) && turn_ran {
-                            call_back::person_had_a_turn(&app, state_dir.as_deref());
+                        if std::mem::take(&mut calling_back) {
+                            after.extend(call_back::call_ended(&app, state_dir.as_deref()).map(|text| Action::Print(said(&text, style))));
+                        } else if turn_ran && repl.last_turn_answered() {
+                            call_back::person_was_answered(&app, state_dir.as_deref());
                         }
                         if turn_ran {
                             after.extend(call_back::left_running(&mut app).map(|text| Action::Print(said(&text, style))));

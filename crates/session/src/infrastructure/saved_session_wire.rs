@@ -85,6 +85,8 @@ fn is_zero(n: &u64) -> bool {
 /// Borrows the session, so saving copies no transcript.
 #[derive(Serialize)]
 struct SessionsWire<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carries_on: Option<&'a str>,
     ids: BTreeMap<&'a str, &'a str>,
     log: Vec<TurnWire<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +114,7 @@ struct SavedWire<'a> {
 /// The session for saving, every reply cut to `reply_cap` characters when there is one.
 fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<'_> {
     SessionsWire {
+        carries_on: sessions.carries_on(),
         ids: sessions.ids.iter().map(|(p, id)| (p.as_str(), id.as_str())).collect(),
         seen: sessions.seen.iter().map(|(p, n)| (p.as_str(), *n)).collect(),
         log: sessions
@@ -141,7 +144,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
 /// file gives a shorter session rather than an error.
 fn sessions_from_json(v: &Value) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
-    let mut out = Sessions::default();
+    let mut out = Sessions { carries_on: v.get("carries_on").and_then(Value::as_str).map(String::from), ..Sessions::default() };
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
         for e in entries {
             let text = |k: &str| e.get(k).and_then(Value::as_str);

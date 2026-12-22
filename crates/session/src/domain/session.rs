@@ -18,7 +18,10 @@ pub struct Sessions {
     pub( crate) seen: HashMap<ProviderId, usize>,
     pub( crate) log: Vec<TurnRecord>,
     /// What the session is called and where that came from (see [`SessionName`]).
-    pub( crate) name: Option<SessionName> }
+    pub( crate) name: Option<SessionName>,
+    /// The key of the conversation this session carries on, when it is not its own: a
+    /// compacted conversation is a new session, and its workers still belong to it.
+    pub( crate) carries_on: Option<String> }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -300,6 +303,15 @@ impl Sessions {
     pub fn moved(&mut self) {
         self.ids.clear();
         self.seen.clear();
+    }
+
+    /// The conversation this session carries on, when it is not its own (`/compact`).
+    pub fn carries_on(&self) -> Option<&str> {
+        self.carries_on.as_deref()
+    }
+
+    pub fn carry_on(&mut self, conversation: String) {
+        self.carries_on = Some(conversation);
     }
 
     pub fn reset(&mut self) {

@@ -31,8 +31,9 @@ pub(super) struct FakeApi {
     pub(super) undone: Mutex<Vec<String>>,
     /// What the daemon is told this delegator still holds.
     pub(super) counts: Mutex<crate::application::delegator::TaskCounts>,
-    /// The planner of every later connection that took this delegator over.
+    /// The tasks each `collect` asked for.
     pub(super) collected: Mutex<Vec<Option<Vec<String>>>>,
+    /// The planner of every later connection that took this delegator over.
     pub(super) renewed: Mutex<Vec<String>>,
     /// Every messaging call: which tool, who asked, and the rest.
     pub(super) mail: Mutex<Vec<(String, String, String)>>,
@@ -132,7 +133,7 @@ pub(super) fn rig() -> (Server, Arc<FakeApi>) {
 
 pub(super) fn rig_as(role: Role) -> (Server, Arc<FakeApi>) {
     let api = Arc::new(FakeApi::default());
-    (Server { api: api.clone(), mail: api.clone(), role, called_back: false }, api)
+    (Server { api: api.clone(), mail: api.clone(), role, called_back: false, only_collects: false }, api)
 }
 
 pub(super) async fn send(server: &Server, msg: Value) -> Value {

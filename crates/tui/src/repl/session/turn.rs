@@ -69,26 +69,42 @@ impl Repl {
     }
 
     /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
-    /// goes back to `planner` (`provider:model`), with nothing of the person's in it.
+    /// goes back to `planner` (`provider:model`), with nothing of the person's in it. The notes
+    /// waiting for their next message (a `!command`'s output) wait on.
     pub async fn collect_workers(&mut self, planner: &str, io: &mut Io<'_>) -> Flow {
         self.engine.call_planner_back(planner);
+        let waiting = std::mem::take(&mut self.carry);
         let flow = self.run_recorded(COLLECT_PROMPT, "workers finished", io).await;
+        self.carry.splice(0..0, waiting);
         self.engine.planner_called();
         flow
     }
 
-    /// What a model is told while workers still run on an earlier request, so it neither does
-    /// their work again nor waits for them; `None` when none do.
-    pub(in crate::repl) fn running_workers_note(&self) -> Option<String> {
+    /// What a model is told about pieces of an earlier request that workers still have, or have
+    /// done and that are not collected yet, so it neither does their work again nor waits for
+    /// them; `None` when there are none.
+    pub(in crate::repl) fn workers_note(&self) -> Option<String> {
+        let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
+        let tasks = kael_orchestration::infrastructure::worker_tasks_file::open_tasks(&state, &conversation);
         let (open, _) = self.open_workers();
-        let parts: Vec<String> = open.iter().filter(|w| w.state.live()).map(|w| format!("- {}", if w.part.title.is_empty() { &w.model } else { &w.part.title })).collect();
+        let done = |w: &&kael_orchestration::infrastructure::worker_file::OpenWorker| tasks.as_ref().is_some_and(|t| t.ended > 0) && w.state == kael_orchestration::domain::worker_part::WorkerState::Done;
+        let parts: Vec<String> = open
+            .iter()
+            .filter(|w| w.state.live() || done(w))
+            .map(|w| format!("- {} ({})", if w.part.title.is_empty() { &w.model } else { &w.part.title }, if w.state.live() { "being worked on" } else { "done, not merged yet" }))
+            .collect();
         (!parts.is_empty()).then(|| {
             format!(
-                "Workers are still busy with these pieces of an earlier request, in worktrees of their own; Kael merges them when they are done. \
+                "Workers have these pieces of an earlier request, in worktrees of their own. Kael merges them by itself once all are done and no turn runs. \
                  Do not do them again and do not wait for them:\n{}",
                 parts.join("\n")
             )
         })
+    }
+
+    /// Whether the session's last turn ended in an answer.
+    pub fn last_turn_answered(&self) -> bool {
+        self.log.turns().last().is_some_and(|t| t.status == TurnStatus::Answered)
     }
 
     /// Add a finished turn to the session's log.
@@ -101,6 +117,16 @@ impl Repl {
     /// `/new`, `/clear`, `/resume`: nothing of the old conversation stays in this session.
     pub fn fresh_session(&mut self) {
         self.engine.new_session();
+        self.forget_log();
+    }
+
+    /// `/compact`: a fresh session that carries on the same conversation, workers included.
+    pub(in crate::repl) fn continued_session(&mut self) {
+        self.engine.continue_session();
+        self.forget_log();
+    }
+
+    fn forget_log(&mut self) {
         self.last_summary = None;
         self.log.clear();
         self.carry.clear();
@@ -166,7 +192,7 @@ impl Repl {
 }
 
 /// What a planner that is called back is asked.
-const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
+pub(crate) const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
 is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
 workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
 was done.";

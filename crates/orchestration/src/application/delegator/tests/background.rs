@@ -235,7 +235,8 @@ async fn stopping_everything_ends_the_running_workers_and_collects_nothing() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(wt.removed.lock().unwrap().len(), 1, "the running one's worktree is gone, the finished one's is kept to merge by hand");
-    assert!(d.collect_ended(None).await.unwrap().contains("no delegated tasks"));
+    let text = d.collect_ended(None).await.unwrap();
+    assert!(text.contains("their changes are kept") && text.matches("\n- w").count() == 1, "the finished one can still be merged by hand: {text}");
     assert!(wt.applied.lock().unwrap().is_empty());
     let next = d.start(brief("three"));
     ended(&d, &next).await;

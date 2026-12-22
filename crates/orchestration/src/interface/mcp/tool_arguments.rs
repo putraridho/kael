@@ -133,6 +133,7 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
     }
     match name {
         "list_models" => Ok(outcome(server.api.list_models().await)),
+        "delegate" if server.only_collects => Ok(outcome(Err(ONLY_COLLECTS.into()))),
         "delegate" => Ok(outcome(server.api.start(parse_delegate(args)?).await.map(|id| started_text(&id, server.called_back)))),
         "wait" => {
             let wait = parse_wait(args)?;
@@ -161,6 +162,9 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
         other => Err(format!("unknown tool `{other}` ({TOOL_NAMES})")),
     }
 }
+
+const ONLY_COLLECTS: &str = "no new worker can start in this turn: Kael's settings, keys or version changed since these workers started. \
+Collect them and do what is left yourself.";
 
 const TOOL_NAMES: &str = "list_models, delegate, wait, show_diff, merge, discard, undo, send_message, read_messages, peers";
 

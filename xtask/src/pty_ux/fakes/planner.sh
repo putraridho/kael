@@ -26,6 +26,13 @@ case "$2" in
     call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the second file"}}'
     call tools/call '{"name":"wait","arguments":{}}'
     ;;
-  collect) call tools/call '{"name":"wait","arguments":{}}' ;;
+  collect)
+    call tools/call '{"name":"wait","arguments":{}}'
+    # Work kept by a server that is gone is merged by hand.
+    for worker in $(printf '%s' "$reply" | sed -n '/their changes are kept/s/\\n- /\n- /gp' | sed -n 's/^- \(w[^:"]*\).*/\1/p'); do
+      call tools/call "{\"name\":\"show_diff\",\"arguments\":{\"worker_id\":\"$worker\"}}"
+      call tools/call "{\"name\":\"merge\",\"arguments\":{\"worker_id\":\"$worker\"}}"
+    done
+    ;;
 esac
 exec {SERVER[1]}>&-

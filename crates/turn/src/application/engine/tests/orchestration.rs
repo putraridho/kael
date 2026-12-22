@@ -183,7 +183,7 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
     for (planner, provider) in [("codex:gpt-6.1-sol", Codex), ("claude:claude-opus-5-5", Claude)] {
         let mut r = orchestrating(rig(&[Claude, Codex]));
         r.engine.set_calls_back(true);
-        assert!(r.engine.can_call_back());
+        assert_eq!(r.engine.call_back_blocked(), None);
         r.engine.call_planner_back(planner);
         let report = r.engine.run("[workers] collect them", &mut r.ui).await;
         r.engine.planner_called();
@@ -204,5 +204,5 @@ async fn a_planner_that_cannot_serve_any_more_is_replaced_when_the_workers_are_c
     r.engine.run("[workers] collect them", &mut r.ui).await;
     assert_eq!(r.attached.lock().unwrap()[0].0, Codex);
     r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
-    assert!(!r.engine.can_call_back(), "nothing may merge in plan mode");
+    assert_eq!(r.engine.call_back_blocked(), Some(crate::application::engine::CallBackBlocked::PlanMode), "nothing may merge in plan mode");
 }

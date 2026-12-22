@@ -233,6 +233,16 @@ impl World {
         Ok(std::fs::write(join(&self.pids, &format!("go-{piece}")), "")?)
     }
 
+    /// The delegate daemons this world started, from their address files.
+    pub(crate) fn daemons(&self) -> Vec<u32> {
+        let Ok(files) = std::fs::read_dir(self.jev_state()) else { return Vec::new() };
+        let named = files.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("delegate-daemon-"));
+        named
+            .filter_map(|f| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(f.path()).ok()?).ok()?["pid"].as_u64())
+            .filter_map(|pid| u32::try_from(pid).ok())
+            .collect()
+    }
+
     fn git(&self, args: &[&str]) -> R<()> {
         let status = Command::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t"])
@@ -326,6 +336,9 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        for pid in self.daemons() {
+            kill(pid);
+        }
         let _ = std::fs::remove_dir_all(&self.tmp);
     }
 }
@@ -346,6 +359,14 @@ pub(crate) fn alive(pid: u32) -> bool {
             !state.is_empty() && !state.starts_with('Z')
         }
         Err(_) => false,
+    }
+}
+
+/// End the process `pid` at once.
+pub(crate) fn kill(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: a plain signal to one process id.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
     }
 }
 

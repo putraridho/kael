@@ -6,6 +6,12 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(messages_run_while_workers_work_and_their_work_is_collected_by_itself),
     scenario!(esc_twice_stops_the_workers_and_nothing_of_theirs_lands),
     scenario!(finished_work_waits_for_plan_mode_and_survives_leaving_kael),
+    scenario!(what_waits_for_the_next_message_survives_collecting_the_workers),
+    scenario!(a_compacted_conversation_still_collects_its_workers),
+    scenario!(workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed),
+    scenario!(workers_are_collected_after_settings_changed),
+    scenario!(finished_work_is_merged_though_the_background_process_died),
+    scenario!(a_call_back_that_fails_says_the_work_is_kept_and_is_made_again),
 ];
 
 /// Hand the two pieces out; the planner's turn ends while both workers still run.
@@ -73,6 +79,16 @@ fn finished_work_waits_for_plan_mode_and_survives_leaving_kael(w: &World) -> R {
     if !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
         fail!("both pieces should be merged:\n{}", p.screen_tail());
     }
+    if p.printed().contains("Every task you handed") {
+        fail!("Kael's own request is not shown as the person's:\n{}", p.screen_tail());
+    }
+    p.send("\x04")?;
+    p.wait_exit(10)?;
+    let mut p = Pty::new(w, &[&w.repo, "-c"], "workers-shown")?;
+    p.expect("workers finished, their work is collected", 20, "the collecting turn in the reopened conversation")?;
+    if p.printed().contains("Every task you handed") {
+        fail!("Kael's own request is not shown as the person's:\n{}", p.screen_tail());
+    }
     quit_with_ctrl_d(&mut p)
 }
 
@@ -93,8 +109,135 @@ fn esc_twice_stops_the_workers_and_nothing_of_theirs_lands(w: &World) -> R {
         fail!("stopped work is not collected:\n{}", p.screen_tail());
     }
     ask(&mut p, "thank you")?;
-    if p.printed().contains("process is gone") {
+    if p.printed().contains("background process") {
         fail!("they were stopped, not lost:\n{}", p.screen_tail());
     }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn both_finish(p: &mut Pty, w: &World) -> R {
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("FAKE COLLECTED", 40, "the collected work")?;
+    if !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
+        fail!("both pieces should be merged:\n{}\n{}", read(&path_in(&w.pids, "planner-collect.jsonl"))?, p.screen_tail());
+    }
+    Ok(())
+}
+
+fn what_waits_for_the_next_message_survives_collecting_the_workers(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-carry")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    p.send("!echo SHELL$((40+2))MARK\r")?;
+    p.expect("SHELL42MARK", 10, "the command's output")?;
+    both_finish(&mut p, w)?;
+    if read(&path_in(&w.pids, "prompt.txt"))?.contains("SHELL42MARK") {
+        fail!("the output is for the person's next message, not for the planner's turn");
+    }
+    ask(&mut p, "what did that print")?;
+    let sent = read(&path_in(&w.pids, "prompt.txt"))?;
+    if !sent.contains("SHELL42MARK") {
+        fail!("the command's output goes with the next message:\n{sent}");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_compacted_conversation_still_collects_its_workers(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-compact")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    p.send("/compact\r")?;
+    p.expect("compacted 1 turn", 20, "the compacted conversation")?;
+    ask(&mut p, "hello there")?;
+    let sent = read(&path_in(&w.pids, "prompt.txt"))?;
+    if !sent.contains("the first file (being worked on)") {
+        fail!("the model should still know which pieces are with workers:\n{sent}");
+    }
+    if p.printed().contains("conversation you left") {
+        fail!("compacting leaves no conversation:\n{}", p.screen_tail());
+    }
+    p.send("\x04")?;
+    p.wait_exit(10)?;
+    let mut p = Pty::new(w, &[&w.repo, "-c"], "workers-compact-back")?;
+    prompt_ready(&mut p, 15)?;
+    both_finish(&mut p, w)?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn workers_are_collected_after_settings_changed(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-env")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    p.send("\x04")?;
+    p.wait_exit(10)?;
+    let mut p = Pty::start(w, &[&w.repo, "-c"], "workers-env-back", Some(w.env(&[("JEV_BELL", Some("off"))])), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    both_finish(&mut p, w)?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn finished_work_is_merged_though_the_background_process_died(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-died")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    w.let_worker_finish("one")?;
+    p.expect("1 LIVE · 1 TO REVIEW", 20, "the first worker done")?;
+    p.settle(1.0)?;
+    for pid in w.daemons() {
+        kill(pid);
+    }
+    p.expect("ended before 1 worker finished, so that work is lost", 10, "what is lost")?;
+    p.expect("1 worker finished. Kael collects the work now.", 10, "what is not")?;
+    p.expect("FAKE COLLECTED", 30, "the collected work")?;
+    if !in_repo(w, "one.txt") || in_repo(w, "two.txt") {
+        fail!("the finished piece should be merged:\n{}\n{}", read(&path_in(&w.pids, "planner-collect.jsonl"))?, p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_call_back_that_fails_says_the_work_is_kept_and_is_made_again(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-fail")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    std::fs::write(path_in(&w.pids, "planner-fails"), "xx")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("finished work is kept, but not merged yet. Kael tries again", 40, "that nothing is lost")?;
+    ask(&mut p, "hello there")?;
+    p.expect("FAKE COLLECTED", 40, "the collected work, after the next message")?;
+    if !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
+        fail!("both pieces should be merged:\n{}", p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-new")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    p.send("/new\r")?;
+    p.expect("2 workers are still at work on the conversation you left", 10, "what becomes of the workers")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    ask(&mut p, "hello there")?;
+    if read(&path_in(&w.pids, "prompt.txt"))?.contains("the first file") {
+        fail!("a new conversation knows nothing of the other one's workers");
+    }
+    p.settle(1.5)?;
+    if in_repo(w, "one.txt") {
+        fail!("another conversation's work does not land here:\n{}", p.screen_tail());
+    }
+    p.send("/resume\r")?;
+    p.expect("▸ Fake session title", 10, "the conversation it was left for")?;
+    p.settle(0.5)?;
+    p.send("\r")?;
+    both_finish(&mut p, w)?;
     quit_with_ctrl_d(&mut p)
 }

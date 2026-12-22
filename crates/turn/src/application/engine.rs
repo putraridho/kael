@@ -54,6 +54,7 @@ mod session_commands;
 mod session_naming;
 mod trial;
 mod uncensored;
+pub use accessors::CallBackBlocked;
 pub use uncensored::uncensored_blocker;
 pub use session_naming::Naming;
 pub use trial::{fresh_draw, Coin};

@@ -12,6 +12,9 @@ pub const SHOWN_TURNS: usize = 30;
 /// Tool rows shown under one turn before "and N more".
 const TOOL_ROWS: usize = 6;
 
+/// How the turn Kael starts by itself to collect its workers' results opens; nobody typed it.
+pub const CALL_BACK_MARK: &str = "[workers] ";
+
 /// The saved turns as scrollback text, oldest first; empty for a session with no turns. Each
 /// turn is two blocks with the speaker in the left column: `you` and what you sent, then the
 /// provider with its model (faint), its steps (`→ Read src/a.rs`) and its answer.
@@ -25,31 +28,43 @@ pub fn history_block(turns: &[TurnRecord], style: Style, width: usize) -> String
         out.push(String::new());
     }
     for t in turns.iter().skip(skipped) {
+        if t.prompt.trim_start().starts_with(CALL_BACK_MARK) {
+            out.extend(gutter("", &[lk.faint("workers finished, their work is collected")], width, &lk));
+            out.push(String::new());
+            out.extend(answer_of(t, style, body, width, &lk));
+            continue;
+        }
         let prompt: String = t.prompt.trim().chars().filter(|c| *c == '\n' || !c.is_control()).collect();
         let sent: Vec<String> = wrapped(&prompt, body).iter().map(|l| lk.ink(l)).collect();
         out.extend(gutter("you", &sent, width, &lk));
         out.push(String::new());
-        let mut said = vec![lk.faint(&t.model)];
-        said.extend(t.tools.iter().take(TOOL_ROWS).map(|tool| format!("{} {}", lk.faint("→"), lk.secondary(tool))));
-        if t.tools.len() > TOOL_ROWS {
-            said.push(lk.faint(&format!("  and {} more tool calls", t.tools.len() - TOOL_ROWS)));
-        }
-        let reply = t.reply.trim();
-        if !reply.is_empty() {
-            let laid_out = answer_text(reply, style, body);
-            let lines = if style.enabled { laid_out.split('\n').map(str::to_string).collect() } else { wrapped(&laid_out, body) };
-            said.extend(lines);
-        }
-        if !t.ok {
-            said.push(lk.alert("✗ did not finish"));
-        }
-        out.extend(gutter(&crate::render::roles::prose::speaker_name(&t.provider.to_string(), &t.model), &said, width, &lk));
-        out.push(String::new());
+        out.extend(answer_of(t, style, body, width, &lk));
     }
     while out.last().is_some_and(String::is_empty) {
         out.pop();
     }
     out.join("\n")
+}
+
+/// Who answered a turn, its steps and its answer, with an empty row after.
+fn answer_of(t: &TurnRecord, style: Style, body: usize, width: usize, lk: &Look) -> Vec<String> {
+    let mut said = vec![lk.faint(&t.model)];
+    said.extend(t.tools.iter().take(TOOL_ROWS).map(|tool| format!("{} {}", lk.faint("→"), lk.secondary(tool))));
+    if t.tools.len() > TOOL_ROWS {
+        said.push(lk.faint(&format!("  and {} more tool calls", t.tools.len() - TOOL_ROWS)));
+    }
+    let reply = t.reply.trim();
+    if !reply.is_empty() {
+        let laid_out = answer_text(reply, style, body);
+        let lines = if style.enabled { laid_out.split('\n').map(str::to_string).collect() } else { wrapped(&laid_out, body) };
+        said.extend(lines);
+    }
+    if !t.ok {
+        said.push(lk.alert("✗ did not finish"));
+    }
+    let mut out = gutter(&crate::render::roles::prose::speaker_name(&t.provider.to_string(), &t.model), &said, width, lk);
+    out.push(String::new());
+    out
 }
 
 /// `text` wrapped to `width`, line by line, blank lines kept.
