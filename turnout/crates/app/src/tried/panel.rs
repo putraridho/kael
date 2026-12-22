@@ -266,3 +266,16 @@ fn every_chat_that_waits_is_counted_and_the_one_to_go_to_is_not_the_open_one() -
     assert_eq!(waits(&w)?, (2, Some("Port the gateway".into())));
     Ok(())
 }
+
+#[test]
+fn selecting_the_chats_of_a_folder_takes_only_the_ones_under_it() -> Result<()> {
+    let mut chats = some();
+    chats[3].row.pinned = true;
+    let w = Tried::with(chats)?;
+    w.press(w.row("kael")?, MouseButton::Right, Modifiers::default());
+    w.types("s");
+    w.keys("enter")?;
+    let picked = w.look(|w, _, _| w.panel.picked.keys().to_vec())?;
+    assert_eq!(picked, ["Port the gateway"], "not the pinned one, which is over them");
+    Ok(())
+}
