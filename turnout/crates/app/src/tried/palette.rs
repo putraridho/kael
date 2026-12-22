@@ -241,7 +241,10 @@ fn its_key_shuts_it_only_with_nothing_typed() -> Result<()> {
         if enter {
             w.keys("enter")?;
         }
-        w.keys("ctrl-k ctrl-k")?;
+        for _ in 0..2 {
+            w.keys("ctrl-k")?;
+            assert!(w.finds()?.is_some(), "{typed}");
+        }
         w.types("lexer");
         assert_eq!((finds(&w)?, w.typed()?.as_str()), (vec!["> Port the lexer".into()], ""), "{typed}");
         w.keys("escape")?;

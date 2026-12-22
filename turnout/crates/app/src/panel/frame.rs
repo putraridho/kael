@@ -120,8 +120,8 @@ impl Pane {
 
     /// Brings the wanted line into view, by no more than it takes; but where it goes up to one
     /// that shows from the top of the list too, it goes all the way there, unless the arrows are
-    /// at work (`keyed`): what stands over it is what waits for the person. Until the lines and
-    /// the view are `settled` it stays wanted.
+    /// at work (`keyed`): what stands over it is what waits for the person. It stays wanted until
+    /// the view is as tall as it will be (`settled`).
     fn show_wanted(&mut self, keyed: bool, settled: bool) {
         let view = f32::from(self.scroll.bounds().size.height);
         if view <= 0.0 {
@@ -229,11 +229,11 @@ impl Workspace {
         // The view is known from the frame before: not yet how much of it the foot takes, nor
         // that of a list that didn't show.
         let around = (p.shown, p.view, p.bar.is_some() || !p.picked.is_empty());
-        let same = std::mem::replace(&mut p.around, around) == around;
-        if !same {
+        let settled = std::mem::replace(&mut p.around, around) == around;
+        if !settled {
             window.request_animation_frame();
         }
-        let (keyed, settled) = (p.keyed, same && p.turning.is_none());
+        let keyed = p.keyed;
         p.pane_mut().show_wanted(keyed, settled);
         if p.shown && !still && p.turns_a_mark() {
             self.beat(cx);
