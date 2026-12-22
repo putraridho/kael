@@ -7,8 +7,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, App, Bounds, Context, Div, ElementId, Focusable, KeyBinding, Pixels, ScrollHandle,
-    Stateful, Window,
+    canvas, App, Bounds, Context, Div, ElementId, FocusHandle, Focusable, KeyBinding, Pixels,
+    ScrollHandle, Stateful, Window,
 };
 
 use crate::window::{Centre, Workspace};
@@ -81,6 +81,10 @@ pub(crate) fn esc_step(open: EscOpen) -> EscStep {
 pub(crate) trait Scrolls: Clone + 'static {
     /// The box it shows in.
     fn view(&self) -> Bounds<Pixels>;
+    /// How far its top is from the view's, less than nothing once it is scrolled down.
+    fn offset(&self) -> Pixels {
+        gpui::px(0.0)
+    }
     /// Scrolls by `by`, up when it is more than nothing, as far as there is something.
     fn nudge(&self, by: Pixels);
 }
@@ -90,8 +94,12 @@ impl Scrolls for ScrollHandle {
         self.bounds()
     }
 
+    fn offset(&self) -> Pixels {
+        ScrollHandle::offset(self).y
+    }
+
     fn nudge(&self, by: Pixels) {
-        let (now, most) = (self.offset(), self.max_offset().y.max(gpui::px(0.0)));
+        let (now, most) = (ScrollHandle::offset(self), self.max_offset().y.max(gpui::px(0.0)));
         self.set_offset(gpui::point(now.x, (now.y + by).clamp(-most, gpui::px(0.0))));
     }
 }
@@ -197,7 +205,7 @@ impl Workspace {
     }
 
     /// Marks what Tab just reached to be scrolled into view when it's next drawn.
-    fn reveal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         *self.reveal_focus.borrow_mut() = window.focused(cx);
         cx.notify();
     }
@@ -236,29 +244,47 @@ impl Workspace {
             .entry(id.into())
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), handle.clone());
-        el.track_focus(&handle).child(
-            canvas(
-                move |bounds, window, _| {
-                    let due = reveal.borrow().as_ref() == Some(&own);
-                    if due && own.is_focused(window) {
-                        reveal.borrow_mut().take();
-                        scroll_into_view(&scroll, bounds, window);
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
+        el.track_focus(&handle)
+            .child(self.reveals(&handle, scroll, false))
+    }
+
+    /// Lies over a stop whose focus is `own`, unseen, and scrolls it into view in `scroll` when
+    /// the keyboard reaches it: by as little as that takes, or to where it shows with as much as
+    /// possible of what is over it (`from_top`).
+    pub(crate) fn reveals(
+        &self,
+        own: &FocusHandle,
+        scroll: &impl Scrolls,
+        from_top: bool,
+    ) -> impl IntoElement {
+        let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), own.clone());
+        canvas(
+            move |bounds, window, _| {
+                let due = reveal.borrow().as_ref() == Some(&own);
+                if due && own.is_focused(window) {
+                    reveal.borrow_mut().take();
+                    scroll_into_view(&scroll, bounds, from_top, window);
+                }
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .size_full()
     }
 }
 
 /// Scrolls `scroll` just far enough to show `item` (where it is now on screen), with a little
-/// room around it, on the next frame.
-fn scroll_into_view(scroll: &impl Scrolls, item: Bounds<Pixels>, window: &mut Window) {
+/// room around it, on the next frame: from where it is, or as if from the top.
+fn scroll_into_view(
+    scroll: &impl Scrolls,
+    item: Bounds<Pixels>,
+    from_top: bool,
+    window: &mut Window,
+) {
     let view = scroll.view();
-    let by = shift_into_view((item.top(), item.bottom()), (view.top(), view.bottom()));
+    let up = if from_top { scroll.offset() } else { gpui::px(0.0) };
+    let item = (item.top() - up, item.bottom() - up);
+    let by = shift_into_view(item, (view.top(), view.bottom())) - up;
     if by != gpui::px(0.0) {
         let scroll = scroll.clone();
         window.on_next_frame(move |window, _| {

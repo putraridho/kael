@@ -3,6 +3,7 @@
 
 mod answers;
 mod attachments;
+mod card_body;
 mod card_keys;
 mod changes;
 mod chats;
@@ -14,6 +15,7 @@ mod drafts;
 mod elsewhere;
 mod file_facts;
 mod focus;
+mod floating;
 mod follow;
 mod icon;
 mod input;
@@ -30,6 +32,9 @@ mod session_menu;
 mod sessions;
 mod settings;
 mod status;
+mod steer_draw;
+mod steer_label;
+mod steer_menu;
 mod switches;
 mod text_check;
 mod theme;
@@ -175,6 +180,7 @@ fn main() {
                     title: Some("Turnout".into()),
                     ..Default::default()
                 }),
+                window_min_size: Some(size(px(window::LEAST.0), px(window::LEAST.1))),
                 app_id: Some("turnout".into()),
                 ..Default::default()
             };
@@ -199,9 +205,10 @@ fn main() {
                 return;
             }
             quit_when_told(&handle, cx);
+            let choices = turnout_core::infrastructure::engine::Choices::default();
             let start: chats::StartEngine = std::rc::Rc::new(move || {
                 let (host, updates) =
-                    turnout_core::infrastructure::engine::EngineHost::start(&handle, true);
+                    turnout_core::infrastructure::engine::EngineHost::start(&handle, true, &choices);
                 (Box::new(host), updates)
             });
             let history = std::sync::Arc::new(turnout_core::infrastructure::history::SavedSessions);

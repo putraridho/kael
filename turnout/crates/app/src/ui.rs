@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, App,
-    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString, SpringAnimation,
-    SpringAnimationElement, SpringConfig, Stateful, Window,
+    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString,
+    SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
 };
 
+use crate::card_body::{CardScroll, More};
 use crate::icon::Icon;
 use crate::theme::{face, Palette, Radius, Type};
 
@@ -36,7 +37,8 @@ pub struct Button {
     kind: Kind,
     disabled: bool,
     tip: Option<SharedString>,
-    shrinks: bool,
+    icon_only: bool,
+    wraps: bool,
 }
 
 /// A button's fill, text colour and outline for its kind. A disabled button of any kind drops
@@ -80,13 +82,20 @@ impl Button {
             kind: Kind::Secondary,
             disabled: false,
             tip: None,
-            shrinks: false,
+            icon_only: false,
+            wraps: false,
         }
     }
 
-    /// Its label is cut with an ellipsis where the button has less room than it needs.
-    fn shrinks(mut self) -> Self {
-        self.shrinks = true;
+    /// Its label takes as many lines as it needs where one is too narrow.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
+        self
+    }
+
+    /// Only the icon, where there's no room for the label: that is its tooltip then.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
         self
     }
 
@@ -140,17 +149,28 @@ impl Button {
         if let Some(b) = border {
             el = el.border_1().border_color(b);
         }
+        if self.wraps {
+            el = el
+                .h_auto()
+                .min_h(t.control())
+                .max_w_full()
+                .py(t.len(3.0))
+                .whitespace_normal();
+        }
         if let Some(icon) = self.icon {
             el = el.child(icon.view(t.icon(), fg));
         }
-        el = if self.shrinks {
-            el.flex_shrink_1()
-                .min_w_0()
-                .max_w_full()
-                .child(div().min_w_0().truncate().child(self.label))
+        if self.icon_only {
+            // Square, like any button with room for one icon.
+            el = el.px_0().w(t.control()).justify_center();
         } else {
-            el.child(self.label)
-        };
+            let label = self.label.clone();
+            el = if self.wraps {
+                el.child(div().min_w_0().child(label))
+            } else {
+                el.child(label)
+            };
+        }
         if let Some(key) = self.key {
             el = el.child(kbd(key, t));
         }
@@ -167,7 +187,7 @@ impl Button {
                 .tab_index(0)
                 .focus_visible(focus_ring);
         }
-        if let Some(tip) = self.tip {
+        if let Some(tip) = self.tip.or(self.icon_only.then_some(self.label)) {
             el = el.tooltip(crate::tooltip::text(tip));
         }
         el
@@ -222,6 +242,8 @@ fn second(kind: Kind) -> Kind {
 /// the one main action, in amber, last.
 pub struct AskCard {
     title: AnyElement,
+    /// The piece of the body the header stands in for, and what it says.
+    subject: Option<(usize, SharedString)>,
     aside: Option<AnyElement>,
     body: Vec<AnyElement>,
     note: Option<AnyElement>,
@@ -234,12 +256,20 @@ impl AskCard {
     pub fn new(title: impl IntoElement) -> Self {
         Self {
             title: title.into_any_element(),
+            subject: None,
             aside: None,
             body: Vec::new(),
             note: None,
             others: Vec::new(),
             main: None,
         }
+    }
+
+    /// What the next piece of the body says. The header says it too once that is scrolled out of
+    /// sight.
+    pub fn subject(mut self, subject: impl Into<SharedString>) -> Self {
+        self.subject = Some((self.body.len(), subject.into()));
+        self
     }
 
     /// Something at the right end of the header: a pager, a count.
@@ -272,10 +302,19 @@ impl AskCard {
         self
     }
 
-    /// The element, at the window's text size.
-    pub fn render(self, t: Type) -> Div {
+    /// The element, at the window's text size. Where the window is too low for all of it, the
+    /// body scrolls in `scroll` and says how much `more` there is: the title and the buttons
+    /// stay in sight.
+    pub fn render(self, scroll: &CardScroll, more: More, t: Type) -> Div {
+        let title = match self.subject {
+            Some((piece, subject)) if scroll.passed(piece, t) => {
+                div().truncate().child(subject).into_any_element()
+            }
+            _ => self.title,
+        };
         let head = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(t.len(10.0))
             .min_h(t.control() + t.len(16.0))
@@ -290,55 +329,51 @@ impl AskCard {
                     .flex_1()
                     .min_w_0()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.title),
+                    .child(title),
             )
             .children(self.aside);
         // Where the card is too narrow for one row, the rest goes under it: no answer is ever
         // cut off.
         let mut actions = div()
             .flex()
+            .flex_none()
+            // Where they don't fit beside each other, the main one stays last, at the right.
             .flex_wrap()
-            .items_center()
             .justify_end()
-            .gap(t.len(6.0));
-        if let Some(note) = self.note {
-            actions = actions.child(
+            .items_center()
+            .gap(t.len(6.0))
+            .children(self.note.map(|note| {
                 div()
                     .flex_1()
                     .min_w(t.len(160.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child(note),
-            );
-        }
-        let mut others = self.others;
-        // The main one and the one before it, its opposite, stay side by side.
-        let other = |a: Action| {
-            let kind = second(a.button.kind);
-            a.render(kind, t)
-        };
-        let beside = others.pop().map(other);
+                    .child(note)
+            }));
+        let mut others: Vec<_> = self
+            .others
+            .into_iter()
+            .map(|a| {
+                let kind = second(a.button.kind);
+                a.render(kind, t)
+            })
+            .collect();
+        // The no and the yes stay beside each other.
+        let no = others.pop();
+        let yes = self.main.map(|main| main.render(Kind::Needs, t));
+        let both = div().flex().flex_none().items_center().gap(t.len(6.0));
         actions = actions
-            .children(others.into_iter().map(|mut a| {
-                a.button = a.button.shrinks();
-                other(a)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(t.len(6.0))
-                    .children(beside)
-                    .children(self.main.map(|main| main.render(Kind::Needs, t))),
-            );
-        div().flex().flex_col().child(head).child(
+            .children(others)
+            .child(both.children(no).children(yes));
+        div().flex().flex_col().min_h_0().child(head).child(
             div()
                 .flex()
                 .flex_col()
+                .min_h_0()
                 .gap(t.len(10.0))
                 .px(t.len(14.0))
                 .pt(t.len(12.0))
-                .children(self.body)
+                .child(scroll.body(self.body, more, t))
                 .child(actions),
         )
     }
@@ -594,11 +629,9 @@ pub struct MenuRow {
     lead: Option<AnyElement>,
     hint: Option<SharedString>,
     checked: bool,
-    submenu: bool,
-    /// The submenu opens to the left, so the chevron points that way.
+    /// Opens a submenu to the left, so its chevron points that way.
     submenu_left: bool,
     toggle: Option<bool>,
-    dim: bool,
     off: bool,
 }
 
@@ -611,10 +644,8 @@ impl MenuRow {
             lead: None,
             hint: None,
             checked: false,
-            submenu: false,
             submenu_left: false,
             toggle: None,
-            dim: false,
             off: false,
         }
     }
@@ -637,15 +668,8 @@ impl MenuRow {
         self
     }
 
-    /// Opens a submenu.
-    pub fn submenu(mut self, submenu: bool) -> Self {
-        self.submenu = submenu;
-        self
-    }
-
     /// Opens a submenu to its left (a menu at the window's right edge).
     pub fn submenu_left(mut self) -> Self {
-        self.submenu = true;
         self.submenu_left = true;
         self
     }
@@ -653,12 +677,6 @@ impl MenuRow {
     /// A switch at the end, on or off.
     pub fn toggle(mut self, on: bool) -> Self {
         self.toggle = Some(on);
-        self
-    }
-
-    /// Muted: not usable yet.
-    pub fn dim(mut self, dim: bool) -> Self {
-        self.dim = dim;
         self
     }
 
@@ -670,7 +688,7 @@ impl MenuRow {
 
     /// The element.
     pub fn render(self, t: Type) -> Stateful<Div> {
-        let fg = if self.dim || self.off {
+        let fg = if self.off {
             Palette::muted()
         } else {
             Palette::text()
@@ -705,13 +723,8 @@ impl MenuRow {
         if self.checked {
             row = row.child(Icon::Done.view(t.icon(), Palette::text()));
         }
-        if self.submenu {
-            let chevron = if self.submenu_left {
-                Icon::ChevronLeft
-            } else {
-                Icon::ChevronRight
-            };
-            row = row.child(chevron.view(t.icon(), Palette::muted()));
+        if self.submenu_left {
+            row = row.child(Icon::ChevronLeft.view(t.icon(), Palette::muted()));
         }
         if let Some(on) = self.toggle {
             row = row.child(switch(on, t));
@@ -771,9 +784,16 @@ pub fn menu_label(text: impl Into<SharedString>, t: Type) -> Div {
         .child(text.into())
 }
 
+/// The room a [`divider`] takes, in px.
+pub const DIVIDER: f32 = 9.0;
+
 /// A hairline between groups.
 pub fn divider() -> Div {
-    div().flex_none().my(px(4.0)).h(px(1.0)).bg(Palette::line())
+    div()
+        .flex_none()
+        .my(px((DIVIDER - 1.0) / 2.0))
+        .h(px(1.0))
+        .bg(Palette::line())
 }
 
 /// A pane's header row: its title, muted words beside it, and buttons at the right end.
@@ -792,15 +812,18 @@ pub fn pane_header(title: impl Into<SharedString>, note: Option<SharedString>, t
                 .text_color(Palette::text())
                 .child(title.into()),
         )
-        .when_some(note, |d, n| {
-            d.child(
-                div()
-                    .text_size(t.small())
-                    .text_color(Palette::muted())
-                    .child(n),
-            )
-        })
-        .child(div().flex_1())
+        .child(
+            // One line of them: in a narrow pane "2 active" is cut to "2".
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(t.len(18.0))
+                .overflow_hidden()
+                .text_size(t.small())
+                .line_height(t.len(18.0))
+                .text_color(Palette::muted())
+                .children(note),
+        )
 }
 
 /// Fades a piece in once, the first frame it shows, sliding `rise` px into place (up when

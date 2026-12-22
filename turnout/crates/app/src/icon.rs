@@ -199,7 +199,7 @@ impl Icon {
             Icon::Attach => r#"<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>"#,
             Icon::Send => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
             Icon::Stop => r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="black" stroke="none"/>"#,
-            Icon::Auto => r#"<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/>"#,
+            Icon::Auto => r#"<path d="M12 5l1.9 5.1L19 12l-5.1 1.9L12 19l-1.9-5.1L5 12l5.1-1.9Z"/>"#,
             Icon::Effort => r#"<path d="M4 19v-3M9 19v-6M14 19V9M19 19V5"/>"#,
             Icon::Orchestrate => r#"<circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M12 7.5v3.5M12 11l-4.5 4.5M12 11l4.5 4.5"/>"#,
             Icon::Ask => r#"<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.8c0 1.7-2.3 2.2-2.3 3.7"/><circle cx="12" cy="17" r="1" fill="black" stroke="none"/>"#,

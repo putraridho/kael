@@ -15,11 +15,53 @@ async fn a_probe_with_no_answer_within_the_cap_is_unknown_and_the_others_pass_th
             _ => ready(p, None),
         }
     };
-    let (all, slow) = probe_all(Duration::from_millis(60), probe).await;
+    let mut said = Vec::new();
+    let (all, slow) = probe_all(Duration::from_millis(60), probe, |a| said.push((a.provider, a.state))).await;
     assert_eq!(all.iter().map(|a| a.provider).collect::<Vec<_>>(), kael_shared::ALL_PROVIDERS);
     assert_eq!(retry_candidates(&all), [ProviderId::Grok]);
     assert!(all.iter().any(|a| a.detail.contains("timed out") && !a.verified));
     assert_eq!(slow.providers, [ProviderId::Grok]);
+    assert_eq!((said.len(), said.last()), (all.len(), Some(&(ProviderId::Grok, State::Unknown))), "the one given up on is told too, last");
+}
+
+#[tokio::test]
+async fn probe_all_reports_as_each_finishes_and_returns_canonical_order() {
+    let fake = |p: ProviderId| async move {
+        let delay_ms = match p {
+            ProviderId::Gemini => 0,
+            ProviderId::Codex => 20,
+            ProviderId::Grok => 30,
+            ProviderId::DeepSeek => 35,
+            ProviderId::Oathbreaker => 40,
+            ProviderId::NanoGpt => 45,
+            ProviderId::Claude => 70,
+            ProviderId::Uncensored => 0,
+        };
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        ready(p, None)
+    };
+    let mut streamed = Vec::new();
+    let (results, slow) = probe_all(Duration::from_secs(5), fake, |a| streamed.push(a.provider)).await;
+
+    let canonical = [
+        ProviderId::Claude,
+        ProviderId::DeepSeek,
+        ProviderId::Codex,
+        ProviderId::Gemini,
+        ProviderId::Grok,
+        ProviderId::Oathbreaker,
+        ProviderId::NanoGpt,
+    ];
+    let returned: Vec<ProviderId> = results.iter().map(|a| a.provider).collect();
+    assert_eq!(returned, canonical, "returned list must preserve exact canonical order");
+    assert_eq!(streamed.len(), canonical.len());
+    assert!(slow.providers.is_empty() && slow.probes.is_empty());
+
+    let pos = |p: ProviderId| streamed.iter().position(|&x| x == p).expect("provider streamed");
+    assert!(pos(ProviderId::Gemini) < pos(ProviderId::Codex), "faster provider reports before slower: {streamed:?}");
+    assert!(pos(ProviderId::Codex) < pos(ProviderId::Claude), "faster provider reports before slowest: {streamed:?}");
 }
 
 fn unknown(p: ProviderId) -> Availability {

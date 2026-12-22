@@ -100,11 +100,12 @@ pub struct StillProbing {
     pub(super) probes: JoinSet<Availability>,
 }
 
-/// Probe every provider concurrently and wait at most `cap` for the answers: one without an
-/// answer by then is [`State::Unknown`], which is safe because nothing is routed there, and
-/// goes on in the second value. `probe` is the one provider's uncapped probe: it gathers the
-/// facts, so it lives outside the domain.
-pub async fn probe_all<P, Fut>(cap: Duration, probe: P) -> (Vec<Availability>, StillProbing)
+/// Probe every provider concurrently and wait at most `cap` for the answers, calling `on_done`
+/// the instant each one is in. One without an answer by then is [`State::Unknown`], which is
+/// safe because nothing is routed there; it is reported as such and goes on in the second value.
+/// The list is in the order of [`ALL_PROVIDERS`], whoever was first. `probe` is the one
+/// provider's uncapped probe: it gathers the facts, so it lives outside the domain.
+pub async fn probe_all<P, Fut>(cap: Duration, probe: P, mut on_done: impl FnMut(&Availability)) -> (Vec<Availability>, StillProbing)
 where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability> + Send + 'static,
@@ -113,19 +114,32 @@ where
     for provider in ALL_PROVIDERS {
         probes.spawn(probe(provider));
     }
-    let mut found = Vec::new();
+    let mut found: Vec<Availability> = Vec::new();
     let _ = tokio::time::timeout(cap, async {
         while let Some(finished) = probes.join_next().await {
-            found.extend(finished);
+            if let Ok(answer) = finished {
+                on_done(&answer);
+                found.push(answer);
+            }
         }
     })
     .await;
-    let answer = |provider| found.iter().find(|a: &&Availability| a.provider == provider).cloned();
-    let providers = match probes.is_empty() {
-        true => Vec::new(),
-        false => ALL_PROVIDERS.into_iter().filter(|&p| answer(p).is_none()).collect(),
-    };
-    let late = |p| avail(p, State::Unknown, format!("probe timed out after {}s", cap.as_secs_f32()));
-    let all = ALL_PROVIDERS.into_iter().map(|p| answer(p).unwrap_or_else(|| late(p))).collect();
+    let mut providers = Vec::new();
+    let all = ALL_PROVIDERS.into_iter().map(|provider| {
+        if let Some(answer) = found.iter().find(|a| a.provider == provider) {
+            return answer.clone();
+        }
+        let why = match probes.is_empty() {
+            true => "probe task failed".to_string(),
+            false => format!("probe timed out after {}s", cap.as_secs_f32()),
+        };
+        if !probes.is_empty() {
+            providers.push(provider);
+        }
+        let unknown = avail(provider, State::Unknown, why);
+        on_done(&unknown);
+        unknown
+    });
+    let all = all.collect();
     (all, StillProbing { providers, probes })
 }

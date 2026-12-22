@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyBinding,
+    KeyBinding, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
     ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
@@ -28,7 +28,7 @@ use turnout_core::infrastructure::engine::now_ms;
 
 use crate::chats::{pump, Chats, StartEngine};
 use crate::focus::{esc_step, EscOpen, EscStep};
-use crate::input::{FieldEvent, Height, TextArea};
+use crate::input::{FieldEvent, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 use crate::transcript::ChatScroll;
 
@@ -40,7 +40,6 @@ actions!(
         StopTurn,
         TextLarger,
         TextSmaller,
-        AllowOnce,
         OpenCommands,
         CloseWindow,
         PageUp,
@@ -66,7 +65,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!(","), OpenSettings, None),
         KeyBinding::new(crate::secondary!("k"), OpenCommands, None),
         KeyBinding::new("escape", StopTurn, None),
-        KeyBinding::new(crate::secondary!("enter"), AllowOnce, None),
         KeyBinding::new(crate::secondary!("="), TextLarger, None),
         KeyBinding::new(crate::secondary!("+"), TextLarger, None),
         KeyBinding::new(crate::secondary!("-"), TextSmaller, None),
@@ -102,17 +100,11 @@ pub enum Centre {
     Settings,
 }
 
-/// Which composer menu is open.
+/// Which menu is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
-    /// Model: Auto, or a provider.
-    Model,
-    /// A provider's models.
-    Models(String),
-    /// Approval mode: Ask, Edit, Plan, Auto.
-    Mode,
-    /// Effort and orchestration.
-    Effort,
+    /// The message box's one: mode, model, effort, helpers and attaching files.
+    Steer(turnout_core::domain::steer_menu::SteerMenu),
     /// The text size, on the welcome.
     TextSize,
     /// The session's own actions, beside its title.
@@ -125,6 +117,11 @@ pub enum Menu {
 
 /// Below this width the details pane folds by itself.
 const NARROW: f32 = 1100.0;
+
+/// The least window, in px. Narrower, a side panel would leave the message box no room for its
+/// buttons at the largest text; lower, a question card, which scrolls where it doesn't fit,
+/// would show too little of itself.
+pub const LEAST: (f32, f32) = (640.0, 600.0);
 
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
@@ -159,9 +156,9 @@ pub(crate) fn default_panel_width(side: PanelSide) -> f32 {
 
 pub(crate) fn clamp_panel_width(side: PanelSide, width: f32, viewport_w: f32) -> f32 {
     let (min_w, hard_max, min_centre) = match side {
-        PanelSide::Left => (180.0, 560.0, 360.0),
-        PanelSide::Right => (220.0, 600.0, 360.0),
-        PanelSide::Settings => (160.0, 420.0, 320.0),
+        PanelSide::Left => (180.0, 560.0, 420.0),
+        PanelSide::Right => (220.0, 600.0, 420.0),
+        PanelSide::Settings => (160.0, 420.0, 460.0),
     };
     let max_w = if viewport_w > 0.0 {
         (viewport_w - min_centre).max(min_w).min(hard_max)
@@ -208,6 +205,8 @@ pub struct Workspace {
     /// The first window, until it's left.
     pub(crate) welcome: bool,
     pub(crate) menu: Option<Menu>,
+    /// What drawing the message box's menu needs, open or not.
+    pub(crate) steer_view: crate::steer_menu::SteerView,
     /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
     pub(crate) commands_hidden: bool,
     /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
@@ -268,6 +267,8 @@ pub struct Workspace {
     pub(crate) reached: usize,
     /// The focus handles of the question card's choice rows.
     pub(crate) card_rows: crate::card_keys::CardRows,
+    /// How far the card is scrolled, in a window too low for all of it.
+    pub(crate) card_scroll: crate::card_body::CardScroll,
     /// Another question shows since the last frame: a choice of the old one loses the keyboard.
     pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
@@ -351,20 +352,15 @@ impl Workspace {
         let composer = cx.new(|cx| {
             let mut area = TextArea::new("Ask anything…", None, cx);
             area.take_pasted_files();
-            area.set_height(
-                Height {
-                    min: px(20.0),
-                    max_rows: 10,
-                },
-                cx,
-            );
+            area.set_height(crate::composer::MESSAGE, cx);
             area
         });
         let panel = crate::panel::Panel::new(window, cx);
         let me = window.window_handle();
         let weak = cx.entity().downgrade();
         // Arrow keys reach the composer's own bindings before any listener, so the open
-        // command menu and the attachment preview take them here first.
+        // command menu and the attachment preview take them here first, and the message box's
+        // menu every key it uses.
         let arrows = cx.intercept_keystrokes(move |e, window, cx| {
             if window.window_handle() != me {
                 return;
@@ -372,7 +368,9 @@ impl Workspace {
             let key = e.keystroke.clone();
             let took = weak
                 .update(cx, |this, cx| {
-                    this.panel_key(&key, window, cx)
+                    // First, as it notes which key is down, whoever takes it.
+                    this.steer_key(&key, cx)
+                        || this.panel_key(&key, window, cx)
                         || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                         || this.card_key(&key, window, cx)
                 })
@@ -400,6 +398,7 @@ impl Workspace {
                         this.selection_menu = None;
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
+                        this.steer_typed(&text, cx);
                         if !text.starts_with('/') {
                             this.commands_hidden = false;
                             this.left_commands(&text, cx);
@@ -458,6 +457,7 @@ impl Workspace {
             preview: None,
             workers_open: true,
             menu: None,
+            steer_view: crate::steer_menu::SteerView::default(),
             commands_hidden: false,
             command_at: None,
             drafts: crate::drafts::Drafts::default(),
@@ -472,6 +472,7 @@ impl Workspace {
             page: 0,
             reached: 0,
             card_rows: crate::card_keys::CardRows::new(),
+            card_scroll: crate::card_body::CardScroll::default(),
             card_moved: false,
             diffs: None,
             diffs_asked: 0,
@@ -581,6 +582,7 @@ impl Workspace {
             }
             Update::Approval(approval) => {
                 self.session.approval = Some(approval);
+                self.card_scroll.to_top();
             }
             Update::ApprovalGone(id) => {
                 if self.session.approval.as_ref().is_some_and(|a| a.id == id) {
@@ -598,6 +600,7 @@ impl Workspace {
                 } else {
                     0
                 };
+                self.card_scroll.to_top();
                 self.session.questions = Some(questions);
                 self.fit_card_rows(cx);
                 if retry {
@@ -619,10 +622,18 @@ impl Workspace {
                 }
                 self.reload_saved(cx);
             }
-            Update::Providers(p) => self.providers = p,
-            Update::Steer(steer) => self.take_steer(steer),
+            Update::Providers(p) => {
+                if std::mem::replace(&mut self.providers, p).is_empty() {
+                    self.steer_loaded();
+                }
+            }
+            Update::Steer { steer, keeps } => self.take_steer(steer, keeps),
             Update::Plans(p) => self.plans = p,
-            Update::Models(m) => self.models = m,
+            Update::Models(m) => {
+                if std::mem::replace(&mut self.models, m).is_empty() {
+                    self.steer_loaded();
+                }
+            }
             Update::Undone(line) => {
                 self.notice = Some(line);
                 self.refresh_diffs(cx);
@@ -764,6 +775,10 @@ impl Workspace {
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
         let scroll = match self.centre {
             _ if self.welcome => return,
+            // A card that asks comes first: what it holds is to be read before it's answered.
+            Centre::Conversation if self.asking() && self.card_scroll.scrolls() => {
+                &self.card_scroll.handle
+            }
             Centre::Conversation => {
                 let step = crate::page::step(self.scroll.view());
                 self.scroll.by(if down { -step } else { step });
@@ -974,8 +989,9 @@ impl Workspace {
 
     /// Keep the mode, model, effort and helpers for the next session here and in jev-code.
     pub(crate) fn keep_steer(&mut self) {
-        self.take_steer(self.steer());
-        self.host.send(Command::Keep(self.steer()));
+        let steer = self.steer();
+        let keeps = self.chats.keep(steer.clone());
+        self.host.send(Command::Keep { steer, keeps });
     }
 
     /// Asks the agent to commit or open a pull request, with jev-code's own prompts.
@@ -1311,6 +1327,7 @@ impl Workspace {
             .and_then(|p| p.other.get(self.page))
             .cloned()
             .unwrap_or_default();
+        self.card_scroll.to_top();
         if self.chats.taking_in() {
             self.chats.type_behind(typed);
             return;
@@ -1546,6 +1563,10 @@ impl Render for Workspace {
         } else {
             None
         };
+        if self.centre != Centre::Conversation {
+            // Its button went away with the message box.
+            self.shut_steer(cx);
+        }
         crate::tooltip::set_menu_open(
             self.menu.is_some() || self.panel.menu.is_some() || self.commands(cx).is_some(),
         );
@@ -1562,6 +1583,7 @@ impl Render for Workspace {
                 WindowAppearance::Light | WindowAppearance::VibrantLight
             ),
         });
+        self.fit_message_box(window.viewport_size().height, t, cx);
         let viewport_w = f32::from(window.viewport_size().width);
         let narrow = viewport_w < NARROW;
         let left_open = if narrow {
@@ -1628,6 +1650,15 @@ impl Render for Workspace {
                     }
                 }
             }))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if this.yes_key(e, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
+                let now = std::time::Instant::now();
+                this.steer_view.let_go(&e.keystroke.key, now);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -1660,13 +1691,6 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &AllowOnce, _, cx| {
-                if this.session.approval.is_some() {
-                    this.approve(ApprovalAnswer::Once, cx);
-                } else {
-                    this.next_question(cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &TextLarger, _, cx| {
                 this.set_text_size(Self::t(cx).size.larger(), cx)
             }))
@@ -1736,6 +1760,7 @@ impl Render for Workspace {
                 )
             })
             .children(preview)
+            .children(self.steer_menu_view(t, window, cx))
             .children(self.selection_context_menu(t, window, cx))
             .children(self.panel_menu(t, window, cx))
     }
@@ -2145,6 +2170,9 @@ mod tests {
         };
         assert_eq!(dragged_panel_width(settings, 300.0, 1000.0), 300.0);
         assert_eq!(dragged_panel_width(settings, 10.0, 1000.0), 160.0);
-        assert_eq!(dragged_panel_width(settings, 900.0, 600.0), 280.0);
+        // In the least window, what is beside the panel keeps the room it needs.
+        assert_eq!(dragged_panel_width(settings, 900.0, LEAST.0), 180.0);
+        assert_eq!(dragged_panel_width(left, 900.0, LEAST.0), 220.0);
+        assert_eq!(dragged_panel_width(right, 0.0, LEAST.0), 220.0);
     }
 }

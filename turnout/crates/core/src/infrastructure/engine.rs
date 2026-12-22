@@ -76,11 +76,16 @@ impl Drop for EngineHost {
 }
 
 impl EngineHost {
-    /// Starts the host on `runtime`. `questions` lets the AI ask the person things.
-    pub fn start(runtime: &Handle, questions: bool) -> (Self, UnboundedReceiver<Update>) {
+    /// Starts the host on `runtime`. `questions` lets the AI ask the person things; `choices` is
+    /// the window's one, for all its chats.
+    pub fn start(
+        runtime: &Handle,
+        questions: bool,
+        choices: &Choices,
+    ) -> (Self, UnboundedReceiver<Update>) {
         let (commands, inbox) = unbounded_channel();
         let (updates, outbox) = unbounded_channel();
-        let host = Host::new(updates, questions);
+        let host = Host::new(updates, questions, choices.0.clone());
         let asked = host.asked.clone();
         runtime.spawn(host.clone().watch());
         runtime.spawn(host.run(inbox));
@@ -160,6 +165,26 @@ struct Host {
     held: Shared<Option<engine::live::Held>>,
     /// The chat was archived or deleted: nothing more runs in it.
     gone: Arc<AtomicBool>,
+    kept: Shared<Kept>,
+}
+
+/// The mode, model, effort and helpers kept for the next session, as last read or written here.
+/// The engines of all the window's chats share one, so that a choice made in one chat is news to
+/// none of the others.
+#[derive(Clone, Default)]
+pub struct Choices(Shared<Kept>);
+
+/// Held while the choices are written, so that the look for the terminal's changes never reads
+/// them half written.
+#[derive(Default)]
+struct Kept {
+    steer: Option<Steer>,
+    /// Whether that was written by this window.
+    from_window: bool,
+    /// The window's own choice written last, as it counts them.
+    keeps: u64,
+    /// How many times something else changed them.
+    changes: u64,
 }
 
 /// Whether `command` starts a turn, which Stop must be able to stop.
@@ -171,7 +196,7 @@ fn starts_a_turn(command: &Command) -> bool {
 }
 
 impl Host {
-    fn new(updates: UnboundedSender<Update>, questions: bool) -> Self {
+    fn new(updates: UnboundedSender<Update>, questions: bool, kept: Shared<Kept>) -> Self {
         Self {
             engine: Arc::new(Mutex::new(None)),
             updates,
@@ -184,6 +209,7 @@ impl Host {
             ended_ms: Arc::default(),
             held: Arc::default(),
             gone: Arc::default(),
+            kept,
         }
     }
 
@@ -219,9 +245,9 @@ impl Host {
                     opening = None;
                     self.forget(key);
                 }
-                Command::Keep(steer) => {
+                Command::Keep { steer, keeps } => {
                     if let Some(state) = engine::state_dir() {
-                        prefs::keep(&state, &steer);
+                        keep_steer(&self.kept, &state, &steer, keeps);
                     }
                 }
                 Command::Stop => {
@@ -346,7 +372,7 @@ impl Host {
                     }
                 }
                 // Handled in `run`, without the engine.
-                Command::Keep(_)
+                Command::Keep { .. }
                 | Command::Shown(_)
                 | Command::Forget { .. }
                 | Command::Stop
@@ -806,6 +832,42 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// Held while an engine starts.
 static STARTING: Mutex<()> = Mutex::const_new(());
 
+/// Keeps `steer`, the window's own choice, for the next session: the `keeps`th it made, in
+/// whichever chat. One that comes after a later one of another chat is out of date already.
+/// What was written is noted, not what is there after: that may already be the terminal's, which
+/// the window must hear of.
+fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer, keeps: u64) {
+    let mut kept = lock(kept);
+    if keeps <= kept.keeps {
+        return;
+    }
+    kept.keeps = keeps;
+    kept.from_window = true;
+    kept.steer = Some(if prefs::keep(state, steer) {
+        prefs::as_kept(steer)
+    } else {
+        // It couldn't all be written: what stayed as it was is no change of the terminal's.
+        prefs::load(state)
+    });
+}
+
+/// The kept choices, when something other than this window changed them and the chat that asks
+/// hasn't said so yet (or on the first look of all): `told` is the last change it knows of.
+fn steer_changed(kept: &Shared<Kept>, state: &Path, told: &mut u64) -> Option<Update> {
+    let mut kept = lock(kept);
+    let steer = prefs::load(state);
+    if kept.steer.as_ref() != Some(&steer) {
+        kept.steer = Some(steer.clone());
+        kept.from_window = false;
+        kept.changes += 1;
+    }
+    let news = std::mem::replace(told, kept.changes) != kept.changes;
+    (news && !kept.from_window).then_some(Update::Steer {
+        steer,
+        keeps: kept.keeps,
+    })
+}
+
 impl Host {
     /// Takes in the turns another program saved into the session, and the name it was given
     /// there.
@@ -825,14 +887,12 @@ impl Host {
     async fn watch(self) {
         let mut last: Option<Elsewhere> = None;
         let mut relayed = Relayed::default();
-        let mut kept: Option<Steer> = None;
+        let mut told = 0;
         loop {
             let shown = self.shown.load(Ordering::Relaxed);
             if let Some(state) = engine::state_dir().filter(|_| shown) {
-                let now = prefs::load(&state);
-                if kept.as_ref() != Some(&now) {
-                    self.tell(Update::Steer(now.clone()));
-                    kept = Some(now);
+                if let Some(update) = steer_changed(&self.kept, &state, &mut told) {
+                    self.tell(update);
                 }
             }
             let near = shown || last.as_ref().is_some_and(|there| there.turn.is_some());
@@ -1721,6 +1781,7 @@ impl engine::Ui for TurnoutUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::session::{Mode, Pick};
 
     fn asked(id: &str, allow_other: bool) -> engine::Question {
         engine::Question {
@@ -2205,7 +2266,7 @@ mod tests {
     #[tokio::test]
     async fn stop_and_answers_get_through_while_a_turn_holds_the_engine() {
         let (updates, mut seen) = unbounded_channel();
-        let host = Host::new(updates, false);
+        let host = Host::new(updates, false, Arc::default());
         let (slot, waits, asked) = (
             host.engine.clone(),
             host.waits.clone(),
@@ -2356,6 +2417,140 @@ mod tests {
         assert_eq!(percent(0.624), 62);
         assert_eq!(percent(1.7), 100);
         assert_eq!(percent(-0.2), 0);
+    }
+
+    fn kept_dir(name: &str) -> std::path::PathBuf {
+        let state = std::env::temp_dir().join(format!("turnout-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::create_dir_all(&state);
+        state
+    }
+
+    #[test]
+    fn the_windows_own_choices_dont_come_back_as_the_terminals() {
+        let state = kept_dir("kept");
+        let kept: Shared<Kept> = Arc::default();
+        let told = &mut 0;
+        assert!(
+            steer_changed(&kept, &state, told).is_some(),
+            "the first look says what is kept"
+        );
+        let mut steer = prefs::load(&state);
+        steer.mode = Mode::Plan;
+        // One whose name the files can't hold reads back as another, and is still the window's.
+        steer.pick = Pick::Model {
+            provider: "nanogpt".into(),
+            model: "Some-Model-In-Capitals".into(),
+        };
+        keep_steer(&kept, &state, &steer, 1);
+        assert_eq!(steer_changed(&kept, &state, told), None, "kept here");
+        steer.mode = Mode::Edit;
+        prefs::keep(&state, &steer);
+        assert_eq!(
+            steer_changed(&kept, &state, told),
+            Some(Update::Steer {
+                steer: prefs::as_kept(&steer),
+                keeps: 1
+            }),
+            "changed in the terminal"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_choice_made_in_one_chat_is_no_news_to_the_others() {
+        let state = kept_dir("chats");
+        let kept: Shared<Kept> = Arc::default();
+        let (one, two) = (&mut 0, &mut 0);
+        assert!(steer_changed(&kept, &state, one).is_some(), "the first look");
+        let mut steer = prefs::load(&state);
+        steer.mode = Mode::Plan;
+        keep_steer(&kept, &state, &steer, 1);
+        // The one that starts just now never hears of what was there before.
+        assert_eq!(steer_changed(&kept, &state, two), None);
+        // Another chat's engine is slower to keep an earlier choice: the later one stays.
+        let mut later = steer.clone();
+        later.mode = Mode::Edit;
+        keep_steer(&kept, &state, &later, 3);
+        keep_steer(&kept, &state, &steer, 2);
+        assert_eq!(prefs::load(&state).mode, Mode::Edit);
+        // What the terminal changes is news to each, once.
+        later.mode = Mode::Auto;
+        prefs::keep(&state, &later);
+        let news = Some(Update::Steer {
+            steer: later.clone(),
+            keeps: 3,
+        });
+        assert_eq!(steer_changed(&kept, &state, one), news);
+        assert_eq!(steer_changed(&kept, &state, two), news);
+        assert_eq!(steer_changed(&kept, &state, two), None);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// The window and the terminal change the mode over each other, for real: a terminal, a look
+    /// for its changes and the window's own keeping, all at once. However they fall, the window
+    /// ends on what is kept.
+    #[test]
+    fn window_and_terminal_agree_after_changing_the_mode_at_once() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let (state, terminal) = (kept_dir("race"), kept_dir("race-terminal"));
+        // As another program does it: a file of its own, moved over the kept one.
+        let save = |mode: Mode| {
+            let mode = prefs::engine_mode(mode);
+            let _ = engine::prefs::save_mode_with(&engine::prefs::SystemHost, &terminal, mode);
+            for file in std::fs::read_dir(&terminal).into_iter().flatten().flatten() {
+                let _ = std::fs::rename(file.path(), state.join(file.file_name()));
+            }
+        };
+        for round in 0..150_u64 {
+            let kept: Shared<Kept> = Arc::default();
+            save(Mode::Ask);
+            steer_changed(&kept, &state, &mut 0);
+            let mut steer = prefs::load(&state);
+            let (updates, inbox) = channel();
+            let (keep, jobs) = channel::<(Steer, u64)>();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_micros(round * 37 % 6000));
+                    save(Mode::Auto);
+                });
+                // The engine's side: keeping what the window sends, and looking meanwhile.
+                s.spawn(|| {
+                    for (steer, keeps) in jobs {
+                        keep_steer(&kept, &state, &steer, keeps);
+                    }
+                });
+                s.spawn(|| {
+                    let told = &mut 1;
+                    for _ in 0..8 {
+                        std::thread::sleep(Duration::from_micros(700));
+                        if let Some(update) = steer_changed(&kept, &state, told) {
+                            let _ = updates.send(update);
+                        }
+                    }
+                });
+                // The window: a pick, then another while the first may still be written.
+                for (mode, keeps) in [(Mode::Plan, 1), (Mode::Edit, 2)] {
+                    std::thread::sleep(Duration::from_micros(round * 53 % 2500));
+                    steer.mode = mode;
+                    let _ = keep.send((steer.clone(), keeps));
+                }
+                drop(keep);
+            });
+            // What came meanwhile, and the next look, once all is quiet.
+            drop(updates);
+            for update in inbox.into_iter().chain(steer_changed(&kept, &state, &mut 0)) {
+                if let Update::Steer { steer: now, keeps } = update {
+                    if keeps == 2 {
+                        steer = now;
+                    }
+                }
+            }
+            assert_eq!(steer, prefs::load(&state), "round {round}");
+        }
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&terminal);
     }
 
     #[test]

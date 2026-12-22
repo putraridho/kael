@@ -12,7 +12,7 @@ use turnout_core::domain::session::SessionMark;
 
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{cmd, kbd, menu_label};
-use crate::window::{Centre, Menu, Workspace};
+use crate::window::{Centre, Workspace};
 
 enum PaletteItem {
     Command(Entry),
@@ -260,8 +260,8 @@ impl Workspace {
                     self.mark_session(SessionMark::Archive(true), cx);
                 }
             }
-            Action::Model => self.menu = Some(Menu::Model),
-            Action::Effort => self.menu = Some(Menu::Effort),
+            Action::Model => self.open_model_menu(window, cx),
+            Action::Effort => self.open_effort_menu(window, cx),
             Action::Orchestrate => {
                 self.session.orchestrate = !self.session.orchestrate;
                 self.keep_steer();

@@ -14,7 +14,7 @@ Contributions are welcome. Keep changes focused, tested, and aligned with the ar
 2. Read [`AGENTS.md`](AGENTS.md) for the workspace layout, DDD/SOLID rules, and commands. Run `scripts/check.sh` locally before submitting.
 3. Keep each PR focused on a single topic, branched from `origin/main`.
 4. Add a bullet under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md) for any user-visible change (see [`docs/changelog-guide.md`](docs/changelog-guide.md)).
-5. Fill out the pull request template completely.
+5. Fill out the pull request template completely and set PR metadata (assignee, labels, projects, milestone, and development).
 
 ## Style
 

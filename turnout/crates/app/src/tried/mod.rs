@@ -5,6 +5,7 @@
 mod chats;
 mod panel;
 mod platform;
+mod steer;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -331,6 +332,22 @@ impl Tried {
         if let Some(typed) = typed.filter(|_| left) {
             self.screen.typed(&typed);
         }
+        self.screen
+            .input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+        self.settle();
+    }
+
+    /// Has `keystroke` go down, or come again from a key that is held.
+    fn holds(&self, keystroke: Keystroke) {
+        self.screen.input(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        self.settle();
+    }
+
+    fn lets_go(&self, keystroke: Keystroke) {
         self.screen
             .input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
         self.settle();

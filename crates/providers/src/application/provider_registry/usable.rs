@@ -92,6 +92,21 @@ impl Runtime {
         }
     }
 
+    /// Lift a usage-limit cooldown for `p` in memory and on disk (preserving other
+    /// providers' cooldowns).
+    pub fn clear_cooldown(&mut self, p: ProviderId) {
+        self.cooldowns.clear(p);
+        let Some(path) = &self.cooldown_path else { return };
+        let now_ms = self.host.now_ms();
+        match self.host.clear_cooldown(path, p, now_ms) {
+            Ok(remaining) => {
+                let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+                disk.replace(remaining, self.host.file_stamp(path));
+            }
+            Err(e) => eprintln!("could not clear cooldowns in {}: {e}", path.display()),
+        }
+    }
+
     /// Stop offering `model` of `p` for the rest of this run.
     pub fn mark_unusable(&mut self, p: ProviderId, model: &str) {
         self.unusable_models.insert((p, model.to_string()));

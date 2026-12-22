@@ -4,7 +4,7 @@
 //! The struct and its constructors live here; its behaviour is split by concern into
 //! child modules, so the fields stay private to this subtree: [`probing`] (start, refresh,
 //! late probe answers), [`usable`] (what routing may pick, cooldowns), [`react`] (what a
-//! failed attempt teaches), [`plan`] (plan utilization, DeepSeek balance) and [`render`]
+//! failed attempt teaches), [`plan`] (plan utilization, prepaid balances) and [`render`]
 //! (the `/providers` text). The pure rules are in `providers/domain`
 //! ([`usability`](crate::domain::usability), [`login_hints`](crate::domain::login_hints)).
 
@@ -64,10 +64,11 @@ pub struct Runtime {
     plan_path: Option<PathBuf>,
     /// Fixture runtimes use supplied account observations without reading live accounts.
     refresh_accounts: bool,
-    /// DeepSeek's remaining account balance and when it was read, filled in by a background
-    /// fetch (it is pay per token, so a balance is what "credit left" means there, not a plan
-    /// percentage). An account that cannot pay is left out of routing (see [`plan`]).
-    balance: std::sync::Arc<Mutex<Option<CreditReading>>>,
+    /// Remaining prepaid balances (DeepSeek, Oathbreaker, NanoGPT) and when each was read,
+    /// filled in by balance fetches (they are pay per token, so a balance is what "credit left"
+    /// means there, not a plan percentage). An account that cannot pay is left out of routing
+    /// (see [`plan`]).
+    balances: std::sync::Arc<Mutex<HashMap<ProviderId, CreditReading>>>,
     /// Codex's quota, filled in by a background `codex app-server` fetch when rollouts lack one.
     codex_plan: plan::PlanSlot,
     /// When the Codex reading in `plan` was taken (unix milliseconds; 0 for a saved one).
@@ -111,7 +112,7 @@ pub struct Runtime {
     switch_watch: Mutex<switching::SwitchWatch>,
     /// Where the switches are saved; `None` in tests and without a state directory.
     switches_path: Option<PathBuf>,
-    /// The machine: probes, probe cache, saved plan readings, Codex's plan, DeepSeek's balance.
+    /// The machine: probes, probe cache, saved plan readings, Codex's plan, prepaid balances.
     host: Arc<dyn ProviderHost>,
 }
 
@@ -184,7 +185,7 @@ impl Runtime {
             plan: HashMap::new(),
             plan_path: None,
             refresh_accounts: true,
-            balance: std::sync::Arc::default(),
+            balances: std::sync::Arc::default(),
             codex_plan: Default::default(),
             codex_noted_ms: 0,
             gemini_plan: Default::default(),

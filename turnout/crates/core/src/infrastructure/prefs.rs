@@ -17,14 +17,30 @@ pub fn load(state: &Path) -> Steer {
 }
 
 /// Keep `steer` for the next session in either program. A file that can't be written keeps
-/// the old choice; the window still uses the new one.
-pub fn keep(state: &Path, steer: &Steer) {
-    let _ = engine::prefs::save_mode_with(&engine::prefs::SystemHost, state, mode(steer.mode));
-    let _ = engine::prefs::save_pin(state, &pin(&steer.pick));
-    let _ = engine::prefs::save_effort(state, effort(steer.effort));
-    let _ = engine::prefs::save_flag(state, Flag::Orchestrate, steer.orchestrate);
-    let _ = engine::prefs::save_flag(state, Flag::Thinking, steer.reasoning);
-    let _ = engine::prefs::save_verify(state, &verify(&steer.check));
+/// the old choice; the window still uses the new one. Returns whether all of it was written.
+pub fn keep(state: &Path, steer: &Steer) -> bool {
+    let done = [
+        engine::prefs::save_mode_with(&engine::prefs::SystemHost, state, mode(steer.mode)),
+        engine::prefs::save_pin(state, &pin(&steer.pick)),
+        engine::prefs::save_effort(state, effort(steer.effort)),
+        engine::prefs::save_flag(state, Flag::Orchestrate, steer.orchestrate),
+        engine::prefs::save_flag(state, Flag::Thinking, steer.reasoning),
+        engine::prefs::save_verify(state, &verify(&steer.check)),
+    ];
+    done.iter().all(Result::is_ok)
+}
+
+/// `steer` as [`load`] reads it once it's kept: the files' own words may say a little less.
+pub fn as_kept(steer: &Steer) -> Steer {
+    from_saved(&Saved {
+        mode: Some(mode(steer.mode)),
+        pin: engine::Pin::parse(&pin(&steer.pick).to_string()).ok(),
+        effort: Some(effort(steer.effort)),
+        orchestrate: Some(steer.orchestrate),
+        thinking: Some(steer.reasoning),
+        verify: engine::prefs::VerifyMode::parse(verify(&steer.check).as_str()).ok(),
+        ..Saved::default()
+    })
 }
 
 /// The engine's `/verify` setting for `check`.
@@ -147,7 +163,7 @@ mod tests {
             reasoning: true,
             check: Check::Off,
         };
-        keep(&d, &steer);
+        assert!(keep(&d, &steer));
         let saved = Saved::load(&d);
         assert_eq!(saved.mode, Some(engine::Mode::Plan));
         assert_eq!(saved.orchestrate, Some(false));
@@ -162,6 +178,7 @@ mod tests {
             Some("codex:gpt-6.1-sol")
         );
         assert_eq!(load(&d), steer);
+        assert_eq!(as_kept(&steer), steer);
         let _ = std::fs::remove_dir_all(&d);
     }
 

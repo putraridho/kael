@@ -16,7 +16,13 @@ use super::{BlockReason, LateMerge, LateProbes, ProbeCache, Runtime};
 impl Runtime {
     /// Probe the machine and load persisted cooldowns.
     pub async fn start(host: Arc<dyn ProviderHost>) -> Self {
-        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p)).await;
+        Self::start_with_progress(host, |_| {}).await
+    }
+
+    /// Probe the machine and load persisted cooldowns, calling `on_probe` the instant each
+    /// provider finishes its probe, or is given up on for now.
+    pub async fn start_with_progress(host: Arc<dyn ProviderHost>, on_probe: impl FnMut(&Availability)) -> Self {
+        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p), on_probe).await;
         let cooldown_path = cooldown_path(&*host);
         let cooldowns = cooldown_path.as_deref().map(|path| host.load_cooldowns(path)).unwrap_or_default();
         let allow = allowances_for(&avail);
@@ -49,10 +55,20 @@ impl Runtime {
     /// `start`, and its answer is saved for the next run. An answer this process got moments
     /// ago is not asked for again. Says where the answer came from.
     pub async fn start_cached(cache: Option<ProbeCache>, host: Arc<dyn ProviderHost>) -> (Self, ProbeSource) {
+        Self::start_cached_with_progress(cache, host, |_| {}).await
+    }
+
+    /// Like [`Runtime::start_cached`], calling `on_probe` as each provider answers when a
+    /// live probe runs (cache hits invoke it zero times).
+    pub async fn start_cached_with_progress(
+        cache: Option<ProbeCache>,
+        host: Arc<dyn ProviderHost>,
+        on_probe: impl FnMut(&Availability),
+    ) -> (Self, ProbeSource) {
         let now = host.now_ms();
         let hit = cache.as_ref().and_then(|c| host.load_probe_cache(&c.path, now, c.fingerprint));
         let Some(cached) = hit else {
-            let runtime = Self::start(host).await;
+            let runtime = Self::start_with_progress(host, on_probe).await;
             if let Some(c) = &cache {
                 runtime.host.save_probe_cache(&c.path, runtime.host.now_ms(), c.fingerprint, &runtime.avail);
             }
@@ -92,18 +108,24 @@ impl Runtime {
         });
     }
 
-    /// Probe again (for `/providers refresh`). Cooldowns, unusable models and plan
-    /// readings are kept: a re-login does not end a usage limit. A provider that failed
-    /// its login is offered again once the probe sees it logged in. The per-token
-    /// allowance is recomputed because a key may have been added.
+    /// Probe again (for `/providers refresh`). Unusable models are kept; cached plan readings
+    /// and quota fetch throttles are cleared so fresh readings are fetched; cooldowns are kept
+    /// unless current plan usage shows headroom. A provider that failed its login is offered again
+    /// once the probe sees it logged in. The per-token allowance is recomputed because a key may
+    /// have been added.
     pub async fn refresh(&mut self) {
         let host = self.host.clone();
-        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p)).await;
+        self.clear_plans();
+        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p), |_| {}).await;
         self.apply_probe(avail);
         self.slow = slow;
-        self.forget_pauses(self.host.now_ms());
-        self.forgive_logins(self.host.now_ms());
-        self.forgive_credit(self.host.now_ms());
+        self.refresh_codex_plan();
+        self.refresh_gemini_plan();
+        let now_ms = self.host.now_ms();
+        self.forget_pauses(now_ms);
+        self.forgive_logins(now_ms);
+        self.forgive_credit(now_ms);
+        self.forgive_cooldowns_with_headroom(now_ms);
         self.read_credit().await;
     }
 

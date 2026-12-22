@@ -2,6 +2,9 @@
 //! (`Bash(cargo test:*)` is "“cargo test” commands"), why it isn't offered, and the note a
 //! "no, do this instead" leaves on the turn. The exact rule stays for a tooltip.
 
+/// What follows the name of a command that is allowed whatever comes after it.
+const COMMANDS: &str = "” commands";
+
 /// What an "Always allow" label saves, in plain words: `Bash(cargo test:*)` is
 /// "“cargo test” commands", `Edit(//src/**)` "changes in /src", `folder /tmp/x`
 /// "the folder /tmp/x". A rule it doesn't know is said as it is.
@@ -20,6 +23,14 @@ pub fn always_words(label: &str) -> String {
         .collect();
     if let Some(folder) = folder {
         parts.push(format!("the folder {folder}"));
+    }
+    // “cargo fmt”, “cargo build” and “cargo test” commands: many of them stay short enough to read.
+    for i in 1..parts.len() {
+        if parts[i].ends_with(COMMANDS) {
+            if let Some(name) = parts[i - 1].strip_suffix(COMMANDS) {
+                parts[i - 1] = format!("{name}”");
+            }
+        }
     }
     match parts.as_slice() {
         [] => label.to_owned(),
@@ -43,7 +54,7 @@ fn rule_words(rule: &str) -> String {
     };
     match tool {
         "Bash" => match arg.strip_suffix(":*") {
-            Some(command) => format!("“{command}” commands"),
+            Some(command) => format!("“{command}{COMMANDS}"),
             None => format!("“{arg}”"),
         },
         "Edit" | "Write" => match path(arg) {
@@ -89,7 +100,11 @@ mod tests {
         assert_eq!(always_words("Bash(make)"), "“make”");
         assert_eq!(
             always_words("Bash(cargo build:*), Bash(grep:*)"),
-            "“cargo build” commands and “grep” commands"
+            "“cargo build” and “grep” commands"
+        );
+        assert_eq!(
+            always_words("Bash(cargo fmt:*), Bash(cargo test:*), Bash(git log -5), Bash(ls:*)"),
+            "“cargo fmt”, “cargo test” commands, “git log -5” and “ls” commands"
         );
         assert_eq!(always_words("Edit(//home/me/src/**)"), "changes in /home/me/src");
         assert_eq!(always_words("Read(//etc/hosts)"), "reading /etc/hosts");

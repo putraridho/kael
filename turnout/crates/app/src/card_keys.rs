@@ -4,7 +4,11 @@
 //! box, Space or Enter picks the one with the ring, and Alt-Left goes back to the question
 //! before.
 
-use gpui::{prelude::*, App, Context, Div, FocusHandle, Focusable, Keystroke, Stateful, Window};
+use gpui::{
+    prelude::*, App, Context, Div, FocusHandle, Focusable, KeyDownEvent, Keystroke, Modifiers,
+    Stateful, Window,
+};
+use turnout_core::domain::asks::ApprovalAnswer;
 
 use crate::window::Workspace;
 
@@ -47,7 +51,7 @@ impl CardRows {
 
     /// Choice row `i` as a stop for Tab, ringed as every stop is when the keyboard put it
     /// there.
-    pub(crate) fn stop(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
+    fn stop(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
         match self.row(i) {
             Some(focus) => el.track_focus(focus).focus_visible(crate::ui::focus_ring),
             None => el,
@@ -86,6 +90,27 @@ pub(crate) fn to_box_after_turn(held: Option<Held>) -> bool {
 }
 
 impl Workspace {
+    /// Cmd-Enter (Ctrl-Enter), the yes to what the card asks: allows the command once, or takes
+    /// the answer. One press says one yes. Held down, it would go on to allow the next command
+    /// the moment it shows, unread. True when `e` is that key.
+    ///
+    /// It is heard here rather than bound to an action, which isn't told whether the key is held.
+    pub(crate) fn yes_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if e.keystroke.key != "enter" || e.keystroke.modifiers != Modifiers::secondary_key(cx) {
+            return false;
+        }
+        // The card is behind the open menu then.
+        if self.steering().is_some() || self.steer_view.repeats(e) {
+            return true;
+        }
+        if self.session.approval.is_some() {
+            self.approve(ApprovalAnswer::Once, cx);
+        } else {
+            self.next_question(cx);
+        }
+        true
+    }
+
     /// How many rows the question on screen has: its choices, and the row for an answer of
     /// one's own when it takes one.
     pub(crate) fn rows_shown(&self) -> usize {
@@ -153,8 +178,18 @@ impl Workspace {
         if let Some(target) = target {
             window.focus(&target, cx);
         }
-        cx.notify();
+        self.reveal_focused(window, cx);
         true
+    }
+
+    /// Choice row `i` of the card, scrolled into view when the keyboard reaches it, with as much
+    /// of the question over it as there's room for.
+    pub(crate) fn card_row(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
+        let reveals = self
+            .card_rows
+            .row(i)
+            .map(|own| self.reveals(own, &self.card_scroll.handle, true));
+        self.card_rows.stop(el, i).children(reveals)
     }
 
     /// Shows question `to` again, its answer kept, when it was reached before.

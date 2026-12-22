@@ -28,7 +28,16 @@ pub(super) fn chat_rows(app: &App, width: usize, height: usize, now: Instant, st
             return all;
         }
         let rows = transcript_rows(app, width, height, now, style);
-        return if app.sent == 0 && app.working.is_none() { welcome::over(rows, app.transcript.len(), width, app.last_session.as_ref(), style) } else { rows };
+        return if app.sent == 0 && app.working.is_none() {
+            let mut block = welcome::welcome_rows(width, app.last_session.as_ref(), style);
+            if app.fullscreen {
+                let lk = crate::render::look::Look::new(style);
+                super::arrive::welcome(app, &mut block, width, now, &lk);
+            }
+            welcome::place(rows, app.transcript.len(), block)
+        } else {
+            rows
+        };
     };
     let speaker = app.working.as_ref().map_or(String::new(), |w| speaker_from_label(&w.label));
     let rows = app.answer_preview.rows(text, &speaker, style, width, height);

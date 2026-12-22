@@ -444,12 +444,10 @@ impl Acp {
                 self.usage.window_tokens) {
             self.usage = usage;
         }
-        if self.agent == Agent::Antigravity
-            && self.calls.is_empty()
-            && self.usage.measurement == crate::Measurement::Unavailable
-            && inline_quota_notice(&self.text)
-        {
-            return vec![Event::Failed { message: self.text.trim().to_string() }];
+        if self.agent == Agent::Antigravity {
+            if let Some(notice) = inline_quota_notice(&self.text) {
+                return vec![Event::Failed { message: notice.to_string() }];
+            }
         }
         out.push(finish_or_empty(&self.text, self.session.clone(), self.usage, ""));
         out

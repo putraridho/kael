@@ -65,6 +65,7 @@ pub(crate) struct Chat {
     picks: Option<Picks>,
     page: usize,
     reached: usize,
+    card_scroll: crate::card_body::CardScroll,
     diffs: Option<turnout_core::infrastructure::diff::Diffs>,
     diff_open: HashSet<String>,
     diff_target: Option<String>,
@@ -105,6 +106,7 @@ impl Chat {
             picks: None,
             page: 0,
             reached: 0,
+            card_scroll: crate::card_body::CardScroll::default(),
             diffs: None,
             diff_open: HashSet::new(),
             diff_target: None,
@@ -160,6 +162,8 @@ pub(crate) struct Chats {
     /// The mode, model, effort and helpers last chosen, here or in the terminal: what a chat
     /// starts with.
     kept: Option<Steer>,
+    /// How many of these the window has sent to be kept.
+    keeps: u64,
     opening: Option<Opening>,
     /// Counts up for each new chat and each time one leaves the screen.
     count: u64,
@@ -175,6 +179,7 @@ impl Chats {
             taking_in: false,
             typed: None,
             kept: None,
+            keeps: 0,
             opening: None,
             count: 0,
         }
@@ -189,6 +194,13 @@ impl Chats {
     /// drawn may change: see [`Workspace::take_for`].
     pub(crate) fn taking_in(&self) -> bool {
         self.taking_in
+    }
+
+    /// Notes the choice made here last, and says its number.
+    pub(crate) fn keep(&mut self, steer: Steer) -> u64 {
+        self.kept = Some(steer);
+        self.keeps = self.keeps.saturating_add(1);
+        self.keeps
     }
 
     /// Puts `text` in the message box of the chat behind that is being taken in.
@@ -226,7 +238,7 @@ impl Workspace {
     fn swap(&mut self, chat: &mut Chat) {
         swap_fields!(self, chat;
             host session attachments workers_open open_steps flipped_reasoning open_outputs
-            open_switches picks page reached diffs diff_open diff_target answers open_pictures
+            open_switches picks page reached card_scroll diffs diff_open diff_target answers open_pictures
             room wants_start wants_export new_from notice scroll changes_scroll follow moving selection
             watched reveal);
         std::mem::swap(&mut self.chats.here, &mut chat.id);
@@ -328,7 +340,12 @@ impl Workspace {
     /// Takes in what chat `id`'s engine said, wherever the chat is. The window is drawn again
     /// for one behind only when its row in the list reads differently, not for each word.
     fn take_for(&mut self, id: ChatId, update: Update, cx: &mut Context<Self>) {
-        if id == self.chats.here {
+        // What is the same for all chats is taken in as it is, with the one on screen in place.
+        let of_all = matches!(
+            update,
+            Update::Providers(_) | Update::Plans(_) | Update::Models(_) | Update::Steer { .. }
+        );
+        if of_all || id == self.chats.here {
             self.take(update, cx);
             return;
         }
@@ -338,10 +355,6 @@ impl Workspace {
             behind.find(|c| c.id == id).map(|c| c.live(now))
         };
         let ended = matches!(update, Update::Turn(TurnEvent::Ended(_)));
-        let shared = matches!(
-            update,
-            Update::Providers(_) | Update::Plans(_) | Update::Models(_)
-        );
         let before = row(self);
         self.with_chat(id, cx, |this, cx| this.take(update, cx));
         if ended {
@@ -353,7 +366,7 @@ impl Workspace {
             }
             self.let_go_of_old();
         }
-        if shared || row(self) != before {
+        if row(self) != before {
             cx.notify();
         }
     }
@@ -567,7 +580,9 @@ impl Workspace {
         chat.unseen = false;
 
         // What was open over the chat, or under the pointer in it.
+        self.shut_steer(cx);
         self.menu = None;
+        self.steer_view.chat_changed();
         self.preview = None;
         self.commands_hidden = false;
         self.command_at = None;
@@ -732,11 +747,18 @@ impl Workspace {
         Ok(())
     }
 
-    /// Takes in the kept mode, model, effort and helpers: what the next new chat starts with. A
-    /// chat with turns keeps the ones it was given.
-    pub(crate) fn take_steer(&mut self, kept: Steer) {
-        if self.session.turns.is_empty() {
-            steer(&mut self.session, kept.clone());
+    /// Takes in the mode, model, effort and helpers something else kept: what the next new chat
+    /// starts with. A chat with turns keeps the ones it was given. A choice made here since the
+    /// `keeps`th, in whichever chat, wins, on the screen as in what is kept.
+    pub(crate) fn take_steer(&mut self, kept: Steer, keeps: u64) {
+        if keeps != self.chats.keeps || self.chats.kept.as_ref() == Some(&kept) {
+            return;
+        }
+        let behind = self.chats.behind.iter_mut().map(|c| &mut c.session);
+        for session in std::iter::once(&mut self.session).chain(behind) {
+            if session.turns.is_empty() {
+                steer(session, kept.clone());
+            }
         }
         self.chats.kept = Some(kept);
     }

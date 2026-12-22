@@ -177,7 +177,7 @@ async fn probe_agy_models(env: &[(String, String)]) -> Option<Vec<String>> {
 }
 
 /// The real machine: the probes above, the probe cache and plan files, Codex's session files
-/// and DeepSeek's balance endpoint.
+/// and prepaid account balance endpoints (DeepSeek, Oathbreaker, NanoGPT).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemProbes;
 
@@ -188,6 +188,10 @@ impl ProviderHost for SystemProbes {
 
     fn save_cooldowns(&self, path: &Path, cooldowns: &crate::domain::reset_time::cooldowns::Cooldowns, now_ms: u64) -> std::io::Result<crate::domain::reset_time::cooldowns::Cooldowns> {
         super::cooldown_file::save(path, cooldowns, now_ms)
+    }
+
+    fn clear_cooldown(&self, path: &Path, provider: ProviderId, now_ms: u64) -> std::io::Result<crate::domain::reset_time::cooldowns::Cooldowns> {
+        super::cooldown_file::clear_provider(path, provider, now_ms)
     }
 
     fn reported_windows(&self) -> crate::domain::window_book::WindowBook {
@@ -300,8 +304,15 @@ impl ProviderHost for SystemProbes {
         })
     }
 
-    fn fetch_credit(&self, key: String) -> BoxFuture<Option<crate::domain::credit::Credit>> {
-        Box::pin(async move { super::deepseek_balance::fetch_deepseek_balance(&key).await.as_ref().map(super::deepseek_balance::credit_of) })
+    fn fetch_credit(&self, provider: ProviderId, key: String) -> BoxFuture<Option<crate::domain::credit::Credit>> {
+        Box::pin(async move {
+            match provider {
+                ProviderId::DeepSeek => super::deepseek_balance::fetch_deepseek_balance(&key).await.as_ref().map(super::deepseek_balance::credit_of),
+                ProviderId::Oathbreaker => super::oathbreaker_balance::fetch_oathbreaker_balance(&key).await.as_ref().map(super::oathbreaker_balance::credit_of),
+                ProviderId::NanoGpt => super::nanogpt_balance::fetch_nanogpt_balance(&key).await.as_ref().map(super::nanogpt_balance::credit_of),
+                _ => None,
+            }
+        })
     }
 
     fn plan_label(&self, provider: ProviderId) -> Option<String> {

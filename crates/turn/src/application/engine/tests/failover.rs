@@ -651,3 +651,23 @@ async fn security_work_never_drops_to_a_lighter_tier_after_a_failover() {
     let report = r.turn("find the injection in the login code", want(TaskType::Security)).await;
     assert_eq!(report.status, TurnStatus::NoRoute, "{:?}", r.ui.notes);
 }
+
+#[tokio::test]
+async fn mid_turn_antigravity_usage_limit_reroutes_and_hands_off_partial_activity() {
+    let mut r = rig(&[Gemini, Codex]);
+    let first = "claude-opus-5-5-high".to_string();
+    r.engine.set_pin(Pin::Model(Gemini, first));
+    r.script(
+        Gemini,
+        "printf 'TOOL:Edit setup.mjs\\nTEXT:working on it\\nFAIL:⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 3h37m33s.\\n'",
+    );
+
+    let report = r.turn("replicate the issue", want(TaskType::HardDebug)).await;
+    assert_eq!(report.status, TurnStatus::Answered, "{:?}", r.ui.notes);
+    assert_eq!(report.attempts, 2);
+    assert_eq!(report.provider, Some(Codex));
+    assert!(r.ui.notes.iter().any(|n| n.contains("3h37m33s") && n.contains("output of the failed attempt discarded")), "{:?}", r.ui.notes);
+    let started = r.started();
+    assert_eq!(started.len(), 2);
+    assert!(started[1].prompt.contains("setup.mjs") && started[1].prompt.contains("FAILED"), "{}", started[1].prompt);
+}

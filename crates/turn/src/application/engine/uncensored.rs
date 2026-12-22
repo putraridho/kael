@@ -84,10 +84,29 @@ impl Engine {
         key_of(host, &|name| self.host.env(name)).is_some()
     }
 
-    /// Whether a turn may go to `host`: its key is set and neither the host nor the word
-    /// `uncensored` was turned off (`/providers nanogpt off`, `/providers uncensored off`).
+    /// Whether a turn may go to `host`: its key is set, its balance can pay (when checked), and
+    /// neither the host nor the word `uncensored` was turned off (`/providers nanogpt off`,
+    /// `/providers uncensored off`).
     fn host_open(&self, host: Host) -> bool {
-        self.has_key(host) && !self.runtime.switched_off(host.provider) && !self.runtime.switched_off(ProviderId::Uncensored)
+        self.has_key(host)
+            && !self.runtime.switched_off(host.provider)
+            && !self.runtime.switched_off(ProviderId::Uncensored)
+            && !self.runtime.out_of_credit(host.provider)
+            && !self.runtime.credit_unverified(host.provider)
+    }
+
+    fn no_uncensored_fit(&self, only: Option<ProviderId>, images: bool, context_tokens: u64, now: u64) -> String {
+        for host in kael_catalog::domain::uncensored::HOSTS {
+            if only.is_some_and(|o| host.provider != o) || !self.has_key(*host) || self.runtime.switched_off(host.provider) {
+                continue;
+            }
+            if self.runtime.out_of_credit(host.provider) || self.runtime.credit_unverified(host.provider) {
+                if let Some(why) = self.runtime.exclusion(host.provider, now) {
+                    return format!("{}: {why}", host.provider);
+                }
+            }
+        }
+        no_fit(images, context_tokens)
     }
 
     /// Whether the pin asks for uncensored: the word, one of its hosts, or a model of a host.
@@ -157,12 +176,16 @@ impl Engine {
                 match pick_by_tier(tier, &fit) {
                     Some(spec) => spec,
                     None if attempts > 0 => return Err(NoRoute::Refused { why: "every uncensored model that fits this turn failed, and an uncensored task goes to no other model: ask again".into() }),
-                    None => return Err(NoRoute::Refused { why: no_fit(!self.images.is_empty(), context_tokens) }),
+                    None => return Err(NoRoute::Refused { why: self.no_uncensored_fit(only, !self.images.is_empty(), context_tokens, now) }),
                 }
             }
         };
         if self.runtime.switched_off(spec.provider) {
             return Err(NoRoute::Refused { why: format!("{} is turned off: /providers {} on turns it back on", spec.provider, spec.provider) });
+        }
+        if self.runtime.out_of_credit(spec.provider) || self.runtime.credit_unverified(spec.provider) {
+            let why = self.runtime.exclusion(spec.provider, now).unwrap_or_else(|| "the account has no spendable credit".into());
+            return Err(NoRoute::Refused { why: format!("{}: {why}", spec.provider) });
         }
         let key_set = split(spec.id).is_some_and(|(host, _)| self.has_key(host));
         if let Some(why) = uncensored_blocker(spec, key_set, self.images.len(), context_tokens) {

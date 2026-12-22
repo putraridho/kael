@@ -7,6 +7,7 @@ use super::*;
 use crate::{Decision, ErrorKind, Event, McpAttachment, PermissionRequest, ProviderId, TurnRequest};
 
 mod command;
+mod errors;
 mod mcp_config;
 mod permission_wire;
 mod elicitation;

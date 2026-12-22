@@ -52,7 +52,12 @@ pub enum Command {
         shown: usize,
     },
     /// Keep the mode, model, effort and helpers for the next session, here and in jev-code.
-    Keep(Steer),
+    Keep {
+        steer: Steer,
+        /// How many of these the window has sent with this one, from all its chats: the last
+        /// one made is the one kept, whichever chat's engine is quicker.
+        keeps: u64,
+    },
     /// Run a turn.
     Send {
         text: String,
@@ -167,7 +172,9 @@ pub enum Update {
     /// The approval isn't needed any more (answered elsewhere, or the turn moved on).
     ApprovalGone(u64),
     /// The kept mode, model, effort and helpers: at start, and when jev-code changes them.
-    Steer(Steer),
+    /// `keeps` is the number of the window's own [`Command::Keep`] done last by then: with
+    /// another one on its way, this is what it's about to replace.
+    Steer { steer: Steer, keeps: u64 },
     /// The AI asks questions.
     Questions(Questions),
     /// The questions aren't needed any more.

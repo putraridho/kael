@@ -307,6 +307,7 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .child(div().font_weight(FontWeight::MEDIUM).child("Text size"))
@@ -477,14 +478,18 @@ impl Workspace {
 fn choice(title: &'static str, body: &'static str, control: impl IntoElement, t: Type) -> Div {
     div()
         .flex()
+        // In a narrow window the control goes under the words.
+        .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap(t.len(16.0))
+        .gap_x(t.len(16.0))
+        .gap_y(t.len(8.0))
         .py(t.len(8.0))
         .child(
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_w(t.len(200.0))
                 .gap(t.len(4.0))
                 .child(div().font_weight(FontWeight::MEDIUM).child(title))
                 .child(
@@ -527,7 +532,7 @@ fn shared(t: Type) -> impl IntoElement {
             t,
         ))
         .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
-        .child(row("Mode and model pins", "The mode menu and the model menu under the message box set the same mode and pins as Kael.", t))
+        .child(row("Mode and model pins", "The button in the message box sets the same mode, model and effort as Kael.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
 }
 
@@ -547,7 +552,7 @@ fn shortcuts(t: Type) -> impl IntoElement {
     ];
     let mut list = div().flex().flex_col();
     for (label, keys) in rows {
-        let mut caps = div().flex().items_center().gap(t.len(4.0));
+        let mut caps = div().flex().flex_none().items_center().gap(t.len(4.0));
         for k in &keys {
             caps = caps.child(kbd(k, t));
         }
@@ -556,10 +561,11 @@ fn shortcuts(t: Type) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(t.len(16.0))
                 .py(t.len(10.0))
                 .border_b_1()
                 .border_color(Palette::line())
-                .child(label)
+                .child(div().min_w_0().child(label))
                 .child(caps),
         );
     }

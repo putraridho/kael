@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use crate::app::screen_state::App;
 use crate::render::look::Look;
-use crate::render::motion::{mask_cells, mask_chars, Edge, FLASH, FOLD_TIME, LIMIT_BLINKS, REVIEW_BLINKS};
-use crate::render::strip_ansi;
+use crate::render::motion::{mask_cells, mask_chars, Edge, Motion, BLOCK_TIME, FLASH, FOLD_TIME, LIMIT_BLINKS, REVIEW_BLINKS};
+use crate::render::{display_width, strip_ansi};
 
 /// Worker `id`'s painted `row` as it shows at `now`: in reverse video for a moment when the
 /// worker just joined, then inking in; inking in again when its state changed.
@@ -73,6 +73,53 @@ pub(super) fn header(app: &App, row: String, width: usize, now: Instant) -> Stri
     }
     let rule = crate::render::look::rule(1).chars().next().unwrap_or('─');
     mask_chars(&row, |c, _, end| c != rule || end <= shown)
+}
+
+/// The full-screen welcome block's `rows` (`width` columns) as they show at `now`: content
+/// rows stagger ink-in top to bottom while the `TRY ────` section rule draws its `─` cells
+/// left-to-right across the rule's own width without ever slicing `"TRY"` mid-word.
+pub(super) fn welcome(app: &App, rows: &mut [String], width: usize, now: Instant, lk: &Look) {
+    let Some(since) = app.moved("welcome", now) else { return };
+    if since >= BLOCK_TIME {
+        return;
+    }
+    let rule_char = crate::render::look::rule(1).chars().next().unwrap_or('─');
+    let mut step_index = 0usize;
+    for row in rows.iter_mut() {
+        if row.is_empty() {
+            continue;
+        }
+        let delay = Motion::stagger(step_index);
+        step_index += 1;
+        let plain = strip_ansi(row);
+        if plain.trim_start().starts_with("TRY ") && plain.contains(rule_char) {
+            let row_w = display_width(&plain).min(width);
+            let rule_start = plain
+                .char_indices()
+                .find(|&(_, c)| c == rule_char)
+                .map_or(0, |(idx, _)| display_width(&plain[..idx]));
+            let rule_len = row_w.saturating_sub(rule_start);
+            let rule_end = rule_start + app.motion.rule_cells(since, rule_len);
+            let masked = if rule_end < row_w {
+                mask_chars(row, |c, _, end| c != rule_char || end <= rule_end)
+            } else {
+                row.clone()
+            };
+            *row = app.motion.ink_row(&masked, since.saturating_sub(delay), lk);
+            continue;
+        }
+        *row = match since.checked_sub(delay) {
+            Some(elapsed) => app.motion.ink_row(row, elapsed, lk),
+            None => String::new(),
+        };
+    }
+}
+
+/// The input underline `row` (`width` columns) as it shows at `now`: draws left-to-right on
+/// the full screen's opening frames, matching [`header`].
+pub(super) fn input_rule(app: &App, row: String, width: usize, now: Instant) -> String {
+    let Some(since) = app.moved("input_rule", now) else { return row };
+    app.motion.draw_rule(&row, width, since, Edge::Left)
 }
 
 /// How many of the side panel's `width` columns show at `now` while it folds into its strips

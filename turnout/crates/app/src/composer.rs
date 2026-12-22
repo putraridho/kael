@@ -1,41 +1,70 @@
 //! The composer and what sits on it: the AI's questions and the approval the turn waits on,
-//! messages queued behind the running turn, attachments, the mode picker, the model, effort
-//! and orchestration menus, the context ring, and Stop beside Send.
+//! messages queued behind the running turn, attachments, the button that steers the next turn
+//! (see [`crate::steer_menu`]), the context ring, and Stop beside Send.
 
-use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, SharedString};
+use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, Pixels, SharedString};
 use turnout_core::domain::asks::ApprovalAnswer;
-use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::infrastructure::engine::provider_name;
 
-use crate::icon::{self, Icon};
+use crate::card_body::{More, Rows};
+use crate::icon::Icon;
+use crate::input::Height;
 use crate::motion::{unfold, First, Piece};
+use crate::steer_label::{Bar, Beside};
 use crate::theme::{face, Palette, Radius, Type};
-use crate::ui::{divider, enter, menu, menu_label, Action, AskCard, Button, Kind, MenuRow};
-use crate::window::{Menu, Workspace};
+use crate::ui::{enter, Action, AskCard, Button, Kind};
+use crate::window::Workspace;
 
-fn effort_label(e: Effort) -> &'static str {
-    match e {
-        Effort::Default => "Default",
-        Effort::Low => "Low",
-        Effort::Medium => "Medium",
-        Effort::High => "High",
-    }
+/// The height of a line in the message box.
+const ROW: f32 = 20.0;
+
+/// How tall the message box may get.
+pub(crate) const MESSAGE: Height = Height {
+    min: px(20.0),
+    max_rows: 10,
+};
+
+/// How many rows a reply to a card may take in a window `height` high: as many as leave the card
+/// a few lines to show, but two in the lowest one.
+fn reply_rows(height: Pixels, t: Type) -> usize {
+    /// What the window needs besides the reply's rows, with a little of the card's body.
+    const REST: f32 = 425.0;
+    let rows = (height - t.len(REST)) / t.len(ROW);
+    (rows.max(2.0) as usize).min(MESSAGE.max_rows)
 }
 
 impl Workspace {
+    /// A long reply scrolls sooner in a low window, so that it leaves room for the card it's
+    /// about.
+    pub(crate) fn fit_message_box(&self, window: Pixels, t: Type, cx: &mut Context<Self>) {
+        let max_rows = if self.asking() {
+            reply_rows(window, t)
+        } else {
+            MESSAGE.max_rows
+        };
+        let height = Height {
+            max_rows,
+            ..MESSAGE
+        };
+        self.composer.update(cx, |a, cx| a.set_height(height, cx));
+    }
+
     pub(crate) fn composer_dock(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let dock = div()
             .flex()
             .flex_col()
-            .flex_none()
+            // In a low window a card gives way, not the message box under it.
+            .min_h_0()
             .w_full()
             .px(t.len(32.0))
             .pb(t.len(20.0))
             .gap(t.len(8.0));
-        dock.children(self.status_line(t)).child(
+        let status = self.status_line(t).map(|line| line.flex_none());
+        dock.children(status).child(
             div()
                 .flex()
                 .flex_col()
+                .min_h_0()
                 .children(self.command_menu(t, cx))
                 .children(self.workers_panel(t, cx))
                 .child(self.composer_box(t, cx)),
@@ -204,13 +233,19 @@ impl Workspace {
         col
     }
 
+    /// Whether a card waits on the person.
+    pub(crate) fn asking(&self) -> bool {
+        self.session.approval.is_some() || self.session.questions.is_some()
+    }
+
     fn composer_box(&self, t: Type, cx: &mut Context<Self>) -> Div {
         self.moving.borrow_mut().queued(self.session.queue.len());
         let busy = self.session.busy();
-        let asking = self.session.approval.is_some() || self.session.questions.is_some();
+        let asking = self.asking();
         let mut outer = div()
             .flex()
             .flex_col()
+            .min_h_0()
             .rounded(Radius::PANEL)
             .overflow_hidden()
             .border_1()
@@ -225,7 +260,12 @@ impl Workspace {
         } else if self.session.questions.is_some() {
             outer = outer.child(enter("question", self.question_panel(t, cx), 6.0));
         }
-        let mut boxed = div().flex().flex_col().gap(t.len(8.0)).p(t.len(12.0));
+        let mut boxed = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(t.len(8.0))
+            .p(t.len(12.0));
         if !self.session.queue.is_empty()
             && self.session.approval.is_none()
             && self.session.questions.is_none()
@@ -349,25 +389,10 @@ impl Workspace {
             div()
                 .px(t.len(2.0))
                 .text_size(t.body())
-                .line_height(t.len(20.0))
+                .line_height(t.len(ROW))
                 .child(self.composer.clone()),
         );
 
-        // The toolbar: keep context anchored on the left beside the model trigger so Stop
-        // appearing next to Send/Queue never shifts it horizontally.
-        let mut bar = div().flex().items_center().gap(t.len(6.0));
-        bar = bar.child(self.model_trigger(t, cx));
-        if let Some(pct) = self.session.context_percent() {
-            bar = bar.child(
-                div()
-                    .id("context")
-                    .tooltip(crate::tooltip::text(format!(
-                        "{pct}% of the context window used"
-                    )))
-                    .child(crate::ui::usage_ring(pct, t)),
-            );
-        }
-        bar = bar.child(div().flex_1());
         // Stop fades in and out in its place beside Send; once the turn is over a press on it
         // does nothing.
         let stop = busy && !asking;
@@ -375,38 +400,96 @@ impl Workspace {
             .moving
             .borrow_mut()
             .buttons(("stop", 0), stop, false, 0);
-        if stop || shows > 0.0 {
-            bar = bar.child(
-                Button::new("stop", "Stop")
-                    .icon(Icon::Stop)
-                    .key("Esc")
-                    .render(t)
-                    .opacity(shows)
-                    .when(stop, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                    }),
-            );
-        }
-        bar = bar.child(
-            Button::new(
-                "send",
-                if self.session.questions.is_some() {
-                    "Reply"
-                } else if asking {
-                    "Tell it"
-                } else if busy || self.session.must_wait() {
-                    "Queue"
-                } else {
-                    "Send"
-                },
-            )
+        let stop = (stop || shows > 0.0).then_some((stop, shows));
+        let ring = self.session.context_percent().map(|pct| {
+            move || {
+                div()
+                    .id("context")
+                    .mr_auto()
+                    .tooltip(crate::tooltip::text(format!(
+                        "{pct}% of the context window used"
+                    )))
+                    .child(crate::ui::usage_ring(pct, t))
+            }
+        });
+        // How much of Stop shows: its key too, its word, or only its mark.
+        let stop_button = |less: usize| {
+            let button = Button::new("stop", "Stop")
+                .icon(Icon::Stop)
+                .icon_only(less > 1);
+            if less == 0 {
+                button.key("Esc").render(t)
+            } else {
+                button.tooltip("Stop (Esc)").render(t)
+            }
+        };
+        let row = |with_ring: bool| {
+            let ring = ring.as_ref().filter(|_| with_ring).map(|ring| ring());
+            let row = div().flex().w_full().items_center().justify_end();
+            row.gap(t.len(6.0)).children(ring)
+        };
+        // What may stand beside the one button: with the context, without it, and then without
+        // Send's word. For each, the room it takes at the least while a turn runs, and what
+        // shows, in full and then with ever less of Stop and Send. The button and the context
+        // keep that room free all the time, so neither moves when a turn starts or ends; only
+        // Send gets wider as its word changes, with Stop beside it.
+        let beside = [(true, false), (false, false), (false, true)]
+            .into_iter()
+            .filter(|(with_ring, _)| ring.is_some() || !with_ring)
+            .map(|(with_ring, icon_only)| {
+                let send = Button::new("send", "Queue").icon(Icon::Send);
+                let least = row(with_ring)
+                    .child(stop_button(2))
+                    .child(send.icon_only(icon_only).render(t));
+                let shown = (0..4)
+                    .filter(|less| stop.is_some() || *less > 1)
+                    .map(|less| {
+                        row(with_ring)
+                            .children(stop.map(|(works, shows)| {
+                                stop_button(less).opacity(shows).when(works, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                                })
+                            }))
+                            .child(self.send_button(t, less > 2, asking, busy, cx))
+                            .into_any_element()
+                    })
+                    .collect();
+                Beside {
+                    least: least.into_any_element(),
+                    shown,
+                }
+            })
+            .collect();
+        let name = self.steer_words().model;
+        let bar = Bar::new(self.steer_button(t, cx), name, beside, t);
+        outer.child(boxed.child(bar))
+    }
+
+    /// Send, by the name of what it does now.
+    fn send_button(
+        &self,
+        t: Type,
+        icon_only: bool,
+        asking: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let label = if self.session.questions.is_some() {
+            "Reply"
+        } else if asking {
+            "Tell it"
+        } else if busy || self.session.must_wait() {
+            "Queue"
+        } else {
+            "Send"
+        };
+        Button::new("send", label)
             .icon(Icon::Send)
+            .icon_only(icon_only)
             // While a card asks, its own yes is the one main action: Send steps back.
             .kind(if asking { Kind::Secondary } else { Kind::Primary })
             .render(t)
-            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
-        );
-        outer.child(boxed.child(bar))
+            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx)))
     }
 
     pub(crate) fn trigger(
@@ -416,6 +499,11 @@ impl Workspace {
         open: bool,
         t: Type,
     ) -> gpui::Stateful<Div> {
+        Self::trigger_box(id, open, t).child(lead).child(label)
+    }
+
+    /// A menu's button without what it shows.
+    pub(crate) fn trigger_box(id: &'static str, open: bool, t: Type) -> gpui::Stateful<Div> {
         div()
             .id(id)
             .relative()
@@ -433,278 +521,6 @@ impl Workspace {
             .hover(|s| s.bg(Palette::hover()))
             .tab_index(0)
             .focus_visible(crate::ui::focus_ring)
-            .child(lead)
-            .child(label)
-    }
-
-    fn model_trigger(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
-        let icon_color = if self.session.mode == Mode::Auto {
-            Palette::needs()
-        } else {
-            Palette::text2()
-        };
-        let lead = match &self.session.pick {
-            Pick::Auto => Icon::Auto.view(t.icon(), icon_color).into_any_element(),
-            Pick::Provider(p) => icon::provider(p, t.icon(), icon_color).into_any_element(),
-            Pick::Model { provider, .. } => {
-                icon::provider(provider, t.icon(), icon_color).into_any_element()
-            }
-        };
-        let label = composer_trigger_label(
-            self.session.mode,
-            &self.session.pick,
-            self.session.effort,
-        );
-        let model_name = match &self.session.pick {
-            Pick::Auto => "Auto".to_owned(),
-            Pick::Provider(p) => provider_name(p),
-            Pick::Model { model, .. } => model.clone(),
-        };
-        let tip = format!(
-            "Mode: {} \u{b7} Model: {model_name} \u{b7} Effort: {} \u{b7} Helpers: {}",
-            self.session.mode.label(),
-            effort_label(self.session.effort),
-            if self.session.orchestrate { "on" } else { "off" }
-        );
-        let open = matches!(
-            self.menu,
-            Some(Menu::Model | Menu::Models(_) | Menu::Mode | Menu::Effort)
-        );
-        let mut el = Self::trigger("model", lead, label, open, t)
-            .when(self.session.mode == Mode::Auto, |d| {
-                d.text_color(Palette::needs())
-            })
-            .tooltip(crate::tooltip::text(tip))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.menu = if matches!(
-                    this.menu,
-                    Some(Menu::Model | Menu::Models(_) | Menu::Mode | Menu::Effort)
-                ) {
-                    None
-                } else {
-                    Some(Menu::Model)
-                };
-                cx.notify();
-            }));
-        if open {
-            el = el.child(self.popover(self.model_menu(t, cx), t, cx));
-        }
-        el
-    }
-
-    fn model_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let pick = self.session.pick.clone();
-        let mode_row = MenuRow::new("mode-row", "Mode")
-            .lead(Icon::Plan.view(t.icon(), Palette::text2()))
-            .hint(self.session.mode.label())
-            .submenu(true)
-            .render(t)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.menu = Some(Menu::Mode);
-                cx.notify();
-            }));
-        let mut m = menu(t)
-            .child(
-                MenuRow::new("attach-files", "Attach files")
-                    .lead(Icon::Plus.view(t.icon(), Palette::text2()))
-                    .render(t)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.menu = None;
-                        this.attach(cx);
-                    })),
-            )
-            .child(mode_row)
-            .child(divider())
-            .child(
-                MenuRow::new("pick-auto", "Auto")
-                    .lead(Icon::Auto.view(t.icon(), Palette::text2()))
-                    .hint("Best model for each turn")
-                    .checked(pick == Pick::Auto)
-                    .render(t)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.pick = Pick::Auto;
-                        this.keep_steer();
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            );
-        let mut visible_providers: Vec<&str> = Vec::new();
-        for (i, p) in self.providers.iter().enumerate() {
-            let id = p.id.clone();
-            let chosen = matches!(&pick, Pick::Provider(x) if *x == id)
-                || matches!(&pick, Pick::Model { provider, .. } if *provider == id);
-            if !p.ready && !chosen {
-                continue;
-            }
-            visible_providers.push(&p.id);
-            let mut row = MenuRow::new(("pick-provider", i), p.name.clone())
-                .lead(icon::provider(
-                    &p.id,
-                    t.icon(),
-                    if p.ready {
-                        Palette::text2()
-                    } else {
-                        Palette::faint()
-                    },
-                ))
-                .checked(chosen && !matches!(&pick, Pick::Model { .. }))
-                .dim(!p.ready)
-                .submenu(true);
-            if !p.ready {
-                row = row.hint(p.detail.clone());
-            } else if let Pick::Model { provider, model } = &pick {
-                if *provider == id {
-                    row = row.hint(model.clone());
-                }
-            }
-            let el = row.render(t).on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = Some(Menu::Models(id.clone()));
-                cx.notify();
-            }));
-            m = m.child(el);
-        }
-        let effort = MenuRow::new("effort-row", "Effort")
-            .lead(Icon::Effort.view(t.icon(), Palette::text2()))
-            .hint(effort_label(self.session.effort))
-            .submenu(true)
-            .render(t)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.menu = Some(Menu::Effort);
-                cx.notify();
-            }));
-        let m = m.child(divider()).child(effort).child(
-            MenuRow::new("orchestrate", "Use helpers")
-                .lead(Icon::Orchestrate.view(t.icon(), Palette::text2()))
-                .toggle(self.session.orchestrate)
-                .render(t)
-                .tooltip(crate::tooltip::text("Split big work across models"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.orchestrate = !this.session.orchestrate;
-                    this.keep_steer();
-                    cx.notify();
-                })),
-        );
-        let (align_top, offset, sub) = match &self.menu {
-            Some(Menu::Mode) => (true, t.len(26.0), Some(self.mode_menu(t, cx))),
-            Some(Menu::Models(id)) => {
-                let idx = visible_providers
-                    .iter()
-                    .position(|x| *x == id.as_str())
-                    .unwrap_or(0);
-                // Bottom-aligned: Use helpers (26) + Effort (26) + divider (9) + rows below this provider.
-                let rows_below = visible_providers.len().saturating_sub(1 + idx);
-                let bottom = t.len(61.0 + (rows_below as f32) * 26.0);
-                (false, bottom, Some(self.models_menu(id, t, cx)))
-            }
-            Some(Menu::Effort) => (false, t.len(26.0), Some(self.effort_menu(t, cx))),
-            _ => (false, px(0.0), None),
-        };
-        div()
-            .flex()
-            .when(align_top, |d| d.items_start())
-            .when(!align_top, |d| d.items_end())
-            .gap(px(6.0))
-            .child(m)
-            .when_some(sub, |d, panel| {
-                d.child(
-                    div()
-                        .when(align_top, |w| w.mt(offset))
-                        .when(!align_top, |w| w.mb(offset))
-                        .child(enter("submenu", panel, 0.0)),
-                )
-            })
-    }
-
-    fn models_menu(&self, provider: &str, t: Type, cx: &mut Context<Self>) -> Div {
-        let pick = self.session.pick.clone();
-        let p = provider.to_owned();
-        let mut list = div()
-            .id("models-list")
-            .flex()
-            .flex_col()
-            .max_h(t.len(280.0))
-            .overflow_y_scroll();
-        for (i, (_, model)) in self
-            .models
-            .iter()
-            .filter(|(id, _)| id == provider)
-            .enumerate()
-        {
-            let chosen = matches!(&pick, Pick::Model { model: m, .. } if m == model);
-            let (provider, model) = (provider.to_owned(), model.clone());
-            list = list.child(
-                MenuRow::new(("model", i), model.clone())
-                    .checked(chosen)
-                    .render(t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.pick = Pick::Model {
-                            provider: provider.clone(),
-                            model: model.clone(),
-                        };
-                        this.keep_steer();
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        menu(t)
-            .child(menu_label(provider_name(provider), t))
-            .child(
-                MenuRow::new("any-model", "Any model")
-                    .hint("kael picks")
-                    .checked(pick == Pick::Provider(p.clone()))
-                    .render(t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.pick = Pick::Provider(p.clone());
-                        this.keep_steer();
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            )
-            .child(list)
-    }
-
-    fn mode_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut m = menu(t).child(menu_label("Mode", t));
-        for mode in Mode::ALL {
-            m = m.child(
-                MenuRow::new(("mode", mode as usize), mode.label())
-                    .hint(mode.meaning())
-                    .checked(self.session.mode == mode)
-                    .render(t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.mode = mode;
-                        this.keep_steer();
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        m
-    }
-
-    fn effort_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut m = menu(t).child(menu_label("Effort", t));
-        for e in [Effort::Default, Effort::Low, Effort::Medium, Effort::High] {
-            m = m.child(
-                MenuRow::new(("effort", e as usize), effort_label(e))
-                    .hint(match e {
-                        Effort::Default => "Each model's own",
-                        Effort::Low => "Quick edits",
-                        Effort::Medium => "Most work",
-                        Effort::High => "Hard bugs, reviews",
-                    })
-                    .checked(self.session.effort == e)
-                    .render(t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.effort = e;
-                        this.keep_steer();
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        m
     }
 
     /// A menu that opens upward from its trigger and closes on a click elsewhere.
@@ -819,6 +635,15 @@ impl Workspace {
                         crate::sessions::tilde(&self.session.folder)
                     )),
             );
+        // The line on the folder counts as one more.
+        let more = More {
+            one: "line",
+            pieces: vec![Rows {
+                each: line(t.mono()),
+                last: t.len(4.0) + line(t.small()),
+                under: t.len(8.0) + px(1.0),
+            }],
+        };
         let mut card = AskCard::new(title).body(command);
         if let Some(why) = &a.no_always {
             card = card.note(why.clone());
@@ -827,11 +652,12 @@ impl Workspace {
             // Plain words on the button; the exact rule it saves in the tooltip.
             let words = turnout_core::infrastructure::rules::always_words(always);
             card = card.action(Action::new(
-                Button::new("allow-always", format!("Always allow {words} here")).tooltip(
-                    format!(
+                // It lasts, so all of what it allows can be read, however long that is.
+                Button::new("allow-always", format!("Always allow {words} here"))
+                    .wraps()
+                    .tooltip(format!(
                         "Saves the rule {always} in this folder's settings, so it isn't asked again."
-                    ),
-                ),
+                    )),
                 cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Always, cx)),
             ));
         }
@@ -845,7 +671,7 @@ impl Workspace {
             Button::new("allow-once", yes).key(crate::ui::cmd_enter()),
             cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx)),
         ))
-        .render(t)
+        .render(&self.card_scroll, more, t)
     }
 
     /// The AI's questions, one at a time, as a panel across the top of the composer: the
@@ -909,26 +735,26 @@ impl Workspace {
                     ),
             );
         }
-        let mut panel = div().flex().flex_col().gap(t.len(8.0));
         if let Some(note) = qs
             .note
             .as_ref()
             .filter(|n| !n.trim().is_empty() && **n != q.text)
         {
-            panel = panel.child(
+            card = card.body(
                 div()
                     .text_size(t.small())
                     .text_color(Palette::text2())
                     .child(note.clone()),
             );
         }
-        panel = panel.child(
+        card = card.subject(one_line(&q.text)).body(
             div()
                 .flex()
                 .flex_wrap()
                 .items_baseline()
                 .gap(t.len(8.0))
-                .child(q.text.clone())
+                // A long one wraps rather than run out of the card.
+                .child(div().min_w_0().child(q.text.clone()))
                 .child(
                     div()
                         .text_size(t.small())
@@ -936,9 +762,11 @@ impl Workspace {
                         .child(q.hint()),
                 ),
         );
+        let (tall, gap) = (t.len(34.0), t.len(8.0));
+        let mut panel = div().flex().flex_col().gap(gap);
         let chosen = picks.labels.get(qi).cloned().unwrap_or_default();
         let multi = q.multi;
-        let rows = &self.card_rows;
+        let rows = |row, i| self.card_row(row, i);
         for (ci, c) in q.choices.iter().enumerate() {
             let on = chosen.contains(&c.label);
             let label = c.label.clone();
@@ -947,7 +775,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(t.len(10.0))
-                .h(t.len(34.0))
+                .h(tall)
                 .px(t.len(12.0))
                 .rounded(Radius::CONTROL)
                 .border_1()
@@ -971,7 +799,7 @@ impl Workspace {
                         .text_color(Palette::muted())
                         .child(c.description.clone()),
                 );
-            panel = panel.child(rows.stop(row, ci).on_click(cx.listener(
+            panel = panel.child(rows(row, ci).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                         picks.pick(qs, qi, &label);
@@ -993,7 +821,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(t.len(10.0))
-                .h(t.len(34.0))
+                .h(tall)
                 .px(t.len(12.0))
                 .rounded(Radius::CONTROL)
                 .border_1()
@@ -1013,7 +841,7 @@ impl Workspace {
                 } else {
                     "Something else, type it below…".to_string()
                 }));
-            panel = panel.child(rows.stop(row, q.choices.len()).on_click(cx.listener(
+            panel = panel.child(rows(row, q.choices.len()).on_click(cx.listener(
                 move |this, _, w, cx| {
                     if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                         if !qs.questions.get(qi).is_some_and(|q| q.multi) {
@@ -1046,6 +874,21 @@ impl Workspace {
                 .child(error.to_owned()),
             None => div().id("question-hint").child(skip_hint),
         };
+        let mut more = More {
+            one: "choice",
+            pieces: vec![Rows::of(tall + gap)],
+        };
+        // One that is typed has lines to read: the note's, the question's with its hint, which may
+        // be under it, and the answer's.
+        if q.choices.is_empty() {
+            more.one = "line";
+            let question = Rows {
+                last: gap + line(t.small()),
+                ..Rows::of(line(t.body()))
+            };
+            let note = Rows::of(line(t.small()));
+            more.pieces.splice(0..0, [note, question]);
+        }
         let mut card = card.body(panel).note(note);
         if qi > 0 {
             card = card.action(Action::new(
@@ -1066,7 +909,7 @@ impl Workspace {
                 .disabled(!answered),
             cx.listener(|this, _, _, cx| this.next_question(cx)),
         ))
-        .render(t)
+        .render(&self.card_scroll, more, t)
     }
 
     /// Who is asking: the provider the running turn is on.
@@ -1082,23 +925,17 @@ impl Workspace {
     }
 }
 
+/// The height of a line of text of `size`.
+fn line(size: Pixels) -> Pixels {
+    size * 1.5
+}
+
 /// Attachments in the message box before they go to one sideways row.
 const MANY: usize = 6;
 
-/// A queued message on one line: a newline would draw a second line outside the row's fixed height.
+/// `text` on one line: a newline would draw a second line outside a row of fixed height.
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod queue_tests {
-    use super::one_line;
-
-    #[test]
-    fn queued_text_collapses_to_one_line() {
-        assert_eq!(one_line("a\n\nb  c\r\n d"), "a b c d");
-        assert_eq!(one_line("  "), "");
-    }
 }
 
 const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -1210,39 +1047,30 @@ pub(crate) fn tick(on: bool, multi: bool, t: Type) -> Div {
     }
 }
 
-fn composer_trigger_label(mode: Mode, pick: &Pick, effort: Effort) -> String {
-    let mut parts = vec![match mode {
-        Mode::Auto => "Full auto".to_owned(),
-        _ => mode.label().to_owned(),
-    }];
-    match pick {
-        Pick::Auto => {}
-        Pick::Provider(p) => parts.push(provider_name(p)),
-        Pick::Model { model, .. } => parts.push(model.clone()),
-    }
-    if effort != Effort::Default {
-        parts.push(effort_label(effort).to_owned());
-    }
-    parts.join(" \u{b7} ")
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod queue_tests {
+    use super::{one_line, reply_rows};
+    use crate::theme::{TextSize, Type};
+    use gpui::px;
 
     #[test]
-    fn trigger_label_stays_compact_and_avoids_duplicate_auto() {
-        assert_eq!(
-            composer_trigger_label(Mode::Auto, &Pick::Auto, Effort::Default),
-            "Full auto"
-        );
-        assert_eq!(
-            composer_trigger_label(Mode::Ask, &Pick::Auto, Effort::Default),
-            "Ask"
-        );
-        assert_eq!(
-            composer_trigger_label(Mode::Plan, &Pick::Provider("claude".into()), Effort::High),
-            "Plan \u{b7} Claude \u{b7} High"
-        );
+    fn a_long_reply_leaves_room_for_the_card_it_is_about() {
+        let rows = |height: f32, size| {
+            let t = Type {
+                size,
+                ..Type::default()
+            };
+            reply_rows(px(height), t)
+        };
+        assert_eq!(rows(820.0, TextSize::Default), 10);
+        assert_eq!(rows(600.0, TextSize::Default), 8);
+        assert_eq!(rows(600.0, TextSize::Larger), 2);
+        assert_eq!(rows(300.0, TextSize::Larger), 2);
+    }
+
+    #[test]
+    fn queued_text_collapses_to_one_line() {
+        assert_eq!(one_line("a\n\nb  c\r\n d"), "a b c d");
+        assert_eq!(one_line("  "), "");
     }
 }

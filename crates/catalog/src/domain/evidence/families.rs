@@ -43,6 +43,8 @@ pub struct Family {
 }
 
 pub const FABLE_5_2: &str = "Claude Fable 5.2";
+pub const OPUS_5_6: &str = "Claude Opus 5.6";
+pub const SONNET_5_6: &str = "Claude Sonnet 5.6";
 pub const OPUS_5_5: &str = "Claude Opus 5.5";
 pub const SONNET_5_5: &str = "Claude Sonnet 5.5";
 pub const HAIKU_5_5: &str = "Claude Haiku 5.5";
@@ -79,6 +81,8 @@ const fn family(name: &'static str, ids: &'static [&'static str], cost_per_task:
 
 pub static FAMILIES: &[Family] = &[
     family(FABLE_5_2, &["claude-fable-5-2"], cost(26.54, &AA_LEADERBOARD), price(8.0, 40.0, &ANTHROPIC_OPUS_DOCS)),
+    family(OPUS_5_6, &["claude-opus-5-6"], None, price(4.0, 20.0, &ANTHROPIC_CLAUDE_5_6)),
+    family(SONNET_5_6, &["claude-sonnet-5-6"], None, price(2.0, 10.0, &ANTHROPIC_CLAUDE_5_6)),
     family(OPUS_5_5, &["claude-opus-5-5", "claude-opus-5-5-high"], cost(10.04, &AA_LEADERBOARD), price(4.0, 20.0, &ANTHROPIC_OPUS_DOCS)),
     family(SONNET_5_5, &["claude-sonnet-5-5", "claude-sonnet-5-5-high"], cost(10.02, &AA_LEADERBOARD), price(2.0, 10.0, &ANTHROPIC_OPUS_DOCS)),
     family(HAIKU_5_5, &["claude-haiku-5-5"], cost(0.41, &AA_LEADERBOARD), None),

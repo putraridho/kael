@@ -1,18 +1,19 @@
 # Routing evaluation
 
 The embedded hashed unigram/bigram classifier was trained offline on the saved Jev task
-labels. Of 2,026 distinct source rows, one repeated normalized prompt was removed. Connected
-IDs and normalized prompts are grouped before a deterministic split: 1,598 training rows,
-230 validation rows and 197 test rows. No test rows train the weights. Training duration is
-selected from 10, 30, 60 and 100 epochs by validation agreement; 60 epochs won. The weights
-contain no raw prompts. The artifact SHA-256 is
-`69649fc70ffeb6472844ba6e81c4a0632bb7d090a281323f943b5b80642ffa83`.
+labels (2,026 Lunagraph rows plus 286 untruncated Jev-judged turns from `audit.jsonl`,
+2,312 source rows total). Connected IDs and normalized prompts are grouped before a
+deterministic split, excluding 4 conflicting rows and 12 duplicate rows: 1,814 training
+rows, 256 validation rows and 226 test rows. No test rows train the weights. Training
+duration is selected from 10, 30, 60 and 100 epochs by validation agreement; 30 epochs
+won. The weights contain no raw prompts. The artifact SHA-256 is
+`bcd8769955ca1561c230173a6c48534b7eda833603d8e0ae918fb65ccfc74889`.
 
 | Policy | Validation route-group agreement | Test route-group agreement | Test light precision |
 |---|---:|---:|---:|
-| Previous rules with security override | 133/230 (57.8%) | 108/197 (54.8%) | 50/55 (90.9%) |
-| Raw classifier with security override | 169/230 (73.5%) | 138/197 (70.1%) | 89/119 (74.8%) |
-| Shipped conservative policy | 145/230 (63.0%) | 111/197 (56.3%) | 50/55 (90.9%) |
+| Previous rules with security override | 147/256 (57.4%) | 121/226 (53.5%) | 50/56 (89.3%) |
+| Raw classifier with security override | 178/256 (69.5%) | 152/226 (67.3%) | 95/130 (73.1%) |
+| Shipped conservative policy | 154/256 (60.2%) | 123/226 (54.4%) | 50/56 (89.3%) |
 
 The shipped policy accepts confident classifier predictions but does not widen light routes
 beyond the structural rules. Scores are uncalibrated; thresholds require both score >= 0.8
