@@ -303,6 +303,7 @@ impl Workspace {
         });
         let subs = vec![
             arrows,
+            cx.on_focus_lost(window, |this, window, cx| this.focus_lost(window, cx)),
             cx.subscribe_in(
                 &composer,
                 window,

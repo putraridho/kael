@@ -147,7 +147,9 @@ impl Workspace {
     }
 
     /// Once another question shows, a choice row of the old one that had the keyboard gives
-    /// it back to the message box, so the new question can be typed at once.
+    /// it back to the message box, so the new question can be typed at once. (A row, button
+    /// or card that is no longer drawn at all gives it back through
+    /// [`Workspace::focus_lost`].)
     pub(crate) fn release_card_rows(&mut self, window: &mut Window, cx: &mut App) {
         if !std::mem::take(&mut self.card_moved) {
             return;
