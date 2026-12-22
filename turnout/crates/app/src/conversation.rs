@@ -87,15 +87,18 @@ impl Workspace {
                         .flex_none()
                         .text_size(t.small())
                         .text_color(Palette::muted())
-                        .child(match self.session.turns.first() {
-                            Some(first) => {
-                                format!(
-                                    "Started {}",
-                                    crate::attachments::wall_clock(first.asked_ms)
-                                )
-                            }
-                            None => folder_name(&self.session.folder).to_owned(),
-                        }),
+                        .child(
+                            match self
+                                .session
+                                .turns
+                                .first()
+                                .map(|first| crate::attachments::wall_clock(first.asked_ms))
+                                .filter(|when| !when.is_empty())
+                            {
+                                Some(when) => format!("Started {when}"),
+                                None => folder_name(&self.session.folder).to_owned(),
+                            },
+                        ),
                 )
                 .child(self.session_actions(t, cx)),
         );
@@ -208,12 +211,16 @@ impl Workspace {
                     .child(turn.prompt.clone()),
             );
         }
-        if turn.typed_in.is_none() && (!turn.prompt.is_empty() || !turn.attachments.is_empty()) {
+        let sent_at = crate::attachments::wall_clock(turn.asked_ms);
+        if turn.typed_in.is_none()
+            && !sent_at.is_empty()
+            && (!turn.prompt.is_empty() || !turn.attachments.is_empty())
+        {
             sent = sent.child(
                 div()
                     .text_size(t.small())
                     .text_color(Palette::faint())
-                    .child(crate::attachments::wall_clock(turn.asked_ms)),
+                    .child(sent_at),
             );
         }
         col = col.child(sent);
@@ -231,9 +238,13 @@ impl Workspace {
 
         // Who's answering.
         let running = turn.running();
-        let took = turn
-            .took_ms
-            .unwrap_or_else(|| now_ms().saturating_sub(turn.asked_ms));
+        // A running turn counts up from when it was sent; an ended one whose length wasn't
+        // kept (saved before the engine kept it) shows none.
+        let took = match turn.took_ms {
+            Some(took) => Some(took),
+            None if running && turn.asked_ms > 0 => Some(now_ms().saturating_sub(turn.asked_ms)),
+            None => None,
+        };
         let (state, state_color): (&str, Hsla) = match &turn.end {
             None if index + 1 == self.session.turns.len()
                 && (self.session.approval.is_some() || self.session.questions.is_some()) =>
@@ -273,13 +284,15 @@ impl Workspace {
                     icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
                 })
                 .child(div().font_weight(FontWeight::MEDIUM).child(who))
-                .child(
-                    div()
-                        .font_family(face::MONO)
-                        .text_size(t.mono())
-                        .text_color(Palette::muted())
-                        .child(clock(took)),
-                )
+                .when_some(took, |d, took| {
+                    d.child(
+                        div()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(Palette::muted())
+                            .child(clock(took)),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -479,14 +492,14 @@ impl Workspace {
                                 d.child("\u{b7}")
                                     .child(div().text_color(Palette::text()).child(now))
                             })
-                            .child(step_label(&turn.steps[i].label, Palette::muted().into(), t))
+                            .child(step_label(&self.session.folder, &turn.steps[i].label, Palette::muted().into(), t))
                     }
                     Some(i) => div()
                         .flex()
                         .gap(t.len(6.0))
                         .min_w_0()
                         .child(format!("Step {} \u{b7}", i + 1))
-                        .child(step_label(&turn.steps[i].label, Palette::text().into(), t)),
+                        .child(step_label(&self.session.folder, &turn.steps[i].label, Palette::text().into(), t)),
                     None => div().child(format!(
                         "{total} {}",
                         if total == 1 { "step" } else { "steps" }
@@ -560,7 +573,7 @@ impl Workspace {
             if let Some(step) = turn.steps.get(i) {
                 let moved_past = turn.moved_past(i);
                 let open = self.open_outputs.contains(&(index, i));
-                let row = step_row(i + 1, step, moved_past, open, t);
+                let row = step_row(&self.session.folder, i + 1, step, moved_past, open, t);
                 let id = ("step-row", index * 100_000 + i);
                 // A step with more to show opens on a click: a failed one's whole output, an
                 // edit's file in Changes.
@@ -643,9 +656,10 @@ fn note_line(provider: Option<&str>, text: String, t: Type) -> Div {
         .child(div().flex_1().min_w_0().child(text))
 }
 
-/// A step's words, with what it acted on in the mono face after them.
-fn step_label(label: &str, color: Hsla, t: Type) -> Div {
-    let (verb, arg) = step_words(label);
+/// A step's words, with what it acted on in the mono face after them; paths inside the
+/// session's `folder` read from it.
+fn step_label(folder: &str, label: &str, color: Hsla, t: Type) -> Div {
+    let (verb, arg) = step_words(&turnout_core::domain::paths::relative_label(folder, label));
     div()
         .flex()
         .items_baseline()
@@ -735,7 +749,7 @@ fn step_opens(step: &Step, moved_past: bool) -> StepOpens {
 }
 
 /// One step's row; `open`, a failed step shows every line of its output that was kept.
-fn step_row(number: usize, step: &Step, moved_past: bool, open: bool, t: Type) -> Div {
+fn step_row(folder: &str, number: usize, step: &Step, moved_past: bool, open: bool, t: Type) -> Div {
     let mark = match step.state {
         StepState::Running => Icon::Running
             .view(t.icon(), Palette::text())
@@ -759,7 +773,7 @@ fn step_row(number: usize, step: &Step, moved_past: bool, open: bool, t: Type) -
     let mut row = div().flex().flex_col().child(step_line(
         mark,
         number.to_string(),
-        step_label(&step.label, words, t),
+        step_label(folder, &step.label, words, t),
         counts,
         t,
     ));

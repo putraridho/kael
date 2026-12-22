@@ -5,6 +5,8 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Reopened sessions look as they did.** Steps keep their names instead of showing raw tool output, a turn you stopped reads as stopped (not failed, with no made-up time), and the Cost and Context panels stay. Changed-line counts come from the real diff, so they no longer grow every turn and a file you put back drops out. A retried answer no longer keeps text from the model that failed, step paths are relative to the folder, and text with letters like "ï" inside `code` no longer closes the app while it streams.
+- **Stop and approvals never wait.** Approving, answering or stopping a turn now works at once, even after you rename or reopen the session while it runs.
 - **Your draft is safe.** Ctrl+K and arrowing through past messages no longer wipe what you're typing, Ctrl+Z and Ctrl+Shift+Z undo and redo, and typing always lands in the message box after a click, closing Settings or a new session; Tab moves between controls. Stop stops the text at once, Esc cancels a rename, file chips and failed steps open what they name, code blocks have a Copy button, and the sun/moon button switches light and dark.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a

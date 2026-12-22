@@ -179,24 +179,55 @@ pub struct Session {
     pub check: Check,
     /// Context tokens used and the window, after the last turn.
     pub context: Option<(u64, u64)>,
+    /// Whether `context` is the engine's estimate from the saved conversation (a session
+    /// reopened before any turn ran here), not a count a provider reported.
+    pub context_estimated: bool,
     /// The same session open in another program, and the turn running there.
     pub elsewhere: Elsewhere,
-    /// What this window's turns in the session spent.
+    /// What the session's turns spent, as far as this window knows.
     pub spent: Spent,
     /// The person stopped the running turn and it hasn't ended yet: what more it says is
     /// dropped, so no answer text shows up after Stop.
     pub stopping: bool,
 }
 
-/// Tokens and time this window's turns spent, as `/cost` counts them in jev-code.
+/// Tokens and time the session's turns spent, as `/cost` counts them for the session in
+/// jev-code. Turns saved before this window opened the session, or saved by the terminal
+/// while it was open, count with their time; their tokens weren't kept, so they count among
+/// the turns with no token counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Spent {
     pub turns: u32,
     pub input: u64,
     pub output: u64,
-    /// Turns whose provider reported no token counts.
+    /// Turns with no token counts: their provider reported none, or they weren't kept.
     pub unreported: u32,
     pub ms: u64,
+}
+
+impl Spent {
+    /// What saved `turns` spent, as far as it is known: each turn and its time, and no tokens.
+    pub fn of_saved(turns: &[Turn]) -> Self {
+        let n = u32::try_from(turns.len()).unwrap_or(u32::MAX);
+        Self {
+            turns: n,
+            unreported: n,
+            ms: turns
+                .iter()
+                .filter_map(|t| t.took_ms)
+                .fold(0, u64::saturating_add),
+            ..Self::default()
+        }
+    }
+
+    /// Adds `more` to this.
+    pub fn add(&mut self, more: Self) {
+        self.turns = self.turns.saturating_add(more.turns);
+        self.input = self.input.saturating_add(more.input);
+        self.output = self.output.saturating_add(more.output);
+        self.unreported = self.unreported.saturating_add(more.unreported);
+        self.ms = self.ms.saturating_add(more.ms);
+    }
 }
 
 impl Session {
@@ -237,8 +268,30 @@ impl Session {
         Some(next)
     }
 
+    /// A session opened with the turns it already has: what they spent counts, and how full
+    /// the context is starts as the engine's `estimate`, until a turn here reports it.
+    pub fn reopened(
+        key: Option<String>,
+        title: String,
+        folder: String,
+        turns: Vec<Turn>,
+        estimate: Option<(u64, u64)>,
+    ) -> Self {
+        Self {
+            key,
+            title,
+            folder,
+            spent: Spent::of_saved(&turns),
+            context: estimate,
+            context_estimated: estimate.is_some(),
+            turns,
+            ..Self::new("")
+        }
+    }
+
     /// Takes in turns the other program saved into the session, typed in `place`.
     pub fn followed(&mut self, turns: Vec<Turn>, place: Place) {
+        self.spent.add(Spent::of_saved(&turns));
         let at = if self.busy() {
             self.turns.len().saturating_sub(1)
         } else {
@@ -291,6 +344,7 @@ impl Session {
     pub fn apply(&mut self, event: TurnEvent, now_ms: u64) -> Option<String> {
         if let TurnEvent::Context { used, window } = event {
             self.context = Some((used, window));
+            self.context_estimated = false;
             return None;
         }
         if let TurnEvent::Spent(tokens) = event {
@@ -405,6 +459,43 @@ mod tests {
                 ms: 6_000,
             }
         );
+    }
+
+    #[test]
+    fn a_reopened_session_counts_its_saved_turns_without_tokens() {
+        let mut done = Turn::new("first", vec![], 1_000);
+        done.took_ms = Some(4_000);
+        done.end = Some(TurnEnd::Done);
+        let mut unknown = Turn::new("older, saved before times were kept", vec![], 0);
+        unknown.end = Some(TurnEnd::Stopped);
+        let mut s = Session::reopened(
+            Some("k".into()),
+            "t".into(),
+            "/src".into(),
+            vec![unknown, done],
+            Some((30_000, 200_000)),
+        );
+        assert_eq!(
+            s.spent,
+            Spent { turns: 2, input: 0, output: 0, unreported: 2, ms: 4_000 }
+        );
+        assert!(s.context_estimated);
+        assert_eq!(s.context_percent(), Some(15));
+
+        let _ = s.submit("next", vec![], 10_000);
+        s.apply(TurnEvent::Context { used: 40_000, window: 200_000 }, 11_000);
+        s.apply(TurnEvent::Spent(Some((900, 100))), 11_000);
+        s.apply(TurnEvent::Ended(TurnEnd::Done), 12_000);
+        assert!(!s.context_estimated, "a provider's count replaces the estimate");
+        assert_eq!(
+            s.spent,
+            Spent { turns: 3, input: 900, output: 100, unreported: 2, ms: 6_000 }
+        );
+
+        let mut theirs = Turn::new("typed in the terminal", vec![], 13_000);
+        theirs.took_ms = Some(1_000);
+        s.followed(vec![theirs], Place::Terminal);
+        assert_eq!((s.spent.turns, s.spent.unreported, s.spent.ms), (4, 3, 7_000));
     }
 
     #[test]

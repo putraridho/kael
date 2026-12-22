@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::catch_up::{self, char_count, CHARS_PER_TOKEN};
 use super::session_name::{legacy_source, NameSource, SessionName};
-use super::turn_record::{TurnRecord, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
+use super::turn_record::{TurnRecord, TurnShown, INTERRUPTED_NOTE, ROLLBACK_NOTE, UNDO_NOTE};
 use kael_shared::ProviderId;
 
 /// The conversation as the router saw it, plus what each provider's own CLI
@@ -68,7 +68,8 @@ impl Sessions {
     /// Append a turn the user cancelled. Like [`Sessions::record_undo`] it marks NOBODY as
     /// caught up, not even `provider`, which ran it: that provider's own CLI session was
     /// killed mid-turn and never recorded it, so its next prompt carries the note too.
-    pub fn record_interrupted(&mut self, prompt: &str, provider: ProviderId, model: &str, tools: Vec<String>) {
+    /// `shown` keeps when it was asked, how long it ran and its steps, to show it again as it was.
+    pub fn record_interrupted(&mut self, prompt: &str, provider: ProviderId, model: &str, tools: Vec<String>, shown: TurnShown) {
         self.log.push(TurnRecord {
             prompt: prompt.to_string(),
             provider,
@@ -76,7 +77,7 @@ impl Sessions {
             reply: INTERRUPTED_NOTE.to_string(),
             tools,
             ok: false,
-            shown: Default::default(),
+            shown,
         });
     }
 

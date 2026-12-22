@@ -197,6 +197,12 @@ impl Workspace {
         match action {
             Action::Context => {
                 self.notice = Some(match self.session.context {
+                    Some((used, size)) if size > 0 && self.session.context_estimated => format!(
+                        "The chat is about {}% full: about {} of {} tokens, an estimate of the saved chat until a turn reports how full it is.",
+                        self.session.context_percent().unwrap_or(0),
+                        tokens(used),
+                        tokens(size)
+                    ),
                     Some((used, size)) if size > 0 => format!(
                         "The chat is {}% full: {} of {} tokens.",
                         self.session.context_percent().unwrap_or(0),
@@ -550,29 +556,34 @@ impl Workspace {
     }
 }
 
-/// "124k", "1.2M".
-/// What this window's turns spent, as `/cost` says it.
+/// What the session's turns spent, as `/cost` says it. Turns with no token counts (their
+/// provider reported none, or they were saved before the window opened the session) are
+/// named, and with none counted the tokens aren't given as zero.
 pub(crate) fn spent_line(s: &turnout_core::domain::session::Spent) -> String {
     if s.turns == 0 {
-        return "Nothing spent yet in this window.".into();
+        return "Nothing spent yet in this session.".into();
     }
     let turns = if s.turns == 1 {
         "1 turn".into()
     } else {
         format!("{} turns", s.turns)
     };
+    let clock = crate::conversation::clock(s.ms);
+    if s.unreported >= s.turns {
+        return format!("{turns}, {clock}. No token counts for them.");
+    }
     let mut line = format!(
-        "{turns}: {} tokens in, {} out, {}.",
+        "{turns}: {} tokens in, {} out, {clock}.",
         tokens(s.input),
         tokens(s.output),
-        crate::conversation::clock(s.ms)
     );
     if s.unreported > 0 {
-        line.push_str(&format!(" {} reported no token counts.", s.unreported));
+        line.push_str(&format!(" {} with no token counts.", s.unreported));
     }
     line
 }
 
+/// "124k", "1.2M".
 pub(crate) fn tokens(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
@@ -624,6 +635,19 @@ mod tests {
         assert_eq!(tokens(640), "640");
         assert_eq!(tokens(124_300), "124k");
         assert_eq!(tokens(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn cost_never_gives_tokens_it_does_not_know_as_zero() {
+        use turnout_core::domain::session::Spent;
+        let reopened = Spent { turns: 3, unreported: 3, ms: 95_000, ..Spent::default() };
+        assert_eq!(spent_line(&reopened), "3 turns, 1:35. No token counts for them.");
+        let mixed = Spent { turns: 4, input: 2_000, output: 300, unreported: 3, ms: 95_000 };
+        assert_eq!(
+            spent_line(&mixed),
+            "4 turns: 2k tokens in, 300 out, 1:35. 3 with no token counts."
+        );
+        assert_eq!(spent_line(&Spent::default()), "Nothing spent yet in this session.");
     }
 
     #[test]

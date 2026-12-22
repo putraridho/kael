@@ -36,6 +36,22 @@ pub fn new_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// A new folder at `path` that only the owner may enter (0700). Fails when anything is there
+/// already, a symlink included, so a folder another user made in its place is never used.
+/// The folders above it must exist.
+pub fn new_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    builder.create(path)
+}
+
 /// Write `text` to `path` through a temp file and a rename, so a crash never leaves half a
 /// file; owner-only, because prompts can be private.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
@@ -82,6 +98,11 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let f = new_private_file(&made.join("y")).unwrap();
             assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            new_private_dir(&made.join("z")).unwrap();
+            assert_eq!(std::fs::metadata(made.join("z")).unwrap().permissions().mode() & 0o777, 0o700);
+            assert!(new_private_dir(&made.join("z")).is_err(), "a folder already there is never taken over");
+            std::os::unix::fs::symlink(&elsewhere, made.join("w")).unwrap();
+            assert!(new_private_dir(&made.join("w")).is_err(), "nor a symlink");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

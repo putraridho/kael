@@ -52,6 +52,8 @@ pub struct SavedTurn {
     pub shown: kael_session::domain::turn_record::TurnShown,
     /// A note kept for the models (an undo, a rollback from outside), not something asked.
     pub note: bool,
+    /// The person stopped it before it finished.
+    pub stopped: bool,
 }
 
 /// One page of the history and how to ask for the next.
@@ -175,6 +177,7 @@ fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
         ok: r.ok,
         shown: r.shown.clone(),
         note: r.is_note(),
+        stopped: r.reply == kael_session::domain::turn_record::INTERRUPTED_NOTE,
     }
 }
 /// The person names the session `engine` holds (shown in every history list), or with `None`
