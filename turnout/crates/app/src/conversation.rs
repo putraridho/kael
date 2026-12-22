@@ -341,8 +341,14 @@ impl Workspace {
                 let main = if st.tone == Tone::Busy {
                     crate::mark::lit(&words.main, 0, light)
                 } else {
+                    // Words on their way out keep the colour they had while the turn ran.
+                    let quiet = words.main != st.words;
                     div()
-                        .text_color(if toned { color } else { Palette::text().into() })
+                        .text_color(match (toned, quiet) {
+                            (true, _) => color,
+                            (_, true) => Palette::text2().into(),
+                            _ => Palette::text().into(),
+                        })
                         .child(words.main.clone())
                 };
                 let main = main.flex_none().font_weight(FontWeight::MEDIUM);
@@ -399,7 +405,7 @@ impl Workspace {
     /// The clock of what loops while the turn runs, for the light on what is running; `None` with
     /// motion reduced, and while the turn waits on the person, when nothing is running.
     fn running_clock(&self) -> Option<u64> {
-        let runs = self.session.busy()
+        let runs = self.session.turns.last().is_some_and(Turn::running)
             && self.session.approval.is_none()
             && self.session.questions.is_none();
         runs.then(|| self.moving.borrow_mut().looping()).flatten()
