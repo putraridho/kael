@@ -20,6 +20,7 @@ use super::json_rpc::{handle, Role, Server};
 use super::lazy_delegator::{Lazy, Plan, PolicyFor};
 use super::proxy;
 use crate::application::delegator::TaskCounts;
+use crate::application::ports::BoxFut;
 use crate::infrastructure::stale_configs::{config_owner_alive, remove_stale_delegate_configs};
 use crate::infrastructure::worker_file::has_leftovers;
 use kael_shared::infrastructure::jsonl_log as log;
@@ -84,6 +85,14 @@ impl Hosted for Lazy {
         self.cell.get().is_some_and(|d| d.keeps_work())
     }
 
+    fn let_go(&self) -> BoxFut<'_, ()> {
+        Box::pin(async move {
+            if let Some(d) = self.cell.get() {
+                d.let_go().await;
+            }
+        })
+    }
+
     fn renew(&self, hello: &Hello) {
         self.replan(Plan { look_again: true, ..plan_of(hello) });
     }
@@ -113,7 +122,7 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
         let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
         let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
-        let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello).await };
+        let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello, false).await };
         if let Some(linked) = linked {
             return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
         }

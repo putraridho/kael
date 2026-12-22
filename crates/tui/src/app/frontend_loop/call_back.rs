@@ -31,7 +31,7 @@ pub(super) fn read(app: &mut App, state_dir: Option<&Path>) {
         tasks::note_cut_off(state, conversation);
         tasks::open_tasks(state, conversation)
     });
-    if app.open_tasks.is_none() {
+    if app.open_tasks.as_ref().is_none_or(|open| open.running > 0) {
         app.held_said = false;
     }
     if app.running_workers() == 0 && app.stop_workers_asked.take().is_some() {
@@ -206,7 +206,10 @@ fn pieces(n: usize) -> String {
 /// (`cut_off`) while it collects their work.
 pub(super) fn on_quit(app: &App, state_dir: Option<&Path>, cut_off: bool) -> Option<String> {
     let (state, conversation) = (state_dir?, app.conversation.as_deref()?);
-    let spent = tasks::tries(state, conversation) >= tasks::CALL_BACK_TRIES;
+    let spent = match &app.open_tasks {
+        Some(open) => tasks::given_up(state, conversation, open),
+        None => tasks::tries(state, conversation) >= tasks::CALL_BACK_TRIES,
+    };
     if cut_off && !spent {
         return Some("Kael had not finished collecting your workers' work. It goes on when you open this conversation again: kael -c".into());
     }
@@ -358,7 +361,13 @@ mod tests {
         }
         let text = on_quit(&app, Some(&state), false).unwrap();
         assert_eq!(text, "2 workers' finished work is kept, not merged. To merge it, open this conversation again (kael -c) and send: swarm, collect the finished work");
-        note(&state, 0, 0, 9, ProcLiveness.me());
+        note(&state, 1, 1, 8, ProcLiveness.me());
+        read(&mut app, Some(&state));
+        note(&state, 0, 2, 9, ProcLiveness.me());
+        read(&mut app, Some(&state));
+        assert_eq!(next(&mut app, Some(&state), Some(CallBackBlocked::PlanMode)), Next::Held { ended: 2, why: CallBackBlocked::PlanMode }, "a new batch is told of again");
+        assert!(on_quit(&app, Some(&state), false).unwrap().starts_with("2 workers finished. Kael collects"), "and Kael collects it");
+        note(&state, 0, 0, 10, ProcLiveness.me());
         read(&mut app, Some(&state));
         assert_eq!(on_quit(&app, Some(&state), false), None);
         let _ = std::fs::remove_dir_all(&state);

@@ -207,11 +207,9 @@ pub fn unmerged(state_dir: &Path, conversation: &str) -> usize {
     unmerged_by_owner(state_dir, conversation).len()
 }
 
-/// The processes that may hold `conversation`'s open pieces, the likeliest first; none when it
-/// has no open pieces.
+/// The processes that may hold `conversation`'s open pieces or finished work, the likeliest first.
 pub(crate) fn holders(state_dir: &Path, conversation: &str) -> Vec<u32> {
-    let Some(open) = open_tasks(state_dir, conversation) else { return Vec::new() };
-    let mut pids = vec![open.server.pid];
+    let mut pids: Vec<u32> = open_tasks(state_dir, conversation).map(|open| open.server.pid).into_iter().collect();
     for owner in unmerged_by_owner(state_dir, conversation).into_iter().flatten() {
         if !pids.contains(&owner.pid) {
             pids.push(owner.pid);

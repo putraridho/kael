@@ -8,6 +8,7 @@ use super::outcome::Finished;
 use super::{lock, Delegator};
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
 use crate::domain::open_tasks::OpenTasks;
+use crate::domain::worker::Saved;
 
 /// What [`Delegator::wait`] says when nothing is left to collect.
 const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task has been collected";
@@ -16,6 +17,10 @@ const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task ha
 const NOTHING_LEFT: &str = "every task has been collected, and no finished worker's changes wait to be merged: what was handed out is merged, was \
 discarded, or was lost with its background process. Look at the working tree to see which, tell the user, and do a piece again only if it is missing \
 there and the request still needs it";
+
+/// The same when finished work is there that this server cannot reach.
+const KEPT_ELSEWHERE: &str = "finished work of this conversation is kept, not merged, by another background process of Kael that is still busy with it. \
+Do not do that work again: tell the user that it is safe and to ask for it again in a few minutes";
 
 /// What a planner that waits is told to do about the tasks that still run.
 const WAIT_AGAIN: &str = "Call wait again to collect them.";
@@ -172,11 +177,33 @@ impl Delegator {
         Ok(earlier.map_or(collected.clone(), |earlier| format!("{collected}\n\n{earlier}")))
     }
 
-    /// The answer when no task is left to collect: the finished work that is still kept, or
-    /// `nothing`.
+    /// The answer when no task is left to collect: the finished work that is still kept, here or
+    /// by another server that has not let go of it, or `nothing`.
     fn nothing_open(&self, nothing: &str) -> String {
         self.note_tasks();
-        self.kept_for_review("").unwrap_or_else(|| nothing.into())
+        let elsewhere = || self.kept_elsewhere().then(|| KEPT_ELSEWHERE.to_string());
+        self.kept_for_review("").or_else(elsewhere).unwrap_or_else(|| nothing.into())
+    }
+
+    /// Whether another server has finished work of this conversation.
+    fn kept_elsewhere(&self) -> bool {
+        let (Some(records), Some(conversation)) = (&self.records, &self.conversation) else { return false };
+        let saved = records.load();
+        let live = lock(&self.live);
+        saved.iter().any(|s| !s.running && s.conversation.as_ref() == Some(conversation) && !live.contains_key(&s.worker_id))
+    }
+
+    /// Hand the finished work kept here to the conversation's next server, whichever it is: its
+    /// records name no owner from then on. For a server that is done with the conversation.
+    pub async fn let_go(&self) {
+        let Some(records) = self.records.clone() else { return };
+        let _turn = self.gate.lock().await;
+        let kept: Vec<Saved> = {
+            let mut live = lock(&self.live);
+            let ids: Vec<String> = live.iter().filter(|(_, w)| !w.running && w.path.is_some()).map(|(id, _)| id.clone()).collect();
+            ids.iter().filter_map(|id| Saved::of(id, &live.remove(id)?, &self.owner, self.conversation.as_deref())).collect()
+        };
+        let _ = Self::off_thread(move || kept.iter().for_each(|s| records.save(&Saved { owner: None, ..s.clone() }))).await;
     }
 
     /// Whether finished work waits here for a `merge` or a `discard`, its task collected or not.

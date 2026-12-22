@@ -247,3 +247,23 @@ async fn stopping_everything_ends_the_running_workers_and_collects_nothing() {
         assert!(wait.unwrap().contains("their changes are kept"), "a planner that waits hears of them too");
     }
 }
+
+#[tokio::test]
+async fn finished_work_goes_to_the_next_server_and_one_that_cannot_have_it_never_says_there_is_none() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("delegator", "let-go");
+    let store = || Arc::new(crate::infrastructure::worker_file::Store { dir: state.join("workers") });
+    let server = || rig(&[Claude], TaskType::Feature).d.with_records(store()).with_session(Some("conv".into()));
+    let first = Arc::new(server());
+    let one = first.start(brief("one"));
+    ended(&first, &one).await;
+    assert!(first.collect_ended(None).await.unwrap().contains("waiting for your review"));
+    let second = Arc::new(server());
+    for said in [second.collect_ended(None).await, second.wait(None, None, false).await] {
+        assert!(said.unwrap().contains("by another background process"), "the first still has it");
+    }
+    first.let_go().await;
+    assert!(!first.keeps_work());
+    let left = store().load();
+    assert!(left.len() == 1 && left[0].owner.is_none(), "whoever comes next takes it over");
+    let _ = std::fs::remove_dir_all(&state);
+}

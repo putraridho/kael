@@ -30,7 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use super::compose::{serve_lines, Ending};
 use super::json_rpc::{Role, Server};
 use crate::application::delegator::TaskCounts;
-use crate::application::ports::{DelegateApi, MailboxApi};
+use crate::application::ports::{BoxFut, DelegateApi, MailboxApi};
 use kael_shared::ProviderId;
 
 /// The start of the name of the file under the state directory that says where the daemon
@@ -80,6 +80,10 @@ pub(super) struct Hello {
     /// Kael calls the planner back when its workers have ended ([`Server::called_back`]).
     #[serde(default)]
     pub(super) called_back: bool,
+    /// Only asks this daemon to let go of the conversation's finished work: another server, with
+    /// other settings or of another version, takes it over.
+    #[serde(default)]
+    pub(super) release: bool,
 }
 
 impl Hello {
@@ -117,6 +121,10 @@ pub(super) trait Hosted: DelegateApi + MailboxApi {
     }
     /// The conversation's next planner connected: take its plan (planner, avoided models).
     fn renew(&self, _hello: &Hello) {}
+    /// The conversation goes on at another server: leave it the finished work kept here.
+    fn let_go(&self) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Builds the delegator for a hello's project and conversation.
@@ -208,6 +216,12 @@ impl Host {
             Ok(Err(e)) => return refuse(&mut write, &e).await,
             Err(_) => return refuse(&mut write, "no hello in time").await,
         };
+        if hello.release {
+            return match self.release(&hello).await {
+                true => drop(send(&mut write, &Welcome { ok: true, error: None }).await),
+                false => refuse(&mut write, "the conversation is still open here").await,
+            };
+        }
         let only_collects = match self.admit(&hello) {
             Ok(()) => false,
             Err(_) if self.holds_work_of(&hello) => true,
@@ -226,6 +240,25 @@ impl Host {
     fn holds_work_of(&self, hello: &Hello) -> bool {
         let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
         lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default() || h.keeps_work())
+    }
+
+    /// Let go of `hello`'s conversation ([`Hello::release`]). `false` when a task of it is left
+    /// here or a planner is connected to it.
+    async fn release(&self, hello: &Hello) -> bool {
+        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        let hosted = {
+            let mut all = lock(&self.by_conversation);
+            let key = (hello.dir.clone(), conversation);
+            match all.get(&key) {
+                None => return true,
+                Some(h) if Arc::strong_count(h) > 1 || h.counts() != TaskCounts::default() => return false,
+                Some(_) => all.remove(&key),
+            }
+        };
+        if let Some(hosted) = hosted {
+            hosted.let_go().await;
+        }
+        true
     }
 
     /// Whether `hello` may use this daemon.

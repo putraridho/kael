@@ -12,6 +12,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(closing_kael_while_it_collects_goes_on_when_it_is_open_again),
     scenario!(a_window_closed_while_kael_collects_goes_on_though_a_setting_changed),
     scenario!(a_window_closed_while_kael_collects_goes_on_with_the_daemon_off),
+    scenario!(work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed),
     scenario!(work_kael_gave_up_on_is_merged_by_the_message_it_names),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
     scenario!(workers_are_collected_after_the_daemon_was_switched_off),
@@ -400,6 +401,38 @@ fn a_window_closed_while_kael_collects_goes_on_with_the_daemon_off(w: &World) ->
     left_while_collecting(w, window_closed, &[("JEV_DELEGATE_DAEMON", Some("off"))])
 }
 
+fn merged_by_hand(p: &mut Pty, w: &World) -> R {
+    p.send("swarm, collect the finished work\r")?;
+    p.expect("FAKE MERGED BY HAND", 30, "the work merged")?;
+    both_merged(p, w)
+}
+
+fn work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed(w: &World) -> R {
+    w.add_planner()?;
+    for (then, name) in [("JEV_DELEGATE_DAEMON", "workers-esc-off"), ("JEV_BELL", "workers-esc-bell")] {
+        for left in ["go-one", "go-two", "planner-waits"] {
+            let _ = std::fs::remove_file(path_in(&w.pids, left));
+        }
+        for file in ["one.txt", "two.txt"] {
+            let _ = std::fs::remove_file(path_in(&w.repo, file));
+        }
+        let mut p = reviewing(w, &[], "workers-esc", &[])?;
+        hand_out(&mut p)?;
+        std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
+        w.let_worker_finish("one")?;
+        w.let_worker_finish("two")?;
+        results_handed_over(&mut p, w)?;
+        p.send("\x1b")?;
+        p.expect("Kael stopped before it had dealt with everything: 2 workers' finished work is kept", 15, "what is left")?;
+        p.send("\x04")?;
+        p.wait_exit(10)?;
+        let mut p = reviewing(w, &["-c"], name, &[(then, Some("off"))])?;
+        merged_by_hand(&mut p, w)?;
+        quit_with_ctrl_d(&mut p)?;
+    }
+    Ok(())
+}
+
 /// Two calls that fail, then Kael closed during the third: it stops trying, says what is true,
 /// and the message it names merges the work for good.
 fn work_kael_gave_up_on_is_merged_by_the_message_it_names(w: &World) -> R {
@@ -420,11 +453,9 @@ fn work_kael_gave_up_on_is_merged_by_the_message_it_names(w: &World) -> R {
     p.send("/exit\r")?;
     p.expect("open this conversation again (kael -c) and send: swarm, collect the finished work", 15, "that Kael stops trying")?;
     p.wait_exit(10)?;
-    let mut p = reviewing(w, &["-c"], "workers-spent-back", &[])?;
+    let mut p = reviewing(w, &["-c"], "workers-spent-back", &[("JEV_BELL", Some("off"))])?;
     p.expect("2 workers' finished work is kept, not merged", 15, "what is left")?;
-    p.send("swarm, collect the finished work\r")?;
-    p.expect("FAKE MERGED BY HAND", 30, "the work merged")?;
-    both_merged(&p, w)?;
+    merged_by_hand(&mut p, w)?;
     p.send("\x04")?;
     p.wait_exit(10)?;
     if p.printed().contains("Kael collects the work when you open") {

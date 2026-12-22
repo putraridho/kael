@@ -340,4 +340,10 @@ async fn a_conversation_whose_settings_changed_still_collects_its_work_but_start
 
     let stranger = Hello { conversation: Some("c2".into()), ..other };
     assert!(proxy::connect(&state, &stranger, nothing_to_start).await.is_none(), "a conversation it holds nothing of is turned away");
+
+    made.lock().unwrap()[0].1.counts.lock().unwrap().uncollected = 0;
+    made.lock().unwrap()[0].1 = Arc::default();
+    assert!(proxy::reach_holder(&state, &Hello { conversation: Some("c1".into()), ..stranger }, true).await.is_none(), "with every task collected it lets go, and their own server takes over");
+    talk(&state, Some("c1"), &[tool(1, "wait", json!({}))]).await;
+    assert_eq!(made.lock().unwrap().len(), 2, "it kept nothing of the conversation");
 }
