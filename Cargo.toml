@@ -5,7 +5,7 @@ exclude = [".claude"]
 resolver = "2"
 
 [workspace.package]
-version = "1.65.0"
+version = "1.66.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -31,7 +31,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 [package]
 name = "kael"
 publish = false
-version = "1.65.0"
+version = "1.66.0"
 edition = "2021"
 license.workspace = true
 description = "Route every coding-agent turn to the best available model across Claude Code, Codex, Gemini, Grok, and DeepSeek—with automatic failover and multi-agent orchestration."

@@ -37,11 +37,13 @@ pub(super) fn without_time_wrapper(words: &[String]) -> &[String] {
 
 /// Split a chain into simple commands of literal words. Accepted between commands: `&&`, `||`,
 /// `|`, `;` and line breaks; in a command: words, '…' (anything but control characters, a line
-/// break is text there) and "…" (without `$`, backticks or an escape inside; a backslash that
-/// escapes nothing is a backslash), and the redirections that write no file (`2>&1`, `>&2`, `>/dev/null`,
-/// `2>/dev/null`, `&>/dev/null`). Everything else (`$`, backticks, `\`, `<`, heredocs,
-/// subshells, braces, `!`, a `#` comment, a background `&`, a redirection to a file) is refused:
-/// the rules would not describe what runs.
+/// break is text there) and "…" (without a bare `$` or backtick inside; `\$`, `` \` ``, `\"` and
+/// `\\` are those characters, and a backslash that escapes nothing is a backslash), and the redirections that write no file (`2>&1`, `>&2`, `>/dev/null`,
+/// `2>/dev/null`, `&>/dev/null`). Also literal, as bash reads them: a backslash before a
+/// printable ASCII character or a space (`\(`, `\;`), and a `!` standing alone after a
+/// command's first word (`find . ! -name x`). Everything else (`$`, backticks, a `\` before
+/// anything else, `<`, heredocs, subshells, braces, any other `!`, a `#` comment, a background
+/// `&`, a redirection to a file) is refused: the rules would not describe what runs.
 pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
     const BAD: Refusal = Refusal::ShellSyntax;
     let chars: Vec<char> = command.chars().collect();
@@ -97,7 +99,11 @@ pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
                     match at(i) {
                         None => return Err(BAD),
                         Some('"') => break,
-                        Some('\\') if at(i + 1).is_some_and(|n| !(matches!(n, '$' | '`' | '"' | '\\') || n.is_control() || is_invisible(n))) => word.text.push('\\'),
+                        Some('\\') if at(i + 1).is_some_and(|n| matches!(n, '$' | '`' | '"' | '\\')) => {
+                            i += 1;
+                            word.text.push(chars[i]);
+                        }
+                        Some('\\') if at(i + 1).is_some_and(|n| !(n.is_control() || is_invisible(n))) => word.text.push('\\'),
                         Some(q) if matches!(q, '$' | '`' | '\\') || (q.is_control() && !matches!(q, '\t' | '\n')) || is_invisible(q) => return Err(BAD),
                         Some(q) => word.text.push(q),
                     }
@@ -163,6 +169,18 @@ pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
                     }
                 }
                 continue;
+            }
+            '\\' => match at(i + 1) {
+                Some(e) if e == ' ' || e.is_ascii_graphic() => {
+                    word.text.push(e);
+                    word.quoted = true;
+                    in_word = true;
+                    i += 1;
+                }
+                _ => return Err(BAD),
+            },
+            '!' if !in_word && !words.is_empty() && at(i + 1).is_none_or(|n| matches!(n, ' ' | '\t')) => {
+                words.push(Word { text: "!".into(), quoted: true });
             }
             '#' if !in_word => return Err(BAD),
             c if is_shell_syntax(c) => return Err(BAD),
