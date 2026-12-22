@@ -795,17 +795,17 @@ mod tests {
         }
 
         state.finish(ready_at + RIPPLE_STEP * 2);
-        for r in 0..3 {
-            for c in 0..3 {
-                let want = if MARK[r][c] { Role::Ink } else { Role::Faint };
+        for (r, row) in MARK.iter().enumerate() {
+            for (c, &filled) in row.iter().enumerate() {
+                let want = if filled { Role::Ink } else { Role::Faint };
                 assert_eq!(cell_role(r, c, Motion::MOVING, ready_at + RIPPLE_STEP * 2, &state), want);
             }
         }
 
         let fresh = BootState::default_providers();
-        for r in 0..3 {
-            for c in 0..3 {
-                let want = if MARK[r][c] { Role::Ink } else { Role::Faint };
+        for (r, row) in MARK.iter().enumerate() {
+            for (c, &filled) in row.iter().enumerate() {
+                let want = if filled { Role::Ink } else { Role::Faint };
                 assert_eq!(cell_role(r, c, Motion::STILL, Duration::ZERO, &fresh), want);
             }
         }
@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(p4, "●●●●●○○○○○");
 
         let empty = BootState { providers: Vec::new(), last_ready_at: None, settled_at: None };
-        assert_eq!(progress_dots(&plain(), Motion::MOVING, LOOP_STEP * 0, &empty), "●○○○○○○○○○");
+        assert_eq!(progress_dots(&plain(), Motion::MOVING, Duration::ZERO, &empty), "●○○○○○○○○○");
         assert_eq!(progress_dots(&plain(), Motion::MOVING, LOOP_STEP * 9, &empty), "●●●●●●●●●●");
         assert_eq!(progress_dots(&plain(), Motion::MOVING, LOOP_STEP * 10, &empty), "○○○○○○○○○○");
     }
