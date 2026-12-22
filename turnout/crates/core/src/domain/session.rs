@@ -189,12 +189,15 @@ pub struct Session {
     /// The person stopped the running turn and it hasn't ended yet: what more it says is
     /// dropped, so no answer text shows up after Stop.
     pub stopping: bool,
+    /// Whether the newest turn's files can be put back: the engine keeps them once, for a
+    /// turn run in this window, until they are put back.
+    pub undoable: bool,
 }
 
 /// Tokens and time the session's turns spent, as `/cost` counts them for the session in
 /// jev-code. Turns saved before this window opened the session, or saved by the terminal
-/// while it was open, count with their time; their tokens weren't kept, so they count among
-/// the turns with no token counts.
+/// while it was open, count with their time and the tokens the engine kept for them; a turn
+/// saved before the engine kept tokens counts among the turns with no token counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Spent {
     pub turns: u32,
@@ -206,18 +209,21 @@ pub struct Spent {
 }
 
 impl Spent {
-    /// What saved `turns` spent, as far as it is known: each turn and its time, and no tokens.
+    /// What saved `turns` spent, as far as it is known: each turn, its time and the tokens
+    /// its provider reported.
     pub fn of_saved(turns: &[Turn]) -> Self {
-        let n = u32::try_from(turns.len()).unwrap_or(u32::MAX);
-        Self {
-            turns: n,
-            unreported: n,
-            ms: turns
-                .iter()
-                .filter_map(|t| t.took_ms)
-                .fold(0, u64::saturating_add),
-            ..Self::default()
-        }
+        turns.iter().fold(Self::default(), |mut s, t| {
+            s.turns = s.turns.saturating_add(1);
+            s.ms = s.ms.saturating_add(t.took_ms.unwrap_or(0));
+            match t.tokens {
+                Some((input, output)) => {
+                    s.input = s.input.saturating_add(input);
+                    s.output = s.output.saturating_add(output);
+                }
+                None => s.unreported = s.unreported.saturating_add(1),
+            }
+            s
+        })
     }
 
     /// Adds `more` to this.
@@ -269,7 +275,8 @@ impl Session {
     }
 
     /// A session opened with the turns it already has: what they spent counts, and how full
-    /// the context is starts as the engine's `estimate`, until a turn here reports it.
+    /// the context is is what the provider last reported, or else the engine's `estimate`,
+    /// until a turn here reports it.
     pub fn reopened(
         key: Option<String>,
         title: String,
@@ -277,13 +284,14 @@ impl Session {
         turns: Vec<Turn>,
         estimate: Option<(u64, u64)>,
     ) -> Self {
+        let reported = last_context(&turns);
         Self {
             key,
             title,
             folder,
             spent: Spent::of_saved(&turns),
-            context: estimate,
-            context_estimated: estimate.is_some(),
+            context: reported.or(estimate),
+            context_estimated: reported.is_none() && estimate.is_some(),
             turns,
             ..Self::new("")
         }
@@ -345,9 +353,15 @@ impl Session {
         if let TurnEvent::Context { used, window } = event {
             self.context = Some((used, window));
             self.context_estimated = false;
+            if let Some(turn) = self.turns.last_mut().filter(|t| t.running()) {
+                turn.apply(event, now_ms);
+            }
             return None;
         }
         if let TurnEvent::Spent(tokens) = event {
+            if let Some(turn) = self.turns.last_mut().filter(|t| t.running()) {
+                turn.apply(TurnEvent::Spent(tokens), now_ms);
+            }
             let s = &mut self.spent;
             s.turns = s.turns.saturating_add(1);
             match tokens {
@@ -410,6 +424,21 @@ impl Session {
         let pct = used.saturating_mul(100) / window;
         Some(u8::try_from(pct.min(100)).unwrap_or(100))
     }
+}
+
+/// How full the context was after the newest saved turn whose provider said, as a window open
+/// all along would show it: turns that got no answer after it leave it as it was, but an
+/// answered turn that didn't say makes it unknown.
+fn last_context(turns: &[Turn]) -> Option<(u64, u64)> {
+    for turn in turns.iter().rev() {
+        if turn.context.is_some() {
+            return turn.context;
+        }
+        if turn.end == Some(TurnEnd::Done) {
+            return None;
+        }
+    }
+    None
 }
 
 /// What [`Session::submit`] did.
@@ -477,25 +506,131 @@ mod tests {
         );
         assert_eq!(
             s.spent,
-            Spent { turns: 2, input: 0, output: 0, unreported: 2, ms: 4_000 }
+            Spent {
+                turns: 2,
+                input: 0,
+                output: 0,
+                unreported: 2,
+                ms: 4_000
+            }
         );
         assert!(s.context_estimated);
         assert_eq!(s.context_percent(), Some(15));
 
         let _ = s.submit("next", vec![], 10_000);
-        s.apply(TurnEvent::Context { used: 40_000, window: 200_000 }, 11_000);
+        s.apply(
+            TurnEvent::Context {
+                used: 40_000,
+                window: 200_000,
+            },
+            11_000,
+        );
         s.apply(TurnEvent::Spent(Some((900, 100))), 11_000);
         s.apply(TurnEvent::Ended(TurnEnd::Done), 12_000);
-        assert!(!s.context_estimated, "a provider's count replaces the estimate");
+        assert!(
+            !s.context_estimated,
+            "a provider's count replaces the estimate"
+        );
         assert_eq!(
             s.spent,
-            Spent { turns: 3, input: 900, output: 100, unreported: 2, ms: 6_000 }
+            Spent {
+                turns: 3,
+                input: 900,
+                output: 100,
+                unreported: 2,
+                ms: 6_000
+            }
         );
 
         let mut theirs = Turn::new("typed in the terminal", vec![], 13_000);
         theirs.took_ms = Some(1_000);
         s.followed(vec![theirs], Place::Terminal);
-        assert_eq!((s.spent.turns, s.spent.unreported, s.spent.ms), (4, 3, 7_000));
+        assert_eq!(
+            (s.spent.turns, s.spent.unreported, s.spent.ms),
+            (4, 3, 7_000)
+        );
+    }
+
+    #[test]
+    fn a_reopened_session_counts_the_tokens_kept_with_its_turns_and_their_last_context() {
+        let counted = |tokens, context| {
+            let mut t = Turn::new("asked", vec![], 1_000);
+            t.took_ms = Some(2_000);
+            t.end = Some(TurnEnd::Done);
+            t.tokens = tokens;
+            t.context = context;
+            t
+        };
+        let mut failed = counted(None, None);
+        failed.end = Some(TurnEnd::Failed("segmentation fault".into()));
+        let turns = vec![
+            counted(Some((1_000, 100)), Some((20_000, 200_000))),
+            counted(Some((3_000, 200)), Some((50_000, 200_000))),
+            failed,
+        ];
+        let mut s = Session::reopened(None, "t".into(), "/src".into(), turns, Some((9, 200_000)));
+        assert_eq!(
+            s.spent,
+            Spent {
+                turns: 3,
+                input: 4_000,
+                output: 300,
+                unreported: 1,
+                ms: 6_000
+            }
+        );
+        assert_eq!(
+            s.context,
+            Some((50_000, 200_000)),
+            "the provider's count after the last answer, not the estimate"
+        );
+        assert!(!s.context_estimated);
+        assert_eq!(s.context_percent(), Some(25));
+
+        let _ = s.submit("one more", vec![], 10_000);
+        s.apply(
+            TurnEvent::Context {
+                used: 60_000,
+                window: 200_000,
+            },
+            11_000,
+        );
+        s.apply(TurnEvent::Spent(Some((500, 50))), 11_000);
+        s.apply(TurnEvent::Ended(TurnEnd::Done), 12_000);
+        assert_eq!(
+            s.spent,
+            Spent {
+                turns: 4,
+                input: 4_500,
+                output: 350,
+                unreported: 1,
+                ms: 8_000
+            },
+            "every turn adds up"
+        );
+        let last = s.turns.last().map(|t| (t.tokens, t.context));
+        assert_eq!(
+            last,
+            Some((Some((500, 50)), Some((60_000, 200_000)))),
+            "a turn here keeps its counts too"
+        );
+
+        let unknown_after = vec![
+            counted(Some((1, 1)), Some((20_000, 200_000))),
+            counted(None, None),
+        ];
+        let s = Session::reopened(
+            None,
+            "t".into(),
+            "/src".into(),
+            unknown_after,
+            Some((30_000, 200_000)),
+        );
+        assert_eq!(
+            (s.context, s.context_estimated),
+            (Some((30_000, 200_000)), true),
+            "an answer that didn't say leaves the estimate"
+        );
     }
 
     #[test]

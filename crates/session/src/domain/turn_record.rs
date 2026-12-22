@@ -1,6 +1,6 @@
 //! One turn as the hand-off remembers it, and the notes that stand in for turns without an answer.
 
-use kael_shared::ProviderId;
+use kael_shared::{Measurement, ProviderId, Usage};
 
 /// One finished (or failed) turn, as the hand-off needs to remember it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,21 @@ pub struct TurnShown {
     /// What came of each tool call in [`TurnRecord::tools`], in the same order: whether it
     /// worked, a line of what it returned, and the change an edit made.
     pub steps: Vec<ShownStep>,
+    /// The tokens its provider reported for it, when it reported them.
+    pub tokens: Option<ShownTokens>,
+}
+
+/// The tokens a turn's provider reported, kept so a reopened session counts what it spent and
+/// how full the context was.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShownTokens {
+    /// Everything sent, fresh and cached.
+    pub input: u64,
+    pub output: u64,
+    /// The size of the last request, when the provider said.
+    pub context: Option<u64>,
+    /// The model's context window, when the provider said.
+    pub window: Option<u64>,
 }
 
 /// One tool call as a reopened session shows it.
@@ -61,6 +76,18 @@ pub const SHOWN_THINKING_CHARS: usize = 20_000;
 pub const SHOWN_PREVIEW_CHARS: usize = 240;
 /// Most lines on each side of an edit kept to show again.
 pub const SHOWN_EDIT_LINES: usize = 400;
+
+impl ShownTokens {
+    /// What `usage` says the turn spent; `None` when its provider reported nothing.
+    pub fn reported(usage: &Usage) -> Option<Self> {
+        (usage.measurement == Measurement::Reported).then(|| Self {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            context: usage.context_tokens,
+            window: usage.window_tokens.map(u64::from),
+        })
+    }
+}
 
 impl TurnShown {
     /// Takes what an attempt showed, as its events came: thinking, tool calls, their results
@@ -143,5 +170,13 @@ mod tests {
         shown.edit("big", &[], &many);
         let edit = shown.steps[0].edit.as_ref().unwrap();
         assert_eq!((edit.added.len(), edit.counts.1 as usize), (SHOWN_EDIT_LINES, SHOWN_EDIT_LINES + 10));
+    }
+
+    #[test]
+    fn only_reported_tokens_are_kept() {
+        let usage = Usage { input_tokens: 1_200, output_tokens: 80, context_tokens: Some(30_000), window_tokens: Some(200_000), ..Usage::default() };
+        assert_eq!(ShownTokens::reported(&usage), Some(ShownTokens { input: 1_200, output: 80, context: Some(30_000), window: Some(200_000) }));
+        let unknown = Usage { measurement: Measurement::Unavailable, ..usage };
+        assert_eq!(ShownTokens::reported(&unknown), None);
     }
 }

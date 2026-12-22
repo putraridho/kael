@@ -192,7 +192,7 @@ impl Engine {
                             if let Some(id) = out.session_id.clone() {
                                 self.sessions.set_session_id(attempt.chosen.spec.provider, id);
                             }
-                            self.record_failed(prompt, &attempt, &kael_backend::TurnError::new(ErrorKind::Other, &failure));
+                            self.record_failed(prompt, &attempt, &kael_backend::TurnError { usage: Some(out.usage), ..kael_backend::TurnError::new(ErrorKind::Other, &failure) });
                             self.quality.rejected_attempts.push(kael_shared::domain::acceptance::RejectedAttempt {
                                 model: format!("{} · {}", attempt.chosen.spec.provider, attempt.chosen.spec.id),
                                 task: self.quality.task.clone(),

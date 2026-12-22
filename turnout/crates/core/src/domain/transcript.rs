@@ -379,6 +379,36 @@ pub struct Turn {
     /// How much of `answer` was there when the model now answering started: what a failed
     /// attempt wrote after it is dropped with the attempt.
     pub attempt_from: usize,
+    /// The tokens its provider reported, in and out; `None` when it reported none.
+    pub tokens: Option<(u64, u64)>,
+    /// The context it filled when it ended and the window, when its provider said.
+    pub context: Option<(u64, u64)>,
+}
+
+/// Saved turns as the person asked them: the engine saves each failed attempt of a turn (one
+/// model failed, the next took over) on its own, so a failed one followed by another attempt
+/// of the same turn is folded into it, its steps first. Attempts of one turn share the time it
+/// was asked; a turn saved before times were kept matches by its prompt instead.
+pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
+    let mut out: Vec<Turn> = Vec::with_capacity(turns.len());
+    for mut turn in turns {
+        let earlier_attempt = out.last().is_some_and(|last| {
+            matches!(last.end, Some(TurnEnd::Failed(_)))
+                && if last.asked_ms > 0 {
+                    last.asked_ms == turn.asked_ms
+                } else {
+                    turn.asked_ms == 0 && last.prompt == turn.prompt
+                }
+        });
+        if earlier_attempt {
+            if let Some(mut first) = out.pop() {
+                first.steps.append(&mut turn.steps);
+                turn.steps = first.steps;
+            }
+        }
+        out.push(turn);
+    }
+    out
 }
 
 /// The lines of output kept for a failed step.
@@ -400,7 +430,7 @@ impl Turn {
         self.end.is_none()
     }
 
-    /// Takes in one event. Context sizes go to the session, not the turn, so they're ignored.
+    /// Takes in one event.
     pub fn apply(&mut self, event: TurnEvent, now_ms: u64) {
         match event {
             TurnEvent::Routed(route) => {
@@ -458,7 +488,8 @@ impl Turn {
                 self.thinking = false;
                 self.answer.push_str(&text);
             }
-            TurnEvent::Context { .. } | TurnEvent::Spent(_) => {}
+            TurnEvent::Context { used, window } => self.context = Some((used, window)),
+            TurnEvent::Spent(tokens) => self.tokens = tokens,
             TurnEvent::Ended(end) => {
                 self.thinking = false;
                 let kept = self.answer.trim_end().len();
@@ -690,7 +721,10 @@ mod tests {
             shown = next;
             frames += 1;
         }
-        assert!((20..=60).contains(&frames), "about half a second at 60 frames: {frames}");
+        assert!(
+            (20..=60).contains(&frames),
+            "about half a second at 60 frames: {frames}"
+        );
         assert_eq!(reveal_step("ab", 0), 2, "a short tail shows at once");
         assert_eq!(reveal_step("héllo wörld", 2), 4, "never inside a character");
         assert_eq!(reveal_step("abc", 9), 3);
@@ -701,13 +735,22 @@ mod tests {
         let mut turn = Turn::new("hi", vec![], 0);
         turn.apply(TurnEvent::Text("I'll read it first.".into()), 0);
         turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 0);
-        turn.apply(TurnEvent::StepFinished { ok: true, output: String::new() }, 0);
+        turn.apply(
+            TurnEvent::StepFinished {
+                ok: true,
+                output: String::new(),
+            },
+            0,
+        );
         turn.apply(TurnEvent::StepStarted("Read b.rs".into()), 0);
         turn.apply(TurnEvent::Text("Eleven tests is thin.".into()), 0);
         assert_eq!(turn.answer, "I'll read it first.\n\nEleven tests is thin.");
         turn.apply(TurnEvent::StepStarted("Bash cargo test".into()), 0);
         turn.apply(TurnEvent::Ended(TurnEnd::Done), 0);
-        assert_eq!(turn.answer, "I'll read it first.\n\nEleven tests is thin.", "no break left at the end");
+        assert_eq!(
+            turn.answer, "I'll read it first.\n\nEleven tests is thin.",
+            "no break left at the end"
+        );
     }
 
     #[test]
@@ -830,6 +873,67 @@ mod tests {
         assert_eq!(turn.plan(), Some((1, 4, "Adding tests".to_owned())));
         turn.apply(TurnEvent::StepStarted("update_plan 4/4".into()), 1);
         assert_eq!(turn.plan(), Some((4, 4, String::new())));
+    }
+
+    fn attempt(prompt: &str, asked_ms: u64, step: &str, end: TurnEnd) -> Turn {
+        let mut t = Turn::new(prompt, vec![], asked_ms);
+        t.steps.push(Step {
+            label: step.into(),
+            state: StepState::Done,
+            output: String::new(),
+            edit: None,
+        });
+        t.end = Some(end);
+        t
+    }
+
+    #[test]
+    fn the_attempts_of_one_turn_reopen_as_one_turn() {
+        let failed = |why: &str| TurnEnd::Failed(why.into());
+        let turns = vec![
+            attempt("fail now", 5, "Read a", failed("first error")),
+            attempt("fail now", 5, "Read b", failed("segmentation fault")),
+            attempt("fix it", 9, "Edit c", failed("server error")),
+            attempt("fix it", 9, "Edit d", TurnEnd::Done),
+            attempt("fix it", 20, "Edit e", TurnEnd::Done),
+            attempt("old", 0, "Read f", failed("x")),
+            attempt("old", 0, "Read g", failed("y")),
+            attempt("other", 0, "Read h", TurnEnd::Done),
+        ];
+        let folded = one_per_ask(turns);
+        let shown: Vec<(&str, Option<&TurnEnd>, Vec<&str>)> = folded
+            .iter()
+            .map(|t| {
+                (
+                    t.prompt.as_str(),
+                    t.end.as_ref(),
+                    t.steps.iter().map(|s| s.label.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "fail now",
+                    Some(&failed("segmentation fault")),
+                    vec!["Read a", "Read b"]
+                ),
+                ("fix it", Some(&TurnEnd::Done), vec!["Edit c", "Edit d"]),
+                ("fix it", Some(&TurnEnd::Done), vec!["Edit e"]),
+                ("old", Some(&failed("y")), vec!["Read f", "Read g"]),
+                ("other", Some(&TurnEnd::Done), vec!["Read h"]),
+            ]
+        );
+        let again = vec![
+            attempt("retry", 5, "a", failed("e")),
+            attempt("retry", 6, "b", failed("e")),
+        ];
+        assert_eq!(
+            one_per_ask(again).len(),
+            2,
+            "asked again later is another turn"
+        );
     }
 
     fn turn_with_steps(n: usize) -> Turn {

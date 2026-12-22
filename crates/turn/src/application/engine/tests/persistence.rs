@@ -101,6 +101,22 @@ async fn a_saved_turn_keeps_when_it_was_asked_and_its_route_line() {
 }
 
 #[tokio::test]
+async fn a_saved_turn_keeps_the_tokens_its_provider_reported() {
+    let (repo, state) = (Repo::new("persist-tokens", false), StateDir::new("persist-tokens"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    *r.usage.lock().unwrap() = Usage { input_tokens: 4_000, output_tokens: 120, context_tokens: Some(4_000), window_tokens: Some(200_000), ..Usage::default() };
+    r.turn("counted", want(TaskType::Feature)).await;
+    *r.usage.lock().unwrap() = Usage { measurement: kael_shared::Measurement::Unavailable, ..Usage::default() };
+    r.turn("not counted", want(TaskType::Feature)).await;
+    let mut again = persisting(&repo, &state, &[Claude]);
+    again.engine.resume().unwrap();
+    let log = again.engine.sessions.log();
+    let counted = kael_session::domain::turn_record::ShownTokens { input: 4_000, output: 120, context: Some(4_000), window: Some(200_000) };
+    assert_eq!(log[0].shown.tokens, Some(counted), "a reopened session can count what the turn spent");
+    assert_eq!(log[1].shown.tokens, None, "a turn whose provider reported nothing has no counts");
+}
+
+#[tokio::test]
 async fn cancelled_turns_are_saved_too() {
     let (repo, state) = (Repo::new("persist-cancel", false), StateDir::new("persist-cancel"));
     let mut r = persisting(&repo, &state, &[Claude]);
