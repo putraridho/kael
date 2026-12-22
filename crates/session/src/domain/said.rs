@@ -184,12 +184,36 @@ impl Sought {
         (best.iter().flatten().count(), whole)
     }
 
+    /// Whether a turn of `log` holds every word of the search as a whole word: none said before it
+    /// is a better answer.
+    pub fn all_in(&self, log: &[TurnRecord]) -> bool {
+        self.best_of(log).is_some_and(|(held, _)| held == self.all())
+    }
+
+    fn all(&self) -> (usize, usize) {
+        (self.0.len(), self.0.len())
+    }
+
+    /// The turn of `log` that holds most of the search, the newest of those that hold as much, and
+    /// how much that is.
+    fn best_of(&self, log: &[TurnRecord]) -> Option<((usize, usize), usize)> {
+        let mut best: Option<((usize, usize), usize)> = None;
+        for (at, turn) in log.iter().enumerate().rev().filter(|(_, turn)| !turn.is_note()) {
+            let held = self.held(texts(turn));
+            if best.is_none_or(|(most, _)| held > most) {
+                best = Some((held, at));
+            }
+            if held == self.all() {
+                break;
+            }
+        }
+        best
+    }
+
     /// Where in `log` the search was said: the words may be in different turns, so it is the one
     /// that holds most of them, the newest of those that hold as many.
     pub fn said_in(&self, log: &[TurnRecord]) -> Option<Said> {
-        let turns = log.iter().enumerate().filter(|(_, turn)| !turn.is_note());
-        let best = turns.map(|(at, turn)| (self.held(texts(turn)), at)).max()?;
-        let ((held, _), at) = best;
+        let ((held, _), at) = self.best_of(log)?;
         if held == 0 {
             return None;
         }

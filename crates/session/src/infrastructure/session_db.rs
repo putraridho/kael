@@ -542,8 +542,17 @@ fn search_where(conn: &Connection, query: &str, archived: bool, offset: usize, l
 /// answers), or it isn't stored.
 pub fn said_in(conn: &Connection, key: &Path, query: &Sought) -> Option<Said> {
     let body: String = conn.query_row("SELECT body FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0)).ok()?;
+    // The newest turns answer for most words, and the whole of a long session takes a while.
+    let newest = saved_session_wire::newest(&body, NEAR).ok()?;
+    let log = newest.saved.sessions.log();
+    if newest.older.is_none() || query.all_in(log) {
+        return query.said_in(log);
+    }
     query.said_in(saved_session_wire::parse(&body).ok()?.sessions.log())
 }
+
+/// How much of a session [`said_in`] looks through before all of it.
+const NEAR: saved_session_wire::Reach = saved_session_wire::Reach { turns: 60, bytes: 256 * 1024, back_to: None, before: 0 };
 
 /// Each word of `query` as a quoted prefix term, so punctuation typed is never syntax;
 /// `None` when there are no words.
@@ -990,6 +999,24 @@ mod tests {
         let there = search_archived(&db, "zeb", 10).unwrap();
         assert_eq!(there.iter().map(|s| (s.title.as_str(), s.archived)).collect::<Vec<_>>(), [("zebra 1", true)]);
         assert_eq!(search_page(&db, "zeb", 0, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_long_session_is_looked_through_whole_when_its_newest_turns_dont_say_it_all() {
+        let state = temp("said-far");
+        let mut db = open(&state).unwrap();
+        let key = state.join("sessions/x/1-1.json");
+        let mut long = saved("/p", "zebra question", "ok", 1);
+        for i in 0..200u64 {
+            let turn = saved("/p", &format!("question {i}"), "zebras", 1).sessions.log()[0].clone();
+            long.sessions.record(turn);
+        }
+        save(&mut db, &key, &long, None, |_| unreachable!()).unwrap();
+        let said = |query: &str| said_in(&db, &key, &Sought::of(query)).map(|s| (s.text, s.from_end));
+        assert_eq!(said("question"), Some(("question 199".into(), 1)), "the newest of equals");
+        assert_eq!(said("question 7"), Some(("question 7".into(), 193)), "past the newest turns");
+        assert_eq!(said("zebra question"), Some(("zebra question".into(), 201)), "a whole word before a longer one");
+        assert_eq!(said("nowhere"), None);
     }
 
     /// The index's tokenizer and [`Sought`] must take the same words for a match, or a session is
