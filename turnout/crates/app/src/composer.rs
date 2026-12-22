@@ -827,6 +827,14 @@ impl Workspace {
             );
         }
         let typed_only = q.choices.is_empty();
+        let rule = q.field.as_ref().map(|f| f.rule()).unwrap_or_default();
+        let how = match (typed_only, q.multi) {
+            (true, _) if rule.is_empty() => "Type it below".to_string(),
+            (true, _) => format!("Type it below, {rule}"),
+            (false, true) if rule.is_empty() => "Pick any".to_string(),
+            (false, true) => rule,
+            (false, false) => "Pick one".to_string(),
+        };
         panel = panel.child(
             div()
                 .flex()
@@ -838,13 +846,7 @@ impl Workspace {
                     div()
                         .text_size(t.small())
                         .text_color(Palette::muted())
-                        .child(if typed_only {
-                            "Type it below"
-                        } else if q.multi {
-                            "Pick any"
-                        } else {
-                            "Pick one"
-                        }),
+                        .child(how),
                 ),
         );
         let chosen = picks.labels.get(qi).cloned().unwrap_or_default();
@@ -930,8 +932,26 @@ impl Workspace {
                     cx.notify();
                 })),
         );
-        let answered = picks.labels.get(qi).is_some_and(|l| !l.is_empty()) || typed;
+        // What is wrong with this answer, next to it.
+        if let Some(error) = picks.error(qi) {
+            panel = panel.child(
+                div()
+                    .id("question-error")
+                    .text_size(t.small())
+                    .text_color(Palette::failed())
+                    .child(error.to_owned()),
+            );
+        }
+        let answered = picks.answered(qi);
         let last = qi + 1 >= total;
+        let needed = qs.needed(qi);
+        let (skip, skip_hint) = if needed {
+            ("Decline", "Never answered for you. The form needs this one.")
+        } else if q.field.is_some() {
+            ("Skip", "Never answered for you. Skip leaves this one empty.")
+        } else {
+            ("Skip", "Never answered for you. Skip leaves just this one out.")
+        };
         panel.child(
             div()
                 .flex()
@@ -941,15 +961,16 @@ impl Workspace {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_size(t.small())
                         .text_color(Palette::muted())
-                        .child("Never answered for you. Skip lets it carry on without an answer."),
+                        .child(skip_hint),
                 )
                 .child(
-                    Button::new("skip-questions", "Skip")
+                    Button::new("skip-questions", skip)
                         .kind(Kind::Quiet)
                         .render(t)
-                        .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.skip_question(cx))),
                 )
                 .child(
                     Button::new("answer", if last { "Answer" } else { "Next" })

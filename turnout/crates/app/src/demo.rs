@@ -362,6 +362,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                                 choice("Only blank lines", ""),
                             ],
                             multi: true,
+                            field: None,
                         },
                         Question {
                         header: "Error type".into(),
@@ -371,6 +372,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                             choice("Part of SyntaxError", "One error type, with a message"),
                         ],
                         multi: false,
+                        field: None,
                     },
                     ],
                     shown_ms: shown,
@@ -398,10 +400,12 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                             },
                         ],
                         multi: false,
+                        field: None,
                     }],
                     shown_ms: shown,
                     from: Some("deploy".into()),
                     note: Some("Pick where to deploy the parser fix.".into()),
+                    retry: None,
                 }),
                 cx,
             );
