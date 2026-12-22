@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.66.1
+
+Serialized worker verification, stoppable verification runs, and Antigravity worker permission fixes.
+
 - **Parallel workers now run their verification test suites one at a time, and stay visible and stoppable while tests run.** When several editing workers in a swarm finished around the same time, Kael launched the project's full test command (`npm test`, `cargo test`, etc.) in every worktree at once — multiplying RAM and CPU across concurrent test runners (for example, several multi-threaded Vitest suites colliding on one machine) — and marked each worker as no longer running before its tests even started. Worker verification is now serialized through a shared gate across the delegate daemon, and each worker stays running with its test status visible and stoppable from Kael until its tests finish.
 - **Antigravity workers can use `kael-mail` and run JS/TS tests, typechecks and linters.** Antigravity sends MCP calls as `call_mcp_tool` with `ServerName` and `ToolName` in its input, which ACP permission matching previously missed — denying workers their own `kael-mail` (`peers`, `read_messages`, `send_message`) tools. ACP permission matching now resolves attached MCP servers from `ServerName`/`ToolName`, and headless workers can now run local JS/TS checks (`npx vitest`, `jest`, `tsc`, `eslint`, `prettier`, `biome`, `oxlint`, and standard `npm`/`pnpm`/`yarn`/`bun run` test/lint/typecheck/build scripts) inside their throwaway worktree without tripping `tool_denied`.
 
