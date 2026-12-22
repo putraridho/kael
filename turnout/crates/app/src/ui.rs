@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, App,
-    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, ScrollHandle, SharedString,
+    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString,
     SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
 };
 
+use crate::card_body::{CardScroll, More};
 use crate::icon::Icon;
 use crate::theme::{face, Palette, Radius, Type};
 
@@ -220,6 +221,8 @@ fn second(kind: Kind) -> Kind {
 /// the one main action, in amber, last.
 pub struct AskCard {
     title: AnyElement,
+    /// The piece of the body the header stands in for, and what it says.
+    subject: Option<(usize, SharedString)>,
     aside: Option<AnyElement>,
     body: Vec<AnyElement>,
     note: Option<AnyElement>,
@@ -232,12 +235,20 @@ impl AskCard {
     pub fn new(title: impl IntoElement) -> Self {
         Self {
             title: title.into_any_element(),
+            subject: None,
             aside: None,
             body: Vec::new(),
             note: None,
             others: Vec::new(),
             main: None,
         }
+    }
+
+    /// What the next piece of the body says. The header says it too once that is scrolled out of
+    /// sight.
+    pub fn subject(mut self, subject: impl Into<SharedString>) -> Self {
+        self.subject = Some((self.body.len(), subject.into()));
+        self
     }
 
     /// Something at the right end of the header: a pager, a count.
@@ -271,8 +282,15 @@ impl AskCard {
     }
 
     /// The element, at the window's text size. Where the window is too low for all of it, the
-    /// body scrolls in `scroll`: the title and the buttons stay in sight.
-    pub fn render(self, scroll: &ScrollHandle, t: Type) -> Div {
+    /// body scrolls in `scroll` and says how much `more` there is: the title and the buttons
+    /// stay in sight.
+    pub fn render(self, scroll: &CardScroll, more: &More, t: Type) -> Div {
+        let title = match self.subject {
+            Some((piece, subject)) if scroll.passed(piece, t) => {
+                div().truncate().child(subject).into_any_element()
+            }
+            _ => self.title,
+        };
         let head = div()
             .flex()
             .flex_none()
@@ -290,12 +308,15 @@ impl AskCard {
                     .flex_1()
                     .min_w_0()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.title),
+                    .child(title),
             )
             .children(self.aside);
         let mut actions = div()
             .flex()
             .flex_none()
+            // Where they don't fit beside each other, the main one stays last, at the right.
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(t.len(6.0))
             .child(
@@ -306,26 +327,21 @@ impl AskCard {
                     .text_color(Palette::muted())
                     .children(self.note),
             );
-        for a in self.others {
-            let kind = second(a.button.kind);
-            actions = actions.child(a.render(kind, t));
-        }
-        if let Some(main) = self.main {
-            actions = actions.child(main.render(Kind::Needs, t));
-        }
-        // Room for the ring around a row reached with Tab, which scrolling would cut off.
-        let ring = px(4.0);
-        let body = div()
-            .id("ask-body")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .gap(t.len(10.0))
-            .m(-ring)
-            .p(ring)
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .children(self.body);
+        let mut others: Vec<_> = self
+            .others
+            .into_iter()
+            .map(|a| {
+                let kind = second(a.button.kind);
+                a.render(kind, t)
+            })
+            .collect();
+        // The no and the yes stay beside each other.
+        let no = others.pop();
+        let yes = self.main.map(|main| main.render(Kind::Needs, t));
+        let both = div().flex().flex_none().items_center().gap(t.len(6.0));
+        actions = actions
+            .children(others)
+            .child(both.children(no).children(yes));
         div().flex().flex_col().min_h_0().child(head).child(
             div()
                 .flex()
@@ -334,7 +350,7 @@ impl AskCard {
                 .gap(t.len(10.0))
                 .px(t.len(14.0))
                 .pt(t.len(12.0))
-                .child(body)
+                .child(scroll.body(self.body, more, t))
                 .child(actions),
         )
     }

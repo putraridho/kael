@@ -27,7 +27,7 @@ use turnout_core::infrastructure::engine::now_ms;
 
 use crate::drafts::Slot;
 use crate::focus::{esc_step, EscOpen, EscStep};
-use crate::input::{FieldEvent, Height, TextArea};
+use crate::input::{FieldEvent, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 
 actions!(
@@ -267,7 +267,7 @@ pub struct Workspace {
     /// The focus handles of the question card's choice rows.
     pub(crate) card_rows: crate::card_keys::CardRows,
     /// How far the card is scrolled, in a window too low for all of it.
-    pub(crate) card_scroll: ScrollHandle,
+    pub(crate) card_scroll: crate::card_body::CardScroll,
     /// Another question shows since the last frame: a choice of the old one loses the keyboard.
     pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
@@ -351,13 +351,7 @@ impl Workspace {
         let composer = cx.new(|cx| {
             let mut area = TextArea::new("Ask anything…", None, cx);
             area.take_pasted_files();
-            area.set_height(
-                Height {
-                    min: px(20.0),
-                    max_rows: 10,
-                },
-                cx,
-            );
+            area.set_height(crate::composer::MESSAGE, cx);
             area
         });
         let me = window.window_handle();
@@ -465,7 +459,7 @@ impl Workspace {
             page: 0,
             reached: 0,
             card_rows: crate::card_keys::CardRows::new(),
-            card_scroll: ScrollHandle::new(),
+            card_scroll: crate::card_body::CardScroll::default(),
             card_moved: false,
             diffs: None,
             diffs_asked: 0,
@@ -643,7 +637,7 @@ impl Workspace {
             }
             Update::Approval(approval) => {
                 self.session.approval = Some(approval);
-                self.card_scroll.set_offset(gpui::Point::default());
+                self.card_scroll.to_top();
             }
             Update::ApprovalGone(id) => {
                 if self.session.approval.as_ref().is_some_and(|a| a.id == id) {
@@ -668,7 +662,7 @@ impl Workspace {
                     .max()
                     .unwrap_or(0);
                 self.card_rows.fit(rows, cx);
-                self.card_scroll.set_offset(gpui::Point::default());
+                self.card_scroll.to_top();
                 self.session.questions = Some(questions);
                 if retry {
                     self.show_typed(cx);
@@ -872,6 +866,10 @@ impl Workspace {
             return;
         } else {
             match self.centre {
+                // A card that asks comes first: what it holds is to be read before it's answered.
+                Centre::Conversation if self.asking() && self.card_scroll.scrolls() => {
+                    &self.card_scroll.handle
+                }
                 Centre::Conversation => &self.scroll,
                 Centre::Changes => &self.changes_scroll,
                 Centre::Settings => &self.settings_scroll,
@@ -1671,6 +1669,7 @@ impl Render for Workspace {
                 WindowAppearance::Light | WindowAppearance::VibrantLight
             ),
         });
+        self.fit_message_box(window.viewport_size().height, t, cx);
         let viewport_w = f32::from(window.viewport_size().width);
         let narrow = viewport_w < NARROW;
         let left_open = if narrow {

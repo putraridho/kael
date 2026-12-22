@@ -2,18 +2,53 @@
 //! messages queued behind the running turn, attachments, the button that steers the next turn
 //! (see [`crate::steer_menu`]), the context ring, and Stop beside Send.
 
-use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, SharedString};
+use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, Pixels, SharedString};
 use turnout_core::domain::asks::ApprovalAnswer;
 use turnout_core::infrastructure::engine::provider_name;
 
+use crate::card_body::More;
 use crate::icon::Icon;
+use crate::input::Height;
 use crate::motion::{unfold, First, Piece};
 use crate::steer_label::{Bar, Beside};
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{enter, Action, AskCard, Button, Kind};
 use crate::window::Workspace;
 
+/// The height of a line in the message box.
+const ROW: f32 = 20.0;
+
+/// How tall the message box may get.
+pub(crate) const MESSAGE: Height = Height {
+    min: px(20.0),
+    max_rows: 10,
+};
+
+/// How many rows a reply to a card may take in a window `height` high: as many as leave the card
+/// a few lines to show, but two in the lowest one.
+fn reply_rows(height: Pixels, t: Type) -> usize {
+    /// What the window needs besides the reply's rows, with a little of the card's body.
+    const REST: f32 = 425.0;
+    let rows = (height - t.len(REST)) / t.len(ROW);
+    (rows.max(2.0) as usize).min(MESSAGE.max_rows)
+}
+
 impl Workspace {
+    /// A long reply scrolls sooner in a low window, so that it leaves room for the card it's
+    /// about.
+    pub(crate) fn fit_message_box(&self, window: Pixels, t: Type, cx: &mut Context<Self>) {
+        let max_rows = if self.asking() {
+            reply_rows(window, t)
+        } else {
+            MESSAGE.max_rows
+        };
+        let height = Height {
+            max_rows,
+            ..MESSAGE
+        };
+        self.composer.update(cx, |a, cx| a.set_height(height, cx));
+    }
+
     pub(crate) fn composer_dock(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let dock = div()
             .flex()
@@ -198,10 +233,15 @@ impl Workspace {
         col
     }
 
+    /// Whether a card waits on the person.
+    pub(crate) fn asking(&self) -> bool {
+        self.session.approval.is_some() || self.session.questions.is_some()
+    }
+
     fn composer_box(&self, t: Type, cx: &mut Context<Self>) -> Div {
         self.moving.borrow_mut().queued(self.session.queue.len());
         let busy = self.session.busy();
-        let asking = self.session.approval.is_some() || self.session.questions.is_some();
+        let asking = self.asking();
         let mut outer = div()
             .flex()
             .flex_col()
@@ -349,7 +389,7 @@ impl Workspace {
             div()
                 .px(t.len(2.0))
                 .text_size(t.body())
-                .line_height(t.len(20.0))
+                .line_height(t.len(ROW))
                 .child(self.composer.clone()),
         );
 
@@ -595,6 +635,15 @@ impl Workspace {
                         crate::sessions::tilde(&self.session.folder)
                     )),
             );
+        // The line on the folder counts as one more, though it's a little lower than the others
+        // and has a gap over it.
+        let line = |size: Pixels| (size * 1.5).round();
+        let more = More {
+            one: "line",
+            each: line(t.mono()),
+            under: t.len(8.0 + 4.0) + line(t.small()) - line(t.mono()) + px(1.0),
+            count: None,
+        };
         let mut card = AskCard::new(title).body(command);
         if let Some(why) = &a.no_always {
             card = card.note(why.clone());
@@ -621,7 +670,7 @@ impl Workspace {
             Button::new("allow-once", yes).key(crate::ui::cmd_enter()),
             cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx)),
         ))
-        .render(&self.card_scroll, t)
+        .render(&self.card_scroll, &more, t)
     }
 
     /// The AI's questions, one at a time, as a panel across the top of the composer: the
@@ -685,26 +734,26 @@ impl Workspace {
                     ),
             );
         }
-        let mut panel = div().flex().flex_col().gap(t.len(8.0));
         if let Some(note) = qs
             .note
             .as_ref()
             .filter(|n| !n.trim().is_empty() && **n != q.text)
         {
-            panel = panel.child(
+            card = card.body(
                 div()
                     .text_size(t.small())
                     .text_color(Palette::text2())
                     .child(note.clone()),
             );
         }
-        panel = panel.child(
+        card = card.subject(one_line(&q.text)).body(
             div()
                 .flex()
                 .flex_wrap()
                 .items_baseline()
                 .gap(t.len(8.0))
-                .child(q.text.clone())
+                // A long one wraps rather than run out of the card.
+                .child(div().min_w_0().child(q.text.clone()))
                 .child(
                     div()
                         .text_size(t.small())
@@ -712,6 +761,8 @@ impl Workspace {
                         .child(q.hint()),
                 ),
         );
+        let (tall, gap) = (t.len(34.0), t.len(8.0));
+        let mut panel = div().flex().flex_col().gap(gap);
         let chosen = picks.labels.get(qi).cloned().unwrap_or_default();
         let multi = q.multi;
         let rows = |row, i| self.card_row(row, i);
@@ -723,7 +774,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(t.len(10.0))
-                .h(t.len(34.0))
+                .h(tall)
                 .px(t.len(12.0))
                 .rounded(Radius::CONTROL)
                 .border_1()
@@ -769,7 +820,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(t.len(10.0))
-                .h(t.len(34.0))
+                .h(tall)
                 .px(t.len(12.0))
                 .rounded(Radius::CONTROL)
                 .border_1()
@@ -822,6 +873,16 @@ impl Workspace {
                 .child(error.to_owned()),
             None => div().id("question-hint").child(skip_hint),
         };
+        let more = More {
+            one: if q.choices.is_empty() {
+                "line"
+            } else {
+                "choice"
+            },
+            each: tall + gap,
+            under: px(0.0),
+            count: Some(self.rows_shown()),
+        };
         let mut card = card.body(panel).note(note);
         if qi > 0 {
             card = card.action(Action::new(
@@ -842,7 +903,7 @@ impl Workspace {
                 .disabled(!answered),
             cx.listener(|this, _, _, cx| this.next_question(cx)),
         ))
-        .render(&self.card_scroll, t)
+        .render(&self.card_scroll, &more, t)
     }
 
     /// Who is asking: the provider the running turn is on.
@@ -861,7 +922,7 @@ impl Workspace {
 /// Attachments in the message box before they go to one sideways row.
 const MANY: usize = 6;
 
-/// A queued message on one line: a newline would draw a second line outside the row's fixed height.
+/// `text` on one line: a newline would draw a second line outside a row of fixed height.
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -977,7 +1038,24 @@ pub(crate) fn tick(on: bool, multi: bool, t: Type) -> Div {
 
 #[cfg(test)]
 mod queue_tests {
-    use super::one_line;
+    use super::{one_line, reply_rows};
+    use crate::theme::{TextSize, Type};
+    use gpui::px;
+
+    #[test]
+    fn a_long_reply_leaves_room_for_the_card_it_is_about() {
+        let rows = |height: f32, size| {
+            let t = Type {
+                size,
+                ..Type::default()
+            };
+            reply_rows(px(height), t)
+        };
+        assert_eq!(rows(820.0, TextSize::Default), 10);
+        assert_eq!(rows(600.0, TextSize::Default), 8);
+        assert_eq!(rows(600.0, TextSize::Larger), 2);
+        assert_eq!(rows(300.0, TextSize::Larger), 2);
+    }
 
     #[test]
     fn queued_text_collapses_to_one_line() {

@@ -110,11 +110,13 @@ pub(crate) fn off(
     window: Size<Pixels>,
 ) -> Point<Pixels> {
     const NEAR: Pixels = px(3.0);
+    /// Over it, where room is short.
+    const NEARER: Pixels = px(1.0);
     let under = button.bottom() + NEAR;
     let y = if under + size.height <= window.height {
         under
     } else {
-        button.top() - NEAR - size.height
+        button.top() - NEARER - size.height
     };
     point(left_over(button, size.width, window), y)
 }
@@ -375,9 +377,9 @@ mod tests {
         let window = |tall: f32| size(px(640.0), px(tall));
         let line = size(px(400.0), px(29.0));
         assert_eq!(off(button, line, window(620.0)), point(px(60.0), px(591.0)));
-        assert_eq!(off(button, line, window(619.0)), point(px(60.0), px(528.0)));
+        assert_eq!(off(button, line, window(619.0)), point(px(60.0), px(530.0)));
         let long = size(px(600.0), px(48.0));
-        assert_eq!(off(button, long, window(620.0)), point(px(32.0), px(509.0)));
+        assert_eq!(off(button, long, window(620.0)), point(px(32.0), px(511.0)));
     }
 
     #[test]

@@ -157,12 +157,13 @@ impl Workspace {
         true
     }
 
-    /// Choice row `i` of the card, scrolled into view when the keyboard reaches it.
+    /// Choice row `i` of the card, scrolled into view when the keyboard reaches it, with as much
+    /// of the question over it as there's room for.
     pub(crate) fn card_row(&self, el: Stateful<Div>, i: usize) -> Stateful<Div> {
         let reveals = self
             .card_rows
             .row(i)
-            .map(|own| self.reveals(own, &self.card_scroll));
+            .map(|own| self.reveals(own, &self.card_scroll.handle, true));
         self.card_rows.stop(el, i).children(reveals)
     }
 
@@ -185,7 +186,7 @@ impl Workspace {
         if !std::mem::take(&mut self.card_moved) {
             return;
         }
-        self.card_scroll.set_offset(gpui::Point::default());
+        self.card_scroll.to_top();
         let composer = self.composer.read(cx).focus_handle(cx);
         let held = window.focused(cx).map(|f| {
             if f == composer {

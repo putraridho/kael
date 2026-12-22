@@ -202,19 +202,26 @@ impl Workspace {
             .entry(id.into())
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        el.track_focus(&handle).child(self.reveals(&handle, scroll))
+        el.track_focus(&handle)
+            .child(self.reveals(&handle, scroll, false))
     }
 
     /// Lies over a stop whose focus is `own`, unseen, and scrolls it into view in `scroll` when
-    /// the keyboard reaches it.
-    pub(crate) fn reveals(&self, own: &FocusHandle, scroll: &ScrollHandle) -> impl IntoElement {
+    /// the keyboard reaches it: by as little as that takes, or to where it shows with as much as
+    /// possible of what is over it (`from_top`).
+    pub(crate) fn reveals(
+        &self,
+        own: &FocusHandle,
+        scroll: &ScrollHandle,
+        from_top: bool,
+    ) -> impl IntoElement {
         let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), own.clone());
         canvas(
             move |bounds, window, _| {
                 let due = reveal.borrow().as_ref() == Some(&own);
                 if due && own.is_focused(window) {
                     reveal.borrow_mut().take();
-                    scroll_into_view(&scroll, bounds, window);
+                    scroll_into_view(&scroll, bounds, from_top, window);
                 }
             },
             |_, _, _, _| {},
@@ -225,13 +232,19 @@ impl Workspace {
 }
 
 /// Scrolls `scroll` just far enough to show `item` (where it is now on screen), with a little
-/// room around it, on the next frame.
-fn scroll_into_view(scroll: &ScrollHandle, item: Bounds<Pixels>, window: &mut Window) {
+/// room around it, on the next frame: from where it is, or as if from the top.
+fn scroll_into_view(
+    scroll: &ScrollHandle,
+    item: Bounds<Pixels>,
+    from_top: bool,
+    window: &mut Window,
+) {
     let view = scroll.bounds();
     let offset = scroll.offset();
+    let up = if from_top { offset.y } else { gpui::px(0.0) };
     let y = shift_into_view(
-        offset.y,
-        (item.top(), item.bottom()),
+        offset.y - up,
+        (item.top() - up, item.bottom() - up),
         (view.top(), view.bottom()),
         scroll.max_offset().y,
     );

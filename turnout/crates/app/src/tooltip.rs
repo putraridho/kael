@@ -55,10 +55,19 @@ impl Render for Tip {
         };
         // GPUI puts a tooltip at the pointer, which is on the button. One as large as the window
         // it can only put at the window's corner, and in that the words go where they should.
-        let line = (t.small() * 1.6).round();
         let around = size(t.len(PAD.0 * 2.0) + px(2.0), t.len(PAD.1 * 2.0) + px(2.0));
-        let words = words(&self.text, most - around.width, line, t, window);
-        let at = off(about.get(), words + around, view);
+        let sized = |lines: f32| {
+            let line = (t.small() * lines).round();
+            let words = words(&self.text, most - around.width, line, t, window);
+            (line, words + around)
+        };
+        let about = about.get();
+        let (mut line, mut all) = sized(1.6);
+        if about.bottom() + all.height > view.height {
+            // Over the button there's only the message's own line before the buttons of a card.
+            (line, all) = sized(1.2);
+        }
+        let at = off(about, all, view);
         div()
             .w(view.width)
             .h(view.height)
