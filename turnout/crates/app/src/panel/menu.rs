@@ -444,7 +444,7 @@ impl Workspace {
                 self.panel.changed_by_hand();
             }
             Of::Folder(folder) => match item.act {
-                Act::New => self.new_chat_in(&folder, cx),
+                Act::New => self.new_chat_in(&folder, window, cx),
                 Act::Fold(open) => self.fold_folder(&folder, open, cx),
                 Act::SelectAll => {
                     // All of them, so none is picked out of sight.

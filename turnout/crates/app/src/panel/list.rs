@@ -82,9 +82,9 @@ impl Workspace {
                                 "New chat in {folder}  {}",
                                 shortcut("N")
                             )))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 let folder = this.session.folder.clone();
-                                this.open(folder, None, cx);
+                                this.new_chat_in(&folder, window, cx);
                             })),
                     )
                     .child(self.hide_button(t, cx)),
@@ -358,9 +358,9 @@ impl Workspace {
                                 "New chat in {}",
                                 folder.label.full()
                             )))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.new_chat_in(&to_new, cx);
+                                this.new_chat_in(&to_new, window, cx);
                             })),
                     ),
             )
@@ -467,9 +467,15 @@ impl Workspace {
             .child(Icon::ChevronsUpdown.view(t.icon(), Palette::muted()))
     }
 
-    /// A new chat in `folder`.
-    pub(super) fn new_chat_in(&mut self, folder: &str, cx: &mut Context<Self>) {
+    /// A new chat in `folder`, with the keyboard in its message box, whatever had it before.
+    pub(crate) fn new_chat_in(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open(folder.to_owned(), None, cx);
+        self.type_message(window, cx);
     }
 }
 

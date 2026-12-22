@@ -2,6 +2,8 @@
 //! when there are many, failed ones kept in view), the answer as it streams, the files it
 //! changed and how it ended.
 
+use std::ops::Range;
+
 use gpui::{
     div, prelude::*, px, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText,
 };
@@ -21,6 +23,7 @@ use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, enter, Button, Kind};
+use crate::selection::Noted;
 use crate::web_image::WebImage;
 use crate::transcript::{Turns, TURN, WITHIN};
 use crate::window::Workspace;
@@ -534,11 +537,7 @@ impl Workspace {
         }
         if !turn.prompt.is_empty() && !apart {
             let sid = ("sent", index);
-            let sel = self.selection.borrow().range_for(turn.prompt.len());
-            let prompt_text = fading_text(&turn.prompt, &[], sel.as_ref());
-            self.selection
-                .borrow_mut()
-                .register(sid, turn.prompt.clone(), prompt_text.layout().clone());
+            let prompt_text = self.selectable_text(sid, &turn.prompt);
             sent = sent.child(
                 crate::motion::pop(
                     popped,
@@ -1222,13 +1221,17 @@ impl Workspace {
     }
 
     /// Plain text registered for mouse selection across the conversation.
-    fn selectable_text(&self, id: (&'static str, usize), text: &str) -> StyledText {
-        let sel = self.selection.borrow().range_for(text.len());
-        let styled = fading_text(text, &[], sel.as_ref());
-        self.selection
-            .borrow_mut()
-            .register(id, text.to_owned(), styled.layout().clone());
-        styled
+    fn selectable_text(&self, id: TextId, text: &str) -> Noted {
+        self.selectable(id, text, &[])
+    }
+
+    /// [`Self::selectable_text`], with the stretches in `fading` still coming in.
+    fn selectable(&self, id: TextId, text: &str, fading: &[(Range<usize>, f32)]) -> Noted {
+        let mut selection = self.selection.borrow_mut();
+        let sel = selection.range_for(text);
+        let styled = fading_text(text, fading, sel.as_ref());
+        let placed = selection.register(id, text.to_owned(), styled.layout().clone());
+        placed.note(styled)
     }
 
     /// What an opened step adds above its tail: the whole command when the row cuts it, then the
@@ -1939,12 +1942,14 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let sel = self.selection.borrow().range_for(line.text.len());
+        let sel = self.selection.borrow().range_for(&line.text);
+        let register = |text: &StyledText| {
+            let mut selection = self.selection.borrow_mut();
+            selection.register(id, line.text.clone(), text.layout().clone())
+        };
         if line.links.is_empty() && line.pictures.is_empty() {
             let text = styled_link(line, &fading, None, sel.as_ref());
-            self.selection
-                .borrow_mut()
-                .register(id, line.text.clone(), text.layout().clone());
+            let text = register(&text).note(text);
             return div().min_w_0().cursor_text().child(text).into_any_element();
         }
         let hot = HOVERED_LINK
@@ -1952,9 +1957,7 @@ impl Workspace {
             .filter(|(name, at, _)| (*name, *at) == id)
             .map(|(_, _, link)| link);
         let text = styled_link(line, &fading, hot, sel.as_ref());
-        self.selection
-            .borrow_mut()
-            .register(id, line.text.clone(), text.layout().clone());
+        let placed = register(&text);
         let spans: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
         let ranges: Vec<_> = line
             .links
@@ -2000,6 +2003,7 @@ impl Workspace {
                     window.refresh();
                 }
             });
+        let text = placed.note(text);
         let open: Vec<_> = line
             .pictures
             .iter()
@@ -2197,11 +2201,7 @@ impl Workspace {
                 } else {
                     Vec::new()
                 };
-                let sel = self.selection.borrow().range_for(code.len());
-                let code_el = fading_text(code, &fading, sel.as_ref());
-                self.selection
-                    .borrow_mut()
-                    .register(on, code.to_owned(), code_el.layout().clone());
+                let code_el = self.selectable(on, code, &fading);
                 div().min_w_0().child(
                     boxed(div())
                         .id(on)
@@ -2247,15 +2247,10 @@ impl Workspace {
                     .len()
                     .max(rows.iter().map(Vec::len).max().unwrap_or(0))
                     .max(1);
-                let mut head = div()
-                    .flex()
-                    .min_w_0()
-                    .bg(Palette::chrome())
-                    .border_b_1()
-                    .border_color(Palette::line());
-                for c in 0..cols {
-                    let cell = headers.get(c);
-                    head = head.child(
+                // Only the first piece has the head: a text made for one that isn't drawn would
+                // be selected, and copied, with the rows it isn't over.
+                let head = top.then(|| {
+                    let cells = (0..cols).map(|c| {
                         div()
                             .flex_1()
                             .min_w_0()
@@ -2264,18 +2259,25 @@ impl Workspace {
                             .text_size(t.small())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Palette::text())
-                            .when_some(cell, |d, line| {
-                                d.child(self.prose_el(("th", bid * 64 + c), line, live, t, cx))
-                            }),
-                    );
-                }
+                            .children(headers.get(c).map(|line| {
+                                self.prose_el(("th", bid * 64 + c), line, live, t, cx)
+                            }))
+                    });
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .bg(Palette::chrome())
+                        .border_b_1()
+                        .border_color(Palette::line())
+                        .children(cells)
+                });
                 let mut table = boxed(div())
                     .flex()
                     .flex_col()
                     .opacity(shows)
                     .min_w_0()
                     .overflow_hidden()
-                    .children(top.then_some(head));
+                    .children(head);
                 let last_row = rows.len().saturating_sub(1);
                 let shown = cut.map_or(0..rows.len(), |cut| cut.of.clone());
                 let from = shown.start;

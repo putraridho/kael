@@ -3,9 +3,14 @@
 //! by word, triple-click + drag by block, Shift-click to extend, auto-scroll at viewport edges,
 //! and copy with Cmd/Ctrl-C or right-click.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
-use gpui::{Bounds, Pixels, Point, TextLayout};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, Pixels, Point, TextLayout, Window,
+};
 
 use crate::motion::TextId;
 use crate::transcript::Key;
@@ -15,6 +20,85 @@ struct Entry {
     id: TextId,
     text: String,
     layout: TextLayout,
+    placed: Placed,
+}
+
+impl Entry {
+    /// Its layout, once it has a place on screen. A text that was registered but never drawn
+    /// has none, and asking [`TextLayout`] where it is would panic.
+    fn layout(&self) -> Option<&TextLayout> {
+        self.placed.0.get().then_some(&self.layout)
+    }
+}
+
+/// Whether a registered text was given its place on screen: only then can it be asked where its
+/// letters are.
+#[derive(Clone, Default)]
+pub(crate) struct Placed(Rc<Cell<bool>>);
+
+impl Placed {
+    /// `text`, which notes here that it was placed.
+    pub(crate) fn note(self, text: impl IntoElement) -> Noted {
+        Noted {
+            text: text.into_any_element(),
+            placed: self,
+        }
+    }
+}
+
+/// A text that notes when it is placed; in all else the text itself.
+pub(crate) struct Noted {
+    text: AnyElement,
+    placed: Placed,
+}
+
+impl Element for Noted {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.text.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text.prepaint(window, cx);
+        self.placed.0.set(true);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text.paint(window, cx);
+    }
 }
 
 /// The texts of one part of a turn.
@@ -149,11 +233,20 @@ impl ChatSelection {
         texts.into_iter().map(|e| (e.id, e.text)).collect()
     }
 
-    /// Registers one selectable text of the part begun last, in visual order.
-    pub(crate) fn register(&mut self, id: TextId, text: String, layout: TextLayout) {
+    /// Registers one selectable text of the part begun last, in visual order. The text is drawn
+    /// through what this returns: until it was, nothing under the pointer is looked for in it.
+    #[must_use = "a text drawn without it can't be selected"]
+    pub(crate) fn register(&mut self, id: TextId, text: String, layout: TextLayout) -> Placed {
+        let placed = Placed::default();
         if let Some(part) = self.pending.last_mut() {
-            part.texts.push(Entry { id, text, layout });
+            part.texts.push(Entry {
+                id,
+                text,
+                layout,
+                placed: placed.clone(),
+            });
         }
+        placed
     }
 
     /// The frame shows the parts `shown`, of those begun.
@@ -272,11 +365,14 @@ impl ChatSelection {
         self.dragging = false;
     }
 
-    /// The selected bytes of text `id`, `len` long, which is about to be registered.
-    pub(crate) fn range_for(&self, len: usize) -> Option<Range<usize>> {
+    /// The selected bytes of `text`, which is about to be registered. It may be another text
+    /// than when it was selected (one still coming in), so they are whole letters of this one.
+    pub(crate) fn range_for(&self, text: &str) -> Option<Range<usize>> {
         let part = self.pending.last()?;
         let (start, end) = self.ends()?;
-        selected((part.key, part.texts.len()), len, &start, &end)
+        let range = selected((part.key, part.texts.len()), text.len(), &start, &end)?;
+        let range = letter(text, range.start)..letter(text, range.end);
+        (!range.is_empty()).then_some(range)
     }
 
     /// The start of a copy of what is selected now; `None` when nothing is.
@@ -328,46 +424,32 @@ impl ChatSelection {
         })
     }
 
+    /// The place in a text at `pos`, or in the one nearest to it. Only texts that have a place
+    /// on screen are looked at.
     fn hit_or_nearest(&self, pos: Point<Pixels>) -> Option<Pos> {
-        let on = |(_, e): &(At, &Entry)| e.layout.bounds().contains(&pos);
-        if let Some((at, entry)) = self.entries().find(on) {
-            return Some(Pos::new(at, entry, byte_at(&entry.layout, &entry.text, pos)));
-        }
         let mut best: Option<((f32, f32), At, &Entry, usize)> = None;
-        for (at, entry) in self.entries() {
-            let b = entry.layout.bounds();
-            let top = f32::from(b.origin.y);
-            let bottom = f32::from(b.origin.y + b.size.height);
-            let left = f32::from(b.origin.x);
-            let right = f32::from(b.origin.x + b.size.width);
-            let x = f32::from(pos.x);
-            let y = f32::from(pos.y);
-
-            let dy = if y < top {
-                top - y
-            } else if y > bottom {
-                y - bottom
-            } else {
-                0.0
+        let placed = self.entries().filter_map(|(at, e)| Some((at, e, e.layout()?)));
+        for (at, entry, layout) in placed {
+            let b = layout.bounds();
+            if b.contains(&pos) {
+                return Some(Pos::new(at, entry, byte_at(layout, &entry.text, pos)));
+            }
+            let away = |at: Pixels, from: Pixels, to: Pixels| {
+                f32::from((from - at).max(at - to)).max(0.0)
             };
-            let dx = if x < left {
-                left - x
-            } else if x > right {
-                x - right
-            } else {
-                0.0
-            };
-            let byte = if y < top {
+            let dy = away(pos.y, b.top(), b.bottom());
+            let dx = away(pos.x, b.left(), b.right());
+            if best.is_some_and(|(d, ..)| (dy, dx) >= d) {
+                continue;
+            }
+            let byte = if pos.y < b.top() {
                 0
-            } else if y > bottom {
+            } else if pos.y > b.bottom() {
                 entry.text.len()
             } else {
-                byte_at(&entry.layout, &entry.text, pos)
+                byte_at(layout, &entry.text, pos)
             };
-            let key = (dy, dx);
-            if best.is_none_or(|(d, ..)| key < d) {
-                best = Some((key, at, entry, byte));
-            }
+            best = Some(((dy, dx), at, entry, byte));
         }
         best.map(|(_, at, entry, byte)| Pos::new(at, entry, byte))
     }
@@ -415,7 +497,12 @@ fn byte_at(layout: &TextLayout, text: &str, pos: Point<Pixels>) -> usize {
     let raw = match layout.index_for_position(pos) {
         Ok(i) | Err(i) => i,
     };
-    let mut i = raw.min(text.len());
+    letter(text, raw)
+}
+
+/// `byte`, or the start of the letter it is inside of, or the end of `text`.
+fn letter(text: &str, byte: usize) -> usize {
+    let mut i = byte.min(text.len());
     while i > 0 && !text.is_char_boundary(i) {
         i -= 1;
     }
@@ -427,10 +514,7 @@ fn word_bounds(text: &str, byte: usize) -> Range<usize> {
     if text.is_empty() {
         return 0..0;
     }
-    let mut at = byte.min(text.len().saturating_sub(1));
-    while at > 0 && !text.is_char_boundary(at) {
-        at -= 1;
-    }
+    let at = letter(text, byte.min(text.len().saturating_sub(1)));
     let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
     let ch = text[at..].chars().next().unwrap_or(' ');
     if !is_word(ch) {
@@ -504,7 +588,7 @@ mod tests {
         for key in keys.iter().rev() {
             sel.begin_part(*key);
             for (id, text) in TEXTS.iter().filter(|(id, _)| ids.contains(id) && key_of(*id) == *key) {
-                sel.register(("prose", *id), (*text).into(), TextLayout::default());
+                let _ = sel.register(("prose", *id), (*text).into(), TextLayout::default());
             }
         }
         sel.end_frame(&keys);
@@ -554,12 +638,12 @@ mod tests {
         select(&mut sel, (1, 6), (2, 6));
         sel.begin_frame();
         sel.begin_part(key_of(1));
-        assert_eq!(sel.range_for(11), Some(6..11));
-        sel.register(("prose", 1), "first block".into(), TextLayout::default());
-        assert_eq!(sel.range_for(12), Some(0..6));
-        sel.register(("prose", 2), "second block".into(), TextLayout::default());
+        assert_eq!(sel.range_for("first block"), Some(6..11));
+        let _ = sel.register(("prose", 1), "first block".into(), TextLayout::default());
+        assert_eq!(sel.range_for("second block"), Some(0..6));
+        let _ = sel.register(("prose", 2), "second block".into(), TextLayout::default());
         sel.begin_part(key_of(3));
-        assert_eq!(sel.range_for(5), None);
+        assert_eq!(sel.range_for("third"), None);
         sel.end_frame(&[key_of(1)]);
         assert_eq!(copied(&sel).as_deref(), Some("block\nsecond"));
     }
@@ -578,7 +662,7 @@ mod tests {
         assert_eq!(sel.copied().map(|c| c.keys()), Some((key_of(1), key_of(5))));
         sel.begin_frame();
         sel.begin_part(key_of(3));
-        assert_eq!(sel.range_for(5), Some(0..5), "what is between is marked");
+        assert_eq!(sel.range_for("third"), Some(0..5), "what is between is marked");
     }
 
     #[test]
@@ -591,5 +675,27 @@ mod tests {
         sel.head = pos(&sel, 4, 8);
         draw(&mut sel, &[1]);
         assert_eq!(copied(&sel).as_deref(), Some("one\nfifth"));
+    }
+
+    #[test]
+    fn a_text_that_was_never_drawn_is_passed_over() {
+        let mut sel = ChatSelection::default();
+        draw(&mut sel, &[1, 2, 3]);
+        let at = point(px(10.0), px(10.0));
+        assert!(!sel.mouse_down(at, 1, false), "nothing there to select");
+        sel.dragging = true;
+        assert!(!sel.mouse_move(at));
+    }
+
+    #[test]
+    fn a_text_that_changed_under_a_selection_is_marked_in_whole_letters() {
+        let mut sel = ChatSelection::default();
+        draw(&mut sel, &[1]);
+        select(&mut sel, (1, 1), (1, 4));
+        sel.begin_frame();
+        sel.begin_part(key_of(1));
+        assert_eq!(sel.range_for("\u{e9}\u{e9}\u{e9}"), Some(0..4));
+        assert_eq!(sel.range_for("\u{1f600}"), Some(0..4));
+        assert_eq!(sel.range_for(""), None);
     }
 }

@@ -1460,9 +1460,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn new_session(&mut self, _: &NewSession, _: &mut Window, cx: &mut Context<Self>) {
+    fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.session.folder.clone();
-        self.open(folder, None, cx);
+        self.new_chat_in(&folder, window, cx);
     }
 
     fn settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {

@@ -100,7 +100,8 @@ pub(crate) struct Book {
     /// How far the chat is scrolled (0 at the top, less further down) and how far it can be.
     offset: f64,
     most: f64,
-    /// How much `offset` changed, since last asked, only because heights over the view did.
+    /// How much `offset` turned out other than [`Book::offset`] said before a layout, since last
+    /// asked: the heights it was added up from were guesses.
     corrected: f64,
     /// The parts laid out in this pass.
     now: HashMap<Key, f64>,
@@ -233,8 +234,8 @@ impl Book {
         self.steady = true;
     }
 
-    /// How much [`Self::offset`] changed only because heights over the view did, since the last
-    /// call: whoever kept an offset adds this to it.
+    /// How much [`Self::offset`] changed only because heights turned out other than was guessed,
+    /// since the last call: whoever kept an offset, or asked for one, adds this to it.
     pub(crate) fn take_corrected(&mut self) -> f64 {
         std::mem::take(&mut self.corrected)
     }
@@ -261,7 +262,6 @@ impl Book {
         }
         if first < self.first {
             let mut turns = guesses(first..self.first, parts);
-            self.corrected -= turns.iter().map(|t| t.px).sum::<f64>();
             turns.append(&mut self.turns);
             self.turns = turns;
             self.first = first;
@@ -477,7 +477,7 @@ impl Book {
     ) -> Vec<(Key, f64)> {
         self.now.clear();
         self.view = view;
-        let held = self.place.map(|p| (p.key, self.over(p.key)));
+        let said = self.offset();
         let by = std::mem::take(&mut self.by);
         let steady = std::mem::take(&mut self.steady);
         let (mut key, mut y) = self.starting_place(view, by, steady, parts);
@@ -554,7 +554,7 @@ impl Book {
             .last()
             .map(|&(key, y)| (key, y + self.now.get(&key).unwrap_or(&0.0)));
         self.want = Want::Stay;
-        self.note(held);
+        self.note(said);
         shown
     }
 
@@ -602,16 +602,13 @@ impl Book {
         }
     }
 
-    /// Works out the scroll from what stays put. `held` is the part that did before, and what
-    /// was over it then.
-    fn note(&mut self, held: Option<(Key, f64)>) {
-        if let Some((key, was)) = held {
-            self.corrected += was - self.over(key);
-        }
+    /// Works out the scroll from what stays put; `said` is where it was said to be before.
+    fn note(&mut self, said: f64) {
         let Some(place) = self.place else { return };
         let total = self.over(Key::AFTER) + self.after.px;
         self.most = (total - self.view).max(0.0);
         self.offset = (place.y - self.over(place.key)).clamp(-self.most, 0.0);
+        self.corrected += self.offset - said;
     }
 
     /// Lays out what is just under the view, up to `reach` pixels on, when it may have changed
@@ -635,7 +632,7 @@ impl Book {
             };
             key = next;
         }
-        self.note(None);
+        self.note(self.offset);
     }
 
     /// Lays out parts within `reach` pixels of the view that never were, the nearest first, so
@@ -647,7 +644,6 @@ impl Book {
         parts: &mut impl Parts,
         mut go_on: impl FnMut() -> bool,
     ) -> bool {
-        let held = self.place.map(|p| (p.key, self.over(p.key)));
         let left = loop {
             let Some(key) = self.nearest_unsure(reach, parts) else {
                 break false;
@@ -657,7 +653,7 @@ impl Book {
             }
             self.measure(key, parts);
         };
-        self.note(held);
+        self.note(self.offset);
         left
     }
 

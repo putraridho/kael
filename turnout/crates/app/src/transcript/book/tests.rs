@@ -313,3 +313,57 @@ fn a_chat_that_goes_on_as_another_starts_at_its_end() {
     assert!((book.most() - (fake.all(299..301) - VIEW).max(0.0)).abs() < 2501.0);
     assert_eq!(book.near(0.0).map(|n| n.0), Some(299));
 }
+
+/// Presses End and draws frames until nothing moves, as the window does. Gives what is shown
+/// then, and whether the end is still followed.
+fn goes_to_the_end(book: &mut Book, fake: &mut Fake, ease: Option<f64>) -> (Vec<(Key, f64)>, bool) {
+    use crate::follow::{Follow, Move};
+    book.take_corrected();
+    let mut follow = Follow::default();
+    follow.stay();
+    follow.step(book.offset(), book.most(), ease, 0.0);
+    if book.most() + book.offset() > VIEW {
+        book.show_end(VIEW);
+    }
+    follow.land();
+    let mut shown = Vec::new();
+    for _ in 0..200 {
+        if let Move::To(y) = follow.step(book.offset(), book.most(), ease, 0.0) {
+            book.scroll(y - book.offset());
+        }
+        shown = book.settle(VIEW, 0.0, fake);
+        book.tail(VIEW, follow.following(), fake);
+        book.ahead(VIEW * 1.5, fake, || false);
+        follow.corrected(book.take_corrected());
+    }
+    (shown, follow.following())
+}
+
+#[test]
+fn the_end_key_lands_on_the_true_end_whatever_the_guesses_were() {
+    // Taller and shorter than was thought, from near the end and from far up, eased and at once.
+    for wide in [0.55, 1.0, 1.9] {
+        for up in [90.0, 700.0, 4000.0, 60_000.0] {
+            for ease in [Some(1.0), None] {
+                let (mut book, mut fake) = opened(0..300);
+                book.settle(VIEW, 0.0, &mut fake);
+                book.scroll(up);
+                book.settle(VIEW, 0.0, &mut fake);
+                // The text size changed, and an answer came in from elsewhere.
+                fake.wide = wide;
+                book.doubt_all();
+                book.fit(0, 301, &mut fake);
+                book.settle(VIEW, 0.0, &mut fake);
+                let (shown, follows) = goes_to_the_end(&mut book, &mut fake, ease);
+                whole(&shown, &fake);
+                let end = fake.px(Key::AFTER);
+                assert!(
+                    matches!(shown.last(), Some((Key::AFTER, y)) if (y + end - VIEW).abs() <= 1.0),
+                    "wide {wide}, from {up}, {ease:?}: {:?}",
+                    shown.last()
+                );
+                assert!(follows, "and what comes in after is followed");
+            }
+        }
+    }
+}
