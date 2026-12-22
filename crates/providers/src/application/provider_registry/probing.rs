@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kael_backend::ProviderId;
 use crate::application::ports::ProviderHost;
 use crate::domain::availability;
-use crate::domain::availability::{Availability, State};
+use crate::domain::availability::{Availability, State, StillProbing};
 use crate::domain::probe_source::ProbeSource;
 use crate::domain::usability::allowances_for;
 use kael_shared::ALL_PROVIDERS;
@@ -16,11 +16,12 @@ use super::{BlockReason, LateMerge, LateProbes, ProbeCache, Runtime};
 impl Runtime {
     /// Probe the machine and load persisted cooldowns.
     pub async fn start(host: Arc<dyn ProviderHost>) -> Self {
-        let avail = availability::probe_all(|p| host.probe(p)).await;
+        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p)).await;
         let cooldown_path = cooldown_path(&*host);
         let cooldowns = cooldown_path.as_deref().map(|path| host.load_cooldowns(path)).unwrap_or_default();
         let allow = allowances_for(&avail);
         let mut runtime = Self::build(avail, cooldowns, allow, kael_catalog::application::chain_overrides::from_setting(host.env("JEV_CHAINS")), cooldown_path, host);
+        runtime.slow = slow;
         runtime.seed_usage();
         runtime.read_credit().await;
         runtime
@@ -77,7 +78,7 @@ impl Runtime {
         self.late = Some(LateProbes { answers, merge: LateMerge::Refresh, on_ready: Box::new(|_| {}) });
         tokio::spawn(async move {
             let mut latest = cached;
-            availability::retry::retry_unknown(ALL_PROVIDERS.to_vec(), availability::PROBE_CAP, {
+            availability::retry::retry_unknown(ALL_PROVIDERS.to_vec(), StillProbing::default(), availability::PROBE_CAP, {
                 let host = host.clone();
                 move |p| host.probe(p)
             }, |answer| {
@@ -97,7 +98,9 @@ impl Runtime {
     /// allowance is recomputed because a key may have been added.
     pub async fn refresh(&mut self) {
         let host = self.host.clone();
-        self.apply_probe(availability::probe_all(|p| host.probe(p)).await);
+        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p)).await;
+        self.apply_probe(avail);
+        self.slow = slow;
         self.forget_pauses(self.host.now_ms());
         self.forgive_logins(self.host.now_ms());
         self.forgive_credit(self.host.now_ms());
@@ -118,9 +121,9 @@ impl Runtime {
         });
     }
 
-    /// Re-check once, in the background, the providers whose startup probe could not tell
-    /// (a lazy wrapper's first run can outlast the startup cap), with a longer cap. Startup
-    /// does not wait for it. The answers reach this runtime through [`Runtime::absorb_late`],
+    /// Re-check once, in the background, the providers whose startup probe could not tell, with
+    /// a longer cap; one that only needs more time (a lazy wrapper's first run can outlast the
+    /// startup cap) goes on where it was. Startup does not wait for it. The answers reach this runtime through [`Runtime::absorb_late`],
     /// where the caller holds `&mut self`, so a running turn never sees routing change under it.
     /// `on_ready` runs there too, once per provider that was Unknown and is now Ready: a
     /// late answer a `/providers refresh` already settled is refused, and so is not announced.
@@ -134,7 +137,7 @@ impl Runtime {
         P: Fn(ProviderId) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Availability> + Send + 'static,
     {
-        let providers = availability::retry::retry_candidates(&self.avail);
+        let (providers, still) = (availability::retry::retry_candidates(&self.avail), std::mem::take(&mut self.slow));
         if providers.is_empty() {
             if let Some(late) = self.late.as_mut() {
                 late.on_ready = Box::new(on_ready);
@@ -143,7 +146,7 @@ impl Runtime {
         }
         let (tx, answers) = tokio::sync::mpsc::unbounded_channel();
         self.late = Some(LateProbes { answers, merge: LateMerge::FillUnknown, on_ready: Box::new(on_ready) });
-        tokio::spawn(availability::retry::retry_unknown(providers, cap, probe, move |answer| {
+        tokio::spawn(availability::retry::retry_unknown(providers, still, cap, probe, move |answer| {
             let _ = tx.send(answer);
         }));
     }

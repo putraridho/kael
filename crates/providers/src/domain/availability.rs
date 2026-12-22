@@ -16,6 +16,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use kael_backend::ProviderId;
+use kael_shared::ALL_PROVIDERS;
+use tokio::task::JoinSet;
 
 pub mod claude;
 pub mod codex;
@@ -89,30 +91,41 @@ fn avail(provider: ProviderId, state: State, detail: impl Into<String>) -> Avail
 }
 
 
-/// Probe every provider concurrently, each capped at [`PROBE_CAP`]. `probe` is the one
-/// provider's uncapped probe: it gathers the facts, so it lives outside the domain.
-pub async fn probe_all<P, Fut>(probe: P) -> Vec<Availability>
-where
-    P: Fn(ProviderId) -> Fut,
-    Fut: Future<Output = Availability>,
-{
-    let (claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt) = tokio::join!(
-        capped(PROBE_CAP, ProviderId::Claude, probe(ProviderId::Claude)),
-        capped(PROBE_CAP, ProviderId::DeepSeek, probe(ProviderId::DeepSeek)),
-        capped(PROBE_CAP, ProviderId::Codex, probe(ProviderId::Codex)),
-        capped(PROBE_CAP, ProviderId::Gemini, probe(ProviderId::Gemini)),
-        capped(PROBE_CAP, ProviderId::Grok, probe(ProviderId::Grok)),
-        capped(PROBE_CAP, ProviderId::Oathbreaker, probe(ProviderId::Oathbreaker)),
-        capped(PROBE_CAP, ProviderId::NanoGpt, probe(ProviderId::NanoGpt)),
-    );
-    vec![claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt]
+/// The probes that had no answer within the cap and are still at work. They are stopped when
+/// this is dropped; [`retry::retry_unknown`] waits for their answers instead of starting
+/// again, so a check that needs a little longer than the cap is not made twice.
+#[derive(Debug, Default)]
+pub struct StillProbing {
+    pub(super) providers: Vec<ProviderId>,
+    pub(super) probes: JoinSet<Availability>,
 }
 
-/// Run one probe under `cap`. A probe that hangs must not delay startup, and "could
-/// not tell" is safe: Unknown is not Ready, so nothing is routed there.
-pub(super) async fn capped(cap: Duration, provider: ProviderId, probe: impl Future<Output = Availability>) -> Availability {
-    match tokio::time::timeout(cap, probe).await {
-        Ok(a) => a,
-        Err(_) => avail(provider, State::Unknown, format!("probe timed out after {}s", cap.as_secs_f32())),
+/// Probe every provider concurrently and wait at most `cap` for the answers: one without an
+/// answer by then is [`State::Unknown`], which is safe because nothing is routed there, and
+/// goes on in the second value. `probe` is the one provider's uncapped probe: it gathers the
+/// facts, so it lives outside the domain.
+pub async fn probe_all<P, Fut>(cap: Duration, probe: P) -> (Vec<Availability>, StillProbing)
+where
+    P: Fn(ProviderId) -> Fut,
+    Fut: Future<Output = Availability> + Send + 'static,
+{
+    let mut probes = JoinSet::new();
+    for provider in ALL_PROVIDERS {
+        probes.spawn(probe(provider));
     }
+    let mut found = Vec::new();
+    let _ = tokio::time::timeout(cap, async {
+        while let Some(finished) = probes.join_next().await {
+            found.extend(finished);
+        }
+    })
+    .await;
+    let answer = |provider| found.iter().find(|a: &&Availability| a.provider == provider).cloned();
+    let providers = match probes.is_empty() {
+        true => Vec::new(),
+        false => ALL_PROVIDERS.into_iter().filter(|&p| answer(p).is_none()).collect(),
+    };
+    let late = |p| avail(p, State::Unknown, format!("probe timed out after {}s", cap.as_secs_f32()));
+    let all = ALL_PROVIDERS.into_iter().map(|p| answer(p).unwrap_or_else(|| late(p))).collect();
+    (all, StillProbing { providers, probes })
 }

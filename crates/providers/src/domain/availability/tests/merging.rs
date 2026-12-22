@@ -4,23 +4,23 @@ use std::time::Duration;
 
 use super::ready;
 use crate::domain::availability::retry::{merge_late, merge_refresh, retry_candidates, retry_unknown, RETRY_CAP};
-use crate::domain::availability::{avail, capped, Availability, State};
+use crate::domain::availability::{avail, probe_all, Availability, State, StillProbing};
 use kael_backend::ProviderId;
 
 #[tokio::test]
-async fn slow_probe_becomes_unknown() {
-    let never = std::future::pending::<Availability>();
-    let a = capped(Duration::from_millis(30), ProviderId::Grok, never).await;
-    assert_eq!((a.provider, a.state), (ProviderId::Grok, State::Unknown));
-    assert!(a.detail.contains("timed out") && !a.verified);
+async fn a_probe_with_no_answer_within_the_cap_is_unknown_and_the_others_pass_through() {
+    let probe = |p: ProviderId| async move {
+        match p {
+            ProviderId::Grok => std::future::pending().await,
+            _ => ready(p, None),
+        }
+    };
+    let (all, slow) = probe_all(Duration::from_millis(60), probe).await;
+    assert_eq!(all.iter().map(|a| a.provider).collect::<Vec<_>>(), kael_shared::ALL_PROVIDERS);
+    assert_eq!(retry_candidates(&all), [ProviderId::Grok]);
+    assert!(all.iter().any(|a| a.detail.contains("timed out") && !a.verified));
+    assert_eq!(slow.providers, [ProviderId::Grok]);
 }
-
-#[tokio::test]
-async fn fast_probe_passes_through() {
-    let a = capped(Duration::from_secs(1), ProviderId::Claude, async { ready(ProviderId::Claude, None) }).await;
-    assert_eq!(a.state, State::Ready);
-}
-
 
 fn unknown(p: ProviderId) -> Availability {
     avail(p, State::Unknown, "probe timed out after 5s")
@@ -51,15 +51,15 @@ async fn the_retry_asks_each_provider_once_under_the_cap_and_reports_answers_as_
         }
     };
     let mut answers = Vec::new();
-    retry_unknown(vec![ProviderId::Claude, ProviderId::Codex], Duration::from_millis(150), fake, |a| answers.push((a.provider, a.state))).await;
-    assert_eq!(answers, [(ProviderId::Codex, State::Ready), (ProviderId::Claude, State::Unknown)], "the quick one is not held back by the slow one");
+    retry_unknown(vec![ProviderId::Claude, ProviderId::Codex], StillProbing::default(), Duration::from_millis(150), fake, |a| answers.push((a.provider, a.state))).await;
+    assert_eq!(answers, [(ProviderId::Codex, State::Ready)], "the quick one is not held back by the slow one, which has no answer");
     assert_eq!(calls.load(Ordering::SeqCst), 2, "one retry each, never a loop");
 }
 
 #[tokio::test]
 async fn a_retry_with_nothing_to_retry_does_nothing() {
     let mut seen = 0;
-    retry_unknown(Vec::new(), RETRY_CAP, |p| async move { ready(p, None) }, |_| seen += 1).await;
+    retry_unknown(Vec::new(), StillProbing::default(), RETRY_CAP, |p| async move { ready(p, None) }, |_| seen += 1).await;
     assert_eq!(seen, 0);
 }
 

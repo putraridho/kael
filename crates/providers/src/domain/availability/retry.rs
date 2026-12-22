@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use super::{capped, Availability, State};
+use super::{Availability, State, StillProbing};
 use kael_backend::ProviderId;
 
 /// A probe that ended [`State::Unknown`] is tried once more, in the background, with this
@@ -18,22 +18,32 @@ pub fn retry_candidates(first: &[Availability]) -> Vec<ProviderId> {
 }
 
 /// Probe each of `providers` once more, all at once, each under `cap`, and hand every
-/// answer to `done` as it arrives (so a quick one is not held back by a slow one). It is
-/// the whole policy: one retry, never a loop. `probe` is injected so tests need no CLI.
-pub async fn retry_unknown<P, Fut>(providers: Vec<ProviderId>, cap: Duration, probe: P, mut done: impl FnMut(Availability))
+/// answer to `done` as it arrives (so a quick one is not held back by a slow one). One whose
+/// first probe is `still` at work is waited for instead, for as long. It is the whole policy:
+/// one retry, never a loop. `probe` is injected so tests need no CLI.
+pub async fn retry_unknown<P, Fut>(
+    providers: Vec<ProviderId>,
+    still: StillProbing,
+    cap: Duration,
+    probe: P,
+    mut done: impl FnMut(Availability),
+)
 where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability> + Send + 'static,
 {
-    let mut running = tokio::task::JoinSet::new();
+    let StillProbing { providers: waited_for, probes: mut running } = still;
     for provider in providers {
-        running.spawn(capped(cap, provider, probe(provider)));
-    }
-    while let Some(finished) = running.join_next().await {
-        if let Ok(answer) = finished {
-            done(answer);
+        if !waited_for.contains(&provider) {
+            running.spawn(probe(provider));
         }
     }
+    let _ = tokio::time::timeout(cap, async {
+        while let Some(finished) = running.join_next().await {
+            finished.into_iter().for_each(&mut done);
+        }
+    })
+    .await;
 }
 
 /// Fold a late answer into `current`: it only fills in a provider that is still
