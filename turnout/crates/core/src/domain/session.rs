@@ -133,6 +133,17 @@ pub struct SessionRow {
     pub also_open: Option<Place>,
 }
 
+/// A saved session's conversation, as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Conversation {
+    pub title: String,
+    pub folder: String,
+    pub turns: Vec<Turn>,
+    /// The engine's estimate of the context those turns fill and the window of the model the
+    /// last one ran on; `None` with no turns or no known window.
+    pub context: Option<(u64, u64)>,
+}
+
 /// What the session is doing, for its row and the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

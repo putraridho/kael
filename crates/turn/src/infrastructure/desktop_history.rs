@@ -151,6 +151,58 @@ pub fn mark_chat_in(state_dir: &Path, key: &Path, mark: &Mark) -> Result<(), Str
     marks::mark(&DbSessions, state_dir, key, &mark).map_err(|e| e.to_string())
 }
 
+/// Deletes the sessions saved under `keys` in the default state folder, with their marks: all of
+/// them, or none on an error. How many there were.
+pub fn delete_chats(keys: &[PathBuf]) -> Result<usize, String> {
+    delete_chats_in(&state().ok_or("there is no state folder")?, keys)
+}
+
+/// [`delete_chats`] for `state_dir`.
+pub fn delete_chats_in(state_dir: &Path, keys: &[PathBuf]) -> Result<usize, String> {
+    session_file::delete_many(state_dir, keys).map_err(|e| e.to_string())
+}
+
+/// The person names the session saved under `key`, one that no engine here holds. Use
+/// [`name_session`] for one an engine holds.
+pub fn rename_chat(key: &Path, name: &str) -> Result<(), String> {
+    rename_chat_in(&state().ok_or("there is no state folder")?, key, name)
+}
+
+/// [`rename_chat`] for `state_dir`.
+pub fn rename_chat_in(state_dir: &Path, key: &Path, name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("a session needs a name".into());
+    }
+    match session_file::rename(state_dir, key, name) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("no saved session has that key".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A saved session as a window shows it before any engine holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedConversation {
+    pub title: String,
+    /// The folder it ran in.
+    pub project: PathBuf,
+    /// Its turns, oldest first.
+    pub turns: Vec<SavedTurn>,
+    /// The engine's estimate of the context those turns fill, in tokens.
+    pub context_tokens: usize,
+}
+
+/// The session saved under `key`, read from the store alone: no engine, no provider asked.
+pub fn saved_conversation(key: &Path) -> Option<SavedConversation> {
+    let saved = session_file::load_moved(key).ok()?;
+    Some(SavedConversation {
+        title: saved.sessions.title().unwrap_or_default(),
+        project: PathBuf::from(&saved.project),
+        turns: saved.sessions.log().iter().map(saved_turn).collect(),
+        context_tokens: saved.sessions.context_tokens_estimate(),
+    })
+}
+
 /// The history entry of the session saved under `key`, if there is one.
 pub fn saved_chat(key: &Path) -> Option<SavedChat> {
     session_file::summary(&state()?, key).map(SavedChat::from)
@@ -180,6 +232,7 @@ fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
         stopped: r.reply == kael_session::domain::turn_record::INTERRUPTED_NOTE,
     }
 }
+
 /// The person names the session `engine` holds (shown in every history list), or with `None`
 /// takes the name away so it is named automatically again; saved at once.
 pub fn name_session(engine: &mut Engine, name: Option<&str>) {
@@ -229,6 +282,28 @@ mod tests {
         let hits = search_page_in(state.path(), "flaky", None, 10);
         assert_eq!(hits.chats.len(), 1);
         assert_eq!(hits.next, None);
+    }
+
+    #[test]
+    fn a_saved_session_is_read_renamed_and_deleted_without_an_engine() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let (key, other) = (save(state.path(), project.path(), "Port the gateway", 1_000), save(state.path(), project.path(), "Keep me", 2_000));
+        let read = saved_conversation(&key).unwrap();
+        assert_eq!((read.title.as_str(), read.turns.len()), ("Port the gateway", 1));
+        assert_eq!((read.turns[0].prompt.as_str(), read.turns[0].reply.as_str()), ("Port the gateway", "done"));
+        assert_eq!(read.project, PathBuf::from(project_key(project.path())));
+        assert!(read.context_tokens > 0);
+
+        rename_chat_in(state.path(), &key, "Gateway move").unwrap();
+        let chats = chat_page_in(state.path(), None, 10).chats;
+        assert_eq!(chats.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Keep me", "Gateway move"], "a rename moves nothing in the list");
+        assert!(rename_chat_in(state.path(), &key, "  ").is_err());
+        assert!(rename_chat_in(state.path(), Path::new("/nope.json"), "x").is_err());
+
+        assert_eq!(delete_chats_in(state.path(), &[key.clone(), PathBuf::from("/nope.json")]), Ok(1));
+        assert!(saved_conversation(&key).is_none());
+        assert_eq!(chat_page_in(state.path(), None, 10).chats[0].path, other);
     }
 
     #[test]

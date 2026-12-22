@@ -83,7 +83,13 @@ pub fn save(state_dir: &Path, key: &Path, saved: &SavedSession, base: Option<u64
 pub fn revision(key: &Path) -> Option<u64> {
     let state = session_db::state_of_key(key)?;
     let db = session_db::open(&state).ok()?;
-    session_db::get(&db, key).ok().flatten().map(|r| r.rev)
+    session_db::revision(&db, key).ok().flatten()
+}
+
+/// Names the session under `key` as the person's own choice (see [`session_db::rename`]);
+/// false when there is none.
+pub fn rename(state_dir: &Path, key: &Path, name: &str) -> std::io::Result<bool> {
+    session_db::rename(&mut session_db::open(state_dir)?, key, name)
 }
 
 /// Every stored session of the project, newest first.
@@ -160,6 +166,11 @@ pub fn scan_all(state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)> {
 /// Deletes the session stored under `key`; true when there was one.
 pub fn delete(state_dir: &Path, key: &Path) -> bool {
     session_db::open(state_dir).and_then(|mut db| session_db::delete(&mut db, key)).unwrap_or(false)
+}
+
+/// Deletes every session in `keys`, all or none; how many there were.
+pub fn delete_many(state_dir: &Path, keys: &[PathBuf]) -> std::io::Result<usize> {
+    session_db::delete_many(&mut session_db::open(state_dir)?, keys)
 }
 
 /// The keys of the sessions whose text (title, prompts, replies, tools) matches every word

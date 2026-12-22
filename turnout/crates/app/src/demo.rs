@@ -4,7 +4,7 @@
 use gpui::Context;
 use turnout_core::application::{Command, EnginePort, HistoryPort, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
-use turnout_core::domain::session::{Pick, SessionRow};
+use turnout_core::domain::session::{Conversation, Pick, SessionRow};
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
 use turnout_core::infrastructure::engine::now_ms;
 
@@ -44,6 +44,35 @@ impl HistoryPort for Saved {
 
     fn mark(&self, _: &str, _: turnout_core::domain::session::SessionMark) -> Result<(), String> {
         Ok(())
+    }
+
+    fn rename(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delete(&self, keys: &[String]) -> Result<usize, String> {
+        Ok(keys.len())
+    }
+
+    fn search(&self, query: &str, limit: usize) -> Vec<SessionRow> {
+        let query = query.to_lowercase();
+        let mut found = self.sessions(limit);
+        found.retain(|r| r.title.to_lowercase().contains(&query));
+        found
+    }
+
+    fn archived(&self, _: usize) -> Vec<SessionRow> {
+        Vec::new()
+    }
+
+    fn turns(&self, key: &str) -> Option<Conversation> {
+        let row = self.sessions(usize::MAX).into_iter().find(|r| r.key == key)?;
+        Some(Conversation {
+            title: row.title,
+            folder: row.folder,
+            turns: vec![done_turn()],
+            context: None,
+        })
     }
 }
 

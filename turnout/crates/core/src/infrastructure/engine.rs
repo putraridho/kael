@@ -258,12 +258,12 @@ impl Host {
             .as_deref()
             .and_then(|k| engine::saved_chat(Path::new(k)))
             .map_or_else(|| "New session".to_owned(), |c| c.title);
-        let saved: Vec<engine::SavedTurn> = engine::saved_turns(&eng)
-            .into_iter()
-            .filter(|t| !t.note)
-            .collect();
-        let context = estimated_context(&eng, saved.last());
-        let turns = one_per_ask(saved.into_iter().map(saved_turn).collect());
+        let saved = engine::saved_turns(&eng);
+        let context = context_window(
+            saved.iter().rfind(|t| !t.note),
+            eng.sessions.context_tokens_estimate(),
+        );
+        let turns = shown_turns(saved);
         self.tell(Update::Opened {
             key: resume,
             title,
@@ -882,13 +882,7 @@ fn relay(
 
 /// Tells the window about turns another program saved into the session.
 fn followed(updates: &UnboundedSender<Update>, turns: Vec<engine::SavedTurn>, place: Place) {
-    let turns = one_per_ask(
-        turns
-            .into_iter()
-            .filter(|t| !t.note)
-            .map(saved_turn)
-            .collect(),
-    );
+    let turns = shown_turns(turns);
     if !turns.is_empty() {
         let _ = updates.send(Update::Followed { turns, place });
     }
@@ -1056,13 +1050,20 @@ fn percent(share: f64) -> u8 {
 }
 
 /// How full the context of a reopened session is, before any turn here reports it: the
-/// engine's estimate of the saved conversation, against the window of the model `last` ran
-/// on. `None` with no saved turn or a model the catalog doesn't know.
-fn estimated_context(eng: &engine::Engine, last: Option<&engine::SavedTurn>) -> Option<(u64, u64)> {
+/// engine's `estimate` of the saved conversation in tokens, against the window of the model
+/// `last` ran on. `None` with no saved turn or a model the catalog doesn't know.
+pub(crate) fn context_window(
+    last: Option<&engine::SavedTurn>,
+    estimate: usize,
+) -> Option<(u64, u64)> {
     let last = last?;
     let window = engine::model_context_window(last.provider, &last.model)?;
-    let used = u64::try_from(eng.sessions.context_tokens_estimate()).unwrap_or(u64::MAX);
-    Some((used, window))
+    Some((u64::try_from(estimate).unwrap_or(u64::MAX), window))
+}
+
+/// The turns a session saved, as the window shows them.
+pub(crate) fn shown_turns(saved: Vec<engine::SavedTurn>) -> Vec<Turn> {
+    one_per_ask(saved.into_iter().filter(|t| !t.note).map(saved_turn).collect())
 }
 
 /// A turn the session saved, as the window shows it: each step named by its tool summary, as

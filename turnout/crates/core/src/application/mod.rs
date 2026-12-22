@@ -3,7 +3,7 @@
 //! receives into its [`Session`](crate::domain::session::Session).
 
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
-use crate::domain::session::{Check, Effort, Mode, Pick, SessionMark, SessionRow};
+use crate::domain::session::{Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow};
 use crate::domain::transcript::{Turn, TurnEvent};
 
 /// How the next turn is steered, sent with every message.
@@ -205,6 +205,30 @@ pub trait HistoryPort {
     /// # Errors
     /// The store's reason, in words, when the mark couldn't be saved.
     fn mark(&self, key: &str, mark: SessionMark) -> Result<(), String>;
+
+    /// Names the session saved under `key`, which no engine of this window holds; the name
+    /// counts as the person's own, so none is made up for it later.
+    ///
+    /// # Errors
+    /// Why it couldn't be named, in words.
+    fn rename(&self, key: &str, name: &str) -> Result<(), String>;
+
+    /// Deletes the sessions saved under `keys`, all of them or none; how many there were.
+    ///
+    /// # Errors
+    /// The store's reason, in words.
+    fn delete(&self, keys: &[String]) -> Result<usize, String>;
+
+    /// The sessions whose title, prompts, replies or tools match every word of `query`, best
+    /// match first, at most `limit`; archived ones left out.
+    fn search(&self, query: &str, limit: usize) -> Vec<SessionRow>;
+
+    /// The archived sessions, newest first, at most `limit`.
+    fn archived(&self, limit: usize) -> Vec<SessionRow>;
+
+    /// The conversation saved under `key`, from the store alone, so it can be shown before an
+    /// engine is ready; `None` when it isn't saved (any more).
+    fn turns(&self, key: &str) -> Option<Conversation>;
 
     /// Changes whenever a session is saved, started or removed, in either program: cheap to
     /// read, so the list can look often and reload only when it changed.
