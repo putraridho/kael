@@ -206,3 +206,23 @@ async fn a_planner_that_cannot_serve_any_more_is_replaced_when_the_workers_are_c
     r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
     assert_eq!(r.engine.call_back_blocked(), Some(crate::application::engine::CallBackBlocked::PlanMode), "nothing may merge in plan mode");
 }
+
+#[tokio::test]
+async fn a_model_is_told_what_workers_have_and_neither_jev_nor_the_saved_turn_holds_it() {
+    let mut r = orchestrating(rig(&[Codex]));
+    r.engine.set_calls_back(true);
+    let work = kael_orchestration::domain::open_tasks::OpenWork { parts: vec![("swarm gate tests".into(), true)], left: false };
+    r.engine.set_open_work(Some(work.clone()));
+    r.turn("hello there", want(TaskType::Feature)).await;
+    let sent = r.started()[0].prompt.clone();
+    assert!(sent.starts_with(&work.note(false)) && sent.contains("hello there"), "{sent}");
+    assert!(r.attached.lock().unwrap().is_empty(), "a worker's title starts no swarm");
+    assert_eq!(r.engine.sessions.first_prompt().as_deref(), Some("hello there"));
+
+    r.turn("swarm the docs", want(TaskType::Feature)).await;
+    let sent = r.started()[1].prompt.clone();
+    assert!(sent.contains(&work.note(true)) && sent.ends_with(kael_orchestration::domain::orchestration_gate::CALL_BACK_NOTE), "the planner collects them, and is told last that it is woken: {sent}");
+    r.engine.call_planner_back("codex:gpt-6.1-sol");
+    r.turn("[workers] Every task has ended", want(TaskType::Feature)).await;
+    assert!(!r.started()[2].prompt.contains("swarm gate tests"), "the collecting turn is about nothing else");
+}

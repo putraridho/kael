@@ -11,13 +11,12 @@ impl Repl {
 
     /// `text` with the waiting notes in front of it.
     pub(in crate::repl) fn with_carry(&self, text: &str) -> String {
-        let memory = if self.log.is_empty() { self.memory_note() } else { None };
-        let busy = self.workers_note();
-        let notes: Vec<&str> = memory.iter().chain(self.carry.iter()).chain(busy.iter()).map(String::as_str).collect();
+        let memory = if self.is_fresh() { self.memory_note() } else { None };
+        let notes: Vec<&str> = memory.iter().chain(self.carry.iter()).map(String::as_str).collect();
         if notes.is_empty() {
             return text.to_string();
         }
-        format!("{}\n\n---\n\n{text}", notes.join("\n\n"))
+        format!("{}{}{text}", notes.join("\n\n"), kael_session::domain::turn_record::NOTES_END)
     }
 
     /// The pasted paths of what the person typed (never of carried notes): images go to

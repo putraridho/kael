@@ -8,6 +8,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(finished_work_waits_for_plan_mode_and_survives_leaving_kael),
     scenario!(what_waits_for_the_next_message_survives_collecting_the_workers),
     scenario!(a_compacted_conversation_still_collects_its_workers),
+    scenario!(workers_that_end_right_after_compacting_are_collected_with_the_summary),
+    scenario!(two_terminals_on_one_conversation_collect_the_workers_once),
     scenario!(workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed),
     scenario!(workers_are_collected_after_settings_changed),
     scenario!(finished_work_is_merged_though_the_background_process_died),
@@ -34,8 +36,11 @@ fn messages_run_while_workers_work_and_their_work_is_collected_by_itself(w: &Wor
     p.send("hello there\r")?;
     p.expect(ANSWER, 20, "the answer to a message sent while workers run")?;
     let sent = read(&path_in(&w.pids, "prompt.txt"))?;
-    if !sent.contains("the first file") || !sent.contains("Do not do them again") {
+    if !sent.contains("the first file (being worked on)") || !sent.contains("Do not do them again") {
         fail!("the model should know which pieces are still with workers:\n{sent}");
+    }
+    if sent.contains("The user asked for a swarm") {
+        fail!("the name of a worker's piece starts no swarm:\n{sent}");
     }
     w.let_worker_finish("one")?;
     p.settle(2.0)?;
@@ -85,7 +90,10 @@ fn finished_work_waits_for_plan_mode_and_survives_leaving_kael(w: &World) -> R {
     p.send("\x04")?;
     p.wait_exit(10)?;
     let mut p = Pty::new(w, &[&w.repo, "-c"], "workers-shown")?;
-    p.expect("workers finished, their work is collected", 20, "the collecting turn in the reopened conversation")?;
+    p.expect("workers finished, Kael collected their work", 20, "the collecting turn in the reopened conversation")?;
+    if p.printed().contains("Workers have these pieces") {
+        fail!("nor what its models are told about the workers:\n{}", p.screen_tail());
+    }
     if p.printed().contains("Every task you handed") {
         fail!("Kael's own request is not shown as the person's:\n{}", p.screen_tail());
     }
@@ -240,4 +248,50 @@ fn workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed(w: &
     p.send("\r")?;
     both_finish(&mut p, w)?;
     quit_with_ctrl_d(&mut p)
+}
+
+fn workers_that_end_right_after_compacting_are_collected_with_the_summary(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-summary")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    p.send("/compact\r")?;
+    p.expect("compacted 1 turn", 20, "the compacted conversation")?;
+    both_finish(&mut p, w)?;
+    let sent = read(&path_in(&w.pids, "collect-prompt.txt"))?;
+    if !sent.contains("Summary of our conversation so far") {
+        fail!("the planner needs to know what the pieces were for:\n{sent}");
+    }
+    p.send("/new\r")?;
+    p.expect("new session", 10, "a new conversation")?;
+    p.send("/resume\r")?;
+    p.expect("2 of 2", 10, "the list of conversations")?;
+    p.settle(0.5)?;
+    if p.printed().contains("[workers]") {
+        fail!("the conversation is not named after Kael's own request:\n{}", p.screen_tail());
+    }
+    p.send("\x1b")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn two_terminals_on_one_conversation_collect_the_workers_once(w: &World) -> R {
+    w.add_planner()?;
+    let mut a = Pty::new(w, &[&w.repo], "workers-two-a")?;
+    prompt_ready(&mut a, 15)?;
+    hand_out(&mut a)?;
+    let mut b = Pty::new(w, &[&w.repo, "-c"], "workers-two-b")?;
+    prompt_ready(&mut b, 15)?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    let calls = |p: &Pty| p.printed().matches("Kael collects the work now").count();
+    let start = Instant::now();
+    while since(start) < 8.0 {
+        a.pump(0.05)?;
+        b.pump(0.05)?;
+    }
+    if calls(&a) + calls(&b) != 1 || !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
+        fail!("one terminal collects, once:\n{}\n{}", a.screen_tail(), b.screen_tail());
+    }
+    quit_with_ctrl_d(&mut a)?;
+    quit_with_ctrl_d(&mut b)
 }

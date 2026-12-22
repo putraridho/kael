@@ -331,11 +331,25 @@ impl Setup {
         let bin = self.bin.as_ref()?;
         let mut attached = attachment(bin, project, planner, avoid, conversation, &self.config_dir, pid);
         if self.call_back && conversation.is_some_and(|c| !c.is_empty()) {
-            attached.args.push("--call-back".into());
+            attached.args.push(CALL_BACK_FLAG.into());
         }
         Some(attached)
     }
 }
+
+/// Whether the planner `attached` serves is called back when its workers have ended.
+pub fn calls_back(attached: &McpAttachment) -> bool {
+    attached.args.iter().any(|a| a == CALL_BACK_FLAG)
+}
+
+const CALL_BACK_FLAG: &str = "--call-back";
+
+/// Put with the prompt of a planner that is called back: it overrules what every model is told
+/// about waiting for commands and never promising to come back
+/// ([`kael_shared::domain::background::NOTE`]).
+pub const CALL_BACK_NOTE: &str = "(kael: Workers are the one exception to waiting for what you started: Kael does wake you when they end. \
+Once you handed pieces out with `delegate` and did your own part, say in a line what is running and end your turn. Do not wait for them and do not \
+check on them. Kael starts your next turn by itself when every worker has ended, and you collect their results with `wait` then.)";
 
 /// The delegate binary next to `exe`: [`DELEGATE_BIN`] (where `cargo build` puts it),
 /// [`DELEGATE_BIN_INSTALLED`] (where the installers put it) or [`DELEGATE_BIN_OLD`], the first

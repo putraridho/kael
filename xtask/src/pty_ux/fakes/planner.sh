@@ -23,7 +23,7 @@ call tools/list '{}'
 case "$2" in
   hand-out)
     call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE one: write one.txt","part":"the first file"}}'
-    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the second file"}}'
+    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the swarm file"}}'
     call tools/call '{"name":"wait","arguments":{}}'
     ;;
   collect)

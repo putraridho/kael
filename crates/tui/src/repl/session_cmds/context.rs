@@ -57,9 +57,12 @@ use any tools; answer with the summary only."
     prompt
 }
 
+/// How the note with a `/compact` summary opens.
+pub(in crate::repl) const COMPACT_NOTE: &str = "Summary of our conversation so far";
+
 /// How a `/compact` summary goes with the next message.
 fn compact_note(summary: &str) -> String {
-    format!("Summary of our conversation so far (made by /compact; the earlier turns are not sent again):\n\n{}", summary.trim())
+    format!("{COMPACT_NOTE} (made by /compact; the earlier turns are not sent again):\n\n{}", summary.trim())
 }
 impl Repl {
     /// `/compact`: ask for a summary (read-only), then start fresh with it waiting for the

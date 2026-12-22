@@ -212,12 +212,12 @@ impl Sessions {
 
     /// The first answered exchange: what the session is named after.
     pub fn first_exchange(&self) -> Option<(&str, &str)> {
-        self.log.iter().find(|r| r.ok && !r.reply.trim().is_empty()).map(|r| (r.prompt.as_str(), r.reply.as_str()))
+        self.log.iter().find(|r| r.ok && !r.is_call_back() && !r.reply.trim().is_empty()).map(|r| (r.prompt.as_str(), r.reply.as_str()))
     }
 
     /// What the person first asked, one line: the name of the session in a list.
     pub fn first_prompt(&self) -> Option<String> {
-        self.log.iter().map(|r| r.prompt.trim()).find(|p| !p.is_empty()).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        self.log.iter().filter(|r| !r.is_call_back()).map(|r| r.prompt.trim()).find(|p| !p.is_empty()).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
     /// Providers that ran a turn, in the order they first appeared.

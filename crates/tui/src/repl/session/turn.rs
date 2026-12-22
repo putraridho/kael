@@ -1,6 +1,10 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
+use kael_orchestration::domain::open_tasks::OpenWork;
+use kael_orchestration::domain::worker_part::WorkerState;
+use kael_orchestration::infrastructure::worker_tasks_file;
+use crate::repl::session_cmds::COMPACT_NOTE;
 use std::time::{Duration, Instant};
 
 use crate::render as uifmt;
@@ -48,6 +52,8 @@ impl Repl {
     /// notes are dropped once a model was started (they went with it).
     pub async fn run_recorded(&mut self, sent: &str, label: &str, io: &mut Io<'_>) -> Flow {
         self.mark_turn_started(label);
+        let work = self.open_work();
+        self.engine.set_open_work(work);
         self.plan_before = views::turns::plan_readings(&self.engine.runtime);
         let started = Instant::now();
         let end = run_turn(&mut self.engine, &self.console, sent, io.interrupt).await;
@@ -69,37 +75,42 @@ impl Repl {
     }
 
     /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
-    /// goes back to `planner` (`provider:model`), with nothing of the person's in it. The notes
-    /// waiting for their next message (a `!command`'s output) wait on.
+    /// goes back to `planner` (`provider:model`). The notes waiting for the person's next message
+    /// (a `!command`'s output) wait on; a fresh session (`/compact`, a reopened one) also has them
+    /// here, for its planner knows nothing else of the request.
     pub async fn collect_workers(&mut self, planner: &str, io: &mut Io<'_>) -> Flow {
-        self.engine.call_planner_back(planner);
+        let fresh = self.is_fresh();
+        let prompt = if fresh { self.with_carry(COLLECT_PROMPT) } else { COLLECT_PROMPT.to_string() };
         let waiting = std::mem::take(&mut self.carry);
-        let flow = self.run_recorded(COLLECT_PROMPT, "workers finished", io).await;
-        self.carry.splice(0..0, waiting);
+        self.engine.call_planner_back(planner);
+        let flow = self.run_recorded(&prompt, "workers finished", io).await;
         self.engine.planner_called();
+        let told = fresh && !self.is_fresh();
+        self.carry.splice(0..0, waiting.into_iter().filter(|note| !(told && note.starts_with(COMPACT_NOTE))));
         flow
     }
 
-    /// What a model is told about pieces of an earlier request that workers still have, or have
-    /// done and that are not collected yet, so it neither does their work again nor waits for
-    /// them; `None` when there are none.
-    pub(in crate::repl) fn workers_note(&self) -> Option<String> {
+    /// Whether no turn of this session was answered yet, so a model knows nothing of what came
+    /// before it.
+    pub(in crate::repl) fn is_fresh(&self) -> bool {
+        !self.log.turns().iter().any(|t| t.status == TurnStatus::Answered)
+    }
+
+    /// The pieces of an earlier request that workers still have, or have done and that are not
+    /// collected yet; `None` when there are none, or when nothing here would collect them.
+    fn open_work(&self) -> Option<OpenWork> {
+        if !self.engine.calls_back() {
+            return None;
+        }
         let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
-        let tasks = kael_orchestration::infrastructure::worker_tasks_file::open_tasks(&state, &conversation);
+        let tasks = worker_tasks_file::open_tasks(&state, &conversation)?;
         let (open, _) = self.open_workers();
-        let done = |w: &&kael_orchestration::infrastructure::worker_file::OpenWorker| tasks.as_ref().is_some_and(|t| t.ended > 0) && w.state == kael_orchestration::domain::worker_part::WorkerState::Done;
-        let parts: Vec<String> = open
+        let parts: Vec<(String, bool)> = open
             .iter()
-            .filter(|w| w.state.live() || done(w))
-            .map(|w| format!("- {} ({})", if w.part.title.is_empty() { &w.model } else { &w.part.title }, if w.state.live() { "being worked on" } else { "done, not merged yet" }))
+            .filter(|w| w.state.live() || (tasks.ended > 0 && w.state == WorkerState::Done))
+            .map(|w| (if w.part.title.is_empty() { w.model.clone() } else { w.part.title.clone() }, w.state.live()))
             .collect();
-        (!parts.is_empty()).then(|| {
-            format!(
-                "Workers have these pieces of an earlier request, in worktrees of their own. Kael merges them by itself once all are done and no turn runs. \
-                 Do not do them again and do not wait for them:\n{}",
-                parts.join("\n")
-            )
-        })
+        (!parts.is_empty()).then(|| OpenWork { parts, left: worker_tasks_file::given_up(&state, &conversation, &tasks) })
     }
 
     /// Whether the session's last turn ended in an answer.
@@ -192,10 +203,16 @@ impl Repl {
 }
 
 /// What a planner that is called back is asked.
-pub(crate) const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
+const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
 is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
 workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
 was done.";
+
+#[cfg(test)]
+#[test]
+fn the_collecting_prompt_is_known_as_kaels_own() {
+    assert!(COLLECT_PROMPT.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK));
+}
 
 /// A turn at least this long rings the bell when it ends, so the person can look away.
 const BELL_AFTER: Duration = Duration::from_secs(15);

@@ -132,6 +132,8 @@ pub struct Engine {
     orch_setup: Option<Setup>,
     /// The planner the running turn is given back to, to collect its workers' results.
     calling_back: Option<String>,
+    /// The pieces of an earlier request that workers still have, for the next turn's model.
+    open_work: Option<kael_orchestration::domain::open_tasks::OpenWork>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).
     track_changes: bool,
     /// The working tree those snapshots and diffs read; `None` tracks nothing. Set with [`Engine::with_working_tree`].

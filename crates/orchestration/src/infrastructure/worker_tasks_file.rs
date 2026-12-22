@@ -79,14 +79,6 @@ pub fn server_gone(state_dir: &Path, conversation: &str, tasks: &OpenTasks) {
     note(&state_dir.join("workers"), conversation, &OpenTasks { running: 0, ..tasks.clone() });
 }
 
-/// Forget the open pieces of `conversation`.
-#[cfg(test)]
-fn forget(state_dir: &Path, conversation: &str) {
-    for ext in ["json", "called"] {
-        let _ = std::fs::remove_file(file(&state_dir.join("workers"), conversation, ext));
-    }
-}
-
 /// How many times Kael calls a planner back for the same pieces before it leaves them.
 pub const CALL_BACK_TRIES: u32 = 3;
 
@@ -118,21 +110,86 @@ fn with_claim<T>(state_dir: &Path, conversation: &str, change: impl FnOnce(Optio
     Some(out)
 }
 
-/// Take it on to call the planner of `conversation` back for `tasks`: `true` for one asker
-/// only, so two terminals on one conversation never both do. A call that came to nothing is
-/// made again once the person had an answer ([`allow_again`]), [`CALL_BACK_TRIES`] times in all.
-pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -> bool {
-    let me = super::process_liveness::ProcLiveness.me();
+/// What came of asking to call a planner back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// This program makes the call.
+    Yes,
+    /// Another one makes it, a turn of the conversation runs in another terminal, or the last
+    /// call came to nothing and the person had no answer since.
+    NotNow,
+    /// It was made [`CALL_BACK_TRIES`] times and came to nothing.
+    GivenUp,
+}
+
+/// Take it on to call the planner of `conversation` back for `tasks`, for one asker only, so two
+/// terminals on one conversation never both do. A call that came to nothing is made again once
+/// the person had an answer ([`allow_again`]) or opened the conversation again.
+pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -> Taken {
+    use super::process_liveness::ProcLiveness;
+    let me = ProcLiveness.me();
     with_claim(state_dir, conversation, |claim| {
+        if open_tasks(state_dir, conversation).as_ref() != Some(tasks) || turn_elsewhere(state_dir, conversation) {
+            return (None, Taken::NotNow);
+        }
+        let owner = claim.as_ref().map(|c| Owner { pid: c.pid, start: c.start });
+        let gone = owner.as_ref().is_some_and(|o| !ProcLiveness.alive(o));
+        if claim.as_ref().is_some_and(|c| c.calling && !gone) {
+            return (None, Taken::NotNow);
+        }
         let same = claim.as_ref().filter(|c| c.noted_ms == tasks.noted_ms);
-        let calling = claim.as_ref().is_some_and(|c| c.calling && super::process_liveness::ProcLiveness.alive(&Owner { pid: c.pid, start: c.start }));
-        if calling || same.is_some_and(|c| !c.calling && (!c.again || c.tries >= CALL_BACK_TRIES)) {
-            return (None, false);
+        if same.is_some_and(|c| c.tries >= CALL_BACK_TRIES) {
+            return (None, Taken::GivenUp);
+        }
+        if same.is_some_and(|c| !c.again && !gone) {
+            return (None, Taken::NotNow);
         }
         let tries = same.map_or(1, |c| c.tries + 1);
-        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, tries, again: false }), true)
+        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, tries, again: false }), Taken::Yes)
+    })
+    .unwrap_or(Taken::NotNow)
+}
+
+/// Whether Kael has stopped calling the planner back for `tasks` ([`Taken::GivenUp`]).
+pub fn given_up(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -> bool {
+    with_claim(state_dir, conversation, |claim| {
+        let given_up = claim.as_ref().is_some_and(|c| c.noted_ms == tasks.noted_ms && c.tries >= CALL_BACK_TRIES);
+        (None, given_up)
     })
     .unwrap_or(false)
+}
+
+/// Where this program says that a turn of `conversation` runs in it.
+fn turn_file(state_dir: &Path, conversation: &str) -> PathBuf {
+    file(&state_dir.join("workers"), conversation, &format!("turn-{}", std::process::id()))
+}
+
+/// A turn of `conversation` runs here from now on: no other terminal calls its planner back
+/// until [`turn_ended`], for it may still be handing pieces out.
+pub fn turn_began(state_dir: &Path, conversation: &str) {
+    let path = turn_file(state_dir, conversation);
+    let start = super::process_liveness::ProcLiveness.me().start.map_or(String::new(), |s| s.to_string());
+    let _ = std::fs::create_dir_all(state_dir.join("workers").join("tasks")).and_then(|()| std::fs::write(path, start));
+}
+
+pub fn turn_ended(state_dir: &Path, conversation: &str) {
+    let _ = std::fs::remove_file(turn_file(state_dir, conversation));
+}
+
+/// Whether a turn of `conversation` runs in another terminal. What a killed one left goes.
+fn turn_elsewhere(state_dir: &Path, conversation: &str) -> bool {
+    let mark = format!("{}.turn-", conversation_file_name(conversation));
+    let Ok(files) = std::fs::read_dir(state_dir.join("workers").join("tasks")) else { return false };
+    files.flatten().any(|f| {
+        let name = f.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(&mark)).and_then(|pid| pid.parse().ok()) else { return false };
+        let start = std::fs::read_to_string(f.path()).ok().and_then(|s| s.parse().ok());
+        let alive = super::process_liveness::ProcLiveness.alive(&Owner { pid, start });
+        if !alive {
+            let _ = std::fs::remove_file(f.path());
+        }
+        alive && pid != std::process::id()
+    })
 }
 
 /// The call this program made is over. How many were made for the same pieces, when they are
@@ -190,22 +247,71 @@ mod tests {
     #[test]
     fn the_planner_is_called_back_once_for_the_same_pieces_until_the_person_had_an_answer() {
         let state = unique_scratch_dir("tasks", "once");
-        note(&state.join("workers"), "a", &tasks(0, 2, 5));
-        assert!(take_call_back(&state, "a", &tasks(0, 2, 5)));
+        let put = |ended, noted_ms| {
+            note(&state.join("workers"), "a", &tasks(0, ended, noted_ms));
+            tasks(0, ended, noted_ms)
+        };
+        let two = put(2, 5);
+        assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
         allow_again(&state, "a");
-        assert!(!take_call_back(&state, "a", &tasks(0, 3, 8)), "not while the call is being made, whatever another terminal does");
+        assert_eq!(take_call_back(&state, "a", &two), Taken::NotNow, "not while the call is being made");
         assert_eq!(call_back_ended(&state, "a"), Some(1));
-        assert!(!take_call_back(&state, "a", &tasks(0, 2, 5)), "a call that came to nothing is not repeated on its own");
+        assert_eq!(take_call_back(&state, "a", &two), Taken::NotNow, "a call that came to nothing is not repeated on its own");
         for tries in 2..=CALL_BACK_TRIES {
+            assert!(!given_up(&state, "a", &two));
             allow_again(&state, "a");
-            assert!(take_call_back(&state, "a", &tasks(0, 2, 5)));
+            assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
             assert_eq!(call_back_ended(&state, "a"), Some(tries));
         }
         allow_again(&state, "a");
-        assert!(!take_call_back(&state, "a", &tasks(0, 2, 5)), "a planner that never collects is not asked forever");
-        assert!(take_call_back(&state, "a", &tasks(0, 3, 8)), "more ended since");
-        forget(&state, "a");
-        assert_eq!(open_tasks(&state, "a"), None);
+        assert_eq!(take_call_back(&state, "a", &two), Taken::GivenUp, "a planner that never collects is not asked forever");
+        assert!(given_up(&state, "a", &two));
+        let three = put(3, 8);
+        assert_eq!(take_call_back(&state, "a", &three), Taken::Yes, "more ended since");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_terminal_that_read_the_pieces_before_they_were_collected_calls_nobody() {
+        let state = unique_scratch_dir("tasks", "late");
+        let seen = tasks(0, 2, 5);
+        note(&state.join("workers"), "a", &seen);
+        assert_eq!(take_call_back(&state, "a", &seen), Taken::Yes);
+        note(&state.join("workers"), "a", &tasks(0, 0, 9));
+        call_back_ended(&state, "a");
+        assert_eq!(take_call_back(&state, "a", &seen), Taken::NotNow);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_turn_in_another_terminal_holds_the_call_back_and_a_killed_one_does_not() {
+        let state = unique_scratch_dir("tasks", "turn");
+        let two = tasks(0, 2, 5);
+        note(&state.join("workers"), "a", &two);
+        turn_began(&state, "a");
+        assert!(!turn_elsewhere(&state, "a"), "its own turn is over when it asks");
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let theirs = file(&state.join("workers"), "a", &format!("turn-{}", other.id()));
+        std::fs::write(&theirs, "").unwrap();
+        assert_eq!(take_call_back(&state, "a", &two), Taken::NotNow);
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
+        assert!(!theirs.exists());
+        turn_ended(&state, "a");
+        assert!(!turn_file(&state, "a").exists());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_reopened_conversation_is_called_back_again() {
+        let state = unique_scratch_dir("tasks", "reopened");
+        let two = tasks(0, 2, 5);
+        note(&state.join("workers"), "a", &two);
+        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, tries: 1, again: false };
+        with_claim(&state, "a", |_| (Some(before), ()));
+        assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
+        assert_eq!(call_back_ended(&state, "a"), Some(2));
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -213,10 +319,11 @@ mod tests {
     fn of_many_terminals_that_look_at_once_one_calls() {
         let state = unique_scratch_dir("tasks", "race");
         for round in 0..20 {
-            note(&state.join("workers"), "a", &tasks(0, 2, round));
-            let taken: usize = std::thread::scope(|s| {
-                let all: Vec<_> = (0..8).map(|_| s.spawn(|| usize::from(take_call_back(&state, "a", &tasks(0, 2, round))))).collect();
-                all.into_iter().map(|t| t.join().unwrap()).sum()
+            let two = tasks(0, 2, round);
+            note(&state.join("workers"), "a", &two);
+            let taken = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8).map(|_| s.spawn(|| take_call_back(&state, "a", &two))).collect();
+                all.into_iter().map(|t| t.join().unwrap()).filter(|t| *t == Taken::Yes).count()
             });
             assert_eq!(taken, 1);
             call_back_ended(&state, "a");

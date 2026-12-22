@@ -12,9 +12,6 @@ pub const SHOWN_TURNS: usize = 30;
 /// Tool rows shown under one turn before "and N more".
 const TOOL_ROWS: usize = 6;
 
-/// How the turn Kael starts by itself to collect its workers' results opens; nobody typed it.
-pub const CALL_BACK_MARK: &str = "[workers] ";
-
 /// The saved turns as scrollback text, oldest first; empty for a session with no turns. Each
 /// turn is two blocks with the speaker in the left column: `you` and what you sent, then the
 /// provider with its model (faint), its steps (`→ Read src/a.rs`) and its answer.
@@ -28,8 +25,8 @@ pub fn history_block(turns: &[TurnRecord], style: Style, width: usize) -> String
         out.push(String::new());
     }
     for t in turns.iter().skip(skipped) {
-        if t.prompt.trim_start().starts_with(CALL_BACK_MARK) {
-            out.extend(gutter("", &[lk.faint("workers finished, their work is collected")], width, &lk));
+        if t.is_call_back() {
+            out.extend(gutter("", &[lk.faint(if t.ok { "workers finished, Kael collected their work" } else { "workers finished, collecting their work was cut short" })], width, &lk));
             out.push(String::new());
             out.extend(answer_of(t, style, body, width, &lk));
             continue;

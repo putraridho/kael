@@ -24,7 +24,7 @@ kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provi
 | `--planner` | The planner's own `provider:model`, written beside each worker in the orchestration log. |
 | `--avoid` | Models no worker may use, comma separated (`codex:gpt-5,grok:grok-4`). |
 | `--conversation` | The conversation the workers belong to: `/agents` and the side panel of that conversation list them, and no other does. |
-| `--call-back` | The client starts the planner's next turn itself once every worker has ended. `delegate` and `wait` then tell the planner to end its turn, and `wait` reports what ended without waiting. Only through the daemon (see [Settings](#settings)); without it the option changes nothing. |
+| `--call-back` | The client starts the planner's next turn itself once every worker has ended. `delegate` and `wait` then tell the planner to end its turn, and `wait` reports what ended without waiting. Only through the daemon (see [Settings](#settings)). With the daemon off, a planner with this option still reaches a daemon that holds finished work of its conversation; otherwise the option changes nothing. |
 
 The handshake is instant: providers are looked at on the first call that needs them. A client that takes the usual `mcpServers` entry can attach it like this:
 

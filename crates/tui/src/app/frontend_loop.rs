@@ -4,6 +4,7 @@
 //! keys while a turn works: typing queues the next message, Esc and Ctrl-C stop the turn,
 //! and approvals are answered on a card. Between lines the session comes back here.
 
+use kael_orchestration::infrastructure::worker_tasks_file;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -167,6 +168,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut task: Option<JoinHandle<Done>> = None;
     let mut mode_picked_during_turn = false;
     let mut calling_back = false;
+    let mut turn_of: Option<String> = None;
     let mut tick = timer(term_env().tick(crate::render::motion::FRAME));
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
@@ -220,6 +222,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 match call_back::next(&mut app, state_dir.as_deref(), blocked) {
                     call_back::Next::Nothing => {}
                     call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, why), style),
+                    call_back::Next::GivenUp { ended } => say(&mut screen, &mut app, &call_back::given_up(ended), style),
                     call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
                     call_back::Next::CallBack { planner, ended } => {
                         say(&mut screen, &mut app, &call_back::collecting(ended), style);
@@ -227,6 +230,12 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         task = turn::start_call_back(&mut idle, planner);
                     }
                 }
+            }
+        }
+        if let (true, None, Some(state)) = (task.is_some(), turn_of.as_ref(), state_dir.as_deref()) {
+            turn_of.clone_from(&app.conversation);
+            if let Some(conversation) = &turn_of {
+                worker_tasks_file::turn_began(state, conversation);
             }
         }
         if !app.suspended {
@@ -327,6 +336,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 while let Ok(msg) = rx.try_recv() {
                     after.extend(app.on_front(msg));
                 }
+                if let Some((conversation, state)) = turn_of.take().zip(state_dir.as_deref()) {
+                    worker_tasks_file::turn_ended(state, &conversation);
+                }
                 match done {
                     Some((repl, stops, flow)) => {
                         let flow_code = match flow {
@@ -341,19 +353,19 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         }
                         refresh(&mut app, &repl);
                         workers_read = None;
-                        call_back::read(&mut app, state_dir.as_deref());
+                        read_workers(&mut app, state_dir.as_deref(), &project);
                         let since = app.turn_started_ms.take();
-                        let turn_ran = since.is_some();
+                        let (turn_ran, answered) = (since.is_some(), matches!(flow, Flow::Continue) && repl.last_turn_answered());
                         if std::mem::take(&mut calling_back) {
-                            after.extend(call_back::call_ended(&app, state_dir.as_deref()).map(|text| Action::Print(said(&text, style))));
-                        } else if turn_ran && repl.last_turn_answered() {
+                            after.extend(call_back::call_ended(&mut app, state_dir.as_deref(), answered).map(|text| Action::Print(said(&text, style))));
+                        } else if turn_ran && answered {
                             call_back::person_was_answered(&app, state_dir.as_deref());
                         }
                         if turn_ran {
                             after.extend(call_back::left_running(&mut app).map(|text| Action::Print(said(&text, style))));
                         }
                         let elapsed = app.last_turn.as_ref().map_or(0, |t| t.elapsed_ms);
-                        if let Some(team) = since.and_then(|began| call_back::team_done(&mut app, began, elapsed)) {
+                        if let Some(team) = since.and_then(|began| call_back::team_done(&mut app, began, elapsed, answered)) {
                             let width = if app.fullscreen { crate::views::frontend_view::chat_width(width()) } else { width() };
                             after.extend(team_done_text(&app, team, &project, width, style).map(Action::Print));
                         }

@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use kael_orchestration::infrastructure::worker_tasks_file as tasks;
+use kael_orchestration::domain::worker_part::WorkerState;
+use kael_orchestration::infrastructure::worker_tasks_file::{self as tasks, Taken};
 use kael_turn::application::engine::CallBackBlocked;
 
 use crate::app::screen_state::{App, TeamSpan};
@@ -18,6 +19,8 @@ pub(super) enum Next {
     CallBack { planner: String, ended: usize },
     /// They ended, but cannot be collected now: say so, once.
     Held { ended: usize, why: CallBackBlocked },
+    /// Kael called their planner back often enough and they are still not collected: say so.
+    GivenUp { ended: usize },
     /// Their server is gone, and with it the ones that still ran: say so.
     Lost { running: usize },
 }
@@ -63,20 +66,41 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
     if let Some(why) = blocked {
         return if std::mem::replace(&mut app.held_said, true) { Next::Nothing } else { Next::Held { ended: open.ended, why } };
     }
-    if tasks::take_call_back(state, &conversation, &open) { Next::CallBack { planner: open.planner, ended: open.ended } } else { Next::Nothing }
+    match tasks::take_call_back(state, &conversation, &open) {
+        Taken::Yes => Next::CallBack { planner: open.planner, ended: open.ended },
+        Taken::NotNow => Next::Nothing,
+        Taken::GivenUp if std::mem::replace(&mut app.held_said, true) => Next::Nothing,
+        Taken::GivenUp => Next::GivenUp { ended: open.ended },
+    }
 }
 
 /// The turn that was to collect the pieces is over: what to tell the person when they are
-/// still not collected (a limit, Esc, a planner that did not). `app` has read them again.
-pub(super) fn call_ended(app: &App, state_dir: Option<&Path>) -> Option<String> {
-    let tries = tasks::call_back_ended(state_dir?, app.conversation.as_deref()?)?;
-    let open = app.open_tasks.as_ref().filter(|open| open.ready())?;
-    let kept = if open.ended == 1 { "The worker's finished work is kept, but not merged yet." } else { "The workers' finished work is kept, but not merged yet." };
-    Some(if tries < tasks::CALL_BACK_TRIES {
-        format!("{kept} Kael tries again after your next message is answered.")
-    } else {
-        format!("{kept} Kael tried {tries} times and leaves it now. To try again, send: swarm, collect the finished work")
-    })
+/// still not in (a limit, Esc, a planner that did not collect them). `app` has read them again.
+pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, answered: bool) -> Option<String> {
+    let tries = tasks::call_back_ended(state_dir?, app.conversation.as_deref()?);
+    let Some(ended) = app.open_tasks.as_ref().map(|open| if open.ready() { open.ended } else { 0 }) else {
+        let unmerged = app.workers.iter().filter(|w| w.state == WorkerState::Done && w.away.is_none()).count();
+        return (!answered && unmerged > 0).then(|| format!("Kael stopped before it had dealt with everything: {}", kept(unmerged)));
+    };
+    if ended == 0 {
+        return None;
+    }
+    if tries.is_some_and(|tries| tries >= tasks::CALL_BACK_TRIES) {
+        app.held_said = true;
+        return Some(given_up(ended));
+    }
+    let whose = if ended == 1 { "worker's" } else { "workers'" };
+    Some(format!("The {whose} finished work is kept, but not merged yet. Kael tries again after your next message is answered."))
+}
+
+fn kept(ended: usize) -> String {
+    let whose = if ended == 1 { "worker's" } else { "workers'" };
+    format!("{ended} {whose} finished work is kept, not merged. To merge it, send: swarm, collect the finished work")
+}
+
+/// What they read when Kael no longer tries to collect the pieces.
+pub(super) fn given_up(ended: usize) -> String {
+    format!("Kael could not collect it: {}", kept(ended))
 }
 
 /// A message of the person's was answered: a call that came to nothing before (a limit, Esc) may
@@ -89,11 +113,16 @@ pub(super) fn person_was_answered(app: &App, state_dir: Option<&Path>) {
 
 /// The team that is done now that a turn ended, for its closing summary: that turn's own, or,
 /// when its pieces outlived the turn that handed them out, the team those turns make. `None`
-/// while pieces are still open. The turn began at `began_ms` and took `elapsed_ms`.
-pub(super) fn team_done(app: &mut App, began_ms: u64, elapsed_ms: u64) -> Option<TeamSpan> {
+/// while pieces are still open, and for a turn that did not answer. The turn began at `began_ms`
+/// and took `elapsed_ms`.
+pub(super) fn team_done(app: &mut App, began_ms: u64, elapsed_ms: u64, answered: bool) -> Option<TeamSpan> {
     let turn = TeamSpan { began_ms, plan_ms: elapsed_ms };
     if app.open_tasks.is_some() {
         app.team.get_or_insert(turn);
+        return None;
+    }
+    if !answered {
+        app.team = None;
         return None;
     }
     Some(app.team.take().map_or(turn, |team| TeamSpan { plan_ms: team.plan_ms + elapsed_ms, ..team }))
@@ -101,7 +130,8 @@ pub(super) fn team_done(app: &mut App, began_ms: u64, elapsed_ms: u64) -> Option
 
 /// What the person reads when a turn ends and leaves workers running, once for each batch.
 pub(super) fn left_running(app: &mut App) -> Option<String> {
-    let running = app.open_tasks.as_ref().map_or(0, |open| open.running);
+    let apart = |open: &&kael_orchestration::domain::open_tasks::OpenTasks| app.workers_outlive_turns && tasks::server_alive(open);
+    let running = app.open_tasks.as_ref().filter(apart).map_or(0, |open| open.running);
     let said = std::mem::replace(&mut app.running_said, running);
     (running > said).then(|| {
         let (keep, done) = if running == 1 { ("keeps", "it is done") } else { ("keep", "they are done") };
@@ -128,12 +158,8 @@ pub(super) fn stop(app: &mut App, state_dir: Option<&Path>) -> (String, bool) {
     app.open_tasks = None;
     app.team = None;
     app.running_said = 0;
-    let kept = match ended {
-        0 => " Nothing of theirs was merged.".into(),
-        1 => " 1 had finished: its work is kept, not merged. To merge it, send: swarm, collect the finished work".into(),
-        n => format!(" {n} had finished: their work is kept, not merged. To merge it, send: swarm, collect the finished work"),
-    };
-    (format!("Stopped {}.{kept}", pieces(running)), true)
+    let kept = if ended == 0 { "Nothing of theirs was merged.".into() } else { kept(ended) };
+    (format!("Stopped {}. {kept}", pieces(running)), true)
 }
 
 fn pieces(n: usize) -> String {
@@ -189,15 +215,19 @@ mod tests {
         note(&state, 0, 2, 2, ProcLiveness.me());
         read(&mut app, Some(&state));
         assert_eq!(next(&mut app, Some(&state), None), call(2));
-        assert_eq!(call_ended(&app, Some(&state)).as_deref(), Some("The workers' finished work is kept, but not merged yet. Kael tries again after your next message is answered."));
+        assert_eq!(call_ended(&mut app, Some(&state), false).as_deref(), Some("The workers' finished work is kept, but not merged yet. Kael tries again after your next message is answered."));
         assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "a call that came to nothing is not repeated by itself");
+        let mut last = String::new();
         for _ in 0..2 {
             person_was_answered(&app, Some(&state));
             assert_eq!(next(&mut app, Some(&state), None), call(2));
-            assert!(call_ended(&app, Some(&state)).is_some());
+            last = call_ended(&mut app, Some(&state), true).unwrap();
         }
+        assert_eq!(last, "Kael could not collect it: 2 workers' finished work is kept, not merged. To merge it, send: swarm, collect the finished work");
         person_was_answered(&app, Some(&state));
-        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "nor forever");
+        assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "nor forever, and that was said");
+        app.held_said = false;
+        assert_eq!(next(&mut app, Some(&state), None), Next::GivenUp { ended: 2 }, "a conversation opened again says it once");
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -207,7 +237,10 @@ mod tests {
         assert_eq!(next(&mut app, Some(&state), None), call(1));
         note(&state, 0, 0, 3, ProcLiveness.me());
         read(&mut app, Some(&state));
-        assert_eq!(call_ended(&app, Some(&state)), None);
+        assert_eq!(call_ended(&mut app, Some(&state), true), None);
+        app.workers = vec![crate::app::screen_state::WorkerChip { state: WorkerState::Done, ..Default::default() }];
+        assert_eq!(call_ended(&mut app, Some(&state), true), None, "the planner reported on what is left");
+        assert!(call_ended(&mut app, Some(&state), false).unwrap().contains("1 worker's finished work is kept, not merged"), "it was stopped halfway");
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -241,18 +274,19 @@ mod tests {
         read(&mut app, Some(&state));
         assert_eq!(app.open_tasks, None);
         app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me() });
-        assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 had finished: its work is kept, not merged."));
+        assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 worker's finished work is kept, not merged."));
         let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
     fn the_team_is_summed_up_once_from_the_turn_that_started_it() {
         let (mut app, state) = at("since", 1, 0, ProcLiveness.me());
-        assert_eq!(team_done(&mut app, 10, 5), None);
-        assert_eq!(team_done(&mut app, 20, 7), None, "a turn of the person's meanwhile");
+        assert_eq!(team_done(&mut app, 10, 5, true), None);
+        assert_eq!(team_done(&mut app, 20, 7, true), None, "a turn of the person's meanwhile");
         app.open_tasks = None;
-        assert_eq!(team_done(&mut app, 30, 3), Some(TeamSpan { began_ms: 10, plan_ms: 8 }));
-        assert_eq!(team_done(&mut app, 40, 4), Some(TeamSpan { began_ms: 40, plan_ms: 4 }));
+        assert_eq!(team_done(&mut app, 30, 3, true), Some(TeamSpan { began_ms: 10, plan_ms: 8 }));
+        assert_eq!(team_done(&mut app, 40, 4, true), Some(TeamSpan { began_ms: 40, plan_ms: 4 }));
+        assert_eq!(team_done(&mut app, 50, 5, false), None, "a stopped turn finished no team");
         let _ = std::fs::remove_dir_all(&state);
     }
 

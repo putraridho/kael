@@ -16,6 +16,18 @@ pub struct TurnRecord {
     pub shown: TurnShown,
 }
 
+/// How the message opens that Kael sends by itself to have its workers' results collected.
+pub const CALL_BACK_MARK: &str = "[workers] Every task";
+/// What separates the notes in front of a message from the message.
+pub const NOTES_END: &str = "\n\n---\n\n";
+
+impl TurnRecord {
+    /// Kael started this turn by itself to collect its workers' results: nobody typed its prompt.
+    pub fn is_call_back(&self) -> bool {
+        self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
+    }
+}
+
 /// What a reopened session shows about a turn besides its words. Zero and empty where the
 /// turn was saved before these were kept, or was never timed (an imported session).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

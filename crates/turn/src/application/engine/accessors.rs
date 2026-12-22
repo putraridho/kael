@@ -201,6 +201,17 @@ impl Engine {
         }
     }
 
+    /// Whether this host calls planners back.
+    pub fn calls_back(&self) -> bool {
+        self.orch_setup.as_ref().is_some_and(|s| s.call_back)
+    }
+
+    /// The pieces of an earlier request that workers have while the next turns run: their
+    /// models are told, and neither the saved conversation nor Jev holds it.
+    pub fn set_open_work(&mut self, work: Option<kael_orchestration::domain::open_tasks::OpenWork>) {
+        self.open_work = work;
+    }
+
     /// Why no planner can be called back now; `None` when one can.
     pub fn call_back_blocked(&self) -> Option<CallBackBlocked> {
         if self.mode == kael_approval::domain::mode::Mode::Plan {

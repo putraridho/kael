@@ -79,6 +79,7 @@ case "$last" in
       emit '{"type":"result","subtype":"error","is_error":true,"result":"segmentation fault"}'
       exit 0
     fi
+    printf '%s' "$prompt" > "$FAKE_PIDS/collect-prompt.txt"
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
     emit '{"type":"assistant","message":{"content":[{"type":"text","text":"FAKE COLLECTED"}]}}'
     emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE COLLECTED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
