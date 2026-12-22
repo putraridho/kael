@@ -13,15 +13,11 @@ use turnout_core::domain::steer_menu::Words;
 use crate::theme::Type;
 
 /// A model's name is never longer than this on the button, however much room there is.
-const NAME_AT_MOST: f32 = 220.0;
+const NAME_AT_MOST: f32 = 300.0;
 
 /// A name shorter than this says too little: what is beside the button goes first, then the
 /// effort.
 const NAME_SHORT: f32 = 84.0;
-
-/// And under this it says nothing: then the mode stands alone. Only a window forced narrower
-/// than Turnout allows gets there.
-const NAME_AT_LEAST: f32 = 24.0;
 
 /// The label's parts, as wide as each is in full.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,31 +32,20 @@ pub(crate) struct Widths {
 /// What shows of the label.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Fitted {
-    /// The room the model's name gets; `None`: the mode stands alone.
-    name: Option<Pixels>,
+    /// The room the model's name gets.
+    name: Pixels,
     effort: bool,
 }
 
-/// What shows in `room`: all of it if it fits. Else the name is shortened, then the effort goes,
-/// then the name. The mode is never given up for them, since it says what the AI may do unasked.
-fn fitted(room: Pixels, w: Widths, short: Pixels, least: Pixels) -> Fitted {
+/// What shows in `room`: all of it if it fits. Else the name is shortened, then the effort goes.
+/// The mode is never given up for them, since it says what the AI may do unasked.
+fn fitted(room: Pixels, w: Widths, short: Pixels) -> Fitted {
     let with = room - w.mode - w.effort;
-    let without = room - w.mode;
-    if with >= w.name.min(short) {
-        Fitted {
-            name: Some(with.min(w.name)),
-            effort: true,
-        }
-    } else if without >= w.name.min(least) {
-        Fitted {
-            name: Some(without.min(w.name)),
-            effort: false,
-        }
-    } else {
-        Fitted {
-            name: None,
-            effort: false,
-        }
+    let effort = with >= w.name.min(short);
+    let left = if effort { with } else { room - w.mode };
+    Fitted {
+        name: left.min(w.name).max(px(0.0)),
+        effort,
     }
 }
 
@@ -159,7 +144,7 @@ fn cut(text: SharedString, room: Pixels, t: Type, window: &Window) -> SharedStri
 
 impl Element for SteerLabel {
     type RequestLayoutState = Widths;
-    type PrepaintState = (ShapedLine, Pixels, bool);
+    type PrepaintState = (ShapedLine, Pixels);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -197,31 +182,15 @@ impl Element for SteerLabel {
         w: &mut Widths,
         window: &mut Window,
         cx: &mut App,
-    ) -> (ShapedLine, Pixels, bool) {
+    ) -> (ShapedLine, Pixels) {
         let (lead, tail) = self.ends();
         let (name, mode, effort) = self.texts();
         let room = bounds.size.width - lead - tail;
-        let fit = fitted(room, *w, self.t.len(NAME_SHORT), self.t.len(NAME_AT_LEAST));
-        let mut marked = true;
-        let text = match fit.name {
-            Some(name_room) => {
-                let name = cut(name, name_room, self.t, window);
-                format!("{name}{mode}{}", if fit.effort { &effort } else { "" }).into()
-            }
-            None => {
-                let mode = SharedString::from(self.words.mode);
-                // Even the mark goes before the mode does.
-                marked = shape(mode.clone(), self.t, window).width() <= room;
-                cut(
-                    mode,
-                    if marked { room } else { room + lead },
-                    self.t,
-                    window,
-                )
-            }
-        };
+        let fit = fitted(room, *w, self.t.len(NAME_SHORT));
+        let name = cut(name, fit.name, self.t, window);
+        let text = format!("{name}{mode}{}", if fit.effort { &effort } else { "" }).into();
         let line = shape(text, self.t, window);
-        let from = bounds.left() + if marked { lead } else { px(0.0) };
+        let from = bounds.left() + lead;
         let mut put = |el: &mut AnyElement, x: Pixels, side: Pixels| {
             let space = size(
                 AvailableSpace::Definite(side),
@@ -231,12 +200,10 @@ impl Element for SteerLabel {
             let y = bounds.top() + (bounds.size.height - side) / 2.0;
             el.prepaint_at(window.pixel_snap_point(point(x, y)), window, cx);
         };
-        if marked {
-            put(&mut self.lead, bounds.left(), self.t.icon());
-        }
+        put(&mut self.lead, bounds.left(), self.t.icon());
         let after = from + line.width() + self.t.len(6.0);
         put(&mut self.tail, after, self.t.small());
-        (line, from, marked)
+        (line, from)
     }
 
     fn paint(
@@ -245,13 +212,11 @@ impl Element for SteerLabel {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Widths,
-        (line, from, marked): &mut (ShapedLine, Pixels, bool),
+        (line, from): &mut (ShapedLine, Pixels),
         window: &mut Window,
         cx: &mut App,
     ) {
-        if *marked {
-            self.lead.paint(window, cx);
-        }
+        self.lead.paint(window, cx);
         let _ = line.paint(
             point(*from, bounds.top()),
             bounds.size.height,
@@ -394,25 +359,24 @@ mod tests {
         effort: px(40.0),
     };
 
-    fn fit(room: f32) -> (Option<f32>, bool) {
-        let f = fitted(px(room), W, px(84.0), px(24.0));
-        (f.name.map(f32::from), f.effort)
+    fn fit(room: f32) -> (f32, bool) {
+        let f = fitted(px(room), W, px(84.0));
+        (f32::from(f.name), f.effort)
     }
 
     #[test]
     fn the_name_gives_way_then_the_effort_and_the_mode_never() {
-        assert_eq!(fit(400.0), (Some(200.0), true));
-        assert_eq!(fit(300.0), (Some(200.0), true));
-        assert_eq!(fit(200.0), (Some(100.0), true));
-        assert_eq!(fit(184.0), (Some(84.0), true));
+        assert_eq!(fit(400.0), (200.0, true));
+        assert_eq!(fit(300.0), (200.0, true));
+        assert_eq!(fit(200.0), (100.0, true));
+        assert_eq!(fit(184.0), (84.0, true));
         assert_eq!(
             fit(183.0),
-            (Some(123.0), false),
+            (123.0, false),
             "the effort's room goes to the name"
         );
-        assert_eq!(fit(84.0), (Some(24.0), false));
-        assert_eq!(fit(83.0), (None, false));
-        assert_eq!(fit(10.0), (None, false));
+        assert_eq!(fit(84.0), (24.0, false));
+        assert_eq!(fit(10.0), (0.0, false));
     }
 
     #[test]
@@ -421,10 +385,10 @@ mod tests {
             name: px(40.0),
             ..W
         };
-        let at = |room: f32| fitted(px(room), w, px(84.0), px(24.0));
-        assert_eq!(at(140.0).name, Some(px(40.0)));
+        let at = |room: f32| fitted(px(room), w, px(84.0));
+        assert_eq!(at(140.0).name, px(40.0));
         assert!(at(140.0).effort && !at(139.0).effort);
-        assert_eq!(at(139.0).name, Some(px(40.0)));
+        assert_eq!(at(139.0).name, px(40.0));
     }
 
     #[test]

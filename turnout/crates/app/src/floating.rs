@@ -24,24 +24,18 @@ pub(crate) const GAP: Pixels = px(6.0);
 /// The box something was last drawn in, for what is placed by it.
 pub(crate) type Measured = Rc<Cell<Bounds<Pixels>>>;
 
-/// Lies over its parent, unseen, and notes where that is drawn in `at`. A parent with a border
-/// `border` wide counts with it.
+/// Lies over its parent, unseen, and notes where that is drawn in `at`. What lies over a parent
+/// lies within its border, so one with a border `border` wide is that much larger.
 pub(crate) fn noted(at: &Measured, border: Pixels) -> impl IntoElement {
     let at = at.clone();
     canvas(
-        move |inside, _, _| at.set(outer(inside, border)),
+        move |inside, _, _| at.set(inside.dilate(border)),
         |_, _, _, _| {},
     )
     .absolute()
     .top_0()
     .left_0()
     .size_full()
-}
-
-/// The whole of a box whose border, `border` wide, goes around `inside`. What lies over a parent
-/// lies within its border, so that is all [`noted`] is told.
-pub(crate) fn outer(inside: Bounds<Pixels>, border: Pixels) -> Bounds<Pixels> {
-    inside.dilate(border)
 }
 
 /// The left edge of a menu `width` wide over `button`: the button's own, or as far left as the

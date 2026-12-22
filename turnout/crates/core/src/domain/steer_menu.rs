@@ -77,7 +77,7 @@ pub enum Key {
 pub enum Pressed {
     /// Nothing more: the highlight moved, a submenu opened or shut, or there was nothing to do.
     Done,
-    /// Pick what is here.
+    /// Pick what is here; a row of a submenu is one of [`SteerMenu::keys_in`].
     Pick(At),
     /// Shut the whole menu.
     Shut,
@@ -112,7 +112,8 @@ pub struct SteerMenu {
     pub told: Option<Mode>,
     /// When `sub` last changed, or the pointer changed `told`: the last few times, latest last.
     changes: Vec<u64>,
-    /// The submenu a key asked for too soon (or none), and the row in it to highlight.
+    /// The submenu a key asked for too soon (or none), and the row in it to highlight. The keys
+    /// after it are in there already.
     next: Option<(Option<Sub>, Option<usize>)>,
 }
 
@@ -182,6 +183,12 @@ impl SteerMenu {
         self.changes.push(now_ms);
         let old = self.changes.len().saturating_sub(CHANGES_A_SECOND);
         self.changes.drain(..old);
+    }
+
+    /// The submenu the keys are in: the one that shows, or the one a key asked for too soon.
+    pub fn keys_in(&self) -> Option<&Sub> {
+        let next = self.next.as_ref().map(|(sub, _)| sub);
+        next.unwrap_or(&self.sub).as_ref()
     }
 
     /// How long until the submenu a key asked for too soon may show, if one waits.
@@ -270,7 +277,7 @@ impl SteerMenu {
     /// The list under the modes was turned by the wheel, from under `spot`: it and the submenu
     /// beside it are gone from there.
     pub fn wheeled(&mut self, spot: Spot, now_ms: u64) {
-        self.at = Some(At::Main(spot));
+        self.point(At::Main(spot));
         if self.sub.take().is_some() {
             self.changed(now_ms);
         }
@@ -285,10 +292,12 @@ impl SteerMenu {
         now_ms: u64,
         sub: &dyn Fn(&Sub) -> (usize, Option<usize>),
     ) -> Pressed {
-        // One that is only still there because it waits to shut counts as shut.
+        // One that waits to open counts as open, and one that waits to shut as shut: however fast
+        // they are pressed, keys do what they do at an easy pace.
         let shows = self.sub.clone();
-        if self.next.take().is_some() {
-            self.sub = None;
+        if let Some((sub, at)) = self.next.take() {
+            self.sub = sub;
+            self.at = at.map(At::Sub).or(self.at.take());
         }
         let pressed = self.press_now(key, mode, sub);
         let (to, at) = (std::mem::replace(&mut self.sub, shows), self.at.clone());
@@ -410,7 +419,7 @@ fn beside(mode: Mode, right: bool) -> Mode {
 }
 
 /// Which rows of a list show, when there are more of them than room. It moves by whole rows, so
-/// none is ever cut.
+/// none is ever cut at its top.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Roll {
     /// The first row that shows, and how many do, of how many.
@@ -463,6 +472,11 @@ impl Roll {
             .saturating_add_signed(whole as isize)
             .min(self.last_top());
         self.top as isize - was as isize
+    }
+
+    /// Whether there are rows below the ones that show.
+    pub fn goes_on(&self) -> bool {
+        self.top < self.last_top()
     }
 
     /// How far the list is turned (0 to 1) and the share of it that shows, for the mark that
@@ -535,7 +549,8 @@ pub fn words(mode: Mode, pick: &Pick, effort: Effort, provider: impl Fn(&str) ->
     }
 }
 
-/// The whole truth behind the button, for its tooltip.
+/// The whole truth behind the button, for its tooltip. In two lines it breaks between two parts,
+/// the dot going with the second.
 pub fn tip(
     mode: Mode,
     pick: &Pick,
@@ -551,7 +566,7 @@ pub fn tip(
         }
     };
     format!(
-        "{model} \u{b7} {} \u{b7} Effort: {} \u{b7} Helpers: {}",
+        "{model} \u{b7}\u{a0}{} \u{b7}\u{a0}Effort:\u{a0}{} \u{b7}\u{a0}Helpers:\u{a0}{}",
         mode.label(),
         effort.label(),
         if helpers { "on" } else { "off" }
@@ -830,6 +845,65 @@ mod tests {
         assert_eq!(m.due_in(1030), None, "the pointer went into it: it stays");
     }
 
+    /// However fast they are pressed, keys pick and leave behind what they do at an easy pace.
+    #[test]
+    fn fast_keys_do_what_slow_ones_do() {
+        const KEYS: [Key; 8] = [
+            Key::Right,
+            Key::Down,
+            Key::Enter,
+            Key::Left,
+            Key::Up,
+            Key::Esc,
+            Key::Right,
+            Key::Down,
+        ];
+        let run = |keys: &[Key], every: u64| {
+            let (mut m, mut did) = (menu().on(claude()), Vec::new());
+            for (now, key) in (0..).step_by(every as usize).zip(keys) {
+                if m.due_in(now) == Some(0) {
+                    m.catch_up(now);
+                }
+                let pressed = m.press(*key, Mode::Edit, now, &sub);
+                did.push((pressed.clone(), m.keys_in().cloned()));
+                if pressed == Pressed::Shut {
+                    break;
+                }
+            }
+            m.catch_up(1_000_000);
+            (did, m.at, m.sub, m.told)
+        };
+        // As the test round had it: a model or an effort was meant, and the row behind was hit.
+        let reported = [
+            Key::Right,
+            Key::Left,
+            Key::Down,
+            Key::Right,
+            Key::Left,
+            Key::Down,
+            Key::Right,
+            Key::Down,
+            Key::Enter,
+        ];
+        let (did, ..) = run(&reported, 60);
+        let effort = (Pressed::Pick(At::Sub(2)), Some(Sub::Efforts));
+        assert_eq!(did.last(), Some(&effort));
+        // And a lot of others, each a different walk over the keys.
+        for seed in 0_usize..3000 {
+            let mut at = seed;
+            let keys: Vec<Key> = (0..14)
+                .map(|i| {
+                    at = at.wrapping_mul(1_103_515_245).wrapping_add(12_345 + i);
+                    KEYS[(at >> 16) % KEYS.len()]
+                })
+                .collect();
+            let slow = run(&keys, 2000);
+            for every in [10, 60, 120, 240] {
+                assert_eq!(run(&keys, every), slow, "{keys:?} every {every} ms");
+            }
+        }
+    }
+
     /// However fast keys are pressed, alone or with the pointer moving, a submenu comes and goes
     /// no more than twice in a second.
     #[test]
@@ -898,7 +972,9 @@ mod tests {
         assert_eq!(r.turn(-3.0), 0, "at the top already");
         assert_eq!(r.turn(0.6), 0);
         assert_eq!(r.turn(0.6), 1, "a touchpad's small moves add up");
+        assert!(r.goes_on());
         assert_eq!(r.turn(5.0), 3);
+        assert!(!r.goes_on());
         assert_eq!((r.turn(3.0), r.mark()), (0, Some((1.0, 8.0 / 12.0))));
     }
 
@@ -950,7 +1026,7 @@ mod tests {
     fn the_tooltip_tells_all_of_it() {
         assert_eq!(
             tip(Mode::Ask, &Pick::Auto, Effort::Default, true, name),
-            "Auto model, picked for each turn \u{b7} Ask \u{b7} Effort: Default \u{b7} Helpers: on"
+            "Auto model, picked for each turn \u{b7}\u{a0}Ask \u{b7}\u{a0}Effort:\u{a0}Default \u{b7}\u{a0}Helpers:\u{a0}on"
         );
         let one = Pick::Model {
             provider: "codex".into(),
@@ -958,7 +1034,7 @@ mod tests {
         };
         assert_eq!(
             tip(Mode::Auto, &one, Effort::High, false, name),
-            "gpt-5-codex from CODEX \u{b7} Full auto \u{b7} Effort: High \u{b7} Helpers: off"
+            "gpt-5-codex from CODEX \u{b7}\u{a0}Full auto \u{b7}\u{a0}Effort:\u{a0}High \u{b7}\u{a0}Helpers:\u{a0}off"
         );
     }
 }

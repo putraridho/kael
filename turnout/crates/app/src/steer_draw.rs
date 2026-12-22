@@ -26,7 +26,7 @@ use crate::window::{Centre, Workspace};
 const WIDTH: f32 = 284.0;
 
 /// The width of a provider's models, whose names run long.
-const MODELS_WIDTH: f32 = 380.0;
+const MODELS_WIDTH: f32 = 420.0;
 
 /// A submenu's least width. Where the window leaves less than that beside the menu, it lies over
 /// the menu's right part, which leaves the rows' names in sight.
@@ -143,18 +143,18 @@ fn edge(t: Type) -> Pixels {
     BORDER + t.len(4.0).round()
 }
 
-/// A row with the highlight on it: filled, as in Turnout's other menus. While a submenu shows,
-/// its row is filled as well, and an outline tells the two apart.
-fn highlit(row: Stateful<Div>, open: &SteerMenu) -> Stateful<Div> {
-    row.bg(Palette::menu_row()).when(open.sub.is_some(), |d| {
-        d.border_color(Palette::menu_row_line())
-    })
+/// A row with the highlight on it: filled, as in Turnout's other menus. The row whose submenu
+/// shows is filled as well, so an outline marks a highlight that is anywhere else meanwhile.
+fn highlit(row: Stateful<Div>, open: &SteerMenu, at: &At) -> Stateful<Div> {
+    let owner = open.sub.as_ref().map(|sub| At::Main(sub.row()));
+    let apart = owner.is_some_and(|owner| owner != *at);
+    row.bg(Palette::menu_row())
+        .when(apart, |d| d.border_color(Palette::menu_row_line()))
 }
 
-/// `list`, the rows of `roll` that show, with a thin mark in the panel's edge telling how far
-/// it's turned when there are more.
-fn rolled(list: Div, roll: Roll, t: Type) -> Div {
-    let tall = row_height(t) * roll.shown as f32;
+/// `list`, the rows of `roll` that show in `tall`, with a thin mark in the panel's edge telling
+/// how far it's turned when there are more.
+fn rolled(list: Div, roll: Roll, tall: Pixels, t: Type) -> Div {
     list.relative()
         .flex()
         .flex_col()
@@ -229,7 +229,10 @@ impl Workspace {
             Some(p) => icon::provider(p, t.icon(), color).into_any_element(),
         };
         let tail = Icon::ChevronDown.view(t.small(), if amber { color } else { Palette::muted() });
-        Self::trigger_box("steer", self.steering().is_some(), t)
+        let open = self.steering().is_some();
+        Self::trigger_box("steer", open, t)
+            // On the message box the usual fill of an open button is fainter than the pointer's.
+            .when(open, |d| d.bg(Palette::hover()))
             .max_w_full()
             .overflow_hidden()
             .text_color(color)
@@ -340,10 +343,12 @@ impl Workspace {
         Some(deferred(div().absolute().child(both)).with_priority(1))
     }
 
-    /// Fits a list to its room, and returns how many of its rows show.
+    /// Fits a list to its room, with row `see` in it when a key went there, and returns how many
+    /// of its rows show.
     fn steer_fit(&self, roll: &Cell<Roll>, room: usize, count: usize, see: Option<usize>) -> usize {
         let mut fitted = roll.get();
         let held = self.steer_view.moved.is_some_and(|(_, held)| held);
+        let see = see.filter(|_| !self.steer_view.pointed);
         fitted.fit(room, count, see, held);
         roll.set(fitted);
         fitted.shown
@@ -456,25 +461,26 @@ impl Workspace {
         let roll = self.steer_view.rows_roll.get();
         // The room of both hairlines, also when the rows they go with don't show, so the menu
         // is as tall wherever its list is.
-        let mut list = div().h(row_height(t) * roll.shown as f32 + px(DIVIDER) * 2.0);
+        let tall = row_height(t) * roll.shown as f32;
+        let mut list = div().h(tall + px(DIVIDER) * 2.0);
         for spot in open.rows.iter().skip(roll.top).take(roll.shown) {
             if matches!(spot, Spot::Effort | Spot::Attach) {
                 list = list.child(divider());
             }
-            let leads = open.leads_to(spot);
+            let (leads, at) = (open.leads_to(spot), At::Main(spot.clone()));
             let row = self
                 .steer_row(spot, t)
                 .when(leads, |d| {
                     d.bg(Palette::menu_row())
                         .child(noted(&self.steer_view.row, BORDER))
                 })
-                .when(open.lit(spot), |d| highlit(d, open));
-            list = list.child(self.steers(row, At::Main(spot.clone()), t, cx));
+                .when(open.lit(spot), |d| highlit(d, open, &at));
+            list = list.child(self.steers(row, at, t, cx));
         }
         self.steer_panel("steer-panel", t, cx)
             .child(self.steer_modes(open, t, cx))
             .child(divider())
-            .child(rolled(list, roll, t))
+            .child(rolled(list, roll, tall, t))
     }
 
     /// What the row for `spot` is called.
@@ -567,7 +573,9 @@ impl Workspace {
             };
             let hint = hint.map(|hint| (hint.into(), Palette::muted()));
             let row = line(("steer-sub-row", i), None, name, hint, end, t)
-                .when(open.at == Some(At::Sub(i)), |d| highlit(d, open));
+                .when(open.at == Some(At::Sub(i)), |d| {
+                    highlit(d, open, &At::Sub(i))
+                });
             self.steers(row, At::Sub(i), t, cx)
         };
         let id = match sub {
@@ -611,24 +619,27 @@ impl Workspace {
         let names = shortened(&names, |i, text| {
             wide(text, t.body(), window) <= if on == Some(i + 1) { ticked } else { free }
         });
+        // Where less than a row is missing, it's as tall as the menu. The rows stay level with
+        // the menu's: as much of the next one as fits shows that the list goes on.
+        let rows = row_height(t) * shown as f32;
+        let short = Some(tall - around - rows);
+        let short = short.filter(|short| *short > px(0.0) && *short < row_height(t));
+        let rows = rows + short.unwrap_or_default();
         let models: Vec<_> = (1..)
             .zip(names)
             .skip(roll.top)
-            .take(shown)
+            .take(shown + usize::from(short.is_some() && roll.goes_on()))
             .map(|(i, name)| row(i, name.into(), None, cx))
             .collect();
-        // Where less than a row is missing, it's as tall as the menu.
-        let short = tall - around - row_height(t) * shown as f32;
+        // The mark is beside what is cut off here, not in it.
+        let list = div().flex().flex_col().h(rows).overflow_hidden();
+        let list = rolled(div().child(list.children(models)), roll, rows, t);
         let any = row(0, "Any model".into(), Some("Kael picks"), cx);
         let panel = self
             .steer_panel("steer-sub-panel", t, cx)
             .w(width)
-            .when(short > px(0.0) && short < row_height(t), |d| d.h(tall))
             .child(any)
-            .when(count > 1, |d| {
-                d.child(divider())
-                    .child(rolled(div().children(models), roll, t))
-            })
+            .when(count > 1, |d| d.child(divider()).child(list))
             .children(why.map(|why| {
                 div().flex_none().child(divider()).child(
                     div()
@@ -679,7 +690,7 @@ mod tests {
                     origin: menu.origin + point(edge(t) + BORDER, over + BORDER),
                     size: size(px(200.0), row_height(t) - BORDER * 2.0),
                 };
-                let row = floating::outer(inside, BORDER);
+                let row = inside.dilate(BORDER);
                 assert_eq!(row.top(), menu.top() + over);
                 for models in 1..=rows + 1 {
                     let tops: Vec<Pixels> = model_tops(models + 1, t).collect();
