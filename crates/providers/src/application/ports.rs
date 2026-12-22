@@ -1,5 +1,5 @@
 //! The doors the provider use cases have to the machine: the provider probes, the probe cache,
-//! the saved plan readings, Codex's own plan reading, DeepSeek's balance, and the settings,
+//! the saved plan readings, Codex's own plan reading, prepaid account balances, and the settings,
 //! clock and state directory they need.
 //!
 //! The adapter is `providers::infrastructure::probe_facts::SystemProbes`; the composition
@@ -88,8 +88,9 @@ pub trait ProviderHost: ReadinessHost {
         let fut = self.fetch_gemini_plan();
         Box::pin(async move { fut.await.map(|p| (p, false)) })
     }
-    /// DeepSeek's remaining balance and whether the account can still pay; `None` on any failure.
-    fn fetch_credit(&self, key: String) -> BoxFuture<Option<Credit>>;
+    /// Remaining balance for a prepaid provider (`DeepSeek`, `Oathbreaker`, `NanoGpt`) and whether
+    /// the account can still pay; `None` on any failure (including HTTP 401 on an invalid key).
+    fn fetch_credit(&self, provider: ProviderId, key: String) -> BoxFuture<Option<Credit>>;
     /// A short label for `PLANS` when `provider` is routed through a custom controller (such as
     /// `"jitera"` for Jitera AI Controller) instead of its native subscription.
     fn plan_label(&self, _provider: ProviderId) -> Option<String> {

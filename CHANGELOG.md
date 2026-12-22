@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Oathbreaker and NanoGPT now show live account credit and skip empty or unverified keys.** Kael queries `GET https://oathbreaker.ai/v1/account/balance` (with `OATHBREAKER_API_KEY`) and `POST https://nano-gpt.com/api/check-balance` (with `NANOGPT_API_KEY`) at startup, after turns on those hosts, and on `/providers refresh`, displaying the available USD balance in `PLANS` and `/status` instead of a static `pay per token` label. Accounts with no spendable credit or a rejected key are left out of routing until topped up or fixed.
+
 ## 1.66.2
 
 Antigravity mid-turn usage-limit failover and Oathbreaker tool-rejection failover.

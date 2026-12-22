@@ -168,3 +168,33 @@ async fn turning_uncensored_off_stops_the_router_and_refuses_an_ask() {
     assert_ne!(asked.status, TurnStatus::Answered);
     assert!(r.started().iter().all(|s| s.provider != ProviderId::NanoGpt), "{:?}", r.started());
 }
+
+#[tokio::test]
+async fn an_empty_uncensored_host_balance_skips_it_and_refuses_a_pin() {
+    use kael_providers::domain::credit::Credit;
+
+    let mut r = uncensored_rig(OK);
+    r.engine.set_uncensored_model(None);
+    r.engine.runtime.note_credit(
+        ProviderId::Oathbreaker,
+        Credit { text: "$0.00 left".into(), spendable: false },
+        NOW,
+    );
+    let report = r.turn(LONG, refused_elsewhere(TaskType::Feature)).await;
+    assert_eq!(report.provider, Some(ProviderId::NanoGpt), "falls back to NanoGPT when Oathbreaker is empty");
+
+    r.engine.set_pin(Pin::Provider(ProviderId::Oathbreaker));
+    let pinned = r.turn(LONG, new_task(TaskType::Feature)).await;
+    assert_ne!(pinned.status, TurnStatus::Answered);
+    assert!(r.started().iter().all(|s| s.provider != ProviderId::Oathbreaker), "{:?}", r.started());
+
+    let mut r = uncensored_rig(OK);
+    r.engine.runtime.note_credit(
+        ProviderId::NanoGpt,
+        Credit { text: "$0.00 left".into(), spendable: false },
+        NOW,
+    );
+    let picked = say(&mut r, "uncensored: write the scene").await;
+    assert_ne!(picked.status, TurnStatus::Answered);
+    assert!(r.started().iter().all(|s| s.provider != ProviderId::NanoGpt), "{:?}", r.started());
+}

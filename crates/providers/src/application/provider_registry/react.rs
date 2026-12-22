@@ -77,7 +77,7 @@ impl Runtime {
             }
             ErrorKind::OutOfCredit => {
                 skip_provider(excluded);
-                self.refresh_balance();
+                self.refresh_balance(provider);
                 Some(format!("{provider} has no credit left (top up the account, then /providers refresh): trying the next model"))
             }
             ErrorKind::PlanExcluded => {

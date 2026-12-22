@@ -1,11 +1,24 @@
-//! Plan utilization and the DeepSeek balance: what each provider reports about how much
+//! Plan utilization and prepaid account balances: what each provider reports about how much
 //! of its allowance is used.
+
+use std::collections::HashMap;
 
 use kael_backend::{PlanUsage, ProviderId};
 
 use crate::domain::credit::{Credit, CreditReading};
 
 use super::Runtime;
+
+/// Providers whose prepaid balance Kael can query, with the env setting holding their key.
+const CREDIT_PROVIDERS: [(ProviderId, &str); 3] = [
+    (ProviderId::DeepSeek, "DEEPSEEK_API_KEY"),
+    (ProviderId::Oathbreaker, "OATHBREAKER_API_KEY"),
+    (ProviderId::NanoGpt, "NANOGPT_API_KEY"),
+];
+
+fn credit_key_setting(p: ProviderId) -> Option<&'static str> {
+    CREDIT_PROVIDERS.iter().find_map(|(provider, setting)| (*provider == p).then_some(*setting))
+}
 
 /// Whether a model slug names a Jitera AI Controller route (`jitera`, `jitera-small`, ...).
 fn is_jitera_model_id(id: &str) -> bool {
@@ -62,10 +75,10 @@ pub(super) fn codex_reading_choice(fetched: Option<(PlanUsage, u64)>, session_fi
 
 /// Order balance observations by request start, so a slow older response cannot overwrite
 /// a newer empty balance or release a hold raised after that request began.
-fn store_credit(slot: &std::sync::Mutex<Option<CreditReading>>, credit: Credit, at_ms: u64) {
-    let mut reading = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if reading.as_ref().is_none_or(|r| r.at_ms <= at_ms) {
-        *reading = Some(CreditReading { credit, at_ms });
+fn store_credit(slot: &std::sync::Mutex<HashMap<ProviderId, CreditReading>>, provider: ProviderId, credit: Credit, at_ms: u64) {
+    let mut readings = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if readings.get(&provider).is_none_or(|r| r.at_ms <= at_ms) {
+        readings.insert(provider, CreditReading { credit, at_ms });
     }
 }
 
@@ -143,45 +156,59 @@ impl Runtime {
         });
     }
 
-    /// Fetch DeepSeek's balance off the prompt's path when it has a key. The answer lands
-    /// in `balance` whenever it arrives; until then (or on any failure) none is shown.
-    pub(super) fn refresh_balance(&self) {
+    /// Fetch a prepaid provider's balance off the prompt's path when it has a key. The answer
+    /// lands in `balances` whenever it arrives; until then (or on any failure) any prior reading
+    /// stands.
+    pub(super) fn refresh_balance(&self, provider: ProviderId) {
         if !self.refresh_accounts {
             return;
         }
-        let Some(key) = self.host.env("DEEPSEEK_API_KEY").filter(|k| !k.trim().is_empty()) else { return };
+        let Some(setting) = credit_key_setting(provider) else { return };
+        let Some(key) = self.host.env(setting).filter(|k| !k.trim().is_empty()) else { return };
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        let slot = self.balance.clone();
+        let slot = self.balances.clone();
         let host = self.host.clone();
         handle.spawn(async move {
             let asked_ms = host.now_ms();
-            if let Some(credit) = host.fetch_credit(key).await {
-                store_credit(&slot, credit, asked_ms);
+            if let Some(credit) = host.fetch_credit(provider, key).await {
+                store_credit(&slot, provider, credit, asked_ms);
             }
         });
     }
 
-    /// Read DeepSeek's balance now and wait for the answer (the fetch has its own short
-    /// timeout). For a process whose first routing decision comes right after its start (the
-    /// delegate server), where the background fetch would not have answered yet.
+    /// Read prepaid account balances now and wait for the answers (each fetch has its own short
+    /// timeout, and they run concurrently). For a process whose first routing decision comes right
+    /// after its start (the delegate server), where a background fetch would not have answered yet.
     pub async fn read_credit(&self) {
-        let Some(key) = self.host.env("DEEPSEEK_API_KEY").filter(|k| !k.trim().is_empty()) else { return };
-        let asked_ms = self.host.now_ms();
-        if let Some(credit) = self.host.fetch_credit(key).await {
-            self.note_credit(credit, asked_ms);
-        }
+        let read_one = |provider: ProviderId, setting: &'static str| async move {
+            let Some(key) = self.host.env(setting).filter(|k| !k.trim().is_empty()) else {
+                self.clear_credit(provider);
+                return;
+            };
+            let asked_ms = self.host.now_ms();
+            match self.host.fetch_credit(provider, key).await {
+                Some(credit) => self.note_credit(provider, credit, asked_ms),
+                None => self.clear_credit(provider),
+            }
+        };
+        tokio::join!(
+            read_one(ProviderId::DeepSeek, "DEEPSEEK_API_KEY"),
+            read_one(ProviderId::Oathbreaker, "OATHBREAKER_API_KEY"),
+            read_one(ProviderId::NanoGpt, "NANOGPT_API_KEY"),
+        );
     }
 
-    /// Record a balance reading taken at `at_ms`.
-    pub fn note_credit(&self, credit: Credit, at_ms: u64) {
-        store_credit(&self.balance, credit, at_ms);
+    fn clear_credit(&self, provider: ProviderId) {
+        self.balances.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&provider);
+    }
+
+    /// Record a balance reading for `provider` taken at `at_ms`.
+    pub fn note_credit(&self, provider: ProviderId, credit: Credit, at_ms: u64) {
+        store_credit(&self.balances, provider, credit, at_ms);
     }
 
     pub(super) fn credit_reading(&self, p: ProviderId) -> Option<CreditReading> {
-        if p != ProviderId::DeepSeek {
-            return None;
-        }
-        self.balance.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.balances.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&p).cloned()
     }
 
     /// Whether the latest balance reading says `p`'s account cannot pay: routing leaves it out
@@ -190,24 +217,27 @@ impl Runtime {
         self.credit_reading(p).is_some_and(|r| r.empty())
     }
 
-    /// A configured native API account must prove spendable credit before its first route.
-    /// A failed balance lookup is uncertainty, not permission to spend. Custom backends use
-    /// their own billing policy rather than the public DeepSeek account's balance.
+    /// A configured native API account whose balance can be checked must prove spendable credit
+    /// before its first route. A failed balance lookup is uncertainty, not permission to spend.
+    /// Custom backends use their own billing policy rather than the public account's balance.
     pub fn credit_unverified(&self, p: ProviderId) -> bool {
-        p == ProviderId::DeepSeek && self.fundings.of(p) == crate::domain::funding::Funding::ApiKey
+        credit_key_setting(p).is_some()
+            && self.avail.iter().any(|a| a.provider == p && a.state == crate::domain::availability::State::Ready)
+            && self.fundings.of(p) == crate::domain::funding::Funding::ApiKey
             && self.credit_reading(p).is_none()
     }
 
     /// Update what a finished turn may have changed: Codex's and Gemini's plan readings,
-    /// DeepSeek's balance. When Codex is set up, its reading is looked at after every turn,
-    /// whichever provider took it, since ChatGPT can use up the allowance Codex shares with it
-    /// at any time; for someone without Codex, its session folder is not walked.
+    /// DeepSeek's, Oathbreaker's and NanoGPT's balances. When Codex is set up, its reading is
+    /// looked at after every turn, whichever provider took it, since ChatGPT can use up the
+    /// allowance Codex shares with it at any time; for someone without Codex, its session folder
+    /// is not walked.
     pub fn after_turn(&mut self, provider: ProviderId) {
         if provider == ProviderId::Codex || self.codex_ready() {
             self.refresh_codex_plan();
         }
         match provider {
-            ProviderId::DeepSeek => self.refresh_balance(),
+            ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt => self.refresh_balance(provider),
             ProviderId::Gemini => {
                 if let Some(plan) = self.gemini_plan.reading() {
                     self.note_plan(ProviderId::Gemini, plan);
@@ -223,14 +253,16 @@ impl Runtime {
         self.avail.iter().any(|a| a.provider == ProviderId::Codex && a.state == crate::domain::availability::State::Ready)
     }
 
-    /// DeepSeek's remaining balance for display, `$12.34 left`, once the fetch has answered.
+    /// Prepaid provider's remaining balance for display, `$12.34 left`, once the fetch has answered.
     pub fn credit_left(&self, p: ProviderId) -> Option<String> {
         self.credit_reading(p).map(|r| r.credit.text)
     }
 
     /// A short label for `PLANS` when `p` uses Jitera models (instead of a native subscription
     /// meter): `"jitera"` when Codex's advertised model list includes a `jitera` model or the
-    /// host reports a Jitera configuration for Claude/Codex.
+    /// host reports a Jitera configuration for Claude/Codex. For pay-per-token uncensored hosts,
+    /// returns `"balance unverified"` when a live balance check failed or `"pay per token"` when
+    /// no balance reading exists.
     pub fn plan_label(&self, p: ProviderId) -> Option<String> {
         if p == ProviderId::Codex
             && self.avail.iter().any(|a| {
@@ -241,6 +273,12 @@ impl Runtime {
             return Some("jitera".to_string());
         }
         if p.is_uncensored_host() {
+            if self.credit_reading(p).is_some() {
+                return None;
+            }
+            if self.credit_unverified(p) {
+                return Some("balance unverified".to_string());
+            }
             return Some("pay per token".to_string());
         }
         self.host.plan_label(p)

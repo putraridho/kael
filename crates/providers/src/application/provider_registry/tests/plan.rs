@@ -53,6 +53,32 @@ fn fixture_turns_keep_supplied_account_readings() {
     }
 
     #[test]
+    fn uncensored_host_plan_labels_defer_to_credit_and_mark_unverified_keys() {
+        use crate::domain::credit::Credit;
+        use crate::domain::funding::{Funding, Fundings};
+
+        let mut rt = Runtime::for_tests(vec![
+            availability(ProviderId::Oathbreaker, State::Ready),
+            availability(ProviderId::NanoGpt, State::Ready),
+        ]);
+        assert_eq!(rt.plan_label(ProviderId::Oathbreaker).as_deref(), Some("pay per token"));
+        assert_eq!(rt.plan_label(ProviderId::NanoGpt).as_deref(), Some("pay per token"));
+
+        rt.fundings = Fundings::default()
+            .with(ProviderId::Oathbreaker, Funding::ApiKey)
+            .with(ProviderId::NanoGpt, Funding::ApiKey);
+        assert_eq!(rt.plan_label(ProviderId::Oathbreaker).as_deref(), Some("balance unverified"));
+        assert_eq!(rt.plan_label(ProviderId::NanoGpt).as_deref(), Some("balance unverified"));
+
+        rt.note_credit(ProviderId::Oathbreaker, Credit { text: "$14.66 left".into(), spendable: true }, NOW);
+        rt.note_credit(ProviderId::NanoGpt, Credit { text: "$129.46 left".into(), spendable: true }, NOW);
+        assert_eq!(rt.plan_label(ProviderId::Oathbreaker), None);
+        assert_eq!(rt.plan_label(ProviderId::NanoGpt), None);
+        assert_eq!(rt.credit_left(ProviderId::Oathbreaker).as_deref(), Some("$14.66 left"));
+        assert_eq!(rt.credit_left(ProviderId::NanoGpt).as_deref(), Some("$129.46 left"));
+    }
+
+    #[test]
     fn new_readings_are_saved_and_a_restart_loads_them() {
         let dir = std::env::temp_dir().join(format!("jev-plan-rt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
