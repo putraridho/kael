@@ -191,6 +191,112 @@ impl Workspace {
             .child(self.composer_dock(t, cx))
     }
 
+    /// What the AI is doing now, or how the newest turn ended, on one line just above the
+    /// message box, so it's in view however far up the person has scrolled (see
+    /// `crate::status`). Nothing before the first turn. While the person is scrolled up it
+    /// offers a way back to the newest text.
+    pub(crate) fn status_line(&self, t: Type, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        use crate::status::{status, Tone, Waiting};
+        let turn = self.session.turns.last()?;
+        let waiting = if self.session.approval.is_some() {
+            Waiting::Approval
+        } else if self.session.questions.is_some() {
+            Waiting::Question
+        } else {
+            Waiting::Nothing
+        };
+        let st = status(turn, waiting);
+        let color: Hsla = match st.tone {
+            Tone::Busy => Palette::text().into(),
+            Tone::Needs => Palette::needs().into(),
+            Tone::Done | Tone::Stopped => Palette::muted().into(),
+            Tone::Failed => Palette::failed().into(),
+        };
+        let mark = match st.tone {
+            Tone::Done => Icon::Done.view(t.icon(), Palette::added()).into_any_element(),
+            Tone::Stopped => Icon::Stop.view(t.icon(), Palette::muted()).into_any_element(),
+            _ => div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(t.icon())
+                .child(crate::ui::dot(Some(color)))
+                .into_any_element(),
+        };
+        let running = turn.end.is_none();
+        let took = match turn.took_ms {
+            Some(took) if !running => Some(took),
+            _ if running && turn.asked_ms > 0 => Some(now_ms().saturating_sub(turn.asked_ms)),
+            _ => None,
+        };
+        let detail = if st.words == "Working" && !st.detail.is_empty() {
+            step_label(&self.session.folder, &st.detail, Palette::text2().into(), t)
+                .into_any_element()
+        } else {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(Palette::muted())
+                .child(st.detail.clone())
+                .into_any_element()
+        };
+        Some(
+            div()
+                .id("turn-status")
+                .flex()
+                .items_center()
+                .gap(t.len(8.0))
+                .min_w_0()
+                .h(t.len(28.0))
+                .px(t.len(4.0))
+                .text_size(t.small())
+                .child(mark)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(match st.tone {
+                            Tone::Needs | Tone::Failed => color,
+                            _ => Palette::text().into(),
+                        })
+                        .child(st.words),
+                )
+                .when(!st.detail.is_empty(), |d| d.child(detail))
+                .when_some(took, |d, took| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .text_color(Palette::muted())
+                            .child(clock(took)),
+                    )
+                })
+                .child(div().flex_1())
+                .when(!self.at_end(), |d| {
+                    d.child(
+                        div()
+                            .id("jump-to-end")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(t.len(4.0))
+                            .cursor_pointer()
+                            .text_color(Palette::text2())
+                            .hover(|s| s.text_color(Palette::text()))
+                            .child("Jump to newest")
+                            .child(Icon::ChevronDown.view(t.icon(), Palette::text2()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.scroll_to_end();
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+
     fn first_run(&self, t: Type) -> Div {
         let mut list = div().flex().flex_col().min_w_0().gap(t.len(6.0));
         for p in &self.providers {

@@ -24,6 +24,7 @@ mod redraw;
 mod session_menu;
 mod sessions;
 mod settings;
+mod status;
 mod switches;
 mod text_check;
 mod theme;

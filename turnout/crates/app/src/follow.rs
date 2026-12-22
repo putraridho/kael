@@ -93,8 +93,7 @@ impl Follow {
     }
 
     /// Whether the person follows the end.
-    #[cfg(test)]
-    fn following(&self) -> bool {
+    pub(crate) fn following(&self) -> bool {
         self.stuck
     }
 }

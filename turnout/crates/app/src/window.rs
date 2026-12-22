@@ -639,6 +639,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the view follows the conversation's end (the person hasn't scrolled up).
+    pub(crate) fn at_end(&self) -> bool {
+        self.follow.following()
+    }
+
     /// Jumps to the end of the conversation, drawing every turn on the way there in full: the
     /// ones near the end may have stood in as empty boxes while the person was further up.
     pub(crate) fn scroll_to_end(&mut self) {
