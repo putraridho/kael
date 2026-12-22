@@ -33,6 +33,8 @@ pub(super) struct Args {
     pub(super) planner: String,
     /// Models no worker may use: what the person ruled out for the planner's turn.
     pub(super) avoid: HashSet<(ProviderId, String)>,
+    /// What the message itself asked not to use, in routing's words.
+    pub(super) asked: Vec<String>,
     /// The conversation the planner belongs to (its saved session's key).
     pub(super) conversation: Option<String>,
     /// Kael calls the planner back when its workers have ended. Holds only through the daemon:
@@ -44,7 +46,7 @@ pub(super) struct Args {
     pub(super) worker: Option<String>,
 }
 
-const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] [--call-back] [--worker <id>] | delegate_mcp --daemon";
+const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--asked <words>,...] [--conversation <key>] [--call-back] [--worker <id>] | delegate_mcp --daemon";
 
 /// `--dir`, `--planner`, `--avoid` and `--conversation` from the command line.
 pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args> {
@@ -58,6 +60,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
             "--daemon" => parsed.daemon = true,
             "--worker" => parsed.worker = Some(it.next().context("--worker needs a value")?).filter(|s| !s.is_empty()),
             "--conversation" => parsed.conversation = Some(it.next().context("--conversation needs a value")?).filter(|s| !s.is_empty()),
+            "--asked" => parsed.asked = it.next().context("--asked needs a value")?.split(',').filter(|w| !w.is_empty()).map(String::from).collect(),
             "--avoid" => {
                 for pair in it.next().context("--avoid needs a value")?.split(',').filter(|p| !p.is_empty()) {
                     let (provider, model) = pair.split_once(':').with_context(|| format!("--avoid takes provider:model, not {pair}"))?;
@@ -99,13 +102,13 @@ impl Hosted for Lazy {
 }
 
 fn plan_of(hello: &Hello) -> Plan {
-    Plan { planner: hello.planner.clone(), avoid: hello.avoided(), look_again: false }
+    Plan { planner: hello.planner.clone(), avoid: hello.avoided(), asked: hello.asked.clone(), look_again: false }
 }
 
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
 /// state directory and the project.
 pub async fn run(policy_for: PolicyFor) -> Result<()> {
-    let Args { dir, planner, avoid, conversation, call_back, daemon, worker } = parse_args(std::env::args().skip(1))?;
+    let Args { dir, planner, avoid, asked, conversation, call_back, daemon, worker } = parse_args(std::env::args().skip(1))?;
     let policy_for = Arc::new(policy_for);
     let state = log::state_dir();
     if daemon {
@@ -121,13 +124,13 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
         let on = daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
         let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
-        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
+        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, asked: asked.clone(), conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
         let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello, false).await };
         if let Some(linked) = linked {
             return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
         }
     }
-    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, look_again: false }), conversation, cell: OnceCell::new(), policy_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
+    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, asked, look_again: false }), conversation, cell: OnceCell::new(), policy_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
     if state.is_some_and(|s| has_leftovers(&s)) {
         warm(&lazy);
     }

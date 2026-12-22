@@ -115,14 +115,15 @@ fn a_message_on_its_own_takes_its_lasting_asks_too() {
 }
 
 #[test]
-fn work_that_goes_on_keeps_what_its_message_ruled_out() {
-    for (message, clause) in [("fix it, don't use codex", "not using codex, as you asked"), ("fix it, avoid gpt-6.1-sol", "not using gpt-6.1-sol, as you asked")] {
+fn work_that_goes_on_keeps_what_its_message_ruled_out_in_the_same_words() {
+    for message in ["fix it, don't use codex", "fix it, avoid gpt-6.1-sol", "fix it, don't use opus", "fix it, only use claude", "only use claude-opus-5-5 here"] {
         let first = RouteIntent::of_message(PromptRoute::read(message));
-        let ruled_out = first.ruled_out_models();
-        assert!(!ruled_out.is_empty(), "{message}");
-        let later = RouteIntent::going_on(&SessionAsks::default(), &ruled_out);
-        assert_eq!(later.ruled_out_models(), ruled_out, "{message}");
-        assert_eq!(later.avoid_clauses(), vec![clause.to_string()]);
+        assert!(first.avoids(), "{message}");
+        let later = RouteIntent::standing(&SessionAsks::default()).avoiding_too(&first.turn_avoids());
+        assert_eq!(later.ruled_out_models(), first.ruled_out_models(), "{message}");
+        assert_eq!((later.avoid_clauses(), later.avoid_summary()), (first.avoid_clauses(), first.avoid_summary()), "{message}");
     }
-    assert!(RouteIntent::going_on(&SessionAsks::default(), &[]).is_empty());
+    let session = RouteIntent::of_message(PromptRoute::read("from now on don't use codex"));
+    assert!(session.avoids() && session.turn_avoids().is_empty(), "the session holds that one itself");
+    assert!(RouteIntent::default().avoiding_too(&["nonsense=".into(), "nobody".into()]).is_empty());
 }

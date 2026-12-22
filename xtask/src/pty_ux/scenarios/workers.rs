@@ -553,10 +553,21 @@ fn a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit(w: &World) -> R {
     p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
     w.let_worker_finish("one")?;
     w.let_worker_finish("two")?;
-    p.expect("finished work is kept, but not merged yet", 40, "what becomes of the work")?;
-    if p.printed().contains("continuing on codex") || p.printed().contains("FAKE CODEX") {
+    p.expect("finished work is kept, but no model can collect it now: claude hit its usage limit", 40, "what becomes of the work, and why")?;
+    if p.printed().contains("continuing on codex") || p.printed().contains("FAKE CODEX") || p.printed().contains("Your own rules") {
         fail!("codex was ruled out:\n{}", p.screen_tail());
     }
+    let mark = p.raw.len();
+    p.send("hello there\r")?;
+    p.expect("FAKE CODEX", 30, "the answer, which the ask was not about")?;
+    p.settle(2.0)?;
+    if p.printed_since(mark).contains("finished work is kept") || p.printed_since(mark).contains("collects the work now") {
+        fail!("that is said once, and nothing is tried meanwhile:\n{}", p.screen_tail());
+    }
+    p.send("/model asks clear\r")?;
+    p.expect("asks dropped", 10, "the ask taken back")?;
+    p.expect("Kael collects the work now", 10, "the work collected at once")?;
+    p.expect("collects their", 20, "by a model that was ruled out before")?;
     quit_with_ctrl_d(&mut p)
 }
 

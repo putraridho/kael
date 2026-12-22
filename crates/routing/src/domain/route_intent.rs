@@ -97,21 +97,21 @@ impl RouteIntent {
         Self { session: session.asks().clone(), ..Self::default() }
     }
 
-    /// A turn that goes on with an earlier message's work: the session's asks, and the models
-    /// that message ruled out ([`RouteIntent::ruled_out_models`]). A provider with none left is
-    /// named as a whole.
-    pub fn going_on(session: &SessionAsks, ruled_out: &[String]) -> Self {
-        let listed: Vec<_> = models().iter().filter(|m| ruled_out.contains(&format!("{}:{}", m.provider, m.id))).collect();
-        let mut avoid: Vec<Avoided> = Vec::new();
-        for m in &listed {
-            let whole = Avoided::Provider(m.provider);
-            let all = models().iter().filter(|other| whole.covers(other.provider, other.id)).all(|other| listed.iter().any(|l| std::ptr::eq(*l, other)));
-            let ask = if all { whole } else { Avoided::Model(m.provider, m.id.to_string()) };
-            if !avoid.iter().any(|a| a.covers(m.provider, m.id)) {
-                avoid.push(ask);
+    /// What this message itself rules out, as words that [`RouteIntent::avoiding_too`] reads
+    /// back: for work it starts that goes on in a later turn.
+    pub fn turn_avoids(&self) -> Vec<String> {
+        self.turn.avoid.iter().map(Avoided::word).collect()
+    }
+
+    /// The same, and what an earlier message ruled out for the work this turn goes on with
+    /// ([`RouteIntent::turn_avoids`]).
+    pub fn avoiding_too(mut self, words: &[String]) -> Self {
+        for avoid in words.iter().filter_map(|w| Avoided::from_word(w)) {
+            if !self.turn.avoid.contains(&avoid) {
+                self.turn.avoid.push(avoid);
             }
         }
-        Self { turn: Asks { want: None, avoid }, ..Self::standing(session) }
+        self
     }
 
     /// A message read on its own, with no session around it (kael-claude's gateway): what it

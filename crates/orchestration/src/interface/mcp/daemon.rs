@@ -73,6 +73,9 @@ pub(super) struct Hello {
     pub(super) planner: String,
     /// `provider:model` pairs no worker may use.
     pub(super) avoid: Vec<String>,
+    /// What the planner's message asked not to use, in routing's words.
+    #[serde(default)]
+    pub(super) asked: Vec<String>,
     pub(super) conversation: Option<String>,
     /// The worker this connection is the messaging tools of; none for the planner.
     #[serde(default, skip_serializing_if = "Option::is_none")]

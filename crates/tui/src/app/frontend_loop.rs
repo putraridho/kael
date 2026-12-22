@@ -219,10 +219,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     task = Some(started);
                 }
             } else if !app.quit_after_turn && app.waiting_since().is_none() && rx.is_empty() {
-                let blocked = idle.as_ref().and_then(|(r, _)| r.engine.call_back_blocked());
+                let blocked = idle.as_ref().and_then(|(r, _)| call_back::blocked(&r.engine, &app));
                 match call_back::next(&mut app, state_dir.as_deref(), blocked) {
                     call_back::Next::Nothing => {}
-                    call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, why), style),
+                    call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, &why), style),
                     call_back::Next::GivenUp(text) => say(&mut screen, &mut app, &text, style),
                     call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
                     call_back::Next::CallBack(open) => {
@@ -352,7 +352,8 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         cut_off = calling_back && quitting && !answered;
                         let collecting = std::mem::take(&mut calling_back);
                         if collecting && !cut_off {
-                            let ended = call_back::call_ended(&mut app, state_dir.as_deref(), answered).filter(|_| !quitting);
+                            let blocked = call_back::blocked(&repl.engine, &app);
+                            let ended = call_back::call_ended(&mut app, state_dir.as_deref(), answered, blocked).filter(|_| !quitting);
                             after.extend(ended.map(|text| Action::Print(said(&text, style))));
                         } else if !cut_off && turn_ran && answered {
                             call_back::person_was_answered(&app, state_dir.as_deref());

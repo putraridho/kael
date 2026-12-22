@@ -76,6 +76,7 @@ impl Engine {
             orch_setup: None,
             calling_back: None,
             waits_for_workers: false,
+            asks_lifted: false,
             swarm_asked: None,
             open_work: None,
             track_changes: true,

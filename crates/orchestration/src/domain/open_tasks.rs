@@ -12,9 +12,9 @@ pub struct OpenTasks {
     pub ended: usize,
     /// The planner that started them, `provider:model`.
     pub planner: String,
-    /// The models (`provider:model`) that the person ruled out in the requests they are for:
-    /// the turn that collects them keeps to that.
-    pub avoid: Vec<String>,
+    /// What the messages they are for asked not to use, in routing's words: the turn that
+    /// collects them keeps to that.
+    pub asked: Vec<String>,
     /// When this was counted, Unix ms.
     pub noted_ms: u64,
     /// The server that runs them: with it gone, so are they.
@@ -29,6 +29,9 @@ impl OpenTasks {
         self.running == 0 && self.ended > 0
     }
 }
+
+/// The message that has a planner collect finished work Kael left.
+pub const COLLECT_BY_HAND: &str = "swarm, collect the finished work";
 
 /// Who collects the finished pieces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,14 +58,14 @@ impl OpenWork {
     /// What the model is told: a `planner` has the tool that collects them.
     pub fn note(&self, planner: bool) -> String {
         let parts: Vec<String> = self.parts.iter().map(|(what, live)| format!("- {what} ({})", if *live { "being worked on" } else { "done, not merged yet" })).collect();
-        const LATER: &str = "sending \"swarm, collect the finished work\" merges it.";
+        let later = format!("sending \"{COLLECT_BY_HAND}\" merges it.");
         let then = match (planner, self.collects) {
             (true, _) => "`wait` collects the ones that are done. Do not hand them out again.".to_string(),
             (false, Collects::Here) => "Kael merges them by itself once all are done and no turn runs. Do not do them again and do not wait for them.".to_string(),
             (false, Collects::InTheTerminal) => format!(
-                "Kael merges them once this conversation is open in its terminal again. Do not do them again and do not wait for them. If the user asks about them, say so, or that {LATER}"
+                "Kael merges them once this conversation is open in its terminal again. Do not do them again and do not wait for them. If the user asks about them, say so, or that {later}"
             ),
-            (false, Collects::Nobody) => format!("Kael could not collect them and has stopped trying. Do not do them again. If the user asks about them, say that the work is kept, and that {LATER}"),
+            (false, Collects::Nobody) => format!("Kael could not collect them and has stopped trying. Do not do them again. If the user asks about them, say that the work is kept, and that {later}"),
         };
         format!("[workers] Workers have these pieces of an earlier request, in worktrees of their own:\n{}\n{then}", parts.join("\n"))
     }
@@ -87,7 +90,7 @@ mod tests {
 
     #[test]
     fn the_planner_is_called_back_once_everything_ended() {
-        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, avoid: Vec::new(), cut_off: false };
+        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, asked: Vec::new(), cut_off: false };
         assert!(tasks(0, 2).ready());
         assert!(!tasks(1, 2).ready() && !tasks(0, 0).ready());
     }

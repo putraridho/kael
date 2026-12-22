@@ -1,7 +1,7 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
-use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
+use kael_orchestration::domain::open_tasks::{COLLECT_BY_HAND, Collects, OpenTasks, OpenWork};
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file;
 use kael_session::domain::turn_record::CALL_BACK_LABEL;
@@ -23,6 +23,11 @@ impl Repl {
         }
         let typed = self.take_attachments(text);
         self.engine.read_prompt_route(&typed);
+        if typed.trim().eq_ignore_ascii_case(COLLECT_BY_HAND) {
+            if let Some((.., asked)) = self.work_asks() {
+                self.engine.go_on_with(&asked);
+            }
+        }
         self.engine.name_from_first_message(&typed);
         let sent = self.with_carry(&typed);
         let before = self.engine.pin().clone();
@@ -85,7 +90,7 @@ impl Repl {
         let ask = format!("{COLLECT_PROMPT}{}", if open.cut_off { CUT_OFF } else { "" });
         let prompt = if fresh { self.with_carry(&ask) } else { ask };
         let waiting = std::mem::take(&mut self.carry);
-        self.engine.call_planner_back(&open.planner, &open.avoid);
+        self.engine.call_planner_back(&open.planner, &open.asked);
         let flow = self.run_recorded(&prompt, CALL_BACK_LABEL, io).await;
         self.engine.planner_called();
         let told = fresh && !self.is_fresh();
@@ -127,6 +132,23 @@ impl Repl {
             };
             OpenWork { parts, collects }
         })
+    }
+
+    /// The pieces that workers have or have done, and what the message they are for asked not to
+    /// use, unless that was taken back.
+    fn work_asks(&self) -> Option<(std::path::PathBuf, String, Vec<String>)> {
+        let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
+        let asked = worker_tasks_file::open_tasks(&state, &conversation)?.asked;
+        (!asked.is_empty() && !self.engine.asks_lifted()).then_some((state, conversation, asked))
+    }
+
+    /// `/model asks clear`: drop also what an earlier message asked for work that is still open,
+    /// which can be collected at once then. `false` when there is no such ask.
+    pub(super) fn clear_work_asks(&mut self) -> bool {
+        let Some((state, conversation, _)) = self.work_asks() else { return false };
+        self.engine.clear_session_asks();
+        worker_tasks_file::allow_again(&state, &conversation);
+        true
     }
 
     /// Whether the session's last turn ended in an answer.

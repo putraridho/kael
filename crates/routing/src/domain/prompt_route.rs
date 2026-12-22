@@ -46,6 +46,29 @@ impl Avoided {
         }
     }
 
+    /// As one word without a comma: `codex`, `codex:gpt-6.1-sol`, `family=opus`, `only=claude`.
+    pub(crate) fn word(&self) -> String {
+        match self {
+            Self::Provider(p) => p.to_string(),
+            Self::Model(p, id) => format!("{p}:{id}"),
+            Self::Family(family) => format!("family={family}"),
+            Self::AllBut(pin) => format!("only={}", Self::of(pin).map(|a| a.word()).unwrap_or_default()),
+        }
+    }
+
+    /// What [`Avoided::word`] wrote; `None` for anything else.
+    pub(crate) fn from_word(word: &str) -> Option<Self> {
+        if let Some(family) = word.strip_prefix("family=") {
+            return Some(Self::Family(family.to_string()));
+        }
+        let target = word.strip_prefix("only=").unwrap_or(word);
+        let pin = match target.split_once(':') {
+            Some((p, id)) => Pin::Model(p.parse().ok()?, id.to_string()),
+            None => Pin::Provider(target.parse().ok()?),
+        };
+        if word.starts_with("only=") { Some(Self::AllBut(pin)) } else { Self::of(&pin) }
+    }
+
     /// Whether this rules out the model `id` of `provider`.
     pub fn covers(&self, provider: ProviderId, id: &str) -> bool {
         match self {

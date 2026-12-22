@@ -15,7 +15,7 @@ It speaks MCP over stdio: newline-delimited JSON-RPC 2.0, one message per line, 
 nothing else on stdout.
 
 ```
-kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] [--call-back]
+kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provider:model>,...] [--asked <words>,...] [--conversation <key>] [--call-back]
 ```
 
 | Option | What it does |
@@ -23,6 +23,7 @@ kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provi
 | `--dir` | The project the workers work in. Default: the folder it was started in. |
 | `--planner` | The planner's own `provider:model`, written beside each worker in the orchestration log. |
 | `--avoid` | Models no worker may use, comma separated (`codex:gpt-5,grok:grok-4`). |
+| `--asked` | What the message itself asked not to use, in Kael's own words (`codex`, `only=claude`). The server only keeps it with the pieces, so that Kael's turn that collects them goes by it too. |
 | `--conversation` | The conversation the workers belong to: `/agents` and the side panel of that conversation list them, and no other does. |
 | `--call-back` | The client starts the planner's next turn itself once every worker has ended. `delegate` and `wait` then tell the planner to end its turn, and `wait` reports what ended without waiting. Only through the daemon (see [Settings](#settings)). With the daemon off, a planner with this option still reaches a daemon that holds finished work of its conversation; otherwise the option changes nothing. |
 

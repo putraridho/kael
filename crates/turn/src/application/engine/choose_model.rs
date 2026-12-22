@@ -253,8 +253,8 @@ impl Engine {
             }
         };
         let (outcome, swarm) = self.plan_orchestration(prompt, signals, &decision, &input, base);
-        if let (true, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(why)) = (self.collects_work(), &outcome) {
-            return Err(NoRoute::Refused { why: format!("No model that is left can collect your workers' work: {why}.") });
+        if self.collects_work() && matches!(outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
+            return Err(NoRoute::NothingUsable { task: decision.task });
         }
         let team = self.team_score(signals, &decision, &outcome);
         let (spec, reason, mcp) = self.apply_orchestration(outcome, swarm, &decision, Some(&conversation));
@@ -272,6 +272,7 @@ impl Engine {
         let intent = match (&set_aside, after_failure) {
             (Some(note), _) => std::iter::once(note.clone()).chain(self.asked.avoid_clauses()).collect(),
             (None, Some(failed)) => std::iter::once(format!("{failed}: continuing on {}", spec.id)).chain(self.asked.avoid_clauses()).collect(),
+            (None, None) if self.collects_work() => self.asked.avoid_clauses(),
             (None, None) => self.asked.clauses(),
         };
         let notes: Vec<String> = team_note.into_iter().chain(rule_notes).chain(mcp_note).collect();

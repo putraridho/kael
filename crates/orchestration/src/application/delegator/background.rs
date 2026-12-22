@@ -10,7 +10,6 @@ use super::{lock, Delegator};
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
 use crate::domain::open_tasks::OpenTasks;
 use crate::domain::worker::Saved;
-use kael_shared::ProviderId;
 
 /// What [`Delegator::wait`] says when nothing is left to collect.
 const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task has been collected";
@@ -41,8 +40,8 @@ pub(super) struct Task {
     pub(super) outcome: Arc<Mutex<Option<Finished>>>,
     /// Ends the run early, which takes its worktree with it.
     pub(super) run: tokio::task::AbortHandle,
-    /// What the person ruled out for it ([`DelegateRequest::avoid`]).
-    pub(super) avoid: HashSet<(ProviderId, String)>,
+    /// What the message it is for asked not to use ([`OpenTasks::asked`]).
+    pub(super) asked: Vec<String>,
 }
 
 impl Task {
@@ -86,8 +85,8 @@ impl Delegator {
     /// until [`Delegator::wait`] collects it.
     pub fn start(self: &Arc<Self>, req: DelegateRequest) -> String {
         self.stop_if_asked();
-        let avoid = lock(&self.avoided).clone();
-        let req = DelegateRequest { avoid: avoid.clone(), ..req };
+        let req = DelegateRequest { avoid: lock(&self.avoided).clone(), ..req };
+        let asked = lock(&self.asked).clone();
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let (tx, done) = tokio::sync::watch::channel(false);
         let outcome = Arc::new(Mutex::new(None));
@@ -103,7 +102,7 @@ impl Delegator {
             let _ = tx.send(true);
             me.note_tasks();
         });
-        tasks.insert(n, Task { started_ms: (self.now)(), done, outcome, run: run.abort_handle(), avoid });
+        tasks.insert(n, Task { started_ms: (self.now)(), done, outcome, run: run.abort_handle(), asked });
         drop(tasks);
         self.note_tasks();
         task_id(n)
@@ -147,12 +146,12 @@ impl Delegator {
         let (Some(records), Some(conversation)) = (&self.records, &self.conversation) else { return };
         let _one_at_a_time = lock(&self.noting);
         let TaskCounts { running, uncollected } = self.task_counts();
-        let avoid: BTreeSet<String> = lock(&self.tasks).values().flat_map(|t| &t.avoid).map(|(p, m)| format!("{p}:{m}")).collect();
+        let asked: BTreeSet<String> = lock(&self.tasks).values().flat_map(|t| t.asked.iter().cloned()).collect();
         let tasks = OpenTasks {
             running,
             ended: uncollected,
             planner: lock(&self.planner).clone(),
-            avoid: avoid.into_iter().collect(),
+            asked: asked.into_iter().collect(),
             noted_ms: (self.now)(),
             server: self.owner.clone(),
             cut_off: false,

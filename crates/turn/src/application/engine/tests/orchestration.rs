@@ -9,7 +9,7 @@ fn multi(task: TaskType) -> ProviderWant {
 }
 
 fn orchestrating(mut r: Rig) -> Rig {
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup));
     r
 }
@@ -45,7 +45,7 @@ async fn a_multi_part_top_route_runs_on_a_planner_with_the_delegate_tool() {
 #[tokio::test]
 async fn with_require_top_off_a_multi_part_everyday_route_is_planned_by_a_top_model() {
     let mut r = orchestrating(rig(&[Claude, Codex]));
-    let loose = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: GateSettings { cutoff: 0.7, require_top: false }, call_back: false };
+    let loose = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: GateSettings { cutoff: 0.7, require_top: false }, call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orch_setup(Some(loose));
     r.turn("add the endpoint, the page and the docs", multi(TaskType::Feature)).await;
     let started = r.started();
@@ -105,7 +105,7 @@ async fn the_mcp_config_file_for_claude_code_is_written_before_the_planner_start
     let dir = std::env::temp_dir().join(format!("jev-turn-mcp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut r = rig(&[Claude]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: dir.clone(), gate: Default::default(), call_back: false };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: dir.clone(), gate: Default::default(), call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup));
     r.turn("rebuild the whole importer", multi(TaskType::Review)).await;
     let path = r.attached.lock().unwrap()[0].1.config_path.clone();
@@ -134,7 +134,7 @@ async fn workers_are_told_what_the_person_ruled_out() {
 #[tokio::test]
 async fn a_swarm_prompt_orchestrates_wide_with_delegate_mcp_even_when_orchestrate_is_off() {
     let mut r = rig(&[Claude, Codex]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
     let report = r.turn("swarm: rename this field everywhere", want(TaskType::Feature)).await;
     assert_eq!(report.status, TurnStatus::Answered);
@@ -153,7 +153,7 @@ async fn a_swarm_prompt_orchestrates_wide_with_delegate_mcp_even_when_orchestrat
 #[tokio::test]
 async fn a_swarm_prompt_works_on_codex_without_claude() {
     let mut r = rig(&[Codex]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
     let report = r.turn("swarm this refactor", want(TaskType::Feature)).await;
     assert_eq!(report.status, TurnStatus::Answered);
@@ -167,7 +167,7 @@ async fn a_swarm_prompt_works_on_codex_without_claude() {
 #[tokio::test]
 async fn swarm_stays_off_in_plan_mode_and_docker_swarm_is_ignored() {
     let mut r = rig(&[Claude, Codex]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
     r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
     r.turn("swarm this refactor", want(TaskType::Feature)).await;
@@ -197,35 +197,45 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
     }
 }
 
-/// Every model of `provider`, as an open piece names them.
-fn all_of(provider: kael_shared::ProviderId) -> Vec<String> {
-    kael_catalog::domain::model_table::every_model_of(provider).map(|(p, m)| format!("{p}:{m}")).collect()
-}
-
 #[tokio::test]
-async fn what_the_request_ruled_out_holds_for_the_turn_that_collects_its_work() {
+async fn what_the_message_asked_not_to_use_holds_for_the_turn_that_collects_its_work() {
     let mut r = orchestrating(rig(&[Claude, Codex]));
-    r.engine.call_planner_back("codex:gpt-6.1-sol", &all_of(Codex));
+    r.engine.set_calls_back(true);
+    r.engine.read_prompt_route("swarm the docs. Don't use codex.");
+    r.turn("swarm the docs. Don't use codex.", want(TaskType::Feature)).await;
+    let args = r.attached.lock().unwrap()[0].1.args.clone();
+    assert!(args.windows(2).any(|a| a == ["--asked", "codex"]), "it goes with the pieces: {args:?}");
+    r.engine.call_planner_back("codex:gpt-6.1-sol", &["codex".into()]);
     r.engine.run("[workers] collect them", &mut r.ui).await;
     r.engine.planner_called();
-    assert_eq!(r.started()[0].provider, Claude, "another planner takes over, not a ruled out one");
-    assert!(r.ui.routes[0].contains("not using codex, as you asked"), "{:?}", r.ui.routes);
-    let args = r.attached.lock().unwrap()[0].1.args.clone();
-    let avoid = args.iter().position(|a| a == "--avoid").map(|i| args[i + 1].clone()).unwrap_or_default();
-    assert!(avoid.contains("codex:gpt-6.1-sol"), "nor do its workers: {args:?}");
+    assert_eq!(r.started()[1].provider, Claude, "another planner takes over, not a ruled out one");
+    assert!(r.ui.routes[1].contains("not using codex, as you asked"), "{:?}", r.ui.routes);
+    let args = r.attached.lock().unwrap()[1].1.args.clone();
+    assert!(args.iter().any(|a| a.contains("codex:gpt-6.1-sol")), "nor do its workers: {args:?}");
 }
 
 #[tokio::test]
-async fn work_that_only_ruled_out_models_could_collect_is_left_and_no_model_is_sent_anything() {
-    for providers in [vec![Codex], vec![Codex, Gemini]] {
-        let mut r = orchestrating(rig(&providers));
-        r.engine.call_planner_back("claude:claude-opus-5-5", &all_of(Codex));
+async fn work_no_model_may_collect_is_left_until_the_ask_is_taken_back() {
+    use crate::application::engine::CallBackBlocked::NoPlanner;
+    let ask = ["codex".to_string()];
+    for lift in ["back to auto", "/model asks clear"] {
+        let mut r = orchestrating(rig(&[Codex, Gemini]));
+        let blocked = r.engine.no_planner_for("claude:claude-opus-5-5", &ask);
+        assert!(matches!(&blocked, Some(NoPlanner { asked: Some(asked), .. }) if asked == "you asked not to use codex"), "{blocked:?}");
+        r.engine.call_planner_back("claude:claude-opus-5-5", &ask);
         let report = r.engine.run("[workers] collect them", &mut r.ui).await;
         r.engine.planner_called();
         assert_ne!(report.status, TurnStatus::Answered);
-        assert!(r.started().is_empty(), "{:?}", r.started());
-        r.turn("explain the parser", want(TaskType::Explain)).await;
-        assert_eq!(r.started().len(), 1, "the ask was that request's alone");
+        assert!(r.started().is_empty(), "no model is sent anything: {:?}", r.started());
+        if lift == "back to auto" {
+            r.engine.read_prompt_route(lift);
+        } else {
+            r.engine.clear_session_asks();
+        }
+        assert_eq!(r.engine.no_planner_for("claude:claude-opus-5-5", &ask), None, "{lift}");
+        r.engine.call_planner_back("claude:claude-opus-5-5", &ask);
+        r.engine.run("[workers] collect them", &mut r.ui).await;
+        assert_eq!(r.started()[0].provider, Codex, "{lift}");
     }
 }
 

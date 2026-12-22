@@ -23,13 +23,15 @@ impl Engine {
         self.session_rev = None;
         self.conversation_ms = None;
         self.clear_session_asks();
+        self.asks_lifted = false;
         self.trial.new_session();
     }
 
     /// `/compact`: a new session that carries on the running conversation, workers included.
     pub fn continue_session(&mut self) {
-        let conversation = self.conversation_key();
+        let (conversation, lifted) = (self.conversation_key(), self.asks_lifted);
         self.new_session();
+        self.asks_lifted = lifted;
         if let Some(conversation) = conversation {
             self.sessions.carry_on(conversation);
         }

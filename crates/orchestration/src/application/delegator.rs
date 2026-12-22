@@ -148,6 +148,8 @@ pub struct Delegator {
     /// planners serves the next turn's planner too ([`Delegator::replan`]).
     planner: Mutex<String>,
     avoided: Mutex<HashSet<(ProviderId, String)>>,
+    /// What the latest planner's message asked not to use, in routing's words.
+    asked: Mutex<Vec<String>>,
     /// The privacy policy (and audit log) briefs answer to, as the planner's own turns do,
     /// and the permission mode a worker's turn runs under.
     policy: Arc<dyn WorkerPolicy>,
@@ -213,6 +215,7 @@ impl Delegator {
             claims_path: None,
             planner: Mutex::default(),
             avoided: Mutex::default(),
+            asked: Mutex::default(),
             policy,
             log,
             scan,
@@ -296,8 +299,9 @@ impl Delegator {
 
     /// A new planner of the same conversation took over (its next turn): log under its name
     /// and keep its workers off the models it rules out. Workers already running keep theirs.
-    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>) {
+    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>, asked: Vec<String>) {
         *lock(&self.planner) = planner;
+        *lock(&self.asked) = asked;
         *lock(&self.avoided) = avoided;
     }
 

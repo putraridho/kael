@@ -16,7 +16,7 @@ use crate::domain::verify_mode::VerifyMode;
 use super::Engine;
 
 /// Why a planner cannot be called back to collect its workers' results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallBackBlocked {
     /// Nothing may merge in plan mode.
     PlanMode,
@@ -26,6 +26,9 @@ pub enum CallBackBlocked {
     Uncensored,
     /// `kael-delegate-mcp` is not installed beside Kael.
     NoTool,
+    /// No model that could plan can take a turn now: `why` the one that handed the work out
+    /// cannot, and what the person `asked` not to use.
+    NoPlanner { why: Option<String>, asked: Option<String> },
 }
 
 impl Engine {
@@ -104,6 +107,7 @@ impl Engine {
         let on = PromptRoute::enabled(self.host.env("JEV_PROMPT_ROUTE").as_deref());
         let read = if on { PromptRoute::read(typed) } else { PromptRoute::default() };
         let cleared = self.session_asks.take(&read);
+        self.asks_lifted = (self.asks_lifted || read.clears) && read.turn.avoid.is_empty();
         self.asked = RouteIntent::new(read, &self.session_asks, cleared);
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
     }
@@ -123,6 +127,7 @@ impl Engine {
     /// was something.
     pub fn clear_session_asks(&mut self) -> bool {
         let cleared = self.session_asks.clear();
+        self.asks_lifted = true;
         self.settle_asks();
         cleared
     }
@@ -243,14 +248,42 @@ impl Engine {
 
     /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
     /// started them, when that can still serve, else to another planner, and Jev is not asked.
-    /// The models in `avoid` stay out of it, as the request the work is for asked, but not the
-    /// ones there because their provider refused them: whether it still does is known here. Holds
-    /// until [`Engine::planner_called`].
-    pub fn call_planner_back(&mut self, planner: &str, avoid: &[String]) {
-        let refused: Vec<String> = self.runtime.unusable_pairs().into_iter().map(|(p, m)| format!("{p}:{m}")).collect();
-        let asked: Vec<String> = avoid.iter().filter(|pair| !refused.contains(pair)).cloned().collect();
-        self.asked = RouteIntent::going_on(&self.session_asks, &asked);
+    /// It keeps to what the message the work is for `asked` not to use, unless that was taken
+    /// back. Holds until [`Engine::planner_called`].
+    pub fn call_planner_back(&mut self, planner: &str, asked: &[String]) {
+        self.asked = self.going_on_with(asked);
         self.calling_back = Some(planner.to_string());
+    }
+
+    /// The next turn goes on with work of a message that `asked` not to use some models.
+    pub fn go_on_with(&mut self, asked: &[String]) {
+        self.asked = self.going_on_with(asked);
+    }
+
+    fn going_on_with(&self, asked: &[String]) -> RouteIntent {
+        self.asked.clone().avoiding_too(if self.asks_lifted { &[] } else { asked })
+    }
+
+    /// Whether the asks of earlier messages were taken back ([`Engine::clear_session_asks`]).
+    pub fn asks_lifted(&self) -> bool {
+        self.asks_lifted
+    }
+
+    /// Why no model can collect the workers' results now, though the host could call one back:
+    /// the `planner` that started them cannot serve, nor can another planner that the message
+    /// (`asked`) allows. `None` when one can.
+    pub fn no_planner_for(&self, planner: &str, asked: &[String]) -> Option<CallBackBlocked> {
+        let now = self.host.now_ms();
+        let intent = self.going_on_with(asked);
+        let usable = self.runtime.usable(now).filter(|p, m| !intent.rules_out(p, m));
+        let planners = self.mcp_providers();
+        let serves = |m: &kael_catalog::domain::model_table::ModelSpec| planners.contains(&m.provider) && usable.contains(m) && (m.tier == kael_catalog::domain::model_table::Tier::Top || planner == format!("{}:{}", m.provider, m.id));
+        if kael_catalog::domain::model_table::models().iter().any(serves) {
+            return None;
+        }
+        let provider: Option<ProviderId> = planner.split_once(':').and_then(|(p, _)| p.parse().ok());
+        let why = provider.and_then(|p| Some(format!("{p} {}", self.runtime.pin_exclusion(p, now)?)));
+        Some(CallBackBlocked::NoPlanner { why, asked: intent.avoid_summary() })
     }
 
     /// Whether the turn collects the workers' results.

@@ -12,7 +12,7 @@ use super::Engine;
 impl Engine {
     /// Providers whose CLI can have the delegate tool attached. A backend is cheap to
     /// build and says it itself, so no list of providers is kept here to drift.
-    fn mcp_providers(&self) -> Vec<ProviderId> {
+    pub(super) fn mcp_providers(&self) -> Vec<ProviderId> {
         kael_shared::ALL_PROVIDERS.into_iter().filter(|p| (self.backend_factory)(*p).capabilities().mcp.is_supported()).collect()
     }
 
@@ -97,7 +97,7 @@ impl Engine {
                         avoid.push(pair);
                     }
                 }
-                let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup { call_back: (s.call_back && !self.waits_for_workers) || self.calling_back.is_some(), ..s.clone() });
+                let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup { call_back: (s.call_back && !self.waits_for_workers) || self.calling_back.is_some(), asked: self.asked.turn_avoids(), ..s.clone() });
                 let mcp = setup.and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
                 let moved = if spec == normal.spec || (self.backend_factory)(normal.spec.provider).capabilities().mcp.is_supported() {
                     String::new()

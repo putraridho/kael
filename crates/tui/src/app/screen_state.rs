@@ -381,7 +381,7 @@ pub struct App {
     /// The pieces the conversation's planner handed out and has not collected yet, as last read.
     pub open_tasks: Option<kael_orchestration::domain::open_tasks::OpenTasks>,
     /// The person was told that finished work waits because nothing may merge now.
-    pub held_said: bool,
+    pub held_said: Option<&'static str>,
     /// How many workers the person was last told keep running, so it is said once a batch.
     pub running_said: usize,
     /// Workers outlive the turn that started them: not with the delegate daemon off.
@@ -632,7 +632,7 @@ impl App {
             orchestrate: false,
             workers: Vec::new(),
             open_tasks: None,
-            held_said: false,
+            held_said: None,
             running_said: 0,
             workers_outlive_turns: true,
             stop_workers_asked: None,
