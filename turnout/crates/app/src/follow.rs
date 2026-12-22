@@ -72,12 +72,14 @@ fn covered(share: f64, frames: f64) -> f64 {
 
 /// The room to keep under the conversation's text: `hold` while an answer comes in. After that,
 /// what is left of it (`now`) stays, so the end of an answer moves nothing, and goes as the end
-/// of the conversation gets `below` the view: under more text, or as the person scrolls up.
-pub(crate) fn room(now: f64, hold: f64, below: f64) -> f64 {
+/// of the conversation gets `below` the view: under more text, or as the person scrolls up. In a
+/// `view` that got much lower since, as in a smaller window, it takes half at the most, or it
+/// would be all there is to see.
+pub(crate) fn room(now: f64, hold: f64, below: f64, view: f64) -> f64 {
     if hold > 0.0 {
         hold
     } else {
-        (now - below.max(0.0)).max(0.0)
+        (now - below.max(0.0)).clamp(0.0, view.max(0.0) / 2.0)
     }
 }
 
@@ -235,11 +237,13 @@ mod tests {
 
     #[test]
     fn room_left_after_an_answer_goes_out_of_sight() {
-        assert_eq!(room(0.0, 190.0, 0.0), 190.0, "an answer starts");
-        assert_eq!(room(190.0, 0.0, 0.0), 190.0, "it ended: nothing moves");
-        assert_eq!(room(190.0, 0.0, 28.0), 162.0, "a line came under it");
-        assert_eq!(room(162.0, 0.0, 400.0), 0.0, "scrolled up past it");
-        assert_eq!(room(0.0, 0.0, 0.0), 0.0, "and back down: it stays gone");
+        assert_eq!(room(0.0, 190.0, 0.0, 630.0), 190.0, "an answer starts");
+        assert_eq!(room(190.0, 0.0, 0.0, 600.0), 190.0, "it ended: nothing moves");
+        assert_eq!(room(190.0, 0.0, 28.0, 600.0), 162.0, "a line came under it");
+        assert_eq!(room(162.0, 0.0, 400.0, 600.0), 0.0, "scrolled up past it");
+        assert_eq!(room(0.0, 0.0, 0.0, 600.0), 0.0, "and back down: it stays gone");
+        assert_eq!(room(190.0, 0.0, 0.0, 400.0), 190.0, "a card docks");
+        assert_eq!(room(190.0, 0.0, 0.0, 180.0), 90.0, "the window is much smaller now");
     }
 
     #[test]

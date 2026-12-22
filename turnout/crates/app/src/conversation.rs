@@ -39,7 +39,12 @@ pub fn clock(ms: u64) -> String {
 }
 
 impl Workspace {
-    pub(crate) fn conversation(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn conversation(
+        &self,
+        t: Type,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let header = div()
             .flex()
             .flex_none()
@@ -73,6 +78,9 @@ impl Workspace {
                         .into_any_element(),
                     None => title
                         .id("session-title")
+                        // The bar over it says all of it; more lines would leave a card in a
+                        // small window no room to be read.
+                        .when(narrow, |d| d.truncate())
                         .cursor_text()
                         .tooltip(crate::tooltip::text("Double-click to rename"))
                         .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
@@ -627,11 +635,13 @@ impl Workspace {
             } else {
                 icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
             })
-            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(who))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(who))
             .when_some(short_reason, |d, reason| {
                 d.child(
                     div()
                         .min_w_0()
+                        // It gives way long before the name does.
+                        .flex_shrink(1000.0)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()

@@ -934,7 +934,7 @@ impl Workspace {
         } else {
             0.0
         };
-        let room = crate::follow::room(self.room, hold, most + offset);
+        let room = crate::follow::room(self.room, hold, most + offset, self.scroll.view());
         // Room given up here is gone from the end by the time this frame is laid out.
         let most = most - (self.room - room).max(0.0);
         self.room = room;
@@ -1601,7 +1601,7 @@ impl Render for Workspace {
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
             Centre::Conversation => {
-                self.conversation(t, cx).into_any_element()
+                self.conversation(t, narrow, cx).into_any_element()
             }
             Centre::Changes => self.changes(t, cx).into_any_element(),
             Centre::Settings => div().into_any_element(),
