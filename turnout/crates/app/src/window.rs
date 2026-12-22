@@ -244,6 +244,12 @@ pub struct Workspace {
     /// Where the turns were on the last frame, so the ones far out of view can stand in as
     /// empty boxes (see [`crate::cull`]).
     pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
+    /// Where the person left off in the other sessions.
+    reading: crate::reading::Reading,
+    /// Where the session just opened is to be shown, until it's laid out.
+    opens_at: Option<crate::reading::Spot>,
+    /// The first turn that came in while the person was in another session.
+    pub(crate) new_from: Option<usize>,
     /// Which of the AI's questions is showing.
     pub(crate) page: usize,
     /// The furthest question reached on the card, so the ones before can be shown again.
@@ -444,6 +450,9 @@ impl Workspace {
             web_images: HashMap::new(),
             open_pictures: HashSet::new(),
             seen: std::rc::Rc::default(),
+            reading: Default::default(),
+            opens_at: None,
+            new_from: None,
             notice: None,
             scroll: ScrollHandle::new(),
             sessions_scroll: ScrollHandle::new(),
@@ -537,6 +546,7 @@ impl Workspace {
                 let left = self.composer.update(cx, |a, cx| a.swap_draft("", cx));
                 let restore = self.drafts.switch(from, left, &to);
                 self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
+                let opens = self.leave_for(key.as_deref(), &turns, now);
                 let keep = std::mem::take(&mut self.session);
                 self.open_pictures.clear();
                 self.session = Session::reopened(key, title, folder, turns, context);
@@ -554,6 +564,9 @@ impl Workspace {
                 self.watched = None;
                 self.opened += 1;
                 self.over.clear();
+                self.new_from = opens.new_from;
+                self.opens_at = opens.spot;
+                self.follow = crate::follow::Follow::default();
                 self.scroll_to_end();
                 self.diffs = None;
                 self.refresh_diffs(cx);
@@ -675,6 +688,50 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Notes where the person is in the open session, and says how the one they go to, `key` with
+    /// `turns`, opens. Opening the same session again goes to its end.
+    fn leave_for(
+        &mut self,
+        key: Option<&str>,
+        turns: &[turnout_core::domain::transcript::Turn],
+        now: u64,
+    ) -> crate::reading::Opens {
+        let left = std::mem::take(&mut *self.seen.borrow_mut());
+        if self.session.key.as_deref() == key {
+            return crate::reading::Opens::default();
+        }
+        if let Some(from) = &self.session.key {
+            let top = left.at_top().filter(|_| !self.follow.following());
+            let spot = top.map(|(turn, above)| crate::reading::Spot {
+                turn,
+                above: above.into(),
+            });
+            self.reading.leave(from, spot, now);
+        }
+        key.map_or_else(Default::default, |key| {
+            self.reading.opens(key, turns.iter().map(|t| t.asked_ms))
+        })
+    }
+
+    /// Puts the view where the person left off, once the session just opened is laid out. Returns
+    /// whether that is still to come; the session has only started to fade in then.
+    fn show_opened_spot(&mut self, window: &mut Window) -> bool {
+        let Some(spot) = self.opens_at else {
+            return false;
+        };
+        window.request_animation_frame();
+        let at = self.seen.borrow().offset_for(spot.turn, px(spot.above));
+        let Some(y) = at else {
+            return true;
+        };
+        let end = -self.scroll.max_offset().y;
+        let x = self.scroll.offset().x;
+        self.scroll.set_offset(gpui::point(x, y.min(px(0.0)).max(end)));
+        self.follow.stay();
+        self.opens_at = None;
+        false
+    }
+
     /// The person opened something in the conversation: once the turn has ended, the view stays
     /// on it. While one runs, the newest text is still followed.
     pub(crate) fn stay_on_opened(&mut self) {
@@ -789,6 +846,7 @@ impl Workspace {
         if turn.running() && self.watched != Some(now) {
             self.moving.get_mut().forget_from(last);
             self.watched = Some(now);
+            self.new_from = None;
             // A queued message that starts while the person reads further up leaves them there.
             if self.follow.following() {
                 self.land();
@@ -861,6 +919,9 @@ impl Workspace {
             }
             _ => None,
         };
+        if self.show_opened_spot(window) {
+            return;
+        }
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
         // While an answer comes in, let 30% of the view fill below it before moving

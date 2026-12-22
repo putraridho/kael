@@ -43,6 +43,21 @@ impl Seen {
         self.full_next = true;
     }
 
+    /// The turn at the top of the view as last laid out, with how far its top is over the view's
+    /// top edge.
+    pub fn at_top(&self) -> Option<(usize, Pixels)> {
+        let top = self.viewport.top();
+        let i = self.turns.iter().position(|(_, b)| b.bottom() > top)?;
+        Some((i, top - self.turns[i].1.top()))
+    }
+
+    /// The scroll offset that puts turn `turn`'s top `above` over the view's top edge, once it
+    /// has been laid out.
+    pub fn offset_for(&self, turn: usize, above: Pixels) -> Option<Pixels> {
+        let (_, b) = self.turns.get(turn)?;
+        Some(self.viewport.top() - above - (b.top() - self.offset))
+    }
+
     /// For each turn, the height of the empty box that stands in for it this frame, or `None`
     /// to draw it in full. The last turn, and any not finished, are always drawn.
     pub fn plan(&self, ids: &[TurnId], offset: Pixels, t: Type) -> Vec<Option<Pixels>> {
@@ -129,6 +144,15 @@ mod tests {
         let mut s = Seen::default();
         s.record(ids.clone(), &bounds, px(offset), viewport, Type::default(), true);
         (s, ids)
+    }
+
+    #[test]
+    fn a_place_noted_at_the_top_of_the_view_can_be_shown_again() {
+        let (s, _) = seen(-1700.0);
+        assert_eq!(s.at_top(), Some((3, px(200.0))));
+        let (s, _) = seen(0.0);
+        assert_eq!(s.offset_for(3, px(200.0)), Some(px(-1700.0)));
+        assert_eq!(s.offset_for(10, px(0.0)), None);
     }
 
     #[test]

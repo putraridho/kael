@@ -137,6 +137,14 @@ impl Follow {
         Move::To(y)
     }
 
+    /// The view was put somewhere above the end: stay there, unless that is the end after all.
+    pub(crate) fn stay(&mut self) {
+        *self = Self {
+            stuck: false,
+            ..Self::default()
+        };
+    }
+
     /// The person sent a message: go to the end from wherever the view is, and follow it.
     pub(crate) fn land(&mut self) {
         self.stuck = true;
@@ -188,6 +196,19 @@ mod tests {
         assert!(y < -500.0 && y > -600.0);
         // Next frame the view is where it was put: still following.
         assert!(matches!(f.step(y, 600.0, Some(1.0), 0.0), Move::To(_)));
+    }
+
+    #[test]
+    fn a_view_put_further_up_stays_there() {
+        let mut f = Follow::default();
+        f.stay();
+        assert_eq!(f.step(-200.0, 900.0, Some(1.0), 0.0), Move::Stay);
+        assert_eq!(f.step(-200.0, 1200.0, Some(1.0), 0.0), Move::Stay);
+        assert!(!f.following());
+        // The whole of it fits below that place: it is the end.
+        f.stay();
+        assert_eq!(f.step(-900.0, 900.0, Some(1.0), 0.0), Move::Recheck);
+        assert!(f.following());
     }
 
     #[test]
