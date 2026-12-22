@@ -1,8 +1,8 @@
 //! A plain tooltip: one line of text on the raised fill, shown after GPUI's usual delay.
 
-use gpui::{div, prelude::*, px, AnyView, App, Context, SharedString, Window};
+use gpui::{div, prelude::*, AnyView, App, Context, SharedString, Window};
 
-use crate::theme::Palette;
+use crate::theme::{Palette, Radius};
 
 struct Tip(SharedString);
 
@@ -12,10 +12,11 @@ impl Render for Tip {
         div()
             .px(t.len(8.0))
             .py(t.len(4.0))
-            .rounded(px(6.0))
+            .rounded(Radius::ROW)
             .border_1()
             .border_color(Palette::line_strong())
             .bg(Palette::raised())
+            .shadow(crate::ui::elevation())
             .text_size(t.small())
             .text_color(Palette::text())
             .font_family(crate::theme::face::SANS)

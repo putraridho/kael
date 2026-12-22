@@ -141,6 +141,9 @@ pub enum Update {
         title: String,
         folder: String,
         turns: Vec<Turn>,
+        /// The engine's estimate of the context those turns fill and the window of the model
+        /// the last one ran on; `None` with no turns or no known window.
+        context: Option<(u64, u64)>,
     },
     /// An event of the running turn.
     Turn(TurnEvent),

@@ -3,14 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{div, img, prelude::*, px, ClipboardItem, Context, Div, ObjectFit, Rgba};
+use gpui::{div, img, prelude::*, ClipboardItem, Context, Div, ObjectFit, Rgba};
 use turnout_core::domain::attachment::{
     inside, kind_of, label, name, size_label, tiles_first, Kind,
 };
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{icon_button, kbd, Button};
 use crate::window::Workspace;
 
@@ -21,7 +21,8 @@ const CHIPS: usize = 3;
 
 /// "4:38 PM" for a moment in ms since the epoch, in the computer's own time zone.
 pub fn wall_clock(ms: u64) -> String {
-    let Ok(ms) = i64::try_from(ms) else {
+    // Zero is a time the engine never kept (a turn saved before it did), not midnight in 1970.
+    let Some(ms) = i64::try_from(ms).ok().filter(|&m| m != 0) else {
         return String::new();
     };
     jiff::Timestamp::from_millisecond(ms)
@@ -53,7 +54,7 @@ fn tile(path: &str, kind: Kind, w: f32, h: f32, t: Type) -> Div {
         .justify_center()
         .w(t.len(w))
         .h(t.len(h))
-        .rounded(px(10.0))
+        .rounded(Radius::CARD)
         .overflow_hidden()
         .border_1()
         .border_color(Palette::line())
@@ -71,7 +72,7 @@ fn tile(path: &str, kind: Kind, w: f32, h: f32, t: Type) -> Div {
                 .items_center()
                 .justify_center()
                 .size(t.len(32.0))
-                .rounded(t.len(16.0))
+                .rounded_full()
                 .bg(Palette::raised())
                 .child(Icon::Video.view(t.icon(), Palette::text())),
         )
@@ -91,7 +92,7 @@ pub(crate) fn chip(path: &str, kind: Kind, folder: &str, size: Option<u64>, t: T
         .h(t.control())
         .max_w(t.len(300.0))
         .px(t.len(10.0))
-        .rounded(px(8.0))
+        .rounded(Radius::CONTROL)
         .border_1()
         .border_color(Palette::line())
         .bg(Palette::surface())
@@ -280,9 +281,11 @@ impl Workspace {
         }
         meta.push(format!("{} of {}", at + 1, order.len()));
         let when = wall_clock(turn.asked_ms);
-        match &turn.route {
-            Some(r) => meta.push(format!("sent to {} at {when}", provider_name(&r.provider))),
-            None => meta.push(format!("sent at {when}")),
+        match (&turn.route, when.is_empty()) {
+            (Some(r), false) => meta.push(format!("sent to {} at {when}", provider_name(&r.provider))),
+            (Some(r), true) => meta.push(format!("sent to {}", provider_name(&r.provider))),
+            (None, false) => meta.push(format!("sent at {when}")),
+            (None, true) => {}
         }
         let reveal = if cfg!(target_os = "macos") {
             "Open in Finder"
@@ -356,7 +359,7 @@ impl Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .p(t.len(8.0))
-                .rounded(px(12.0))
+                .rounded(Radius::CARD)
                 .border_1()
                 .border_color(Palette::line_strong())
                 .bg(Palette::well())
@@ -396,7 +399,7 @@ impl Workspace {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .rounded(px(12.0))
+                    .rounded(Radius::CARD)
                     .overflow_hidden()
                     .border_1()
                     .border_color(Palette::line_strong())
@@ -409,7 +412,7 @@ impl Workspace {
                 .items_center()
                 .gap(t.len(10.0))
                 .p(t.len(32.0))
-                .rounded(px(12.0))
+                .rounded(Radius::CARD)
                 .border_1()
                 .border_color(Palette::line_strong())
                 .bg(Palette::well())
@@ -437,7 +440,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .size(t.len(36.0))
-                .rounded(t.len(18.0))
+                .rounded_full()
                 .border_1()
                 .border_color(Palette::line_strong())
                 .bg(Palette::surface())
@@ -504,7 +507,7 @@ impl Workspace {
                 .gap(t.len(2.0))
                 .w(t.len(60.0))
                 .h(t.len(40.0))
-                .rounded(px(7.0))
+                .rounded(Radius::ROW)
                 .overflow_hidden()
                 .border_1()
                 .border_color(if on {

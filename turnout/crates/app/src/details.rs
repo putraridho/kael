@@ -1,8 +1,9 @@
-//! The details pane, in folds: plan use per model, the workers, the changed files, the context
-//! window and what the session spent. It folds away by itself when the window is narrow.
+//! The details pane, in folds: plan use per model, why the last turn went where it did, the
+//! workers, the changed files, the context window and what the session spent. When the window
+//! is narrow it folds away by itself and opens over the conversation from the title bar.
 
 use gpui::{div, prelude::*, Context, Div, FontWeight};
-use turnout_core::infrastructure::engine::now_ms;
+use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
 use crate::commands::tokens;
 use crate::conversation::clock;
@@ -147,6 +148,7 @@ impl Workspace {
                         .tooltip(crate::tooltip::text("Hide details"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.right_open = false;
+                            this.right_narrow = false;
                             cx.notify();
                         })),
                 ),
@@ -225,6 +227,26 @@ impl Workspace {
             pane = pane.child(self.fold("Usage", true, String::new(), usage, t, cx));
         }
 
+        // Why this model: the engine's own reason for the last turn's route, which the
+        // conversation says in plain words.
+        if let Some(route) = self
+            .session
+            .turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.route.as_ref())
+            .filter(|r| !r.reason.is_empty())
+        {
+            let name = provider_name(&route.provider);
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(t.len(6.0))
+                .child(fact("Model", format!("{name} · {}", route.model), t))
+                .child(fact("Reason", route.reason.clone(), t));
+            pane = pane.child(self.fold("Why this model", false, name, body, t, cx));
+        }
+
         if !self.session.workers.is_empty() {
             let mut workers = div();
             for w in &self.session.workers {
@@ -294,8 +316,16 @@ impl Workspace {
 
         if let Some((used, window)) = self.session.context {
             let pct = self.session.context_percent().unwrap_or(0);
-            let body = div()
-                .child(fact("Used", format!("{}k of {}k tokens", used / 1000, window / 1000), t))
+            let about = if self.session.context_estimated { "About " } else { "" };
+            let mut body = div().child(fact(
+                "Used",
+                format!("{about}{} of {} tokens", tokens(used), tokens(window)),
+                t,
+            ));
+            if self.session.context_estimated {
+                body = body.child(fact("From", "an estimate of the saved chat".into(), t));
+            }
+            let body = body
                 .child(usage_bar(pct, t))
                 .child(
                     div().flex().child(
@@ -310,15 +340,25 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.compact(cx))),
                     ),
                 );
-            pane = pane.child(self.fold("Context", false, format!("{pct}% full"), body, t, cx));
+            let note = if self.session.context_estimated {
+                format!("about {pct}% full")
+            } else {
+                format!("{pct}% full")
+            };
+            pane = pane.child(self.fold("Context", false, note, body, t, cx));
         }
 
         let spent = self.session.spent;
         if spent.turns > 0 {
+            let counted = spent.turns.saturating_sub(spent.unreported);
             let mut body = div()
                 .child(fact(
                     "Tokens",
-                    format!("{} in · {} out", tokens(spent.input), tokens(spent.output)),
+                    if counted == 0 {
+                        "No counts".to_owned()
+                    } else {
+                        format!("{} in · {} out", tokens(spent.input), tokens(spent.output))
+                    },
                     t,
                 ))
                 .child(fact(
@@ -329,7 +369,7 @@ impl Workspace {
             if spent.unreported > 0 {
                 body = body.child(fact(
                     "Missing",
-                    format!("{} reported no counts", turns(spent.unreported)),
+                    format!("{} with no token counts", turns(spent.unreported)),
                     t,
                 ));
             }
@@ -383,12 +423,12 @@ fn window_label(raw: &str) -> String {
 
 /// `path` relative to `folder` when inside it, else `~`-shortened or as-is.
 pub(crate) fn relative_path(folder: &str, path: &str) -> String {
-    std::path::Path::new(path)
-        .strip_prefix(folder)
-        .ok()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| crate::sessions::tilde(path))
+    let rel = turnout_core::domain::paths::relative(folder, path);
+    if std::path::Path::new(&rel).is_absolute() {
+        crate::sessions::tilde(&rel)
+    } else {
+        rel
+    }
 }
 
 #[cfg(test)]

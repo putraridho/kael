@@ -207,6 +207,7 @@ fn open(turns: Vec<Turn>) -> Update {
         title: "Empty input error".into(),
         folder: "/tmp/parser".into(),
         turns,
+        context: None,
     }
 }
 
@@ -253,6 +254,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                 dropped: false,
                 retry: true,
                 to,
+                back: None,
             };
             turn.switches = vec![
                 codex(38_000, "503 Service Unavailable", None),
@@ -322,7 +324,11 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                 fail("Codex", "Server error"),
                 fail("Codex", "Server error"),
                 fail("DeepSeek", "Network error"),
-                fail("Claude", "Usage limit"),
+                Switch {
+                    how: "hit its usage limit".into(),
+                    back: Some((now_ms() / 1000 + 90 * 60).to_string()),
+                    ..fail("Claude", "Usage limit")
+                },
             ];
             turn.end = Some(TurnEnd::NoRoute(String::new()));
             turn.took_ms = Some(42_000);
@@ -361,6 +367,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                                 choice("Only blank lines", ""),
                             ],
                             multi: true,
+                            field: None,
                         },
                         Question {
                         header: "Error type".into(),
@@ -370,6 +377,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                             choice("Part of SyntaxError", "One error type, with a message"),
                         ],
                         multi: false,
+                        field: None,
                     },
                     ],
                     shown_ms: shown,
@@ -397,10 +405,12 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                             },
                         ],
                         multi: false,
+                        field: None,
                     }],
                     shown_ms: shown,
                     from: Some("deploy".into()),
                     note: Some("Pick where to deploy the parser fix.".into()),
+                    retry: None,
                 }),
                 cx,
             );

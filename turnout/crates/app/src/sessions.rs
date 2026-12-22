@@ -6,7 +6,7 @@ use turnout_core::domain::session::Status;
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{dot, icon_button, pane_header};
 use crate::window::Workspace;
 
@@ -218,7 +218,7 @@ impl Workspace {
                     .gap(t.len(8.0))
                     .m(t.len(8.0))
                     .p(t.len(10.0))
-                    .rounded(px(8.0))
+                    .rounded(Radius::CONTROL)
                     .border_1()
                     .border_color(Palette::line())
                     .cursor_pointer()
@@ -314,7 +314,7 @@ fn row(
         .gap(t.len(8.0))
         .px(t.len(10.0))
         .py(t.len(6.0))
-        .rounded(px(8.0))
+        .rounded(Radius::CONTROL)
         .when(current, |d| d.bg(Palette::raised()))
         .when(!current, |d| {
             d.cursor_pointer().hover(|s| s.bg(Palette::hover()))

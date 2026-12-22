@@ -6,7 +6,7 @@ use turnout_core::domain::transcript::{switch_summary, Turn};
 
 use crate::conversation::clock;
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::window::Workspace;
 
 impl Workspace {
@@ -141,7 +141,7 @@ impl Workspace {
             .flex_col()
             .gap(t.len(14.0))
             .p(t.len(16.0))
-            .rounded(px(10.0))
+            .rounded(Radius::CARD)
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well())

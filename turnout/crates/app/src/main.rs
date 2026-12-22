@@ -9,6 +9,7 @@ mod composer;
 mod conversation;
 mod details;
 mod elsewhere;
+mod focus;
 mod file_facts;
 mod icon;
 mod input;
@@ -97,6 +98,7 @@ fn main() {
             cx.set_global(settings::load());
             input::bind_keys(cx);
             window::bind_keys(cx);
+            focus::bind_keys(cx);
             #[cfg(feature = "demo")]
             let scene = demo::scene();
             #[cfg(feature = "demo")]

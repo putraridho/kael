@@ -15,7 +15,14 @@ use serde::{Deserialize, Serialize};
 
 use kael_shared::domain::utc::utc_stamp;
 
+#[cfg(windows)]
+mod windows;
+
 const PREFIX: &str = "inflight-";
+/// How much later than something was written a process must have started to be another
+/// process given the same pid: room for the clock readings to differ a little.
+#[cfg(any(test, unix, windows))]
+const REUSE_SLACK_MS: u64 = 2000;
 
 /// What a running turn leaves behind.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,26 +132,38 @@ pub fn end(state_dir: &Path) {
     let _ = std::fs::remove_file(marker_path(state_dir, std::process::id()));
 }
 
-/// Whether a process with this id exists. On platforms where that cannot be asked without a
-/// new dependency every process counts as alive, so nothing is ever reported as crashed there.
+/// Whether a process with this id exists (on Windows: still runs). On a platform that is
+/// neither Unix nor Windows every process counts as alive, so nothing is reported as crashed.
 pub fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let Ok(pid) = i32::try_from(pid) else { return true };
+        // SAFETY: signal 0 delivers nothing; it only asks whether the process exists.
         unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows::alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
     }
 }
 
+/// Whether a process that started at `process_started_ms` started after `written_ms`: then
+/// its pid belongs to a newer, unrelated process (the number was reused).
+#[cfg(any(test, unix, windows))]
+fn born_after(process_started_ms: u64, written_ms: u64) -> bool {
+    process_started_ms > written_ms.saturating_add(REUSE_SLACK_MS)
+}
+
 /// Whether a process that has run for `elapsed_secs` started after the marker was written:
 /// then the pid belongs to a newer, unrelated process (the number was reused).
 #[cfg(any(test, unix))]
 fn started_after(elapsed_secs: u64, now_ms: u64, marker_started_ms: u64) -> bool {
-    now_ms.saturating_sub(elapsed_secs.saturating_mul(1000)) > marker_started_ms.saturating_add(2000)
+    born_after(now_ms.saturating_sub(elapsed_secs.saturating_mul(1000)), marker_started_ms)
 }
 
 /// `ps` elapsed time (`[[dd-]hh:]mm:ss`) in seconds.
@@ -188,8 +207,15 @@ fn started_since(pid: u32, written_ms: u64) -> bool {
         .is_some_and(|elapsed| started_after(elapsed, kael_shared::infrastructure::jsonl_log::now_ms(), written_ms))
 }
 
-/// Without `ps` a reused pid can't be told apart, so the process counts as the writer.
-#[cfg(not(unix))]
+/// Whether the process now running as `pid` started after `written_ms`, as Windows tells its
+/// start time; false when it can't tell.
+#[cfg(windows)]
+fn started_since(pid: u32, written_ms: u64) -> bool {
+    windows::started_ms(pid).is_some_and(|started| born_after(started, written_ms))
+}
+
+/// Elsewhere a reused pid can't be told apart, so the process counts as the writer.
+#[cfg(not(any(unix, windows)))]
 fn started_since(_pid: u32, _written_ms: u64) -> bool {
     false
 }
@@ -291,7 +317,7 @@ mod tests {
         assert_eq!(parse_etime("junk"), None);
         assert!(started_after(5, 1_000_000, 10_000));
         assert!(!started_after(995, 1_000_000, 10_000));
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let now = kael_shared::infrastructure::jsonl_log::now_ms();
             let own = |started_ms| Marker { pid: std::process::id(), started_ms, project: "/p".into(), ..Marker::default() };
@@ -328,7 +354,7 @@ mod tests {
     #[test]
     fn this_process_is_alive_and_an_impossible_pid_is_not() {
         assert!(process_alive(std::process::id()));
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         assert!(!process_alive(0x7fff_fff0));
     }
 }

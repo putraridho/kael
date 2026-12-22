@@ -138,3 +138,45 @@ fn the_server_points_at_this_program_and_its_folder() {
     assert_eq!(mcp.args, [FLAG.to_string(), channel.dir().to_string_lossy().into_owned()]);
     assert_eq!(TOOL_NAME, format!("mcp__{SERVER}__{TOOL}"));
 }
+
+#[cfg(unix)]
+#[test]
+fn only_this_user_can_enter_the_folder_or_read_what_passes_through_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let channel = AskChannel::new().unwrap();
+    assert_eq!(mode(channel.dir()), 0o700);
+    let name = channel.dir().file_name().unwrap().to_string_lossy().into_owned();
+    let guess = format!("jev-ask-{}-", std::process::id());
+    let rest = name.strip_prefix(&guess).unwrap();
+    assert!(rest.split('-').nth(1).is_some_and(|tail| tail.len() == 16), "more than the pid and a count: {name}");
+    assert_ne!(AskChannel::new().unwrap().dir(), channel.dir());
+
+    let planted = temp("planted");
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(AskChannel::in_dir(planted.clone()).is_err(), "a folder someone made first is never used");
+    std::fs::remove_dir(&planted).unwrap();
+
+    let dir = channel.dir().to_path_buf();
+    let server = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        serve(&dir, Cursor::new(rpc(1, "tools/call", json!({"name": TOOL, "arguments": scope_question()}))), &mut out, Duration::from_millis(5));
+        out
+    });
+    let req = loop {
+        if let Some(req) = channel.poll().pop() {
+            break req;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(mode(&channel.dir().join(format!("{}.json", req.id))), 0o600, "the question is the owner's alone");
+    assert!(write_atomic(channel.dir(), "probe.answer.json", "{}"));
+    assert_eq!(mode(&channel.dir().join("probe.answer.json")), 0o600, "and so is an answer");
+    channel.answer(&req, &[Answer::label("Both")]);
+    server.join().unwrap();
+
+    let gone = temp("gone-folder");
+    assert!(!write_atomic(&gone, "q-1-1.json", "{}"));
+    assert!(!gone.exists(), "a folder that is gone is not made again");
+}

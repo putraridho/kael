@@ -7,7 +7,7 @@ use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
 use turnout_core::infrastructure::diff::{diffs, Diffs};
 
 use crate::icon::Icon;
-use crate::theme::{face, Palette, Type};
+use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, pane_header, Button, Kind};
 use crate::window::{Centre, Workspace};
 
@@ -23,23 +23,43 @@ fn commit_label(n: usize) -> String {
 const FIRST_LINES: usize = 40;
 
 impl Workspace {
-    /// Opens the changes view and reads the diff from git in the background.
+    /// Opens the changes view and reads the diff from git again.
     pub(crate) fn show_changes(&mut self, cx: &mut Context<Self>) {
         self.centre = Centre::Changes;
+        self.refresh_diffs(cx);
+        cx.notify();
+    }
+
+    /// Reads the git diff of the files the session's turns edited again, in the background:
+    /// when a session opens, when a turn ends, after an undo and when the changes view opens.
+    /// Only the latest read lands, so an older one that ends later can't undo a newer one.
+    pub(crate) fn refresh_diffs(&mut self, cx: &mut Context<Self>) {
+        self.diffs_asked = self.diffs_asked.wrapping_add(1);
+        let asked = self.diffs_asked;
         let folder = self.session.folder.clone();
-        let paths: Vec<String> = self.changed_files().into_iter().map(|e| e.path).collect();
+        let paths: Vec<String> = self.edited_files().into_iter().map(|e| e.path).collect();
+        if folder.is_empty() {
+            return;
+        }
         let task = cx
             .background_executor()
             .spawn(async move { diffs(&folder, &paths) });
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.diffs = Some(found);
-                cx.notify();
+                if this.diffs_asked == asked {
+                    this.diffs = Some(found);
+                    cx.notify();
+                }
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    /// A file chip or an edit step was clicked: the changes view, that file's diff in full.
+    pub(crate) fn show_file_changes(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.diff_open.insert(path.to_owned());
+        self.show_changes(cx);
     }
 
     pub(crate) fn changes(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
@@ -268,7 +288,7 @@ impl Workspace {
         let mut card = div()
             .flex()
             .flex_col()
-            .rounded(px(10.0))
+            .rounded(Radius::CARD)
             .overflow_hidden()
             .border_1()
             .border_color(Palette::line())
@@ -309,7 +329,7 @@ impl Workspace {
     /// The files list beside the changes view.
     pub(crate) fn changes_files_pane(&self, t: Type, width: f32) -> impl IntoElement {
         let files: Vec<(String, bool, u32, u32)> = match &self.diffs {
-            Some(Diffs::Files(d)) if !d.is_empty() => d
+            Some(Diffs::Files(d)) => d
                 .iter()
                 .map(|f| (f.path.clone(), f.new_file, f.added, f.removed))
                 .collect(),
@@ -332,7 +352,7 @@ impl Workspace {
                     .gap(t.len(10.0))
                     .px(t.len(8.0))
                     .py(t.len(6.0))
-                    .rounded(px(6.0))
+                    .rounded(Radius::ROW)
                     .child(
                         div()
                             .flex_none()
@@ -403,7 +423,7 @@ impl Workspace {
 fn tag(label: &'static str, color: Hsla, t: Type) -> Div {
     div()
         .px(t.len(6.0))
-        .rounded(px(4.0))
+        .rounded(Radius::KEY)
         .border_1()
         .border_color(color.opacity(0.5))
         .text_size(t.small())

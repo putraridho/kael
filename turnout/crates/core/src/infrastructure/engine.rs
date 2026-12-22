@@ -1,6 +1,7 @@
 //! The adapter onto jev-code's engine: every turn runs on `kael_embed::Engine`, in the same
-//! session store as the terminal. Commands arrive on a channel; a turn runs as its own task,
-//! so Stop and the answers to its waits get through while it runs.
+//! session store as the terminal. Commands arrive on a channel. Stop and the answers to a
+//! turn's waits are handled the moment they arrive; the commands that need the engine wait
+//! their turn in a queue of their own, so one held up by a running turn holds up nothing else.
 
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
 pub use kael_embed::serve_question_tool_if_asked;
@@ -13,10 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kael_embed as engine;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
-use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply};
+use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Retry};
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
 use crate::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent};
 use crate::infrastructure::history::place_of;
@@ -62,14 +63,7 @@ impl EngineHost {
     pub fn start(runtime: &Handle, questions: bool) -> (Self, UnboundedReceiver<Update>) {
         let (commands, inbox) = unbounded_channel();
         let (updates, outbox) = unbounded_channel();
-        let host = Host {
-            engine: Arc::new(Mutex::new(None)),
-            updates,
-            waits: Arc::default(),
-            cancel: None,
-            questions,
-            carry: Arc::default(),
-        };
+        let host = Host::new(updates, questions);
         runtime.spawn(watch_elsewhere(
             host.engine.clone(),
             host.updates.clone(),
@@ -100,38 +94,61 @@ impl Waits {
 
 type Shared<T> = Arc<StdMutex<T>>;
 
+/// The engine, once a folder is open. A running turn holds it.
+type Slot = Arc<Mutex<Option<engine::Engine>>>;
+
+/// A command that needs the engine, with the switch that stops the turn it starts.
+struct Job {
+    command: Command,
+    cancel: engine::Cancel,
+}
+
+#[derive(Clone)]
 struct Host {
-    engine: Arc<Mutex<Option<engine::Engine>>>,
+    engine: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
-    cancel: Option<engine::Cancel>,
+    /// The switch of the turn asked for last, running or still queued.
+    cancel: Shared<Option<engine::Cancel>>,
     questions: bool,
     /// A `/compact` summary, sent ahead of the next message.
     carry: Shared<Option<String>>,
 }
 
+/// Whether `command` starts a turn, which Stop must be able to stop.
+fn starts_a_turn(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Send { .. } | Command::Canned { .. } | Command::Compact
+    )
+}
+
 impl Host {
-    async fn run(mut self, mut inbox: UnboundedReceiver<Command>) {
+    fn new(updates: UnboundedSender<Update>, questions: bool) -> Self {
+        Self {
+            engine: Arc::new(Mutex::new(None)),
+            updates,
+            waits: Arc::default(),
+            cancel: Arc::default(),
+            questions,
+            carry: Arc::default(),
+        }
+    }
+
+    /// Handles Stop, the answers to waits and Keep at once, none of which needs the engine,
+    /// and hands every other command, in order, to the engine's queue.
+    async fn run(self, mut inbox: UnboundedReceiver<Command>) {
+        let (jobs, queue) = unbounded_channel();
+        tokio::spawn(self.clone().work(queue));
         while let Some(command) = inbox.recv().await {
             match command {
-                Command::Open { folder, resume } => self.open(folder, resume).await,
                 Command::Keep(steer) => {
                     if let Some(state) = engine::state_dir() {
                         prefs::keep(&state, &steer);
                     }
                 }
-                Command::Send {
-                    text,
-                    attachments,
-                    steer,
-                } => self.send(text, None, attachments, steer),
-                Command::Canned { ask, steer } => {
-                    let prompt = self.canned(ask).await;
-                    self.send(ask.label().to_owned(), Some(prompt), Vec::new(), steer);
-                }
-                Command::Compact => self.compact(),
                 Command::Stop => {
-                    if let Some(cancel) = &self.cancel {
+                    if let Some(cancel) = lock(&self.cancel).as_ref() {
                         cancel.cancel();
                     }
                 }
@@ -147,12 +164,48 @@ impl Host {
                         let _ = sender.send(replies.into_iter().map(answer).collect());
                     }
                 }
-                Command::Undo => self.undo().await,
+                command => {
+                    let cancel = engine::Cancel::new();
+                    if starts_a_turn(&command) {
+                        *lock(&self.cancel) = Some(cancel.clone());
+                    }
+                    let _ = jobs.send(Job { command, cancel });
+                }
+            }
+        }
+    }
+
+    /// The engine's queue: each command takes the engine in the order it came, waiting
+    /// while a turn holds it. A turn keeps the engine until it ends, in a task of its own.
+    async fn work(self, mut queue: UnboundedReceiver<Job>) {
+        while let Some(Job { command, cancel }) = queue.recv().await {
+            let mut guard = self.engine.clone().lock_owned().await;
+            match command {
+                Command::Open { folder, resume } => {
+                    self.open(&mut guard, folder, resume).await;
+                }
+                Command::Send {
+                    text,
+                    attachments,
+                    steer,
+                } => self.send(guard, text, None, attachments, steer, cancel),
+                Command::Canned { ask, steer } => {
+                    let prompt = canned(guard.as_ref(), ask);
+                    let label = ask.label().to_owned();
+                    self.send(guard, label, Some(prompt), Vec::new(), steer, cancel);
+                }
+                Command::Compact => self.compact(guard, cancel),
+                Command::Undo => self.undo(guard.as_mut()),
                 Command::Rename(name) => {
-                    if let Some(eng) = self.engine.lock().await.as_mut() {
+                    if let Some(eng) = guard.as_mut() {
                         engine::name_session(eng, Some(&name));
                     }
                 }
+                // Handled in `run`, without the engine.
+                Command::Keep(_)
+                | Command::Stop
+                | Command::Approve { .. }
+                | Command::Answer { .. } => {}
             }
         }
     }
@@ -161,7 +214,12 @@ impl Host {
         let _ = self.updates.send(update);
     }
 
-    async fn open(&mut self, folder: String, resume: Option<String>) {
+    async fn open(
+        &self,
+        slot: &mut Option<engine::Engine>,
+        folder: String,
+        resume: Option<String>,
+    ) {
         let dir = PathBuf::from(&folder);
         let built = engine::build_desktop_engine_asking(
             dir.clone(),
@@ -190,16 +248,18 @@ impl Host {
             .as_deref()
             .and_then(|k| engine::saved_chat(Path::new(k)))
             .map_or_else(|| "New session".to_owned(), |c| c.title);
-        let turns = engine::saved_turns(&eng)
+        let saved: Vec<engine::SavedTurn> = engine::saved_turns(&eng)
             .into_iter()
             .filter(|t| !t.note)
-            .map(saved_turn)
             .collect();
+        let context = estimated_context(&eng, saved.last());
+        let turns = saved.into_iter().map(saved_turn).collect();
         self.tell(Update::Opened {
             key: resume,
             title,
             folder,
             turns,
+            context,
         });
         self.tell(Update::Providers(providers(&eng)));
         self.tell(Update::Plans(plans(&eng)));
@@ -209,40 +269,22 @@ impl Host {
                 .map(|(p, m)| (p.to_string(), m.to_owned()))
                 .collect(),
         ));
-        *self.engine.lock().await = Some(eng);
-    }
-
-    /// The `/commit` or `/pr` prompt for the open folder.
-    async fn canned(&self, ask: Canned) -> String {
-        let guard = self.engine.lock().await;
-        match ask {
-            Canned::Commit => engine::canned::commit_prompt(None),
-            Canned::PullRequest => {
-                let branch = guard
-                    .as_ref()
-                    .and_then(|e| engine::canned::current_branch(e.dir()));
-                let task = guard
-                    .as_ref()
-                    .and_then(|e| engine::saved_turns(e).into_iter().find(|t| !t.note))
-                    .map(|t| t.prompt);
-                engine::canned::pr_prompt(None, branch.as_deref(), task.as_deref())
-            }
-        }
+        *slot = Some(eng);
     }
 
     /// `/compact`: a read-only turn summarises the session; when a summary comes back, the
     /// engine starts a fresh session and the summary goes ahead of the next message.
-    fn compact(&mut self) {
-        let cancel = engine::Cancel::new();
-        self.cancel = Some(cancel.clone());
-        let (slot, updates, waits, carry) = (
-            self.engine.clone(),
+    fn compact(
+        &self,
+        mut guard: OwnedMutexGuard<Option<engine::Engine>>,
+        cancel: engine::Cancel,
+    ) {
+        let (updates, waits, carry) = (
             self.updates.clone(),
             self.waits.clone(),
             self.carry.clone(),
         );
         tokio::spawn(async move {
-            let mut guard = slot.lock().await;
             let Some(eng) = guard.as_mut() else { return };
             let turns = engine::saved_turns(eng).iter().filter(|t| !t.note).count();
             let prompt = engine::canned::compact_prompt(None, &eng.sessions);
@@ -274,21 +316,20 @@ impl Host {
         });
     }
 
+    /// Runs a turn in a task of its own, which keeps the engine (`guard`) until it ends.
     fn send(
-        &mut self,
+        &self,
+        mut guard: OwnedMutexGuard<Option<engine::Engine>>,
         text: String,
         prompt: Option<String>,
         attachments: Vec<String>,
         steer: Steer,
+        cancel: engine::Cancel,
     ) {
-        let cancel = engine::Cancel::new();
-        self.cancel = Some(cancel.clone());
-        let slot = self.engine.clone();
         let updates = self.updates.clone();
         let waits = self.waits.clone();
         let carry = self.carry.clone();
         tokio::spawn(async move {
-            let mut guard = slot.lock().await;
             let Some(eng) = guard.as_mut() else {
                 let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
                     "No folder is open.".into(),
@@ -395,9 +436,8 @@ impl Host {
         });
     }
 
-    async fn undo(&mut self) {
-        let mut guard = self.engine.lock().await;
-        let Some(eng) = guard.as_mut() else { return };
+    fn undo(&self, eng: Option<&mut engine::Engine>) {
+        let Some(eng) = eng else { return };
         let line = match eng.undo_last() {
             Ok(report) => {
                 let n = report
@@ -416,13 +456,27 @@ impl Host {
     }
 }
 
+/// The `/commit` or `/pr` prompt for the folder `eng` has open.
+fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
+    match ask {
+        Canned::Commit => engine::canned::commit_prompt(None),
+        Canned::PullRequest => {
+            let branch = eng.and_then(|e| engine::canned::current_branch(e.dir()));
+            let task = eng
+                .and_then(|e| engine::saved_turns(e).into_iter().find(|t| !t.note))
+                .map(|t| t.prompt);
+            engine::canned::pr_prompt(None, branch.as_deref(), task.as_deref())
+        }
+    }
+}
+
 /// How often Turnout looks at the session in the other program.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// While no turn runs here: says which session this window holds, takes in the turns the
 /// terminal saved into it, and tells the window where else it is open and what runs there.
 async fn watch_elsewhere(
-    slot: Arc<Mutex<Option<engine::Engine>>>,
+    slot: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
 ) {
@@ -452,12 +506,15 @@ async fn watch_elsewhere(
             continue;
         };
         engine::live::announce(&state, engine::live::DESKTOP, Some(&key), now_ms());
-        let alive = |pid: u32| engine::live::process_alive(pid);
-        let holders = engine::live::open_elsewhere(&state, &key, &|o| alive(o.pid));
-        let running = engine::live::running_elsewhere(&state, &key, &|m| alive(m.pid));
+        let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
+        let running = engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
         let came = engine::follow_session(eng);
         drop(guard);
-        let asking = running.as_ref().map(|m| (m.pid, place_of(&m.surface)));
+        let asking = running.as_ref().map(|m| Asking {
+            pid: m.pid,
+            since_ms: m.started_ms,
+            place: place_of(&m.surface),
+        });
         relayed.look(&state, asking, &waits, &updates);
         let now = Elsewhere {
             open_in: holders.first().map(|o| place_of(&o.surface)),
@@ -491,6 +548,15 @@ struct Relayed {
     shown: HashMap<String, Shown>,
 }
 
+/// The turn running elsewhere whose asks are relayed: its process, when it started (asks
+/// older than that were left by an earlier process given the same pid), and where it runs.
+#[derive(Clone, Copy)]
+struct Asking {
+    pid: u32,
+    since_ms: u64,
+    place: Place,
+}
+
 /// One relayed ask: Turnout's id for its card, and which kind of card it is.
 #[derive(Clone, Copy)]
 struct Shown {
@@ -499,16 +565,18 @@ struct Shown {
 }
 
 impl Relayed {
-    /// Show what the turn in process `asking` has posted and nobody has answered, and take
+    /// Show what the turn `asking` has posted and nobody has answered, and take
     /// down what was answered or settled since. No turn elsewhere takes everything down.
     fn look(
         &mut self,
         state: &Path,
-        asking: Option<(u32, Place)>,
+        asking: Option<Asking>,
         waits: &Shared<Waits>,
         updates: &UnboundedSender<Update>,
     ) {
-        let asks = asking.map_or_else(Vec::new, |(pid, _)| engine::live::posted(state, pid));
+        let asks = asking.map_or_else(Vec::new, |a| {
+            engine::live::posted(state, a.pid, a.since_ms)
+        });
         let open: std::collections::HashSet<String> = asks.iter().map(|a| a.id.stem()).collect();
         self.shown.retain(|stem, shown| {
             if open.contains(stem) {
@@ -527,7 +595,7 @@ impl Relayed {
             }
             false
         });
-        let place = asking.map_or(Place::Terminal, |(_, place)| place);
+        let place = asking.map_or(Place::Terminal, |a| a.place);
         for ask in asks {
             let stem = ask.id.stem();
             if self.shown.contains_key(&stem) {
@@ -609,6 +677,7 @@ fn relay(
                         })
                         .collect(),
                     multi: q.multi,
+                    field: None,
                 })
                 .collect();
             let note = match place {
@@ -619,7 +688,16 @@ fn relay(
                     "Asked in another Turnout window. The first answer, here or there, counts."
                 }
             };
-            let rx = show_questions(updates, waits, &key, questions, None, Some(note.to_owned()));
+            let rx = show_questions(
+                updates,
+                waits,
+                &key,
+                Questions {
+                    questions,
+                    note: Some(note.to_owned()),
+                    ..Questions::default()
+                },
+            );
             tokio::spawn(async move {
                 if let Ok(answers) = rx.await {
                     let _ = engine::live::give(
@@ -720,6 +798,48 @@ fn answer(reply: Reply) -> engine::QuestionAnswer {
     }
 }
 
+/// What the AI is told for a question the person skipped while answering others: the engine
+/// takes only a whole set of answers, so the skip goes as this typed answer and the other
+/// answers stand.
+const SKIPPED: &str = "No answer: the user skipped this question.";
+
+/// The AI's `asked` questions answered with the card's `answers`: each clicked label becomes
+/// its option's value, and a question skipped among answered ones says so in words (where the
+/// question takes typed answers). Skipping them all declines them.
+fn question_answers(
+    asked: &[engine::Question],
+    answers: Vec<engine::QuestionAnswer>,
+) -> Vec<engine::QuestionAnswer> {
+    if answers
+        .iter()
+        .all(|a| matches!(a, engine::QuestionAnswer::Declined))
+    {
+        return answers;
+    }
+    answers
+        .into_iter()
+        .zip(asked)
+        .map(|(answer, q)| match answer {
+            engine::QuestionAnswer::Picked { labels, other } => engine::QuestionAnswer::Picked {
+                labels: labels
+                    .into_iter()
+                    .map(|l| {
+                        q.options
+                            .iter()
+                            .find(|o| o.label == l)
+                            .map_or(l, |o| o.value.clone())
+                    })
+                    .collect(),
+                other,
+            },
+            engine::QuestionAnswer::Declined if q.allow_other => {
+                engine::QuestionAnswer::other(SKIPPED)
+            }
+            other => other,
+        })
+        .collect()
+}
+
 fn providers(eng: &engine::Engine) -> Vec<Provider> {
     engine::provider_readiness(eng)
         .into_iter()
@@ -770,26 +890,35 @@ fn percent(share: f64) -> u8 {
     pct
 }
 
+/// How full the context of a reopened session is, before any turn here reports it: the
+/// engine's estimate of the saved conversation, against the window of the model `last` ran
+/// on. `None` with no saved turn or a model the catalog doesn't know.
+fn estimated_context(eng: &engine::Engine, last: Option<&engine::SavedTurn>) -> Option<(u64, u64)> {
+    let last = last?;
+    let window = engine::model_context_window(last.provider, &last.model)?;
+    let used = u64::try_from(eng.sessions.context_tokens_estimate()).unwrap_or(u64::MAX);
+    Some((used, window))
+}
+
+/// A turn the session saved, as the window shows it: each step named by its tool summary, as
+/// it was named while it ran, with what a failed step returned under it. A turn the person
+/// stopped reads as stopped, with the answer it had been writing gone (only the engine's note
+/// that it was stopped was kept). When and how long are unknown for turns saved before the
+/// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
     let steps = t
-        .shown
-        .steps
+        .tools
         .iter()
-        .map(|s| Step {
-            label: s.preview.clone(),
-            state: if s.ok == Some(false) {
-                StepState::Failed
-            } else {
-                StepState::Done
-            },
-            output: String::new(),
-            edit: s.edit.as_ref().map(|e| Edit {
-                path: e.path.clone(),
-                added: e.counts.1,
-                removed: e.counts.0,
-            }),
-        })
+        .enumerate()
+        .map(|(i, summary)| saved_step(summary, t.shown.steps.get(i)))
         .collect();
+    let end = if t.stopped {
+        TurnEnd::Stopped
+    } else if t.ok {
+        TurnEnd::Done
+    } else {
+        TurnEnd::Failed(String::new())
+    };
     Turn {
         prompt: t.prompt,
         attachments: vec![],
@@ -804,15 +933,35 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         thinking: false,
         reasoning: String::new(),
         steps,
-        answer: t.reply,
-        end: Some(if t.ok {
-            TurnEnd::Done
-        } else {
-            TurnEnd::Failed(String::new())
-        }),
+        answer: if t.stopped { String::new() } else { t.reply },
+        end: Some(end),
         asked_ms: t.shown.asked_ms,
         took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
         typed_in: None,
+        attempt_from: 0,
+    }
+}
+
+/// One saved step: `summary` names it, as [`TurnEvent::StepStarted`] did while it ran; `shown`
+/// is what came of it, when the engine kept that.
+fn saved_step(summary: &str, shown: Option<&engine::ShownStep>) -> Step {
+    let failed = shown.is_some_and(|s| s.ok == Some(false));
+    Step {
+        label: summary.to_owned(),
+        state: if failed {
+            StepState::Failed
+        } else {
+            StepState::Done
+        },
+        output: shown
+            .filter(|_| failed)
+            .map(|s| s.preview.clone())
+            .unwrap_or_default(),
+        edit: shown.and_then(|s| s.edit.as_ref()).map(|e| Edit {
+            path: e.path.clone(),
+            added: e.counts.1,
+            removed: e.counts.0,
+        }),
     }
 }
 
@@ -836,6 +985,16 @@ fn failure_words(kind: &engine::ErrorKind) -> (&'static str, &'static str) {
         K::Blocked(_) => ("Blocked", "was blocked by its own setup"),
         K::PlanExcluded => ("Plan excluded", "is excluded by plan"),
         K::Other => ("Error", "hit an error"),
+    }
+}
+
+/// When a provider that hit a limit can take turns again, as its CLI said it.
+fn back_at(kind: &engine::ErrorKind) -> Option<String> {
+    use engine::ErrorKind as K;
+    match kind {
+        K::Quota { resets_at } => resets_at.clone(),
+        K::ModelQuota { resets_at } => resets_at.as_deref().map(str::to_owned),
+        _ => None,
     }
 }
 
@@ -873,29 +1032,23 @@ impl TurnoutUi {
     }
 }
 
-/// Put `questions` on the card for the engine's request `request` and wait for the answers.
+/// Put `card` on the screen for the engine's request `request` and wait for the answers. The
+/// card's id and the time it appeared are set here.
 fn show_questions(
     updates: &UnboundedSender<Update>,
     waits: &Shared<Waits>,
     request: &str,
-    questions: Vec<Question>,
-    from: Option<String>,
-    note: Option<String>,
+    mut card: Questions,
 ) -> oneshot::Receiver<Vec<engine::QuestionAnswer>> {
     let (tx, rx) = oneshot::channel();
-    let id = {
+    card.id = {
         let mut waits = lock(waits);
         let id = waits.id_for(request);
         waits.questions.insert(id, tx);
         id
     };
-    let _ = updates.send(Update::Questions(Questions {
-        id,
-        questions,
-        shown_ms: now_ms(),
-        from,
-        note,
-    }));
+    card.shown_ms = now_ms();
+    let _ = updates.send(Update::Questions(card));
     rx
 }
 
@@ -983,6 +1136,8 @@ impl engine::Ui for TurnoutUi {
     }
 
     fn failover(&mut self, f: &engine::Failover) {
+        // The next model's answer is new text: take its whole text too when it streams none.
+        self.answering = false;
         let (what, how) = failure_words(f.kind);
         self.turn(TurnEvent::Switched(Switch {
             from: provider_name(f.provider.as_str()),
@@ -992,6 +1147,7 @@ impl engine::Ui for TurnoutUi {
             said: short_said(f.message),
             dropped: f.discarded,
             retry: f.will_retry,
+            back: back_at(f.kind),
             ..Switch::default()
         }));
     }
@@ -1053,12 +1209,24 @@ impl engine::Ui for TurnoutUi {
                     })
                     .collect(),
                 multi: q.multi_select,
+                field: None,
             })
             .collect();
-        let rx = show_questions(&self.updates, &self.waits, &req.id, questions, None, None);
+        let rx = show_questions(
+            &self.updates,
+            &self.waits,
+            &req.id,
+            Questions {
+                questions,
+                ..Questions::default()
+            },
+        );
+        let asked = req.questions.clone();
         Box::pin(async move {
-            rx.await
-                .unwrap_or_else(|_| vec![engine::QuestionAnswer::Declined])
+            rx.await.map_or_else(
+                |_| vec![engine::QuestionAnswer::Declined],
+                |answers| question_answers(&asked, answers),
+            )
         })
     }
 
@@ -1066,22 +1234,25 @@ impl engine::Ui for TurnoutUi {
         withdraw_questions(&self.updates, &self.waits, &req.id);
     }
 
-    /// An MCP server's form, on the same card as the AI's questions. An answer that does not
-    /// fit the form is asked again, saying what was wrong.
+    /// An MCP server's form, on the same card as the AI's questions. The card checks each
+    /// answer as it is given; an answer that still does not fit is asked again with every other
+    /// answer kept, and when the form is cancelled the transcript says why.
     fn elicit(&mut self, req: &engine::ElicitationRequest) -> engine::ElicitationReply {
-        let Some(card) = forms::card(req) else {
-            return Box::pin(std::future::ready(engine::ElicitationAnswer::Cancel));
+        let card = match forms::card(req) {
+            Ok(card) => card,
+            Err(why) => {
+                self.turn(TurnEvent::Note(forms::cannot_show(&req.server, &why)));
+                return Box::pin(std::future::ready(engine::ElicitationAnswer::Cancel));
+            }
         };
         let (updates, waits, req) = (self.updates.clone(), self.waits.clone(), req.clone());
-        let from = Some(req.server.clone());
-        let mut rx = show_questions(
-            &updates,
-            &waits,
-            &req.id,
-            card.questions.clone(),
-            from.clone(),
-            Some(card.note.clone()),
-        );
+        let shown = Questions {
+            questions: card.questions,
+            from: Some(req.server.clone()),
+            note: Some(card.note),
+            ..Questions::default()
+        };
+        let mut rx = show_questions(&updates, &waits, &req.id, shown.clone());
         Box::pin(async move {
             for tried in 1..=FORM_TRIES {
                 let Ok(answers) = rx.await else {
@@ -1089,16 +1260,21 @@ impl engine::Ui for TurnoutUi {
                 };
                 match forms::answer(&req, &answers) {
                     Ok(answer) => return answer,
-                    Err(_) if tried == FORM_TRIES => break,
-                    Err(problem) => {
-                        rx = show_questions(
-                            &updates,
-                            &waits,
-                            &req.id,
-                            card.questions.clone(),
-                            from.clone(),
-                            Some(problem),
-                        );
+                    Err((_, problem)) if tried == FORM_TRIES => {
+                        let note = forms::gave_up(&req.server, &problem, FORM_TRIES);
+                        let _ = updates.send(Update::Turn(TurnEvent::Note(note)));
+                        break;
+                    }
+                    Err((question, problem)) => {
+                        let again = Questions {
+                            retry: Some(Retry {
+                                replies: forms::replies(&answers),
+                                question,
+                                problem,
+                            }),
+                            ..shown.clone()
+                        };
+                        rx = show_questions(&updates, &waits, &req.id, again);
                     }
                 }
             }
@@ -1115,6 +1291,42 @@ impl engine::Ui for TurnoutUi {
 mod tests {
     use super::*;
 
+    fn asked(id: &str, allow_other: bool) -> engine::Question {
+        engine::Question {
+            id: id.into(),
+            header: String::new(),
+            text: format!("Question {id}?"),
+            options: vec![engine::QuestionOption {
+                value: format!("{id}-value"),
+                label: "Pick me".into(),
+                description: String::new(),
+            }],
+            multi_select: false,
+            allow_other,
+        }
+    }
+
+    #[test]
+    fn a_skipped_question_keeps_the_other_answers_and_clicks_send_option_values() {
+        let asked = [asked("a", true), asked("b", true), asked("c", false)];
+        let picked = engine::QuestionAnswer::label("Pick me");
+        let declined = engine::QuestionAnswer::Declined;
+        assert_eq!(
+            question_answers(&asked, vec![picked.clone(), declined.clone(), declined.clone()]),
+            vec![
+                engine::QuestionAnswer::label("a-value"),
+                engine::QuestionAnswer::other(SKIPPED),
+                declined.clone(),
+            ],
+            "a question that takes no typed answer stays declined"
+        );
+        assert_eq!(
+            question_answers(&asked, vec![declined.clone(); 3]),
+            vec![declined; 3],
+            "skipping them all declines them"
+        );
+    }
+
     fn post(state: &Path, stem: &str, body: &serde_json::Value) {
         let dir = state.join("asks");
         let _ = std::fs::create_dir_all(&dir);
@@ -1127,8 +1339,137 @@ mod tests {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
+    /// The turn of process `pid` in the terminal, running since the epoch.
+    fn terminal(pid: u32) -> Option<Asking> {
+        Some(Asking {
+            pid,
+            since_ms: 0,
+            place: Place::Terminal,
+        })
+    }
+
     async fn settle_a_little() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    fn copies_form() -> engine::ElicitationRequest {
+        engine::ElicitationRequest {
+            id: "e1".into(),
+            server: "deploy".into(),
+            message: "How many?".into(),
+            kind: engine::ElicitationKind::Form(vec![
+                engine::ElicitationField {
+                    name: "name".into(),
+                    title: "Name".into(),
+                    description: String::new(),
+                    required: true,
+                    kind: engine::FieldKind::Text,
+                    default: String::new(),
+                    min: None,
+                    max: None,
+                    min_length: None,
+                    max_length: None,
+                },
+                engine::ElicitationField {
+                    name: "copies".into(),
+                    title: "Copies".into(),
+                    description: String::new(),
+                    required: true,
+                    kind: engine::FieldKind::Integer,
+                    default: String::new(),
+                    min: None,
+                    max: Some(5.0),
+                    min_length: None,
+                    max_length: None,
+                },
+            ]),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_form_asked_again_keeps_the_answers_and_giving_up_says_so() {
+        use engine::Ui as _;
+        let (updates, mut seen) = unbounded_channel();
+        let waits: Shared<Waits> = Arc::default();
+        let mut ui = TurnoutUi {
+            updates,
+            waits: waits.clone(),
+            answering: false,
+            steps: None,
+        };
+        let reply = tokio::spawn(ui.elicit(&copies_form()));
+        let wrong = vec![
+            engine::QuestionAnswer::other("web"),
+            engine::QuestionAnswer::other("9"),
+        ];
+        for tried in 1..=FORM_TRIES {
+            settle_a_little().await;
+            let Ok(Update::Questions(card)) = seen.try_recv() else {
+                panic!("try {tried} shows the card");
+            };
+            if tried > 1 {
+                let Some(retry) = &card.retry else {
+                    panic!("a card shown again carries the last answers")
+                };
+                assert_eq!(
+                    (retry.question, retry.problem.as_str()),
+                    (1, "It must be 5 or less.")
+                );
+                assert_eq!(retry.replies.len(), 2, "the right answer is kept too");
+            }
+            let answer = lock(&waits).questions.remove(&card.id);
+            let Some(answer) = answer else {
+                panic!("the card waits for an answer")
+            };
+            let _ = answer.send(wrong.clone());
+        }
+        let Ok(answer) = reply.await else {
+            panic!("the form settles")
+        };
+        assert_eq!(answer, engine::ElicitationAnswer::Cancel);
+        let Ok(Update::Turn(TurnEvent::Note(note))) = seen.try_recv() else {
+            panic!("the cancel is told, not silent")
+        };
+        assert!(note.starts_with("deploy's form was cancelled"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn a_form_the_card_cannot_show_is_cancelled_with_a_note() {
+        use engine::Ui as _;
+        let (updates, mut seen) = unbounded_channel();
+        let mut ui = TurnoutUi {
+            updates,
+            waits: Arc::default(),
+            answering: false,
+            steps: None,
+        };
+        let mut req = copies_form();
+        req.kind =
+            engine::ElicitationKind::Unsupported("The field x uses an unsupported schema".into());
+        assert_eq!(ui.elicit(&req).await, engine::ElicitationAnswer::Cancel);
+        let Ok(Update::Turn(TurnEvent::Note(note))) = seen.try_recv() else {
+            panic!("the cancel is told, not silent")
+        };
+        assert!(note.contains("can't show (the field x"), "{note}");
+    }
+
+    #[test]
+    fn a_limit_keeps_when_the_provider_is_back() {
+        use engine::ErrorKind as K;
+        assert_eq!(
+            back_at(&K::Quota {
+                resets_at: Some("1794853451".into())
+            }),
+            Some("1794853451".to_owned())
+        );
+        assert_eq!(
+            back_at(&K::ModelQuota {
+                resets_at: Some("5pm".into())
+            }),
+            Some("5pm".to_owned())
+        );
+        assert_eq!(back_at(&K::Quota { resets_at: None }), None);
+        assert_eq!(back_at(&K::Network), None);
     }
 
     #[tokio::test]
@@ -1150,7 +1491,7 @@ mod tests {
         let (updates, mut seen) = unbounded_channel();
         let waits: Shared<Waits> = Arc::default();
         let mut relayed = Relayed::default();
-        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(77), &waits, &updates);
 
         let Ok(Update::Approval(card)) = seen.try_recv() else {
             panic!("the approval shows first");
@@ -1168,7 +1509,7 @@ mod tests {
             .as_deref()
             .is_some_and(|n| n.contains("terminal")));
 
-        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(77), &waits, &updates);
         assert!(
             seen.try_recv().is_err(),
             "an ask already shown is not shown again"
@@ -1197,7 +1538,7 @@ mod tests {
         // The terminal settles both: the cards come down here.
         let _ = std::fs::remove_file(state.join("asks/77-1.json"));
         let _ = std::fs::remove_file(state.join("asks/77-2.json"));
-        relayed.look(&state, Some((77, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(77), &waits, &updates);
         let gone: Vec<Update> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
         assert!(matches!(
             gone.as_slice(),
@@ -1221,7 +1562,7 @@ mod tests {
         let (updates, mut seen) = unbounded_channel();
         let waits: Shared<Waits> = Arc::default();
         let mut relayed = Relayed::default();
-        relayed.look(&state, Some((78, Place::Terminal)), &waits, &updates);
+        relayed.look(&state, terminal(78), &waits, &updates);
         let Ok(Update::Approval(card)) = seen.try_recv() else {
             panic!("the approval shows");
         };
@@ -1234,6 +1575,149 @@ mod tests {
         );
         assert!(!state.join("asks/78-1.answer.json").exists());
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    fn saved(tools: &[&str], steps: Vec<engine::ShownStep>, ok: bool, stopped: bool) -> engine::SavedTurn {
+        engine::SavedTurn {
+            prompt: "fix it".into(),
+            provider: engine::ProviderId::Claude,
+            model: "claude-sonnet-5-5".into(),
+            reply: "Fixed.".into(),
+            tools: tools.iter().map(|t| (*t).to_owned()).collect(),
+            ok,
+            shown: engine::TurnShown {
+                steps,
+                ..engine::TurnShown::default()
+            },
+            note: false,
+            stopped,
+        }
+    }
+
+    #[test]
+    fn saved_steps_are_named_as_they_were_while_they_ran() {
+        let steps = vec![
+            engine::ShownStep {
+                ok: Some(true),
+                preview: "1\tuse crate::token;".into(),
+                edit: None,
+            },
+            engine::ShownStep {
+                ok: Some(false),
+                preview: "Exit code 101\nerror[E0425]".into(),
+                edit: None,
+            },
+            engine::ShownStep {
+                ok: Some(true),
+                preview: "The file a.txt has been updated.".into(),
+                edit: Some(engine::ShownEdit {
+                    path: "/w/a.txt".into(),
+                    counts: (1, 3),
+                    ..engine::ShownEdit::default()
+                }),
+            },
+        ];
+        let turn = saved_turn(saved(
+            &["Read /w/src/lib.rs", "Bash cargo test", "Edit /w/a.txt", "Bash ls"],
+            steps,
+            true,
+            false,
+        ));
+        let rows: Vec<(&str, StepState, &str)> = turn
+            .steps
+            .iter()
+            .map(|s| (s.label.as_str(), s.state, s.output.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Read /w/src/lib.rs", StepState::Done, ""),
+                ("Bash cargo test", StepState::Failed, "Exit code 101\nerror[E0425]"),
+                ("Edit /w/a.txt", StepState::Done, ""),
+                // A step whose outcome wasn't kept still shows, named.
+                ("Bash ls", StepState::Done, ""),
+            ]
+        );
+        let edit = turn.steps[2].edit.as_ref().map(|e| (e.added, e.removed));
+        assert_eq!(edit, Some((3, 1)));
+        assert_eq!(turn.end, Some(TurnEnd::Done));
+        // Times the engine never kept stay unknown.
+        assert_eq!((turn.asked_ms, turn.took_ms), (0, None));
+    }
+
+    #[test]
+    fn a_stopped_turn_reopens_as_stopped_not_failed() {
+        let turn = saved_turn(saved(&[], vec![], false, true));
+        assert_eq!(turn.end, Some(TurnEnd::Stopped));
+        assert_eq!(turn.answer, "", "the engine's note for the models isn't an answer");
+        let failed = saved_turn(saved(&[], vec![], false, false));
+        assert_eq!(failed.end, Some(TurnEnd::Failed(String::new())));
+        assert_eq!(failed.answer, "Fixed.");
+    }
+
+    /// Waits up to a second for `done`.
+    async fn eventually(done: impl Fn() -> bool) -> bool {
+        for _ in 0..100 {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        done()
+    }
+
+    #[tokio::test]
+    async fn stop_and_answers_get_through_while_a_turn_holds_the_engine() {
+        let (updates, _seen) = unbounded_channel();
+        let host = Host::new(updates, false);
+        let (slot, waits, cancel) = (
+            host.engine.clone(),
+            host.waits.clone(),
+            host.cancel.clone(),
+        );
+        // A running turn holds the engine.
+        let turn = slot.lock().await;
+        let (commands, inbox) = unbounded_channel();
+        tokio::spawn(host.run(inbox));
+        // Commands that need the engine wait for it, behind the turn.
+        let _ = commands.send(Command::Rename("later".into()));
+        let _ = commands.send(Command::Undo);
+
+        let (allow, allowed) = oneshot::channel();
+        let (pick, picked) = oneshot::channel();
+        let (approval, questions) = {
+            let mut w = lock(&waits);
+            let approval = w.id_for("permission");
+            w.permissions.insert(approval, allow);
+            let questions = w.id_for("questions");
+            w.questions.insert(questions, pick);
+            (approval, questions)
+        };
+        let _ = commands.send(Command::Approve {
+            id: approval,
+            answer: ApprovalAnswer::Once,
+        });
+        let _ = commands.send(Command::Answer {
+            id: questions,
+            replies: vec![Reply::Skipped],
+        });
+        let second = std::time::Duration::from_secs(1);
+        assert!(matches!(
+            tokio::time::timeout(second, allowed).await,
+            Ok(Ok(Some(engine::Decision::Allow)))
+        ));
+        assert!(matches!(
+            tokio::time::timeout(second, picked).await,
+            Ok(Ok(answers)) if matches!(answers.as_slice(), [engine::QuestionAnswer::Declined])
+        ));
+
+        // A turn asked for while the engine is busy waits in the queue, and Stop still
+        // reaches it.
+        let _ = commands.send(Command::Compact);
+        let _ = commands.send(Command::Stop);
+        let stopped = || lock(&cancel).as_ref().is_some_and(engine::Cancel::is_cancelled);
+        assert!(eventually(stopped).await);
+        drop(turn);
     }
 
     #[test]

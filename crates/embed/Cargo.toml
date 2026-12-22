@@ -12,7 +12,6 @@ doctest = false
 [dependencies]
 kael-approval = { path = "../approval" }
 kael-backend = { path = "../backend" }
-kael-orchestration = { path = "../orchestration" }
 kael-providers = { path = "../providers" }
 kael-routing = { path = "../routing" }
 kael-session = { path = "../session" }
