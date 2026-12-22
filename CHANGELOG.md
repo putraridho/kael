@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Models and workers are told to use `kael-grep` first for shell code search.** Routed turns and worker briefs now say to reach for `kael-grep`, the gitignore-aware, binary-safe, token-capped, pre-approved search tool, before `grep` or `rg`, and to narrow a capped search instead of switching tools.
 - **Questions to you stay private, and stale turns end on Windows.** The folder an AI's question to you passes through is now private to your user and can't be guessed, a leftover answer from an earlier run can no longer answer a new question, and on Windows a turn whose process has ended is no longer waited for forever.
 
 ## 1.66.1
