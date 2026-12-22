@@ -35,6 +35,7 @@ impl Workspace {
                 if !this.open_switches.remove(&index) {
                     this.open_switches.insert(index);
                 }
+                this.stay_on_opened();
                 cx.notify();
             }))
             .child(Icon::Failed.view(t.icon(), Palette::failed()))

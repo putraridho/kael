@@ -25,6 +25,8 @@ pub(crate) struct Follow {
     stuck: bool,
     put: Option<f32>,
     goal: Option<f32>,
+    /// How far the view could scroll when the person opened something in it.
+    opened: Option<f32>,
 }
 
 impl Default for Follow {
@@ -33,6 +35,7 @@ impl Default for Follow {
             stuck: true,
             put: None,
             goal: None,
+            opened: None,
         }
     }
 }
@@ -53,7 +56,11 @@ impl Follow {
     /// card docked, the turn ended).
     pub(crate) fn step(&mut self, offset: f32, most: f32, ease: bool, hold: f32) -> Move {
         let end = -most.max(0.0);
-        if offset <= end + AT_END {
+        if self.opened.is_some_and(|was| most > was + 1.0) {
+            self.opened = None;
+            self.stuck = false;
+            self.goal = None;
+        } else if offset <= end + AT_END {
             self.stuck = true;
         } else if self.put.is_some_and(|put| offset > put + 1.0) {
             // The view moved up since it was last left there: the person scrolled up.
@@ -90,6 +97,12 @@ impl Follow {
         };
         self.put = Some(y);
         Move::To(y)
+    }
+
+    /// Notes that the person opened something in the conversation, which could scroll `most`
+    /// then: once it grows, the view stays on what they opened instead of going to the new end.
+    pub(crate) fn opened(&mut self, most: f32) {
+        self.opened = Some(most);
     }
 
     /// Whether the person follows the end.
@@ -214,6 +227,19 @@ mod tests {
         f.step(-500.0, 500.0, false, 200.0);
         assert_eq!(f.step(-500.0, 600.0, false, 200.0), Move::Stay);
         assert_eq!(f.step(-500.0, 600.0, false, 0.0), Move::To(-600.0));
+    }
+
+    #[test]
+    fn opening_something_keeps_the_view_on_it() {
+        let mut f = Follow::default();
+        f.step(-500.0, 500.0, true, 0.0);
+        f.opened(500.0);
+        assert_eq!(f.step(-500.0, 500.0, true, 0.0), Move::Recheck);
+        assert_eq!(f.step(-500.0, 560.0, true, 0.0), Move::Stay);
+        assert_eq!(f.step(-500.0, 700.0, true, 0.0), Move::Stay);
+        assert!(!f.following());
+        f.step(-700.0, 700.0, true, 0.0);
+        assert!(f.following(), "back at the end, it follows again");
     }
 
     #[test]

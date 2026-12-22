@@ -660,6 +660,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The person opened something in the conversation: once the turn has ended, the view stays
+    /// on it. While one runs, the newest text is still followed.
+    pub(crate) fn stay_on_opened(&mut self) {
+        if !self.session.busy() {
+            self.follow
+                .opened(f32::from(self.scroll.max_offset().y));
+        }
+    }
+
     /// Whether the view follows the conversation's end (the person hasn't scrolled up).
     pub(crate) fn at_end(&self) -> bool {
         self.follow.following()

@@ -695,6 +695,7 @@ impl Workspace {
                 if !this.flipped_reasoning.remove(&index) {
                     this.flipped_reasoning.insert(index);
                 }
+                this.stay_on_opened();
                 cx.notify();
             }));
         let block = div()
@@ -851,6 +852,7 @@ impl Workspace {
                 for step in 0..total {
                     moving.starts_closed(Piece::Step(index, step));
                 }
+                this.stay_on_opened();
                 cx.notify();
             }));
             rows = rows.child(unfold(shown, px(0.0), spaced(row.into_any_element())));
@@ -931,6 +933,7 @@ impl Workspace {
                 if !this.open_outputs.remove(&(index, i)) {
                     this.open_outputs.insert((index, i));
                 }
+                this.stay_on_opened();
                 cx.notify();
             }))
             .into_any_element(),
