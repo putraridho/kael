@@ -510,7 +510,7 @@ impl Relayed {
         waits: &Shared<Waits>,
         updates: &UnboundedSender<Update>,
     ) {
-        let asks = asking.map_or_else(Vec::new, |(pid, _)| engine::live::posted(state, pid));
+        let asks = asking.map_or_else(Vec::new, |(pid, _)| engine::live::posted(state, pid, 0));
         let open: std::collections::HashSet<String> = asks.iter().map(|a| a.id.stem()).collect();
         self.shown.retain(|stem, shown| {
             if open.contains(stem) {

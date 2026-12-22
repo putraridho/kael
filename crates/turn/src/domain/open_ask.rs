@@ -7,15 +7,28 @@ use kael_approval::domain::mode::Mode;
 use kael_approval::domain::permission_request::{Decision, PermissionRequest};
 use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
 
-/// Names one posted question: the turn's process and a number it counts up from 1. Never
-/// reused while that process runs.
+/// Names one posted question: the turn's process and a number it counts up from where its
+/// run started ([`AskId::first_of_run`]). Never reused, not even by a later process that is
+/// given the same pid.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AskId {
     pub pid: u32,
     pub n: u64,
 }
 
+/// The numbers each millisecond of a run's start leaves room for: far more questions than a
+/// run can ask before a later one starts.
+const NUMBERS_PER_MS: u64 = 1000;
+
 impl AskId {
+    /// The first question of a run of process `pid` that started at `started_ms` (ms since
+    /// the epoch). Numbers start from the start time, so a later process given the same pid
+    /// never reuses one, and an answer left behind for an earlier run can't settle its
+    /// questions.
+    pub fn first_of_run(pid: u32, started_ms: u64) -> Self {
+        Self { pid, n: started_ms.saturating_mul(NUMBERS_PER_MS).max(1) }
+    }
+
     /// The stem every file for this question shares: `<pid>-<n>`.
     pub fn stem(&self) -> String {
         format!("{}-{}", self.pid, self.n)
@@ -134,6 +147,14 @@ mod tests {
     #[test]
     fn the_stem_names_process_and_number() {
         assert_eq!(AskId { pid: 7, n: 2 }.stem(), "7-2");
+    }
+
+    #[test]
+    fn a_later_run_with_the_same_pid_numbers_past_an_earlier_one() {
+        let earlier = AskId::first_of_run(7, 1_000);
+        let later = AskId::first_of_run(7, 1_001);
+        assert!(later.n >= earlier.n + NUMBERS_PER_MS, "an earlier run can ask {NUMBERS_PER_MS} questions a millisecond before the numbers meet");
+        assert_eq!(AskId::first_of_run(7, 0).n, 1, "numbers start at 1 at the earliest");
     }
 
     #[test]

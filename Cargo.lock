@@ -986,7 +986,6 @@ version = "1.65.0"
 dependencies = [
  "kael-approval",
  "kael-backend",
- "kael-orchestration",
  "kael-providers",
  "kael-routing",
  "kael-session",

@@ -41,9 +41,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl<U: Ui + 'static> RemoteAnswers<U> {
-    /// Wraps `inner` for a turn in `mode`; questions are numbered from 1 for this process (`pid`).
+    /// Wraps `inner` for a turn in `mode`; this process's (`pid`) questions are numbered
+    /// from [`AskId::first_of_run`] now, so none reuses an earlier run's number.
     pub fn new(inner: U, board: Arc<dyn AskBoard>, clock: Clock, mode: Mode, pid: u32) -> Self {
-        Self { inner: Arc::new(Mutex::new(inner)), board, clock, mode, pid, next: Arc::new(AtomicU64::new(1)), elsewhere: Arc::default() }
+        let first = AskId::first_of_run(pid, clock()).n;
+        Self { inner: Arc::new(Mutex::new(inner)), board, clock, mode, pid, next: Arc::new(AtomicU64::new(first)), elsewhere: Arc::default() }
     }
 
     fn next_id(&self) -> AskId {
@@ -306,6 +308,11 @@ mod tests {
         (RemoteAnswers::new(term, board, Arc::new(|| 42), Mode::Auto, 9), tx, log)
     }
 
+    /// The first question of the rig's run: process 9, started at 42 ms.
+    fn first() -> AskId {
+        AskId::first_of_run(9, 42)
+    }
+
     fn no_offer() -> Offer {
         Err(Refusal::TooBroad)
     }
@@ -317,12 +324,12 @@ mod tests {
         let answer = ui.ask_permission(&req(), &no_offer());
         let posted = lock(&board.posted).clone();
         assert_eq!(posted.len(), 1);
-        assert_eq!(posted[0].id, AskId { pid: 9, n: 1 });
+        assert_eq!(posted[0].id, first());
         assert_eq!(posted[0].asked_ms, 42);
         assert!(matches!(&posted[0].kind, AskKind::Approval { summary, always: None, mode: Mode::Auto, .. } if summary == "rm -rf x"));
         key.send(Some(Decision::Allow)).unwrap();
         assert_eq!(answer.await, Some(Decision::Allow));
-        assert_eq!(*lock(&board.settled), vec![(AskId { pid: 9, n: 1 }, AnsweredBy::Terminal)]);
+        assert_eq!(*lock(&board.settled), vec![(first(), AnsweredBy::Terminal)]);
         ui.permission_settled(&req(), &Settled::Allowed);
         assert_eq!(*lock(&log), vec!["settled Allowed".to_string()], "no 'elsewhere' for a terminal answer");
         assert!(lock(&board.withdrawn).is_empty());
@@ -333,11 +340,27 @@ mod tests {
         let board = Arc::new(Board::default());
         let (mut ui, _key, log) = rig(Arc::clone(&board));
         let answer = ui.ask_permission(&req(), &no_offer());
-        lock(&board.answers).push((AskId { pid: 9, n: 1 }, RemoteAnswer::Deny { note: "use /tmp".into() }));
+        lock(&board.answers).push((first(), RemoteAnswer::Deny { note: "use /tmp".into() }));
         assert_eq!(answer.await, Some(Decision::Deny { reason: "use /tmp".into() }));
-        assert_eq!(*lock(&board.settled), vec![(AskId { pid: 9, n: 1 }, AnsweredBy::Flashboard)]);
+        assert_eq!(*lock(&board.settled), vec![(first(), AnsweredBy::Flashboard)]);
         ui.permission_settled(&req(), &Settled::Allowed);
         assert_eq!(*lock(&log), vec!["elsewhere".to_string(), "settled Allowed".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_left_for_an_earlier_run_with_the_same_pid_settles_nothing() {
+        let board = Arc::new(Board::default());
+        let earlier = AskId::first_of_run(9, 41);
+        lock(&board.answers).push((earlier.clone(), RemoteAnswer::AllowAlways));
+        lock(&board.answers).push((AskId { pid: 9, n: 1 }, RemoteAnswer::AllowAlways));
+        let (mut ui, key, _) = rig(Arc::clone(&board));
+        let mut answer = ui.ask_permission(&req(), &no_offer());
+        assert_ne!(lock(&board.posted)[0].id, earlier, "a new run never reuses a number");
+        assert!(tokio::time::timeout(POLL * 2, &mut answer).await.is_err(), "the leftover answers are not this question's");
+        assert!(lock(&board.settled).is_empty());
+        key.send(Some(Decision::Allow)).unwrap();
+        assert_eq!(answer.await, Some(Decision::Allow));
+        assert_eq!(*lock(&board.settled), vec![(first(), AnsweredBy::Terminal)]);
     }
 
     #[tokio::test]
@@ -345,7 +368,7 @@ mod tests {
         let board = Arc::new(Board::default());
         let (mut ui, _key, _) = rig(Arc::clone(&board));
         drop(ui.ask_permission(&req(), &no_offer()));
-        assert_eq!(*lock(&board.withdrawn), vec![AskId { pid: 9, n: 1 }]);
+        assert_eq!(*lock(&board.withdrawn), vec![first()]);
         assert!(lock(&board.settled).is_empty());
     }
 
@@ -368,9 +391,9 @@ mod tests {
         let request = QuestionRequest { id: "q".into(), questions: vec![q], input: Default::default() };
         let reply = ui.ask_questions(&request);
         assert!(matches!(&lock(&board.posted)[0].kind, AskKind::Questions(qs) if qs[0].choices == vec!["Yes".to_string()]));
-        lock(&board.answers).push((AskId { pid: 9, n: 1 }, RemoteAnswer::Questions(vec![QuestionAnswer::label("Yes")])));
+        lock(&board.answers).push((first(), RemoteAnswer::Questions(vec![QuestionAnswer::label("Yes")])));
         assert_eq!(reply.await, vec![QuestionAnswer::label("release-yes")]);
         assert_eq!(*lock(&log), vec!["questions elsewhere 1".to_string()]);
-        assert_eq!(*lock(&board.settled), vec![(AskId { pid: 9, n: 1 }, AnsweredBy::Flashboard)]);
+        assert_eq!(*lock(&board.settled), vec![(first(), AnsweredBy::Flashboard)]);
     }
 }
