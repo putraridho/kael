@@ -5,8 +5,9 @@
 #   planner.sh <config> collect    collects what the workers did
 # What the tools answered is left in $FAKE_PIDS/planner-<step>.jsonl.
 config=$(cat "$1")
+printf '%s' "$config" > "$FAKE_PIDS/planner-$2.config"
 command=$(printf '%s' "$config" | sed -n 's/.*"command":"\([^"]*\)".*/\1/p')
-args=$(printf '%s' "$config" | sed -n 's/.*"args":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' '\n')
+args=$(printf '%s' "$config" | sed -n 's/.*"args":\[\([^]]*\)\].*/\1/p' | sed 's/","/\n/g' | tr -d '"')
 log="$FAKE_PIDS/planner-$2.jsonl"
 : > "$log"
 mapfile -t argv <<< "$args"

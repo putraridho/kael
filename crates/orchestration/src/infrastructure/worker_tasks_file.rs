@@ -32,7 +32,7 @@ pub(crate) fn note(workers: &Path, conversation: &str, tasks: &OpenTasks) {
         return;
     }
     let wire = json!({
-        "running": tasks.running, "ended": tasks.ended, "planner": tasks.planner, "noted_ms": tasks.noted_ms,
+        "running": tasks.running, "ended": tasks.ended, "planner": tasks.planner, "avoid": tasks.avoid, "noted_ms": tasks.noted_ms,
         "pid": tasks.server.pid, "start": tasks.server.start, "cut_off": tasks.cut_off,
     });
     let tmp = path.with_extension("tmp");
@@ -48,6 +48,7 @@ fn parse(text: &str) -> Option<OpenTasks> {
         running: count("running")?,
         ended: count("ended")?,
         planner: v.get("planner").and_then(Value::as_str).unwrap_or_default().to_string(),
+        avoid: v.get("avoid").and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_default(),
         noted_ms: v.get("noted_ms").and_then(Value::as_u64).unwrap_or(0),
         server: Owner { pid: u32::try_from(v.get("pid")?.as_u64()?).ok()?, start: v.get("start").and_then(Value::as_u64) },
         cut_off: v.get("cut_off").and_then(Value::as_bool).unwrap_or(false),
@@ -99,8 +100,10 @@ struct Claim {
     start: Option<u64>,
     /// The call is being made, or was when its program ended.
     calling: bool,
-    /// Who is called, and for how many pieces: what it takes to go on with a call cut off.
+    /// Who is called, without which models, and for how many pieces: what it takes to go on with a call cut off.
     planner: String,
+    #[serde(default)]
+    avoid: Vec<String>,
     ended: usize,
     tries: u32,
     /// The person has had an answer since: a call that came to nothing may be made again.
@@ -160,7 +163,7 @@ pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -
             return (None, Taken::NotNow);
         }
         let tries = same.map_or(1, |c| c.tries + 1);
-        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, planner: tasks.planner.clone(), ended: tasks.ended, tries, again: false }), Taken::Yes)
+        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, planner: tasks.planner.clone(), avoid: tasks.avoid.clone(), ended: tasks.ended, tries, again: false }), Taken::Yes)
     })
     .unwrap_or(Taken::NotNow)
 }
@@ -177,7 +180,7 @@ pub fn note_cut_off(state_dir: &Path, conversation: &str) {
     with_claim(state_dir, conversation, |claim| {
         let Some(c) = claim.filter(|c| c.calling && !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start })) else { return (None, ()) };
         if !file(&workers, conversation, "json").exists() {
-            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner.clone(), noted_ms: c.noted_ms, server: ProcLiveness.me(), cut_off: true });
+            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner.clone(), noted_ms: c.noted_ms, server: ProcLiveness.me(), avoid: c.avoid.clone(), cut_off: true });
         }
         (Some(Claim { calling: false, ..c }), ())
     });
@@ -297,7 +300,7 @@ mod tests {
     use kael_testkit::scratch_dir::unique_scratch_dir;
 
     fn tasks(running: usize, ended: usize, noted_ms: u64) -> OpenTasks {
-        OpenTasks { running, ended, planner: "claude:claude-opus-5-5".into(), noted_ms, server: super::super::process_liveness::ProcLiveness.me(), cut_off: false }
+        OpenTasks { running, ended, planner: "claude:claude-opus-5-5".into(), noted_ms, server: super::super::process_liveness::ProcLiveness.me(), avoid: Vec::new(), cut_off: false }
     }
 
     #[test]
@@ -390,7 +393,7 @@ mod tests {
         let state = unique_scratch_dir("tasks", "reopened");
         let two = tasks(0, 2, 5);
         note(&state.join("workers"), "a", &two);
-        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, planner: String::new(), ended: 2, tries: 1, again: false };
+        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, planner: String::new(), avoid: Vec::new(), ended: 2, tries: 1, again: false };
         with_claim(&state, "a", |_| (Some(before), ()));
         assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
         assert_eq!(call_back_ended(&state, "a"), Some(2));
@@ -423,6 +426,20 @@ mod tests {
         note(&workers, "a", &tasks(0, 0, 9));
         note_cut_off(&state, "a");
         assert_eq!(open_tasks(&state, "a"), None, "a turn of the person's collected them meanwhile");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn what_a_request_ruled_out_is_kept_with_its_pieces_through_a_call_cut_off() {
+        let state = unique_scratch_dir("tasks", "avoid");
+        let open = OpenTasks { avoid: vec!["codex:gpt-6.1-sol".into()], ..tasks(0, 2, 5) };
+        note(&state.join("workers"), "a", &open);
+        assert_eq!(open_tasks(&state, "a").as_ref(), Some(&open));
+        assert_eq!(take_call_back(&state, "a", &open), Taken::Yes);
+        note(&state.join("workers"), "a", &tasks(0, 0, 9));
+        with_claim(&state, "a", |claim| (claim.map(|c| Claim { pid: u32::MAX - 7, start: Some(1), ..c }), ()));
+        note_cut_off(&state, "a");
+        assert_eq!(open_tasks(&state, "a").unwrap().avoid, open.avoid);
         let _ = std::fs::remove_dir_all(&state);
     }
 

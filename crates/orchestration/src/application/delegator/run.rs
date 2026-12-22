@@ -1,10 +1,8 @@
 //! A whole delegation: judge the brief, then run workers until one succeeds.
 
-use std::collections::HashSet;
 
 use serde_json::Value;
 
-use kael_backend::ProviderId;
 use kael_judgment::domain::want::ProviderWant;
 use crate::application::delegator::outcome::{AttemptOutcome, Finished};
 use crate::domain::brief_signals::BriefSignals;
@@ -36,7 +34,7 @@ impl Delegator {
         let repo = self.worktrees.repo();
         let outgoing = worker_prompt(&req.brief, &req.files, req.read_only);
         let screen = self.policy.screen(&repo, &outgoing, &req.brief);
-        let mut excluded: HashSet<(ProviderId, String)> = HashSet::new();
+        let mut excluded = req.avoid.clone();
         for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
             excluded.extend(kael_catalog::domain::model_table::every_model_of(p));
         }

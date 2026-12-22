@@ -184,7 +184,7 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
         let mut r = orchestrating(rig(&[Claude, Codex]));
         r.engine.set_calls_back(true);
         assert_eq!(r.engine.call_back_blocked(), None);
-        r.engine.call_planner_back(planner);
+        r.engine.call_planner_back(planner, &[]);
         let report = r.engine.run("[workers] collect them", &mut r.ui).await;
         r.engine.planner_called();
         assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
@@ -195,6 +195,18 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
         r.engine.run("and rename the field", &mut r.ui).await;
         assert_eq!(r.attached.lock().unwrap().len(), 1, "the next message is an ordinary turn");
     }
+}
+
+#[tokio::test]
+async fn what_the_request_ruled_out_holds_for_the_turn_that_collects_its_work() {
+    let mut r = orchestrating(rig(&[Claude, Codex]));
+    let ruled_out: Vec<String> = kael_catalog::domain::model_table::every_model_of(Codex).map(|(p, m)| format!("{p}:{m}")).collect();
+    r.engine.call_planner_back("codex:gpt-6.1-sol", &ruled_out);
+    r.engine.run("[workers] collect them", &mut r.ui).await;
+    assert_eq!(r.started()[0].provider, Claude, "another planner takes over, not a ruled out one");
+    let args = r.attached.lock().unwrap()[0].1.args.clone();
+    let avoid = args.iter().position(|a| a == "--avoid").map(|i| args[i + 1].clone()).unwrap_or_default();
+    assert!(avoid.contains("codex:gpt-6.1-sol"), "nor do its workers: {args:?}");
 }
 
 #[tokio::test]
@@ -212,7 +224,7 @@ async fn a_planner_whose_work_the_next_turn_builds_on_waits_for_its_workers() {
 #[tokio::test]
 async fn a_planner_that_cannot_serve_any_more_is_replaced_when_the_workers_are_collected() {
     let mut r = orchestrating(rig(&[Codex]));
-    r.engine.call_planner_back("claude:claude-opus-5-5");
+    r.engine.call_planner_back("claude:claude-opus-5-5", &[]);
     r.engine.run("[workers] collect them", &mut r.ui).await;
     assert_eq!(r.attached.lock().unwrap()[0].0, Codex);
     r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
@@ -234,7 +246,7 @@ async fn a_model_is_told_what_workers_have_and_neither_jev_nor_the_saved_turn_ho
     r.turn("swarm the docs", want(TaskType::Feature)).await;
     let sent = r.started()[1].prompt.clone();
     assert!(sent.contains(&work.note(true)) && sent.ends_with(kael_orchestration::domain::orchestration_gate::CALL_BACK_NOTE), "the planner collects them, and is told last that it is woken: {sent}");
-    r.engine.call_planner_back("codex:gpt-6.1-sol");
+    r.engine.call_planner_back("codex:gpt-6.1-sol", &[]);
     r.turn("[workers] Every task has ended", want(TaskType::Feature)).await;
     assert!(!r.started()[2].prompt.contains("swarm gate tests"), "the collecting turn is about nothing else");
 }

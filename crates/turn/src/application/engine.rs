@@ -130,8 +130,9 @@ pub struct Engine {
     uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     /// Where the delegate tool is; `None` means orchestration cannot attach it.
     orch_setup: Option<Setup>,
-    /// The planner the running turn is given back to, to collect its workers' results.
-    calling_back: Option<String>,
+    /// The planner the running turn is given back to, to collect its workers' results, and the
+    /// models (`provider:model`) its request ruled out.
+    calling_back: Option<(String, Vec<String>)>,
     /// The next turns' planners wait for their workers ([`Engine::set_waits_for_workers`]).
     waits_for_workers: bool,
     /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):

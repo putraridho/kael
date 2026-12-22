@@ -15,6 +15,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(work_left_by_esc_is_merged_with_the_daemon_off_and_with_a_setting_changed),
     scenario!(work_kael_gave_up_on_is_merged_by_the_message_it_names),
     scenario!(a_recipes_next_step_waits_for_the_workers_of_the_one_before),
+    scenario!(a_check_runs_again_only_when_the_workers_fix_is_merged),
+    scenario!(a_model_ruled_out_in_the_request_stays_out_when_the_work_is_collected),
     scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
     scenario!(workers_are_collected_after_the_daemon_was_switched_off),
@@ -493,6 +495,49 @@ fn a_recipes_next_step_waits_for_the_workers_of_the_one_before(w: &World) -> R {
     p.expect("FAKE ANSWER hello", 20, "its answer")?;
     if p.printed().contains("Kael collects the work now") {
         fail!("the step collected its own workers:\n{}", p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_check_runs_again_only_when_the_workers_fix_is_merged(w: &World) -> R {
+    w.add_planner()?;
+    let npm = format!("#!/bin/sh\n[ \"$PWD\" != \"{}\" ] || {{ [ -e one.txt ] && [ -e two.txt ]; }}\n", w.repo);
+    std::fs::write(path_in(&w.bin, "npm"), npm)?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-check")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("/project check test fix\r")?;
+    if !wait_until(&mut p, |_| exists(&path_in(&w.pids, "worker-one.pid")) && exists(&path_in(&w.pids, "worker-two.pid")), 30)? {
+        fail!("the fix never went to workers:\n{}", p.screen_tail());
+    }
+    p.settle(1.5)?;
+    if p.printed().contains("attempt 2 of 3") {
+        fail!("the check ran again before the fix was there:\n{}", p.screen_tail());
+    }
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("test passed", 40, "the check, passed")?;
+    if p.printed().contains("attempt 3 of 3") || p.printed().contains("still fails") {
+        fail!("one fix was enough:\n{}", p.screen_tail());
+    }
+    both_merged(&p, w)?;
+    wait_prompt(&mut p, 20, "the prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_model_ruled_out_in_the_request_stays_out_when_the_work_is_collected(w: &World) -> R {
+    w.add_planner()?;
+    w.add_codex()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-avoid")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("Don't use codex. swarm splitwork please\r")?;
+    p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
+    ask(&mut p, "hello there")?;
+    both_finish(&mut p, w)?;
+    for step in ["hand-out", "collect"] {
+        let config = read(&path_in(&w.pids, &format!("planner-{step}.config")))?;
+        if !config.contains("--avoid") || !config.contains("codex:") {
+            fail!("codex is ruled out for the whole request, the {step} turn too:\n{config}");
+        }
     }
     quit_with_ctrl_d(&mut p)
 }

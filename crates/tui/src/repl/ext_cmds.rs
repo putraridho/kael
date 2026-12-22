@@ -352,7 +352,7 @@ impl Repl {
     /// Run the prompts of an invocation as turns, one after the other, under its mode (then
     /// put back). Stops at the first turn that did not answer, so a failed step does not
     /// send the next one on top of nothing; for the same reason only the last one may leave its
-    /// workers running when it ends.
+    /// workers running when it ends, and only in the session's own mode, which collects them.
     async fn run_invocation(&mut self, inv: Invocation, io: &mut Io<'_>) -> Flow {
         let lk = Look::new(self.out_style());
         let before = self.engine.mode();
@@ -375,7 +375,7 @@ impl Repl {
             };
             self.engine.read_command_prompt(prompt);
             let sent = self.with_carry(prompt);
-            self.engine.set_waits_for_workers(i + 1 < total);
+            self.engine.set_waits_for_workers(i + 1 < total || self.engine.mode() != before);
             flow = self.run_recorded(&sent, &label, io).await;
             self.engine.set_waits_for_workers(false);
             if flow != Flow::Continue {

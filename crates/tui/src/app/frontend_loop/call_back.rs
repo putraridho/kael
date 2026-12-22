@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use kael_orchestration::domain::open_tasks::OpenTasks;
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file::{self as tasks, Taken};
 use kael_turn::application::engine::CallBackBlocked;
@@ -15,8 +16,8 @@ use crate::app::screen_state::{App, TeamSpan};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Next {
     Nothing,
-    /// Give this planner (`provider:model`) a turn to collect them.
-    CallBack { planner: String, ended: usize, cut_off: bool },
+    /// Give their planner a turn to collect them, which this program has taken on.
+    CallBack(OpenTasks),
     /// They ended, but cannot be collected now: say so, once.
     Held { ended: usize, why: CallBackBlocked },
     /// Kael called their planner back often enough and it was never done: say this.
@@ -77,7 +78,7 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
         return if std::mem::replace(&mut app.held_said, true) { Next::Nothing } else { Next::Held { ended: open.ended, why } };
     }
     match tasks::take_call_back(state, &conversation, &open) {
-        Taken::Yes => Next::CallBack { planner: open.planner, ended: open.ended, cut_off: open.cut_off },
+        Taken::Yes => Next::CallBack(open),
         Taken::NotNow => Next::Nothing,
         Taken::GivenUp if std::mem::replace(&mut app.held_said, true) => Next::Nothing,
         Taken::GivenUp => Next::GivenUp(give_up(app, state, &conversation, open.ended, open.cut_off)),
@@ -167,7 +168,7 @@ pub(super) fn team_done(app: &mut App, began_ms: u64, elapsed_ms: u64, answered:
 
 /// What the person reads when a turn ends and leaves workers running, once for each batch.
 pub(super) fn left_running(app: &mut App) -> Option<String> {
-    let apart = |open: &&kael_orchestration::domain::open_tasks::OpenTasks| app.workers_outlive_turns && tasks::server_alive(open);
+    let apart = |open: &&OpenTasks| app.workers_outlive_turns && tasks::server_alive(open);
     let running = app.open_tasks.as_ref().filter(apart).map_or(0, |open| open.running);
     let said = std::mem::replace(&mut app.running_said, running);
     (running > said).then(|| {
@@ -252,7 +253,6 @@ pub(super) fn lost(running: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kael_orchestration::domain::open_tasks::OpenTasks;
     use kael_orchestration::application::ports::{Liveness as _, Records as _};
     use kael_orchestration::domain::worker::Owner;
     use kael_orchestration::infrastructure::process_liveness::ProcLiveness;
@@ -268,11 +268,13 @@ mod tests {
     }
 
     fn note(state: &Path, running: usize, ended: usize, noted_ms: u64, server: Owner) {
-        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, cut_off: false });
+        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, avoid: Vec::new(), cut_off: false });
     }
 
-    fn call(ended: usize) -> Next {
-        Next::CallBack { planner: "claude:m".into(), ended, cut_off: false }
+    fn call(app: &App, ended: usize) -> Next {
+        let open = app.open_tasks.clone().unwrap();
+        assert_eq!((open.planner.as_str(), open.ended), ("claude:m", ended));
+        Next::CallBack(open)
     }
 
     #[test]
@@ -281,13 +283,13 @@ mod tests {
         assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "one still runs");
         note(&state, 0, 2, 2, ProcLiveness.me());
         read(&mut app, Some(&state));
-        assert_eq!(next(&mut app, Some(&state), None), call(2));
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
         assert_eq!(call_ended(&mut app, Some(&state), false).as_deref(), Some("The workers' finished work is kept, but not merged yet. Kael tries again after your next message is answered."));
         assert_eq!(next(&mut app, Some(&state), None), Next::Nothing, "a call that came to nothing is not repeated by itself");
         let mut last = String::new();
         for _ in 0..2 {
             person_was_answered(&app, Some(&state));
-            assert_eq!(next(&mut app, Some(&state), None), call(2));
+            assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
             last = call_ended(&mut app, Some(&state), true).unwrap();
         }
         assert_eq!(last, "Kael could not collect it: 2 workers' finished work is kept, not merged. To merge it, send: swarm, collect the finished work");
@@ -301,18 +303,18 @@ mod tests {
     #[test]
     fn pieces_handed_out_while_collecting_are_new_ones() {
         let (mut app, state) = at("new-ones", 0, 1, ProcLiveness.me());
-        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
         note(&state, 0, 1, 7, ProcLiveness.me());
         read(&mut app, Some(&state));
         assert_eq!(call_ended(&mut app, Some(&state), true), None, "nothing failed");
-        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
         let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
     fn a_call_that_collected_them_says_nothing_more() {
         let (mut app, state) = at("collected", 0, 1, ProcLiveness.me());
-        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
         note(&state, 0, 0, 3, ProcLiveness.me());
         read(&mut app, Some(&state));
         assert_eq!(call_ended(&mut app, Some(&state), true), None);
@@ -328,7 +330,7 @@ mod tests {
         let plan = Some(CallBackBlocked::PlanMode);
         assert_eq!(next(&mut app, Some(&state), plan), Next::Held { ended: 2, why: CallBackBlocked::PlanMode });
         assert_eq!(next(&mut app, Some(&state), plan), Next::Nothing);
-        assert_eq!(next(&mut app, Some(&state), None), call(2));
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -341,7 +343,7 @@ mod tests {
         note(&state, 1, 1, 5, gone);
         read(&mut app, Some(&state));
         assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 1 });
-        assert_eq!(next(&mut app, Some(&state), None), call(1));
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -349,17 +351,17 @@ mod tests {
     fn work_cut_off_for_the_last_time_is_let_go_of_with_what_is_true_of_it() {
         let (mut app, state) = at("cut-off", 0, 0, ProcLiveness.me());
         let cut_off = |app: &mut App| {
-            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), cut_off: true });
+            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), avoid: Vec::new(), cut_off: true });
             read(app, Some(&state));
         };
         cut_off(&mut app);
         for _ in 0..2 {
-            assert_eq!(next(&mut app, Some(&state), None), Next::CallBack { planner: "claude:m".into(), ended: 2, cut_off: true });
+            assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
             assert!(call_ended(&mut app, Some(&state), false).unwrap().starts_with("Nothing is left to merge, but"));
             person_was_answered(&app, Some(&state));
         }
         assert!(on_quit(&app, Some(&state), false).unwrap().contains("Kael collects the work when you open"));
-        assert!(matches!(next(&mut app, Some(&state), None), Next::CallBack { .. }));
+        assert!(matches!(next(&mut app, Some(&state), None), Next::CallBack(_)));
         assert_eq!(on_quit(&app, Some(&state), true).as_deref(), Some(NOTHING_TO_MERGE), "nothing goes on after the last try");
         assert_eq!(call_ended(&mut app, Some(&state), false).as_deref(), Some(NOTHING_TO_MERGE));
         read(&mut app, Some(&state));
@@ -372,7 +374,7 @@ mod tests {
         let (mut app, state) = at("quit", 0, 2, ProcLiveness.me());
         assert_eq!(on_quit(&app, Some(&state), false).as_deref(), Some("2 workers finished. Kael collects the work when you open this conversation again: kael -c"));
         for _ in 0..tasks::CALL_BACK_TRIES {
-            assert_eq!(next(&mut app, Some(&state), None), call(2));
+            assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
             call_ended(&mut app, Some(&state), false);
             person_was_answered(&app, Some(&state));
         }
@@ -396,7 +398,7 @@ mod tests {
         assert_eq!(stop(&mut app, Some(&state)), ("Stopped 2 workers. Nothing of theirs was merged.".into(), true));
         read(&mut app, Some(&state));
         assert_eq!(app.open_tasks, None);
-        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), cut_off: false });
+        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), avoid: Vec::new(), cut_off: false });
         assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 worker's finished work is kept, not merged."));
         let _ = std::fs::remove_dir_all(&state);
     }

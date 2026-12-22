@@ -243,9 +243,15 @@ impl Engine {
 
     /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
     /// started them, when that can still serve, else to another planner, and Jev is not asked.
-    /// Holds until [`Engine::planner_called`].
-    pub fn call_planner_back(&mut self, planner: &str) {
-        self.calling_back = Some(planner.to_string());
+    /// The models in `avoid` stay out of it as the request asked. Holds until
+    /// [`Engine::planner_called`].
+    pub fn call_planner_back(&mut self, planner: &str, avoid: &[String]) {
+        self.calling_back = Some((planner.to_string(), avoid.to_vec()));
+    }
+
+    /// Whether the turn collects the workers' results.
+    pub fn collects_work(&self) -> bool {
+        self.calling_back.is_some()
     }
 
     /// The turn that collects the workers' results is over.

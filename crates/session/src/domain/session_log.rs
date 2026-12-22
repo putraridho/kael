@@ -63,7 +63,7 @@ impl SessionLog {
                 };
                 let model = if r.model.is_empty() { r.provider.to_string() } else { format!("{} · {}", r.provider, r.model) };
                 TurnRecord {
-                    prompt: r.prompt.clone(),
+                    prompt: if r.is_call_back() { super::turn_record::CALL_BACK_LABEL.into() } else { r.prompt.clone() },
                     answer: if r.ok { r.reply.clone() } else { String::new() },
                     status,
                     model,

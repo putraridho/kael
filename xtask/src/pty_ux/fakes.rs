@@ -66,14 +66,18 @@ impl Drop for FakeJev {
 }
 
 /// The answers to a Jev request body: a choice for each `choice` question, `noul` for the rest.
+/// What `/project check fix` asks is a debugging job in several parts, anything else an
+/// explanation.
 fn jev_answers(request: &serde_json::Value) -> String {
+    let fix = request.to_string().contains("Fix the cause in the code");
+    let task = if fix { "hard_debug" } else { "explain" };
     let mut answers = serde_json::Map::new();
     if let Some(questions) = request.get("questions").and_then(|q| q.as_object()) {
         for (key, question) in questions {
             let answer = if question.get("type").and_then(|t| t.as_str()) == Some("choice") {
-                serde_json::json!({"choice": "explain", "confidence": 0.9, "probabilities": {"explain": 0.9}})
+                serde_json::json!({"choice": task, "confidence": 0.9, "probabilities": {task: 0.9}})
             } else {
-                serde_json::json!({"noul": 0.1})
+                serde_json::json!({"noul": if fix && key == "multi_part" { 0.9 } else { 0.1 }})
             };
             answers.insert(key.clone(), answer);
         }

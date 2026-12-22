@@ -1,7 +1,7 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
-use kael_orchestration::domain::open_tasks::{Collects, OpenWork};
+use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file;
 use kael_session::domain::turn_record::CALL_BACK_LABEL;
@@ -76,16 +76,16 @@ impl Repl {
     }
 
     /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
-    /// goes back to `planner` (`provider:model`). The notes waiting for the person's next message
+    /// goes back to the planner of the `open` pieces. The notes waiting for the person's next message
     /// (a `!command`'s output) wait on; a fresh session (`/compact`, a reopened one) also has them
     /// here, for its planner knows nothing else of the request. `cut_off` when Kael was closed in
     /// an earlier turn that collected them.
-    pub async fn collect_workers(&mut self, planner: &str, cut_off: bool, io: &mut Io<'_>) -> Flow {
+    pub async fn collect_workers(&mut self, open: &OpenTasks, io: &mut Io<'_>) -> Flow {
         let fresh = self.is_fresh();
-        let ask = format!("{COLLECT_PROMPT}{}", if cut_off { CUT_OFF } else { "" });
+        let ask = format!("{COLLECT_PROMPT}{}", if open.cut_off { CUT_OFF } else { "" });
         let prompt = if fresh { self.with_carry(&ask) } else { ask };
         let waiting = std::mem::take(&mut self.carry);
-        self.engine.call_planner_back(planner);
+        self.engine.call_planner_back(&open.planner, &open.avoid);
         let flow = self.run_recorded(&prompt, CALL_BACK_LABEL, io).await;
         self.engine.planner_called();
         let told = fresh && !self.is_fresh();
@@ -177,7 +177,7 @@ impl Repl {
         self.console.turn_end(&facts, &files);
         let outcome = if report.status == TurnStatus::Answered { "answered" } else { "failed" };
         kael_approval::application::extension_hooks::runner::fire(self.engine.hooks(), kael_approval::application::extension_hooks::Event::TurnEnd, None, Some(outcome));
-        if bell_after(elapsed, kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
+        if bell_after(if self.engine.collects_work() { BELL_AFTER } else { elapsed }, kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
             self.console.bell();
         }
         let warning = report.changes.as_ref().and_then(|c| c.outside.warning());
@@ -235,7 +235,8 @@ fn the_collecting_prompt_is_known_as_kaels_own() {
 const CUT_OFF: &str = " Kael was closed during an earlier turn that did this, so some of their work may be merged already: look at the working tree \
 before you merge or change anything.";
 
-/// A turn at least this long rings the bell when it ends, so the person can look away.
+/// A turn at least this long rings the bell when it ends, so the person can look away. One that
+/// collected workers' results always does: the job took the workers' time too.
 const BELL_AFTER: Duration = Duration::from_secs(15);
 
 /// Whether a turn that took `elapsed` rings the bell: long enough, and `JEV_BELL` is not off.

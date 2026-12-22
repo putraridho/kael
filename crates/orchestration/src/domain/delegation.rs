@@ -1,6 +1,7 @@
 //! What the planner asks for and what comes back: the request, the result, and how a
 //! finished worker's work landed.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use kael_backend::{Effort, ProviderId};
@@ -25,6 +26,9 @@ pub struct DelegateRequest {
     /// The planner lets this worker message the planner and its peers (`send_message`,
     /// `read_messages`, `peers`). Off unless asked: messages cost tokens and turns.
     pub messaging: bool,
+    /// Models that take no part in it, a retry included: what the person ruled out in the
+    /// request it belongs to. The server fills it in.
+    pub avoid: HashSet<(ProviderId, String)>,
 }
 
 /// Why a worker's changes were not merged on their own and wait for the planner's review.

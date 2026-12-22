@@ -54,7 +54,7 @@ pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
     refuse_worker_choice(args)?;
     let effort = parse_effort(args)?;
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort, messaging })
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort, messaging, avoid: Default::default() })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.

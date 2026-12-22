@@ -83,7 +83,7 @@ async fn wait_names_unknown_tasks_and_refuses_an_empty_list() {
 async fn a_task_that_dies_is_reported_as_failed() {
     let d = Arc::new(rig(&[Claude], TaskType::Feature).d);
     let (tx, done) = tokio::sync::watch::channel(false);
-    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle() });
+    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle(), avoid: Default::default() });
     drop(tx);
     let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t7: ") && text.contains("(no worker): FAILED") && text.contains("stopped unexpectedly"), "{text}");
@@ -266,4 +266,21 @@ async fn finished_work_goes_to_the_next_server_and_one_that_cannot_have_it_never
     let left = store().load();
     assert!(left.len() == 1 && left[0].owner.is_none(), "whoever comes next takes it over");
     let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn a_piece_keeps_to_what_its_own_request_ruled_out() {
+    let r = rig(&[Claude, Codex], TaskType::Feature);
+    let noted = Arc::new(Noted::default());
+    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
+    let codex: std::collections::HashSet<_> = kael_catalog::domain::model_table::every_model_of(Codex).collect();
+    d.replan("claude:claude-opus-5-5".into(), codex);
+    let one = d.start(brief("one"));
+    d.replan("claude:claude-opus-5-5".into(), Default::default());
+    ended(&d, &one).await;
+    while !noted.0.lock().unwrap().last().unwrap().1.ready() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let open = noted.0.lock().unwrap().last().unwrap().1.clone();
+    assert!(open.avoid.iter().any(|m| m == "codex:gpt-6.1-sol") && open.avoid.iter().all(|m| m.starts_with("codex:")), "{open:?}");
 }

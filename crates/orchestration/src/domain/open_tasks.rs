@@ -12,6 +12,9 @@ pub struct OpenTasks {
     pub ended: usize,
     /// The planner that started them, `provider:model`.
     pub planner: String,
+    /// The models (`provider:model`) that the person ruled out in the requests they are for:
+    /// the turn that collects them keeps to that.
+    pub avoid: Vec<String>,
     /// When this was counted, Unix ms.
     pub noted_ms: u64,
     /// The server that runs them: with it gone, so are they.
@@ -84,7 +87,7 @@ mod tests {
 
     #[test]
     fn the_planner_is_called_back_once_everything_ended() {
-        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, cut_off: false };
+        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, avoid: Vec::new(), cut_off: false };
         assert!(tasks(0, 2).ready());
         assert!(!tasks(1, 2).ready() && !tasks(0, 0).ready());
     }

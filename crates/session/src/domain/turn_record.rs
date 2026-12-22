@@ -31,7 +31,7 @@ impl TurnRecord {
 
     /// The prompt as another model reads it later: Kael's own request as what it was, for only
     /// the planner it was sent to has the tool it names. The notes in front of it stay.
-    pub(super) fn asked_of_another(&self) -> String {
+    pub fn asked_of_another(&self) -> String {
         const COLLECTED: &str = "(nobody typed this: Kael had a planner collect what its workers finished. What this turn did not merge is kept: do not do it again, the user can send \
 \"swarm, collect the finished work\" to merge it)";
         match self.prompt.rsplit_once(NOTES_END) {

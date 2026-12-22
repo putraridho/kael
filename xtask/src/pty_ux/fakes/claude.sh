@@ -89,6 +89,11 @@ case "$last" in
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
     answer="FAKE MERGED BY HAND"
     ;;
+  *'Fix the cause in the code'*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE FIXED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
   *splitwork*)
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
     answer="FAKE HANDED OUT"
