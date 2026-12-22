@@ -574,12 +574,15 @@ impl Workspace {
             None if running && turn.asked_ms > 0 => Some(now_ms().saturating_sub(turn.asked_ms)),
             None => None,
         };
+        // A `!command` is a turn of one step with no model behind it.
+        let shell = turnout_core::domain::transcript::shell_command(&turn.prompt).is_some();
         let (state, state_color): (&str, Hsla) = match &turn.end {
             None if index + 1 == self.session.turns.len()
                 && (self.session.approval.is_some() || self.session.questions.is_some()) =>
             {
                 ("Needs you", Palette::needs().into())
             }
+            None if shell => ("Running", Palette::text().into()),
             None => (turn.activity(), Palette::text().into()),
             Some(TurnEnd::Done) => ("Done", Palette::muted().into()),
             Some(TurnEnd::Stopped) => ("Stopped", Palette::muted().into()),
@@ -592,6 +595,7 @@ impl Workspace {
                 format!("{} · {}", provider_name(&r.provider), r.model),
                 r.short_reason(),
             ),
+            None if shell => (String::new(), "Shell".to_owned(), None),
             None => (String::new(), "Choosing a model".to_owned(), None),
         };
         let mut meta_tip: Vec<String> = Vec::new();
@@ -1161,7 +1165,8 @@ impl Workspace {
     ) -> Div {
         let moved_past = turn.moved_past(i);
         let open = self.open_outputs.contains(&(index, i));
-        let opens = step_opens(step, moved_past);
+        let shell = turnout_core::domain::transcript::shell_command(&turn.prompt).is_some();
+        let opens = step_opens(step, moved_past, shell);
         let runs = step.state == StepState::Running;
         let light = runs.then(|| self.running_clock()).flatten();
         let row = step_row(&self.session.folder, i + 1, step, light, t);
@@ -1204,9 +1209,9 @@ impl Workspace {
             self.moving.borrow_mut().starts_closed(piece);
         }
         view.children(shown.map(|s| {
-            unfold(s, px(0.0), self.step_rest(index, i, step, moved_past, t))
+            unfold(s, px(0.0), self.step_rest(index, i, step, moved_past, shell, t))
         }))
-        .children(self.step_tail(index, i, step, moved_past, open, t))
+        .children(self.step_tail(index, i, step, moved_past, shell, open, t))
     }
 
     /// Plain text registered for mouse selection across the conversation.
@@ -1227,11 +1232,12 @@ impl Workspace {
         step_index: usize,
         step: &Step,
         moved_past: bool,
+        shell: bool,
         t: Type,
     ) -> Div {
         let (_, command) = step_words(&step.label);
         let mut lines = failure_lines(&step.output, usize::MAX);
-        lines.truncate(lines.len().saturating_sub(tail_shown(step, moved_past)));
+        lines.truncate(lines.len().saturating_sub(tail_shown(step, moved_past, shell)));
         let base = (turn_index * 1_000 + step_index) * 1_000;
         under_step(t)
             .pb(t.len(4.0))
@@ -1260,10 +1266,11 @@ impl Workspace {
         step_index: usize,
         step: &Step,
         moved_past: bool,
+        shell: bool,
         open: bool,
         t: Type,
     ) -> Option<Div> {
-        let lines = failure_lines(&step.output, tail_shown(step, moved_past));
+        let lines = failure_lines(&step.output, tail_shown(step, moved_past, shell));
         let last = lines.len().checked_sub(1)?;
         let base = (turn_index * 1_000 + step_index) * 16;
         Some(
@@ -1274,7 +1281,7 @@ impl Workspace {
                         .min_w_0()
                         .cursor_text()
                         .when(!open, |d| d.truncate())
-                        .when(i == last && !moved_past, |d| {
+                        .when(i == last && !moved_past && !shell, |d| {
                             d.text_color(Palette::failed())
                         })
                         .child(self.selectable_text(("step-tail", base + i), &line))
@@ -1437,8 +1444,12 @@ enum StepOpens {
 const LONG_COMMAND: usize = 60;
 
 /// How many of a step's last output lines its closed row shows: a failed step's last few, one
-/// once the turn has moved past it, and none of a step that went well.
-fn tail_shown(step: &Step, moved_past: bool) -> usize {
+/// once the turn has moved past it, and none of a step that went well. What a `!command` printed
+/// is the point of its turn, so all of it shows, running or not.
+fn tail_shown(step: &Step, moved_past: bool, shell: bool) -> usize {
+    if shell {
+        return usize::MAX;
+    }
     match (step.state, moved_past) {
         (StepState::Failed, true) => 1,
         (StepState::Failed, false) => 4,
@@ -1448,9 +1459,9 @@ fn tail_shown(step: &Step, moved_past: bool) -> usize {
 
 /// What a click on `step`'s row shows: the file an edit changed, else the step's command and
 /// output when there is more of them than the row shows.
-fn step_opens(step: &Step, moved_past: bool) -> StepOpens {
+fn step_opens(step: &Step, moved_past: bool, shell: bool) -> StepOpens {
     let kept = failure_lines(&step.output, usize::MAX).len();
-    let more = step.state != StepState::Running && kept > tail_shown(step, moved_past);
+    let more = step.state != StepState::Running && kept > tail_shown(step, moved_past, shell);
     if step.state == StepState::Failed && more {
         return StepOpens::Output;
     }
@@ -2392,7 +2403,7 @@ mod tests {
             edit,
         };
         let long = "a\nb\nc\nd\ne\nf";
-        let opens = |state, output, moved_past| step_opens(&step(state, output, None), moved_past);
+        let opens = |state, output, moved_past| step_opens(&step(state, output, None), moved_past, false);
         assert_eq!(opens(StepState::Done, "", false), StepOpens::Nothing);
         assert_eq!(opens(StepState::Failed, long, false), StepOpens::Output);
         assert_eq!(opens(StepState::Failed, "a\nb", false), StepOpens::Nothing);
@@ -2405,7 +2416,7 @@ mod tests {
             removed: 0,
         };
         assert_eq!(
-            step_opens(&step(StepState::Done, "", Some(edit)), false),
+            step_opens(&step(StepState::Done, "", Some(edit)), false, false),
             StepOpens::File("src/lib.rs".into())
         );
     }

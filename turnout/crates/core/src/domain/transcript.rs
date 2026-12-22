@@ -99,6 +99,15 @@ pub struct Step {
     pub edit: Option<Edit>,
 }
 
+/// The command in a message that starts with `!` ("!git status" is "git status"): the message
+/// box's bash mode. A lone `!` and a message that starts with `!!` are ordinary messages.
+#[must_use]
+pub fn shell_command(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix('!')?;
+    let command = rest.trim();
+    (!command.is_empty() && !rest.starts_with('!')).then_some(command)
+}
+
 /// A step's label split for showing: what it does in plain words, and what it acted on.
 /// The engine names a step by its tool and the tool's main input ("Bash cargo test",
 /// "Read src/lib.rs"); a label that starts with no known tool comes back whole. A call to a
@@ -245,6 +254,9 @@ pub enum TurnEvent {
     Thinking(String),
     /// A tool step started.
     StepStarted(String),
+    /// The running step printed more: everything it has printed so far, of which the last
+    /// lines show (a `!command` run from the message box streams this way).
+    StepOutput(String),
     /// The running step finished.
     StepFinished { ok: bool, output: String },
     /// A step changed a file.
@@ -482,6 +494,9 @@ pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
 /// The lines of output kept for a step.
 const OUTPUT_LINES: usize = 12;
 
+/// The same for a step of a `!command`, whose output is what the person asked for.
+const SHELL_OUTPUT_LINES: usize = 60;
+
 impl Turn {
     /// A new turn for `prompt`, sent at `asked_ms`.
     pub fn new(prompt: impl Into<String>, attachments: Vec<String>, asked_ms: u64) -> Self {
@@ -575,6 +590,12 @@ impl Turn {
                     edit: None,
                 });
             }
+            TurnEvent::StepOutput(output) => {
+                let limit = self.output_lines();
+                if let Some(step) = self.steps.iter_mut().rev().find(|s| s.state == StepState::Running) {
+                    step.output = tail_lines(&output, limit);
+                }
+            }
             TurnEvent::StepFinished { ok, output } => self.finish_running(ok, output),
             TurnEvent::Edited(edit) => self.record_edit(edit),
             TurnEvent::Text(text) => {
@@ -603,6 +624,7 @@ impl Turn {
     }
 
     fn finish_running(&mut self, ok: bool, output: String) {
+        let limit = self.output_lines();
         if let Some(step) = self
             .steps
             .iter_mut()
@@ -614,7 +636,16 @@ impl Turn {
             } else {
                 StepState::Failed
             };
-            step.output = tail_lines(&output, OUTPUT_LINES);
+            step.output = tail_lines(&output, limit);
+        }
+    }
+
+    /// How many of a step's last output lines are kept.
+    fn output_lines(&self) -> usize {
+        if shell_command(&self.prompt).is_some() {
+            SHELL_OUTPUT_LINES
+        } else {
+            OUTPUT_LINES
         }
     }
 
@@ -800,6 +831,26 @@ mod tests {
             0,
         );
         assert!(turn.moved_past(0));
+    }
+
+    #[test]
+    fn a_message_starting_with_a_bang_is_a_shell_command() {
+        assert_eq!(shell_command("!git status"), Some("git status"));
+        assert_eq!(shell_command("  ! ls -la "), Some("ls -la"));
+        for plain in ["!", "!  ", "!!important", "hello !x", ""] {
+            assert_eq!(shell_command(plain), None, "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn a_running_step_shows_what_it_has_printed_so_far() {
+        let mut turn = Turn::new("!sleep", vec![], 0);
+        turn.apply(TurnEvent::StepStarted("Bash sleep 1".into()), 0);
+        turn.apply(TurnEvent::StepOutput("a\nb".into()), 0);
+        assert_eq!(turn.steps[0].output, "a\nb");
+        assert_eq!(turn.steps[0].state, StepState::Running);
+        turn.apply(TurnEvent::StepFinished { ok: true, output: "a\nb\nc".into() }, 0);
+        assert_eq!(turn.steps[0].output, "a\nb\nc");
     }
 
     #[test]

@@ -53,6 +53,10 @@ pub mod canned {
 
 pub use kael_shared::Measurement;
 
+/// Running a `!command`: the platform's shell with stderr joined to stdout, and stopping it
+/// together with everything it started.
+pub use kael_shared::infrastructure::platform::{kill_tree, shell_merged};
+
 /// The choices kael keeps between sessions (mode, model pin, effort, orchestration), in
 /// the same files, so a choice made in the terminal or in the app is the other's default.
 pub mod prefs {
