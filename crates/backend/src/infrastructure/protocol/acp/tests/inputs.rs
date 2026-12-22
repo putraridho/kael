@@ -37,7 +37,7 @@ fn images_go_as_image_blocks_only_to_an_agent_that_takes_them() {
     assert_eq!(blocks[0]["type"], "image");
     assert_eq!(blocks[0]["mimeType"], "image/png");
     assert_eq!(blocks[0]["data"], kael_shared::domain::base64::encode(b"\x89PNG\r\n\x1a\nrest"));
-    assert_eq!(blocks[1], json!({"type":"text","text":"explain"}), "no path to open when the image is in the prompt");
+    assert_eq!(blocks[1], json!({"type":"text","text":prompt_text(Agent::Antigravity, "explain")}), "no path to open when the image is in the prompt");
     let sent = prompt_after(json!({}), &req, false);
     let blocks = sent["params"]["prompt"].as_array().unwrap();
     assert_eq!(blocks.len(), 1);
@@ -75,7 +75,8 @@ fn an_agent_that_refuses_the_delegate_tool_opens_its_session_without_it_and_the_
     acp.drain();
     acp.parse(&json!({"id":4,"result":{}}));
     let prompt: Value = serde_json::from_str(&acp.drain()[0]).unwrap();
-    assert!(prompt["params"]["prompt"][0]["text"].as_str().unwrap().contains("do every part of the task yourself"));
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains("do every part of the task yourself") && text.contains(&absolute_paths_note("/tmp".as_ref())), "{text}");
     let failed = {
         let mut acp = Acp::default();
         acp.attach_mcp(&crate::McpAttachment { name: "kael".into(), command: "/bin/delegate".into(), args: vec![], config_path: "/tmp/c.json".into() });
