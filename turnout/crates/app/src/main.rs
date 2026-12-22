@@ -8,6 +8,7 @@ mod changes;
 mod commands;
 mod composer;
 mod conversation;
+mod cull;
 mod details;
 mod elsewhere;
 mod file_facts;

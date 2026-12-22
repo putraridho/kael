@@ -17,6 +17,15 @@ pub enum Mark {
     Strike,
     /// `[label](url)`, `<url>` or a bare URL
     Link,
+    /// `![alt](src)` inside a sentence: a chip with its words, not the picture itself.
+    Picture,
+}
+
+/// A picture named inside a sentence: its words and where it is (an address or a path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlinePicture {
+    pub alt: String,
+    pub src: String,
 }
 
 /// A paragraph's text with its marks; the markers themselves are removed.
@@ -25,6 +34,9 @@ pub struct Line {
     pub text: String,
     pub marks: Vec<(Range<usize>, Mark)>,
     pub links: Vec<(Range<usize>, String)>,
+    /// Pictures inside the line, shown as chips over these stretches. Never opened by the system:
+    /// the conversation shows them by the same rules as a picture on a line of its own.
+    pub pictures: Vec<(Range<usize>, InlinePicture)>,
 }
 
 /// One block of the answer.
@@ -376,7 +388,9 @@ pub fn closed_for_now(text: &str) -> String {
             Open::Address(at, close) => (at, close),
             _ => (shown.len(), shown.len()),
         };
-        shown = format!("{}{}", &shown[..at], &shown[at + 1..end]);
+        // A picture still coming in (`![alt](ad`) loses its `!` too.
+        let from = if shown[..at].ends_with('!') { at - 1 } else { at };
+        shown = format!("{}{}", &shown[..from], &shown[at + 1..end]);
         open.truncate(cut);
     }
     for o in open.iter().rev() {
@@ -417,6 +431,12 @@ enum Hit<'a> {
     },
     /// A URL shown as it is: `<url>` or bare.
     Bare { url: &'a str, end: usize },
+    /// `![alt](src)`: its words, where it is, and where the stretch ends.
+    Picture {
+        alt: &'a str,
+        src: &'a str,
+        end: usize,
+    },
 }
 
 fn push_inline(src: &str, line: &mut Line) {
@@ -454,6 +474,23 @@ fn push_inline(src: &str, line: &mut Line) {
                 line.links.push((range, url.to_owned()));
                 rest = &rest[end..];
             }
+            Hit::Picture { alt, src, end } => {
+                let alt = alt.trim();
+                // A space without a break on each side gives the chip some room.
+                line.text.push('\u{a0}');
+                line.text.push_str(if alt.is_empty() { "picture" } else { alt });
+                line.text.push('\u{a0}');
+                let range = start..line.text.len();
+                line.marks.push((range.clone(), Mark::Picture));
+                line.pictures.push((
+                    range,
+                    InlinePicture {
+                        alt: alt.to_owned(),
+                        src: src.to_owned(),
+                    },
+                ));
+                rest = &rest[end..];
+            }
         }
     }
     line.text.push_str(rest);
@@ -471,6 +508,11 @@ fn next_hit(rest: &str) -> Option<(usize, Hit<'_>)> {
                 end: i + n + 2,
             }),
             '*' | '_' | '~' => styled_hit(tail, i, prev),
+            '!' if tail.starts_with("![") => picture_hit(tail).map(|(alt, src, len)| Hit::Picture {
+                alt,
+                src,
+                end: i + len,
+            }),
             '[' => markdown_link(tail).map(|(label, url, len)| Hit::Link {
                 label,
                 url,
@@ -567,9 +609,38 @@ fn find_close(body: &str, c: char, double: bool) -> Option<usize> {
     None
 }
 
+/// `![alt](src)` at the start of `tail`: its words, where it is (any address or path, relative
+/// ones too: the conversation decides how to show it), and how long the whole stretch is.
+fn picture_hit(tail: &str) -> Option<(&str, &str, usize)> {
+    let (alt, target, len) = bracketed(&tail[1..])?;
+    let src = target.split_whitespace().next()?.trim_matches(['<', '>']);
+    (!src.is_empty()).then_some((alt, src, len + 1))
+}
+
 /// `[label](target)` at the start of `tail`: the label, where it opens (an absolute path opens as
 /// a file), and how long the whole link is. A target that opens nothing is left as typed.
 fn markdown_link(tail: &str) -> Option<(&str, String, usize)> {
+    let (label, target, len) = bracketed(tail)?;
+    // `[x](url "title")`: the title is dropped.
+    let url = target.split_whitespace().next().unwrap_or("");
+    let url = url.trim_matches(['<', '>']);
+    let url = if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("file://")
+        || url.starts_with("mailto:")
+    {
+        url.to_owned()
+    } else if url.starts_with('/') {
+        format!("file://{url}")
+    } else {
+        return None;
+    };
+    Some((label, url, len))
+}
+
+/// `[label](target)` at the start of `tail`, brackets balanced and on one line: the label, the
+/// whole target as written, and how long the stretch is.
+fn bracketed(tail: &str) -> Option<(&str, &str, usize)> {
     let after_open = &tail[1..];
     let mut depth = 0usize;
     let mut mid = None;
@@ -603,22 +674,8 @@ fn markdown_link(tail: &str) -> Option<(&str, String, usize)> {
         }
     }
     let close = close?;
-    // `[x](url "title")`: the title is dropped.
-    let url = target[..close].split_whitespace().next().unwrap_or("");
-    let url = url.trim_matches(['<', '>']);
-    let url = if url.starts_with("http://")
-        || url.starts_with("https://")
-        || url.starts_with("file://")
-        || url.starts_with("mailto:")
-    {
-        url.to_owned()
-    } else if url.starts_with('/') {
-        format!("file://{url}")
-    } else {
-        return None;
-    };
     let len = 1 + mid + 2 + close + 1;
-    Some((label, url, len))
+    Some((label, &target[..close], len))
 }
 
 /// `<https://x.y>` or `<name@host>` at the start of `tail`.
@@ -709,6 +766,40 @@ mod tests {
         assert_eq!(l.text, "Go to https://a.io/x or https://b.io/y, then (https://c.io/z).");
         let urls: Vec<_> = l.links.iter().map(|(_, u)| u.as_str()).collect();
         assert_eq!(urls, ["https://a.io/x", "https://b.io/y", "https://c.io/z"]);
+    }
+
+    #[test]
+    fn a_picture_inside_a_sentence_is_a_chip_not_a_link() {
+        let l = inline("Inline one ![inl](http://127.0.0.1:1/a.png) and ![](pics/b.png \"t\").");
+        assert_eq!(l.text, "Inline one \u{a0}inl\u{a0} and \u{a0}picture\u{a0}.");
+        assert!(l.links.is_empty());
+        assert_eq!(
+            l.pictures,
+            vec![
+                (
+                    11..18,
+                    InlinePicture {
+                        alt: "inl".into(),
+                        src: "http://127.0.0.1:1/a.png".into()
+                    }
+                ),
+                (
+                    23..34,
+                    InlinePicture {
+                        alt: String::new(),
+                        src: "pics/b.png".into()
+                    }
+                ),
+            ]
+        );
+        assert_eq!(l.marks, vec![(11..18, Mark::Picture), (23..34, Mark::Picture)]);
+        // A bang that opens no picture stays as typed.
+        assert_eq!(inline("Wow! [a](https://a.io)").text, "Wow! a");
+    }
+
+    #[test]
+    fn a_picture_still_coming_in_shows_its_words_without_marks() {
+        assert_eq!(closed_for_now("See ![the chart](https://ex"), "See the chart");
     }
 
     #[test]
