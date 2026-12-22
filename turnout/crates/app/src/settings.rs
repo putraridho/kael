@@ -466,7 +466,7 @@ impl Workspace {
                         })),
                 );
             }
-            el = el.child(self.popover(m, t, cx));
+            el = el.child(self.popover_end(m, t, cx));
         }
         el
     }

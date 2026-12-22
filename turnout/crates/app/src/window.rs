@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
     ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
 };
@@ -230,9 +230,13 @@ pub struct Workspace {
     pub(crate) tab_handles: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
     /// What Tab just reached, until it's been scrolled into view.
     pub(crate) reveal_focus: std::rc::Rc<std::cell::RefCell<Option<FocusHandle>>>,
-    /// The conversation is easing down to its newest line; where it was last put, so a scroll
-    /// by the person stops it.
-    glide: Option<Pixels>,
+    /// The changes view's list of diffs, so a file in the list beside it can be brought into view.
+    pub(crate) changes_scroll: ScrollHandle,
+    /// Where the session menu and its "Check each turn's changes" row were last drawn (their
+    /// tops), so the row's submenu opens level with it.
+    pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
+    /// Whether the person follows the conversation's end, so the view keeps it in sight.
+    follow: crate::follow::Follow,
     /// How much of the last turn's answer shows while it comes in: its turn and the bytes.
     pub(crate) reveal: Option<(usize, usize)>,
     /// The step running now (its turn and index) and since when: the steps header names it only
@@ -386,7 +390,9 @@ impl Workspace {
             details_scroll: ScrollHandle::new(),
             tab_handles: std::cell::RefCell::new(HashMap::new()),
             reveal_focus: std::rc::Rc::default(),
-            glide: None,
+            changes_scroll: ScrollHandle::new(),
+            check_at: std::rc::Rc::default(),
+            follow: crate::follow::Follow::default(),
             reveal: None,
             step_since: None,
             focus: cx.focus_handle(),
@@ -499,7 +505,6 @@ impl Workspace {
                 if ended {
                     self.refresh_diffs(cx);
                 }
-                self.follow();
             }
             Update::Approval(approval) => {
                 self.session.approval = Some(approval);
@@ -586,29 +591,14 @@ impl Workspace {
                     });
                     self.start_tick(cx);
                 }
-                self.follow();
             }
             Update::Followed { turns, place } => {
                 self.session.followed(turns, place);
                 self.refresh_diffs(cx);
                 self.reload_saved(cx);
-                self.follow();
             }
         }
         cx.notify();
-    }
-
-    /// Keeps the newest text in view while the person is at the bottom: the view eases down to
-    /// it over a few frames instead of jumping a line at a time (at once with motion reduced).
-    fn follow(&mut self) {
-        if !self.at_bottom() {
-            return;
-        }
-        if crate::theme::still() {
-            self.scroll.scroll_to_bottom();
-        } else if self.glide.is_none() {
-            self.glide = Some(self.scroll.offset().y);
-        }
     }
 
     /// Whether step `step` of turn `turn` has been running long enough (a third of a second) to
@@ -620,15 +610,9 @@ impl Workspace {
         })
     }
 
-    /// Whether the conversation shows its end, or nearly.
-    fn at_bottom(&self) -> bool {
-        let (offset, most) = (self.scroll.offset().y, self.scroll.max_offset().y);
-        -offset >= most - px(120.0)
-    }
-
-    /// One frame of easing down to the newest line, and of showing more of an answer that is
-    /// coming in. Asks for another frame while either has further to go. A scroll by the person
-    /// stops the easing.
+    /// One frame of showing more of an answer that is coming in, and of keeping the conversation's
+    /// end in view while the person follows it (easing down to it). Asks for another frame while
+    /// either has further to go. A scroll up by the person stops the following.
     fn ease(&mut self, window: &mut Window) {
         // Note when the running step changed; ask for frames until it has run long enough to name.
         let running = self.session.turns.len().checked_sub(1).and_then(|last| {
@@ -648,14 +632,10 @@ impl Workspace {
                 window.request_animation_frame();
             }
         }
-        if crate::theme::still() {
-            self.glide = None;
-            self.reveal = None;
-            return;
-        }
-        // Show a bit more of the answer coming in, and keep following it down.
+        let still = crate::theme::still();
+        // Show a bit more of the answer coming in (all of it at once with motion reduced).
         self.reveal = match self.session.turns.len().checked_sub(1) {
-            Some(last) => {
+            Some(last) if !still => {
                 let answer = &self.session.turns[last].answer;
                 let shown = match self.reveal {
                     Some((turn, shown)) if turn == last => shown,
@@ -664,30 +644,29 @@ impl Workspace {
                 };
                 if shown < answer.len() {
                     window.request_animation_frame();
-                    if self.glide.is_none() && self.at_bottom() {
-                        self.glide = Some(self.scroll.offset().y);
-                    }
                 }
                 Some((last, reveal_step(answer, shown)))
             }
-            None => None,
+            _ => None,
         };
-        if let Some(put) = self.glide {
-            let now = self.scroll.offset();
-            let target = -self.scroll.max_offset().y;
-            let gap = target - now.y;
-            if (now.y - put).abs() > px(1.0) && gap.abs() > px(1.0) && now.y > put {
-                // The person scrolled up: leave the view where they put it.
-                self.glide = None;
-            } else if gap.abs() <= px(1.0) {
-                self.scroll.set_offset(gpui::point(now.x, target));
-                self.glide = None;
-            } else {
-                let step = if gap.abs() < px(2.0) { gap } else { gap * 0.3 };
-                let y = now.y + step;
-                self.scroll.set_offset(gpui::point(now.x, y));
-                self.glide = Some(y);
+        // Keep the end in sight while the person follows it, whatever pushed it down.
+        let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
+        match self.follow.step(f32::from(offset.y), f32::from(most), !still) {
+            crate::follow::Move::Stay => {}
+            crate::follow::Move::To(y) => {
+                self.scroll.set_offset(gpui::point(offset.x, px(y)));
                 window.request_animation_frame();
+            }
+            crate::follow::Move::Recheck => {
+                // This frame's layout may move the end (a card docked, a turn ended): look
+                // again once it's laid out, and draw again only if it did.
+                let scroll = self.scroll.clone();
+                let view = window.current_view();
+                window.on_next_frame(move |_, cx| {
+                    if -scroll.offset().y < scroll.max_offset().y - px(1.0) {
+                        cx.notify(view);
+                    }
+                });
             }
         }
     }
@@ -1155,6 +1134,9 @@ impl Workspace {
             self.end_rename(window, cx);
         } else if self.preview.take().is_some() {
             cx.notify();
+        } else if self.menu.take().is_some() {
+            // An open menu (Settings' code size, say) closes alone; the page under it stays.
+            cx.notify();
         } else if self.centre != Centre::Conversation {
             self.centre = Centre::Conversation;
             cx.notify();
@@ -1186,6 +1168,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Self::t(cx);
         crate::theme::set_still(t.reduce_motion);
+        crate::tooltip::set_menu_open(self.menu.is_some() || self.commands(cx).is_some());
         self.ease(window);
         self.keep_title_edit(window, cx);
         self.release_card_rows(window, cx);
@@ -1337,7 +1320,7 @@ impl Render for Workspace {
                             right,
                             px(right_w),
                             if self.centre == Centre::Changes {
-                                self.changes_files_pane(t, right_w).into_any_element()
+                                self.changes_files_pane(t, right_w, cx).into_any_element()
                             } else {
                                 self.details_pane(t, right_w, cx).into_any_element()
                             },

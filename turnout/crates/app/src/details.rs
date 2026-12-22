@@ -8,7 +8,7 @@ use turnout_core::infrastructure::engine::{now_ms, provider_name};
 use crate::commands::tokens;
 use crate::conversation::clock;
 use crate::icon::{self, Icon};
-use crate::theme::{Palette, Type};
+use crate::theme::{Palette, Radius, Type};
 use crate::ui::{counts, icon_button, pane_header, usage_bar, Button, Kind};
 use crate::window::Workspace;
 
@@ -291,9 +291,14 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(t.len(8.0))
+                    .mx(-t.len(6.0))
+                    .px(t.len(6.0))
+                    .py(t.len(3.0))
+                    .rounded(Radius::ROW)
                     .text_size(t.small())
+                    .text_color(Palette::text2())
                     .cursor_pointer()
-                    .hover(|s| s.text_color(Palette::text()))
+                    .hover(|s| s.bg(Palette::hover()).text_color(Palette::text()))
                     .focus_visible(crate::ui::focus_ring);
                 list = list.child(
                     self.revealing(file, ("details-file-tab", i), &self.details_scroll, cx)
