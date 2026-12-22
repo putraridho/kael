@@ -83,19 +83,6 @@ impl Engine {
                     return TurnReport { tool_calls, ..TurnReport::ended(TurnStatus::NoRoute, message, attempts) };
                 }
             };
-            let prompt_tokens =
-                self.ratios.get(chosen.spec.provider).tokens (prompt.len()) + self.last_context_tokens;
-            let hold = match self.guards.hold(chosen.spec.provider, chosen.spec.id, prompt_tokens) {
-                Ok(hold) => hold,
-                Err(why) => {
-                    ui.note(&format!("{} {} is not started: {why}", chosen.spec.provider, chosen.spec.id));
-                    excluded.insert((chosen.spec.provider, chosen.spec.id.to_string()));
-                    continue;
-                }
-            };
-            if let Some(warning) = &hold.warning {
-                ui.note(warning);
-            }
             attempts += 1;
             self.attempt_started_ms = (self.now)();
             self.conversation_ms.get_or_insert(self.attempt_started_ms);
@@ -154,7 +141,7 @@ impl Engine {
                 Ok(out) => out.usage,
                 Err(error) => error.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
             };
-            self.guards.settle(&hold, attempt.chosen.spec.provider, attempt.chosen.spec.id, &usage);
+            self.guards.record_spend(attempt.chosen.spec.provider, attempt.chosen.spec.id, &usage);
             self.quality.add_spend(attempt.chosen.spec.provider, attempt.chosen.spec.id, &usage);
             self.quality.task = attempt.chosen.facts.task.clone();
             if !attempt.cancelled {

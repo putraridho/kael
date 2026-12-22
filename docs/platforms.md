@@ -9,8 +9,6 @@
 Notes
 
 - Needs `git` on the PATH, and at least one provider CLI (`claude`, `codex`, `gemini`, `grok`).
-- `/pr` uses the GitHub CLI `gh` only if it is installed and signed in; otherwise it prints the
-  title and body.
 - Shift-Enter needs terminal help: run `/terminal-setup`.
 
 ## Windows

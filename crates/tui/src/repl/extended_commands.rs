@@ -1,7 +1,7 @@
-//! The trust, git, team and insight commands (`/commit`, `/pr`, `/profile`, `/team`, `/audit`,
-//! `/history`, `/bench`, `/health`, `/replay`): what each line means. Kept apart from
-//! [`crate::command`] so that file only gains one variant; the names, help text and
-//! completion are in the command table in [`crate::render`], like every other command.
+//! The trust, team and insight commands (`/profile`, `/team`, `/audit`, `/history`, `/bench`,
+//! `/health`, `/replay`): what each line means. Kept apart from [`crate::command`] so that file
+//! only gains one variant; the names, help text and completion are in the command table in
+//! [`crate::render`], like every other command.
 
 use kael_approval::domain::profile::Profile;
 use crate::render as uifmt;
@@ -11,10 +11,6 @@ pub const AUDIT_DEFAULT: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtCmd {
-    /// `/commit [hint]`.
-    Commit(Option<String>),
-    /// `/pr [base]`.
-    Pr(Option<String>),
     /// `/profile [name]`: no name shows the profiles.
     Profile(Option<Profile>),
     /// `/team`: the repo's shared rules.
@@ -49,15 +45,9 @@ fn count(arg: Option<&str>, default: usize) -> Option<usize> {
 /// one of these commands.
 pub fn parse(head: &str, rest: &str) -> Option<ExtCmd> {
     let rest = rest.trim();
-    let free = (!rest.is_empty()).then(|| rest.to_string());
     let mut words = rest.split_whitespace();
     let (arg, extra) = (words.next(), words.next().is_some());
     Some(match head {
-        "/commit" => ExtCmd::Commit(free),
-        "/pr" => match (arg, extra) {
-            (_, true) => usage(head),
-            _ => ExtCmd::Pr(free),
-        },
         "/profile" => match (arg, extra) {
             (None, _) => ExtCmd::Profile(None),
             (Some(name), false) => name.parse().map_or_else(|e: kael_approval::domain::profile::UnknownProfile| ExtCmd::Invalid(e.to_string()), |p| ExtCmd::Profile(Some(p))),
@@ -85,15 +75,6 @@ mod tests {
             Command::Trust(e) => e,
             other => panic!("{line}: {other:?}"),
         }
-    }
-
-    #[test]
-    fn git_commands_take_free_text() {
-        assert_eq!(ext("/commit"), ExtCmd::Commit(None));
-        assert_eq!(ext("/commit the parser fix, split in two"), ExtCmd::Commit(Some("the parser fix, split in two".into())));
-        assert_eq!(ext("/pr develop"), ExtCmd::Pr(Some("develop".into())));
-        assert_eq!(ext("/pr"), ExtCmd::Pr(None));
-        assert!(matches!(ext("/pr a b"), ExtCmd::Invalid(m) if m.starts_with("usage: /pr")));
     }
 
     #[test]

@@ -77,8 +77,8 @@ State marks accompany colors everywhere so meaning never relies on color alone (
 ### One-shot, governance, and extensions
 
 - **One-shot & scripting:** `kael -p "prompt"` prints only the answer on stdout (route and tool summaries go to stderr). Supports `-p -` (stdin), `--output-format json` (includes per-attempt `attempts_usage`), `-c`/`--continue`, `-m`/`--model`, `--mode`, and `--every <interval>`.
-- **Budgets & privacy:** `/budget` separates hard paid-API caps (`/budget usd 5`, `/budget daily usd 20`) shared across planner and workers via `usage-ledger.json` from soft subscription warnings (`/budget allowance 5m`). `/privacy` (`local-only`, `block <glob> from <providers>`) keeps sensitive files off remote providers and masks secrets before Jev or logs see them.
-- **Extending & git workflow:** Add custom commands, skills, recipes, and hooks in `.kael/commands/`, `.kael/skills/`, `.kael/recipes/`, and `.kael/hooks.json` (project hooks require `/hooks trust`). Manage repo rules with `/init`, `/team` (`.kael/team.json`), `/mcp`, `/commit`, and `/pr`.
+- **Spend & privacy:** `/cost` shows the tokens each model used this session and what the conversation's finished workers used (not one you stopped, and only the last run of one you restarted), and dollars for models priced in `prices.txt` in the state folder (one `model input cached output` line each, in USD per million tokens). Kael does not cap spending: set a limit with your API provider, and use `/failover paid-fallback off` to keep a failed turn from moving to a paid model. `/privacy` (`local-only`, `block <glob> from <providers>`) keeps sensitive files off remote providers and masks secrets before Jev or logs see them.
+- **Extending:** Add custom commands, skills, recipes, and hooks in `.kael/commands/`, `.kael/skills/`, `.kael/recipes/`, and `.kael/hooks.json` (project hooks require `/hooks trust`). Manage repo rules with `/init`, `/team` (`.kael/team.json`), and `/mcp`.
 
 See [features.md](features.md) for every slash command and [shortcuts.md](shortcuts.md) for all keys.
 

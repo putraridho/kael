@@ -131,6 +131,6 @@ fn a_ready_provider_shows_how_it_is_funded_and_is_not_called_a_plan_when_it_is_n
     assert!(claude.detail.contains("billing: Claude login"), "{}", claude.detail);
     let codex = find(&r, provider_id(Codex));
     assert_eq!(codex.severity, Severity::Info);
-    assert!(codex.detail.contains("billing: custom endpoint (billing unknown); counts against the paid cap"), "{}", codex.detail);
+    assert!(codex.detail.contains("billing: custom endpoint (billing unknown); counts as paid use"), "{}", codex.detail);
     assert!(!find(&diagnose(&inputs(vec![av(Codex, State::Ready)])), provider_id(Codex)).detail.contains("billing:"), "not inspected, not claimed");
 }

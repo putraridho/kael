@@ -123,7 +123,7 @@ impl Ui for Console {
         match info {
             NoRouteInfo::Nothing { task, tried } => g.no_route_task = Some(((*task).to_string(), tried.iter().map(ToString::to_string).collect())),
             NoRouteInfo::Refused { why } => {
-                let steps = ["See your rules and the audit trail: `/privacy`".to_string(), "See the spend and the cap: `/budget`".to_string()];
+                let steps = ["See your rules and the audit trail: `/privacy`".to_string(), "See when a failover may use a paid model: `/failover`".to_string()];
                 let block = uifmt::problem_block("Your own rules left no model for this turn", &[one_sentence(why)], &steps, g.cfg.err_style);
                 g.emit_err(&block);
             }

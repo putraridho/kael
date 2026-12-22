@@ -30,7 +30,7 @@ pub enum NoRouteInfo<'a> {
     /// No usable model fits this kind of task; `tried` are the models that failed this turn
     /// before nothing was left (empty when nothing was tried). `task` is empty with routing off.
     Nothing { task: &'a str, tried: &'a [Tried] },
-    /// Your privacy policy, budget cap or routing rules left no model.
+    /// Your privacy policy, failover policy or routing rules left no model.
     Refused { why: &'a str },
     /// What you ruled out in a message leaves no model.
     Asked { why: &'a str },

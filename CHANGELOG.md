@@ -2,6 +2,12 @@
 
 See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting, versioning rules, and release instructions.
 
+## Unreleased
+
+- **`/commit`, `/pr` and `/budget` are removed.** The agent already commits or opens a pull request when a message asks for it ("commit this", "open a pull request"), so the two commands added little, and `/commit` had real faults: it could commit a staged `.env` it had said it left out, it skipped the project's own git hooks, and it failed from a subfolder. Typing a removed command now says what to do instead, and a custom command of the same name (`.kael/commands/commit.md`) works.
+- **Kael no longer caps spending.** The caps (`/budget usd 5`, `tokens 2m`, `daily`) never touched models a subscription covers, and with an API key a dollar cap stopped every paid model unless you kept a price list in `prices.txt`. The subscription `allowance`, which only warned, is gone too. Set a limit with your API provider instead. If you had saved a cap, Kael says at the next start that it no longer holds, and then removes the `budget` file; `usage-ledger.json` in the state folder is no longer used and can be deleted.
+- **`/cost` counts workers.** It now also shows what this conversation's finished workers used, and marks the total when a paid model has no price in `prices.txt`. `/failover paid-fallback off` still keeps a failed turn from moving to a paid model.
+
 ## 1.67.0
 
 Centered kinetic boot screen with live provider telemetry, `/providers refresh` plan-cache clearing, Claude 5.6 routing, and live uncensored host credit.

@@ -1,5 +1,6 @@
 //! Owns the session header and the lines offering the previous session, plus the one-time
-//! first-run hint. Must not decide when to print them.
+//! first-run hint and the word on spending caps saved by an older version. Must not decide
+//! when to print them.
 
 use std::path::Path;
 
@@ -110,4 +111,43 @@ pub fn first_run_hint_once(avail: &[Availability], state_dir: Option<&Path>) -> 
     let hint = doctor::startup_hint::first_run_hint(avail)?;
     std::fs::write(&marker, "shown\n").ok()?;
     Some(hint)
+}
+
+/// Where versions up to 1.67 kept the caps set with `/budget`, one a line (`usd 5`,
+/// `daily usd 20`, `allowance tokens 5000000`).
+const OLD_CAPS: &str = "budget";
+
+/// What to say to a person whose spending caps, set in an older version, no longer hold: a
+/// person counting on a cap must not find out from a bill. Once a person has `seen` it (it is
+/// printed to a terminal) the file that kept the caps goes, so it is said once; a run from cron
+/// or a script says it each time.
+pub fn saved_caps_notice(state_dir: Option<&Path>, seen: bool) -> Option<String> {
+    let file = state_dir?.join(OLD_CAPS);
+    let caps: Vec<String> = std::fs::read_to_string(&file).ok()?.lines().map(|l| uifmt::clean(l.trim()).into_owned()).filter(|l| !l.is_empty()).collect();
+    if seen {
+        let _ = std::fs::remove_file(&file);
+    }
+    (!caps.is_empty()).then(|| format!("Kael no longer caps spending, so your saved limit ({}) is gone. Set one with your API provider", caps.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_saved_by_an_older_version_are_named_until_seen_and_no_caps_say_nothing() {
+        let dir = std::env::temp_dir().join(format!("jev-old-caps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(saved_caps_notice(None, true), None);
+        assert_eq!(saved_caps_notice(Some(&dir), true), None);
+        std::fs::write(dir.join(OLD_CAPS), "usd 5\ndaily usd 20\n").unwrap();
+        let said = saved_caps_notice(Some(&dir), false).unwrap();
+        assert!(said.contains("(usd 5, daily usd 20) is gone"), "{said}");
+        assert_eq!(saved_caps_notice(Some(&dir), true), Some(said), "nobody saw it the first time");
+        assert_eq!(saved_caps_notice(Some(&dir), true), None, "said once to a person");
+        std::fs::write(dir.join(OLD_CAPS), "\n").unwrap();
+        assert_eq!(saved_caps_notice(Some(&dir), true), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

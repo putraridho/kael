@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use serde_json::Value;
 
-use kael_backend::{self as backend, Approver, Effort, Event, Measurement, ProviderId, Steering, TurnError, TurnOutcome, Usage};
+use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steering, TurnError, TurnOutcome};
 use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
@@ -23,7 +23,6 @@ use crate::domain::worker_step::WorkerStep;
 
 use crate::application::ports::{AttemptLog, CheckRun};
 use super::outcome::{AttemptFailure, AttemptOutcome, Finished, Pending, Verdict};
-use super::held::Held;
 use super::mailbox::MailApprover;
 use super::piloted::{Answers, PilotedApprover, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
@@ -66,7 +65,6 @@ impl Delegator {
         read_only: bool,
         effort: Option<Effort>,
         messaging: bool,
-        hold: Held<'_>,
     ) -> (Ran, Vec<String>) {
         let mut backend = (self.backend_factory)(spec.provider);
         if let Some(level) = effort {
@@ -101,7 +99,6 @@ impl Delegator {
         if let Some(pilot) = &self.pilot {
             pilot.open(id);
         }
-        let mut cut = false;
         let unsteered: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let ran = loop {
             let req = self.policy.request(dir, spec.id, prompt.clone(), read_only);
@@ -191,32 +188,20 @@ impl Delegator {
                 Leg::Ended(result) => break Ran::Turn(Box::new(result)),
                 Leg::Stop => {
                     step(WorkerStep::Note("you stopped it".into()));
-                    cut = true;
                     break Ran::Stopped;
                 }
                 Leg::Restart(message) => {
                     step(WorkerStep::Note(if message.is_some() { "stopped to restart with your message".into() } else { "you restarted it".into() }));
-                    cut = true;
                     let recap = restart_prompt(&brief_prompt, &lock(&history), message.as_deref());
                     prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
                 }
                 Leg::Continue(message) => {
                     step(WorkerStep::Note("it had finished, so it goes on with your message".into()));
-                    cut = true;
                     let recap = continue_prompt(&brief_prompt, &lock(&history), &message);
                     prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
                 }
             }
         };
-        let usage = match &ran {
-            _ if cut => Usage { measurement: Measurement::Unavailable, ..Usage::default() },
-            Ran::Turn(result) => match result.as_ref() {
-                Ok(outcome) => outcome.usage,
-                Err(error) => error.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
-            },
-            Ran::Stopped => Usage { measurement: Measurement::Unavailable, ..Usage::default() },
-        };
-        hold.settle(&usage);
         (ran, tools)
     }
 
@@ -283,11 +268,7 @@ impl Delegator {
             .reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         let reservation = Reservation::new(self, &id);
-        let hold = match self.policy.hold(spec.provider, spec.id, req.brief.len()) {
-            Ok(hold) => Held::new(&*self.policy, hold, spec),
-            Err(why) => return Err(AttemptOutcome::Refused { spec, why }),
-        };
-        let out = self.run_attempt(req, signals, jev, spec, id, &reservation, (attempt, part), hold).await;
+        let out = self.run_attempt(req, signals, jev, spec, id, &reservation, (attempt, part)).await;
         reservation.disarm();
         out
     }
@@ -302,7 +283,6 @@ impl Delegator {
         id: String,
         reservation: &Reservation<'_>,
         (attempt, part): (u32, &Part),
-        hold: Held<'_>,
     ) -> Result<Finished, AttemptOutcome> {
         let in_place = req.read_only && plan_mode_enforced(spec.provider);
         let (path, dependency_note) = if in_place {
@@ -316,7 +296,6 @@ impl Delegator {
                 Ok(created) => (created.path, created.dependency_note),
                 Err(e) => {
                     self.take(&id).await;
-                    hold.release();
                     return Err(AttemptOutcome::Stop(format!("could not create a worktree: {e:#}")));
                 }
             }
@@ -332,7 +311,7 @@ impl Delegator {
             Some(note) => self.policy.outgoing(&format!("{note}\n\n{base}"), spec.provider, spec.id, (self.now)()),
             None => self.policy.outgoing(&base, spec.provider, spec.id, (self.now)()),
         };
-        let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, messaging, hold).await;
+        let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, messaging).await;
         let finish_pilot = || {
             if let Some(pilot) = &self.pilot {
                 pilot.finish(&id);

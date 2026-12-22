@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use crate::domain::budget::{short_count, Price};
+use crate::domain::spend::{short_count, Price};
 
 const FILE: &str = "failover";
 /// Below this much context the lost cache is not worth a sentence.

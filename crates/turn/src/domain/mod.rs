@@ -6,9 +6,6 @@ pub mod trial_export;
 pub mod turn_check;
 pub mod thrashing;
 pub mod outcomes;
-pub mod admission;
-pub mod budget;
-pub mod budget_report;
 pub mod cache;
 pub mod delivered_context;
 pub mod effort;
@@ -19,7 +16,7 @@ pub mod provider_day;
 pub mod route_facts;
 pub mod schedule;
 pub mod scoreboard;
-pub mod usage_ledger;
+pub mod spend;
 
 pub mod mcp_access;
 pub mod naming_model;
