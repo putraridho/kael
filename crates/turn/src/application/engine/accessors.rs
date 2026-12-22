@@ -7,6 +7,7 @@ use kael_routing::domain::prompt_route::PromptRoute;
 use kael_routing::domain::route_intent::{RouteIntent, SessionAsks};
 use kael_routing::domain::warm_cache::WarmCache;
 use crate::domain::effort::EffortSetting;
+use kael_catalog::domain::model_table::{models, ModelSpec, Tier};
 use kael_shared::ProviderId;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::Mode;
@@ -102,14 +103,18 @@ impl Engine {
     /// Read what the person's own words (never carried notes or command output) ask of
     /// routing: "use claude", "don't use codex" for the next turn, "from now on use codex",
     /// "never use claude" for the rest of the session, "back to auto" to drop those. The pin
-    /// stays as it is. `JEV_PROMPT_ROUTE=off` turns this off.
-    pub fn read_prompt_route(&mut self, typed: &str) {
+    /// stays as it is. `JEV_PROMPT_ROUTE=off` turns this off. `true` when they take back what they
+    /// asked before.
+    pub fn read_prompt_route(&mut self, typed: &str) -> bool {
         let on = PromptRoute::enabled(self.host.env("JEV_PROMPT_ROUTE").as_deref());
         let read = if on { PromptRoute::read(typed) } else { PromptRoute::default() };
         let cleared = self.session_asks.take(&read);
-        self.asks_lifted = (self.asks_lifted || read.clears) && read.turn.avoid.is_empty();
+        let clears = read.clears;
         self.asked = RouteIntent::new(read, &self.session_asks, cleared);
+        let anew = self.asked.turn_avoids();
+        self.lifted.retain(|word| !anew.contains(word));
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
+        clears
     }
 
     /// The same for a command's own prompt (a skill, `/review`), which asks nothing else of
@@ -127,7 +132,6 @@ impl Engine {
     /// was something.
     pub fn clear_session_asks(&mut self) -> bool {
         let cleared = self.session_asks.clear();
-        self.asks_lifted = true;
         self.settle_asks();
         cleared
     }
@@ -261,12 +265,17 @@ impl Engine {
     }
 
     fn going_on_with(&self, asked: &[String]) -> RouteIntent {
-        self.asked.clone().avoiding_too(if self.asks_lifted { &[] } else { asked })
+        self.asked.clone().avoiding_too(&self.still_asked(asked))
     }
 
-    /// Whether the asks of earlier messages were taken back ([`Engine::clear_session_asks`]).
-    pub fn asks_lifted(&self) -> bool {
-        self.asks_lifted
+    /// What of `asked`, an earlier message's words for work that is still open, was not taken back.
+    pub fn still_asked(&self, asked: &[String]) -> Vec<String> {
+        asked.iter().filter(|word| !self.lifted.contains(word)).cloned().collect()
+    }
+
+    /// The person takes back what an earlier message `asked` for work that is still open.
+    pub fn lift(&mut self, asked: &[String]) {
+        self.lifted.extend(self.still_asked(asked));
     }
 
     /// Why no model can collect the workers' results now, though the host could call one back:
@@ -277,12 +286,14 @@ impl Engine {
         let intent = self.going_on_with(asked);
         let usable = self.runtime.usable(now).filter(|p, m| !intent.rules_out(p, m));
         let planners = self.mcp_providers();
-        let serves = |m: &kael_catalog::domain::model_table::ModelSpec| planners.contains(&m.provider) && usable.contains(m) && (m.tier == kael_catalog::domain::model_table::Tier::Top || planner == format!("{}:{}", m.provider, m.id));
-        if kael_catalog::domain::model_table::models().iter().any(serves) {
+        let pin = intent.replaces(&self.pin).unwrap_or_else(|| self.pin.clone());
+        let takes_over = |m: &ModelSpec| m.tier == Tier::Top && kael_routing::domain::prompt_route::runs(&pin, m.provider, m.id);
+        let serves = |m: &ModelSpec| planners.contains(&m.provider) && usable.contains(m) && (takes_over(m) || planner == format!("{}:{}", m.provider, m.id));
+        if models().iter().any(serves) {
             return None;
         }
         let provider: Option<ProviderId> = planner.split_once(':').and_then(|(p, _)| p.parse().ok());
-        let why = provider.and_then(|p| Some(format!("{p} {}", self.runtime.pin_exclusion(p, now)?)));
+        let why = provider.and_then(|p| Some(format!("{p}: {}", self.runtime.pin_exclusion(p, now)?)));
         Some(CallBackBlocked::NoPlanner { why, asked: intent.avoid_summary() })
     }
 

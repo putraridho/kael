@@ -1,7 +1,7 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
-use kael_orchestration::domain::open_tasks::{COLLECT_BY_HAND, Collects, OpenTasks, OpenWork};
+use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file;
 use kael_session::domain::turn_record::CALL_BACK_LABEL;
@@ -22,12 +22,7 @@ impl Repl {
             return flow;
         }
         let typed = self.take_attachments(text);
-        self.engine.read_prompt_route(&typed);
-        if typed.trim().eq_ignore_ascii_case(COLLECT_BY_HAND) {
-            if let Some((.., asked)) = self.work_asks() {
-                self.engine.go_on_with(&asked);
-            }
-        }
+        self.read_asks(&typed);
         self.engine.name_from_first_message(&typed);
         let sent = self.with_carry(&typed);
         let before = self.engine.pin().clone();
@@ -83,8 +78,8 @@ impl Repl {
     /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
     /// goes back to the planner of the `open` pieces. The notes waiting for the person's next message
     /// (a `!command`'s output) wait on; a fresh session (`/compact`, a reopened one) also has them
-    /// here, for its planner knows nothing else of the request. `cut_off` when Kael was closed in
-    /// an earlier turn that collected them.
+    /// here, for its planner knows nothing else of the request. `cut_off` when an
+    /// earlier turn that collected them was cut short.
     pub async fn collect_workers(&mut self, open: &OpenTasks, io: &mut Io<'_>) -> Flow {
         let fresh = self.is_fresh();
         let ask = format!("{COLLECT_PROMPT}{}", if open.cut_off { CUT_OFF } else { "" });
@@ -134,26 +129,45 @@ impl Repl {
         })
     }
 
-    /// The pieces that workers have or have done, and what the message they are for asked not to
-    /// use, unless that was taken back.
-    fn work_asks(&self) -> Option<(std::path::PathBuf, String, Vec<String>)> {
-        let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
-        let asked = worker_tasks_file::open_tasks(&state, &conversation)?.asked;
-        (!asked.is_empty() && !self.engine.asks_lifted()).then_some((state, conversation, asked))
+    /// Read what a message asks of routing, for this turn and for the work workers still have from
+    /// earlier ones: "back to auto" takes their asks back too, and the message that has their work
+    /// merged keeps to them.
+    pub(in crate::repl) fn read_asks(&mut self, typed: &str) {
+        let back = self.engine.read_prompt_route(typed);
+        let asked = self.work_asks();
+        if back {
+            self.engine.lift(&asked);
+        } else if typed.to_lowercase().contains("collect the finished work") {
+            self.engine.go_on_with(&asked);
+        }
     }
 
-    /// `/model asks clear`: drop also what an earlier message asked for work that is still open,
-    /// which can be collected at once then. `false` when there is no such ask.
+    /// What earlier messages asked not to use for the work that workers still have, or have done
+    /// and nobody merged, and that was not taken back.
+    pub(super) fn work_asks(&self) -> Vec<String> {
+        let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
+        place.map_or_else(Vec::new, |(state, conversation)| self.engine.still_asked(&worker_tasks_file::asked(&state, &conversation)))
+    }
+
+    /// `/model asks clear`: take those back too. Work that waited for that is collected at once.
+    /// `false` when there were none.
     pub(super) fn clear_work_asks(&mut self) -> bool {
-        let Some((state, conversation, _)) = self.work_asks() else { return false };
-        self.engine.clear_session_asks();
-        worker_tasks_file::allow_again(&state, &conversation);
-        true
+        let asked = self.work_asks();
+        self.engine.lift(&asked);
+        if let Some((state, conversation)) = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key()) {
+            worker_tasks_file::allow_again(&state, &conversation);
+        }
+        !asked.is_empty()
     }
 
     /// Whether the session's last turn ended in an answer.
     pub fn last_turn_answered(&self) -> bool {
         self.log.turns().last().is_some_and(|t| t.status == TurnStatus::Answered)
+    }
+
+    /// Whether the person stopped the session's last turn.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.log.turns().last().is_some_and(|t| t.status == TurnStatus::Cancelled)
     }
 
     /// Add a finished turn to the session's log.
@@ -215,7 +229,7 @@ impl Repl {
     /// news first", narrates work nobody watched. The process exit code.
     pub async fn one_shot(&mut self, prompt: &str, interrupt: &mut dyn Interrupt) -> i32 {
         let prompt = self.take_attachments(prompt);
-        self.engine.read_prompt_route(&prompt);
+        self.read_asks(&prompt);
         self.engine.name_from_first_message(&prompt);
         self.tell_open_work();
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
@@ -253,8 +267,8 @@ fn the_collecting_prompt_is_known_as_kaels_own() {
     assert!(COLLECT_PROMPT.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK));
 }
 
-/// What it is told besides when Kael was closed in the turn that did this before.
-const CUT_OFF: &str = " Kael was closed during an earlier turn that did this, so some of their work may be merged already: look at the working tree \
+/// What it is told besides when the turn that did this before was cut short.
+const CUT_OFF: &str = " An earlier turn that did this was cut short, so some of their work may be merged already: look at the working tree \
 before you merge or change anything.";
 
 /// A turn at least this long rings the bell when it ends, so the person can look away. One that

@@ -85,8 +85,8 @@ impl Delegator {
     /// until [`Delegator::wait`] collects it.
     pub fn start(self: &Arc<Self>, req: DelegateRequest) -> String {
         self.stop_if_asked();
-        let req = DelegateRequest { avoid: lock(&self.avoided).clone(), ..req };
         let asked = lock(&self.asked).clone();
+        let req = DelegateRequest { avoid: lock(&self.avoided).clone(), asked: asked.clone(), ..req };
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let (tx, done) = tokio::sync::watch::channel(false);
         let outcome = Arc::new(Mutex::new(None));

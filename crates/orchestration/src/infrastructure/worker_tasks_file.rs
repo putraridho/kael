@@ -173,20 +173,31 @@ pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -
 /// so their planner is called back to go on.
 pub fn note_cut_off(state_dir: &Path, conversation: &str) {
     use super::process_liveness::ProcLiveness;
+    call_cut_off(state_dir, conversation, |c| !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start }));
+}
+
+/// The turn of this program that collected `conversation`'s pieces failed (a usage limit): as
+/// [`note_cut_off`], so what it had not got to is not left behind.
+pub fn call_back_failed(state_dir: &Path, conversation: &str) {
+    call_cut_off(state_dir, conversation, |_| true);
+}
+
+fn call_cut_off(state_dir: &Path, conversation: &str, over: impl Fn(&Claim) -> bool) {
     let workers = state_dir.join("workers");
     if !claim_of(&workers, conversation).is_some_and(|c| c.calling) {
         return;
     }
     with_claim(state_dir, conversation, |claim| {
-        let Some(c) = claim.filter(|c| c.calling && !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start })) else { return (None, ()) };
+        let Some(c) = claim.filter(|c| c.calling && over(c)) else { return (None, ()) };
         if !file(&workers, conversation, "json").exists() {
-            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner.clone(), noted_ms: c.noted_ms, server: ProcLiveness.me(), asked: c.asked.clone(), cut_off: true });
+            let server = super::process_liveness::ProcLiveness.me();
+            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner.clone(), noted_ms: c.noted_ms, server, asked: c.asked.clone(), cut_off: true });
         }
         (Some(Claim { calling: false, ..c }), ())
     });
 }
 
-/// Let go of pieces that were being collected when Kael was closed: it will not go on with them.
+/// Let go of pieces whose collecting was cut short: Kael will not go on with them.
 /// What is not merged of them stays in the worker list, for a planner's next `wait`.
 pub fn forget(state_dir: &Path, conversation: &str) {
     let workers = state_dir.join("workers");
@@ -203,6 +214,16 @@ fn unmerged_by_owner(state_dir: &Path, conversation: &str) -> Vec<Option<Owner>>
     use crate::application::ports::Records as _;
     let saved = Store { dir: state_dir.join("workers") }.load();
     saved.into_iter().filter(|s| !s.running && s.conversation.as_deref() == Some(conversation)).map(|s| s.owner).collect()
+}
+
+/// What the messages that `conversation`'s open pieces and unmerged work are for asked not to use,
+/// in routing's words: it holds until the work is merged or discarded.
+pub fn asked(state_dir: &Path, conversation: &str) -> Vec<String> {
+    use crate::application::ports::Records as _;
+    let saved = Store { dir: state_dir.join("workers") }.load();
+    let kept = saved.into_iter().filter(|s| s.conversation.as_deref() == Some(conversation)).flat_map(|s| s.part.asked);
+    let all: std::collections::BTreeSet<String> = open_tasks(state_dir, conversation).map(|open| open.asked).unwrap_or_default().into_iter().chain(kept).collect();
+    all.into_iter().collect()
 }
 
 /// How many finished workers of `conversation` have changes that nobody has merged or discarded.

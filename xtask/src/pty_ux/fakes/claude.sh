@@ -84,6 +84,11 @@ case "$last" in
       exit 0
     fi
     printf '%s' "$prompt" > "$FAKE_PIDS/collect-prompt.txt"
+    if [ -e "$FAKE_PIDS/planner-limit-late" ]; then
+      bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" only-wait
+      emit '{"type":"result","subtype":"error","is_error":true,"result":"You have hit your limit · resets 11pm (UTC)"}'
+      exit 0
+    fi
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
     emit '{"type":"assistant","message":{"content":[{"type":"text","text":"FAKE COLLECTED"}]}}'
     emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE COLLECTED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'

@@ -27,6 +27,9 @@ case "$2" in
     call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the swarm file"}}'
     call tools/call '{"name":"wait","arguments":{}}'
     ;;
+  only-wait)
+    call tools/call '{"name":"wait","arguments":{}}'
+    ;;
   collect)
     call tools/call '{"name":"wait","arguments":{}}'
     # The scenario leaves Kael here, with the results handed over and nothing done with them.

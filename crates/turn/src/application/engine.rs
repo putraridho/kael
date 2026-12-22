@@ -132,9 +132,9 @@ pub struct Engine {
     orch_setup: Option<Setup>,
     /// The planner the running turn is given back to, to collect its workers' results.
     calling_back: Option<String>,
-    /// The person took back what they had asked of routing ("back to auto", `/model asks clear`):
-    /// that goes for work of an earlier message too, until a message asks anew.
-    asks_lifted: bool,
+    /// What earlier messages asked not to use for work that is still open, in routing's words, and
+    /// the person took back ([`Engine::lift`]). A message that asks for it anew drops it here.
+    lifted: Vec<String>,
     /// The next turns' planners wait for their workers ([`Engine::set_waits_for_workers`]).
     waits_for_workers: bool,
     /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):

@@ -128,7 +128,7 @@ mod tests {
             merged: 0,
             tools: 2,
             activity: Some("Bash cargo test".into()),
-            part: kael_orchestration::domain::worker_part::Part { title: part.into(), attempt: 1, took_over: None },
+            part: kael_orchestration::domain::worker_part::Part { title: part.into(), attempt: 1, took_over: None, asked: Vec::new() },
             state,
             last_step_ms: None,
         }

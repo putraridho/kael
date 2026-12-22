@@ -15,6 +15,9 @@ pub struct Part {
     pub attempt: u32,
     /// The worker this one took over from, on a retry.
     pub took_over: Option<TakeOver>,
+    /// What the message it is for asked not to use, in routing's words: whoever takes its work
+    /// up later keeps to that.
+    pub asked: Vec<String>,
 }
 
 /// The worker a retry took over from, and why it stopped.
@@ -30,12 +33,12 @@ impl Part {
     /// The first try at a part: the planner's own title when it gave one, else one made from
     /// the brief.
     pub fn first(given: Option<&str>, brief: &str) -> Self {
-        Self { title: part_title(given, brief), attempt: 1, took_over: None }
+        Self { title: part_title(given, brief), attempt: 1, took_over: None, asked: Vec::new() }
     }
 
     /// The next try at the same part, taking over from `from`.
     pub fn retry(&self, from: TakeOver) -> Self {
-        Self { title: self.title.clone(), attempt: self.attempt + 1, took_over: Some(from) }
+        Self { title: self.title.clone(), attempt: self.attempt + 1, took_over: Some(from), asked: self.asked.clone() }
     }
 }
 

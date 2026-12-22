@@ -19,7 +19,8 @@ pub struct OpenTasks {
     pub noted_ms: u64,
     /// The server that runs them: with it gone, so are they.
     pub server: Owner,
-    /// They were being collected when Kael was closed, so some of their work may be merged.
+    /// An earlier turn that collected them was cut short (Kael was closed, a limit was hit), so
+    /// some of their work may be merged.
     pub cut_off: bool,
 }
 

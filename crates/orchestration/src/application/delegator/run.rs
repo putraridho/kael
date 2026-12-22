@@ -47,7 +47,7 @@ impl Delegator {
         let signals = want.as_ref().map_or_else(BriefSignals::unjudged, |w| signals_of(w, req.read_only));
         let jev = want.map_or(Value::Null, |w| w.signals.to_json());
         let mut retries: Vec<String> = Vec::new();
-        let mut part = Part::first(req.part.as_deref(), &req.brief);
+        let mut part = Part { asked: req.asked.clone(), ..Part::first(req.part.as_deref(), &req.brief) };
         let mut counted = 0;
         for attempt in 1.. {
             counted += 1;

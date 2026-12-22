@@ -481,7 +481,7 @@ fn team_with_parts() -> App {
         provider: provider.into(),
         running: state.live(),
         age_ms,
-        part: Part { title: part.into(), attempt: 1, took_over: None },
+        part: Part { title: part.into(), attempt: 1, took_over: None, asked: Vec::new() },
         state,
         ..Default::default()
     };
@@ -492,7 +492,7 @@ fn team_with_parts() -> App {
     let mut failed = wk("w7-2", "agy", "docs", WorkerState::Failed, 41_000);
     failed.failure = Some("no docs folder found".into());
     let mut retry = wk("w7-3", "claude", "docs", WorkerState::Running, 5_000);
-    retry.part = Part { title: "docs".into(), attempt: 2, took_over: Some(TakeOver { worker_id: "w7-2".into(), provider: "agy".into(), limit: false }) };
+    retry.part = Part { title: "docs".into(), attempt: 2, took_over: Some(TakeOver { worker_id: "w7-2".into(), provider: "agy".into(), limit: false }), asked: Vec::new() };
     retry.tools = 1;
     a.workers = vec![tests, failed, retry, wk("w7-4", "codex", "examples", WorkerState::Starting, 1_000)];
     a.on_front(FrontMsg::TurnStarted);

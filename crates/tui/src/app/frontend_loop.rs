@@ -352,8 +352,12 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         cut_off = calling_back && quitting && !answered;
                         let collecting = std::mem::take(&mut calling_back);
                         if collecting && !cut_off {
+                            let how = call_back::Ended::of(answered, repl.last_turn_stopped());
+                            if how == call_back::Ended::Failed {
+                                call_back::failed(&mut app, state_dir.as_deref());
+                            }
                             let blocked = call_back::blocked(&repl.engine, &app);
-                            let ended = call_back::call_ended(&mut app, state_dir.as_deref(), answered, blocked).filter(|_| !quitting);
+                            let ended = call_back::call_ended(&mut app, state_dir.as_deref(), how, blocked).filter(|_| !quitting);
                             after.extend(ended.map(|text| Action::Print(said(&text, style))));
                         } else if !cut_off && turn_ran && answered {
                             call_back::person_was_answered(&app, state_dir.as_deref());

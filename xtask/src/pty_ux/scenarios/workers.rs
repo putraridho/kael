@@ -18,6 +18,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_check_runs_again_only_when_the_workers_fix_is_merged),
     scenario!(a_model_ruled_out_in_the_request_stays_out_when_the_work_is_collected),
     scenario!(a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit),
+    scenario!(a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand),
+    scenario!(a_limit_hit_halfway_through_collecting_leaves_nothing_behind),
     scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
     scenario!(workers_are_collected_after_the_daemon_was_switched_off),
@@ -366,10 +368,10 @@ fn left_while_collecting(w: &World, leave: impl Fn(&mut Pty) -> R, then: &[(&str
     results_handed_over(&mut p, w)?;
     leave(&mut p)?;
     let mut p = reviewing(w, &["-c"], "workers-reopened", then)?;
-    p.expect("Kael was closed while it collected your workers' work. It goes on with that now.", 20, "what goes on")?;
+    p.expect("Kael was cut short while it collected your workers' work. It goes on with that now.", 20, "what goes on")?;
     p.expect("FAKE COLLECTED", 30, "the work collected after all")?;
     both_merged(&p, w)?;
-    if p.printed().contains("ask again") || !read(&path_in(&w.pids, "collect-prompt.txt"))?.contains("Kael was closed during an earlier turn") {
+    if p.printed().contains("ask again") || !read(&path_in(&w.pids, "collect-prompt.txt"))?.contains("An earlier turn that did this was cut short") {
         fail!("Kael goes on by itself, and its planner knows why:\n{}", p.screen_tail());
     }
     p.settle(1.5)?;
@@ -553,7 +555,7 @@ fn a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit(w: &World) -> R {
     p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
     w.let_worker_finish("one")?;
     w.let_worker_finish("two")?;
-    p.expect("finished work is kept, but no model can collect it now: claude hit its usage limit", 40, "what becomes of the work, and why")?;
+    p.expect("finished work is kept, but no model can collect it now. claude: hit its usage limit", 40, "what becomes of the work, and why")?;
     if p.printed().contains("continuing on codex") || p.printed().contains("FAKE CODEX") || p.printed().contains("Your own rules") {
         fail!("codex was ruled out:\n{}", p.screen_tail());
     }
@@ -568,6 +570,49 @@ fn a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit(w: &World) -> R {
     p.expect("asks dropped", 10, "the ask taken back")?;
     p.expect("Kael collects the work now", 10, "the work collected at once")?;
     p.expect("collects their", 20, "by a model that was ruled out before")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand(w: &World) -> R {
+    w.add_planner()?;
+    w.add_codex()?;
+    let mut p = reviewing(w, &[], "workers-by-hand", &[])?;
+    p.send("Don't use codex. swarm splitwork please\r")?;
+    p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
+    std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    results_handed_over(&mut p, w)?;
+    p.send("\x1b")?;
+    p.expect("send: swarm, collect the finished work", 15, "how to go on")?;
+    p.send("use codex, hello there\r")?;
+    p.expect("FAKE CODEX", 30, "an answer by codex, asked for by name")?;
+    wait_prompt(&mut p, 15, "the prompt")?;
+    merged_by_hand(&mut p, w)?;
+    let config = read(&path_in(&w.pids, "planner-collect.config"))?;
+    if !config.contains("--avoid") || !config.contains("\"--asked\",\"codex\"") {
+        fail!("what the first message ruled out goes with its work:\n{config}");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_limit_hit_halfway_through_collecting_leaves_nothing_behind(w: &World) -> R {
+    w.add_planner()?;
+    w.add_codex()?;
+    std::fs::write(path_in(&w.pids, "planner-limit-late"), "")?;
+    let mut p = reviewing(w, &[], "workers-limit-late", &[])?;
+    p.send("Don't use codex. swarm splitwork please\r")?;
+    p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("2 workers' finished work is kept, but no model can collect it now", 40, "what becomes of the work")?;
+    if p.printed().contains("FAKE CODEX") {
+        fail!("codex was ruled out:\n{}", p.screen_tail());
+    }
+    wait_prompt(&mut p, 15, "the prompt")?;
+    p.send("/model asks clear\r")?;
+    p.expect("cut short while it collected your workers' work. It goes on with that now", 15, "the rest collected at once")?;
+    p.expect("FAKE CODEX", 30, "by another planner")?;
     quit_with_ctrl_d(&mut p)
 }
 

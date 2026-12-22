@@ -204,7 +204,7 @@ fn failed_chips(rows: Vec<kael_orchestration::infrastructure::delegation_log::De
                 age_ms: d.wall_ms,
                 tools: d.tool_calls.len(),
                 activity: None,
-                part: Part { title: d.part.unwrap_or_default(), attempt: d.attempt.unwrap_or(1), took_over: None },
+                part: Part { title: d.part.unwrap_or_default(), attempt: d.attempt.unwrap_or(1), took_over: None, asked: Vec::new() },
                 state: WorkerState::Failed,
                 failure: d.error.or(d.error_kind).map(|e| e.lines().next().unwrap_or_default().to_string()),
                 files: Vec::new(),

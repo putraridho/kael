@@ -29,6 +29,8 @@ pub struct DelegateRequest {
     /// Models that take no part in it, a retry included: what the person ruled out in the
     /// request it belongs to. The server fills it in.
     pub avoid: HashSet<(ProviderId, String)>,
+    /// The same as that request put it, in routing's words. The server fills it in.
+    pub asked: Vec<String>,
 }
 
 /// Why a worker's changes were not merged on their own and wait for the planner's review.

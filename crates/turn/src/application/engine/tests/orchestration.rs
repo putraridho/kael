@@ -218,7 +218,7 @@ async fn what_the_message_asked_not_to_use_holds_for_the_turn_that_collects_its_
 async fn work_no_model_may_collect_is_left_until_the_ask_is_taken_back() {
     use crate::application::engine::CallBackBlocked::NoPlanner;
     let ask = ["codex".to_string()];
-    for lift in ["back to auto", "/model asks clear"] {
+    {
         let mut r = orchestrating(rig(&[Codex, Gemini]));
         let blocked = r.engine.no_planner_for("claude:claude-opus-5-5", &ask);
         assert!(matches!(&blocked, Some(NoPlanner { asked: Some(asked), .. }) if asked == "you asked not to use codex"), "{blocked:?}");
@@ -227,15 +227,18 @@ async fn work_no_model_may_collect_is_left_until_the_ask_is_taken_back() {
         r.engine.planner_called();
         assert_ne!(report.status, TurnStatus::Answered);
         assert!(r.started().is_empty(), "no model is sent anything: {:?}", r.started());
-        if lift == "back to auto" {
-            r.engine.read_prompt_route(lift);
-        } else {
-            r.engine.clear_session_asks();
-        }
-        assert_eq!(r.engine.no_planner_for("claude:claude-opus-5-5", &ask), None, "{lift}");
+        assert!(r.engine.read_prompt_route("back to auto") && !r.engine.read_prompt_route("don't use grok"));
+        r.engine.lift(&ask);
+        r.engine.read_prompt_route("don't use grok, hello");
+        assert_eq!(r.engine.no_planner_for("claude:claude-opus-5-5", &ask), None, "another ask does not bring it back");
         r.engine.call_planner_back("claude:claude-opus-5-5", &ask);
         r.engine.run("[workers] collect them", &mut r.ui).await;
-        assert_eq!(r.started()[0].provider, Codex, "{lift}");
+        r.engine.planner_called();
+        assert_eq!(r.started()[0].provider, Codex);
+        r.engine.read_prompt_route("don't use codex, hello");
+        assert!(r.engine.no_planner_for("claude:claude-opus-5-5", &ask).is_some(), "the same one does");
+        r.engine.set_pin(kael_routing::domain::decide::Pin::Provider(Claude));
+        assert!(r.engine.no_planner_for("claude:claude-opus-5-5", &[]).is_some(), "nor does a pin let another provider plan");
     }
 }
 
