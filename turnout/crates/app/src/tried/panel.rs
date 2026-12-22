@@ -1,6 +1,8 @@
 //! The panel, tried.
 
 use gpui::{Modifiers, MouseButton, Result};
+use turnout_core::application::Update;
+use turnout_core::domain::asks::Approval;
 
 use super::{chat, turns, Chat, Tried};
 
@@ -207,5 +209,60 @@ fn a_chat_left_with_words_in_its_box_says_draft_until_they_go() -> Result<()> {
     w.keys("ctrl-a backspace")?;
     w.click(w.row("Port the gateway")?);
     assert!(drafts(&w)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_message_sent_in_an_archived_chat_shows_the_list_it_is_back_in() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.click(w.row("Archived")?);
+    w.click(w.row("Zebra crossing")?);
+    let ready = Update::Ready {
+        came: Vec::new(),
+        context: None,
+    };
+    w.says(w.newest_engine(), ready);
+    w.types("more stripes");
+    assert_eq!(w.lines()?, ["Zebra crossing"]);
+    w.keys("enter")?;
+    w.settle();
+    assert_eq!(w.saved.archived("Zebra crossing"), Some(false));
+    assert!(w.lines()?.contains(&"[kael]".to_owned()), "{:?}", w.lines()?);
+    Ok(())
+}
+
+#[test]
+fn every_chat_that_waits_is_counted_and_the_one_to_go_to_is_not_the_open_one() -> Result<()> {
+    let w = Tried::with(some())?;
+    let asks = |title: &str| -> Result<()> {
+        w.click(w.row(title)?);
+        let engine = w.newest_engine();
+        let ready = Update::Ready {
+            came: Vec::new(),
+            context: None,
+        };
+        w.says(engine, ready);
+        w.types("go");
+        w.keys("enter")?;
+        w.says(engine, Update::Approval(Approval {
+            id: 1,
+            tool: "Bash".into(),
+            summary: "ls".into(),
+            always: None,
+            no_always: None,
+            shown_ms: 1,
+        }));
+        Ok(())
+    };
+    let waits = |w: &Tried| {
+        w.look(|w, _, _| {
+            let (count, first) = w.panel.waiting();
+            (count, first.map(|c| c.title.clone()))
+        })
+    };
+    asks("Port the gateway")?;
+    assert_eq!(waits(&w)?, (1, Some("Port the gateway".into())));
+    asks("Fix the parser")?;
+    assert_eq!(waits(&w)?, (2, Some("Port the gateway".into())));
     Ok(())
 }
