@@ -28,6 +28,7 @@ pub fn card(req: &engine::ElicitationRequest) -> Result<FormCard, String> {
         choices: vec![choice(label, "")],
         multi: false,
         field: None,
+        other: false,
     };
     let questions = match &req.kind {
         engine::ElicitationKind::Form(fields) if fields.is_empty() => {
@@ -63,6 +64,11 @@ pub fn gave_up(server: &str, problem: &str, tries: usize) -> String {
         "{server}'s form was cancelled: an answer still didn't fit after {tries} tries ({}).",
         problem.trim().trim_end_matches('.')
     )
+}
+
+/// What the transcript says when the server takes its form back before it is answered.
+pub fn withdrawn(server: &str) -> String {
+    format!("{server} took its form back before it was answered.")
 }
 
 fn choice(label: &str, description: &str) -> Choice {
@@ -120,12 +126,15 @@ fn field_question(field: &engine::ElicitationField) -> Question {
     if !field.required {
         choices.push(choice(LEAVE_EMPTY, "Optional"));
     }
+    let rules = rules(field);
     Question {
         header: label.to_owned(),
         text,
         choices,
         multi: matches!(field.kind, engine::FieldKind::MultiChoice { .. }),
-        field: Some(rules(field)),
+        // Only a text or number field takes a typed answer; a list is closed.
+        other: rules.typed(),
+        field: Some(rules),
     }
 }
 

@@ -213,6 +213,12 @@ pub struct Workspace {
     pub(crate) web_images: HashMap<String, crate::web_image::WebImage>,
     /// Which of the AI's questions is showing.
     pub(crate) page: usize,
+    /// The furthest question reached on the card, so the ones before can be shown again.
+    pub(crate) reached: usize,
+    /// The focus handles of the question card's choice rows.
+    pub(crate) card_rows: crate::card_keys::CardRows,
+    /// Another question shows since the last frame: a choice of the old one loses the keyboard.
+    pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
     pub(crate) scroll: ScrollHandle,
     /// The sessions list's scroll and the details pane's, so a row reached with Tab can be
@@ -281,12 +287,15 @@ impl Workspace {
         // Arrow keys reach the composer's own bindings before any listener, so the open
         // command menu and the attachment preview take them here first.
         let arrows = cx.intercept_keystrokes(move |e, window, cx| {
-            if window.window_handle() != me || e.keystroke.modifiers.modified() {
+            if window.window_handle() != me {
                 return;
             }
-            let key = e.keystroke.key.clone();
+            let key = e.keystroke.clone();
             let took = weak
-                .update(cx, |this, cx| this.arrow(&key, cx))
+                .update(cx, |this, cx| {
+                    (!key.modifiers.modified() && this.arrow(&key.key, cx))
+                        || this.card_key(&key, window, cx)
+                })
                 .unwrap_or(false);
             if took {
                 cx.stop_propagation();
@@ -361,6 +370,9 @@ impl Workspace {
             open_switches: HashSet::new(),
             picks: None,
             page: 0,
+            reached: 0,
+            card_rows: crate::card_keys::CardRows::new(),
+            card_moved: false,
             diffs: None,
             diffs_asked: 0,
             diff_open: HashSet::new(),
@@ -499,9 +511,21 @@ impl Workspace {
             Update::Questions(questions) => {
                 self.picks = Some(Picks::for_questions(&questions));
                 // A card shown again opens on the answer that didn't fit, its typed text back in
-                // the box to fix.
+                // the box to fix; every question was reached already.
                 let retry = questions.retry.is_some();
                 self.page = questions.retry.as_ref().map_or(0, |r| r.question);
+                self.reached = if retry {
+                    questions.questions.len().saturating_sub(1)
+                } else {
+                    0
+                };
+                let rows = questions
+                    .questions
+                    .iter()
+                    .map(|q| q.choices.len() + 1)
+                    .max()
+                    .unwrap_or(0);
+                self.card_rows.fit(rows, cx);
                 self.session.questions = Some(questions);
                 if retry {
                     self.show_typed(cx);
@@ -943,6 +967,7 @@ impl Workspace {
         };
         if self.page + 1 < qs.questions.len() {
             self.page += 1;
+            self.reached = self.reached.max(self.page);
             self.show_typed(cx);
             return;
         }
@@ -959,7 +984,8 @@ impl Workspace {
 
     /// Puts the shown question's typed answer in the message box (empty when it has none), so
     /// the box always holds the answer of the question on screen.
-    fn show_typed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_typed(&mut self, cx: &mut Context<Self>) {
+        self.card_moved = true;
         let typed = self
             .picks
             .as_ref()
@@ -1161,6 +1187,7 @@ impl Render for Workspace {
         crate::theme::set_still(t.reduce_motion);
         self.ease(window);
         self.keep_title_edit(window, cx);
+        self.release_card_rows(window, cx);
         self.keep_typing_target(window, cx);
         crate::theme::set_light(match t.theme {
             Theme::Light => true,

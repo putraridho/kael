@@ -5,4 +5,5 @@ pub mod engine;
 pub mod forms;
 pub mod history;
 pub mod prefs;
+pub mod rules;
 pub mod team;
