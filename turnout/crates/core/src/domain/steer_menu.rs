@@ -419,7 +419,7 @@ fn beside(mode: Mode, right: bool) -> Mode {
 }
 
 /// Which rows of a list show, when there are more of them than room. It moves by whole rows, so
-/// none is ever cut at its top.
+/// none is ever cut.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Roll {
     /// The first row that shows, and how many do, of how many.
@@ -472,11 +472,6 @@ impl Roll {
             .saturating_add_signed(whole as isize)
             .min(self.last_top());
         self.top as isize - was as isize
-    }
-
-    /// Whether there are rows below the ones that show.
-    pub fn goes_on(&self) -> bool {
-        self.top < self.last_top()
     }
 
     /// How far the list is turned (0 to 1) and the share of it that shows, for the mark that
@@ -549,8 +544,7 @@ pub fn words(mode: Mode, pick: &Pick, effort: Effort, provider: impl Fn(&str) ->
     }
 }
 
-/// The whole truth behind the button, for its tooltip. In two lines it breaks between two parts,
-/// the dot going with the second.
+/// The whole truth behind the button, for its tooltip.
 pub fn tip(
     mode: Mode,
     pick: &Pick,
@@ -566,7 +560,7 @@ pub fn tip(
         }
     };
     format!(
-        "{model} \u{b7}\u{a0}{} \u{b7}\u{a0}Effort:\u{a0}{} \u{b7}\u{a0}Helpers:\u{a0}{}",
+        "{model} \u{b7} {} \u{b7} Effort: {} \u{b7} Helpers: {}",
         mode.label(),
         effort.label(),
         if helpers { "on" } else { "off" }
@@ -972,9 +966,7 @@ mod tests {
         assert_eq!(r.turn(-3.0), 0, "at the top already");
         assert_eq!(r.turn(0.6), 0);
         assert_eq!(r.turn(0.6), 1, "a touchpad's small moves add up");
-        assert!(r.goes_on());
         assert_eq!(r.turn(5.0), 3);
-        assert!(!r.goes_on());
         assert_eq!((r.turn(3.0), r.mark()), (0, Some((1.0, 8.0 / 12.0))));
     }
 
@@ -1026,7 +1018,7 @@ mod tests {
     fn the_tooltip_tells_all_of_it() {
         assert_eq!(
             tip(Mode::Ask, &Pick::Auto, Effort::Default, true, name),
-            "Auto model, picked for each turn \u{b7}\u{a0}Ask \u{b7}\u{a0}Effort:\u{a0}Default \u{b7}\u{a0}Helpers:\u{a0}on"
+            "Auto model, picked for each turn \u{b7} Ask \u{b7} Effort: Default \u{b7} Helpers: on"
         );
         let one = Pick::Model {
             provider: "codex".into(),
@@ -1034,7 +1026,7 @@ mod tests {
         };
         assert_eq!(
             tip(Mode::Auto, &one, Effort::High, false, name),
-            "gpt-5-codex from CODEX \u{b7}\u{a0}Full auto \u{b7}\u{a0}Effort:\u{a0}High \u{b7}\u{a0}Helpers:\u{a0}off"
+            "gpt-5-codex from CODEX \u{b7} Full auto \u{b7} Effort: High \u{b7} Helpers: off"
         );
     }
 }

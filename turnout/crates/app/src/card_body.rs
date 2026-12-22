@@ -21,29 +21,64 @@ const TELLS: f32 = 26.0;
 #[derive(Default)]
 pub struct CardScroll {
     pub(crate) handle: ScrollHandle,
-    tells: Rc<Cell<bool>>,
+    /// How many lines or choices it says are below; `None` where all of the body fits.
+    tells: Rc<Cell<Option<usize>>>,
 }
 
 /// What a card has more of, further down.
 pub struct More {
     /// One of it: "line".
     pub one: &'static str,
-    /// The height of each, with the gap to the next.
+    /// The body's last pieces, all that have some of it.
+    pub pieces: Vec<Rows>,
+}
+
+/// The lines or choices in one piece of the body.
+#[derive(Clone, Copy)]
+pub struct Rows {
+    /// The height of each, with the gap over it.
     pub each: Pixels,
-    /// What the body has under the last one.
+    /// The height of the last one, with the gap over it.
+    pub last: Pixels,
+    /// What the piece has under the last one.
     pub under: Pixels,
-    /// How many there are, if that is known.
-    pub count: Option<usize>,
+}
+
+impl Rows {
+    /// Rows that are all `each` high.
+    pub fn of(each: Pixels) -> Self {
+        Self {
+            each,
+            last: each,
+            under: px(0.0),
+        }
+    }
+
+    /// How many there are in the lowest `hidden` of the piece, one that shows only in part among
+    /// them. `snap` gives a height as it is drawn, in whole pixels of the screen.
+    fn below(self, hidden: Pixels, snap: impl Fn(Pixels) -> Pixels) -> usize {
+        /// A line has this much air at its foot.
+        const AIR: f32 = 0.1;
+        let each = snap(self.each);
+        let hidden = hidden - self.under - each * AIR;
+        if hidden <= px(0.0) {
+            return 0;
+        }
+        1 + ((hidden - self.last) / each).ceil().max(0.0) as usize
+    }
 }
 
 impl More {
-    /// How many there are in the lowest `hidden` of the body, one that shows only in part among
-    /// them.
-    fn below(&self, hidden: Pixels) -> usize {
-        /// A line has this much air at its foot.
-        const AIR: f32 = 0.1;
-        let below = ((hidden - self.under) / self.each - AIR).ceil().max(0.0) as usize;
-        self.count.map_or(below, |count| below.min(count))
+    /// How many there are below what shows of the body that `scroll` scrolls.
+    fn below(&self, scroll: &ScrollHandle, snap: impl Fn(Pixels) -> Pixels) -> usize {
+        let end = scroll.bounds().bottom() - scroll.offset().y;
+        let last = (0..scroll.children_count()).rev();
+        last.zip(self.pieces.iter().rev())
+            .filter_map(|(at, rows)| {
+                let piece = scroll.bounds_for_item(at)?;
+                Some(rows.below((piece.bottom() - end).min(piece.size.height), &snap))
+            })
+            .sum()
     }
 
     /// The words for `below` of them.
@@ -70,7 +105,7 @@ impl CardScroll {
 
     /// Whether there's more of the card than shows.
     pub(crate) fn scrolls(&self) -> bool {
-        self.tells.get()
+        self.tells.get().is_some()
     }
 
     /// How much of the body is below what shows.
@@ -89,7 +124,7 @@ impl CardScroll {
 
     /// `pieces` under each other, and under them, where they don't all fit, how much `more`
     /// there is.
-    pub(crate) fn body(&self, pieces: Vec<AnyElement>, more: &More, t: Type) -> Div {
+    pub(crate) fn body(&self, pieces: Vec<AnyElement>, more: More, t: Type) -> Div {
         let (hidden, tells, room) = (self.hidden(), self.tells.get(), t.len(TELLS).round() + RING);
         let list = div()
             .id("ask-body")
@@ -102,14 +137,16 @@ impl CardScroll {
             .overflow_y_scroll()
             .track_scroll(&self.handle)
             .children(pieces);
+        let says = tells.map(|below| (below, more.words(below)));
         // Only once it's laid out is it known what fits: the next frame has it right.
         let (after, told) = (self.handle.clone(), self.tells.clone());
         let check = canvas(
             move |_, window, _| {
                 let most = after.max_offset().y;
-                let tell = is_to_tell(most, tells, room);
+                let tell = is_to_tell(most, tells.is_some(), room)
+                    .then(|| more.below(&after, |height| window.pixel_snap(height)));
                 let moved = (most + after.offset().y - hidden).abs() > px(0.5);
-                if tell != tells || (tell && moved) {
+                if tell != tells || (tell.is_some() && moved) {
                     told.set(tell);
                     window.on_next_frame(|window, _| window.refresh());
                 }
@@ -122,13 +159,12 @@ impl CardScroll {
             .flex_col()
             .min_h_0()
             .child(list)
-            .children(tells.then(|| self.mark(t)))
+            .children(tells.map(|_| self.mark(t)))
             .child(check.absolute().size_0());
         let body = div().flex().flex_col().min_h_0().child(list);
-        if !tells {
+        let Some((below, words)) = says else {
             return body;
-        }
-        let below = more.below(hidden - RING);
+        };
         let color = if below > 0 {
             Palette::text()
         } else {
@@ -148,7 +184,7 @@ impl CardScroll {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
                 .children((below > 0).then(|| Icon::ArrowDown.view(t.small(), color)))
-                .child(more.words(below)),
+                .child(words),
         )
     }
 
@@ -179,28 +215,42 @@ mod tests {
 
     #[test]
     fn it_counts_the_lines_that_cannot_be_read() {
+        // A command, with a smaller line on its folder under it.
+        let command = Rows {
+            each: px(18.0),
+            last: px(4.0 + 17.0),
+            under: px(9.0),
+        };
+        let below = |hidden: f32| command.below(px(hidden), |each| each);
+        assert_eq!(below(30.0 + 18.0 * 11.0), 12);
+        assert_eq!(below(30.0 + 18.0 * 10.5), 12);
+        assert_eq!(below(30.0), 1);
+        assert_eq!(below(9.0 + 6.0), 1, "cut through its letters");
+        assert_eq!(below(9.0), 0, "only the box's edge is left");
+        assert_eq!(below(-20.0), 0, "all of it shows");
+        // Three choices 34 high with 8 between them.
+        let choices = |hidden: f32| Rows::of(px(42.0)).below(px(hidden), |each| each);
+        assert_eq!([118.0, 84.0, 42.0, 34.0].map(choices), [3, 2, 1, 1]);
+        // A question 19.5 a line, drawn as 19, with its hint beside it or under it.
+        let question = Rows {
+            each: px(19.5),
+            last: px(8.0 + 18.0),
+            under: px(0.0),
+        };
+        let asked = |hidden: f32| question.below(px(hidden), |each| each.floor());
+        assert_eq!([19.0, 26.0, 45.0, 64.0].map(asked), [1, 1, 2, 3]);
+        assert_eq!(asked(19.0 * 100.0), 100);
+    }
+
+    #[test]
+    fn it_says_how_many_in_words() {
         let more = More {
             one: "line",
-            each: px(18.0),
-            under: px(17.0),
-            count: None,
+            pieces: Vec::new(),
         };
-        let below = |hidden: f32| more.words(more.below(px(hidden)));
-        assert_eq!(below(17.0 + 18.0 * 12.0), "12 more lines below");
-        assert_eq!(below(17.0 + 18.0 * 11.5), "12 more lines below");
-        assert_eq!(below(17.0 + 18.0), "1 more line below");
-        assert_eq!(
-            below(17.0 + 6.0),
-            "1 more line below",
-            "cut through its letters"
-        );
-        assert_eq!(below(17.0), "No more below", "only the box's edge is left");
-        assert_eq!(below(0.0), "No more below");
-        let choices = More {
-            count: Some(3),
-            ..more
-        };
-        assert_eq!(choices.below(px(1000.0)), 3, "the question isn't a choice");
+        assert_eq!(more.words(12), "12 more lines below");
+        assert_eq!(more.words(1), "1 more line below");
+        assert_eq!(more.words(0), "No more below");
     }
 
     #[test]

@@ -49,8 +49,6 @@ pub(crate) struct SteerView {
     down: Option<Down>,
     /// When a key last moved the highlight, and whether by being held.
     pub(crate) moved: Option<(Instant, bool)>,
-    /// The pointer moved it since: a list doesn't turn under it to show that row whole.
-    pub(crate) pointed: bool,
     /// The message when the menu opened: once it reads differently, something was typed.
     draft: String,
 }
@@ -198,7 +196,6 @@ impl Workspace {
         self.steer_view.over = None;
         self.steer_view.due = None;
         self.steer_view.moved = None;
-        self.steer_view.pointed = false;
         self.steer_view.rows_roll = Cell::default();
         self.steer_view.models.clone_from(&self.models);
         self.menu = Some(Menu::Steer(at(SteerMenu::new(self.steer_rows()))));
@@ -401,7 +398,6 @@ impl Workspace {
             return;
         }
         view.moved = Some((Instant::now(), held));
-        view.pointed = false;
         // The pointer hadn't rested yet: its row still opens once it moves there again.
         view.over = view.over.take().filter(|over| over.due.is_none());
         let Some(mut menu) = self.steering().cloned() else {
@@ -428,7 +424,6 @@ impl Workspace {
             return;
         }
         self.steer_view.pointer = to;
-        self.steer_view.pointed = true;
         let Some(menu) = self.steering() else {
             return;
         };
@@ -563,7 +558,6 @@ impl Workspace {
             return;
         }
         self.steer_view.over = None;
-        self.steer_view.pointed = true;
         self.change_steer(cx, |menu| match at {
             // "Any model" stays above the list.
             At::Sub(0) => menu.point(At::Sub(0)),

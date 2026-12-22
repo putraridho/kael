@@ -126,6 +126,12 @@ fn name_width(name: SharedString, t: Type, window: &Window) -> Pixels {
     shape(name, t, window).width().min(t.len(NAME_AT_MOST))
 }
 
+/// The start of a name, with an ellipsis for the rest. A dot or a dash at the cut goes too.
+fn cut_off(start: &str) -> String {
+    let start = start.trim_end_matches(|c: char| !c.is_alphanumeric());
+    format!("{start}\u{2026}")
+}
+
 /// `text` cut to `room` with an ellipsis, or whole when it fits.
 fn cut(text: SharedString, room: Pixels, t: Type, window: &Window) -> SharedString {
     if shape(text.clone(), t, window).width() <= room + px(0.5) {
@@ -135,7 +141,7 @@ fn cut(text: SharedString, room: Pixels, t: Type, window: &Window) -> SharedStri
     let mut kept = text.to_string();
     loop {
         kept.pop();
-        let shorter = SharedString::from(format!("{}\u{2026}", kept.trim_end_matches([' ', '-'])));
+        let shorter = SharedString::from(cut_off(&kept));
         if kept.is_empty() || shape(shorter.clone(), t, window).width() <= room {
             return shorter;
         }
@@ -377,6 +383,14 @@ mod tests {
         );
         assert_eq!(fit(84.0), (24.0, false));
         assert_eq!(fit(10.0), (0.0, false));
+    }
+
+    #[test]
+    fn a_cut_name_has_no_dot_or_dash_before_its_ellipsis() {
+        assert_eq!(cut_off("deepseek-v4."), "deepseek-v4\u{2026}");
+        assert_eq!(cut_off("deepseek-"), "deepseek\u{2026}");
+        assert_eq!(cut_off("deepse"), "deepse\u{2026}");
+        assert_eq!(cut_off(""), "\u{2026}");
     }
 
     #[test]

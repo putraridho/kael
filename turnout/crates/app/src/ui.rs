@@ -38,6 +38,7 @@ pub struct Button {
     disabled: bool,
     tip: Option<SharedString>,
     icon_only: bool,
+    wraps: bool,
 }
 
 /// A button's fill, text colour and outline for its kind. A disabled button of any kind drops
@@ -82,7 +83,14 @@ impl Button {
             disabled: false,
             tip: None,
             icon_only: false,
+            wraps: false,
         }
+    }
+
+    /// Its label takes as many lines as it needs where one is too narrow.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
+        self
     }
 
     /// Only the icon, where there's no room for the label: that is its tooltip then.
@@ -141,6 +149,14 @@ impl Button {
         if let Some(b) = border {
             el = el.border_1().border_color(b);
         }
+        if self.wraps {
+            el = el
+                .h_auto()
+                .min_h(t.control())
+                .max_w_full()
+                .py(t.len(3.0))
+                .whitespace_normal();
+        }
         if let Some(icon) = self.icon {
             el = el.child(icon.view(t.icon(), fg));
         }
@@ -148,7 +164,12 @@ impl Button {
             // Square, like any button with room for one icon.
             el = el.px_0().w(t.control()).justify_center();
         } else {
-            el = el.child(self.label.clone());
+            let label = self.label.clone();
+            el = if self.wraps {
+                el.child(div().min_w_0().child(label))
+            } else {
+                el.child(label)
+            };
         }
         if let Some(key) = self.key {
             el = el.child(kbd(key, t));
@@ -284,7 +305,7 @@ impl AskCard {
     /// The element, at the window's text size. Where the window is too low for all of it, the
     /// body scrolls in `scroll` and says how much `more` there is: the title and the buttons
     /// stay in sight.
-    pub fn render(self, scroll: &CardScroll, more: &More, t: Type) -> Div {
+    pub fn render(self, scroll: &CardScroll, more: More, t: Type) -> Div {
         let title = match self.subject {
             Some((piece, subject)) if scroll.passed(piece, t) => {
                 div().truncate().child(subject).into_any_element()
@@ -319,14 +340,14 @@ impl AskCard {
             .justify_end()
             .items_center()
             .gap(t.len(6.0))
-            .child(
+            .children(self.note.map(|note| {
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .children(self.note),
-            );
+                    .child(note)
+            }));
         let mut others: Vec<_> = self
             .others
             .into_iter()

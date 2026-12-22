@@ -47,7 +47,7 @@ const ROW_GAP: f32 = 8.0;
 /// The height of a mode.
 const MODE: f32 = 24.0;
 
-/// How many rows a submenu may always take. A longer one is as tall as the menu beside it.
+/// How many rows a submenu may always take. A longer one has as many as fit in the menu's height.
 const SUB_ROWS: f32 = 10.0;
 
 /// What ends a row. In the menu itself every row's end takes the same room, a tick's and a
@@ -178,8 +178,8 @@ fn rows_in(room: Pixels, t: Type) -> usize {
 }
 
 /// The height of all in the menu but its rows: the modes with their line, as tall as two rows,
-/// and three hairlines. A submenu as tall as the menu has the same above its rows, one of them
-/// and a hairline, so both start, and have their rows, at the same height.
+/// and three hairlines. A submenu with as many rows as fit in the menu's height starts with it,
+/// and has its rows at the same heights.
 fn over_rows(t: Type) -> Pixels {
     edge(t) * 2.0 + row_height(t) * 2.0 + px(DIVIDER) * 3.0
 }
@@ -316,7 +316,7 @@ impl Workspace {
             // As tall as the menu, or a little taller than a short one if the window allows.
             let least = edge(t) * 2.0 + row_height(t) * SUB_ROWS + px(DIVIDER);
             let room = button.top() - floating::GAP - floating::MARGIN - row_height(t);
-            let sized = (sub_width, tall, tall.max(least.min(room)));
+            let sized = (sub_width, tall.max(least.min(room)));
             let (panel, tops) = self.steer_sub(open, sub, sized, t, window, cx);
             let (row, menu) = (self.steer_view.row.clone(), self.steer_view.menu.clone());
             floating(
@@ -343,12 +343,10 @@ impl Workspace {
         Some(deferred(div().absolute().child(both)).with_priority(1))
     }
 
-    /// Fits a list to its room, with row `see` in it when a key went there, and returns how many
-    /// of its rows show.
+    /// Fits a list to its room, with row `see` in it, and returns how many of its rows show.
     fn steer_fit(&self, roll: &Cell<Roll>, room: usize, count: usize, see: Option<usize>) -> usize {
         let mut fitted = roll.get();
         let held = self.steer_view.moved.is_some_and(|(_, held)| held);
-        let see = see.filter(|_| !self.steer_view.pointed);
         fitted.fit(room, count, see, held);
         roll.set(fitted);
         fitted.shown
@@ -551,17 +549,18 @@ impl Workspace {
     }
 
     /// The submenu that shows, a provider's models or the efforts, and how far below its top its
-    /// rows start. `sized` is its width, the menu's height, and the most it may have itself.
+    /// rows start. `sized` is its width and the most height it may have: it ends under its last
+    /// whole row, so it may be a little less tall than the menu.
     fn steer_sub(
         &self,
         open: &SteerMenu,
         sub: &Sub,
-        sized: (Pixels, Pixels, Pixels),
+        sized: (Pixels, Pixels),
         t: Type,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Vec<Pixels>) {
-        let (width, tall, most) = sized;
+        let (width, most) = sized;
         let (count, on) = self.listed_in(sub);
         let row = |i: usize, name: SharedString, hint: Option<&'static str>, cx: &mut _| {
             let end = match hint {
@@ -619,21 +618,14 @@ impl Workspace {
         let names = shortened(&names, |i, text| {
             wide(text, t.body(), window) <= if on == Some(i + 1) { ticked } else { free }
         });
-        // Where less than a row is missing, it's as tall as the menu. The rows stay level with
-        // the menu's: as much of the next one as fits shows that the list goes on.
-        let rows = row_height(t) * shown as f32;
-        let short = Some(tall - around - rows);
-        let short = short.filter(|short| *short > px(0.0) && *short < row_height(t));
-        let rows = rows + short.unwrap_or_default();
         let models: Vec<_> = (1..)
             .zip(names)
             .skip(roll.top)
-            .take(shown + usize::from(short.is_some() && roll.goes_on()))
+            .take(shown)
             .map(|(i, name)| row(i, name.into(), None, cx))
             .collect();
-        // The mark is beside what is cut off here, not in it.
-        let list = div().flex().flex_col().h(rows).overflow_hidden();
-        let list = rolled(div().child(list.children(models)), roll, rows, t);
+        let rows = row_height(t) * shown as f32;
+        let list = rolled(div().children(models), roll, rows, t);
         let any = row(0, "Any model".into(), Some("Kael picks"), cx);
         let panel = self
             .steer_panel("steer-sub-panel", t, cx)
@@ -663,7 +655,7 @@ mod tests {
     use gpui::{point, size, Bounds};
 
     /// Every row that opens a submenu, at every text size: a row of the submenu is at the same
-    /// height to the pixel, and one as tall as the menu starts and ends with it.
+    /// height to the pixel, and one with as many rows as fit in the menu's height starts with it.
     #[test]
     fn a_submenu_has_its_rows_level_with_the_menus() {
         let window = size(px(1280.0), px(820.0));
@@ -692,16 +684,12 @@ mod tests {
                 };
                 let row = inside.dilate(BORDER);
                 assert_eq!(row.top(), menu.top() + over);
-                for models in 1..=rows + 1 {
+                let fit = rows_in(tall - edge(t) * 2.0 - row_height(t) - px(DIVIDER), t);
+                assert_eq!(fit, rows + 1);
+                for models in 1..=fit {
                     let tops: Vec<Pixels> = model_tops(models + 1, t).collect();
                     let last = tops.last().copied().unwrap_or_default();
-                    let full = models == rows + 1;
-                    let sub = if full {
-                        tall
-                    } else {
-                        last + row_height(t) + edge(t)
-                    };
-                    let sub = size(px(380.0), sub);
+                    let sub = size(px(380.0), last + row_height(t) + edge(t));
                     let y = floating::beside(row, menu, sub, &tops, window).y;
                     let off = tops
                         .iter()
@@ -709,7 +697,7 @@ mod tests {
                         .fold(f32::MAX, f32::min);
                     assert!(off < 0.01, "{text:?} {compact} {at} {models}: {off}");
                     assert!(y + sub.height <= menu.bottom() + px(0.5));
-                    if full && line == 0.0 {
+                    if models == fit && line == 0.0 {
                         assert!(f32::from(y - menu.top()).abs() < 0.01, "{y} {menu:?}");
                     }
                 }

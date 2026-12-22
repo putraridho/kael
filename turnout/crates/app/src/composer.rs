@@ -6,7 +6,7 @@ use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, Pixels, Share
 use turnout_core::domain::asks::ApprovalAnswer;
 use turnout_core::infrastructure::engine::provider_name;
 
-use crate::card_body::More;
+use crate::card_body::{More, Rows};
 use crate::icon::Icon;
 use crate::input::Height;
 use crate::motion::{unfold, First, Piece};
@@ -635,14 +635,14 @@ impl Workspace {
                         crate::sessions::tilde(&self.session.folder)
                     )),
             );
-        // The line on the folder counts as one more, though it's a little lower than the others
-        // and has a gap over it.
-        let line = |size: Pixels| (size * 1.5).round();
+        // The line on the folder counts as one more.
         let more = More {
             one: "line",
-            each: line(t.mono()),
-            under: t.len(8.0 + 4.0) + line(t.small()) - line(t.mono()) + px(1.0),
-            count: None,
+            pieces: vec![Rows {
+                each: line(t.mono()),
+                last: t.len(4.0) + line(t.small()),
+                under: t.len(8.0) + px(1.0),
+            }],
         };
         let mut card = AskCard::new(title).body(command);
         if let Some(why) = &a.no_always {
@@ -652,11 +652,12 @@ impl Workspace {
             // Plain words on the button; the exact rule it saves in the tooltip.
             let words = turnout_core::infrastructure::rules::always_words(always);
             card = card.action(Action::new(
-                Button::new("allow-always", format!("Always allow {words} here")).tooltip(
-                    format!(
+                // It lasts, so all of what it allows can be read, however long that is.
+                Button::new("allow-always", format!("Always allow {words} here"))
+                    .wraps()
+                    .tooltip(format!(
                         "Saves the rule {always} in this folder's settings, so it isn't asked again."
-                    ),
-                ),
+                    )),
                 cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Always, cx)),
             ));
         }
@@ -670,7 +671,7 @@ impl Workspace {
             Button::new("allow-once", yes).key(crate::ui::cmd_enter()),
             cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Once, cx)),
         ))
-        .render(&self.card_scroll, &more, t)
+        .render(&self.card_scroll, more, t)
     }
 
     /// The AI's questions, one at a time, as a panel across the top of the composer: the
@@ -873,16 +874,21 @@ impl Workspace {
                 .child(error.to_owned()),
             None => div().id("question-hint").child(skip_hint),
         };
-        let more = More {
-            one: if q.choices.is_empty() {
-                "line"
-            } else {
-                "choice"
-            },
-            each: tall + gap,
-            under: px(0.0),
-            count: Some(self.rows_shown()),
+        let mut more = More {
+            one: "choice",
+            pieces: vec![Rows::of(tall + gap)],
         };
+        // One that is typed has lines to read: the note's, the question's with its hint, which may
+        // be under it, and the answer's.
+        if q.choices.is_empty() {
+            more.one = "line";
+            let question = Rows {
+                last: gap + line(t.small()),
+                ..Rows::of(line(t.body()))
+            };
+            let note = Rows::of(line(t.small()));
+            more.pieces.splice(0..0, [note, question]);
+        }
         let mut card = card.body(panel).note(note);
         if qi > 0 {
             card = card.action(Action::new(
@@ -903,7 +909,7 @@ impl Workspace {
                 .disabled(!answered),
             cx.listener(|this, _, _, cx| this.next_question(cx)),
         ))
-        .render(&self.card_scroll, &more, t)
+        .render(&self.card_scroll, more, t)
     }
 
     /// Who is asking: the provider the running turn is on.
@@ -917,6 +923,11 @@ impl Workspace {
                 |r| provider_name(&r.provider).to_string(),
             )
     }
+}
+
+/// The height of a line of text of `size`.
+fn line(size: Pixels) -> Pixels {
+    size * 1.5
 }
 
 /// Attachments in the message box before they go to one sideways row.
