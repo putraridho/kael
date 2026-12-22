@@ -58,6 +58,11 @@ impl Pace {
         ms: 200,
         curve: Curve::new(0.19, 1.0, 0.22, 1.0),
     };
+    /// A message just sent popping in: a hair past its size, then settling.
+    pub const POP: Pace = Pace {
+        ms: 450,
+        curve: Curve::new(0.34, 1.3, 0.64, 1.0),
+    };
     /// Words on a line rolling over to the next ones.
     pub const ROLL: Pace = Pace {
         ms: 200,
@@ -245,6 +250,14 @@ mod tests {
         assert!((linear.at(0.3) - 0.3).abs() < 0.001);
         let ease = Curve::new(0.25, 0.1, 0.25, 1.0);
         assert!((ease.at(0.5) - 0.8024).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_pop_goes_a_hair_past_its_size_and_settles() {
+        let size = |ms| 0.92 + 0.08 * Pace::POP.at(ms);
+        let most = (0..450).map(size).fold(0.0_f32, f32::max);
+        assert!((most - 1.0024).abs() < 0.0005, "{most}");
+        assert_eq!(size(450), 1.0);
     }
 
     #[test]

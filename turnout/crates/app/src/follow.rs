@@ -25,6 +25,9 @@ pub(crate) struct Follow {
     stuck: bool,
     put: Option<f32>,
     goal: Option<f32>,
+    /// The person just sent something: the view goes to the end in one move, whatever `hold`
+    /// says, and is there before it holds again.
+    landing: Landing,
     /// How far the view could scroll when the person opened something in it.
     opened: Option<f32>,
 }
@@ -35,18 +38,42 @@ impl Default for Follow {
             stuck: true,
             put: None,
             goal: None,
+            landing: Landing::No,
             opened: None,
         }
     }
 }
 
+/// Where the move that a message just sent starts is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    /// None under way.
+    No,
+    /// Sent, but not laid out yet: looks at this many more frames for the end to move.
+    Waiting(u8),
+    /// On its way to the end.
+    Moving,
+}
+
 /// How close to the end (in pixels) still counts as being at it.
 const AT_END: f32 = 2.0;
 
+/// The share of the way left that a move down covers in a 60th of a second.
+const FOLLOW_SHARE: f32 = 0.4;
+
+/// The same for the move that brings a message just sent to the top: 600 px in about 400 ms.
+const LAND_SHARE: f32 = 0.25;
+
+/// The share of the way left covered in `frames` 60ths of a second, so a move takes as long on a
+/// fast screen as on a slow one.
+fn covered(share: f32, frames: f32) -> f32 {
+    1.0 - (1.0 - share).powf(frames)
+}
+
 impl Follow {
     /// One frame: `offset` is the view's scroll offset (0 at the top, negative further down),
-    /// `most` how far it can scroll, both from the last layout. `ease` eases down over a few
-    /// frames instead of jumping (off with motion reduced).
+    /// `most` how far it can scroll, both from the last layout. `ease` is the time since the last
+    /// frame, in 60ths of a second, to ease down by; `None` jumps (motion reduced).
     ///
     /// `hold` is how far (in pixels) the end may run below the view before it moves. While an
     /// answer streams the view holds still until a few lines are out of sight, then goes down to
@@ -54,7 +81,8 @@ impl Follow {
     /// up for every new line many times a second, which reads as flicker. Text that comes in
     /// during the move waits for the next one. 0 follows the end at once and all the way (a
     /// card docked, the turn ended).
-    pub(crate) fn step(&mut self, offset: f32, most: f32, ease: bool, hold: f32) -> Move {
+    pub(crate) fn step(&mut self, offset: f32, most: f32, ease: Option<f32>, hold: f32) -> Move {
+        let hold = if self.landing == Landing::No { hold } else { 0.0 };
         let end = -most.max(0.0);
         if self.opened.is_some_and(|was| most > was + 1.0) {
             self.opened = None;
@@ -66,6 +94,7 @@ impl Follow {
             // The view moved up since it was last left there: the person scrolled up.
             self.stuck = false;
             self.goal = None;
+            self.landing = Landing::No;
         }
         self.put = Some(offset);
         if !self.stuck {
@@ -74,6 +103,10 @@ impl Follow {
         let gap = end - offset;
         if gap.abs() <= 1.0 {
             self.goal = None;
+            self.landing = match self.landing {
+                Landing::Waiting(frames) if frames > 1 => Landing::Waiting(frames - 1),
+                _ => Landing::No,
+            };
             return Move::Recheck;
         }
         let target = match self.goal {
@@ -90,13 +123,27 @@ impl Follow {
             self.goal = None;
             return Move::Stay;
         }
-        let y = if !ease || left.abs() < 2.0 {
-            target
+        let share = if self.landing == Landing::No {
+            FOLLOW_SHARE
         } else {
-            offset + left * 0.4
+            self.landing = Landing::Moving;
+            LAND_SHARE
+        };
+        let y = match ease {
+            Some(frames) if left.abs() >= 2.0 => offset + left * covered(share, frames),
+            _ => target,
         };
         self.put = Some(y);
         Move::To(y)
+    }
+
+    /// The person sent a message: go to the end from wherever the view is, and follow it.
+    pub(crate) fn land(&mut self) {
+        self.stuck = true;
+        self.put = None;
+        self.goal = None;
+        self.opened = None;
+        self.landing = Landing::Waiting(3);
     }
 
     /// Notes that the person opened something in the conversation, which could scroll `most`
@@ -118,87 +165,87 @@ mod tests {
     #[test]
     fn follows_from_the_start() {
         let mut f = Follow::default();
-        assert_eq!(f.step(0.0, 0.0, true, 0.0), Move::Recheck);
+        assert_eq!(f.step(0.0, 0.0, Some(1.0), 0.0), Move::Recheck);
         assert!(f.following());
     }
 
     #[test]
     fn a_docked_card_that_grows_the_end_is_followed() {
         let mut f = Follow::default();
-        assert_eq!(f.step(-500.0, 500.0, false, 0.0), Move::Recheck);
+        assert_eq!(f.step(-500.0, 500.0, None, 0.0), Move::Recheck);
         // The card docked: the end is 230 further down, the view hasn't moved.
-        assert_eq!(f.step(-500.0, 730.0, false, 0.0), Move::To(-730.0));
-        assert_eq!(f.step(-730.0, 730.0, false, 0.0), Move::Recheck);
+        assert_eq!(f.step(-500.0, 730.0, None, 0.0), Move::To(-730.0));
+        assert_eq!(f.step(-730.0, 730.0, None, 0.0), Move::Recheck);
     }
 
     #[test]
     fn eases_down_over_frames() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, true, 0.0);
-        let Move::To(y) = f.step(-500.0, 600.0, true, 0.0) else {
+        f.step(-500.0, 500.0, Some(1.0), 0.0);
+        let Move::To(y) = f.step(-500.0, 600.0, Some(1.0), 0.0) else {
             panic!("should move");
         };
         assert!(y < -500.0 && y > -600.0);
         // Next frame the view is where it was put: still following.
-        assert!(matches!(f.step(y, 600.0, true, 0.0), Move::To(_)));
+        assert!(matches!(f.step(y, 600.0, Some(1.0), 0.0), Move::To(_)));
     }
 
     #[test]
     fn scrolling_up_stops_following_and_back_down_resumes() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, true, 0.0);
-        assert_eq!(f.step(-300.0, 500.0, true, 0.0), Move::Stay);
+        f.step(-500.0, 500.0, Some(1.0), 0.0);
+        assert_eq!(f.step(-300.0, 500.0, Some(1.0), 0.0), Move::Stay);
         assert!(!f.following());
         // New content while scrolled up: leave the view alone.
-        assert_eq!(f.step(-300.0, 900.0, true, 0.0), Move::Stay);
+        assert_eq!(f.step(-300.0, 900.0, Some(1.0), 0.0), Move::Stay);
         // Back at the end: follow again.
-        assert_eq!(f.step(-900.0, 900.0, true, 0.0), Move::Recheck);
+        assert_eq!(f.step(-900.0, 900.0, Some(1.0), 0.0), Move::Recheck);
         assert!(f.following());
     }
 
     #[test]
     fn content_shrinking_keeps_following() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, true, 0.0);
+        f.step(-500.0, 500.0, Some(1.0), 0.0);
         // A fold above closed: the offset was clamped up to the new, nearer end.
-        assert_eq!(f.step(-300.0, 300.0, true, 0.0), Move::Recheck);
+        assert_eq!(f.step(-300.0, 300.0, Some(1.0), 0.0), Move::Recheck);
         assert!(f.following());
     }
 
     #[test]
     fn a_streaming_answer_moves_the_view_in_one_go_not_line_by_line() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, false, 200.0);
+        f.step(-500.0, 500.0, None, 200.0);
         // New lines below the view, but fewer than `hold`: the text stays still.
-        assert_eq!(f.step(-500.0, 520.0, false, 200.0), Move::Stay);
-        assert_eq!(f.step(-500.0, 690.0, false, 200.0), Move::Stay);
+        assert_eq!(f.step(-500.0, 520.0, None, 200.0), Move::Stay);
+        assert_eq!(f.step(-500.0, 690.0, None, 200.0), Move::Stay);
         assert!(f.following());
         // Past `hold`: one move down to the end.
-        assert_eq!(f.step(-500.0, 720.0, false, 200.0), Move::To(-720.0));
-        assert_eq!(f.step(-720.0, 720.0, false, 200.0), Move::Recheck);
+        assert_eq!(f.step(-500.0, 720.0, None, 200.0), Move::To(-720.0));
+        assert_eq!(f.step(-720.0, 720.0, None, 200.0), Move::Recheck);
         // Once there, it holds again.
-        assert_eq!(f.step(-720.0, 760.0, false, 200.0), Move::Stay);
+        assert_eq!(f.step(-720.0, 760.0, None, 200.0), Move::Stay);
     }
 
     #[test]
     fn a_move_under_way_goes_all_the_way_to_the_end() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, true, 200.0);
-        let Move::To(y) = f.step(-500.0, 800.0, true, 200.0) else {
+        f.step(-500.0, 500.0, Some(1.0), 200.0);
+        let Move::To(y) = f.step(-500.0, 800.0, Some(1.0), 200.0) else {
             panic!("should move");
         };
         // Partway down the gap is under `hold`, but the move goes on.
-        assert!(matches!(f.step(y, 800.0, true, 200.0), Move::To(_)));
+        assert!(matches!(f.step(y, 800.0, Some(1.0), 200.0), Move::To(_)));
     }
 
     #[test]
     fn text_that_comes_in_during_a_move_waits_for_the_next_one() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, false, 200.0);
-        assert_eq!(f.step(-500.0, 750.0, false, 200.0), Move::To(-750.0));
+        f.step(-500.0, 500.0, None, 200.0);
+        assert_eq!(f.step(-500.0, 750.0, None, 200.0), Move::To(-750.0));
         // Two more lines came in while it moved: the view stops where the move was going.
-        assert_eq!(f.step(-750.0, 790.0, false, 200.0), Move::Stay);
-        assert_eq!(f.step(-750.0, 800.0, false, 200.0), Move::Stay);
+        assert_eq!(f.step(-750.0, 790.0, None, 200.0), Move::Stay);
+        assert_eq!(f.step(-750.0, 800.0, None, 200.0), Move::Stay);
         assert!(f.following());
     }
 
@@ -210,7 +257,7 @@ mod tests {
         for _ in 0..600 {
             most += 6.0 * 29.0 / 60.0;
             let was = f.goal.is_some();
-            if let Move::To(y) = f.step(offset, most, true, 200.0) {
+            if let Move::To(y) = f.step(offset, most, Some(1.0), 200.0) {
                 offset = y;
             }
             if !was && f.goal.is_some() {
@@ -224,31 +271,74 @@ mod tests {
     #[test]
     fn the_end_of_a_turn_follows_what_was_held_back() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, false, 200.0);
-        assert_eq!(f.step(-500.0, 600.0, false, 200.0), Move::Stay);
-        assert_eq!(f.step(-500.0, 600.0, false, 0.0), Move::To(-600.0));
+        f.step(-500.0, 500.0, None, 200.0);
+        assert_eq!(f.step(-500.0, 600.0, None, 200.0), Move::Stay);
+        assert_eq!(f.step(-500.0, 600.0, None, 0.0), Move::To(-600.0));
+    }
+
+    #[test]
+    fn a_message_just_sent_brings_the_view_down_in_one_move_whatever_holds() {
+        let mut f = Follow::default();
+        f.step(-500.0, 500.0, Some(1.0), 0.0);
+        f.step(-200.0, 500.0, Some(1.0), 0.0);
+        assert!(!f.following(), "reading further up");
+        f.land();
+        let (mut offset, mut frames) = (-200.0, 0);
+        while let Move::To(y) = f.step(offset, 800.0, Some(1.0), 200.0) {
+            assert!(y < offset, "never back up");
+            offset = y;
+            frames += 1;
+        }
+        assert_eq!(offset, -800.0);
+        assert!((18..=26).contains(&frames), "{frames} frames for 600 px");
+        assert_eq!(f.step(-800.0, 900.0, Some(1.0), 200.0), Move::Stay, "it holds again");
+    }
+
+    #[test]
+    fn a_message_sent_from_the_end_lands_once_it_is_laid_out() {
+        let mut f = Follow::default();
+        f.step(-500.0, 500.0, Some(1.0), 200.0);
+        f.land();
+        // The frame it is sent on still has the old layout.
+        assert_eq!(f.step(-500.0, 500.0, Some(1.0), 200.0), Move::Recheck);
+        assert!(matches!(f.step(-500.0, 650.0, Some(1.0), 200.0), Move::To(_)));
+    }
+
+    #[test]
+    fn a_move_takes_as_long_at_120_frames_a_second() {
+        let time = |frames: f32| {
+            let mut f = Follow::default();
+            f.land();
+            let (mut offset, mut took) = (0.0, 0.0);
+            while let Move::To(y) = f.step(offset, 600.0, Some(frames), 0.0) {
+                offset = y;
+                took += frames;
+            }
+            took
+        };
+        assert!((time(1.0) - time(0.5)).abs() <= 1.0);
     }
 
     #[test]
     fn opening_something_keeps_the_view_on_it() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, true, 0.0);
+        f.step(-500.0, 500.0, Some(1.0), 0.0);
         f.opened(500.0);
-        assert_eq!(f.step(-500.0, 500.0, true, 0.0), Move::Recheck);
-        assert_eq!(f.step(-500.0, 560.0, true, 0.0), Move::Stay);
-        assert_eq!(f.step(-500.0, 700.0, true, 0.0), Move::Stay);
+        assert_eq!(f.step(-500.0, 500.0, Some(1.0), 0.0), Move::Recheck);
+        assert_eq!(f.step(-500.0, 560.0, Some(1.0), 0.0), Move::Stay);
+        assert_eq!(f.step(-500.0, 700.0, Some(1.0), 0.0), Move::Stay);
         assert!(!f.following());
-        f.step(-700.0, 700.0, true, 0.0);
+        f.step(-700.0, 700.0, Some(1.0), 0.0);
         assert!(f.following(), "back at the end, it follows again");
     }
 
     #[test]
     fn scrolling_down_part_way_does_not_unstick() {
         let mut f = Follow::default();
-        f.step(-500.0, 500.0, true, 0.0);
-        f.step(-200.0, 500.0, true, 0.0);
+        f.step(-500.0, 500.0, Some(1.0), 0.0);
+        f.step(-200.0, 500.0, Some(1.0), 0.0);
         assert!(!f.following());
-        assert_eq!(f.step(-400.0, 500.0, true, 0.0), Move::Stay);
+        assert_eq!(f.step(-400.0, 500.0, Some(1.0), 0.0), Move::Stay);
         assert!(!f.following());
     }
 }

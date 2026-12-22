@@ -271,6 +271,10 @@ pub struct Workspace {
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
     /// Whether the person follows the conversation's end, so the view keeps it in sight.
     follow: crate::follow::Follow,
+    /// When the last frame was drawn, for moves that go by time.
+    drawn: Option<std::time::Instant>,
+    /// How many sessions this window has shown, so each one's conversation fades in once.
+    pub(crate) opened: usize,
     /// Where the pieces of the conversation that open, close and change their words are.
     pub(crate) moving: RefCell<crate::motion::Moving>,
     /// The turn this window saw running last: its place and when it was asked. What it adds is
@@ -445,6 +449,8 @@ impl Workspace {
             settings_scroll: ScrollHandle::new(),
             check_at: std::rc::Rc::default(),
             follow: crate::follow::Follow::default(),
+            drawn: None,
+            opened: 0,
             moving: RefCell::default(),
             watched: None,
             system_still: false,
@@ -539,6 +545,7 @@ impl Workspace {
                 self.open_switches.clear();
                 self.moving.get_mut().forget_from(0);
                 self.watched = None;
+                self.opened += 1;
                 self.scroll_to_end();
                 self.diffs = None;
                 self.refresh_diffs(cx);
@@ -674,6 +681,18 @@ impl Workspace {
         self.follow.following()
     }
 
+    /// Whether turn `index` keeps room under it for its reply: it was sent from this window, and
+    /// there are turns above it to scroll away. The first message is near the top as it is.
+    pub(crate) fn has_room(&self, index: usize) -> bool {
+        index > 0 && self.watched.is_some_and(|(turn, _)| turn == index)
+    }
+
+    /// Goes to the end of the conversation in one move, for a message just sent.
+    fn land(&mut self) {
+        self.seen.borrow_mut().redraw_all();
+        self.follow.land();
+    }
+
     /// Jumps to the end of the conversation, drawing every turn on the way there in full: the
     /// ones near the end may have stood in as empty boxes while the person was further up.
     pub(crate) fn scroll_to_end(&mut self) {
@@ -733,6 +752,10 @@ impl Workspace {
         if turn.running() && self.watched != Some(now) {
             self.moving.get_mut().forget_from(last);
             self.watched = Some(now);
+            // A queued message that starts while the person reads further up leaves them there.
+            if self.follow.following() {
+                self.land();
+            }
         }
     }
 
@@ -794,6 +817,12 @@ impl Workspace {
             }
             _ => None,
         };
+        // A move goes by the time since the last frame, in 60ths of a second; one that starts
+        // after a quiet while counts as one frame.
+        let now = std::time::Instant::now();
+        let gone = self.drawn.map_or(0.0, |at| (now - at).as_secs_f32() * 60.0);
+        self.drawn = Some(now);
+        let ease = (!still).then_some(if gone > 12.0 { 1.0 } else { gone.max(0.1) });
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
         // While an answer comes in, let 30% of the view fill below it before moving
@@ -814,7 +843,7 @@ impl Workspace {
         };
         match self
             .follow
-            .step(f32::from(offset.y), f32::from(most), !still, hold)
+            .step(f32::from(offset.y), f32::from(most), ease, hold)
         {
             crate::follow::Move::Stay => {}
             crate::follow::Move::To(y) => {
@@ -888,7 +917,7 @@ impl Workspace {
         self.start_tick(cx);
         self.centre = Centre::Conversation;
         self.notice = None;
-        self.scroll_to_end();
+        self.land();
         cx.notify();
     }
 
@@ -906,7 +935,7 @@ impl Workspace {
                 steer: self.steer(),
             });
             self.start_tick(cx);
-            self.scroll_to_end();
+            self.land();
         }
         cx.notify();
     }
@@ -953,7 +982,7 @@ impl Workspace {
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
-        self.scroll_to_end();
+        self.land();
         cx.notify();
     }
 
