@@ -1,6 +1,7 @@
-//! Unsent drafts in the message box, kept for each session while another one is open: a saved
-//! session's by its key, and a new session's (which has no key until its first turn) by its
-//! folder, so switching sessions never throws typed text away.
+//! Unsent drafts, the text in the message box and the files attached to it, of the sessions this
+//! window doesn't hold: a saved session's by its key, and a new session's (which has no key until
+//! its first turn) by its folder, so going to another session never throws typed text away. A
+//! session held behind the one on screen keeps its own (see `crate::chats`).
 
 use std::collections::HashMap;
 
@@ -23,37 +24,51 @@ impl Slot {
     }
 }
 
-/// The drafts of the sessions that aren't open.
+/// A message not sent yet.
+#[derive(Debug, Default)]
+struct Draft {
+    text: String,
+    files: Vec<String>,
+}
+
+/// The drafts of the sessions that aren't held.
 #[derive(Debug, Default)]
 pub(crate) struct Drafts {
-    kept: HashMap<Slot, String>,
+    kept: HashMap<Slot, Draft>,
 }
 
 impl Drafts {
-    /// Another session opens: `left`, what the box held for `from`, is kept (unless it's blank)
-    /// and the draft kept for `to` comes back. Opening the same session again keeps the box as
-    /// it is.
-    pub(crate) fn switch(&mut self, from: Slot, left: String, to: &Slot) -> String {
-        if from == *to {
-            return left;
-        }
-        if left.trim().is_empty() {
-            self.kept.remove(&from);
+    /// Keeps `text` and `files` for `slot`; with neither, nothing is kept for it any more.
+    pub(crate) fn keep(&mut self, slot: Slot, text: String, files: Vec<String>) {
+        if text.trim().is_empty() && files.is_empty() {
+            self.kept.remove(&slot);
         } else {
-            self.kept.insert(from, left);
+            self.kept.insert(slot, Draft { text, files });
         }
-        self.kept.remove(to).unwrap_or_default()
+    }
+
+    /// Hands back what was kept for `slot`, which is open now.
+    pub(crate) fn take(&mut self, slot: &Slot) -> (String, Vec<String>) {
+        let draft = self.kept.remove(slot).unwrap_or_default();
+        (draft.text, draft.files)
     }
 
     /// The new sessions that hold a draft, as (folder, draft), by folder: the sessions list
-    /// keeps a row for each, so the draft can be found again.
+    /// keeps a row for each, so the draft can be found again. One with only files attached
+    /// goes by the first file's name.
     pub(crate) fn new_sessions(&self) -> Vec<(&str, &str)> {
         let mut found: Vec<(&str, &str)> = self
             .kept
             .iter()
-            .filter_map(|(slot, text)| match slot {
-                Slot::New(folder) => Some((folder.as_str(), text.as_str())),
-                Slot::Saved(_) => None,
+            .filter_map(|(slot, draft)| {
+                let Slot::New(folder) = slot else { return None };
+                let text = match draft.files.first() {
+                    Some(file) if draft.text.trim().is_empty() => {
+                        file.rsplit(['/', '\\']).next().unwrap_or(file)
+                    }
+                    _ => draft.text.as_str(),
+                };
+                Some((folder.as_str(), text))
             })
             .collect();
         found.sort_unstable();
@@ -79,41 +94,33 @@ mod tests {
     }
 
     #[test]
-    fn a_new_sessions_draft_is_kept_when_another_session_opens() {
+    fn a_new_sessions_draft_comes_back_with_its_files_and_is_listed_meanwhile() {
         let mut d = Drafts::default();
         let new = Slot::of(None, "/repo");
-        let back = d.switch(new.clone(), "half a question".into(), &saved("s1"));
-        assert_eq!(back, "", "the saved session had no draft");
+        d.keep(new.clone(), "half a question".into(), vec!["/a.png".into()]);
         assert_eq!(d.new_sessions(), vec![("/repo", "half a question")]);
-        // A new session in that folder brings it back, and it's no longer kept apart.
-        let back = d.switch(saved("s1"), String::new(), &new);
-        assert_eq!(back, "half a question");
+        assert_eq!(d.take(&new), ("half a question".into(), vec!["/a.png".into()]));
         assert!(d.new_sessions().is_empty());
+        assert_eq!(d.take(&new), Default::default(), "taken once");
     }
 
     #[test]
-    fn each_saved_session_keeps_its_own_draft() {
+    fn each_saved_session_keeps_its_own_draft_and_a_blank_one_is_dropped() {
         let mut d = Drafts::default();
-        assert_eq!(d.switch(saved("a"), "for a".into(), &saved("b")), "");
-        assert_eq!(d.switch(saved("b"), "for b".into(), &saved("a")), "for a");
-        assert_eq!(d.switch(saved("a"), "  ".into(), &saved("b")), "for b");
-        assert_eq!(d.switch(saved("b"), String::new(), &saved("a")), "", "blank isn't kept");
+        d.keep(saved("a"), "for a".into(), vec![]);
+        d.keep(saved("b"), "for b".into(), vec![]);
+        assert!(d.new_sessions().is_empty(), "their rows are the sessions' own");
+        assert_eq!(d.take(&saved("a")).0, "for a");
+        d.keep(saved("b"), "  ".into(), vec![]);
+        assert_eq!(d.take(&saved("b")).0, "");
     }
 
     #[test]
-    fn opening_the_same_session_again_keeps_the_box() {
+    fn new_sessions_are_kept_per_folder_and_files_alone_go_by_name() {
         let mut d = Drafts::default();
-        let new = Slot::of(None, "/repo");
-        assert_eq!(d.switch(new.clone(), "typed".into(), &new), "typed");
-        assert!(d.new_sessions().is_empty());
-    }
-
-    #[test]
-    fn new_sessions_are_kept_per_folder() {
-        let mut d = Drafts::default();
-        d.switch(Slot::of(None, "/b"), "in b".into(), &saved("s"));
-        d.switch(Slot::of(None, "/a"), "in a".into(), &saved("s"));
-        assert_eq!(d.new_sessions(), vec![("/a", "in a"), ("/b", "in b")]);
+        d.keep(Slot::of(None, "/b"), "in b".into(), vec![]);
+        d.keep(Slot::of(None, "/a"), String::new(), vec!["/x/shot.png".into()]);
+        assert_eq!(d.new_sessions(), vec![("/a", "shot.png"), ("/b", "in b")]);
     }
 
     #[test]

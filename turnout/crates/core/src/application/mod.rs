@@ -39,7 +39,8 @@ impl Canned {
 /// Something the window asks the engine to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open a folder: a new session, or a saved one by its key.
+    /// Open a folder: a new session, or a saved one by its key. The engine starts once the
+    /// chat has been on screen a moment, or something needs it.
     Open {
         folder: String,
         resume: Option<String>,
@@ -69,6 +70,11 @@ pub enum Command {
     Undo,
     /// Rename the session.
     Rename(String),
+    /// The chat is on screen now, or isn't any more.
+    Shown(bool),
+    /// The chat, saved under `key`, was archived or deleted: stop what runs in it and let it
+    /// go, without saving it again.
+    Forget { key: Option<String> },
 }
 
 /// A provider jev-code can route to, and whether it's ready.
@@ -138,16 +144,16 @@ impl PlanRow {
 /// Something the engine tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// A session is open: its key once saved, title, folder and the turns it already has.
-    Opened {
-        key: Option<String>,
-        title: String,
-        folder: String,
+    /// The chat's engine is ready, with the turns it holds: those the window showed from the
+    /// store already, and any saved since.
+    Ready {
         turns: Vec<Turn>,
         /// The engine's estimate of the context those turns fill and the window of the model
         /// the last one ran on; `None` with no turns or no known window.
         context: Option<(u64, u64)>,
     },
+    /// The session has another name now, given in another program.
+    Titled(String),
     /// An event of the running turn.
     Turn(TurnEvent),
     /// The turn waits for an approval.

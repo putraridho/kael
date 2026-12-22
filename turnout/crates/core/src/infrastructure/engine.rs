@@ -2,14 +2,18 @@
 //! session store as the terminal. Commands arrive on a channel. Stop and the answers to a
 //! turn's waits are handled the moment they arrive; the commands that need the engine wait
 //! their turn in a queue of their own, so one held up by a running turn holds up nothing else.
+//!
+//! Each chat of the window has a host of its own, with its own engine: a turn in one never
+//! waits for another's, and what one says can't reach another.
 
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
 pub use kael_embed::serve_question_tool_if_asked;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kael_embed as engine;
 use tokio::runtime::Handle;
@@ -48,10 +52,11 @@ pub fn provider_name(id: &str) -> String {
     .to_owned()
 }
 
-/// The engine, behind a channel.
-#[derive(Clone)]
+/// One chat's engine, behind a channel. Dropped, its running turn is stopped and the engine
+/// goes, with the processes it started.
 pub struct EngineHost {
     commands: UnboundedSender<Command>,
+    asked: Shared<Option<Asked>>,
 }
 
 impl EnginePort for EngineHost {
@@ -61,19 +66,25 @@ impl EnginePort for EngineHost {
     }
 }
 
+impl Drop for EngineHost {
+    fn drop(&mut self) {
+        // Here and not on the runtime, which may be ending too.
+        if let Some(asked) = lock(&self.asked).as_ref() {
+            asked.cancel.cancel();
+        }
+    }
+}
+
 impl EngineHost {
     /// Starts the host on `runtime`. `questions` lets the AI ask the person things.
     pub fn start(runtime: &Handle, questions: bool) -> (Self, UnboundedReceiver<Update>) {
         let (commands, inbox) = unbounded_channel();
         let (updates, outbox) = unbounded_channel();
         let host = Host::new(updates, questions);
-        runtime.spawn(watch_elsewhere(
-            host.engine.clone(),
-            host.updates.clone(),
-            host.waits.clone(),
-        ));
+        let asked = host.asked.clone();
+        runtime.spawn(host.clone().watch());
         runtime.spawn(host.run(inbox));
-        (Self { commands }, outbox)
+        (Self { commands, asked }, outbox)
     }
 }
 
@@ -100,10 +111,33 @@ type Shared<T> = Arc<StdMutex<T>>;
 /// The engine, once a folder is open. A running turn holds it.
 type Slot = Arc<Mutex<Option<engine::Engine>>>;
 
-/// A command that needs the engine, with the switch that stops the turn it starts.
+/// A turn asked for: the switch that stops it, and whether anything was heard of it yet. A
+/// turn stopped before the engine took it up (the engine still starting, say) ends at once,
+/// and is not run when its place in the queue comes.
+#[derive(Clone)]
+struct Asked {
+    cancel: engine::Cancel,
+    begun: Arc<AtomicBool>,
+}
+
+impl Asked {
+    fn new() -> Self {
+        Self {
+            cancel: engine::Cancel::new(),
+            begun: Arc::default(),
+        }
+    }
+
+    /// Takes the turn up; false when someone did already.
+    fn begin(&self) -> bool {
+        !self.begun.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// A command that needs the engine, with what stops the turn it starts.
 struct Job {
     command: Command,
-    cancel: engine::Cancel,
+    asked: Asked,
 }
 
 #[derive(Clone)]
@@ -111,11 +145,19 @@ struct Host {
     engine: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
-    /// The switch of the turn asked for last, running or still queued.
-    cancel: Shared<Option<engine::Cancel>>,
+    /// The turn asked for last, running or still queued.
+    asked: Shared<Option<Asked>>,
     questions: bool,
     /// A `/compact` summary, sent ahead of the next message.
     carry: Shared<Option<String>>,
+    /// Whether the chat is on screen, and the ring that says it changed: one behind it is
+    /// looked after less often.
+    shown: Arc<AtomicBool>,
+    look: Arc<tokio::sync::Notify>,
+    /// Says to other programs that the chat's session is open here.
+    held: Shared<Option<engine::live::Held>>,
+    /// The chat was archived or deleted: nothing more runs in it.
+    gone: Arc<AtomicBool>,
 }
 
 /// Whether `command` starts a turn, which Stop must be able to stop.
@@ -132,27 +174,60 @@ impl Host {
             engine: Arc::new(Mutex::new(None)),
             updates,
             waits: Arc::default(),
-            cancel: Arc::default(),
+            asked: Arc::default(),
             questions,
             carry: Arc::default(),
+            shown: Arc::new(AtomicBool::new(true)),
+            look: Arc::default(),
+            held: Arc::default(),
+            gone: Arc::default(),
         }
     }
 
     /// Handles Stop, the answers to waits and Keep at once, none of which needs the engine,
     /// and hands every other command, in order, to the engine's queue.
+    ///
+    /// Opening waits until the chat has been looked at for a moment, or something needs its
+    /// engine: starting one asks every provider's CLI, and a person going down the list looks
+    /// at many chats they ask nothing of.
     async fn run(self, mut inbox: UnboundedReceiver<Command>) {
         let (jobs, queue) = unbounded_channel();
         tokio::spawn(self.clone().work(queue));
-        while let Some(command) = inbox.recv().await {
+        let mut opening: Option<Job> = None;
+        loop {
+            let settled = opening.is_some() && self.shown.load(Ordering::Relaxed);
+            let command = tokio::select! {
+                command = inbox.recv() => command,
+                () = tokio::time::sleep(SETTLED), if settled => {
+                    if let Some(job) = opening.take() {
+                        let _ = jobs.send(job);
+                    }
+                    continue;
+                }
+            };
+            let Some(command) = command else { break };
             match command {
+                Command::Shown(shown) => {
+                    if self.shown.swap(shown, Ordering::Relaxed) != shown {
+                        self.look.notify_one();
+                    }
+                }
+                Command::Forget { key } => {
+                    opening = None;
+                    self.forget(key);
+                }
                 Command::Keep(steer) => {
                     if let Some(state) = engine::state_dir() {
                         prefs::keep(&state, &steer);
                     }
                 }
                 Command::Stop => {
-                    if let Some(cancel) = lock(&self.cancel).as_ref() {
-                        cancel.cancel();
+                    let asked = lock(&self.asked).clone();
+                    if let Some(asked) = asked {
+                        asked.cancel.cancel();
+                        if asked.begin() {
+                            self.tell(Update::Turn(TurnEvent::Ended(TurnEnd::Stopped)));
+                        }
                     }
                 }
                 Command::Approve { id, answer } => {
@@ -174,21 +249,74 @@ impl Host {
                     }
                 }
                 command => {
-                    let cancel = engine::Cancel::new();
+                    let asked = Asked::new();
                     if starts_a_turn(&command) {
-                        *lock(&self.cancel) = Some(cancel.clone());
+                        *lock(&self.asked) = Some(asked.clone());
                     }
-                    let _ = jobs.send(Job { command, cancel });
+                    let opens = matches!(command, Command::Open { .. });
+                    let job = Job { command, asked };
+                    if opens {
+                        opening = Some(job);
+                        continue;
+                    }
+                    if let Some(first) = opening.take() {
+                        let _ = jobs.send(first);
+                    }
+                    let _ = jobs.send(job);
                 }
             }
+        }
+        // The window let the chat go: end what runs in it, and have the watcher end too.
+        if let Some(asked) = lock(&self.asked).as_ref() {
+            asked.cancel.cancel();
+        }
+        self.look.notify_one();
+    }
+
+    /// The chat's session, saved under `key`, was archived or deleted: stops its turn and lets
+    /// the engine go. A turn that was running saves as it ends, which would bring a deleted
+    /// session back, so it is deleted again then.
+    fn forget(&self, key: Option<String>) {
+        self.gone.store(true, Ordering::Release);
+        if let Some(asked) = lock(&self.asked).as_ref() {
+            asked.cancel.cancel();
+        }
+        let slot = self.engine.clone();
+        tokio::spawn(async move {
+            let deleted = key
+                .map(PathBuf::from)
+                .filter(|key| engine::saved_chat(key).is_none());
+            *slot.lock().await = None;
+            if let Some(key) = deleted.filter(|key| engine::saved_chat(key).is_some()) {
+                let _ = engine::delete_chats(&[key]);
+            }
+        });
+    }
+
+    /// Says to other programs which session is open here: the chat on screen's, and one whose
+    /// turn runs behind it. One only kept ready isn't open to the person.
+    fn hold(&self, session: Option<&Path>) {
+        let mut held = lock(&self.held);
+        if held.is_none() {
+            *held = engine::state_dir()
+                .map(|state| engine::live::Held::new(&state, engine::live::DESKTOP));
+        }
+        if let Some(held) = held.as_mut() {
+            held.hold(session, now_ms());
         }
     }
 
     /// The engine's queue: each command takes the engine in the order it came, waiting
     /// while a turn holds it. A turn keeps the engine until it ends, in a task of its own.
     async fn work(self, mut queue: UnboundedReceiver<Job>) {
-        while let Some(Job { command, cancel }) = queue.recv().await {
+        while let Some(Job { command, asked }) = queue.recv().await {
             let mut guard = self.engine.clone().lock_owned().await;
+            if self.gone.load(Ordering::Acquire)
+                || (starts_a_turn(&command) && !asked.begin())
+            {
+                continue;
+            }
+            let cancel = asked.cancel;
             match command {
                 Command::Open { folder, resume } => {
                     self.open(&mut guard, folder, resume).await;
@@ -208,11 +336,16 @@ impl Host {
                 Command::Undo => self.undo(guard.as_mut()),
                 Command::Rename(name) => {
                     if let Some(eng) = guard.as_mut() {
+                        // Turns the terminal saved since come first, or this save would split
+                        // the session in two.
+                        self.catch_up(eng, Place::Terminal);
                         engine::name_session(eng, Some(&name));
                     }
                 }
                 // Handled in `run`, without the engine.
                 Command::Keep(_)
+                | Command::Shown(_)
+                | Command::Forget { .. }
                 | Command::Stop
                 | Command::Approve { .. }
                 | Command::Answer { .. } => {}
@@ -231,44 +364,41 @@ impl Host {
         resume: Option<String>,
     ) {
         let dir = PathBuf::from(&folder);
-        let built = engine::build_desktop_engine_asking(
-            dir.clone(),
-            engine::Mode::Edit,
-            false,
-            engine::Pin::Auto,
-            true,
-            self.questions,
-        )
-        .await;
+        let built = {
+            // One at a time: the first asks the providers' CLIs, the ones after it use what
+            // it heard.
+            let _alone = STARTING.lock().await;
+            engine::build_desktop_engine_asking(
+                dir.clone(),
+                engine::Mode::Edit,
+                false,
+                engine::Pin::Auto,
+                true,
+                self.questions,
+            )
+            .await
+        };
         let mut eng = built.engine;
         if let Some(key) = &resume {
             let path = Path::new(key);
             let resumed = if dir.is_dir() {
-                eng.resume_from(path).map(|_| ())
+                eng.resume_from(path)
             } else {
-                eng.resume_moved(path).map(|_| ())
+                eng.resume_moved(path)
             };
             if let Err(error) = resumed {
                 self.tell(Update::Problem(format!(
-                    "Couldn't open that session: {error}"
+                    "Couldn't go on with this session: {error}. Your next message starts a new one."
                 )));
             }
         }
-        let title = resume
-            .as_deref()
-            .and_then(|k| engine::saved_chat(Path::new(k)))
-            .map_or_else(|| "New session".to_owned(), |c| c.title);
         let saved = engine::saved_turns(&eng);
         let context = context_window(
             saved.iter().rfind(|t| !t.note),
             eng.sessions.context_tokens_estimate(),
         );
-        let turns = shown_turns(saved);
-        self.tell(Update::Opened {
-            key: resume,
-            title,
-            folder,
-            turns,
+        self.tell(Update::Ready {
+            turns: shown_turns(saved),
             context,
         });
         self.tell(Update::Providers(providers(&eng)));
@@ -302,7 +432,7 @@ impl Host {
                 updates: updates.clone(),
                 waits,
                 answering: false,
-                steps: None,
+                running: None,
             };
             let report = {
                 let context = eng.summary_context();
@@ -394,6 +524,7 @@ impl Host {
         steer: Steer,
         cancel: engine::Cancel,
     ) {
+        let host = self.clone();
         let updates = self.updates.clone();
         let waits = self.waits.clone();
         let carry = self.carry.clone();
@@ -439,20 +570,18 @@ impl Host {
                     }
                 });
             }
-            if let Some(turns) = engine::follow_session(eng) {
-                followed(&updates, turns, Place::Terminal);
-            }
-            let state = eng.state_dir().map(Path::to_path_buf);
-            if let Some(state) = &state {
-                engine::live::begin_in(
+            host.catch_up(eng, Place::Terminal);
+            host.hold(eng.session_path());
+            let running = eng.state_dir().map(|state| {
+                engine::live::RunningTurn::begin(
                     state,
                     eng.dir(),
                     eng.session_path(),
                     engine::live::DESKTOP,
                     &text,
                     now_ms(),
-                );
-            }
+                )
+            });
             eng.read_prompt_route(&text);
             let images: Vec<PathBuf> = attachments
                 .iter()
@@ -469,13 +598,14 @@ impl Host {
                 updates: updates.clone(),
                 waits,
                 answering: false,
-                steps: state.clone(),
+                running,
             };
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
-            if let Some(state) = &state {
-                engine::live::end(state);
-                engine::live::announce(state, engine::live::DESKTOP, eng.session_path(), now_ms());
+            if let Some(running) = ui.running.take() {
+                running.end();
             }
+            let shown = host.shown.load(Ordering::Relaxed);
+            host.hold(eng.session_path().filter(|_| shown));
             if let Some(usage) = &report.usage {
                 if let (Some(used), Some(window)) = (usage.context_tokens, usage.window_tokens) {
                     let _ = updates.send(Update::Turn(TurnEvent::Context {
@@ -632,72 +762,100 @@ fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
     }
 }
 
-/// How often Turnout looks at the session in the other program.
-const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often Turnout looks at the session in the other program, while the chat is on screen or
+/// a turn runs there.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// While no turn runs here: says which session this window holds, takes in the turns the
-/// terminal saved into it, and tells the window where else it is open and what runs there.
-async fn watch_elsewhere(
-    slot: Slot,
-    updates: UnboundedSender<Update>,
-    waits: Shared<Waits>,
-) {
-    let mut last: Option<Elsewhere> = None;
-    let mut relayed = Relayed::default();
-    let mut kept: Option<Steer> = None;
-    loop {
-        if let Some(state) = engine::state_dir() {
-            let now = prefs::load(&state);
-            if kept.as_ref() != Some(&now) {
-                let _ = updates.send(Update::Steer(now.clone()));
-                kept = Some(now);
-            }
-        }
-        tokio::time::sleep(LOOK_EVERY).await;
-        if updates.is_closed() {
+/// How often it looks for a chat behind the one on screen. Opening the chat looks at once.
+const LOOK_BEHIND: Duration = Duration::from_secs(10);
+
+/// How long a chat is on screen before its engine starts by itself.
+const SETTLED: Duration = Duration::from_millis(300);
+
+/// Held while an engine starts.
+static STARTING: Mutex<()> = Mutex::const_new(());
+
+impl Host {
+    /// Takes in the turns another program saved into the session, and the name it was given
+    /// there.
+    fn catch_up(&self, eng: &mut engine::Engine, place: Place) {
+        let Some(turns) = engine::follow_session(eng) else {
             return;
+        };
+        followed(&self.updates, turns, place);
+        if let Some(title) = eng.sessions.title() {
+            self.tell(Update::Titled(title));
         }
-        let Ok(mut guard) = slot.try_lock() else {
-            continue;
-        };
-        let Some(eng) = guard.as_mut() else { continue };
-        let (Some(state), Some(key)) = (
-            eng.state_dir().map(Path::to_path_buf),
-            eng.session_path().map(Path::to_path_buf),
-        ) else {
-            continue;
-        };
-        engine::live::announce(&state, engine::live::DESKTOP, Some(&key), now_ms());
-        let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
-        let running = engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
-        let came = engine::follow_session(eng);
-        drop(guard);
-        let asking = running.as_ref().map(|m| Asking {
-            pid: m.pid,
-            since_ms: m.started_ms,
-            place: place_of(&m.surface),
-        });
-        relayed.look(&state, asking, &waits, &updates);
-        let now = Elsewhere {
-            open_in: holders.first().map(|o| place_of(&o.surface)),
-            turn: running.map(|m| RunningThere {
+    }
+
+    /// While no turn runs here: says that this window has the session open, takes in the turns
+    /// the terminal saved into it, and tells the window where else it is open and what runs
+    /// there.
+    async fn watch(self) {
+        let mut last: Option<Elsewhere> = None;
+        let mut relayed = Relayed::default();
+        let mut kept: Option<Steer> = None;
+        loop {
+            let shown = self.shown.load(Ordering::Relaxed);
+            if let Some(state) = engine::state_dir().filter(|_| shown) {
+                let now = prefs::load(&state);
+                if kept.as_ref() != Some(&now) {
+                    self.tell(Update::Steer(now.clone()));
+                    kept = Some(now);
+                }
+            }
+            let near = shown || last.as_ref().is_some_and(|there| there.turn.is_some());
+            let wait = if near { LOOK_EVERY } else { LOOK_BEHIND };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.look.notified() => {}
+            }
+            if self.updates.is_closed() {
+                return;
+            }
+            let shown = self.shown.load(Ordering::Relaxed);
+            let Ok(mut guard) = self.engine.try_lock() else {
+                continue;
+            };
+            let Some(eng) = guard.as_mut() else { continue };
+            let (Some(state), Some(key)) = (
+                eng.state_dir().map(Path::to_path_buf),
+                eng.session_path().map(Path::to_path_buf),
+            ) else {
+                continue;
+            };
+            self.hold(Some(&key).filter(|_| shown).map(PathBuf::as_path));
+            let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
+            let running =
+                engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
+            let open_in = holders.first().map(|o| place_of(&o.surface));
+            let there = running.as_ref().map(|m| place_of(&m.surface));
+            self.catch_up(eng, there.or(open_in).unwrap_or(Place::Terminal));
+            drop(guard);
+            let asking = running.as_ref().map(|m| Asking {
+                pid: m.pid,
+                since_ms: m.started_ms,
                 place: place_of(&m.surface),
-                prompt: shown_prompt(m.prompt),
-                doing: m.doing,
-                started_ms: m.started_ms,
-                by: if m.by.is_empty() {
-                    String::new()
-                } else {
-                    provider_name(&m.by)
-                },
-            }),
-        };
-        if let Some(turns) = came {
-            followed(&updates, turns, now.place().unwrap_or(Place::Terminal));
-        }
-        if last.as_ref() != Some(&now) {
-            let _ = updates.send(Update::Elsewhere(now.clone()));
-            last = Some(now);
+            });
+            relayed.look(&state, asking, &self.waits, &self.updates);
+            let now = Elsewhere {
+                open_in,
+                turn: running.map(|m| RunningThere {
+                    place: place_of(&m.surface),
+                    prompt: shown_prompt(m.prompt),
+                    doing: m.doing,
+                    started_ms: m.started_ms,
+                    by: if m.by.is_empty() {
+                        String::new()
+                    } else {
+                        provider_name(&m.by)
+                    },
+                }),
+            };
+            if last.as_ref() != Some(&now) {
+                self.tell(Update::Elsewhere(now.clone()));
+                last = Some(now);
+            }
         }
     }
 }
@@ -1243,8 +1401,8 @@ struct TurnoutUi {
     waits: Shared<Waits>,
     /// Whether answer text has started (the whole text arrives again at the end).
     answering: bool,
-    /// The state folder, where each step is noted for a terminal with the session open.
-    steps: Option<PathBuf>,
+    /// The turn's marker, where each step is noted for a terminal with the session open.
+    running: Option<engine::live::RunningTurn>,
 }
 
 impl TurnoutUi {
@@ -1301,8 +1459,8 @@ impl engine::Ui for TurnoutUi {
     }
 
     fn route_facts(&mut self, facts: &engine::RouteFacts) {
-        if let Some(state) = &self.steps {
-            engine::live::routed(state, &facts.provider);
+        if let Some(running) = &mut self.running {
+            running.routed(&facts.provider);
         }
         self.turn(TurnEvent::Routed(Route {
             provider: provider_name(&facts.provider),
@@ -1315,8 +1473,8 @@ impl engine::Ui for TurnoutUi {
     fn event(&mut self, e: &engine::Event) {
         match e {
             engine::Event::Tool(summary) => {
-                if let Some(state) = &self.steps {
-                    engine::live::doing(state, summary);
+                if let Some(running) = &mut self.running {
+                    running.doing(summary);
                 }
                 self.turn(TurnEvent::StepStarted(summary.clone()));
             }
@@ -1626,7 +1784,7 @@ mod tests {
             updates,
             waits: waits.clone(),
             answering: false,
-            steps: None,
+            running: None,
         };
         let reply = tokio::spawn(ui.elicit(&copies_form()));
         let wrong = vec![
@@ -1672,7 +1830,7 @@ mod tests {
             updates,
             waits: Arc::default(),
             answering: false,
-            steps: None,
+            running: None,
         };
         let mut req = copies_form();
         req.kind =
@@ -1711,7 +1869,7 @@ mod tests {
             updates,
             waits: Arc::default(),
             answering: false,
-            steps: None,
+            running: None,
         };
         let req = copies_form();
         let _pending = ui.elicit(&req);
@@ -1988,12 +2146,12 @@ mod tests {
 
     #[tokio::test]
     async fn stop_and_answers_get_through_while_a_turn_holds_the_engine() {
-        let (updates, _seen) = unbounded_channel();
+        let (updates, mut seen) = unbounded_channel();
         let host = Host::new(updates, false);
-        let (slot, waits, cancel) = (
+        let (slot, waits, asked) = (
             host.engine.clone(),
             host.waits.clone(),
-            host.cancel.clone(),
+            host.asked.clone(),
         );
         // A running turn holds the engine.
         let turn = slot.lock().await;
@@ -2031,13 +2189,22 @@ mod tests {
             Ok(Ok(answers)) if matches!(answers.as_slice(), [engine::QuestionAnswer::Declined])
         ));
 
-        // A turn asked for while the engine is busy waits in the queue, and Stop still
-        // reaches it.
+        // A turn asked for while the engine is busy waits in the queue. Stop ends it there,
+        // and it doesn't run when its place comes.
         let _ = commands.send(Command::Compact);
         let _ = commands.send(Command::Stop);
-        let stopped = || lock(&cancel).as_ref().is_some_and(engine::Cancel::is_cancelled);
+        let stopped = || lock(&asked).as_ref().is_some_and(|a| a.cancel.is_cancelled());
         assert!(eventually(stopped).await);
+        let ended = |seen: &mut UnboundedReceiver<Update>| {
+            std::iter::from_fn(|| seen.try_recv().ok())
+                .filter(|u| matches!(u, Update::Turn(TurnEvent::Ended(TurnEnd::Stopped))))
+                .count()
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(ended(&mut seen), 1, "it ends at once");
         drop(turn);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(ended(&mut seen), 0, "and only once");
     }
 
     #[test]

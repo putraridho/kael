@@ -327,8 +327,7 @@ impl Workspace {
             Ok(()) => {
                 if mark == SessionMark::Archive(true) {
                     let title = self.session.title.clone();
-                    let folder = self.session.folder.clone();
-                    self.open(folder, None, cx);
+                    self.forget_chat(&key, cx);
                     self.notice = Some(format!(
                         "Archived \u{201c}{title}\u{201d}. Kael's /sessions can bring it back."
                     ));
@@ -418,6 +417,20 @@ impl Workspace {
             self.rename(text, cx);
         }
         cx.notify();
+    }
+
+    /// The chat is being left with its title field open: keeps a changed title (or adds the
+    /// tag) as leaving the field does.
+    pub(crate) fn keep_title(&mut self, cx: &mut Context<Self>) {
+        let Some((field, _)) = self.title_edit.take() else {
+            return;
+        };
+        let text = field.read(cx).text().to_owned();
+        if !std::mem::take(&mut self.tagging) {
+            self.rename(text, cx);
+        } else if !text.trim().is_empty() {
+            self.mark_session(SessionMark::Tag(text), cx);
+        }
     }
 
     /// Shuts the title field; the title stays as it was unless Enter renamed it first.

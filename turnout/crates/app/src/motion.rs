@@ -128,6 +128,9 @@ pub(crate) struct Moving {
     more: bool,
     /// Whether something drawn this frame loops.
     loops: bool,
+    /// The conversation comes back on screen with this frame: everything stands where it is
+    /// going, and only what changes after it moves.
+    arriving: bool,
 }
 
 impl Default for Moving {
@@ -140,6 +143,7 @@ impl Default for Moving {
             buttons: HashMap::new(),
             more: false,
             loops: false,
+            arriving: false,
         }
     }
 }
@@ -150,10 +154,19 @@ impl Moving {
         u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// The conversation is on screen again: its next frame moves nothing.
+    pub(crate) fn arrive(&mut self) {
+        self.arriving = true;
+    }
+
+    fn still(&self) -> bool {
+        self.arriving || crate::theme::still()
+    }
+
     /// How much of `piece` shows, which should be `open`; nothing when it is closed and still.
     pub(crate) fn fold(&mut self, piece: Piece, open: bool, first: First) -> Option<Shown> {
         let now = self.now();
-        self.fold_at(piece, open, first, now, crate::theme::still())
+        self.fold_at(piece, open, first, now, self.still())
     }
 
     fn fold_at(
@@ -205,13 +218,13 @@ impl Moving {
     /// `piece`'s measure on its way to `to` at `pace` (a share of a bar, a size): from nothing
     /// the first time when it just arrived, else from where it was.
     pub(crate) fn share(&mut self, piece: Piece, to: f32, first: First, pace: Pace) -> f32 {
-        let now = self.now();
+        let (now, still) = (self.now(), self.still());
         let fold = self.folds.entry(piece).or_insert_with(|| Fold {
             glide: Glide::resting(if first == First::Grow { 0.0 } else { to }, pace),
             height: Rc::default(),
         });
         fold.glide.head_for(to, now);
-        if crate::theme::still() {
+        if still {
             fold.glide.finish();
         }
         self.more |= fold.glide.moving(now);
@@ -229,8 +242,7 @@ impl Moving {
         line: Pixels,
         draw: impl Fn(&Words, Rolling) -> Div,
     ) -> Div {
-        let now = self.now();
-        let still = crate::theme::still();
+        let (now, still) = (self.now(), self.still());
         let roll = self
             .lines
             .entry(piece)
@@ -282,6 +294,9 @@ impl Moving {
         }
         let now = self.now();
         let ink = self.inks.entry(id).or_default();
+        if self.arriving {
+            ink.settle(text.len());
+        }
         ink.grow(text.len(), now);
         let mut fading = ink.fading(now);
         self.more |= !fading.is_empty();
@@ -313,14 +328,9 @@ impl Moving {
         if !over && !keyed && !self.buttons.contains_key(&id) {
             return 0.0;
         }
-        let now = self.now();
-        let (shows, moving) = self.buttons.entry(id).or_default().at(
-            over,
-            keyed,
-            rest,
-            now,
-            crate::theme::still(),
-        );
+        let (now, still) = (self.now(), self.still());
+        let shown = self.buttons.entry(id).or_default();
+        let (shows, moving) = shown.at(over, keyed, rest, now, still);
         self.more |= moving;
         if shows == 0.0 && !moving {
             self.buttons.remove(&id);
@@ -343,8 +353,10 @@ impl Moving {
         std::mem::take(&mut self.loops)
     }
 
-    /// Whether something drawn since the last call has further to go: ask for another frame.
+    /// The conversation was drawn: whether something in it has further to go, so another frame
+    /// is due.
     pub(crate) fn take_more(&mut self) -> bool {
+        self.arriving = false;
         std::mem::take(&mut self.more)
     }
 
