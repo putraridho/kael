@@ -387,3 +387,53 @@ fn selecting_the_chats_of_a_folder_takes_only_the_ones_under_it() -> Result<()> 
     assert_eq!(picked, ["Port the gateway"], "not the pinned one, which is over them");
     Ok(())
 }
+
+#[test]
+fn a_running_row_says_why_it_cannot_be_deleted_or_picked() -> Result<()> {
+    let w = Tried::with(some())?;
+    // Its first turn runs, so nothing of it is saved.
+    sends(&w, "count the lines")?;
+    w.click(w.row("Fix the parser")?);
+    // Takes what the panel says, so the next one can't be the one before.
+    let says = |w: &Tried| {
+        w.look(|w, _, _| match w.panel.bar.take() {
+            Some(crate::panel::Bar::Problem(line)) => line,
+            _ => "nothing".to_owned(),
+        })
+    };
+    let to_row = |w: &Tried| w.keys("ctrl-f down home");
+    let (stop, later) = ("Stop the turn first", "You can select it once the turn ends");
+    to_row(&w)?;
+    let on = w.look(|w, _, _| w.keyed_line().and_then(|l| Some(l.chat()?.title.clone())))?;
+    assert_eq!(on.as_deref(), Some("count the lines"));
+    for (key, line) in [("delete", stop), ("space", later)] {
+        w.keys(key)?;
+        assert_eq!((says(&w)?.as_str(), w.keyboard_on()?), (line, "list"), "{key}");
+    }
+    let row = w.row("count the lines")?;
+    for held in ["ctrl-a", "shift-a"] {
+        let modifiers = gpui::Keystroke::parse(held)?.modifiers;
+        w.press(row, MouseButton::Left, modifiers);
+        assert_eq!(says(&w)?, later, "{held}");
+    }
+    for (letter, line) in [("a", stop), ("d", stop), ("s", later)] {
+        w.press(row, MouseButton::Right, Modifiers::default());
+        w.types(letter);
+        w.keys("enter")?;
+        assert_eq!(says(&w)?, line, "{letter} in its menu");
+    }
+    // While others are picked, a plain click picks too.
+    w.press(w.row("Port the gateway")?, MouseButton::Left, gpui::Keystroke::parse("ctrl-a")?.modifiers);
+    w.click(w.row("count the lines")?);
+    assert_eq!(says(&w)?, later);
+    assert_eq!(w.on_screen()?, "Fix the parser", "nothing of all that opened it");
+    let picked = w.look(|w, _, _| w.panel.picked.keys().to_vec())?;
+    assert_eq!(picked, ["Port the gateway"]);
+
+    // One that is saved, and runs.
+    w.keys("escape")?;
+    sends(&w, "go")?;
+    w.keys("ctrl-f down delete")?;
+    assert_eq!(says(&w)?, stop);
+    Ok(())
+}

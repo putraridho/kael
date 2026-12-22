@@ -4,9 +4,10 @@
 use gpui::{deferred, div, prelude::*, px, Context, Pixels, Point, Window};
 use turnout_core::domain::live::ChatId;
 use turnout_core::domain::sidebar::keys::folder_above;
+use turnout_core::domain::sidebar::say::STOP_FIRST;
 use turnout_core::domain::sidebar::{arrange, ChatLine, Line, LineId};
 
-use super::{Named, Panel, RowMenu, View};
+use super::{Bar, Named, Panel, RowMenu, View};
 use crate::drafts::Slot;
 use crate::icon::Icon;
 use crate::theme::{Palette, Type};
@@ -103,7 +104,7 @@ impl Item {
 /// The rows for `chats`, of which `running` have a turn running.
 fn chat_items(chats: &[&ChatLine], running: usize, archived: bool) -> Vec<Item> {
     let none_free = running == chats.len();
-    let stop = "Stop the turn first";
+    let stop = STOP_FIRST;
     let delete = |label: String| {
         Item::new(Act::Delete, label)
             .unless(none_free, stop)
@@ -155,7 +156,7 @@ fn unsaved_items(running: bool) -> Vec<Item> {
             Item::new(Act::Discard, "Discard the chat").apart(),
         ];
     }
-    let (stop, wait) = ("Stop the turn first", "Once the turn ends");
+    let (stop, wait) = (STOP_FIRST, "Once the turn ends");
     vec![
         Item::new(Act::Rename, "Rename"),
         Item::new(Act::Pin(true), "Pin").unless(true, wait),
@@ -438,19 +439,29 @@ impl Workspace {
     /// F2 or Delete with the menu open: what the row that names the key does.
     pub(super) fn key_of_menu(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let act = if key == "f2" { Act::Rename } else { Act::Delete };
-        let row = self.items().iter().position(|i| i.act == act && i.why_not.is_none());
+        let row = self.items().iter().position(|i| i.act == act);
         if let Some(row) = row {
             self.press_menu(row, window, cx);
         }
     }
 
-    /// Does what row `i` of the open menu says, and shuts it.
+    /// Does what row `i` of the open menu says, or says why it can't be done, and shuts it.
     pub(super) fn press_menu(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.items().into_iter().nth(i);
         let (Some(item), Some(open)) = (item, self.panel.menu.take()) else {
             return;
         };
         cx.notify();
+        if let Some(why) = item.why_not {
+            let line = match item.act {
+                Act::Rename => "You can rename it once the turn ends",
+                Act::Pin(_) => "You can pin it once the turn ends",
+                Act::Select => "You can select it once the turn ends",
+                _ => why,
+            };
+            self.say(Bar::Problem(line.into()), cx);
+            return;
+        }
         match open.of {
             Of::Chats(keys) => match item.act {
                 Act::Rename => self.start_row_rename(&open.line, window, cx),
@@ -501,7 +512,7 @@ impl Workspace {
     }
 
     /// The line the keyboard is on.
-    pub(super) fn keyed_line(&self) -> Option<Line> {
+    pub(crate) fn keyed_line(&self) -> Option<Line> {
         let pane = self.panel.pane();
         let at = pane.at.as_ref()?;
         pane.lines.iter().find(|l| l.id() == *at).cloned()

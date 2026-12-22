@@ -2,9 +2,9 @@
 
 use gpui::{Context, Keystroke, Window};
 use turnout_core::domain::sidebar::keys::{self, Go};
-use turnout_core::domain::sidebar::{Line, LineId};
+use turnout_core::domain::sidebar::{say, ChatLine, Line, LineId};
 
-use super::View;
+use super::{Bar, View};
 use crate::window::Workspace;
 
 /// How many lines Page Up and Page Down pass.
@@ -163,8 +163,8 @@ impl Workspace {
         match k {
             "enter" => self.press_line(&line, window, cx),
             "space" => {
-                if let Some(key) = line.chat().and_then(|c| c.key.clone()) {
-                    self.panel.picked.flip(&key);
+                if let Some(chat) = line.chat() {
+                    self.pick(chat, cx);
                 } else {
                     self.press_line(&line, window, cx);
                 }
@@ -189,8 +189,8 @@ impl Workspace {
             Line::Heading(_) => {}
             Line::Folder(f) => self.fold_folder(&f.path, !f.open, cx),
             Line::Chat { chat, .. } => {
-                if let Some(key) = chat.key.as_deref().filter(|_| !self.panel.picked.is_empty()) {
-                    self.panel.picked.flip(key);
+                if !self.panel.picked.is_empty() {
+                    self.pick(chat, cx);
                 } else {
                     self.open_line(chat, cx);
                     self.type_message(window, cx);
@@ -239,12 +239,23 @@ impl Workspace {
 
     /// Delete: asks about the picked chats, or else the one the keyboard is on.
     fn delete_from_keys(&mut self, line: &Line, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = if self.panel.picked.is_empty() {
-            line.chat().and_then(|c| c.key.clone()).into_iter().collect()
-        } else {
-            self.panel.picked.keys().to_vec()
-        };
-        self.ask_delete(&keys, window, cx);
+        if !self.panel.picked.is_empty() {
+            let keys = self.panel.picked.keys().to_vec();
+            self.ask_delete(&keys, window, cx);
+        } else if let Some(chat) = line.chat() {
+            match &chat.key {
+                Some(key) => self.ask_delete(std::slice::from_ref(key), window, cx),
+                None => self.say(Bar::Problem(say::nothing_to_delete(chat).into()), cx),
+            }
+        }
+    }
+
+    /// Picks `chat` or lets it go. One with nothing saved can't be picked, and the panel says why.
+    fn pick(&mut self, chat: &ChatLine, cx: &mut Context<Self>) {
+        match &chat.key {
+            Some(key) => self.panel.picked.flip(key),
+            None => self.say(Bar::Problem(say::not_yet("select", chat)), cx),
+        }
     }
 
     /// The keys of the chats that show, in order.
@@ -289,21 +300,20 @@ impl Workspace {
         self.panel.pressed = Some(line.clone());
         self.pointer_on_list(true, cx);
         cx.notify();
-        if let LineId::Chat(key) = line {
-            if m.shift {
-                self.pick_to(key);
-                return;
-            }
-            if m.secondary(cx) || !self.panel.picked.is_empty() {
-                self.panel.picked.flip(key);
-                return;
-            }
-        }
         let lines = &self.panel.pane().lines;
         let chat = lines.iter().find(|l| l.id() == *line).and_then(Line::chat);
-        if let Some(chat) = chat.cloned() {
-            self.open_line(&chat, cx);
-            self.type_message(window, cx);
+        let Some(chat) = chat.cloned() else {
+            return;
+        };
+        match &chat.key {
+            Some(key) if m.shift => self.pick_to(key),
+            _ if m.shift || m.secondary(cx) || !self.panel.picked.is_empty() => {
+                self.pick(&chat, cx);
+            }
+            _ => {
+                self.open_line(&chat, cx);
+                self.type_message(window, cx);
+            }
         }
     }
 }

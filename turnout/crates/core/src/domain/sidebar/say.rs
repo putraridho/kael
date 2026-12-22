@@ -4,6 +4,24 @@
 use super::chat::ChatLine;
 use crate::domain::elsewhere::Place;
 
+/// Why a chat whose turn runs can't be archived or deleted.
+pub const STOP_FIRST: &str = "Stop the turn first";
+
+/// Why something can't be done yet to `chat`, which has nothing saved: `what` is "select".
+pub fn not_yet(what: &str, chat: &ChatLine) -> String {
+    let when = if chat.busy() { "the turn ends" } else { "it is saved" };
+    format!("You can {what} it once {when}")
+}
+
+/// Why `chat`, which has nothing saved, can't be deleted.
+pub fn nothing_to_delete(chat: &ChatLine) -> &'static str {
+    if chat.busy() {
+        STOP_FIRST
+    } else {
+        "It isn\u{2019}t saved yet. Discard it from its menu"
+    }
+}
+
 fn chats(n: usize) -> String {
     if n == 1 {
         "1 chat".to_owned()
@@ -53,7 +71,7 @@ impl Asked {
             [place] if self.running == 1 => {
                 format!("This chat is running {}. Stop it there first.", place.phrase())
             }
-            _ if self.running == 1 => "This chat is still running. Stop it first.".to_owned(),
+            _ if self.running == 1 => STOP_FIRST.to_owned(),
             _ => format!("These {} chats are still running. Stop them first.", self.running),
         })
     }
@@ -215,10 +233,20 @@ mod tests {
         assert!(both.warning().ends_with("1 is still running and stays."));
         assert_eq!(both.done("Archived"), "Archived 1 chat. 1 is still running and stays.");
         let none = asked(&[chat("a", true, false)]);
-        assert!(none.refusal().is_some_and(|r| r.contains("Stop it first")));
+        assert_eq!(none.refusal().as_deref(), Some("Stop the turn first"));
         let none = asked(&[chat("a", true, false), chat("b", true, false)]);
         assert!(none.refusal().is_some_and(|r| r.contains("These 2 chats")));
         assert_eq!(asked(&[]).refusal(), None);
+    }
+
+    #[test]
+    fn a_chat_with_nothing_saved_says_when_it_can_be_picked_or_how_it_goes() {
+        let running = chat("a", true, false);
+        assert_eq!(not_yet("select", &running), "You can select it once the turn ends");
+        assert_eq!(nothing_to_delete(&running), "Stop the turn first");
+        let idle = chat("a", false, false);
+        assert_eq!(not_yet("select", &idle), "You can select it once it is saved");
+        assert!(nothing_to_delete(&idle).contains("Discard it"));
     }
 
     #[test]
