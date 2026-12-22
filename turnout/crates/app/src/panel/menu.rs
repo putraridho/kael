@@ -159,8 +159,8 @@ impl Workspace {
         let p = &mut self.panel;
         let LineId::Chat(key) = line else {
             let draft = p.pane().lines.iter().filter_map(Line::chat);
-            let draft = draft.filter(|c| c.draft && c.id == *line).map(|c| &c.folder);
-            if let Some(folder) = draft.cloned().next() {
+            let mut draft = draft.filter(|c| c.draft && c.id == *line).map(|c| &c.folder);
+            if let Some(folder) = draft.next().cloned() {
                 p.menu = Some(RowMenu {
                     of: Of::Draft(folder),
                     at,
