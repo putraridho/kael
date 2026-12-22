@@ -274,9 +274,6 @@ impl Backend for ClaudeBackend {
         if self.provider == ProviderId::Oathbreaker
             && message.to_ascii_lowercase().contains("provide between 1 and 128 function tools")
         {
-            // Oathbreaker rejects the request's tool schema before model execution. Retrying
-            // another Oathbreaker model sends the same Claude Code tool list, so leave this
-            // provider for the rest of the turn and let routing try another provider.
             return ErrorKind::Unsupported;
         }
         classify(message)
