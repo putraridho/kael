@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Retrained the embedded local router classifier and added Gemini Helium's coding/video benchmarks.** Added 286 untruncated Jev-labeled turns from `audit.jsonl` alongside the 2,026 Lunagraph training rows (1,814 train / 256 validation / 226 test; 30 epochs selected by validation agreement), updating the embedded classifier weights (`bcd87699…`) and [docs/routing-evaluation.md](docs/routing-evaluation.md). Also added Gemini Helium's published Terminal-Bench 4.1 (46.97%), WebDev Arena (1,755 Elo), and native video input figures to the catalog's evidence table.
 - **Oathbreaker and NanoGPT now show live account credit and skip empty or unverified keys.** Kael queries `GET https://oathbreaker.ai/v1/account/balance` (with `OATHBREAKER_API_KEY`) and `POST https://nano-gpt.com/api/check-balance` (with `NANOGPT_API_KEY`) at startup, after turns on those hosts, and on `/providers refresh`, displaying the available USD balance in `PLANS` and `/status` instead of a static `pay per token` label. Accounts with no spendable credit or a rejected key are left out of routing until topped up or fixed.
 
 ## 1.66.2

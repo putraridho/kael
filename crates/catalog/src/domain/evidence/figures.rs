@@ -59,6 +59,7 @@ pub static FIGURES: &[Figure] = &[
     fig(GPT_6_1_SOL, TerminalBench, 55.56, &VALS_TERMINAL_BENCH, ""),
     fig(HYDROGEN, TerminalBench, 53.53, &VALS_TERMINAL_BENCH, ""),
     fig(GPT_6_1_TERRA, TerminalBench, 51.01, &VALS_TERMINAL_BENCH, ""),
+    fig(HELIUM, TerminalBench, 46.97, &VALS_HELIUM, "xhigh"),
     fig(HAIKU_5_5, TerminalBench, 35.86, &VALS_TERMINAL_BENCH, ""),
     fig(DEEPSEEK_FLASH, TerminalBench, 30.30, &VALS_TERMINAL_BENCH, "DeepSeek V4.1 Flash 1017 row"),
     fig(FABLE_5_2, TerminalBench, 65.15, &VALS_TERMINAL_BENCH_4_0, ""),
@@ -95,6 +96,7 @@ pub static FIGURES: &[Figure] = &[
     fig(GPT_6_ASTRA, WebDevArena, 1764.0, &ARENA_WEBDEV, "max"),
     fig(GPT_6_2_ASTRA, WebDevArena, 1759.0, &ARENA_WEBDEV, "max"),
     fig(GPT_6_2_SOL, WebDevArena, 1755.0, &ARENA_WEBDEV, "max"),
+    fig(HELIUM, WebDevArena, 1755.0, &ARENA_WEBDEV_HELIUM, "xhigh"),
     fig(GPT_6_1_SOL, WebDevArena, 1744.0, &ARENA_WEBDEV, "max"),
     fig(HYDROGEN, WebDevArena, 1701.0, &ARENA_WEBDEV, "high"),
     fig(GPT_6_1_TERRA, WebDevArena, 1686.0, &ARENA_WEBDEV, "max"),
@@ -165,6 +167,7 @@ pub static FIGURES: &[Figure] = &[
     fig(ARGON, VideoInput, 1.0, &GOOGLE_VIDEO_DOCS, ""),
     fig(GPT_6_3_ASTRA, VideoInput, 1.0, &AA_GPT_6_3_MODEL, "text, image, video and speech in"),
     fig(HYDROGEN, VideoInput, 1.0, &GOOGLE_VIDEO_DOCS, ""),
+    fig(HELIUM, VideoInput, 1.0, &GOOGLE_VIDEO_DOCS, ""),
     fig(FLASH_3_8, VideoInput, 1.0, &GOOGLE_VIDEO_DOCS, ""),
     fig(OPUS_5_5, VideoInput, 0.0, &ANTHROPIC_OPUS_DOCS, "text and images in"),
 ];

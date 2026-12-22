@@ -54,9 +54,9 @@ use Tier::{Everyday, Light, Top};
 /// so a turn pinned to one would fail. Gemini Helium (`gemini-helium`, generally available
 /// 2026-12-18) replaces Gemini 4 Hydrogen at the same price; Antigravity still lists Hydrogen,
 /// so both stay, and Antigravity's own model list decides which a login can use. Antigravity
-/// takes Helium's effort as a session option, not an id suffix. Helium has only an
-/// Intelligence Index so far, so Hydrogen ranks ahead of it for every task while both are
-/// listed. Mythos is left out because only verified organizations can use it.
+/// takes Helium's effort as a session option, not an id suffix. Helium has Intelligence
+/// Index, Terminal-Bench 4.1, and WebDev Arena figures, but no Coding Agent Index yet, so
+/// Hydrogen still ranks ahead of it for tasks weighted toward Coding Agent Index. Mythos is left out because only verified organizations can use it.
 /// Gemini 4 Argon and Gemini 3.8 Flash left Antigravity's consumer plans around 2026-11-30 and
 /// remain on Enterprise (Antigravity's model docs; FourWeekMBA,
 /// https://fourweekmba.com/ai-google-antigravitys-free-tier-drops-from-5-models-to-1/): they

@@ -22,7 +22,7 @@ fn every_listed_source_is_cited_once_listed_and_well_formed() {
     for (i, s) in ALL_SOURCES.iter().enumerate() {
         assert!(cited(s), "{} is listed but cites nothing", s.url);
         assert!(s.url.starts_with("https://"), "{}", s.url);
-        assert!(s.date <= Day::new(2026, 12, 19) && s.date >= Day::new(2026, 1, 1), "{}", s.url);
+        assert!(s.date <= Day::new(2026, 12, 22) && s.date >= Day::new(2026, 1, 1), "{}", s.url);
         assert!(ALL_SOURCES[..i].iter().all(|o| !std::ptr::eq(*o, *s)), "{} listed twice", s.url);
     }
 }

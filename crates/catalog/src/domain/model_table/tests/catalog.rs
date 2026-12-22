@@ -152,11 +152,8 @@ fn gemini_helium_is_routed_beside_hydrogen_and_ranks_by_its_own_evidence() {
     use crate::domain::evidence::{measured, Basis};
     let helium = find(Gemini, "gemini-helium").expect("Helium is in the catalog");
     assert_eq!((helium.tier, helium.routed, helium.only_when_listed), (Tier::Everyday, true, false));
-    for t in [TaskType::Unclear, TaskType::Docs, TaskType::Explain] {
-        assert!(measured(helium, Basis::Task(t)).is_some(), "its Intelligence Index of 55 counts for {t}");
-    }
-    for t in [TaskType::Feature, TaskType::Frontend, TaskType::SimpleEdit] {
-        assert!(measured(helium, Basis::Task(t)).is_none(), "no coding figure for Helium yet, so {t} has it unmeasured");
+    for t in [TaskType::Unclear, TaskType::Docs, TaskType::Explain, TaskType::Feature, TaskType::Frontend, TaskType::SimpleEdit] {
+        assert!(measured(helium, Basis::Task(t)).is_some(), "Helium has measured figures for {t}");
     }
     for t in [TaskType::Feature, TaskType::Unclear, TaskType::Docs, TaskType::Explain] {
         let chain = default_chain(t, false);
