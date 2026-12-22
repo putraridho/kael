@@ -116,7 +116,8 @@ impl Workspace {
             .flex_col()
             .w_full()
             .px(t.len(32.0))
-            .py(t.len(24.0))
+            .pt(t.len(24.0))
+            .pb(t.len(24.0) + px(self.room))
             .gap(t.len(18.0));
         if self.session.turns.is_empty() {
             column = column.child(self.first_run(t));
@@ -1209,9 +1210,9 @@ impl Workspace {
             self.moving.borrow_mut().starts_closed(piece);
         }
         view.children(shown.map(|s| {
-            unfold(s, px(0.0), self.step_rest(index, i, step, moved_past, shell, t))
+            unfold(s, px(0.0), self.step_rest((index, i), step, moved_past, shell, t))
         }))
-        .children(self.step_tail(index, i, step, moved_past, shell, open, t))
+        .children(self.step_tail((index, i), step, moved_past, shell, open, t))
     }
 
     /// Plain text registered for mouse selection across the conversation.
@@ -1228,8 +1229,7 @@ impl Workspace {
     /// output's earlier lines.
     fn step_rest(
         &self,
-        turn_index: usize,
-        step_index: usize,
+        (turn_index, step_index): (usize, usize),
         step: &Step,
         moved_past: bool,
         shell: bool,
@@ -1262,8 +1262,7 @@ impl Workspace {
     /// red until the turn moves past the step; nothing for any other step.
     fn step_tail(
         &self,
-        turn_index: usize,
-        step_index: usize,
+        (turn_index, step_index): (usize, usize),
         step: &Step,
         moved_past: bool,
         shell: bool,
