@@ -87,12 +87,10 @@ impl ChatSelection {
         self.dragged
     }
 
-    /// Clears the selection. Returns `true` if something was selected or dragging.
+    /// Clears the selection. Returns whether any text was selected: a plain click leaves an
+    /// anchor to extend from, but nothing to see.
     pub(crate) fn clear(&mut self) -> bool {
-        let had = self.anchor_start.is_some()
-            || self.anchor_end.is_some()
-            || self.head.is_some()
-            || self.dragging;
+        let had = self.has_selection();
         self.anchor_start = None;
         self.anchor_end = None;
         self.head = None;
@@ -420,6 +418,26 @@ mod tests {
             edge_scroll_delta(point(px(200.0), px(650.0)), vp)
                 < edge_scroll_delta(point(px(200.0), px(590.0)), vp)
         );
+    }
+
+    #[test]
+    fn a_plain_click_leaves_nothing_to_clear() {
+        let mut sel = ChatSelection::default();
+        sel.register(("prose", 1), "first block".into(), TextLayout::default());
+        sel.end_frame();
+        let at = |byte| {
+            Some(Pos {
+                id: ("prose", 1),
+                byte,
+            })
+        };
+        (sel.anchor_start, sel.anchor_end, sel.head) = (at(3), at(3), at(3));
+        assert!(!sel.clear(), "Esc after a click goes on to stop the turn");
+        assert_eq!(sel.head, None);
+
+        (sel.anchor_start, sel.anchor_end, sel.head) = (at(3), at(3), at(7));
+        assert!(sel.clear(), "Esc with text selected only lets go of it");
+        assert!(!sel.clear());
     }
 
     #[test]
