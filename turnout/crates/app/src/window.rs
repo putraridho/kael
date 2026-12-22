@@ -369,7 +369,7 @@ impl Workspace {
             let took = weak
                 .update(cx, |this, cx| {
                     // First, as it notes which key is down, whoever takes it.
-                    this.steer_key(&key, cx)
+                    this.steer_key(&key, window, cx)
                         || this.panel_key(&key, window, cx)
                         || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                         || this.card_key(&key, window, cx)

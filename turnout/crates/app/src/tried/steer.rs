@@ -358,3 +358,78 @@ fn a_chat_let_go_of_or_opened_after_a_restart_has_its_own_choices() -> Result<()
     let _ = std::fs::remove_dir_all(&folder);
     Ok(())
 }
+
+/// Holds `key` as a keyboard does: down, and down again while the finger stays on it.
+fn held(w: &Tried, key: &'static str) -> Result<()> {
+    for _ in 0..5 {
+        down(w, key)?;
+    }
+    w.lets_go(Keystroke::parse(key)?);
+    // Longer than any keyboard takes between a repeat's release and its press.
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    Ok(())
+}
+
+fn busy(w: &Tried) -> Result<bool> {
+    w.look(|w, _, _| w.session.busy())
+}
+
+/// How often the `n`th engine was told to stop its turn.
+fn stops(w: &Tried, n: usize) -> usize {
+    let engines = w.engines.borrow();
+    let told = engines.get(n).map(|e| e.told.iter()).into_iter().flatten();
+    told.filter(|c| matches!(c, Command::Stop)).count()
+}
+
+#[test]
+fn a_key_held_elsewhere_does_not_go_on_in_the_message_box() -> Result<()> {
+    let w = two()?;
+    let one = w.newest_engine();
+    w.says(one, Update::Ready { came: Vec::new(), context: None });
+    w.types("not yet");
+    // The chat on screen, found by the search or gone to in the list, and its title renamed.
+    let renames = |w: &Tried| w.look(|w, window, cx| w.start_rename(window, cx));
+    for from in ["search", "list", "title"] {
+        match from {
+            "search" => {
+                w.keys("ctrl-f")?;
+                w.types("one");
+                w.pass(300);
+            }
+            "list" => w.keys("ctrl-f escape down")?,
+            _ => renames(&w)?,
+        }
+        w.settle();
+        assert_ne!(w.keyboard_on()?, "message", "{from}");
+        held(&w, "enter")?;
+        assert_eq!(w.on_screen()?, "One");
+        assert_eq!((w.keyboard_on()?, w.typed()?.0.as_str()), ("message", "not yet"), "{from}");
+        assert!(!busy(&w)?, "{from}");
+    }
+    w.keys("enter")?;
+    assert!(busy(&w)?, "pressed again, it sends");
+
+    for from in ["ctrl-f", "ctrl-f down", "title"] {
+        if from == "title" {
+            renames(&w)?;
+            w.settle();
+        } else {
+            w.keys(from)?;
+        }
+        held(&w, "escape")?;
+        assert_eq!((stops(&w, one), w.keyboard_on()?), (0, "message"), "{from}");
+    }
+    w.keys("escape")?;
+    assert_eq!(stops(&w, one), 1, "pressed again, it stops");
+    Ok(())
+}
+
+#[test]
+fn enter_held_on_keep_opens_nothing_in_the_list() -> Result<()> {
+    let w = two()?;
+    w.keys("ctrl-f down down delete")?;
+    assert_eq!(w.keyboard_on()?, "keep");
+    held(&w, "enter")?;
+    assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("One", "list"));
+    Ok(())
+}
