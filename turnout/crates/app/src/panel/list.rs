@@ -95,9 +95,9 @@ impl Workspace {
     /// or how many run. The row that says so may be scrolled away, or another list may show.
     pub(super) fn header_count(&self, t: Type, width: f32, cx: &mut Context<Self>) -> Div {
         let room = width >= ROOM_FOR_COUNT * f32::from(t.body()) / 13.0;
-        let needing = self.panel.needing();
+        let (waiting, first) = self.panel.waiting();
         let place = div().flex().flex_1().min_w_0().items_center();
-        let Some(first) = needing.first() else {
+        let Some(first) = first else {
             let count = say::running(self.panel.running()).filter(|_| room);
             return place.child(
                 div()
@@ -108,7 +108,7 @@ impl Workspace {
                     .children(count),
             );
         };
-        let (id, says) = (first.id, say::need_you(needing.len()));
+        let (id, says) = (first.id, say::need_you(waiting));
         let tip = format!("Go to \u{201c}{}\u{201d}", first.title);
         place.child(
             div()
@@ -123,7 +123,7 @@ impl Workspace {
                 .px(t.len(6.0))
                 .rounded(Radius::KEY)
                 .text_size(t.small())
-                .text_color(Palette::needs())
+                .text_color(Palette::needs_text())
                 .cursor_pointer()
                 .hover(|s| s.bg(Palette::hover()))
                 .active(crate::ui::pressed)
@@ -131,6 +131,11 @@ impl Workspace {
                 .focus_visible(crate::ui::focus_ring)
                 .tooltip(crate::tooltip::text(if room { tip } else { format!("{says}. {tip}") }))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    // Its row is in none of the archived ones.
+                    if this.panel.view == View::Archived {
+                        this.leave_archived(cx);
+                    }
+                    this.centre = crate::window::Centre::Conversation;
                     this.show_chat(id, cx);
                     this.type_message(window, cx);
                 }))
@@ -143,7 +148,7 @@ impl Workspace {
 
     pub(super) fn hide_button(&self, t: Type, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         icon_button("fold-sessions", Icon::ChevronsLeft, false, t)
-            .tooltip(crate::tooltip::text("Hide sessions"))
+            .tooltip(crate::tooltip::text("Hide the panel"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.left_open = false;
                 this.left_narrow = false;
@@ -151,10 +156,25 @@ impl Workspace {
             }))
     }
 
-    /// The list that shows, with a hairline over it once it is scrolled.
+    /// The list that shows, with a hairline over it once it is scrolled, and one under it while
+    /// there is more below.
     fn the_list(&self, t: Type, window: &Window, cx: &mut Context<Self>) -> Div {
         let pane = self.panel.pane();
-        let scrolled = pane.scroll.offset().y < px(-0.5);
+        let gone = -pane.scroll.offset().y;
+        let view = pane.scroll.bounds().size.height;
+        // What the foot says has an edge of its own.
+        let more = view > px(0.0)
+            && gone + view < px(pane.tall - 0.5)
+            && self.panel.picked.is_empty()
+            && self.panel.bar.is_none();
+        let edge = |shows: bool| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .h(px(1.0))
+                .when(shows, |d| d.bg(Palette::line()))
+        };
         let list = div()
             .id(match self.panel.view {
                 View::Chats => "chats",
@@ -168,22 +188,26 @@ impl Workspace {
             .px(t.len(BOX))
             .on_hover(cx.listener(|this, over: &bool, _, cx| this.pointer_on_list(*over, cx)))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.pointer_on_list(true, cx)))
+            // A menu belongs to the row it hangs from, which the wheel takes away.
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.panel.menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(self.lines(pane, t, window, cx));
         div()
             .relative()
             .flex_1()
             .min_h_0()
+            .capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                if this.meant_for_notice(e.position, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(list)
             .children(self.nothing_here(t))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.0))
-                    .when(scrolled, |d| d.bg(Palette::line())),
-            )
+            .child(edge(gone > px(0.5)).top_0())
+            .child(edge(more).bottom_0())
     }
 
     /// The rows in view, each in its place.
@@ -211,6 +235,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let calm = self.panel.menu.is_some();
         let going = spot.step == turnout_core::domain::sidebar::moves::Step::Goes;
         let el: AnyElement = match &spot.line {
             Line::Heading(section) => heading(section.title(), t).into_any_element(),
@@ -231,22 +256,16 @@ impl Workspace {
                 all,
             } => {
                 let (path, all) = (folder.clone(), *all);
-                plain_line(format!("more:{folder}"), keyed, t)
+                plain_line(format!("more:{folder}"), keyed, calm, t)
                     .child(say::more(*hidden, all))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_all(&path, !all, cx)))
                     .into_any_element()
             }
-            Line::Archived => plain_line("archived-line".to_owned(), keyed, t)
-                .child(div().flex_1().child("Archived"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .w(t.len(28.0))
-                        .justify_end()
-                        .child(Icon::ChevronRight.view(t.small(), Palette::faint())),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.show_archived(cx)))
+            Line::Archived => leads_on("archived-line", "Archived".into(), keyed, calm, t)
+                .on_click(cx.listener(|this, _, _, cx| this.show_archived(false, cx)))
+                .into_any_element(),
+            Line::Matches(n) => leads_on("archived-matches", say::matches(*n), keyed, calm, t)
+                .on_click(cx.listener(|this, _, _, cx| this.show_archived(true, cx)))
                 .into_any_element(),
         };
         div()
@@ -308,9 +327,13 @@ impl Workspace {
                     .truncate()
                     .child(folder.label.name.clone()),
             );
-        plain_line(format!("folder:{path}"), keyed, t)
-            .group("line")
-            .text_color(Palette::text2())
+        let calm = self.panel.menu.is_some();
+        let tip = super::tip::of_folder(cx.entity().downgrade(), &path);
+        plain_line(format!("folder:{path}"), keyed, calm, t)
+            .when(!calm, |d| d.group("line"))
+            // Brighter than the chats under it, or a folder is hard to find among them.
+            .text_color(Palette::text())
+            .when(!calm, |d| d.hover(|s| s.bg(quiet())))
             .when(menu_open, |d| d.bg(quiet()))
             .on_hover(cx.listener(|this, over: &bool, _, _| this.left_line(*over)))
             .on_click(cx.listener(move |this, _, _, cx| this.fold_folder(&to_fold, !open, cx)))
@@ -324,7 +347,7 @@ impl Workspace {
                 div()
                     // Not on the whole line: the + at its end says what it does itself.
                     .id(gpui::ElementId::Name(format!("path:{path}").into()))
-                    .when(!pressed, |d| d.tooltip(crate::tooltip::text(tilde(&path))))
+                    .when(!pressed, |d| d.tooltip(tip))
                     .flex()
                     .flex_1()
                     .h_full()
@@ -376,7 +399,7 @@ impl Workspace {
     /// What the list says when it has no rows.
     fn nothing_here(&self, t: Type) -> Option<Div> {
         let p = &self.panel;
-        if !p.pane().lines.is_empty() {
+        if p.pane().lines.iter().any(|l| !matches!(l, Line::Matches(_))) {
             return None;
         }
         let (title, more): (SharedString, SharedString) = match p.view {
@@ -388,6 +411,10 @@ impl Workspace {
             View::Found => (
                 "No chats match".into(),
                 "Try fewer words, or part of one.".into(),
+            ),
+            View::Archived if p.only_found => (
+                "No matches left".into(),
+                "What matched is no longer archived.".into(),
             ),
             View::Archived => (
                 "Nothing archived".into(),
@@ -474,6 +501,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel.view == View::Archived {
+            self.leave_archived(cx);
+        }
         self.open(folder.to_owned(), None, cx);
         self.type_message(window, cx);
     }
@@ -492,8 +522,29 @@ fn heading(title: &'static str, t: Type) -> Div {
         .child(title)
 }
 
-/// A small, quiet line that does something when pressed.
-fn plain_line(id: String, keyed: bool, t: Type) -> gpui::Stateful<Div> {
+/// A quiet line that leads to another list.
+fn leads_on(
+    id: &str,
+    says: String,
+    keyed: bool,
+    calm: bool,
+    t: Type,
+) -> gpui::Stateful<Div> {
+    plain_line(id.to_owned(), keyed, calm, t)
+        .child(div().flex_1().child(says))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .w(t.len(28.0))
+                .justify_end()
+                .child(Icon::ChevronRight.view(t.small(), Palette::faint())),
+        )
+}
+
+/// A small, quiet line that does something when pressed. `calm`: it doesn't answer the pointer,
+/// which is over a menu.
+fn plain_line(id: String, keyed: bool, calm: bool, t: Type) -> gpui::Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(id.into()))
         .flex()
@@ -505,7 +556,9 @@ fn plain_line(id: String, keyed: bool, t: Type) -> gpui::Stateful<Div> {
         .text_size(t.small())
         .text_color(Palette::muted())
         .cursor_pointer()
-        .hover(|s| s.bg(quiet()).text_color(Palette::text2()))
-        .active(|s| s.bg(Palette::raised()))
+        .when(!calm, |d| {
+            d.hover(|s| s.bg(quiet()).text_color(Palette::text2()))
+                .active(|s| s.bg(Palette::raised()))
+        })
         .when(keyed, |d| d.map(super::rows::ring))
 }

@@ -310,6 +310,8 @@ pub struct Workspace {
     /// The turn this window saw running last: its place and when it was asked. What it adds is
     /// new, so it grows in; what a reopened session holds was there already.
     pub(crate) watched: Option<(usize, u64)>,
+    /// The words a search found, while the chat goes to them and marks them.
+    pub(crate) seeking: Option<crate::transcript::goal::Seeking>,
     /// A long selection on its way to the clipboard.
     pub(crate) copying: Option<crate::transcript::copying::Copying>,
     /// Whether the computer asks for less motion (see [`Motion::System`]).
@@ -504,6 +506,7 @@ impl Workspace {
             selection_menu: None,
             watched: None,
             copying: None,
+            seeking: None,
             system_still: false,
             reveal: None,
             step_since: None,
@@ -1535,6 +1538,7 @@ impl Render for Workspace {
         cx.set_reduce_motion(still);
         self.watch_turn();
         self.go_on_copying(window, cx);
+        self.mark_goes(window);
         self.keyed = if window.last_input_was_keyboard() {
             let handles = self.tab_handles.borrow();
             let on = handles.iter().find(|(_, h)| h.is_focused(window));
@@ -1571,7 +1575,7 @@ impl Render for Workspace {
             self.right_open
         };
         self.panel.shown = left_open;
-        let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
+        let left_w = clamp_panel_width(PanelSide::Left, self.left_shown(t), viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
             Centre::Conversation => {
@@ -1858,7 +1862,7 @@ impl Workspace {
                                 div()
                                     .flex_none()
                                     .text_size(t.small())
-                                    .text_color(Palette::needs())
+                                    .text_color(Palette::needs_text())
                                     .child("Needs you"),
                             )
                         },
@@ -2039,7 +2043,10 @@ impl Workspace {
                         this.resizing = Some(PanelResize {
                             side,
                             start_x: f32::from(event.position.x),
-                            start_width: this.panel_width(side),
+                            start_width: match side {
+                                PanelSide::Left => this.left_shown(Self::t(cx)),
+                                other => this.panel_width(other),
+                            },
                         });
                     }
                     cx.notify();

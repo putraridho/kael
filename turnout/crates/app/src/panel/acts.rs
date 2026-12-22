@@ -1,7 +1,9 @@
 //! What is done to chats from the panel: archived and brought back, deleted, pinned. The rows
 //! change at once; the store is written off the UI thread and read again after.
 
-use gpui::{Context, Window};
+use std::time::{Duration, Instant};
+
+use gpui::{Context, Pixels, Point, Window};
 use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::{SessionMark, SessionRow};
 use turnout_core::domain::sidebar::say::Asked;
@@ -9,6 +11,20 @@ use turnout_core::domain::sidebar::ChatLine;
 
 use super::{Bar, Undo};
 use crate::window::Workspace;
+
+/// How long the panel says what was done.
+const SAID: Duration = Duration::from_secs(8);
+
+/// How often it looks after that whether the pointer or the keyboard is still on it, and how many
+/// looks without either it stays.
+const LOOK: Duration = Duration::from_millis(800);
+const LOOKS: u8 = 3;
+
+/// A frame has surely been drawn within this.
+const FRAME: Duration = Duration::from_millis(200);
+
+/// How long after it went a press where it was still is for it.
+const LATE: Duration = Duration::from_millis(400);
 
 impl Workspace {
     /// The chats saved under `keys`, sorted by whether they can be archived or deleted now.
@@ -78,6 +94,14 @@ impl Workspace {
         self.mark_chats(asked.ready, SessionMark::Archive(true), cx);
     }
 
+    /// Undoes what the panel offers to at its foot.
+    pub(super) fn undo_offered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Bar::Done { undo: Some(undo), .. }) = &self.panel.bar {
+            self.undo_archive(undo.clone(), cx);
+            self.back_to_list(window, cx);
+        }
+    }
+
     /// Undo: brings back the chats just archived, and the one that was on screen onto it.
     pub(crate) fn undo_archive(&mut self, undo: Undo, cx: &mut Context<Self>) {
         self.panel.bar = None;
@@ -97,10 +121,13 @@ impl Workspace {
     /// Restore, in the archived chats.
     pub(crate) fn restore_chats(&mut self, keys: &[String], cx: &mut Context<Self>) {
         let asked = self.asked(keys);
-        let back: Vec<SessionRow> = self
-            .panel
+        let p = &self.panel;
+        let matches = p.search.archived().iter().map(|h| &h.row);
+        let matches = matches.filter(|r| !p.archived_rows.iter().any(|a| a.key == r.key));
+        let back: Vec<SessionRow> = p
             .archived_rows
             .iter()
+            .chain(matches)
             .filter(|r| keys.contains(&r.key))
             .cloned()
             .collect();
@@ -144,6 +171,7 @@ impl Workspace {
         let asked = self.asked(keys);
         if let Some(why) = asked.refusal() {
             self.say(Bar::Problem(why), cx);
+            self.back_to_list(window, cx);
             return;
         }
         if asked.ready.is_empty() {
@@ -198,29 +226,59 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The keyboard goes from the question back to the list it came from.
-    fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The keyboard goes from the foot, which now says something else or nothing, back to the
+    /// list: from there Tab leads to what it says.
+    pub(super) fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.last_input_was_keyboard() {
             window.focus(&self.panel.list, cx);
         }
     }
 
     /// Shows `bar` at the panel's foot: a question stays until it's answered, anything else goes
-    /// by itself.
+    /// by itself, but never from under the pointer or the keyboard.
     pub(crate) fn say(&mut self, bar: Bar, cx: &mut Context<Self>) {
         let stays = matches!(bar, Bar::Delete(_));
         self.panel.bar = Some(bar);
+        self.panel.bar_went = None;
         self.panel.bar_ends = (!stays).then(|| {
             cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(8))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.panel.bar = None;
-                    cx.notify();
-                });
+                cx.background_executor().timer(SAID).await;
+                let mut alone = LOOKS;
+                loop {
+                    // The frame says what the pointer is on.
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                    cx.background_executor().timer(FRAME).await;
+                    let gone = this.update(cx, |this, cx| {
+                        let p = &mut this.panel;
+                        if p.bar_held || p.on_undo {
+                            alone = 0;
+                        } else if alone < LOOKS {
+                            alone += 1;
+                        } else {
+                            p.bar = None;
+                            p.bar_went = Some(Instant::now());
+                            cx.notify();
+                            return true;
+                        }
+                        false
+                    });
+                    if gone.unwrap_or(true) {
+                        return;
+                    }
+                    cx.background_executor().timer(LOOK).await;
+                }
             })
         });
         cx.notify();
+    }
+
+    /// Whether a press at `at` in the list was for what the panel said there until just now.
+    pub(super) fn meant_for_notice(&self, at: Point<Pixels>, cx: &gpui::App) -> bool {
+        let p = &self.panel;
+        let list = p.pane().scroll.bounds();
+        let over = list.bottom() - Self::t(cx).len(60.0);
+        p.bar_went.is_some_and(|went| went.elapsed() < LATE) && at.y > over
     }
 }

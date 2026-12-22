@@ -5,6 +5,7 @@
 
 mod book;
 pub(crate) mod copying;
+pub(crate) mod goal;
 mod parts;
 
 use std::cell::RefCell;
@@ -240,10 +241,12 @@ impl Element for Turns {
     ) -> Frame {
         let started = Instant::now();
         let t = self.t;
+        let height = f64::from(f32::from(bounds.size.height));
+        self.chat.read(cx).selection.borrow_mut().begin_frame();
+        goal::aim(&self.chat, (bounds.size.width, height), t, window, cx);
         let (scroll, first, next, follows, beyond, look) = {
             let chat = self.chat.read(cx);
             let turns = &chat.session.turns;
-            chat.selection.borrow_mut().begin_frame();
             // While Tab walks the buttons, the ones just out of view are there to go to.
             let beyond = if chat.keyed.is_some() { 1.0 } else { 0.0 };
             (
@@ -255,7 +258,6 @@ impl Element for Turns {
                 (t, chat.session.reasoning),
             )
         };
-        let height = f64::from(f32::from(bounds.size.height));
         let scale = f64::from(window.scale_factor());
         let mut drawer = Drawer {
             chat: &self.chat,

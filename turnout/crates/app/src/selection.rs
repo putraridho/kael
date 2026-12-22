@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::motion::TextId;
 use crate::transcript::Key;
+use turnout_core::infrastructure::history::Sought;
 
 /// One selectable piece of text, in visual order in its part.
 struct Entry {
@@ -224,6 +225,24 @@ impl ChatSelection {
             key,
             texts: Vec::new(),
         });
+    }
+
+    /// The part whose texts are being registered.
+    pub(crate) fn part_now(&self) -> Option<Key> {
+        self.pending.last().map(|p| p.key)
+    }
+
+    /// How far down the window the first of `words` stands in the text of the part begun last
+    /// that holds most of them, once that part has a place.
+    pub(crate) fn first_of(&self, words: &Sought) -> Option<Pixels> {
+        let texts = &self.pending.last()?.texts;
+        let held = |e: &&Entry| words.held([e.text.as_str()]);
+        let most = texts.iter().map(|e| held(&e)).max().filter(|(held, _)| *held > 0)?;
+        let entry = texts.iter().find(|e| held(e) == most)?;
+        let layout = entry.layout()?;
+        let at = words.marks(&entry.text).first()?.start;
+        let top = layout.position_for_index(at).map(|p| p.y);
+        Some(top.unwrap_or(layout.bounds().top()))
     }
 
     /// Takes back the part begun last, which isn't shown: its texts, in order.

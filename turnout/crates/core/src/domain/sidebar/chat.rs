@@ -60,6 +60,8 @@ pub struct ChatLine {
     pub says: String,
     /// It is a new chat with nothing in it but an unsent message, which is its title here.
     pub draft: bool,
+    /// Its message box holds a message that wasn't sent, while another chat is on screen.
+    pub unsent: bool,
 }
 
 impl ChatLine {
@@ -80,6 +82,7 @@ impl ChatLine {
             doing: row.runs_in.map_or(Doing::Nothing, |_| Doing::Running),
             says: row.runs_in.map(runs_there).unwrap_or_default(),
             draft: false,
+            unsent: false,
         }
     }
 
@@ -158,6 +161,7 @@ pub fn gather(saved: &[SessionRow], live: &[LiveChat]) -> Vec<ChatLine> {
                     doing: Doing::Nothing,
                     says: String::new(),
                     draft: false,
+                    unsent: false,
                 });
                 match all.last_mut() {
                     Some(line) => line,

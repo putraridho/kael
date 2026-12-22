@@ -2,15 +2,24 @@
 
 use gpui::{div, prelude::*, Context, Div, FontWeight, Window};
 
+use turnout_core::domain::sidebar::say;
+
 use super::list::BOX;
 use super::View;
 use crate::icon::Icon;
-use crate::theme::Type;
+use crate::theme::{Palette, Type};
 use crate::ui::icon_button;
 use crate::window::Workspace;
 
 impl Workspace {
     pub(super) fn archived_header(&self, t: Type, width: f32, cx: &mut Context<Self>) -> Div {
+        let p = &self.panel;
+        let matches = p.only_found.then(|| say::found(p.archived.lines.len()));
+        let back = if p.search.on() {
+            "Back to what was found  Esc"
+        } else {
+            "Back to your chats  Esc"
+        };
         div()
             .flex()
             .flex_none()
@@ -20,7 +29,7 @@ impl Workspace {
             .gap(t.len(4.0))
             .child(
                 icon_button("leave-archived", Icon::ArrowLeft, false, t)
-                    .tooltip(crate::tooltip::text("Back to your chats  Esc"))
+                    .tooltip(crate::tooltip::text(back))
                     .on_click(cx.listener(|this, _, _, cx| this.leave_archived(cx))),
             )
             .child(
@@ -30,13 +39,22 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Archived"),
             )
+            .children(matches.map(|says| {
+                div()
+                    .flex_none()
+                    .pr(t.len(4.0))
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(says)
+            }))
             .child(self.header_count(t, width, cx))
             .child(self.hide_button(t, cx))
     }
 
-    /// Opens the archived chats in place of the list.
-    pub(super) fn show_archived(&mut self, cx: &mut Context<Self>) {
+    /// Opens the archived chats in place of the list, all of them or only the ones found.
+    pub(super) fn show_archived(&mut self, only_found: bool, cx: &mut Context<Self>) {
         let p = &mut self.panel;
+        p.only_found = only_found;
         p.view = View::Archived;
         p.picked.clear();
         p.archived.at = None;
@@ -53,6 +71,8 @@ impl Workspace {
         } else {
             View::Chats
         };
+        p.only_found = false;
+        p.stale = true;
         p.picked.clear();
         if matches!(p.bar, Some(super::Bar::Delete(_))) {
             p.bar = None;

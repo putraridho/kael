@@ -183,6 +183,8 @@ pub struct TextArea {
     /// The text as shaped, shared with each frame without copying.
     shown: SharedString,
     placeholder: SharedString,
+    /// The placeholder is to be read, not only to say that the area is empty.
+    plain_placeholder: bool,
     mode: Option<Mode>,
     height: Height,
     disabled: bool,
@@ -262,6 +264,7 @@ impl TextArea {
             lines: Lines::default(),
             shown: SharedString::default(),
             placeholder: placeholder.into(),
+            plain_placeholder: false,
             mode,
             height: Height::default(),
             disabled: false,
@@ -373,6 +376,11 @@ impl TextArea {
         self.reveal = true;
         cx.emit(FieldEvent::Changed);
         cx.notify();
+    }
+
+    /// Draws the placeholder strong enough to read, for a field that says what it is only there.
+    pub fn set_plain_placeholder(&mut self) {
+        self.plain_placeholder = true;
     }
 
     /// The text shown while it is empty.
@@ -1295,7 +1303,8 @@ impl Body {
     /// What the area shows (its text, else the placeholder) and in which colour.
     fn shown(area: &TextArea, t: &Ink) -> (SharedString, Hsla, Option<Range<usize>>) {
         if area.lines.text().is_empty() {
-            (area.placeholder.clone(), t.faint, None)
+            let ink = if area.plain_placeholder { t.muted } else { t.faint };
+            (area.placeholder.clone(), ink, None)
         } else {
             (area.shown.clone(), t.ink, area.lines.marked())
         }

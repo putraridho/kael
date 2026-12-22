@@ -599,6 +599,7 @@ pub struct MenuRow {
     submenu_left: bool,
     toggle: Option<bool>,
     dim: bool,
+    off: bool,
 }
 
 impl MenuRow {
@@ -614,6 +615,7 @@ impl MenuRow {
             submenu_left: false,
             toggle: None,
             dim: false,
+            off: false,
         }
     }
 
@@ -660,9 +662,15 @@ impl MenuRow {
         self
     }
 
+    /// Can't be used now: muted, and not lit under the pointer.
+    pub fn off(mut self, off: bool) -> Self {
+        self.off = off;
+        self
+    }
+
     /// The element.
     pub fn render(self, t: Type) -> Stateful<Div> {
-        let fg = if self.dim {
+        let fg = if self.dim || self.off {
             Palette::muted()
         } else {
             Palette::text()
@@ -678,8 +686,9 @@ impl MenuRow {
             .rounded(Radius::ROW)
             .text_size(t.body())
             .text_color(fg)
-            .cursor_pointer()
-            .hover(|s| s.bg(Palette::hover()));
+            .when(!self.off, |d| {
+                d.cursor_pointer().hover(|s| s.bg(Palette::hover()))
+            });
         if let Some(lead) = self.lead {
             row = row.child(lead);
         }

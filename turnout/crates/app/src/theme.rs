@@ -105,6 +105,11 @@ impl Palette {
     pub fn needs() -> Rgba {
         pick(0x00D9_A441, 0x00B0_7A12)
     }
+    /// The needs-you colour for small words: on the light palette the other one is too pale to
+    /// read at that size.
+    pub fn needs_text() -> Rgba {
+        pick(0x00D9_A441, 0x0087_5A08)
+    }
     /// The added colour washed into the well: an added line's background.
     pub fn added_wash() -> Rgba {
         pick(0x0020_2A20, 0x00E3_EEDD)

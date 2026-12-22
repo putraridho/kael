@@ -4,7 +4,7 @@
 use gpui::{deferred, div, prelude::*, px, Context, Pixels, Point, Window};
 use turnout_core::domain::live::ChatId;
 use turnout_core::domain::sidebar::keys::folder_above;
-use turnout_core::domain::sidebar::{ChatLine, Line, LineId};
+use turnout_core::domain::sidebar::{arrange, ChatLine, Line, LineId};
 
 use super::{Named, Panel, RowMenu, View};
 use crate::drafts::Slot;
@@ -53,6 +53,8 @@ struct Item {
     label: String,
     /// Why it can't be used now.
     why_not: Option<&'static str>,
+    /// The key that does it without the menu.
+    key: Option<&'static str>,
     /// A hairline goes over it.
     apart: bool,
 }
@@ -63,6 +65,12 @@ impl Item {
             act,
             label: label.into(),
             why_not: None,
+            key: match act {
+                Act::Rename => Some("F2"),
+                Act::Delete if cfg!(target_os = "macos") => Some("\u{232b}"),
+                Act::Delete => Some("Del"),
+                _ => None,
+            },
             apart: false,
         }
     }
@@ -167,6 +175,16 @@ fn typed_to(labels: &[&str], on: Option<usize>, letter: char) -> Option<usize> {
     let n = labels.len();
     let from = on.map_or(0, |i| i + 1);
     (0..n).map(|i| (from + i) % n).find(starts)
+}
+
+/// The saved chats listed under `folder`. Its pinned ones and the ones in Active are elsewhere.
+fn chats_in<'a>(lines: &'a [Line], folder: &'a str) -> impl Iterator<Item = &'a str> {
+    lines
+        .iter()
+        .skip_while(move |l| !matches!(l, Line::Folder(f) if f.path == folder))
+        .skip(1)
+        .take_while(|l| matches!(l, Line::Chat { .. } | Line::More { .. }))
+        .filter_map(|l| l.chat()?.key.as_deref())
 }
 
 fn folder_items(open: bool) -> Vec<Item> {
@@ -356,9 +374,9 @@ impl Workspace {
                     t.icon(),
                     if red { Palette::failed() } else { Palette::text2() },
                 ))
-                .dim(item.why_not.is_some());
-            if let Some(why) = item.why_not {
-                row = row.hint(why);
+                .off(item.why_not.is_some());
+            if let Some(hint) = item.why_not.or(item.key) {
+                row = row.hint(hint);
             }
             if item.apart {
                 list = list.child(divider());
@@ -413,6 +431,15 @@ impl Workspace {
         }
     }
 
+    /// F2 or Delete with the menu open: what the row that names the key does.
+    pub(super) fn key_of_menu(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let act = if key == "f2" { Act::Rename } else { Act::Delete };
+        let row = self.items().iter().position(|i| i.act == act && i.why_not.is_none());
+        if let Some(row) = row {
+            self.press_menu(row, window, cx);
+        }
+    }
+
     /// Does what row `i` of the open menu says, and shuts it.
     pub(super) fn press_menu(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.items().into_iter().nth(i);
@@ -451,12 +478,9 @@ impl Workspace {
                     self.panel.fold.closed.remove(&folder);
                     self.panel.fold.all.insert(folder.clone());
                     self.panel.changed_by_hand();
-                    let (all, picked) = (&self.panel.all, &mut self.panel.picked);
-                    picked.only(
-                        all.iter()
-                            .filter(|c| c.folder == folder)
-                            .filter_map(|c| c.key.as_deref()),
-                    );
+                    let p = &mut self.panel;
+                    let lines = arrange(&p.all, &p.live, &p.shelf, &p.recent, &p.fold);
+                    p.picked.only(chats_in(&lines, &folder));
                 }
                 _ => {}
             },

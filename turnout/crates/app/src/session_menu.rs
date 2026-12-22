@@ -109,7 +109,7 @@ impl Workspace {
         let pct = self.session.context_percent();
         let mut row = MenuRow::new("session-compact", "Compact the chat")
             .lead(Icon::Layers.view(t.icon(), Palette::text2()))
-            .dim(self.session.turns.is_empty() || self.session.busy());
+            .off(self.session.turns.is_empty() || self.session.busy());
         if let Some(p) = pct {
             row = row.hint(format!("{p}% full"));
         }
@@ -144,13 +144,13 @@ impl Workspace {
             if pinned { "Unpin" } else { "Pin to the top" },
         )
         .lead(lead(Icon::Pin))
-        .dim(!saved);
+        .off(!saved);
         let mut archive = MenuRow::new("session-archive", "Archive")
             .lead(lead(Icon::Archive))
-            .dim(!saved || busy);
+            .off(!saved || busy);
         let mut tag = MenuRow::new("session-tag", "Add a tag")
             .lead(lead(Icon::Tag))
-            .dim(!saved);
+            .off(!saved);
         if !saved {
             tag = tag.hint("After the first turn");
             pin = pin.hint("After the first turn");

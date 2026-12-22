@@ -2,10 +2,12 @@
 //! is doing, or, under the pointer, its menu button, or its tick box. Whatever is in the slot,
 //! nothing else in the row moves.
 
+use std::ops::Range;
+
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, Hsla, Pixels, SharedString, Stateful,
     Window};
 use turnout_core::domain::elsewhere::Place;
-use turnout_core::domain::sidebar::find::By;
+use turnout_core::domain::sidebar::find::{from_near, By};
 use turnout_core::domain::sidebar::say::age;
 use turnout_core::domain::sidebar::{ChatLine, Doing, LineId};
 use turnout_core::infrastructure::engine::now_ms;
@@ -13,7 +15,6 @@ use turnout_core::infrastructure::engine::now_ms;
 use super::list::{BOX, TEXT};
 use super::{Bar, View};
 use crate::icon::Icon;
-use crate::sessions::tilde;
 use crate::theme::{Palette, Radius, Type};
 use crate::window::Workspace;
 
@@ -31,6 +32,54 @@ pub(super) struct Row<'a> {
 /// The fill under the pointer: half of the open row's, so the open one always stands out.
 pub(super) fn quiet() -> Hsla {
     Hsla::from(Palette::raised()).alpha(0.5)
+}
+
+/// What a chat's second line says after its folder.
+struct Says {
+    text: String,
+    color: Hsla,
+    /// Words of the chat, with the ones searched for in these places: it takes what room there
+    /// is, and starts nearer to them when that is little.
+    marks: Vec<Range<usize>>,
+}
+
+impl Says {
+    fn plain(text: impl Into<String>, color: impl Into<Hsla>) -> Self {
+        Self {
+            text: text.into(),
+            color: color.into(),
+            marks: Vec::new(),
+        }
+    }
+
+    /// The quote with the first mark within what `fits`.
+    fn near(self, fits: impl Fn(&str) -> bool) -> Self {
+        let Some(first) = self.marks.first().filter(|m| !fits(&self.text[..m.end])).cloned() else {
+            return self;
+        };
+        let text = from_near(&self.text, &first, fits);
+        let dots = '\u{2026}'.len_utf8();
+        let cut = (self.text.len() + dots).saturating_sub(text.len());
+        let kept = self.marks.iter().filter(|m| m.start >= cut);
+        Self {
+            marks: kept.map(|m| m.start - cut + dots..m.end - cut + dots).collect(),
+            text,
+            ..self
+        }
+    }
+
+    fn view(self) -> AnyElement {
+        if self.marks.is_empty() {
+            return self.text.into_any_element();
+        }
+        let lit = gpui::HighlightStyle {
+            color: Some(Palette::text().into()),
+            ..Default::default()
+        };
+        gpui::StyledText::new(self.text)
+            .with_highlights(self.marks.into_iter().map(|m| (m, lit)))
+            .into_any_element()
+    }
 }
 
 /// How wide a chat's title can be in a panel `width` wide before it is cut.
@@ -139,6 +188,11 @@ impl Workspace {
         let picking = !p.picked.is_empty() && chat.key.is_some();
         let picked = chat.key.as_deref().is_some_and(|k| p.picked.has(k));
         let menu_open = self.menu_is_on(&id);
+        // With a menu open nothing behind it answers the pointer.
+        let calm = p.menu.is_some();
+        // While some are picked, the open chat is only a chat that can be: the picked ones stand
+        // out, not that one.
+        let raised = open && !picking;
         let asked = matches!((&p.bar, &chat.key), (Some(Bar::Delete(a)), Some(k)) if a.ready.contains(k));
         let renaming = p.rename.as_ref().filter(|r| r.line == id);
         let found_at = view == View::Found && p.found.at.as_ref() == Some(&id) && self.panel.searching;
@@ -149,6 +203,17 @@ impl Workspace {
             Doing::Finished | Doing::Failed | Doing::Stopped if !active => Doing::Nothing,
             other => other,
         };
+        // The quiet words of a row, which the open one's fill leaves less contrast.
+        let quiet_text = if raised { Palette::text2() } else { Palette::muted() };
+        // On the words, not on the whole row: the button at its end isn't about them.
+        let tip = super::tip::of_chat(
+            cx.entity().downgrade(),
+            chat,
+            room_for_title(chat, p.width, t),
+            chat.pinned && view == View::Chats && !active,
+        );
+        let tips = !going && p.pressed.as_ref() != Some(&id);
+        let tipped = |d: Stateful<Div>| d.when(tips, |d| d.tooltip(tip.clone()));
         let title: AnyElement = match renaming {
             Some(rename) => div()
                 .flex_1()
@@ -163,11 +228,11 @@ impl Workspace {
                 .text_color(Palette::text())
                 .child(rename.field.clone())
                 .into_any_element(),
-            None => div()
+            None => tipped(div().id(SharedString::from(format!("title-{name}"))))
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(if open || active {
+                .text_color(if open || active || picked {
                     Palette::text()
                 } else {
                     Palette::text2()
@@ -180,7 +245,7 @@ impl Workspace {
         } else {
             let rest: AnyElement = match mark(doing, t) {
                 Some(mark) => mark,
-                None if chat.draft => div().child("Draft").into_any_element(),
+                None if chat.draft || chat.unsent => div().child("Draft").into_any_element(),
                 None if chat.when_ms == 0 => div().into_any_element(),
                 None => div()
                     .child(age(now_ms().saturating_sub(chat.when_ms)))
@@ -241,44 +306,38 @@ impl Workspace {
                         .w(t.len(28.0))
                         .h_full()
                         .text_size(t.small())
-                        .text_color(Palette::muted())
+                        .text_color(quiet_text)
                         .whitespace_nowrap(),
                 )
             });
-        // How wide the title can be before it is cut.
-        let room = room_for_title(chat, self.panel.width, t);
         let (of_menu, of_click) = (id.clone(), id.clone());
         let row = div()
             .id(SharedString::from(format!("{going_id}:{name}")))
-            .group("line")
+            .when(!calm, |d| d.group("line"))
             .flex()
             .flex_col()
             .justify_center()
             .size_full()
             .px(t.len(TEXT))
             .rounded(Radius::ROW)
-            .when(open, |d| d.bg(Palette::raised()))
-            .when(!open && (picked || menu_open || found_at || asked), |d| {
+            .when(raised, |d| d.bg(Palette::raised()))
+            .when(!raised && (picked || menu_open || found_at || asked), |d| {
                 d.bg(quiet())
             })
             .child(first)
-            .when(tall, |d| d.child(self.second_line(chat, active, view, t, window)))
+            .when(tall, |d| {
+                let line = self.second_line(chat, active, view, t, window);
+                let line = line.id(SharedString::from(format!("under-{name}")));
+                d.child(tipped(line).text_color(quiet_text))
+            })
             .when(keyed, |d| d.map(ring));
         if going || renaming.is_some() {
             return row;
         }
         row.when(!open || picking, |d| d.cursor_pointer())
-            .when(!open, |d| {
+            .when(!raised && !calm, |d| {
                 d.hover(|s| s.bg(quiet()))
                     .active(|s| s.bg(Palette::raised()))
-            })
-            .when(p.pressed.as_ref() != Some(&id), |d| {
-                d.tooltip(super::tip::of_chat(
-                    &chat.title,
-                    &tilde(&chat.folder),
-                    room,
-                    chat.pinned && view == View::Chats && !active,
-                ))
             })
             .on_hover(cx.listener(|this, over: &bool, _, _| this.left_line(*over)))
             .on_mouse_down(
@@ -307,7 +366,7 @@ impl Workspace {
         }
         let lit = gpui::HighlightStyle {
             color: Some(Palette::text().into()),
-            background_color: Some(Hsla::from(Palette::needs()).alpha(0.28)),
+            background_color: Some(Palette::line_strong().into()),
             ..Default::default()
         };
         gpui::StyledText::new(title)
@@ -315,8 +374,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The folder, and after it what the chat is doing. The folder gives way first, and all at
-    /// once: a letter or two of it say nothing.
+    /// The folder, and after it what the chat is doing, or why it was found. The folder gives way
+    /// first, and all at once: a letter or two of it say nothing.
     fn second_line(
         &self,
         chat: &ChatLine,
@@ -331,47 +390,101 @@ impl Workspace {
             .get(&chat.folder)
             .map(|l| l.full())
             .unwrap_or_else(|| crate::sessions::folder_name(&chat.folder).to_owned());
-        let (says, color): (Option<String>, Hsla) = if active {
-            match chat.doing {
-                Doing::NeedsYou => (Some(chat.says.clone()), Palette::needs().into()),
-                Doing::Failed => (Some(chat.says.clone()), Palette::failed().into()),
-                Doing::Running => (Some(chat.says.clone()), Palette::muted().into()),
-                Doing::Stopped => (Some("Stopped".into()), Palette::muted().into()),
-                Doing::Finished | Doing::Nothing => {
-                    (Some("Finished".into()), Palette::muted().into())
-                }
-            }
-        } else if view == View::Found && self.panel.by.get(&chat.id) == Some(&By::Said) {
-            (Some("in the chat".into()), Palette::muted().into())
+        let muted = Palette::muted();
+        let says = if active {
+            let now = chat.says.clone();
+            Some(match chat.doing {
+                Doing::NeedsYou => Says::plain(now, Palette::needs_text()),
+                Doing::Failed => Says::plain(now, Palette::failed()),
+                Doing::Running => Says::plain(now, muted),
+                Doing::Stopped => Says::plain("Stopped", muted),
+                Doing::Finished | Doing::Nothing => Says::plain("Finished", muted),
+            })
         } else {
-            (None, Palette::muted().into())
+            self.found_by(chat, view)
         };
-        let says = says.filter(|s| !s.trim().is_empty());
+        let says = says.filter(|s| !s.text.trim().is_empty());
         let wide = |s: &str| super::tip::width_of(&s.to_owned().into(), t.small(), window);
         let room = px(self.panel.width) - t.len(2.0 * (BOX + TEXT)) - px(1.0);
-        let named = says.as_deref().is_none_or(|says| {
-            wide(says) + wide(&folder).min(t.len(44.0)) + t.len(12.0) <= room
+        let gap = t.len(12.0);
+        // A quote needs room for the words that were found in it, and for the dots that end it.
+        let shown = |s: &Says| match s.marks.first() {
+            Some(first) => (wide(&s.text[..first.end]) + wide("\u{2026}"), wide(&folder)),
+            None => (wide(&s.text), wide(&folder).min(t.len(44.0))),
+        };
+        let named = says.as_ref().is_none_or(|says| {
+            let (says, folder) = shown(says);
+            says + folder + gap <= room
         });
+        let quotes = says.as_ref().is_some_and(|s| !s.marks.is_empty());
+        let says = says.map(|s| s.near(|text| wide(text) + wide("\u{2026}") <= room));
         div()
             .flex()
             .w_full()
             .h(t.len(18.0))
             .items_center()
             .text_size(t.small())
-            .text_color(Palette::muted())
-            .when(named, |d| d.child(div().min_w_0().truncate().child(folder)))
+            .when(named, |d| {
+                let folder = div().min_w_0().truncate().child(folder.clone());
+                d.child(folder.when(quotes, |d| d.flex_none()))
+            })
             .when(named && says.is_some(), |d| {
                 d.child(div().flex_none().px(t.len(4.0)).child("\u{b7}"))
             })
             .when_some(says, |d, says| {
+                // Quiet words are as quiet as the row's others, on its fill too.
+                let own = (says.color != Hsla::from(muted)).then_some(says.color);
                 d.child(
                     div()
-                        .flex_shrink_0()
-                        .max_w_full()
+                        .map(|d| match quotes {
+                            true => d.flex_1().min_w_0(),
+                            false => d.flex_shrink_0().max_w_full(),
+                        })
                         .truncate()
-                        .text_color(color)
-                        .child(says),
+                        .when_some(own, |d, color| d.text_color(color))
+                        .child(says.view()),
                 )
             })
+    }
+
+    /// Why the search found `chat`, when neither its title nor its folder says.
+    fn found_by(&self, chat: &ChatLine, view: View) -> Option<Says> {
+        let shows = view == View::Found || (view == View::Archived && self.panel.only_found);
+        let hit = self.panel.hits.get(&chat.id).filter(|_| shows)?;
+        let muted = Palette::muted();
+        if let Some(tag) = &hit.tag {
+            return Some(Says::plain(format!("#{tag}"), muted));
+        }
+        match &hit.said {
+            Some(said) if hit.by == By::Said => Some(Says {
+                marks: said.marks.clone(),
+                ..Says::plain(said.text.clone(), muted)
+            }),
+            _ => (hit.by == By::Said).then(|| Says::plain("in the chat", muted)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quote_too_long_for_its_row_starts_nearer_to_the_words() {
+        let text = "\u{2026}asked about the question number 1234 of them";
+        let at = |word: &str| text.find(word).map_or(0..0, |i| i..i + word.len());
+        let says = |n: usize| {
+            let says = Says {
+                marks: vec![at("1234"), at("them")],
+                ..Says::plain(text, Palette::muted())
+            };
+            let near = says.near(|s| s.chars().count() <= n);
+            let marks: Vec<String> = near.marks.iter().map(|m| near.text[m.clone()].to_owned()).collect();
+            (near.text, marks)
+        };
+        let both = vec!["1234".to_owned(), "them".to_owned()];
+        assert_eq!(says(80), (text.to_owned(), both.clone()));
+        assert_eq!(says(13), ("\u{2026}number 1234 of them".to_owned(), both.clone()));
+        assert_eq!(says(2), ("\u{2026}1234 of them".to_owned(), both));
     }
 }

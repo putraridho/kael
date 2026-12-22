@@ -65,8 +65,10 @@ impl Workspace {
                                     Button::new("undo-archive", "Undo")
                                         .kind(Kind::Secondary)
                                         .render(t)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .track_focus(&p.undo)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             this.undo_archive(undo.clone(), cx);
+                                            this.back_to_list(window, cx);
                                         })),
                                 )
                             }),
@@ -82,8 +84,9 @@ impl Workspace {
                         .gap(t.len(8.0))
                         .child(line(text.clone(), t))
                         .child(icon_button("shut-problem", Icon::Close, false, t).on_click(
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.panel.bar = None;
+                                this.back_to_list(window, cx);
                                 cx.notify();
                             }),
                         )),
@@ -92,19 +95,25 @@ impl Workspace {
             None if !p.picked.is_empty() => ("picked", self.picked_foot(t, cx)),
             None => return None,
         };
+        // Its place on screen is kept, to see whether the pointer is on it.
+        let inside = div()
+            .flex_none()
+            .child(div().id("foot").track_scroll(&p.foot).child(inside));
         Some(crate::ui::enter(id, inside, 4.0).into_any_element())
     }
 
     fn picked_foot(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let first: (&'static str, &'static str, Press) = if self.panel.view == View::Archived {
-            ("restore-picked", "Restore", |this, _, cx| {
+            ("restore-picked", "Restore", |this, window, cx| {
                 let keys = this.panel.picked.keys().to_vec();
                 this.restore_chats(&keys, cx);
+                this.back_to_list(window, cx);
             })
         } else {
-            ("archive-picked", "Archive", |this, _, cx| {
+            ("archive-picked", "Archive", |this, window, cx| {
                 let keys = this.panel.picked.keys().to_vec();
                 this.archive_chats(&keys, cx);
+                this.back_to_list(window, cx);
             })
         };
         foot(t)
@@ -123,8 +132,9 @@ impl Workspace {
                         icon_button("let-go", Icon::Close, false, t)
                             .mr(-t.len(TEXT))
                             .tooltip(crate::tooltip::text("Done selecting  Esc"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.panel.picked.clear();
+                                this.back_to_list(window, cx);
                                 cx.notify();
                             })),
                     ),

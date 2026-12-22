@@ -6,10 +6,12 @@ use std::collections::{HashMap, HashSet};
 
 use super::chat::{ChatLine, Doing};
 use super::folder::{labels, tidy, Label};
+use super::recent::Recent;
 use super::shelf::Shelf;
 use crate::domain::live::{ChatId, LiveChat};
 
-/// How many chats of a folder show until the person asks for the rest.
+/// How many chats of a folder show until the person asks for the rest. One more shows too when
+/// it is the only one left: the line that says so would take its place.
 pub const NEWEST: usize = 5;
 
 /// A heading that isn't a folder.
@@ -78,6 +80,8 @@ pub enum Line {
     },
     /// Opens the archived chats.
     Archived,
+    /// Under what a search found: so many archived chats match too.
+    Matches(usize),
 }
 
 impl Line {
@@ -88,7 +92,7 @@ impl Line {
             Line::Folder(f) => LineId::Folder(f.path.clone()),
             Line::Chat { chat, .. } => chat.id.clone(),
             Line::More { folder, .. } => LineId::More(folder.clone()),
-            Line::Archived => LineId::Archived,
+            Line::Archived | Line::Matches(_) => LineId::Archived,
         }
     }
 
@@ -110,8 +114,15 @@ pub struct Fold {
     pub all: HashSet<String>,
 }
 
-/// The list for `chats`: see the module. `live` and `shelf` say which of them are in Active.
-pub fn arrange(chats: &[ChatLine], live: &[LiveChat], shelf: &Shelf, fold: &Fold) -> Vec<Line> {
+/// The list for `chats`: see the module. `live` and `shelf` say which of them are in Active,
+/// `recent` in what order the folders go.
+pub fn arrange<'a>(
+    chats: impl IntoIterator<Item = &'a ChatLine>,
+    live: &[LiveChat],
+    shelf: &Shelf,
+    recent: &Recent,
+    fold: &Fold,
+) -> Vec<Line> {
     let rowless: HashSet<ChatId> = live
         .iter()
         .filter(|c| !shelf.has_row(c))
@@ -121,12 +132,9 @@ pub fn arrange(chats: &[ChatLine], live: &[LiveChat], shelf: &Shelf, fold: &Fold
     let mut active: Vec<(bool, usize, &ChatLine)> = Vec::new();
     let mut pinned: Vec<&ChatLine> = Vec::new();
     let mut folders: HashMap<&str, Vec<&ChatLine>> = HashMap::new();
-    let mut used: HashMap<&str, u64> = HashMap::new();
+    let mut all_folders: HashSet<&str> = HashSet::new();
     for chat in chats {
-        // A folder is as recent as the newest save in it, wherever that chat is listed.
-        let saved = if chat.key.is_some() { chat.when_ms } else { 0 };
-        let newest = used.entry(chat.folder.as_str()).or_default();
-        *newest = (*newest).max(saved);
+        all_folders.insert(chat.folder.as_str());
         if chat.live.is_some_and(|id| rowless.contains(&id)) {
             continue;
         }
@@ -158,20 +166,18 @@ pub fn arrange(chats: &[ChatLine], live: &[LiveChat], shelf: &Shelf, fold: &Fold
         lines.push(Line::Heading(Section::Pinned));
         lines.extend(pinned.iter().map(|c| row(c, false)));
     }
-    let names = labels(used.keys().copied());
+    let names = labels(all_folders);
     let mut order: Vec<(&str, Vec<&ChatLine>)> = folders.into_iter().collect();
-    order.sort_by_key(|(path, _)| {
-        let saved = used.get(path).copied().unwrap_or(0);
-        // A folder with nothing saved in it yet was just opened.
-        (Reverse(if saved == 0 { u64::MAX } else { saved }), *path)
-    });
+    // A folder with nothing saved in it yet was just opened.
+    order.sort_by_key(|(path, _)| (Reverse(recent.of(path).unwrap_or(u64::MAX)), *path));
     for (path, mut list) in order {
         newest_first(&mut list);
         let open = !fold.closed.contains(path);
         let all = fold.all.contains(path);
+        let few = list.iter().skip(NEWEST).filter(|c| !c.open).count() <= 1;
         let (mut shown, mut past) = (Vec::new(), 0);
         for (i, chat) in list.iter().enumerate() {
-            if chat.open || (open && (all || i < NEWEST)) {
+            if chat.open || (open && (all || few || i < NEWEST)) {
                 shown.push(row(chat, false));
             } else {
                 past += 1;
@@ -189,7 +195,7 @@ pub fn arrange(chats: &[ChatLine], live: &[LiveChat], shelf: &Shelf, fold: &Fold
             hidden: past,
             all,
         };
-        if open && (past > 0 || (all && list.len() > NEWEST)) {
+        if open && (past > 0 || (all && !few)) {
             lines.push(more);
         }
     }
@@ -232,6 +238,29 @@ pub fn hold(shown: &[Line], chats: &[ChatLine]) -> Option<Vec<Line>> {
         .collect()
 }
 
+/// The list after the person folded a folder, or took a chat out of one, while it was held (see
+/// [`hold`]): the folders as they are now, under the Active and Pinned that show, so what is
+/// under the pointer stays there. `None` when those have to change too.
+pub fn refold(
+    shown: &[Line],
+    chats: &[ChatLine],
+    live: &[LiveChat],
+    shelf: &Shelf,
+    recent: &Recent,
+    fold: &Fold,
+) -> Option<Vec<Line>> {
+    let folders = shown.iter().position(|l| matches!(l, Line::Folder(_)))?;
+    let mut lines = hold(&shown[..folders], chats)?;
+    let listed: HashSet<LineId> = lines.iter().map(Line::id).collect();
+    let rest = chats.iter().filter(|c| !listed.contains(&c.id));
+    let rest = arrange(rest, live, shelf, recent, fold);
+    if rest.first().is_some_and(|l| matches!(l, Line::Heading(_))) {
+        return None;
+    }
+    lines.extend(rest);
+    Some(lines)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::chat::gather;
@@ -260,13 +289,16 @@ mod tests {
                     if *all { "-".into() } else { format!("+{hidden}") }
                 }
                 Line::Archived => "archived".into(),
+                Line::Matches(n) => format!("{n} archived"),
             })
             .collect()
     }
 
     fn list(saved: &[SessionRow], chats: &[LiveChat], shelf: &mut Shelf, fold: &Fold) -> Vec<Line> {
         shelf.note(chats);
-        arrange(&gather(saved, chats), chats, shelf, fold)
+        let mut recent = Recent::default();
+        recent.note(saved, 1_000);
+        arrange(&gather(saved, chats), chats, shelf, &recent, fold)
     }
 
     fn eight() -> Vec<SessionRow> {
@@ -303,9 +335,50 @@ mod tests {
         let lines = list(&eight(), &[], &mut Shelf::default(), &fold);
         assert_eq!(lines.len(), 10);
         assert_eq!(words(&lines).last().map(String::as_str), Some("-"));
-        let few = &eight()[..5];
-        let lines = list(few, &[], &mut Shelf::default(), &fold);
-        assert_eq!(lines.len(), 6, "five or fewer have nothing to fold");
+        for few in [5, 6] {
+            let lines = list(&eight()[..few], &[], &mut Shelf::default(), &fold);
+            assert_eq!(lines.len(), 1 + few, "six or fewer have nothing to fold");
+        }
+    }
+
+    #[test]
+    fn one_chat_is_never_hidden_behind_a_line_as_tall_as_itself() {
+        let some = |n: usize| list(&eight()[..n], &[], &mut Shelf::default(), &Fold::default());
+        assert_eq!(words(&some(6)), ["[kael]", "k0", "k1", "k2", "k3", "k4", "k5"]);
+        assert_eq!(words(&some(7)).last().map(String::as_str), Some("+2"));
+        let far = [opened(1, "k6", "/w/kael")];
+        let lines = list(&eight()[..7], &far, &mut Shelf::default(), &Fold::default());
+        assert_eq!(words(&lines).last().map(String::as_str), Some("k6*"), "k5 shows too");
+    }
+
+    #[test]
+    fn a_fold_leaves_what_is_over_it_where_it_was() {
+        let mut saved = eight();
+        saved.push(row("s", "/w/site", 50));
+        let recent = {
+            let mut recent = Recent::default();
+            recent.note(&saved, 1_000);
+            recent
+        };
+        // A finished chat still shows in Active, though the person went on to another one.
+        let mut shelf = Shelf::default();
+        let mut ended = opened(1, "k0", "/w/kael");
+        ended.unseen = true;
+        let shown = list(&saved, &[ended], &mut shelf, &Fold::default());
+        shelf.note(&[]);
+        let now = gather(&saved, &[]);
+        let fold = Fold {
+            closed: HashSet::from(["/w/kael".to_owned()]),
+            ..Fold::default()
+        };
+        let lines = refold(&shown, &now, &[], &shelf, &recent, &fold).unwrap_or_default();
+        assert_eq!(words(&lines), ["# Active", "= k0", "[kael] 7", "[site]", "s"]);
+        // One that has to go up there lays it all out again.
+        let mut pinned = now.clone();
+        pinned[3].pinned = true;
+        assert_eq!(refold(&shown, &pinned, &[], &shelf, &recent, &fold), None);
+        // And so does one gone from there.
+        assert_eq!(refold(&shown, &now[1..], &[], &shelf, &recent, &fold), None);
     }
 
     #[test]

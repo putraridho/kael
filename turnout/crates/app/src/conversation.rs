@@ -261,14 +261,15 @@ impl Workspace {
         if st.tone == Tone::Done {
             return None;
         }
-        let color: Hsla = match st.tone {
-            Tone::Busy => Palette::text().into(),
-            Tone::Needs => Palette::needs().into(),
-            Tone::Done | Tone::Stopped => Palette::muted().into(),
-            Tone::Failed => Palette::failed().into(),
+        let of_tone = |needs| match st.tone {
+            Tone::Busy => Palette::text(),
+            Tone::Needs => needs,
+            Tone::Done | Tone::Stopped => Palette::muted(),
+            Tone::Failed => Palette::failed(),
         };
+        let color: Hsla = of_tone(Palette::needs_text()).into();
         let light = self.running_clock();
-        let mark = self.status_mark(st.tone, color, light, t);
+        let mark = self.status_mark(st.tone, of_tone(Palette::needs()).into(), light, t);
         let running = turn.end.is_none();
         let took = match turn.took_ms {
             Some(took) if !running => Some(took),
@@ -579,7 +580,7 @@ impl Workspace {
             None if last
                 && (self.session.approval.is_some() || self.session.questions.is_some()) =>
             {
-                ("Needs you", Palette::needs().into())
+                ("Needs you", Palette::needs_text().into())
             }
             None if shell => ("Running", Palette::text().into()),
             None => (turn.activity(), Palette::text().into()),
@@ -1225,11 +1226,18 @@ impl Workspace {
         self.selectable(id, text, &[])
     }
 
+    /// What a search found in `text`, which is about to be drawn, while that is marked.
+    fn found_here(&self, text: &str) -> Option<FoundIn> {
+        let turn = self.selection.borrow().part_now()?.turn;
+        self.found_in(turn, text)
+    }
+
     /// [`Self::selectable_text`], with the stretches in `fading` still coming in.
     fn selectable(&self, id: TextId, text: &str, fading: &[(Range<usize>, f32)]) -> Noted {
+        let found = self.found_here(text);
         let mut selection = self.selection.borrow_mut();
         let sel = selection.range_for(text);
-        let styled = fading_text(text, fading, sel.as_ref());
+        let styled = fading_text(text, fading, found.as_ref(), sel.as_ref());
         let placed = selection.register(id, text.to_owned(), styled.layout().clone());
         placed.note(styled)
     }
@@ -1777,7 +1785,30 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
 /// block follows the words as they come in, since one hopping along a line many times a second
 /// reads as flicker.
 pub(crate) fn styled(line: &Line) -> StyledText {
-    styled_link(line, &[], None, None)
+    styled_link(line, &[], None, None, None)
+}
+
+/// The words a search found in a text, and how much of their mark shows.
+type FoundIn = (Vec<Range<usize>>, f32);
+
+/// The edges of what is `found`, for a text that is cut where its look changes.
+fn found_edges(found: Option<&FoundIn>) -> impl Iterator<Item = usize> + '_ {
+    let marks = found.into_iter().flat_map(|(marks, _)| marks);
+    marks.flat_map(|r| [r.start, r.end])
+}
+
+/// Marks `piece` when it is `found`, over whatever fill it has.
+fn mark_found(style: &mut HighlightStyle, piece: &Range<usize>, found: Option<&FoundIn>) -> bool {
+    let within = |r: &Range<usize>| r.start <= piece.start && piece.end <= r.end;
+    let Some((_, shows)) = found.filter(|(marks, _)| marks.iter().any(within)) else {
+        return false;
+    };
+    let mark = Hsla::from(Palette::line_strong()).alpha(*shows);
+    style.background_color = Some(match style.background_color {
+        Some(under) => under.blend(mark),
+        None => mark,
+    });
+    true
 }
 
 thread_local! {
@@ -1805,12 +1836,14 @@ fn fade(style: &mut HighlightStyle, shows: f32) {
 /// selection highlight.
 fn fading_text(
     text: &str,
-    fading: &[(std::ops::Range<usize>, f32)],
-    selected: Option<&std::ops::Range<usize>>,
+    fading: &[(Range<usize>, f32)],
+    found: Option<&FoundIn>,
+    selected: Option<&Range<usize>>,
 ) -> StyledText {
     let mut edges: Vec<usize> = fading
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
+        .chain(found_edges(found))
         .chain(selected.into_iter().flat_map(|r| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
@@ -1827,6 +1860,7 @@ fn fading_text(
             fade(&mut style, *shows);
             covered = true;
         }
+        covered |= mark_found(&mut style, &piece, found);
         if selected.is_some_and(|r| r.start <= piece.start && piece.end <= r.end) {
             style.background_color = Some(Palette::selection());
             covered = true;
@@ -1839,12 +1873,13 @@ fn fading_text(
 }
 
 /// [`styled`], with the stretches in `fading` showing as much as they say, the link at `hot`
-/// underlined, and any selected range highlighted.
+/// underlined, what is `found` marked, and any selected range highlighted.
 fn styled_link(
     line: &Line,
-    fading: &[(std::ops::Range<usize>, f32)],
+    fading: &[(Range<usize>, f32)],
     hot: Option<usize>,
-    selected: Option<&std::ops::Range<usize>>,
+    found: Option<&FoundIn>,
+    selected: Option<&Range<usize>>,
 ) -> StyledText {
     let hot = hot.and_then(|i| line.links.get(i)).map(|(r, _)| r.clone());
     let text = line.text.clone();
@@ -1855,6 +1890,7 @@ fn styled_link(
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
         .chain(fading.iter().flat_map(|(r, _)| [r.start, r.end]))
+        .chain(found_edges(found))
         .chain(selected.into_iter().flat_map(|r| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
@@ -1906,6 +1942,7 @@ fn styled_link(
             fade(&mut style, *shows);
             covered = true;
         }
+        covered |= mark_found(&mut style, &piece, found);
         if selected.is_some_and(|r| r.start <= piece.start && piece.end <= r.end) {
             style.background_color = Some(Palette::selection());
             covered = true;
@@ -1943,12 +1980,13 @@ impl Workspace {
             Vec::new()
         };
         let sel = self.selection.borrow().range_for(&line.text);
+        let found = self.found_here(&line.text);
         let register = |text: &StyledText| {
             let mut selection = self.selection.borrow_mut();
             selection.register(id, line.text.clone(), text.layout().clone())
         };
         if line.links.is_empty() && line.pictures.is_empty() {
-            let text = styled_link(line, &fading, None, sel.as_ref());
+            let text = styled_link(line, &fading, None, found.as_ref(), sel.as_ref());
             let text = register(&text).note(text);
             return div().min_w_0().cursor_text().child(text).into_any_element();
         }
@@ -1956,7 +1994,7 @@ impl Workspace {
             .with(std::cell::Cell::get)
             .filter(|(name, at, _)| (*name, *at) == id)
             .map(|(_, _, link)| link);
-        let text = styled_link(line, &fading, hot, sel.as_ref());
+        let text = styled_link(line, &fading, hot, found.as_ref(), sel.as_ref());
         let placed = register(&text);
         let spans: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
         let ranges: Vec<_> = line

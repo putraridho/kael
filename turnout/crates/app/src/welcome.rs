@@ -240,7 +240,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_color(if amber {
-                                        Palette::needs()
+                                        Palette::needs_text()
                                     } else {
                                         Palette::text()
                                     })

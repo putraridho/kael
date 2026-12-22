@@ -5,10 +5,13 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use kael_embed as engine;
+/// The words of a search, to mark them in a text by the rule the store finds them by.
+pub use kael_embed::Sought;
 
-use crate::application::{HistoryPort, OlderRead, Opened};
+use crate::application::{BackTo, HistoryPort, OlderRead, Opened};
 use crate::domain::elsewhere::Place;
 use crate::domain::session::{Conversation, SessionMark, SessionRow, Spent};
+use crate::domain::sidebar::find::{Finds, Hit, Said};
 use crate::domain::turns::{Older, Turns};
 use crate::infrastructure::engine::{context_window, shown_turns};
 
@@ -142,20 +145,44 @@ impl HistoryPort for SavedSessions {
         engine::delete_chats(&keys)
     }
 
-    fn search(&self, query: &str, limit: usize) -> Vec<SessionRow> {
-        rows(engine::search_page(query, None, limit).chats)
+    fn search(&self, query: &str, limit: usize) -> Finds {
+        let hits = |found: Vec<engine::SavedChat>| {
+            let keys: Vec<PathBuf> = found.iter().map(|c| c.path.clone()).collect();
+            let said = engine::said_in(&keys, query);
+            let hit = |(row, said): (SessionRow, Option<engine::Said>)| Hit {
+                row,
+                said: said.map(|s| Said {
+                    text: s.text,
+                    marks: s.marks,
+                    asked_ms: s.asked_ms,
+                    from_end: s.from_end,
+                }),
+            };
+            rows(found).into_iter().zip(said).map(hit).collect()
+        };
+        Finds {
+            chats: hits(engine::search_page(query, None, limit).chats),
+            archived: hits(engine::search_archived(query, limit).chats),
+        }
     }
 
     fn archived(&self, limit: usize) -> Vec<SessionRow> {
         rows(engine::archived_page(limit).chats)
     }
 
-    fn open(&self, key: &str, back_to: Option<u64>) -> Option<Opened> {
-        let reach = engine::Reach {
+    fn open(&self, key: &str, back_to: Option<BackTo>) -> Option<Opened> {
+        let mut reach = engine::Reach {
             turns: NEWEST_TURNS,
             bytes: NEWEST_BYTES,
-            back_to,
+            back_to: None,
         };
+        match back_to {
+            Some(BackTo::Asked(ms)) => reach.back_to = Some(ms),
+            Some(BackTo::Last(turns)) => {
+                (reach.turns, reach.bytes) = (turns.max(NEWEST_TURNS), usize::MAX);
+            }
+            None => {}
+        }
         let read = engine::newest_turns(Path::new(key), reach)?;
         let saved = read.conversation;
         // The estimate counts the older turns too, once they are read.

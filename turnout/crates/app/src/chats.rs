@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, ScrollHandle, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
-use turnout_core::application::{Command, EnginePort, OlderRead, Opened, Steer, Update};
+use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Steer, Update};
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
@@ -24,6 +24,7 @@ use turnout_core::infrastructure::engine::now_ms;
 
 use crate::drafts::{Drafts, Slot};
 use crate::reading::{Left, Spot};
+use crate::transcript::goal::Goal;
 use crate::transcript::ChatScroll;
 use crate::window::{Centre, Workspace};
 
@@ -248,6 +249,23 @@ impl Workspace {
             .collect()
     }
 
+    /// The chats that aren't on screen and have words or files waiting in their message box: the
+    /// saved ones by key, and the others.
+    pub(crate) fn unsent(&self) -> (HashSet<String>, HashSet<ChatId>) {
+        let mut saved: HashSet<String> = self.drafts.saved_chats().map(str::to_owned).collect();
+        let mut others = HashSet::new();
+        for chat in &self.chats.behind {
+            if chat.draft.trim().is_empty() && chat.attachments.is_empty() {
+                continue;
+            }
+            match &chat.session.key {
+                Some(key) => drop(saved.insert(key.clone())),
+                None => drop(others.insert(chat.id)),
+            }
+        }
+        (saved, others)
+    }
+
     /// The saved chat pressed last, while its turns are read: its row reads as open already.
     pub(crate) fn opening_key(&self) -> Option<&str> {
         self.chats.opening.as_ref().map(|o| o.key.as_str())
@@ -343,7 +361,19 @@ impl Workspace {
     /// Goes to a chat: the saved one under `resume`, or a new one in `folder`. A loaded one is
     /// put on screen as it is. Whatever runs in the one left goes on.
     pub(crate) fn open(&mut self, folder: String, resume: Option<String>, cx: &mut Context<Self>) {
+        self.open_to(folder, resume, None, cx);
+    }
+
+    /// [`Self::open`], at the words a search found in it when `goal` has some.
+    pub(crate) fn open_to(
+        &mut self,
+        folder: String,
+        resume: Option<String>,
+        goal: Option<Goal>,
+        cx: &mut Context<Self>,
+    ) {
         self.chats.opening = None;
+        self.stop_seeking();
         let Some(key) = resume else {
             if !(self.session.untouched() && self.session.folder == folder) {
                 self.open_chat(folder, None, cx);
@@ -355,11 +385,17 @@ impl Workspace {
         if self.session.key.as_deref() == Some(&key) {
             self.centre = Centre::Conversation;
             self.new_from = None;
-            self.land();
+            match goal {
+                Some(goal) => self.seek(goal, cx),
+                None => self.land(),
+            }
         } else if let Some(id) = self.chat_of(&key) {
             self.show_chat(id, cx);
+            if let Some(goal) = goal {
+                self.seek(goal, cx);
+            }
         } else {
-            self.read_chat(folder, key, cx);
+            self.read_chat(folder, key, goal, cx);
         }
         cx.notify();
     }
@@ -367,14 +403,23 @@ impl Workspace {
     /// Reads the turns saved under `key` and shows them. That takes a few milliseconds, waited
     /// for here so the next frame is the chat itself; one that takes longer is read on behind
     /// the chat before, which stays meanwhile rather than an empty one.
-    fn read_chat(&mut self, folder: String, key: String, cx: &mut Context<Self>) {
+    fn read_chat(
+        &mut self,
+        folder: String,
+        key: String,
+        goal: Option<Goal>,
+        cx: &mut Context<Self>,
+    ) {
         let (history, saved) = (self.history.clone(), key.clone());
-        let back_to = self.reading.back_to(&key);
+        let back_to = match &goal {
+            Some(goal) => Some(goal.back_to()),
+            None => self.reading.back_to(&key).map(BackTo::Asked),
+        };
         let read = cx
             .background_executor()
             .spawn(async move { history.open(&saved, back_to) });
         let slow = match cx.foreground_executor().block_with_timeout(READ_AT_ONCE, read) {
-            Ok(found) => return self.show_read(folder, key, found, cx),
+            Ok(found) => return self.show_read(folder, key, found, goal, cx),
             Err(slow) => slow,
         };
         let opened = key.clone();
@@ -382,25 +427,29 @@ impl Workspace {
             let found = slow.await;
             let _ = this.update(cx, |this, cx| {
                 this.chats.opening = None;
-                this.show_read(folder, opened, found, cx);
+                this.show_read(folder, opened, found, goal, cx);
                 cx.notify();
             });
         });
         self.chats.opening = Some(Opening { key, _read: task });
     }
 
-    /// Shows the chat read from under `key`, or says that it is gone.
+    /// Shows the chat read from under `key`, at `goal` when there is one, or says that it is gone.
     fn show_read(
         &mut self,
         folder: String,
         key: String,
         found: Option<Opened>,
+        goal: Option<Goal>,
         cx: &mut Context<Self>,
     ) {
         match found {
             Some(opened) => {
                 self.open_chat(folder, Some((key, opened)), cx);
                 self.centre = Centre::Conversation;
+                if let Some(goal) = goal {
+                    self.seek(goal, cx);
+                }
             }
             None => {
                 self.notice = Some("That chat isn't saved any more.".into());
@@ -469,6 +518,7 @@ impl Workspace {
         if std::mem::take(&mut self.wants_start) {
             self.scroll.to_start();
         }
+        self.seek_on(cx);
         if std::mem::take(&mut self.wants_export) {
             self.export(cx);
         }
@@ -481,6 +531,7 @@ impl Workspace {
     /// Puts a loaded chat on screen as it was left, with what came in since.
     pub(crate) fn show_chat(&mut self, id: ChatId, cx: &mut Context<Self>) {
         self.chats.opening = None;
+        self.stop_seeking();
         if let Some(at) = self.chats.behind.iter().position(|c| c.id == id) {
             let chat = self.chats.behind.remove(at);
             let left = self.go_to(chat, cx);

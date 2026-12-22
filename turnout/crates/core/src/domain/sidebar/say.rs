@@ -151,14 +151,27 @@ pub fn need_you(n: usize) -> String {
     }
 }
 
-/// How long ago, in as few letters as it takes: "now", "5m", "3h", "2d", "1y".
+/// Under what a search found: "1 match in Archived".
+pub fn matches(n: usize) -> String {
+    format!("{} in Archived", found(n))
+}
+
+/// Over the archived chats a search found: "1 match".
+pub fn found(n: usize) -> String {
+    let noun = if n == 1 { "match" } else { "matches" };
+    format!("{n} {noun}")
+}
+
+/// How long ago, in as few letters as it takes: "now", "5m", "3h", "2d", "5mo", "1y".
 pub fn age(ms: u64) -> String {
     let s = ms / 1000;
     match s {
         0..=59 => "now".into(),
         60..=3599 => format!("{}m", s / 60),
         3600..=86_399 => format!("{}h", s / 3600),
-        86_400..=31_535_999 => format!("{}d", s / 86_400),
+        86_400..=2_678_399 => format!("{}d", s / 86_400),
+        // Months of 30 days, the last few days of a year with the eleventh.
+        2_678_400..=31_535_999 => format!("{}mo", (s / 2_592_000).min(11)),
         _ => format!("{}y", s / 31_536_000),
     }
 }
@@ -239,6 +252,10 @@ mod tests {
         assert_eq!(age(5 * 60_000), "5m");
         assert_eq!(age(3 * 3_600_000), "3h");
         assert_eq!(age(2 * 86_400_000), "2d");
-        assert_eq!(age(400 * 86_400_000), "1y");
+        let days = |n: u64| age(n * 86_400_000);
+        assert_eq!([days(30), days(31), days(173), days(223)], ["30d", "1mo", "5mo", "7mo"]);
+        assert_eq!([days(364), days(365), days(800)], ["11mo", "1y", "2y"]);
+        assert_eq!(matches(1), "1 match in Archived");
+        assert_eq!(matches(3), "3 matches in Archived");
     }
 }

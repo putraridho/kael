@@ -6,6 +6,7 @@ use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
 use crate::domain::session::{
     Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
 };
+use crate::domain::sidebar::find::Finds;
 use crate::domain::transcript::{Turn, TurnEvent};
 use crate::domain::turns::Older;
 
@@ -222,6 +223,15 @@ pub struct OlderRead {
     pub context: Option<(u64, u64)>,
 }
 
+/// How far back at least a saved conversation is read as it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackTo {
+    /// To the turn asked then, in ms since the epoch.
+    Asked(u64),
+    /// This many turns, for one whose time isn't known.
+    Last(usize),
+}
+
 /// The saved sessions, as the sessions list sees them.
 pub trait HistoryPort {
     /// The newest sessions of every folder, pinned first.
@@ -256,17 +266,18 @@ pub trait HistoryPort {
     fn delete(&self, keys: &[String]) -> Result<usize, String>;
 
     /// The sessions whose title, prompts, replies or tools match every word of `query`, best
-    /// match first, at most `limit`; archived ones left out.
-    fn search(&self, query: &str, limit: usize) -> Vec<SessionRow>;
+    /// match first, at most `limit`, each with where the words were said; and, apart, the
+    /// archived ones that do.
+    fn search(&self, query: &str, limit: usize) -> Finds;
 
     /// The archived sessions, newest first, at most `limit`.
     fn archived(&self, limit: usize) -> Vec<SessionRow>;
 
     /// The conversation saved under `key`, from the store alone, so it can be shown before an
     /// engine is ready; `None` when it isn't saved (any more). Of a long one only the newest
-    /// turns are read, back to the one asked at `back_to` at least, and the way to read the
-    /// ones before comes with it.
-    fn open(&self, key: &str, back_to: Option<u64>) -> Option<Opened>;
+    /// turns are read, as far back as `back_to` at least, and the way to read the ones before
+    /// comes with it.
+    fn open(&self, key: &str, back_to: Option<BackTo>) -> Option<Opened>;
 
     /// Changes whenever a session is saved, started or removed, in either program, and when
     /// another program opens or leaves one or a turn there starts or ends: cheap to read, so

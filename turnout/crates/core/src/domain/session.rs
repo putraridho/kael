@@ -153,6 +153,9 @@ pub struct Conversation {
     pub logged: usize,
 }
 
+/// What a chat is called until its first message names it.
+pub const NEW_CHAT: &str = "New chat";
+
 /// What the session is doing, for its row and the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -282,7 +285,7 @@ impl Session {
     pub fn new(folder: impl Into<String>) -> Self {
         Self {
             folder: folder.into(),
-            title: "New session".into(),
+            title: NEW_CHAT.into(),
             ..Self::default()
         }
     }
@@ -406,7 +409,7 @@ impl Session {
             self.queue.push(QueuedMessage::new(text, attachments));
             return Submitted::Queued;
         }
-        if self.turns.is_empty() && self.title == "New session" {
+        if self.turns.is_empty() && self.title == NEW_CHAT {
             self.title = title_from(text);
         }
         self.turns.push(Turn::new(text, attachments, now_ms));

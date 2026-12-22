@@ -9,8 +9,9 @@ pub mod keys;
 pub mod lines;
 pub mod moves;
 pub mod pick;
+pub mod recent;
 pub mod say;
 pub mod shelf;
 
 pub use chat::{gather, ChatLine, Doing};
-pub use lines::{arrange, hold, Fold, FolderLine, Line, LineId, Section};
+pub use lines::{arrange, hold, refold, Fold, FolderLine, Line, LineId, Section};

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use gpui::Context;
 
+use crate::theme::Type;
 use crate::window::{default_panel_width, PanelSide, Workspace};
 
 /// What is kept.
@@ -66,7 +67,22 @@ pub(crate) fn load() -> Kept {
         .unwrap_or_default()
 }
 
+/// How wide the panel shows at text size `t`: as wide as it was dragged, or, when it never was,
+/// wide enough for as many letters as at the usual size.
+fn shown(width: f32, t: Type) -> f32 {
+    if width == default_panel_width(PanelSide::Left) {
+        width * (f32::from(t.body()) / f32::from(Type::default().body())).max(1.0)
+    } else {
+        width
+    }
+}
+
 impl Workspace {
+    /// How wide the panel shows, in a window that has the room.
+    pub(crate) fn left_shown(&self, t: Type) -> f32 {
+        shown(self.left_width, t)
+    }
+
     /// Puts the panel as it was when the window was last closed.
     pub(crate) fn restore_panel(&mut self) {
         self.left_open = self.panel.kept.open;
@@ -121,6 +137,18 @@ mod tests {
             closed: vec!["/w/a \"b\"".into(), "/w/c".into()],
         };
         assert_eq!(parse(&text(&kept)), kept);
+    }
+
+    #[test]
+    fn a_panel_never_dragged_goes_with_the_text_size_and_one_that_was_does_not() {
+        use crate::theme::TextSize;
+        let at = |width, size| shown(width, Type { size, ..Type::default() });
+        assert_eq!(at(260.0, TextSize::Default), 260.0);
+        assert_eq!(at(260.0, TextSize::Small), 260.0);
+        let larger = at(260.0, TextSize::Larger);
+        assert_eq!(larger, 260.0 * TextSize::Larger.body() / 13.0);
+        assert!(larger > at(260.0, TextSize::Large));
+        assert_eq!(at(300.0, TextSize::Larger), 300.0);
     }
 
     #[test]

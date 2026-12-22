@@ -53,6 +53,14 @@ impl Drafts {
         (draft.text, draft.files)
     }
 
+    /// The keys of the saved chats that have a draft kept.
+    pub(crate) fn saved_chats(&self) -> impl Iterator<Item = &str> {
+        self.kept.keys().filter_map(|slot| match slot {
+            Slot::Saved(key) => Some(key.as_str()),
+            Slot::New(_) => None,
+        })
+    }
+
     /// The new sessions that hold a draft, as (folder, draft), by folder: the sessions list
     /// keeps a row for each, so the draft can be found again. One with only files attached
     /// goes by the first file's name.

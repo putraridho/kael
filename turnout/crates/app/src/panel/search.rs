@@ -70,7 +70,7 @@ impl Workspace {
                             .flex_none()
                             .pr(t.len(4.0) - px(1.0))
                             .text_size(t.small())
-                            .text_color(Palette::faint())
+                            .text_color(Palette::muted())
                             .when(typing, |d| d.invisible())
                             .child(shortcut("F")),
                     )
@@ -135,7 +135,7 @@ impl Workspace {
         }
         self.show_found();
         if let Some(look) = look {
-            self.look_into_chats(look, text, cx);
+            self.look_into_chats(look, text, true, cx);
         } else if !on {
             self.panel.look = None;
         }
@@ -159,8 +159,18 @@ impl Workspace {
         }
     }
 
-    /// Asks the store for the chats where the words were said, once the typing pauses.
-    fn look_into_chats(&mut self, look: u64, text: String, cx: &mut Context<Self>) {
+    /// Asks the store once more for the words that show: which chats have them, or which of those
+    /// are archived, may have changed.
+    pub(super) fn search_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(look) = self.panel.search.again() {
+            let text = self.panel.search.text().to_owned();
+            self.look_into_chats(look, text, false, cx);
+        }
+    }
+
+    /// Asks the store for the chats where the words were said, once the typing pauses. `anew`:
+    /// they are other words than before.
+    fn look_into_chats(&mut self, look: u64, text: String, anew: bool, cx: &mut Context<Self>) {
         let history = self.history.clone();
         self.panel.look = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
@@ -170,13 +180,16 @@ impl Workspace {
             {
                 return;
             }
-            let said = cx
+            let query = text.clone();
+            let finds = cx
                 .background_executor()
-                .spawn(async move { history.search(&text, MOST) })
+                .spawn(async move { history.search(&query, MOST) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.panel.search.land(look, said) {
-                    this.lay_found(!this.panel.stepped);
+                if this.panel.search.land(look, finds) {
+                    this.panel.sought = text;
+                    this.lay_found(anew && !this.panel.stepped);
+                    this.lay_archived();
                     this.show_found();
                     cx.notify();
                 }
@@ -202,12 +215,17 @@ impl Workspace {
             return;
         }
         let at = p.found.at.as_ref();
-        let sure = at.and_then(|at| p.by.get(at)).is_some_and(|by| *by != By::Said);
+        let sure = at.and_then(|at| p.hits.get(at)).is_some_and(|hit| hit.by != By::Said);
         p.opens = p.search.waiting() && (p.held || !sure);
         if p.opens {
             return;
         }
         let line = p.found.lines.iter().find(|l| at == Some(&l.id()));
+        if let Some(Line::Matches(_)) = line {
+            window.focus(&self.panel.list, cx);
+            self.show_archived(true, cx);
+            return;
+        }
         let Some(chat) = line.and_then(Line::chat).cloned() else {
             return;
         };

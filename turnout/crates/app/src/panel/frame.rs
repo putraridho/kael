@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 use gpui::{point, px, Context, Focusable, Window};
 use turnout_core::domain::live::ChatId;
 use turnout_core::domain::motion::Pace;
-use turnout_core::domain::sidebar::find::{found, from_near, Words};
+use turnout_core::domain::session::SessionRow;
+use turnout_core::domain::sidebar::find::{found, found_archived, from_near, Found, Words};
 use turnout_core::domain::sidebar::moves::{blend, Step};
-use turnout_core::domain::sidebar::{arrange, folder, gather, hold, keys, Line, LineId};
+use turnout_core::domain::sidebar::{arrange, folder, gather, hold, keys, refold, Line, LineId};
+use turnout_core::infrastructure::engine::now_ms;
 
 use super::list::{BOX, TEXT};
 use super::rows::room_for_title;
@@ -30,6 +32,10 @@ pub(super) const BEYOND: f32 = 240.0;
 /// height. Closed folders stand close together.
 fn measures(line: &Line, over: Option<&Line>, t: Type) -> (f32, f32) {
     let len = |at: f32| f32::from(t.len(at));
+    if matches!(line, Line::Matches(_)) {
+        // On its own it comes under the words that say nothing was found.
+        return (len(if over.is_none() { 60.0 } else { 12.0 }), len(30.0));
+    }
     let first = over.is_none();
     let closed = matches!((over, line), (Some(Line::Folder(_)), Line::Folder(f)) if !f.open);
     let (over, height) = match line {
@@ -38,7 +44,7 @@ fn measures(line: &Line, over: Option<&Line>, t: Type) -> (f32, f32) {
         Line::Chat { tall: true, .. } => (0.0, len(48.0)),
         Line::Chat { .. } => (0.0, len(30.0)),
         Line::More { .. } => (0.0, len(28.0)),
-        Line::Archived => (len(12.0), len(30.0)),
+        Line::Archived | Line::Matches(_) => (len(12.0), len(30.0)),
     };
     (if first { 0.0 } else { over }, height)
 }
@@ -167,7 +173,7 @@ impl Workspace {
         let t = Self::t(cx);
         self.panel.width = clamp_panel_width(
             PanelSide::Left,
-            self.left_width,
+            self.left_shown(t),
             f32::from(window.viewport_size().width),
         );
         self.fit_path(t, window);
@@ -239,7 +245,7 @@ impl Workspace {
 
     /// Lays the lists out again when a chat, a fold or the search changed.
     fn take_changes(&mut self, cx: &mut Context<Self>) {
-        let live = self.panel_chats();
+        let (live, unsent) = (self.panel_chats(), self.unsent());
         let p = &mut self.panel;
         let resting = p.over.is_none_or(|since| since.elapsed() >= REST);
         // A message just sent is the person's own doing, though their pointer may still be here.
@@ -248,27 +254,41 @@ impl Workspace {
             now.status == turnout_core::domain::session::Status::Working
                 && was.is_none_or(|w| w.on_screen && w.status != now.status)
         });
-        if !p.stale && live == p.live && !(p.waits.is_some() && resting) {
+        let same = live == p.live && unsent == p.unsent;
+        if !p.stale && same && !(p.waits.is_some() && resting) {
             return;
         }
         p.live = live;
+        p.unsent = unsent;
         p.shelf.note(&p.live);
+        p.recent.note(&self.saved, now_ms());
         p.all = gather(&self.saved, &p.live);
+        for chat in &mut p.all {
+            let kept = chat.key.as_ref().is_some_and(|k| p.unsent.0.contains(k));
+            let other = chat.live.is_some_and(|id| p.unsent.1.contains(&id));
+            chat.unsent = !chat.open && (kept || other);
+        }
         p.names = folder::labels(
             p.all
                 .iter()
                 .map(|c| c.folder.as_str())
                 .chain(p.archived_rows.iter().map(|r| r.folder.as_str())),
         );
-        let mut lines = arrange(&p.all, &p.live, &p.shelf, &p.fold);
-        if p.any_archived {
-            lines.push(Line::Archived);
-        }
+        let archived = p.any_archived.then_some(Line::Archived);
+        let mut lines = arrange(&p.all, &p.live, &p.shelf, &p.recent, &p.fold);
+        lines.extend(archived.clone());
         let by_hand = std::mem::take(&mut p.by_hand);
         p.stale = false;
-        let held = (!resting && !by_hand && !sent)
-            .then(|| hold(&p.chats.lines, &p.all))
-            .flatten();
+        let shown = &p.chats.lines;
+        let held = if resting || sent {
+            None
+        } else if by_hand {
+            // What is under the pointer stays there: what is over the folders changes later.
+            let lines = refold(shown, &p.all, &p.live, &p.shelf, &p.recent, &p.fold);
+            lines.map(|lines| lines.into_iter().chain(archived).collect())
+        } else {
+            hold(shown, &p.all)
+        };
         match held {
             Some(held) if ids(&held) != ids(&lines) => {
                 lines = held;
@@ -311,7 +331,8 @@ impl Workspace {
         p.picked.retain(|k| {
             all.iter().any(|c| c.key.as_deref() == Some(k))
                 || p.archived_rows.iter().any(|r| r.key == k)
-                || p.search.said().iter().any(|r| r.key == k)
+                || p.search.said().iter().any(|h| h.row.key == k)
+                || p.search.archived().iter().any(|h| h.row.key == k)
         });
         self.panel.saved_now();
         self.lay_found(false);
@@ -337,15 +358,18 @@ impl Workspace {
         if p.held {
             return;
         }
+        let row = |hit: &Found| Line::Chat {
+            chat: hit.chat.clone(),
+            tall: true,
+        };
+        let mut lines: Vec<Line> = hits.iter().map(row).collect();
+        let archived = found_archived(&words, p.search.archived());
+        if !archived.is_empty() {
+            lines.push(Line::Matches(archived.len()));
+        }
+        let hits = hits.into_iter().chain(archived);
+        p.hits = hits.map(|h| (h.chat.id.clone(), h)).collect();
         p.words = words;
-        p.by = hits.iter().map(|h| (h.chat.id.clone(), h.by)).collect();
-        let lines: Vec<Line> = hits
-            .into_iter()
-            .map(|h| Line::Chat {
-                chat: h.chat,
-                tall: true,
-            })
-            .collect();
         let old = p.found.set(lines);
         p.found.at = if anew {
             None
@@ -353,14 +377,19 @@ impl Workspace {
             let at = p.found.at.take();
             at.and_then(|at| keys::keep(&old, &p.found.lines, &at))
         }
-        .or_else(|| p.found.lines.first().map(Line::id));
+        // Not the archived ones on its own: Enter opens a chat, or nothing.
+        .or_else(|| p.found.lines.iter().find(|l| l.chat().is_some()).map(Line::id));
     }
 
-    fn lay_archived(&mut self) {
+    pub(super) fn lay_archived(&mut self) {
         let p = &mut self.panel;
-        let lines: Vec<Line> = p
-            .archived_rows
-            .iter()
+        let rows: Vec<&SessionRow> = if p.only_found {
+            p.search.archived().iter().map(|h| &h.row).collect()
+        } else {
+            p.archived_rows.iter().collect()
+        };
+        let lines: Vec<Line> = rows
+            .into_iter()
             .map(|r| {
                 let mut chat = turnout_core::domain::sidebar::ChatLine::saved(r);
                 if let Some(open) = p.all.iter().find(|c| c.id == chat.id) {
@@ -380,6 +409,9 @@ impl Workspace {
         let p = &mut self.panel;
         p.keyed = p.list.is_focused(window) && window.last_input_was_keyboard();
         p.searching = p.field.read(cx).focus_handle(cx).is_focused(window);
+        p.on_undo = p.undo.is_focused(window);
+        p.bar_held = window.is_window_hovered()
+            && p.foot.bounds().contains(&window.mouse_position());
         if !p.keyed || p.pane().at.is_some() {
             return;
         }
@@ -466,7 +498,6 @@ fn ids(lines: &[Line]) -> Vec<(LineId, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turnout_core::domain::session::SessionRow;
     use turnout_core::domain::sidebar::ChatLine;
 
     fn lines(n: std::ops::Range<usize>) -> Vec<(Line, Step, f32)> {
