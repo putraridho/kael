@@ -14,3 +14,4 @@ pub mod reveal;
 pub mod session;
 pub mod team;
 pub mod transcript;
+pub mod live;
