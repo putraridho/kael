@@ -29,7 +29,7 @@ scripts/land.sh                    # push branch, wait for GitHub CI, fast-forwa
 
 ## Conventions
 
-- Reach `main` only via PR on a fresh branch from `origin/main` (`fix/...`, `feat/...`, `docs/...`, `release/X.Y.Z`); fill in `.github/PULL_REQUEST_TEMPLATE.md` (What, Why, Scope, Tests, Checklist).
+- Reach `main` only via PR on a fresh branch from `origin/main` (`fix/...`, `feat/...`, `docs/...`, `release/X.Y.Z`); fill in `.github/PULL_REQUEST_TEMPLATE.md` (What, Why, Scope, Tests, Checklist) and set PR metadata (assignee, labels, projects, milestone, and development).
 - Add a human-readable bullet under `## Unreleased` in `CHANGELOG.md` for every user-visible change (`docs/changelog-guide.md`).
 - CI builds and tests with `RUSTFLAGS=-D warnings` (Linux & macOS): fix every warning.
 - Untested bins in `Cargo.toml` set `test = false`; every crate sets `doctest = false`.
