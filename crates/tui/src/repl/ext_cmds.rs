@@ -372,6 +372,7 @@ impl Repl {
             } else {
                 inv.label.clone()
             };
+            self.engine.read_command_prompt(prompt);
             let sent = self.with_carry(prompt);
             flow = self.run_recorded(&sent, &label, io).await;
             if flow != Flow::Continue {

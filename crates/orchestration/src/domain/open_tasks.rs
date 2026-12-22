@@ -16,6 +16,8 @@ pub struct OpenTasks {
     pub noted_ms: u64,
     /// The server that runs them: with it gone, so are they.
     pub server: Owner,
+    /// They were being collected when Kael was closed, so some of their work may be merged.
+    pub cut_off: bool,
 }
 
 impl OpenTasks {
@@ -25,27 +27,39 @@ impl OpenTasks {
     }
 }
 
+/// Who collects the finished pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collects {
+    /// Kael, by itself, in the terminal that takes the message.
+    Here,
+    /// Kael, once the conversation is open in its full terminal: this message came by `-p`, a
+    /// pipe or the plain editor.
+    InTheTerminal,
+    /// Nobody any more: Kael tried often enough.
+    Nobody,
+}
+
 /// The pieces of an earlier request that workers have, for the model that takes a message
 /// meanwhile, so it neither does their work again nor waits for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWork {
     /// Each piece: what it is, and whether a worker is still at it.
     pub parts: Vec<(String, bool)>,
-    /// Kael no longer collects the finished ones by itself.
-    pub left: bool,
+    pub collects: Collects,
 }
 
 impl OpenWork {
     /// What the model is told: a `planner` has the tool that collects them.
     pub fn note(&self, planner: bool) -> String {
         let parts: Vec<String> = self.parts.iter().map(|(what, live)| format!("- {what} ({})", if *live { "being worked on" } else { "done, not merged yet" })).collect();
-        let then = match (planner, self.left) {
-            (true, _) => "`wait` collects the ones that are done. Do not hand them out again.",
-            (false, false) => "Kael merges them by itself once all are done and no turn runs. Do not do them again and do not wait for them.",
-            (false, true) => {
-                "Kael could not collect them and has stopped trying. Do not do them again. If the user asks about them, say that the work is kept, and that \
-                 sending \"swarm, collect the finished work\" merges it."
-            }
+        const LATER: &str = "sending \"swarm, collect the finished work\" merges it.";
+        let then = match (planner, self.collects) {
+            (true, _) => "`wait` collects the ones that are done. Do not hand them out again.".to_string(),
+            (false, Collects::Here) => "Kael merges them by itself once all are done and no turn runs. Do not do them again and do not wait for them.".to_string(),
+            (false, Collects::InTheTerminal) => format!(
+                "Kael merges them once this conversation is open in its terminal again. Do not do them again and do not wait for them. If the user asks about them, say so, or that {LATER}"
+            ),
+            (false, Collects::Nobody) => format!("Kael could not collect them and has stopped trying. Do not do them again. If the user asks about them, say that the work is kept, and that {LATER}"),
         };
         format!("[workers] Workers have these pieces of an earlier request, in worktrees of their own:\n{}\n{then}", parts.join("\n"))
     }
@@ -57,18 +71,20 @@ mod tests {
 
     #[test]
     fn a_model_is_told_what_workers_have_and_only_a_planner_to_collect_it() {
-        let work = OpenWork { parts: vec![("the parser".into(), true), ("the docs".into(), false)], left: false };
+        let work = OpenWork { parts: vec![("the parser".into(), true), ("the docs".into(), false)], collects: Collects::Here };
         let plain = work.note(false);
         assert!(plain.contains("- the parser (being worked on)\n- the docs (done, not merged yet)") && plain.contains("do not wait"), "{plain}");
         let planner = work.note(true);
         assert!(planner.contains("`wait` collects") && !planner.contains("do not wait"), "{planner}");
-        let left = OpenWork { left: true, ..work }.note(false);
+        let left = OpenWork { collects: Collects::Nobody, ..work.clone() }.note(false);
         assert!(left.contains("swarm, collect the finished work") && !left.contains("by itself"), "{left}");
+        let elsewhere = OpenWork { collects: Collects::InTheTerminal, ..work }.note(false);
+        assert!(elsewhere.contains("open in its terminal again") && !elsewhere.contains("by itself"), "{elsewhere}");
     }
 
     #[test]
     fn the_planner_is_called_back_once_everything_ended() {
-        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None } };
+        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, cut_off: false };
         assert!(tasks(0, 2).ready());
         assert!(!tasks(1, 2).ready() && !tasks(0, 0).ready());
     }

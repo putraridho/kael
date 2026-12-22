@@ -16,7 +16,7 @@ use crate::app::screen_state::{App, TeamSpan};
 pub(super) enum Next {
     Nothing,
     /// Give this planner (`provider:model`) a turn to collect them.
-    CallBack { planner: String, ended: usize },
+    CallBack { planner: String, ended: usize, cut_off: bool },
     /// They ended, but cannot be collected now: say so, once.
     Held { ended: usize, why: CallBackBlocked },
     /// Kael called their planner back often enough and they are still not collected: say so.
@@ -27,9 +27,15 @@ pub(super) enum Next {
 
 /// Read the open pieces of the app's conversation again.
 pub(super) fn read(app: &mut App, state_dir: Option<&Path>) {
-    app.open_tasks = state_dir.zip(app.conversation.as_deref()).and_then(|(state, conversation)| tasks::open_tasks(state, conversation));
+    app.open_tasks = state_dir.zip(app.conversation.as_deref()).and_then(|(state, conversation)| {
+        tasks::note_cut_off(state, conversation);
+        tasks::open_tasks(state, conversation)
+    });
     if app.open_tasks.is_none() {
         app.held_said = false;
+    }
+    if app.running_workers() == 0 && app.stop_workers_asked.take().is_some() {
+        app.notice = None;
     }
 }
 
@@ -67,7 +73,7 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
         return if std::mem::replace(&mut app.held_said, true) { Next::Nothing } else { Next::Held { ended: open.ended, why } };
     }
     match tasks::take_call_back(state, &conversation, &open) {
-        Taken::Yes => Next::CallBack { planner: open.planner, ended: open.ended },
+        Taken::Yes => Next::CallBack { planner: open.planner, ended: open.ended, cut_off: open.cut_off },
         Taken::NotNow => Next::Nothing,
         Taken::GivenUp if std::mem::replace(&mut app.held_said, true) => Next::Nothing,
         Taken::GivenUp => Next::GivenUp { ended: open.ended },
@@ -140,7 +146,10 @@ pub(super) fn left_running(app: &mut App) -> Option<String> {
 }
 
 /// What they read when every piece ended and its planner is called back.
-pub(super) fn collecting(ended: usize) -> String {
+pub(super) fn collecting(ended: usize, cut_off: bool) -> String {
+    if cut_off {
+        return "Kael was closed while it collected your workers' work. It goes on with that now.".into();
+    }
     format!("{} finished. Kael collects the work now.", pieces(ended))
 }
 
@@ -164,6 +173,17 @@ pub(super) fn stop(app: &mut App, state_dir: Option<&Path>) -> (String, bool) {
 
 fn pieces(n: usize) -> String {
     if n == 1 { "1 worker".into() } else { format!("{n} workers") }
+}
+
+/// What they read when they close Kael while workers run, or (`cut_off`) while it collects their
+/// work.
+pub(super) fn on_quit(app: &App, cut_off: bool) -> Option<String> {
+    if cut_off {
+        return Some("Kael had not finished collecting your workers' work. It goes on when you open this conversation again: kael -c".into());
+    }
+    let open = app.open_tasks.as_ref().filter(|open| app.workers_outlive_turns && tasks::server_alive(open))?;
+    let (n, what) = if open.running > 0 { (open.running, "still working") } else { (open.ended, "finished") };
+    Some(format!("{} {} {what}. Kael collects the work when you open this conversation again: kael -c", pieces(n), if n == 1 { "is" } else { "are" }))
 }
 
 /// What they read when the pieces have ended but cannot be collected yet.
@@ -201,11 +221,11 @@ mod tests {
     }
 
     fn note(state: &Path, running: usize, ended: usize, noted_ms: u64, server: Owner) {
-        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server });
+        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, cut_off: false });
     }
 
     fn call(ended: usize) -> Next {
-        Next::CallBack { planner: "claude:m".into(), ended }
+        Next::CallBack { planner: "claude:m".into(), ended, cut_off: false }
     }
 
     #[test]
@@ -273,7 +293,7 @@ mod tests {
         assert_eq!(stop(&mut app, Some(&state)), ("Stopped 2 workers. Nothing of theirs was merged.".into(), true));
         read(&mut app, Some(&state));
         assert_eq!(app.open_tasks, None);
-        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me() });
+        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), cut_off: false });
         assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 worker's finished work is kept, not merged."));
         let _ = std::fs::remove_dir_all(&state);
     }

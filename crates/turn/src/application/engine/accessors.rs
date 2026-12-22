@@ -108,6 +108,12 @@ impl Engine {
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
     }
 
+    /// The same for a command's own prompt (a skill, `/review`), which asks nothing else of
+    /// routing: only it can ask for a swarm, not the notes in front of it.
+    pub fn read_command_prompt(&mut self, prompt: &str) {
+        self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(prompt));
+    }
+
     /// What the session asks of routing until it is handed back, for `/model asks`.
     pub fn session_asks(&self) -> &SessionAsks {
         &self.session_asks

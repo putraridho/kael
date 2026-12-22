@@ -168,6 +168,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut task: Option<JoinHandle<Done>> = None;
     let mut mode_picked_during_turn = false;
     let mut calling_back = false;
+    let mut cut_off = false;
     let mut tick = timer(term_env().tick(crate::render::motion::FRAME));
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
@@ -223,10 +224,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, why), style),
                     call_back::Next::GivenUp { ended } => say(&mut screen, &mut app, &call_back::given_up(ended), style),
                     call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
-                    call_back::Next::CallBack { planner, ended } => {
-                        say(&mut screen, &mut app, &call_back::collecting(ended), style);
+                    call_back::Next::CallBack { planner, ended, cut_off } => {
+                        say(&mut screen, &mut app, &call_back::collecting(ended, cut_off), style);
                         calling_back = true;
-                        task = turn::start_call_back(&mut idle, planner);
+                        task = turn::start_call_back(&mut idle, planner, cut_off);
                     }
                 }
             }
@@ -346,9 +347,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         read_workers(&mut app, state_dir.as_deref(), &project);
                         let since = app.turn_started_ms.take();
                         let (turn_ran, answered) = (since.is_some(), matches!(flow, Flow::Continue) && repl.last_turn_answered());
-                        if std::mem::take(&mut calling_back) {
+                        let quitting = app.quit_after_turn || flow_code.is_some();
+                        cut_off = calling_back && quitting && !answered;
+                        if std::mem::take(&mut calling_back) && !cut_off {
                             after.extend(call_back::call_ended(&mut app, state_dir.as_deref(), answered).map(|text| Action::Print(said(&text, style))));
-                        } else if turn_ran && answered {
+                        } else if !cut_off && turn_ran && answered {
                             call_back::person_was_answered(&app, state_dir.as_deref());
                         }
                         if turn_ran {
@@ -411,6 +414,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         screen.erase();
         drop(events);
         keys_off();
+    }
+    if let Some(text) = call_back::on_quit(&app, cut_off) {
+        eprintln!("  {text}");
     }
     if let Some((mut repl, _)) = idle {
         if app.mode != repl.engine.mode() {

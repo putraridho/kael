@@ -211,7 +211,7 @@ async fn a_planner_that_cannot_serve_any_more_is_replaced_when_the_workers_are_c
 async fn a_model_is_told_what_workers_have_and_neither_jev_nor_the_saved_turn_holds_it() {
     let mut r = orchestrating(rig(&[Codex]));
     r.engine.set_calls_back(true);
-    let work = kael_orchestration::domain::open_tasks::OpenWork { parts: vec![("swarm gate tests".into(), true)], left: false };
+    let work = kael_orchestration::domain::open_tasks::OpenWork { parts: vec![("swarm gate tests".into(), true)], collects: kael_orchestration::domain::open_tasks::Collects::Here };
     r.engine.set_open_work(Some(work.clone()));
     r.turn("hello there", want(TaskType::Feature)).await;
     let sent = r.started()[0].prompt.clone();

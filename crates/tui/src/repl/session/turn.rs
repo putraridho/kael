@@ -1,9 +1,10 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
-use kael_orchestration::domain::open_tasks::OpenWork;
+use kael_orchestration::domain::open_tasks::{Collects, OpenWork};
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file;
+use kael_session::domain::turn_record::CALL_BACK_LABEL;
 use crate::repl::session_cmds::COMPACT_NOTE;
 use std::time::{Duration, Instant};
 
@@ -77,13 +78,15 @@ impl Repl {
     /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
     /// goes back to `planner` (`provider:model`). The notes waiting for the person's next message
     /// (a `!command`'s output) wait on; a fresh session (`/compact`, a reopened one) also has them
-    /// here, for its planner knows nothing else of the request.
-    pub async fn collect_workers(&mut self, planner: &str, io: &mut Io<'_>) -> Flow {
+    /// here, for its planner knows nothing else of the request. `cut_off` when Kael was closed in
+    /// an earlier turn that collected them.
+    pub async fn collect_workers(&mut self, planner: &str, cut_off: bool, io: &mut Io<'_>) -> Flow {
         let fresh = self.is_fresh();
-        let prompt = if fresh { self.with_carry(COLLECT_PROMPT) } else { COLLECT_PROMPT.to_string() };
+        let ask = format!("{COLLECT_PROMPT}{}", if cut_off { CUT_OFF } else { "" });
+        let prompt = if fresh { self.with_carry(&ask) } else { ask };
         let waiting = std::mem::take(&mut self.carry);
         self.engine.call_planner_back(planner);
-        let flow = self.run_recorded(&prompt, "workers finished", io).await;
+        let flow = self.run_recorded(&prompt, CALL_BACK_LABEL, io).await;
         self.engine.planner_called();
         let told = fresh && !self.is_fresh();
         self.carry.splice(0..0, waiting.into_iter().filter(|note| !(told && note.starts_with(COMPACT_NOTE))));
@@ -103,11 +106,8 @@ impl Repl {
     }
 
     /// The pieces of an earlier request that workers still have, or have done and that are not
-    /// collected yet; `None` when there are none, or when nothing here would collect them.
+    /// collected yet; `None` when there are none.
     fn open_work(&self) -> Option<OpenWork> {
-        if !self.engine.calls_back() {
-            return None;
-        }
         let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
         let tasks = worker_tasks_file::open_tasks(&state, &conversation)?;
         let (open, _) = self.open_workers();
@@ -116,7 +116,16 @@ impl Repl {
             .filter(|w| w.state.live() || (tasks.ended > 0 && w.state == WorkerState::Done))
             .map(|w| (if w.part.title.is_empty() { w.model.clone() } else { w.part.title.clone() }, w.state.live()))
             .collect();
-        (!parts.is_empty()).then(|| OpenWork { parts, left: worker_tasks_file::given_up(&state, &conversation, &tasks) })
+        (!parts.is_empty()).then(|| {
+            let collects = if worker_tasks_file::given_up(&state, &conversation, &tasks) {
+                Collects::Nobody
+            } else if self.engine.calls_back() {
+                Collects::Here
+            } else {
+                Collects::InTheTerminal
+            };
+            OpenWork { parts, collects }
+        })
     }
 
     /// Whether the session's last turn ended in an answer.
@@ -185,6 +194,7 @@ impl Repl {
         let prompt = self.take_attachments(prompt);
         self.engine.read_prompt_route(&prompt);
         self.engine.name_from_first_message(&prompt);
+        self.tell_open_work();
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
@@ -219,6 +229,10 @@ was done.";
 fn the_collecting_prompt_is_known_as_kaels_own() {
     assert!(COLLECT_PROMPT.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK));
 }
+
+/// What it is told besides when Kael was closed in the turn that did this before.
+const CUT_OFF: &str = " Kael was closed during an earlier turn that did this, so some of their work may be merged already: look at the working tree \
+before you merge or change anything.";
 
 /// A turn at least this long rings the bell when it ends, so the person can look away.
 const BELL_AFTER: Duration = Duration::from_secs(15);

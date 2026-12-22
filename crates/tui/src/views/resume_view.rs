@@ -178,8 +178,8 @@ impl ResumeView {
         let body = width.saturating_sub(look::GUTTER).max(8);
         for t in turns.iter().rev().take(EXCHANGES).collect::<Vec<_>>().into_iter().rev() {
             rows.push(String::new());
-            let asked: Vec<String> = crate::render::wrap_to_width(&one_line(&t.prompt), body).into_iter().take(2).map(|l| lk.ink(&l)).collect();
-            rows.extend(gutter("you", &asked, width, lk));
+            let asked: Vec<String> = crate::render::wrap_to_width(&one_line(t.asked()), body).into_iter().take(2).map(|l| lk.ink(&l)).collect();
+            rows.extend(gutter(if t.is_call_back() { "" } else { "you" }, &asked, width, lk));
             if !t.reply.trim().is_empty() {
                 rows.push(String::new());
                 let said: Vec<String> = crate::render::wrap_to_width(&one_line(&t.reply), body).into_iter().take(3).map(|l| lk.secondary(&l)).collect();

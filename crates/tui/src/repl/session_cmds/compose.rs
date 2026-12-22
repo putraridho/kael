@@ -118,6 +118,7 @@ impl Repl {
             self.engine.set_mode(m);
             self.console.err(&format!("  {}", self.console.err_style().dim(&format!("{label} runs in {m} mode: it is asked not to edit, and Claude and Codex cannot"))));
         }
+        self.engine.read_command_prompt(prompt);
         let sent = self.with_carry(prompt);
         let flow = self.run_recorded(&sent, label, io).await;
         self.engine.set_mode(before);

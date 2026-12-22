@@ -18,6 +18,8 @@ pub struct TurnRecord {
 
 /// How the message opens that Kael sends by itself to have its workers' results collected.
 pub const CALL_BACK_MARK: &str = "[workers] Every task";
+/// What that turn is called where a person's turns go by their message.
+pub const CALL_BACK_LABEL: &str = "workers finished";
 /// What separates the notes in front of a message from the message.
 pub const NOTES_END: &str = "\n\n---\n\n";
 
@@ -25,6 +27,13 @@ impl TurnRecord {
     /// Kael started this turn by itself to collect its workers' results: nobody typed its prompt.
     pub fn is_call_back(&self) -> bool {
         self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
+    }
+}
+
+impl TurnRecord {
+    /// What was asked, as a person reads it back: Kael's own request by its label.
+    pub fn asked(&self) -> &str {
+        if self.is_call_back() { CALL_BACK_LABEL } else { self.prompt.trim() }
     }
 }
 

@@ -21,12 +21,14 @@ pub(crate) fn note(workers: &Path, conversation: &str, tasks: &OpenTasks) {
     let path = file(workers, conversation, "json");
     if tasks.running == 0 && tasks.ended == 0 {
         let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(file(workers, conversation, "called"));
+        if !claim_of(workers, conversation).is_some_and(|c| c.calling) {
+            let _ = std::fs::remove_file(file(workers, conversation, "called"));
+        }
         return;
     }
     let wire = json!({
         "running": tasks.running, "ended": tasks.ended, "planner": tasks.planner, "noted_ms": tasks.noted_ms,
-        "pid": tasks.server.pid, "start": tasks.server.start,
+        "pid": tasks.server.pid, "start": tasks.server.start, "cut_off": tasks.cut_off,
     });
     let tmp = path.with_extension("tmp");
     if std::fs::create_dir_all(workers.join("tasks")).is_ok() && std::fs::write(&tmp, wire.to_string()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
@@ -43,6 +45,7 @@ fn parse(text: &str) -> Option<OpenTasks> {
         planner: v.get("planner").and_then(Value::as_str).unwrap_or_default().to_string(),
         noted_ms: v.get("noted_ms").and_then(Value::as_u64).unwrap_or(0),
         server: Owner { pid: u32::try_from(v.get("pid")?.as_u64()?).ok()?, start: v.get("start").and_then(Value::as_u64) },
+        cut_off: v.get("cut_off").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -89,11 +92,18 @@ struct Claim {
     noted_ms: u64,
     pid: u32,
     start: Option<u64>,
-    /// The call is being made.
+    /// The call is being made, or was when its program ended.
     calling: bool,
+    /// Who is called, and for how many pieces: what it takes to go on with a call cut off.
+    planner: String,
+    ended: usize,
     tries: u32,
     /// The person has had an answer since: a call that came to nothing may be made again.
     again: bool,
+}
+
+fn claim_of(workers: &Path, conversation: &str) -> Option<Claim> {
+    serde_json::from_str(&std::fs::read_to_string(file(workers, conversation, "called")).ok()?).ok()
 }
 
 /// Change the claim on `conversation`'s pieces, one program at a time.
@@ -102,7 +112,7 @@ fn with_claim<T>(state_dir: &Path, conversation: &str, change: impl FnOnce(Optio
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(workers.join("tasks").join("call-back.lock")).ok()?;
     lock.lock().ok()?;
     let path = file(&workers, conversation, "called");
-    let claim = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok());
+    let claim = claim_of(&workers, conversation);
     let (next, out) = change(claim);
     if let Some(next) = next {
         std::fs::write(&path, serde_json::to_string(&next).ok()?).ok()?;
@@ -145,9 +155,26 @@ pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -
             return (None, Taken::NotNow);
         }
         let tries = same.map_or(1, |c| c.tries + 1);
-        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, tries, again: false }), Taken::Yes)
+        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, planner: tasks.planner.clone(), ended: tasks.ended, tries, again: false }), Taken::Yes)
     })
     .unwrap_or(Taken::NotNow)
+}
+
+/// Kael was closed in the turn that collected `conversation`'s pieces, after their server handed
+/// the results over: note the pieces again, so their planner is called back to go on.
+pub fn note_cut_off(state_dir: &Path, conversation: &str) {
+    use super::process_liveness::ProcLiveness;
+    let workers = state_dir.join("workers");
+    if !claim_of(&workers, conversation).is_some_and(|c| c.calling) {
+        return;
+    }
+    with_claim(state_dir, conversation, |claim| {
+        let cut_off = claim.filter(|c| c.calling && !ProcLiveness.alive(&Owner { pid: c.pid, start: c.start }));
+        if let Some(c) = cut_off.filter(|_| !file(&workers, conversation, "json").exists()) {
+            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner, noted_ms: c.noted_ms, server: ProcLiveness.me(), cut_off: true });
+        }
+        (None, ())
+    });
 }
 
 /// Whether Kael has stopped calling the planner back for `tasks` ([`Taken::GivenUp`]).
@@ -199,12 +226,17 @@ fn turn_elsewhere(state_dir: &Path, conversation: &str) -> bool {
 /// The call this program made is over. How many were made for the same pieces, when they are
 /// still not collected.
 pub fn call_back_ended(state_dir: &Path, conversation: &str) -> Option<u32> {
-    with_claim(state_dir, conversation, |claim| {
+    let tries = with_claim(state_dir, conversation, |claim| {
         let ended = claim.map(|c| Claim { calling: false, ..c });
         let tries = ended.as_ref().map(|c| c.tries);
         (ended, tries)
     })
-    .flatten()
+    .flatten();
+    if open_tasks(state_dir, conversation).is_some() {
+        return tries;
+    }
+    let _ = std::fs::remove_file(file(&state_dir.join("workers"), conversation, "called"));
+    None
 }
 
 /// Let the planner of `conversation` be called back again for pieces that are still not
@@ -219,7 +251,7 @@ mod tests {
     use kael_testkit::scratch_dir::unique_scratch_dir;
 
     fn tasks(running: usize, ended: usize, noted_ms: u64) -> OpenTasks {
-        OpenTasks { running, ended, planner: "claude:claude-opus-5-5".into(), noted_ms, server: super::super::process_liveness::ProcLiveness.me() }
+        OpenTasks { running, ended, planner: "claude:claude-opus-5-5".into(), noted_ms, server: super::super::process_liveness::ProcLiveness.me(), cut_off: false }
     }
 
     #[test]
@@ -312,10 +344,31 @@ mod tests {
         let state = unique_scratch_dir("tasks", "reopened");
         let two = tasks(0, 2, 5);
         note(&state.join("workers"), "a", &two);
-        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, tries: 1, again: false };
+        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, planner: String::new(), ended: 2, tries: 1, again: false };
         with_claim(&state, "a", |_| (Some(before), ()));
         assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
         assert_eq!(call_back_ended(&state, "a"), Some(2));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_collecting_turn_that_kael_was_closed_in_goes_on_when_it_is_open_again() {
+        let state = unique_scratch_dir("tasks", "cut-off");
+        let workers = state.join("workers");
+        note(&workers, "a", &tasks(0, 2, 5));
+        assert_eq!(take_call_back(&state, "a", &tasks(0, 2, 5)), Taken::Yes);
+        note(&workers, "a", &tasks(0, 0, 9));
+        note_cut_off(&state, "a");
+        assert_eq!(open_tasks(&state, "a"), None, "the call is still being made");
+        with_claim(&state, "a", |claim| (claim.map(|c| Claim { pid: u32::MAX - 7, start: Some(1), ..c }), ()));
+        note_cut_off(&state, "a");
+        let again = open_tasks(&state, "a").unwrap();
+        assert!(again.cut_off && again.ready() && again.planner == "claude:claude-opus-5-5" && again.ended == 2);
+        assert_eq!(take_call_back(&state, "a", &again), Taken::Yes);
+        note(&workers, "a", &tasks(0, 0, 9));
+        assert_eq!(call_back_ended(&state, "a"), None);
+        note_cut_off(&state, "a");
+        assert_eq!(open_tasks(&state, "a"), None, "it is done");
         let _ = std::fs::remove_dir_all(&state);
     }
 

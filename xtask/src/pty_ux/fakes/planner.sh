@@ -28,6 +28,13 @@ case "$2" in
     ;;
   collect)
     call tools/call '{"name":"wait","arguments":{}}'
+    # The scenario leaves Kael here, with the results handed over and nothing done with them.
+    if [ -s "$FAKE_PIDS/planner-slow" ]; then
+      : > "$FAKE_PIDS/planner-slow"
+      echo there > "$FAKE_PIDS/planner-waits"
+      sleep 30
+      exit 0
+    fi
     # Work kept by a server that is gone is merged by hand.
     for worker in $(printf '%s' "$reply" | sed -n '/their changes are kept/s/\\n- /\n- /gp' | sed -n 's/^- \(w[^:"]*\).*/\1/p'); do
       call tools/call "{\"name\":\"show_diff\",\"arguments\":{\"worker_id\":\"$worker\"}}"

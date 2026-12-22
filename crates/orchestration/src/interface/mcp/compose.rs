@@ -106,14 +106,12 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
     if let Some(state) = &state {
         remove_stale_delegate_configs(state, &config_owner_alive, std::time::SystemTime::now());
         let on = daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
-        if on || call_back {
-            let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
-            let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
-            let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
-            let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello).await };
-            if let Some(linked) = linked {
-                return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
-            }
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
+        let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
+        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
+        let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello).await };
+        if let Some(linked) = linked {
+            return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
         }
     }
     let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, look_again: false }), conversation, cell: OnceCell::new(), policy_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });

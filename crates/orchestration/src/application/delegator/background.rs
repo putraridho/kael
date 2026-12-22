@@ -135,7 +135,7 @@ impl Delegator {
         let (Some(records), Some(conversation)) = (&self.records, &self.conversation) else { return };
         let _one_at_a_time = lock(&self.noting);
         let TaskCounts { running, uncollected } = self.task_counts();
-        records.note_tasks(conversation, &OpenTasks { running, ended: uncollected, planner: lock(&self.planner).clone(), noted_ms: (self.now)(), server: self.owner.clone() });
+        records.note_tasks(conversation, &OpenTasks { running, ended: uncollected, planner: lock(&self.planner).clone(), noted_ms: (self.now)(), server: self.owner.clone(), cut_off: false });
     }
 
     /// Wait for background tasks (`ids`, or every one not yet collected) to end, at most

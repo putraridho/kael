@@ -29,13 +29,12 @@ async fn reach(state: &Path, hello: &Hello) -> Option<Linked> {
     knock(read_address(state, &hello.env).filter(|a| a.version == VERSION)?, hello).await
 }
 
-/// Reach the daemon that still holds the tasks of `hello`'s conversation, when that is
-/// another than the one its environment names: the settings, the keys, the version or the
-/// client that starts this server changed since the workers did.
+/// Reach the daemon that still holds the tasks of `hello`'s conversation. It can be another
+/// than the one its environment names: the settings, the keys, the version or the client that
+/// starts this server changed since the workers did, or the daemon is off by now.
 pub(super) async fn reach_holder(state: &Path, hello: &Hello) -> Option<Linked> {
     let open = worker_tasks_file::open_tasks(state, hello.conversation.as_deref()?)?;
-    let holder = address_of(state, open.server.pid).filter(|a| a.env != hello.env || a.version != VERSION)?;
-    knock(holder, hello).await
+    knock(address_of(state, open.server.pid)?, hello).await
 }
 
 /// Connect to the daemon at `address` and say `hello` with its token.

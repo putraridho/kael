@@ -9,6 +9,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(what_waits_for_the_next_message_survives_collecting_the_workers),
     scenario!(a_compacted_conversation_still_collects_its_workers),
     scenario!(workers_that_end_right_after_compacting_are_collected_with_the_summary),
+    scenario!(closing_kael_while_it_collects_goes_on_when_it_is_open_again),
+    scenario!(workers_are_collected_after_the_daemon_was_switched_off),
     scenario!(with_the_daemon_off_the_planner_is_never_told_to_leave_its_workers),
     scenario!(two_terminals_on_one_conversation_collect_the_workers_once),
     scenario!(workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed),
@@ -319,5 +321,69 @@ fn with_the_daemon_off_the_planner_is_never_told_to_leave_its_workers(w: &World)
     if sent.contains("Kael starts your next turn") || told.contains("Kael starts your next turn") || !in_repo(w, "one.txt") {
         fail!("without the daemon the planner waits for its workers in its own turn:\n{sent}\n{told}");
     }
+    quit_with_ctrl_d(&mut p)
+}
+
+/// Hand out, and leave Kael with `leave` when the planner has its workers' results and has done
+/// nothing with them; then open it again.
+fn left_while_collecting(w: &World, leave: impl Fn(&mut Pty) -> R) -> R {
+    let env = || Some(w.env(&[("JEV_AUTO_MERGE", Some("off"))]));
+    let mut p = Pty::start(w, &[&w.repo], "workers-closed", env(), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    if !wait_until(&mut p, |_| exists(&path_in(&w.pids, "planner-waits")), 30)? {
+        fail!("the planner never got the results:\n{}", p.screen_tail());
+    }
+    leave(&mut p)?;
+    let mut p = Pty::start(w, &[&w.repo, "-c"], "workers-reopened", env(), 100, 30)?;
+    p.expect("Kael was closed while it collected your workers' work. It goes on with that now.", 20, "what goes on")?;
+    p.expect("FAKE COLLECTED", 30, "the work collected after all")?;
+    if !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
+        fail!("both pieces should be merged:\n{}\n{}", read(&path_in(&w.pids, "planner-collect.jsonl"))?, p.screen_tail());
+    }
+    if p.printed().contains("ask again") || !read(&path_in(&w.pids, "collect-prompt.txt"))?.contains("Kael was closed during an earlier turn") {
+        fail!("Kael goes on by itself, and its planner knows why:\n{}", p.screen_tail());
+    }
+    p.settle(1.5)?;
+    if p.printed().matches("It goes on with that now").count() != 1 {
+        fail!("it goes on once:\n{}", p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn closing_kael_while_it_collects_goes_on_when_it_is_open_again(w: &World) -> R {
+    w.add_planner()?;
+    left_while_collecting(w, |p| {
+        p.send("/exit\r")?;
+        p.expect("It goes on when you open this conversation again", 15, "what becomes of the workers' work")?;
+        p.wait_exit(10)?;
+        Ok(())
+    })?;
+    for file in ["one.txt", "two.txt"] {
+        std::fs::remove_file(path_in(&w.repo, file))?;
+    }
+    for left in ["go-one", "go-two", "planner-waits"] {
+        std::fs::remove_file(path_in(&w.pids, left))?;
+    }
+    left_while_collecting(w, |p| {
+        p.kill();
+        Ok(())
+    })
+}
+
+fn workers_are_collected_after_the_daemon_was_switched_off(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-off")?;
+    prompt_ready(&mut p, 15)?;
+    hand_out(&mut p)?;
+    p.send("\x04")?;
+    p.expect("2 workers are still working. Kael collects the work when you open this conversation again: kael -c", 10, "what becomes of them")?;
+    p.wait_exit(10)?;
+    let mut p = Pty::start(w, &[&w.repo, "-c"], "workers-off-back", Some(w.env(&[("JEV_DELEGATE_DAEMON", Some("off"))])), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    both_finish(&mut p, w)?;
     quit_with_ctrl_d(&mut p)
 }

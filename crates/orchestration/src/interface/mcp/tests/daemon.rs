@@ -328,7 +328,7 @@ async fn a_conversation_whose_settings_changed_still_collects_its_work_but_start
     let nothing_to_start = || Err(std::io::Error::other("no daemon to start"));
     assert!(proxy::connect(&state, &other, nothing_to_start).await.is_none(), "nothing says that this daemon holds its work");
 
-    let holds = |running| crate::domain::open_tasks::OpenTasks { running, ended: 1, planner: String::new(), noted_ms: 1, server: crate::domain::worker::Owner { pid: std::process::id(), start: None } };
+    let holds = |running| crate::domain::open_tasks::OpenTasks { running, ended: 1, planner: String::new(), noted_ms: 1, server: crate::domain::worker::Owner { pid: std::process::id(), start: None }, cut_off: false };
     let store = crate::infrastructure::worker_file::Store { dir: state.join("workers") };
     crate::application::ports::Records::note_tasks(&store, "c1", &holds(0));
     crate::application::ports::Records::note_tasks(&store, "c2", &holds(0));
