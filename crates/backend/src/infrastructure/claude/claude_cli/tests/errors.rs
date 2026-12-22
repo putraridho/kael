@@ -4,7 +4,7 @@ use super::*;
 fn oathbreaker_tool_count_rejection_skips_the_provider_for_the_turn() {
     let oathbreaker = ClaudeBackend { provider: ProviderId::Oathbreaker, ..backend() };
     let message = "API Error: 400 Provide between 1 and 128 function tools.";
-    assert_eq!(oathbreaker.classify_error(message), ErrorKind::Unsupported);
+    assert_eq!(oathbreaker.classify_error(message), ErrorKind::Denied);
 
     let claude = backend();
     assert_eq!(claude.classify_error(message), ErrorKind::Other);
