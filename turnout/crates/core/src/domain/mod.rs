@@ -6,6 +6,7 @@ pub mod changelog;
 pub mod diff;
 pub mod elsewhere;
 pub mod palette;
+pub mod paths;
 pub mod session;
 pub mod team;
 pub mod transcript;
