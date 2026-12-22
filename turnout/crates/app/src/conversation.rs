@@ -1225,7 +1225,8 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
 }
 
 /// A line of the answer: code in the mono face on a chip, bold in the medium weight, and when
-/// `cursor` is set a caret block after the last word while the answer streams.
+/// `cursor` is set on the line the answer is still writing: its newest letters fade in. No caret
+/// block follows the words, since one hopping along a line many times a second reads as flicker.
 pub(crate) fn styled(line: &Line, cursor: bool) -> StyledText {
     styled_link(line, cursor, None)
 }
@@ -1240,7 +1241,7 @@ thread_local! {
 /// text colour, as a link under the pointer is.
 fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
     let hot = hot.and_then(|i| line.links.get(i)).map(|(r, _)| r.clone());
-    let mut text = line.text.clone();
+    let text = line.text.clone();
     // Marks can overlap (a link inside bold), so cut the text at every mark edge and give each
     // piece the styles of all the marks that cover it.
     let fade = if cursor && !crate::theme::still() {
@@ -1307,17 +1308,6 @@ fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
         if covered {
             highlights.push((piece, style));
         }
-    }
-    if cursor {
-        let start = text.len() + 1;
-        text.push_str("   ");
-        highlights.push((
-            start..text.len(),
-            HighlightStyle {
-                background_color: Some(Palette::text2().into()),
-                ..Default::default()
-            },
-        ));
     }
     let mono = line
         .marks

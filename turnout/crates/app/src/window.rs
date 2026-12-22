@@ -46,6 +46,10 @@ actions!(
     ]
 );
 
+/// How much of the conversation's height may fill below the view while an answer streams before
+/// the view goes down to it (see `crate::follow::Follow::step`).
+const HOLD_SHARE: f32 = 0.3;
+
 /// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
 /// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
 /// Shift-Enter belong to the composer).
@@ -716,7 +720,26 @@ impl Workspace {
         };
         // Keep the end in sight while the person follows it, whatever pushed it down.
         let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
-        match self.follow.step(f32::from(offset.y), f32::from(most), !still) {
+        // While an answer comes in, let 30% of the view fill below it before moving
+        // (see `crate::follow`); a card waiting on the person is followed at once.
+        let showing = self.reveal.is_some_and(|(turn, shown)| {
+            self.session
+                .turns
+                .get(turn)
+                .is_some_and(|t| shown < t.answer.len())
+        });
+        let streaming = (showing || self.session.turns.last().is_some_and(|t| t.running()))
+            && self.session.approval.is_none()
+            && self.session.questions.is_none();
+        let hold = if streaming {
+            f32::from(self.scroll.bounds().size.height) * HOLD_SHARE
+        } else {
+            0.0
+        };
+        match self
+            .follow
+            .step(f32::from(offset.y), f32::from(most), !still, hold)
+        {
             crate::follow::Move::Stay => {}
             crate::follow::Move::To(y) => {
                 self.scroll.set_offset(gpui::point(offset.x, px(y)));
