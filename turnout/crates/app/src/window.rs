@@ -24,6 +24,7 @@ use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
 use turnout_core::domain::transcript::{reveal_step, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
+use crate::drafts::Slot;
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 
@@ -190,9 +191,9 @@ pub struct Workspace {
     /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
     /// typed by its name.
     pub(crate) command_at: Option<usize>,
-    /// Unsent drafts of the other saved sessions, by session key: switching back brings its
-    /// draft back.
-    pub(crate) drafts: HashMap<String, String>,
+    /// Unsent drafts of the sessions that aren't open, a new session's too: switching back
+    /// brings its draft back.
+    pub(crate) drafts: crate::drafts::Drafts,
     /// The title while it's being renamed, and its listener.
     pub(crate) title_edit: Option<(Entity<TextArea>, gpui::Subscription)>,
     /// The title field takes a tag, not a new name.
@@ -385,7 +386,7 @@ impl Workspace {
             menu: None,
             commands_hidden: false,
             command_at: None,
-            drafts: HashMap::new(),
+            drafts: crate::drafts::Drafts::default(),
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
@@ -484,19 +485,12 @@ impl Workspace {
                 turns,
                 context,
             } => {
-                // Each saved session keeps its own unsent draft; a new one starts empty.
-                let restore = key
-                    .as_ref()
-                    .and_then(|k| self.drafts.remove(k))
-                    .unwrap_or_default();
-                let left = self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
-                if let Some(old) = self.session.key.clone() {
-                    if left.trim().is_empty() {
-                        self.drafts.remove(&old);
-                    } else {
-                        self.drafts.insert(old, left);
-                    }
-                }
+                // Each session keeps its own unsent draft, a new one's by its folder.
+                let from = Slot::of(self.session.key.as_deref(), &self.session.folder);
+                let to = Slot::of(key.as_deref(), &folder);
+                let left = self.composer.update(cx, |a, cx| a.swap_draft("", cx));
+                let restore = self.drafts.switch(from, left, &to);
+                self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
                 let keep = std::mem::take(&mut self.session);
                 self.open_pictures.clear();
                 self.session = Session::reopened(key, title, folder, turns, context);
