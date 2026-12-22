@@ -74,7 +74,7 @@ impl Drop for Reservation<'_> {
             s.cancelled = true;
             s.path.take()
         };
-        let (worktrees, records, gate, id) = (d.worktrees.clone(), d.records.clone(), d.gate.clone(), self.id.clone());
+        let (worktrees, records, pilot, gate, id) = (d.worktrees.clone(), d.records.clone(), d.pilot.clone(), d.gate.clone(), self.id.clone());
         std::thread::spawn(move || {
             let _turn = gate.blocking_lock();
             if let Some(path) = path {
@@ -82,6 +82,9 @@ impl Drop for Reservation<'_> {
             }
             if let Some(records) = records {
                 records.remove(&id);
+            }
+            if let Some(pilot) = pilot {
+                pilot.finish(&id);
             }
         });
     }

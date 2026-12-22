@@ -64,19 +64,32 @@ impl Acp {
 }
 
 impl Acp {
-    /// A call to a tool of an MCP server this session mounted (the delegate tool), named
-    /// `mcp__<server>__<tool>` as Claude and Codex name it, so the approver and its rules judge
-    /// it the same whichever agent plans. ACP leaves an MCP tool's spelling to the agent, so the
-    /// usual ones are read: `mcp__kael__delegate`, `kael__delegate`, `kael/delegate`,
-    /// `kael.delegate`, `kael:delegate`, `mcp_kael_delegate` and `delegate (kael MCP Server)`.
+    /// A call to a tool of an MCP server this session mounted (the delegate or mailbox server),
+    /// named `mcp__<server>__<tool>` as Claude and Codex name it, so the approver and its rules
+    /// judge it the same whichever agent runs. ACP leaves an MCP tool's spelling to the agent, so
+    /// both name/title spellings (`mcp__kael__delegate`, `kael__delegate`, `kael/delegate`,
+    /// `kael.delegate`, `kael:delegate`, `mcp_kael_delegate`, `delegate (kael MCP Server)`) and
+    /// Antigravity's `call_mcp_tool` raw input (`ServerName` + `ToolName`) are recognized when
+    /// the server is one this session mounted.
     fn attached_tool_name(&self, call: &Value) -> Option<String> {
         if self.mcp_refused.is_some() {
             return None;
         }
-        let servers = self.mcp_servers.iter().filter_map(|m| m["name"].as_str());
+        let servers: Vec<&str> = self.mcp_servers.iter().filter_map(|m| m["name"].as_str()).collect();
         let names = [call["name"].as_str(), call["title"].as_str()];
-        servers.into_iter().find_map(|server| names.iter().flatten().find_map(|n| mcp_tool_of(n.trim(), server)).map(|tool| format!("mcp__{server}__{tool}")))
+        if let Some(named) = servers
+            .iter()
+            .find_map(|server| names.iter().flatten().find_map(|n| mcp_tool_of(n.trim(), server)).map(|tool| format!("mcp__{server}__{tool}")))
+        {
+            return Some(named);
+        }
+        let (server, tool) = super::tool_row::connected_tool(&call["rawInput"])?;
+        (servers.contains(&server) && is_mcp_tool_name(tool)).then(|| format!("mcp__{server}__{tool}"))
     }
+}
+
+fn is_mcp_tool_name(tool: &str) -> bool {
+    !tool.is_empty() && tool.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
 /// The tool `name` calls on `server`, in any of the spellings [`Acp::attached_tool_name`] reads.
@@ -87,7 +100,7 @@ fn mcp_tool_of<'a>(name: &'a str, server: &str) -> Option<&'a str> {
         let rest = rest.strip_prefix(server)?;
         ["__", "/", ".", ":", "_"].iter().find_map(|sep| rest.strip_prefix(sep))
     };
-    suffixed.or_else(prefixed).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+    suffixed.or_else(prefixed).filter(|t| is_mcp_tool_name(t))
 }
 
 /// An Antigravity tool's name as the approval rules see it. A name like Claude Code's own

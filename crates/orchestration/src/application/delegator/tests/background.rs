@@ -119,3 +119,57 @@ async fn a_detached_wait_dropped_while_it_lands_finishes_landing() {
     assert!(!wt.removed.lock().unwrap().is_empty(), "the landed worker was cleaned up as after any auto-merge");
     assert!(d.wait(None, None, false).await.unwrap().contains("every task has been collected"));
 }
+
+/// A test runner that sleeps `delay` and records how many runs overlapped at once.
+struct SlowChecks {
+    delay: Duration,
+    in_flight: Arc<InFlight>,
+    ran: Arc<AtomicUsize>,
+}
+
+impl Checks for SlowChecks {
+    fn test_command(&self, _dir: &Path) -> Option<String> {
+        Some("npm test".into())
+    }
+    fn run(&self, _dir: &Path, _command: &str, _stop: &dyn Fn() -> bool) -> CheckRun {
+        let _guard = self.in_flight.enter();
+        self.ran.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        CheckRun::Passed
+    }
+}
+
+#[tokio::test]
+async fn parallel_workers_run_their_tests_one_at_a_time() {
+    let in_flight = Arc::new(InFlight::default());
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut r = rig(&[Claude, Codex, Gemini], TaskType::Feature);
+    r.d = r.d.with_checks(Box::new(SlowChecks { delay: Duration::from_millis(120), in_flight: in_flight.clone(), ran: ran.clone() }));
+    let d = Arc::new(r.d);
+    let _ = (d.start(brief("one")), d.start(brief("two")), d.start(brief("three")));
+    let text = d.wait(None, None, false).await.unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 3, "every worker's tests ran");
+    assert_eq!(in_flight.peak(), 1, "test suites never overlapped across parallel workers");
+    assert_eq!(text.matches("done, auto-merged").count(), 3, "{text}");
+}
+
+#[tokio::test]
+async fn delegators_sharing_a_verify_gate_run_their_tests_one_at_a_time() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let in_flight = Arc::new(InFlight::default());
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut a = rig(&[Claude], TaskType::Feature);
+    a.d = a
+        .d
+        .with_verify_gate(gate.clone())
+        .with_checks(Box::new(SlowChecks { delay: Duration::from_millis(120), in_flight: in_flight.clone(), ran: ran.clone() }));
+    let mut b = rig(&[Codex], TaskType::Feature);
+    b.d = b
+        .d
+        .with_verify_gate(gate)
+        .with_checks(Box::new(SlowChecks { delay: Duration::from_millis(120), in_flight: in_flight.clone(), ran: ran.clone() }));
+    let (res_a, res_b) = tokio::join!(a.d.delegate(brief("one")), b.d.delegate(brief("two")));
+    assert!(res_a.ok && res_b.ok);
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+    assert_eq!(in_flight.peak(), 1, "shared verify gate serialized tests across conversations");
+}

@@ -108,3 +108,35 @@ fn another_tool_shows_what_the_model_passed_and_nothing_else() {
     }
     assert!(req.summary.contains("/p/notes.md") && req.summary.contains("hello"), "{}", req.summary);
 }
+
+#[test]
+fn antigravitys_call_mcp_tool_for_an_attached_server_uses_its_canonical_name() {
+    let mut acp = Acp::default();
+    acp.attach_mcp(&crate::McpAttachment {
+        name: "kael-mail".into(),
+        command: std::path::PathBuf::from("/bin/kael-delegate-mcp"),
+        args: vec![],
+        config_path: std::path::PathBuf::new(),
+    });
+    setup(&mut acp, Mode::Auto, None);
+    let mut ev = permission();
+    ev["params"]["toolCall"] = json!({
+        "toolCallId": "m1",
+        "name": "call_mcp_tool",
+        "kind": "other",
+        "rawInput": {"ServerName": "kael-mail", "ToolName": "peers", "Arguments": {}}
+    });
+    let events = acp.parse(&ev);
+    let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+    assert_eq!(req.tool, "mcp__kael-mail__peers");
+
+    ev["params"]["toolCall"] = json!({
+        "toolCallId": "m2",
+        "name": "call_mcp_tool",
+        "kind": "other",
+        "rawInput": {"ServerName": "linear", "ToolName": "list_issues", "Arguments": {}}
+    });
+    let events = acp.parse(&ev);
+    let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+    assert_eq!(req.tool, "call_mcp_tool", "unattached MCP servers stay generic");
+}
