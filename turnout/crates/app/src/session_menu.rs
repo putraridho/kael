@@ -196,12 +196,13 @@ impl Workspace {
             .child(divider())
             .child(self.compact_row(t, cx))
             .child(
-                MenuRow::new("session-reasoning", "Show the model's reasoning")
+                MenuRow::new("session-reasoning", "Open the model's reasoning")
                     .lead(lead(Icon::Brain))
                     .toggle(self.session.reasoning)
                     .render(t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session.reasoning = !this.session.reasoning;
+                        this.flipped_reasoning.clear();
                         this.menu = Some(Menu::Session);
                         this.keep_steer();
                         cx.notify();

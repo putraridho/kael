@@ -359,29 +359,10 @@ impl Workspace {
                 ),
         );
 
-        // What the model reasoned, when that's asked for.
-        if self.session.reasoning && !turn.reasoning.is_empty() {
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.len(4.0))
-                    .pl(t.len(12.0))
-                    .border_l_2()
-                    .border_color(Palette::line())
-                    .text_size(t.small())
-                    .text_color(Palette::muted())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(t.len(6.0))
-                            .text_color(Palette::text2())
-                            .child(Icon::Brain.view(t.icon(), Palette::text2()))
-                            .child("Reasoning"),
-                    )
-                    .child(turn.reasoning.clone()),
-            );
+        // What the model reasoned: one line while it thinks, a closed block once it answers.
+        if !turn.reasoning.trim().is_empty() {
+            let thinking = running && turn.answer.is_empty();
+            col = col.child(self.reasoning_block(index, &turn.reasoning, thinking, t, cx));
         }
 
         // Steps.
@@ -520,6 +501,100 @@ impl Workspace {
                             cx.notify();
                         })),
                 )
+            })
+    }
+
+    /// The model's reasoning for turn `index`, as Claude's own app shows it: a row that says
+    /// "Thinking" and the thought it's on while the model thinks, or "Reasoning" and where it
+    /// started once it answered. A click opens the whole text, and another closes it. It starts
+    /// open only when "Open the model's reasoning" is on for the session.
+    fn reasoning_block(
+        &self,
+        index: usize,
+        reasoning: &str,
+        thinking: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.session.reasoning != self.flipped_reasoning.contains(&index);
+        let head = div()
+            .id(("reasoning", index))
+            .flex()
+            .items_center()
+            .gap(t.len(6.0))
+            .min_w_0()
+            .cursor_pointer()
+            .text_color(Palette::text2())
+            .hover(|s| s.text_color(Palette::text()))
+            .tooltip(crate::tooltip::text(if open {
+                "Hide the reasoning"
+            } else {
+                "Show the reasoning"
+            }))
+            .child(
+                if open { Icon::ChevronDown } else { Icon::ChevronRight }
+                    .view(t.icon(), Palette::muted()),
+            )
+            .child(Icon::Brain.view(t.icon(), Palette::text2()))
+            .child(
+                div()
+                    .flex_none()
+                    .child(if thinking { "Thinking" } else { "Reasoning" }),
+            )
+            .when(!open, |d| {
+                let gist = crate::reasoning::gist(reasoning, thinking);
+                d.when(!gist.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(Palette::muted())
+                            .child(gist),
+                    )
+                })
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.flipped_reasoning.remove(&index) {
+                    this.flipped_reasoning.insert(index);
+                }
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.len(6.0))
+            .min_w_0()
+            .text_size(t.small())
+            .child(head)
+            .when(open, |d| {
+                let mut body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.len(8.0))
+                    .ml(t.len(6.0))
+                    .pl(t.len(12.0))
+                    .border_l_2()
+                    .border_color(Palette::line())
+                    .text_color(Palette::muted());
+                for (title, text) in crate::reasoning::paragraphs(reasoning) {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .when_some(title, |d, title| {
+                                d.child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Palette::text2())
+                                        .child(title),
+                                )
+                            })
+                            .when(!text.is_empty(), |d| d.child(text)),
+                    );
+                }
+                d.child(body)
             })
     }
 
