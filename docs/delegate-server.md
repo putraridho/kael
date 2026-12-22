@@ -15,7 +15,7 @@ It speaks MCP over stdio: newline-delimited JSON-RPC 2.0, one message per line, 
 nothing else on stdout.
 
 ```
-kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>]
+kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] [--call-back]
 ```
 
 | Option | What it does |
@@ -24,6 +24,7 @@ kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provi
 | `--planner` | The planner's own `provider:model`, written beside each worker in the orchestration log. |
 | `--avoid` | Models no worker may use, comma separated (`codex:gpt-5,grok:grok-4`). |
 | `--conversation` | The conversation the workers belong to: `/agents` and the side panel of that conversation list them, and no other does. |
+| `--call-back` | The client starts the planner's next turn itself once every worker has ended. `delegate` and `wait` then tell the planner to end its turn, and `wait` reports what ended without waiting. Only through the daemon (see [Settings](#settings)); without it the option changes nothing. |
 
 The handshake is instant: providers are looked at on the first call that needs them. A client that takes the usual `mcpServers` entry can attach it like this:
 
@@ -41,7 +42,7 @@ decides whether it asks you before each tool call.
 | --- | --- | --- |
 | `list_models` | none | The models Kael can pick a worker from now (logged in, not cooling down, plan not spent, billing allowed), with each plan's usage and how many workers it runs. For information only: the planner cannot choose from it. |
 | `delegate` | `brief` (required), `files`, `read_only`, `review`, `part`, `effort` | Starts one worker on the brief and returns its task id at once; the worker runs in the background. |
-| `wait` | `task_ids`, `timeout_seconds`, `any` | Collects workers that ended, with each one's result. An editing worker's changes are merged here, never while the planner works. |
+| `wait` | `task_ids`, `timeout_seconds`, `any` | Waits for workers to end (not with `--call-back`) and collects those that did, with each one's result. An editing worker's changes are merged here, never while the planner works. |
 | `show_diff` | `worker_id` (required), `file`, `offset` | Pages a worker's diff, about 20,000 characters a page, whole or one file. |
 | `merge` | `worker_id` (required), `files` | Applies a worker's diff to the working tree, only files whose diff was shown in full. |
 | `discard` | `worker_id` (required) | Throws a worker's worktree and diff away. |

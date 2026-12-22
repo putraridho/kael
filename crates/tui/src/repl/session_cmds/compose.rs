@@ -12,7 +12,8 @@ impl Repl {
     /// `text` with the waiting notes in front of it.
     pub(in crate::repl) fn with_carry(&self, text: &str) -> String {
         let memory = if self.log.is_empty() { self.memory_note() } else { None };
-        let notes: Vec<&str> = memory.iter().chain(self.carry.iter()).map(String::as_str).collect();
+        let busy = self.running_workers_note();
+        let notes: Vec<&str> = memory.iter().chain(self.carry.iter()).chain(busy.iter()).map(String::as_str).collect();
         if notes.is_empty() {
             return text.to_string();
         }

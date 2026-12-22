@@ -149,9 +149,11 @@ async fn the_next_planner_of_a_conversation_brings_its_own_planner_and_avoided_m
     talk(&state, Some("c1"), &[rpc(1, "ping", json!({}))]).await;
     let next = Hello { planner: "codex:gpt-6".into(), avoid: vec!["codex:gpt-6".into()], ..hello(Some("c1")) };
     talk_as(&state, &next, &[rpc(1, "ping", json!({}))]).await;
+    let mail_tools = Hello { planner: String::new(), avoid: vec![], worker: Some("w1".into()), ..hello(Some("c1")) };
+    talk_as(&state, &mail_tools, &[rpc(1, "ping", json!({}))]).await;
     let made = made.lock().unwrap();
     assert_eq!(made.len(), 1);
-    assert_eq!(*made[0].1.renewed.lock().unwrap(), vec!["codex:gpt-6".to_string()], "the first planner made it, the second renewed it");
+    assert_eq!(*made[0].1.renewed.lock().unwrap(), vec!["codex:gpt-6".to_string()], "the first planner made it, the second renewed it, and a worker's messaging tools changed nothing");
 }
 
 #[tokio::test]

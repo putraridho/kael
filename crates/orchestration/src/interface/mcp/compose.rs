@@ -34,13 +34,16 @@ pub(super) struct Args {
     pub(super) avoid: HashSet<(ProviderId, String)>,
     /// The conversation the planner belongs to (its saved session's key).
     pub(super) conversation: Option<String>,
+    /// Kael calls the planner back when its workers have ended. Holds only through the daemon:
+    /// workers that run in this process end with the planner's turn.
+    pub(super) call_back: bool,
     /// Be the daemon that hosts every planner's workers.
     pub(super) daemon: bool,
     /// Serve only the messaging tools, as this worker.
     pub(super) worker: Option<String>,
 }
 
-const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] [--worker <id>] | delegate_mcp --daemon";
+const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--conversation <key>] [--call-back] [--worker <id>] | delegate_mcp --daemon";
 
 /// `--dir`, `--planner`, `--avoid` and `--conversation` from the command line.
 pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args> {
@@ -50,6 +53,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
         match a.as_str() {
             "--dir" => parsed.dir = Some(PathBuf::from(it.next().context("--dir needs a value")?)),
             "--planner" => parsed.planner = it.next().context("--planner needs a value")?,
+            "--call-back" => parsed.call_back = true,
             "--daemon" => parsed.daemon = true,
             "--worker" => parsed.worker = Some(it.next().context("--worker needs a value")?).filter(|s| !s.is_empty()),
             "--conversation" => parsed.conversation = Some(it.next().context("--conversation needs a value")?).filter(|s| !s.is_empty()),
@@ -67,7 +71,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
 
 /// Whether planners go through the daemon: unless `JEV_DELEGATE_DAEMON` says off (`0`,
 /// `off`, `false`, `no`).
-pub(super) fn daemon_on(setting: Option<&str>) -> bool {
+pub fn daemon_on(setting: Option<&str>) -> bool {
     super::lazy_delegator::auto_merge_on(setting)
 }
 
@@ -88,7 +92,7 @@ fn plan_of(hello: &Hello) -> Plan {
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
 /// state directory and the project.
 pub async fn run(policy_for: PolicyFor) -> Result<()> {
-    let Args { dir, planner, avoid, conversation, daemon, worker } = parse_args(std::env::args().skip(1))?;
+    let Args { dir, planner, avoid, conversation, call_back, daemon, worker } = parse_args(std::env::args().skip(1))?;
     let policy_for = Arc::new(policy_for);
     let state = log::state_dir();
     if daemon {
@@ -104,7 +108,7 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
         if daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref()) {
             let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
             let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
-            let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), ..Hello::default() };
+            let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
             if let Some(linked) = proxy::connect(state, &hello, || proxy::start_daemon(state)).await {
                 return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
             }
@@ -115,7 +119,7 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
         warm(&lazy);
     }
     let role = worker.map_or(Role::Planner, Role::Worker);
-    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy.clone(), mail: lazy, role }, Ending::FinishAll).await;
+    serve_lines(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), Server { api: lazy.clone(), mail: lazy, role, called_back: false }, Ending::FinishAll).await;
     Ok(())
 }
 

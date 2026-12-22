@@ -67,6 +67,14 @@ pub(super) fn carry_out(
             Action::Stop => {
                 let _ = stop_tx.send(());
             }
+            Action::StopWorkers => {
+                let (text, stopped) = super::call_back::stop(app, state_dir);
+                if stopped {
+                    super::say(screen, app, &text, style);
+                } else {
+                    super::report_problem(screen, app, &text, style);
+                }
+            }
             Action::Quit => {
                 next.exit = Some(0);
                 return next;

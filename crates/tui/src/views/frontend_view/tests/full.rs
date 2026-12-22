@@ -552,8 +552,8 @@ fn the_stop_menu_sits_over_the_screen_with_its_own_keys() {
     a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now());
     let (f, _) = render_full(&a, 140, 30, Instant::now(), OFF);
     let text = f.rows.join("\n");
-    assert!(text.contains("STOP") && text.contains("▸ stop everything") && text.contains("3 workers lose unsaved work"), "{text}");
-    assert!(text.contains("[esc] esc again stops everything") && !text.contains("[esc] close"), "{text}");
+    assert!(text.contains("STOP") && text.contains("▸ stop this turn") && text.contains("3 workers lose unfinished work"), "{text}");
+    assert!(text.contains("[esc] esc again stops the turn") && !text.contains("[esc] close"), "{text}");
     assert!(f.cursor.is_none());
 }
 

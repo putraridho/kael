@@ -180,6 +180,32 @@ impl Engine {
         self.orch_setup.as_ref().map(|s| s.gate).unwrap_or_default()
     }
 
+    /// The host calls a planner back when its workers have ended
+    /// ([`Engine::call_planner_back`]): planners end their turn instead of waiting for them.
+    pub fn set_calls_back(&mut self, on: bool) {
+        if let Some(setup) = self.orch_setup.as_mut() {
+            setup.call_back = on;
+        }
+    }
+
+    /// Whether a planner could be called back now: not in plan mode, where nothing may merge, nor
+    /// while routing is off or turns go to an uncensored model, which plan nothing.
+    pub fn can_call_back(&self) -> bool {
+        self.enabled && self.may_swarm() && self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some())
+    }
+
+    /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
+    /// started them, when that can still serve, else to another planner, and Jev is not asked.
+    /// Holds until [`Engine::planner_called`].
+    pub fn call_planner_back(&mut self, planner: &str) {
+        self.calling_back = Some(planner.to_string());
+    }
+
+    /// The turn that collects the workers' results is over.
+    pub fn planner_called(&mut self) {
+        self.calling_back = None;
+    }
+
     pub fn set_orchestrate(&mut self, on: bool) {
         self.orchestrate = on;
     }

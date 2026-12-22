@@ -7,9 +7,19 @@ use std::time::Duration;
 use super::outcome::Finished;
 use super::{lock, Delegator};
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
+use crate::domain::open_tasks::OpenTasks;
 
 /// What [`Delegator::wait`] says when nothing is left to collect.
 const NOTHING_TO_WAIT_FOR: &str = "no delegated tasks to wait for: every task has been collected";
+
+/// What a planner that waits is told to do about the tasks that still run.
+const WAIT_AGAIN: &str = "Call wait again to collect them.";
+/// The same for one that Kael calls back.
+const END_YOUR_TURN: &str = "Do not wait for them: tell the user in a line what is running, then end your turn. Kael starts your next turn \
+once every task has ended, and you collect the results then.";
+
+/// How often a running task looks whether the person stopped it.
+const STOP_LOOK: Duration = Duration::from_millis(300);
 
 /// A delegation running in the background ([`Delegator::start`]).
 pub(super) struct Task {
@@ -17,6 +27,8 @@ pub(super) struct Task {
     /// Turns `true` once `outcome` is set. A sender dropped before that means the task died.
     pub(super) done: tokio::sync::watch::Receiver<bool>,
     pub(super) outcome: Arc<Mutex<Option<Finished>>>,
+    /// Ends the run early, which takes its worktree with it.
+    pub(super) run: tokio::task::AbortHandle,
 }
 
 impl Task {
@@ -59,17 +71,50 @@ impl Delegator {
     /// keeps working meanwhile. The worker runs and is tested; nothing lands in the main tree
     /// until [`Delegator::wait`] collects it.
     pub fn start(self: &Arc<Self>, req: DelegateRequest) -> String {
+        self.stop_if_asked();
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let (tx, done) = tokio::sync::watch::channel(false);
         let outcome = Arc::new(Mutex::new(None));
-        lock(&self.tasks).insert(n, Task { started_ms: (self.now)(), done, outcome: outcome.clone() });
         let me = Arc::clone(self);
-        tokio::spawn(async move {
-            let finished = me.run(req).await;
-            *lock(&outcome) = Some(finished);
+        let left = outcome.clone();
+        let mut tasks = lock(&self.tasks);
+        let run = tokio::spawn(async move {
+            let finished = tokio::select! {
+                finished = me.run(req) => finished,
+                () = me.look_for_stop() => return,
+            };
+            *lock(&left) = Some(finished);
             let _ = tx.send(true);
+            me.note_tasks();
         });
+        tasks.insert(n, Task { started_ms: (self.now)(), done, outcome, run: run.abort_handle() });
+        drop(tasks);
+        self.note_tasks();
         task_id(n)
+    }
+
+    /// Ends once the person asked for everything to stop, which it then did.
+    async fn look_for_stop(&self) {
+        loop {
+            tokio::time::sleep(STOP_LOOK).await;
+            if self.stop_if_asked() {
+                return;
+            }
+        }
+    }
+
+    /// Stop every task when the person asked for it ([`crate::application::ports::Records::take_stop`]):
+    /// a running one ends and nothing of it is kept, and one that ended is not collected any
+    /// more, though its worker still takes a `merge` or a `discard`.
+    fn stop_if_asked(&self) -> bool {
+        let asked = matches!((&self.records, &self.conversation), (Some(records), Some(conversation)) if records.take_stop(conversation));
+        if asked {
+            for task in std::mem::take(&mut *lock(&self.tasks)).into_values() {
+                task.run.abort();
+            }
+            self.note_tasks();
+        }
+        asked
     }
 
     /// How many background tasks are still running, and how many ended and wait to be
@@ -80,13 +125,22 @@ impl Delegator {
         TaskCounts { running: tasks.len() - ended, uncollected: ended }
     }
 
+    /// Leave word of how many tasks run and how many wait to be collected
+    /// ([`crate::application::ports::Records::note_tasks`]).
+    fn note_tasks(&self) {
+        let (Some(records), Some(conversation)) = (&self.records, &self.conversation) else { return };
+        let _one_at_a_time = lock(&self.noting);
+        let TaskCounts { running, uncollected } = self.task_counts();
+        records.note_tasks(conversation, &OpenTasks { running, ended: uncollected, planner: lock(&self.planner).clone(), noted_ms: (self.now)(), server: self.owner.clone() });
+    }
+
     /// Wait for background tasks (`ids`, or every one not yet collected) to end, at most
     /// `timeout` when given, then land and report each that ended. When `any` is true, returns
     /// as soon as at least one wanted task has ended. Each task is collected once; the ones
     /// still running are listed.
     pub async fn wait(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
         match self.wait_for(ids, timeout, any).await? {
-            Some(wanted) => Ok(self.collect(wanted, timeout).await),
+            Some(wanted) => Ok(self.collect(wanted, timeout, WAIT_AGAIN).await),
             None => Ok(NOTHING_TO_WAIT_FOR.into()),
         }
     }
@@ -96,7 +150,19 @@ impl Delegator {
     /// are collected cannot stop a worker's patch halfway onto the main tree.
     pub async fn wait_detached(self: Arc<Self>, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<String, String> {
         let Some(wanted) = self.wait_for(ids, timeout, any).await? else { return Ok(NOTHING_TO_WAIT_FOR.into()) };
-        tokio::spawn(async move { self.collect(wanted, timeout).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
+        tokio::spawn(async move { self.collect(wanted, timeout, WAIT_AGAIN).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
+    }
+
+    /// Collect the tasks (`ids`, or every one not yet collected) that have ended and leave the
+    /// others running, as [`Self::wait_detached`] does for the caller that waited: what a
+    /// planner uses that ends its turn meanwhile and is called back.
+    pub async fn collect_ended(self: &Arc<Self>, ids: Option<Vec<String>>) -> Result<String, String> {
+        let wanted = self.wanted_tasks(ids)?;
+        if wanted.is_empty() {
+            return Ok(NOTHING_TO_WAIT_FOR.into());
+        }
+        let me = Arc::clone(self);
+        tokio::spawn(async move { me.collect(wanted, None, END_YOUR_TURN).await }).await.map_err(|e| format!("collecting the results failed: {e}"))
     }
 
     /// Wait as [`Self::wait`] says and take nothing: the tasks to collect, or `None` when
@@ -149,8 +215,9 @@ impl Delegator {
         Ok(Some(wanted))
     }
 
-    /// Take every ended task of `wanted` and report it, and say which still run.
-    async fn collect(&self, wanted: Vec<u64>, timeout: Option<Duration>) -> String {
+    /// Take every ended task of `wanted` and report it, and say which still run and what to do
+    /// about them (`meanwhile`).
+    async fn collect(&self, wanted: Vec<u64>, timeout: Option<Duration>, meanwhile: &str) -> String {
         let mut blocks: Vec<String> = Vec::new();
         let mut running: Vec<String> = Vec::new();
         for n in wanted {
@@ -176,8 +243,9 @@ impl Delegator {
         }
         if !running.is_empty() {
             let waited = timeout.map_or(String::new(), |t| format!(" after {}", kael_shared::domain::wording::human_duration(t.as_millis() as u64)));
-            blocks.push(format!("Still running{waited}: {}. Call wait again to collect them.", running.join(", ")));
+            blocks.push(format!("Still running{waited}: {}. {meanwhile}", running.join(", ")));
         }
+        self.note_tasks();
         if let Some(notice) = self.mail_notice().await {
             blocks.push(notice);
         }
@@ -186,6 +254,7 @@ impl Delegator {
 
     /// The task numbers `ids` names, each once, or every uncollected task when `None`.
     pub(super) fn wanted_tasks(&self, ids: Option<Vec<String>>) -> Result<Vec<u64>, String> {
+        self.stop_if_asked();
         let tasks = lock(&self.tasks);
         let Some(ids) = ids else { return Ok(tasks.keys().copied().collect()) };
         if ids.is_empty() {

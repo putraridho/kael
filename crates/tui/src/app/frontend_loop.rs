@@ -26,6 +26,7 @@ use crate::render::Style;
 
 mod actions;
 mod agents;
+mod call_back;
 mod signal;
 mod status;
 mod tty_io;
@@ -98,6 +99,7 @@ fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &st
     let (workers, collected) = worker_chips(state_dir, project, app.conversation.as_deref(), app.team_since_ms(), app.taken_up.as_ref());
     app.set_workers(workers, Instant::now());
     app.collected = collected;
+    call_back::read(app, state_dir);
     let running = app.worker_view.as_ref().is_some_and(|v| app.workers.iter().any(|w| w.id == v.id && w.running));
     if let (Some(view), Some(state)) = (app.worker_view.as_mut(), state_dir) {
         view.steps = kael_orchestration::infrastructure::worker_file::worker_steps(state, &view.id);
@@ -137,6 +139,8 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             return 1;
         }
     };
+    let mut repl = repl;
+    repl.engine.set_calls_back(true);
     let console = repl.console.clone();
     let project = repl.engine.dir().to_path_buf();
     let state_dir = repl.state_dir().map(std::path::Path::to_path_buf);
@@ -145,6 +149,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let tracked = lineedit::completion::tracked_files(&project);
     let mut app = App::new(project.clone(), History::load(opts.history.as_deref()), repl.engine.mode(), route_label(&repl), tracked);
     app.fullscreen = FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst);
+    app.workers_outlive_turns = kael_orchestration::interface::mcp::compose::daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
     app.opened_ms = kael_shared::infrastructure::jsonl_log::now_ms();
     app.motion = crate::render::motion::Motion::for_style(style);
     refresh(&mut app, &repl);
@@ -161,6 +166,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut idle: Option<(Repl, Stops)> = Some((repl, Stops(stop_rx)));
     let mut task: Option<JoinHandle<Done>> = None;
     let mut mode_picked_during_turn = false;
+    let mut calling_back = false;
     let mut tick = timer(term_env().tick(crate::render::motion::FRAME));
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
@@ -179,7 +185,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             repl.console.flush_notices();
             hooks = Some(repl.engine.hooks().clone());
             app.providers = provider_chips(repl);
-            app.conversation = repl.engine.conversation_key();
+            let conversation = repl.engine.conversation_key();
+            if let Some(text) = call_back::left_behind(&mut app, conversation.as_deref()) {
+                say(&mut screen, &mut app, &text, style);
+            }
+            app.conversation = conversation;
             if let Some(key) = app.conversation.clone().filter(|k| !app.has_taken_up(k)) {
                 let left = repl.engine.session_path().and_then(status::modified_ms);
                 app.take_up(&key, kael_shared::infrastructure::jsonl_log::now_ms(), left);
@@ -204,6 +214,21 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             if let Some((line, echo)) = next {
                 if let Some(started) = start(&mut idle, &line, echo, style, &mut screen, &mut app) {
                     task = Some(started);
+                }
+            } else if !app.quit_after_turn && app.waiting_since().is_none() {
+                let can = idle.as_ref().is_some_and(|(r, _)| r.engine.can_call_back());
+                match call_back::next(&mut app, state_dir.as_deref(), can) {
+                    call_back::Next::Nothing => {}
+                    call_back::Next::Held(ended) => {
+                        let text = call_back::held(ended, app.mode == kael_approval::domain::mode::Mode::Plan);
+                        say(&mut screen, &mut app, &text, style);
+                    },
+                    call_back::Next::Lost { ended } => say(&mut screen, &mut app, &call_back::lost(ended), style),
+                    call_back::Next::CallBack { planner, ended } => {
+                        say(&mut screen, &mut app, &call_back::collecting(ended), style);
+                        calling_back = true;
+                        task = turn::start_call_back(&mut idle, planner);
+                    }
                 }
             }
         }
@@ -316,10 +341,19 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         }
                         refresh(&mut app, &repl);
                         workers_read = None;
+                        call_back::read(&mut app, state_dir.as_deref());
                         let since = app.turn_started_ms.take();
-                        if app.orchestrate {
+                        let turn_ran = since.is_some();
+                        if !std::mem::take(&mut calling_back) && turn_ran {
+                            call_back::person_had_a_turn(&app, state_dir.as_deref());
+                        }
+                        if turn_ran {
+                            after.extend(call_back::left_running(&mut app).map(|text| Action::Print(said(&text, style))));
+                        }
+                        let elapsed = app.last_turn.as_ref().map_or(0, |t| t.elapsed_ms);
+                        if let Some(team) = since.and_then(|began| call_back::team_done(&mut app, began, elapsed)) {
                             let width = if app.fullscreen { crate::views::frontend_view::chat_width(width()) } else { width() };
-                            after.extend(team_done_text(&app, since, &project, width, style).map(Action::Print));
+                            after.extend(team_done_text(&app, team, &project, width, style).map(Action::Print));
                         }
                         let answer = repl.engine.last_answer();
                         if answer != answer_seen.as_deref() {
@@ -383,6 +417,16 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     }
     code
+}
+
+/// A line of Kael's own about the workers, as the chat shows it.
+fn said(text: &str, style: Style) -> String {
+    crate::render::notice::notice(crate::render::notice::Notice::NeedsYou, text, style)
+}
+
+/// [`said`], shown at once.
+fn say(screen: &mut Screen<std::io::Stdout>, app: &mut App, text: &str, style: Style) {
+    tty_io::show(screen, app, &said(text, style), style);
 }
 
 /// A problem the person must not miss (a keybinding line, the clipboard, a cut paste, a link

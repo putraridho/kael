@@ -68,6 +68,29 @@ impl Repl {
         }
     }
 
+    /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
+    /// goes back to `planner` (`provider:model`), with nothing of the person's in it.
+    pub async fn collect_workers(&mut self, planner: &str, io: &mut Io<'_>) -> Flow {
+        self.engine.call_planner_back(planner);
+        let flow = self.run_recorded(COLLECT_PROMPT, "workers finished", io).await;
+        self.engine.planner_called();
+        flow
+    }
+
+    /// What a model is told while workers still run on an earlier request, so it neither does
+    /// their work again nor waits for them; `None` when none do.
+    pub(in crate::repl) fn running_workers_note(&self) -> Option<String> {
+        let (open, _) = self.open_workers();
+        let parts: Vec<String> = open.iter().filter(|w| w.state.live()).map(|w| format!("- {}", if w.part.title.is_empty() { &w.model } else { &w.part.title })).collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "Workers are still busy with these pieces of an earlier request, in worktrees of their own; Kael merges them when they are done. \
+                 Do not do them again and do not wait for them:\n{}",
+                parts.join("\n")
+            )
+        })
+    }
+
     /// Add a finished turn to the session's log.
     fn record(&mut self, prompt: &str, report: &TurnReport, elapsed: Duration) {
         let record = report.log_record(prompt, elapsed.as_millis() as u64, self.now());
@@ -141,6 +164,12 @@ impl Repl {
         }
     }
 }
+
+/// What a planner that is called back is asked.
+const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
+is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
+workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
+was done.";
 
 /// A turn at least this long rings the bell when it ends, so the person can look away.
 const BELL_AFTER: Duration = Duration::from_secs(15);

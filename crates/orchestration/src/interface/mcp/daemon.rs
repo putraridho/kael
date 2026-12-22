@@ -77,6 +77,9 @@ pub(super) struct Hello {
     /// The worker this connection is the messaging tools of; none for the planner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) worker: Option<String>,
+    /// Kael calls the planner back when its workers have ended ([`Server::called_back`]).
+    #[serde(default)]
+    pub(super) called_back: bool,
 }
 
 impl Hello {
@@ -155,14 +158,17 @@ impl Host {
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
-    /// use, and given each later planner's plan), else a new one.
+    /// use, and given each later planner's plan; a worker's messaging tools connect here too
+    /// and bring none), else a new one.
     fn hosted(&self, hello: &Hello) -> Arc<dyn Hosted> {
         match &hello.conversation {
             Some(conversation) => {
                 let key = (hello.dir.clone(), conversation.clone());
                 let mut all = lock(&self.by_conversation);
                 if let Some(known) = all.get(&key) {
-                    known.renew(hello);
+                    if hello.role() == Role::Planner {
+                        known.renew(hello);
+                    }
                     return known.clone();
                 }
                 all.entry(key).or_insert_with(|| (self.make)(hello)).clone()
@@ -205,7 +211,7 @@ impl Host {
             return;
         }
         let hosted = self.hosted(&hello);
-        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role() };
+        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role(), called_back: hello.called_back };
         serve_lines(read, write, server, Ending::DropWaits).await;
     }
 

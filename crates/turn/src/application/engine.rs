@@ -129,6 +129,8 @@ pub struct Engine {
     uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     /// Where the delegate tool is; `None` means orchestration cannot attach it.
     orch_setup: Option<Setup>,
+    /// The planner the running turn is given back to, to collect its workers' results.
+    calling_back: Option<String>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).
     track_changes: bool,
     /// The working tree those snapshots and diffs read; `None` tracks nothing. Set with [`Engine::with_working_tree`].

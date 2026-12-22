@@ -120,6 +120,10 @@ impl DelegateApi for Lazy {
         Box::pin(async move { Arc::clone(self.known().await?).wait_detached(task_ids, timeout, any).await })
     }
 
+    fn collect(&self, task_ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { DelegateApi::collect(self.known().await?, task_ids).await })
+    }
+
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move { DelegateApi::show_diff(self.known().await?, worker_id, file, offset).await })
     }

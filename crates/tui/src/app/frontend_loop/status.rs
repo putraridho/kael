@@ -1,7 +1,7 @@
 //! What the screen shows about the session: repository line, provider and worker chips, route.
 
 use kael_shared::infrastructure::jsonl_log as log;
-use crate::app::screen_state::App;
+use crate::app::screen_state::{App, TeamSpan};
 use crate::repl::session::Repl;
 use crate::views::status_facts as views;
 
@@ -215,22 +215,22 @@ fn failed_chips(rows: Vec<kael_orchestration::infrastructure::delegation_log::De
         .collect()
 }
 
-/// `✓ TEAM DONE` for the turn that just ended, when workers ran in it: every attempt of
-/// this conversation the orchestration log has since the turn started, under the planner's
+/// `✓ TEAM DONE` for the `team` whose work is in, when workers ran in it: every attempt of
+/// this conversation the orchestration log has since the team began, under the planner's
 /// own row.
-pub(super) fn team_done_text(app: &App, since: Option<u64>, project: &std::path::Path, width: usize, style: crate::render::Style) -> Option<String> {
-    team_done(app, delegations_since(project, app.conversation.as_deref()?, since?), width, style)
+pub(super) fn team_done_text(app: &App, team: TeamSpan, project: &std::path::Path, width: usize, style: crate::render::Style) -> Option<String> {
+    team_done(app, team, kael_shared::infrastructure::jsonl_log::now_ms(), delegations_since(project, app.conversation.as_deref()?, team.began_ms), width, style)
 }
 
-/// [`team_done_text`] from the turn's `attempts`, oldest first; `None` when there were none.
-fn team_done(app: &App, attempts: Vec<kael_orchestration::infrastructure::delegation_log::Delegation>, width: usize, style: crate::render::Style) -> Option<String> {
+/// [`team_done_text`] from the team's `attempts`, oldest first; `None` when there were none.
+fn team_done(app: &App, team: TeamSpan, now_ms: u64, attempts: Vec<kael_orchestration::infrastructure::delegation_log::Delegation>, width: usize, style: crate::render::Style) -> Option<String> {
     use crate::views::agent_orch::team_done::{team_done_view, DoneRow, TeamDone};
     if attempts.is_empty() {
         return None;
     }
     let turn = app.last_turn.as_ref()?;
     let planner = if turn.model.is_empty() { turn.provider.clone() } else { turn.model.clone() };
-    let mut rows = vec![DoneRow { part: "plan".into(), who: planner, ms: turn.elapsed_ms, retry: false, failed: false }];
+    let mut rows = vec![DoneRow { part: "plan".into(), who: planner, ms: team.plan_ms, retry: false, failed: false }];
     rows.extend(attempts.into_iter().map(|d| DoneRow {
         part: d.part.filter(|p| !p.is_empty()).unwrap_or_else(|| "a part".into()),
         who: format!("{} {}", d.worker_id.as_deref().map(crate::app::screen_state::short_worker_id).unwrap_or_default(), d.provider).trim().to_string(),
@@ -238,7 +238,7 @@ fn team_done(app: &App, attempts: Vec<kael_orchestration::infrastructure::delega
         retry: d.attempt.unwrap_or(1) > 1,
         failed: !d.ok,
     }));
-    Some(team_done_view(&TeamDone { rows, elapsed_ms: turn.elapsed_ms, files: turn.files_changed }, width, style))
+    Some(team_done_view(&TeamDone { rows, elapsed_ms: now_ms.saturating_sub(team.began_ms), files: turn.files_changed }, width, style))
 }
 
 /// The footer's routing word: the pin, `by tier`, or `auto`.

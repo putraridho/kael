@@ -78,6 +78,15 @@ pub trait Records: Send + Sync {
     fn take_number(&self, _conversation: &str, at_least: u64) -> u64 {
         at_least
     }
+    /// How many of `conversation`'s delegated pieces still run and how many ended and wait to
+    /// be collected, started by `planner` (`provider:model`). Kael reads it to call the planner
+    /// back once they have ended ([`crate::infrastructure::worker_tasks_file`]).
+    fn note_tasks(&self, _conversation: &str, _tasks: &crate::domain::open_tasks::OpenTasks) {}
+    /// Whether the person asked, since the last call, for everything handed out in
+    /// `conversation` to stop ([`crate::infrastructure::worker_tasks_file::stop`]).
+    fn take_stop(&self, _conversation: &str) -> bool {
+        false
+    }
 }
 
 /// The person's line to a running worker, from Kael's worker view: what they send it, and
@@ -128,6 +137,9 @@ pub trait DelegateApi: Send + Sync {
     /// Collect background tasks (`task_ids`, or all), waiting at most `timeout` when given.
     /// When `any` is true, returns as soon as at least one task finishes.
     fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>>;
+    /// Collect the background tasks (`task_ids`, or all) that have ended, without waiting for
+    /// the others: for a planner that Kael calls back once they have.
+    fn collect(&self, task_ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>>;
     /// One page of a worker's diff, a single file's when `file` is given, from character
     /// `offset`. What it shows in full counts as seen for `merge`.
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>>;

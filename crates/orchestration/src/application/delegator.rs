@@ -169,6 +169,8 @@ pub struct Delegator {
     /// Delegations started in the background and not yet collected by `wait`, by number.
     tasks: Mutex<BTreeMap<u64, Task>>,
     next_task: AtomicU64,
+    /// One note of the tasks at a time, each a fresh count, so the file ends up as they are.
+    noting: Mutex<()>,
 }
 
 /// An auto-merge, as `undo` needs it.
@@ -221,6 +223,7 @@ impl Delegator {
             merged: Arc::default(),
             tasks: Mutex::new(BTreeMap::new()),
             next_task: AtomicU64::new(1),
+            noting: Mutex::new(()),
         }
     }
 
@@ -464,6 +467,10 @@ impl DelegateApi for Arc<Delegator> {
 
     fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move { Delegator::wait(self, task_ids, timeout, any).await })
+    }
+
+    fn collect(&self, task_ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { Delegator::collect_ended(self, task_ids).await })
     }
 
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

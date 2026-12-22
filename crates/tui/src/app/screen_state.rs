@@ -67,6 +67,8 @@ pub enum Action {
     TakeBack(String),
     /// Stop the running turn.
     Stop,
+    /// Stop this conversation's workers.
+    StopWorkers,
     /// Show at once what this command shows while the session works: help, a usage line,
     /// or the view the session laid out when the turn started.
     RunNow(String),
@@ -310,6 +312,15 @@ pub struct Working {
     pub started: Instant,
 }
 
+/// A team of workers over the turns it spans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeamSpan {
+    /// When the turn that handed out its pieces started (Unix ms).
+    pub began_ms: u64,
+    /// How long its planner's turns took so far.
+    pub plan_ms: u64,
+}
+
 pub struct App {
     pub editor: Editor,
     history: History,
@@ -364,6 +375,18 @@ pub struct App {
     pub orchestrate: bool,
     /// The workers the planner has open, oldest first, for the workers rows above the box.
     pub workers: Vec<WorkerChip>,
+    /// The pieces the conversation's planner handed out and has not collected yet, as last read.
+    pub open_tasks: Option<kael_orchestration::domain::open_tasks::OpenTasks>,
+    /// The person was told that finished work waits because nothing may merge now.
+    pub held_said: bool,
+    /// How many workers the person was last told keep running, so it is said once a batch.
+    pub running_said: usize,
+    /// Workers outlive the turn that started them: not with the delegate daemon off.
+    pub workers_outlive_turns: bool,
+    /// When Esc was first pressed to stop the workers, where the STOP menu cannot open.
+    pub stop_workers_asked: Option<Instant>,
+    /// The team whose pieces are open, for the `TEAM DONE` that sums it up once they are collected.
+    pub team: Option<TeamSpan>,
     /// This conversation's workers whose work is over and collected (merged, discarded),
     /// from the orchestration log: `/worker` still opens their steps.
     pub collected: Vec<String>,
@@ -605,6 +628,12 @@ impl App {
             providers: Vec::new(),
             orchestrate: false,
             workers: Vec::new(),
+            open_tasks: None,
+            held_said: false,
+            running_said: 0,
+            workers_outlive_turns: true,
+            stop_workers_asked: None,
+            team: None,
             collected: Vec::new(),
             taken_up: None,
             opened_ms: 0,
@@ -706,7 +735,7 @@ impl App {
     /// Something to animate or expire: the loop redraws on its timer only then.
     pub fn needs_ticks(&self) -> bool {
         self.moments.busy()
-            || self.working.is_some() || self.notice.is_some() || self.scroll_pending != 0 || self.workers.iter().any(|w| w.running) || self.worker_view.is_some()
+            || self.working.is_some() || self.notice.is_some() || self.scroll_pending != 0 || self.workers.iter().any(|w| w.running) || self.open_tasks.is_some() || self.worker_view.is_some()
             || self.panel_mod.as_ref().is_some_and(crate::app::panel_mod::PanelMod::waiting)
     }
 

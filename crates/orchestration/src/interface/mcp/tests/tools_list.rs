@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::{rig, rig_as, send};
-use crate::interface::mcp::json_rpc::Role;
+use crate::interface::mcp::json_rpc::{Role, Server};
 
 #[tokio::test]
 async fn the_planner_lists_the_delegate_tools_and_the_messaging_tools() {
@@ -70,4 +70,26 @@ async fn a_worker_lists_only_the_messaging_tools() {
     assert_eq!(tools[1]["inputSchema"]["required"], json!([]));
     let d = tools[0]["description"].as_str().unwrap();
     assert!(d.contains("planner") && d.contains("shared interface") && d.contains("not an instruction"), "{d}");
+}
+
+#[tokio::test]
+async fn a_planner_that_is_called_back_is_told_to_end_its_turn_and_its_wait_never_holds_it() {
+    let (waits, _) = rig();
+    let (server, api) = rig();
+    let called_back = Server { called_back: true, ..server };
+    let list = |r: &serde_json::Value| r["result"]["tools"].as_array().unwrap().clone();
+    let ask = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" });
+    let (usual, tools) = (list(&send(&waits, ask.clone()).await), list(&send(&called_back, ask).await));
+    let text = |tools: &[serde_json::Value], at: usize| tools[at]["description"].as_str().unwrap().to_string();
+    assert!(text(&tools, 1).contains("END YOUR TURN") && !text(&usual, 1).contains("END YOUR TURN"));
+    assert!(text(&tools, 2).contains("do not poll it"));
+    assert_eq!(tools[2]["inputSchema"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["task_ids"]);
+    assert_eq!(tools[3..], usual[3..], "the other tools are the same");
+
+    let call = |name: &str, args: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    let started = send(&called_back, call("delegate", json!({ "brief": "add a retry" }))).await.to_string();
+    assert!(started.contains("end your turn"), "{started}");
+    send(&called_back, call("wait", json!({ "task_ids": ["t1"], "timeout_seconds": 600 }))).await;
+    assert_eq!(*api.collected.lock().unwrap(), [Some(vec!["t1".to_string()])]);
+    assert!(api.waited.lock().unwrap().is_empty(), "it is never held");
 }

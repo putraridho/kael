@@ -299,6 +299,9 @@ pub struct Setup {
     pub config_dir: PathBuf,
     /// When a turn is orchestrated.
     pub gate: GateSettings,
+    /// The host calls a planner back once its workers have ended, so its turn does not wait
+    /// for them ([`crate::domain::open_tasks`]). Off unless the host does.
+    pub call_back: bool,
 }
 
 impl Setup {
@@ -312,7 +315,7 @@ impl Setup {
             Some(path) => Some(PathBuf::from(path)).filter(|p| is_file(p)),
             None => exe.and_then(|exe| beside(exe, is_file)),
         };
-        Some(Self { bin, config_dir, gate: GateSettings::default() })
+        Some(Self { bin, config_dir, gate: GateSettings::default(), call_back: false })
     }
 
     /// The same, orchestrating when `gate` says.
@@ -326,7 +329,11 @@ impl Setup {
     /// each), or `None` when the binary was not found.
     pub fn attachment(&self, project: &Path, planner: &ModelSpec, avoid: &[String], conversation: Option<&str>, pid: u32) -> Option<McpAttachment> {
         let bin = self.bin.as_ref()?;
-        Some(attachment(bin, project, planner, avoid, conversation, &self.config_dir, pid))
+        let mut attached = attachment(bin, project, planner, avoid, conversation, &self.config_dir, pid);
+        if self.call_back && conversation.is_some_and(|c| !c.is_empty()) {
+            attached.args.push("--call-back".into());
+        }
+        Some(attached)
     }
 }
 
@@ -543,8 +550,12 @@ mod tests {
         assert_eq!(a.args[4..], ["--avoid", "codex:gpt-6.2-sol,grok:grok-4.7", "--conversation", "1765500000000-4242"]);
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some(""), Path::new("/state"), 42);
         assert_eq!(a.args.len(), 4, "an empty key is left off");
-        let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default() };
+        let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default(), call_back: false };
         assert!(setup.attachment(Path::new("/repo"), opus, &[], None, 42).is_none());
+        let setup = Setup { bin: Some("/bin/delegate_mcp".into()), call_back: true, ..setup };
+        let last = |conversation| setup.attachment(Path::new("/repo"), opus, &[], conversation, 42).unwrap().args.pop().unwrap();
+        assert_eq!(last(Some("c")), "--call-back");
+        assert_ne!(last(None), "--call-back", "nothing to call back without a conversation");
     }
 
     #[test]

@@ -1,0 +1,31 @@
+#!/bin/bash
+# The fake planner's side of an orchestrated turn: attach to the delegate server named in the
+# `--mcp-config` file, as Claude Code does, and call its tools.
+#   planner.sh <config> hand-out   hands out two pieces, then asks for them at once
+#   planner.sh <config> collect    collects what the workers did
+# What the tools answered is left in $FAKE_PIDS/planner-<step>.jsonl.
+config=$(cat "$1")
+command=$(printf '%s' "$config" | sed -n 's/.*"command":"\([^"]*\)".*/\1/p')
+args=$(printf '%s' "$config" | sed -n 's/.*"args":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' '\n')
+log="$FAKE_PIDS/planner-$2.jsonl"
+: > "$log"
+mapfile -t argv <<< "$args"
+coproc SERVER { "$command" "${argv[@]}" 2>> "$FAKE_PIDS/planner.err"; }
+id=0
+call() {
+  id=$((id + 1))
+  printf '{"jsonrpc":"2.0","id":%s,"method":"%s","params":%s}\n' "$id" "$1" "$2" >&"${SERVER[1]}"
+  IFS= read -r -t 60 reply <&"${SERVER[0]}"
+  printf '%s\n' "$reply" >> "$log"
+}
+call initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fake","version":"1"}}'
+call tools/list '{}'
+case "$2" in
+  hand-out)
+    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE one: write one.txt","part":"the first file"}}'
+    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the second file"}}'
+    call tools/call '{"name":"wait","arguments":{}}'
+    ;;
+  collect) call tools/call '{"name":"wait","arguments":{}}' ;;
+esac
+exec {SERVER[1]}>&-

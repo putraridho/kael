@@ -18,6 +18,7 @@ pub(crate) const ANSWER: &str = "FAKE ANSWER hello";
 pub(crate) const SCENARIO_TIMEOUT: u64 = 90;
 
 const FAKE_CLAUDE: &str = include_str!("fakes/claude.sh");
+const FAKE_PLANNER: &str = include_str!("fakes/planner.sh");
 const FAKE_PAGER: &str = include_str!("fakes/pager.sh");
 const FAKE_SLOW_CODEX: &str = include_str!("fakes/slow_codex.sh");
 const FAKE_CODEX: &str = include_str!("fakes/codex.sh");
@@ -215,6 +216,21 @@ impl World {
     /// Put a logged-in `codex` with an `app-server` on the PATH.
     pub(crate) fn add_codex(&self) -> R<()> {
         write_executable(&Path::new(&self.bin).join("codex"), FAKE_CODEX)
+    }
+
+    /// Make the fake claude a planner that hands two pieces to workers, in a project whose
+    /// tests pass, so a finished piece merges when it is collected.
+    pub(crate) fn add_planner(&self) -> R<()> {
+        write_executable(&Path::new(&self.bin).join("fake-planner"), FAKE_PLANNER)?;
+        write_executable(&Path::new(&self.bin).join("npm"), "#!/bin/sh\nexit 0\n")?;
+        std::fs::write(Path::new(&self.repo).join("package.json"), "{\"scripts\": {\"test\": \"true\"}}\n")?;
+        self.git(&["add", "."])?;
+        self.git(&["commit", "-qm", "tests"])
+    }
+
+    /// Let the worker of `piece` finish.
+    pub(crate) fn let_worker_finish(&self, piece: &str) -> R<()> {
+        Ok(std::fs::write(join(&self.pids, &format!("go-{piece}")), "")?)
     }
 
     fn git(&self, args: &[&str]) -> R<()> {

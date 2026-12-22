@@ -228,9 +228,10 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
         overlay::draw(&mut rows, sheet, w, &open, &lk);
         cursor = None;
     } else if let Some(selected) = app.stop_menu {
-        let running = app.workers.iter().filter(|wk| wk.running).count();
-        let text = crate::views::agent_orch::stop::stop_menu_text(selected, &side_panel::planner(app), running, w, style);
-        overlay::draw_keyed(&mut rows, &crate::app::screen_state::OpenSheet::new(&text), &crate::views::agent_orch::stop::KEYS, w, &open, &lk);
+        use crate::views::agent_orch::stop::{keys, stop_menu_text};
+        let planner = app.working.is_some().then(|| side_panel::planner(app));
+        let text = stop_menu_text(selected, planner.as_deref(), app.workers_outlive_turns, app.running_workers(), w, style);
+        overlay::draw_keyed(&mut rows, &crate::app::screen_state::OpenSheet::new(&text), &keys(planner.is_some()), w, &open, &lk);
         cursor = None;
     }
     if let Some((view, _)) = &app.view {

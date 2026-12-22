@@ -24,6 +24,14 @@ const WAIT_DESCRIPTION: &str = "Collect delegated tasks: wait until they end, th
 which happens here, never while you work). Without task_ids it waits for every task not yet collected. With any: true it returns \
 as soon as at least one task ends (listing the rest as still running). With timeout_seconds it returns after that long with \
 whatever ended and lists the rest as still running (0 checks without waiting). Each task is collected once.";
+/// [`DELEGATE_DESCRIPTION`]'s way to work for a planner that is called back.
+const DELEGATE_CALLED_BACK: &str = "start every independent piece first, do what is yours, then END YOUR TURN: the user keeps \
+talking to Kael meanwhile, and Kael starts your next turn once every worker has ended, when you call wait to collect the results.";
+const DELEGATE_WAITS: &str = "start every independent piece first, carry on with your own work, then call wait to \
+collect the results.";
+const WAIT_CALLED_BACK_DESCRIPTION: &str = "Collect the delegated tasks that have ended: each one's result, and its auto-merge, \
+which happens here, never while you work. It returns at once and lists the ones still running: do not poll it, end your turn and \
+Kael starts your next one when they have ended. Without task_ids it collects every ended task. Each task is collected once.";
 const SHOW_DIFF_DESCRIPTION: &str = "Read a worker's diff in pages (about 20,000 characters each). Without `file` it pages the \
 whole diff; with `file` (a path from the delegate result's file list) it pages that one file, which is how to read a file the \
 delegate result did not show. Pass `offset` (characters) to continue where the previous page ended. A file counts as seen once \
@@ -87,15 +95,34 @@ fn mail_tools() -> Vec<Value> {
     ]
 }
 
-/// The tools a `role` may call: a worker only the messaging ones.
-pub(super) fn tools_list(role: &Role) -> Value {
+/// The tools a `role` may call: a worker only the messaging ones. A planner that is
+/// `called_back` when its workers end is told to end its turn instead of waiting.
+pub(super) fn tools_list(role: &Role, called_back: bool) -> Value {
     match role {
         Role::Worker(_) => json!({ "tools": mail_tools() }),
         Role::Planner => {
             let mut tools = delegate_tools();
+            if called_back {
+                tools.iter_mut().for_each(as_called_back);
+            }
             tools.extend(mail_tools());
             json!({ "tools": tools })
         }
+    }
+}
+
+/// A planner's tool as one that is called back reads it: `delegate` and `wait` say so, and
+/// `wait` takes nothing about waiting.
+fn as_called_back(tool: &mut Value) {
+    match tool["name"].as_str() {
+        Some("delegate") => tool["description"] = json!(DELEGATE_DESCRIPTION.replace(DELEGATE_WAITS, DELEGATE_CALLED_BACK)),
+        Some("wait") => {
+            tool["description"] = json!(WAIT_CALLED_BACK_DESCRIPTION);
+            if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
+                properties.retain(|name, _| name == "task_ids");
+            }
+        }
+        _ => {}
     }
 }
 

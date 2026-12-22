@@ -25,7 +25,7 @@ impl Engine {
 
     /// Whether an explicit `swarm` prompt may have a planner: bypasses `/orchestrate off`,
     /// while still respecting Plan mode (no working-tree edits) and uncensored routes.
-    fn may_swarm(&self) -> bool {
+    pub(super) fn may_swarm(&self) -> bool {
         self.mode != Mode::Plan && !self.uncensored_asked()
     }
 
@@ -44,22 +44,27 @@ impl Engine {
     ) -> (Outcome, bool) {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
         let swarm = orchestrate::wants_swarm(prompt);
+        if let Some(planner) = &self.calling_back {
+            return (self.returning_planner(planner, normal, tool_ready, input, base), false);
+        }
         let allowed = if swarm { self.may_swarm() } else { self.may_orchestrate() };
         let mcp = if allowed { self.mcp_providers() } else { Vec::new() };
-        let restricted = |keep: &[ProviderId]| {
-            let restricted = input.usable.filter(|p, id| keep.contains(&p) && catalog::find(p, id).is_some_and(|s| s.tier == Tier::Top));
-            let mut state = base.clone();
-            routing::decide(&mut state, &RouteInput { usable: &restricted, ..*input })
-                .ok()
-                .map(|d| d.spec)
-                .or_else(|| top_planner(&restricted, input.pin, normal.spec.provider))
-        };
+        let restricted = |keep: &[ProviderId]| top_route(keep, normal, input, base);
         let outcome = if swarm {
             orchestrate::choose_swarm_planner(allowed, normal.spec, tool_ready, &mcp, restricted)
         } else {
             orchestrate::choose_planner(allowed, signals.map(|s| &s.orchestration), self.gate(), normal.spec, tool_ready, &mcp, restricted)
         };
         (outcome, swarm)
+    }
+
+    /// Who collects the workers' results: the planner that started them while it can still take
+    /// the turn, else a planner chosen as for a swarm.
+    fn returning_planner(&self, planner: &str, normal: &RouteDecision, tool_ready: bool, input: &RouteInput, base: &RoutingState) -> Outcome {
+        let allowed = self.may_swarm();
+        let mcp = if allowed { self.mcp_providers() } else { Vec::new() };
+        let same = planner.split_once(':').and_then(|(p, id)| catalog::find(p.parse().ok()?, id)).filter(|s| input.usable.contains(s));
+        orchestrate::choose_swarm_planner(allowed, same.unwrap_or(normal.spec), tool_ready, &mcp, |keep| top_route(keep, normal, input, base))
     }
 
     /// How the gate scored this turn, for `/why`.
@@ -99,11 +104,24 @@ impl Engine {
                     format!(" ({} cannot take the delegate tool)", normal.spec.provider)
                 };
                 let kind = if swarm { "swarming" } else { "orchestrating" };
-                let reason = format!("{}; {kind}: {} {} plans{moved}, Jev picks the workers", normal.reason, spec.provider, spec.id);
+                let reason = match self.calling_back {
+                    Some(_) => format!("workers finished: {} {} collects their results", spec.provider, spec.id),
+                    None => format!("{}; {kind}: {} {} plans{moved}, Jev picks the workers", normal.reason, spec.provider, spec.id),
+                };
                 (spec, reason, mcp)
             }
         }
     }
+}
+
+/// The top model the turn would go to if only the providers in `keep` could take it.
+fn top_route(keep: &[ProviderId], normal: &RouteDecision, input: &RouteInput, base: &RoutingState) -> Option<&'static ModelSpec> {
+    let restricted = input.usable.filter(|p, id| keep.contains(&p) && catalog::find(p, id).is_some_and(|s| s.tier == Tier::Top));
+    let mut state = base.clone();
+    routing::decide(&mut state, &RouteInput { usable: &restricted, ..*input })
+        .ok()
+        .map(|d| d.spec)
+        .or_else(|| top_planner(&restricted, input.pin, normal.spec.provider))
 }
 
 /// A top model to plan with when the task's own chain has none (an everyday task such as a
