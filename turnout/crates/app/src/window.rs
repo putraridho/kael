@@ -998,6 +998,7 @@ impl Workspace {
             self.notice = Some("Wait for the running turn to finish first.".into());
             return;
         }
+        self.unarchive_sent(cx);
         self.session
             .turns
             .push(turnout_core::domain::transcript::Turn::new(
@@ -1021,6 +1022,7 @@ impl Workspace {
         let (text, attachments) = (last.prompt.clone(), last.attachments.clone());
         if let Submitted::Started(text) = self.session.submit(&text, attachments.clone(), now_ms())
         {
+            self.unarchive_sent(cx);
             let command = self.start_command(text, attachments);
             self.host.send(command);
             self.start_tick(cx);
@@ -1062,6 +1064,7 @@ impl Workspace {
             }
             Submitted::Queued => self.composer.update(cx, |a, _| a.remember(&sent)),
         }
+        self.unarchive_sent(cx);
         self.attachments.clear();
         self.notice = None;
         self.centre = Centre::Conversation;

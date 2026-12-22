@@ -132,6 +132,8 @@ pub struct SessionRow {
     pub tags: Vec<String>,
     /// Another program that has it open too.
     pub also_open: Option<Place>,
+    /// Another program that runs a turn of it now.
+    pub runs_in: Option<Place>,
 }
 
 /// A saved session's conversation, as the store holds it.

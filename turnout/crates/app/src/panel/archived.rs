@@ -10,7 +10,7 @@ use crate::ui::icon_button;
 use crate::window::Workspace;
 
 impl Workspace {
-    pub(super) fn archived_header(&self, t: Type, cx: &mut Context<Self>) -> Div {
+    pub(super) fn archived_header(&self, t: Type, width: f32, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_none()
@@ -25,12 +25,12 @@ impl Workspace {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .flex_none()
+                    .pr(t.len(4.0))
                     .font_weight(FontWeight::MEDIUM)
                     .child("Archived"),
             )
+            .child(self.header_count(t, width, cx))
             .child(self.hide_button(t, cx))
     }
 

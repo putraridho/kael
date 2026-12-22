@@ -309,7 +309,7 @@ impl Workspace {
             return;
         }
         if let Err(why) = self.name_here(title) {
-            self.notice = Some(why);
+            self.notice = Some(format!("Couldn\u{2019}t rename that: {why}."));
         }
         self.reload_saved(cx);
     }

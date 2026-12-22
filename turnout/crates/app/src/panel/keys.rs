@@ -34,7 +34,7 @@ impl Workspace {
         let m = key.modifiers;
         let plain = !m.modified();
         if self.panel.menu.is_some() {
-            return plain && self.key_in_menu(&key.key, window, cx);
+            return self.key_in_menu(key, window, cx);
         }
         // Between the two answers to a question; any other key is the button's own.
         let on_keep = self.panel.keep.is_focused(window);
@@ -74,7 +74,16 @@ impl Workspace {
         self.key_in_list(key, window, cx)
     }
 
-    fn key_in_menu(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// A key with a row's menu open: all but Esc end here, so none is typed into what is behind
+    /// the menu. One with Cmd or Ctrl shuts it and does what it always does.
+    fn key_in_menu(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = key.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            self.panel.menu = None;
+            cx.notify();
+            return false;
+        }
+        let key = key.key.as_str();
         match key {
             "up" | "down" => self.step_menu(key == "down", cx),
             "enter" | "space" => {
@@ -86,7 +95,13 @@ impl Workspace {
                 self.panel.menu = None;
                 cx.notify();
             }
-            _ => return false,
+            "escape" => return false,
+            _ => {
+                let mut letters = key.chars();
+                if let (Some(letter), None) = (letters.next(), letters.next()) {
+                    self.type_in_menu(letter, cx);
+                }
+            }
         }
         true
     }
@@ -252,6 +267,7 @@ impl Workspace {
     ) {
         let m = event.modifiers();
         self.panel.pane_mut().at = Some(line.clone());
+        self.panel.pressed = Some(line.clone());
         self.pointer_on_list(true, cx);
         cx.notify();
         if let LineId::Chat(key) = line {

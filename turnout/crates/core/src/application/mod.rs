@@ -227,12 +227,19 @@ pub trait HistoryPort {
     /// The newest sessions of every folder, pinned first.
     fn sessions(&self, limit: usize) -> Vec<SessionRow>;
 
-    /// Pins or archives the session saved under `key`, in the store the terminal's
-    /// `/sessions` uses too.
+    /// Pins, tags or archives the sessions saved under `keys`, all of them or none, in the
+    /// store the terminal's `/sessions` uses too. One that a turn runs in elsewhere can't be
+    /// archived.
     ///
     /// # Errors
-    /// The store's reason, in words, when the mark couldn't be saved.
-    fn mark(&self, key: &str, mark: SessionMark) -> Result<(), String>;
+    /// The reason, in words.
+    fn mark(&self, keys: &[String], mark: SessionMark) -> Result<(), String>;
+
+    /// Brings the session saved under `key` back when it is archived. Whether it was.
+    ///
+    /// # Errors
+    /// The store's reason, in words.
+    fn restore(&self, key: &str) -> Result<bool, String>;
 
     /// Names the session saved under `key`, which no engine of this window holds; the name
     /// counts as the person's own, so none is made up for it later.
@@ -241,10 +248,11 @@ pub trait HistoryPort {
     /// Why it couldn't be named, in words.
     fn rename(&self, key: &str, name: &str) -> Result<(), String>;
 
-    /// Deletes the sessions saved under `keys`, all of them or none; how many there were.
+    /// Deletes the sessions saved under `keys`, all of them or none; how many there were. None
+    /// goes while a turn runs in one of them elsewhere: that would save it again.
     ///
     /// # Errors
-    /// The store's reason, in words.
+    /// The reason, in words.
     fn delete(&self, keys: &[String]) -> Result<usize, String>;
 
     /// The sessions whose title, prompts, replies or tools match every word of `query`, best
@@ -260,8 +268,9 @@ pub trait HistoryPort {
     /// ones before comes with it.
     fn open(&self, key: &str, back_to: Option<u64>) -> Option<Opened>;
 
-    /// Changes whenever a session is saved, started or removed, in either program: cheap to
-    /// read, so the list can look often and reload only when it changed.
+    /// Changes whenever a session is saved, started or removed, in either program, and when
+    /// another program opens or leaves one or a turn there starts or ends: cheap to read, so
+    /// the list can look often and reload only when it changed.
     fn stamp(&self) -> u64 {
         0
     }

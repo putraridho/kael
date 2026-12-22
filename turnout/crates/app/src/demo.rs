@@ -30,6 +30,7 @@ impl HistoryPort for Saved {
         let now = now_ms();
         let row = |key: &str, title: &str, ago_min: u64, turns| SessionRow {
             also_open: None,
+            runs_in: None,
             key: key.into(),
             title: title.into(),
             folder: "/tmp/parser".into(),

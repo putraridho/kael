@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui::{div, prelude::*, px, Context, Focusable, Window};
-use turnout_core::domain::sidebar::find::Words;
+use turnout_core::domain::sidebar::find::By;
 use turnout_core::domain::sidebar::{keys, Line};
 
 use super::list::{BOX, TEXT};
@@ -125,27 +125,38 @@ impl Workspace {
         let text = self.panel.field.read(cx).text().to_owned();
         let p = &mut self.panel;
         let look = p.search.typed(&text);
-        p.words = Words::of(&text);
-        let view = if p.search.on() {
-            View::Found
-        } else {
-            View::Chats
+        let on = p.search.on();
+        if look.is_some() || !on {
+            (p.stepped, p.opens) = (false, false);
+            self.lay_found(true);
+            if !self.panel.held {
+                self.panel.found.scroll.set_offset(gpui::Point::default());
+            }
+        }
+        self.show_found();
+        if let Some(look) = look {
+            self.look_into_chats(look, text, cx);
+        } else if !on {
+            self.panel.look = None;
+        }
+        cx.notify();
+    }
+
+    /// Shows the finds while something is typed. The list of chats stays while there are none
+    /// yet and the store still looks, so it doesn't go empty in between.
+    fn show_found(&mut self) {
+        let p = &mut self.panel;
+        let view = match p.view {
+            View::Archived => return,
+            View::Chats if p.held => return,
+            _ if p.search.on() => View::Found,
+            _ => View::Chats,
         };
-        if p.view != View::Archived && p.view != view {
+        if p.view != view {
             p.view = view;
             p.picked.clear();
             p.menu = None;
         }
-        if look.is_some() || !p.search.on() {
-            self.lay_found(true);
-            self.panel.found.scroll.set_offset(gpui::Point::default());
-        }
-        if let Some(look) = look {
-            self.look_into_chats(look, text, cx);
-        } else if !self.panel.search.on() {
-            self.panel.look = None;
-        }
-        cx.notify();
     }
 
     /// Asks the store for the chats where the words were said, once the typing pauses.
@@ -165,7 +176,8 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.panel.search.land(look, said) {
-                    this.lay_found(false);
+                    this.lay_found(!this.panel.stepped);
+                    this.show_found();
                     cx.notify();
                 }
             });
@@ -174,27 +186,44 @@ impl Workspace {
 
     /// Up, Down, Page Up and Page Down in the field move among the finds.
     pub(super) fn step_found(&mut self, go: keys::Go, cx: &mut Context<Self>) {
+        (self.panel.stepped, self.panel.opens) = (true, false);
         let pane = &mut self.panel.found;
         pane.at = keys::step(&pane.lines, pane.at.as_ref(), go);
         pane.reveal.clone_from(&pane.at);
         cx.notify();
     }
 
-    /// Enter in the field: opens the find it is on, and typing goes to the message box.
+    /// Enter in the field: opens the find it is on, and typing goes to the message box. One found
+    /// in what was said has to be from the words typed now: until the store has looked for them,
+    /// Enter waits.
     pub(super) fn open_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = &self.panel.found;
-        let Some(chat) = pane
-            .lines
-            .iter()
-            .find(|l| pane.at.as_ref() == Some(&l.id()))
-            .and_then(Line::chat)
-            .cloned()
-            .filter(|_| self.panel.search.on())
-        else {
+        let p = &mut self.panel;
+        if !p.search.on() {
+            return;
+        }
+        let at = p.found.at.as_ref();
+        let sure = at.and_then(|at| p.by.get(at)).is_some_and(|by| *by != By::Said);
+        p.opens = p.search.waiting() && (p.held || !sure);
+        if p.opens {
+            return;
+        }
+        let line = p.found.lines.iter().find(|l| at == Some(&l.id()));
+        let Some(chat) = line.and_then(Line::chat).cloned() else {
             return;
         };
         self.open_line(&chat, cx);
         self.type_message(window, cx);
+    }
+
+    /// Opens the find an Enter waited for, unless the person went elsewhere meanwhile.
+    pub(super) fn open_waited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel.opens || self.panel.search.waiting() {
+            return;
+        }
+        self.panel.opens = false;
+        if self.panel.field.read(cx).focus_handle(cx).is_focused(window) {
+            self.open_found(window, cx);
+        }
     }
 
     pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {

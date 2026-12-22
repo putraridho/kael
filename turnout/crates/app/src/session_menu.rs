@@ -334,11 +334,7 @@ impl Workspace {
             }
             return;
         }
-        match self.history.mark(&key, mark) {
-            Ok(()) => self.reload_saved(cx),
-            Err(e) => self.notice = Some(format!("Couldn't save that: {e}.")),
-        }
-        cx.notify();
+        self.mark_chats(vec![key], mark, cx);
     }
 
     /// Turns the title into a field for a tag; Enter adds it, Esc leaves the session as it was.

@@ -254,7 +254,7 @@ impl Workspace {
     }
 
     /// The loaded chat saved under `key`.
-    fn chat_of(&self, key: &str) -> Option<ChatId> {
+    pub(crate) fn chat_of(&self, key: &str) -> Option<ChatId> {
         if self.session.key.as_deref() == Some(key) {
             return Some(self.chats.here);
         }
@@ -620,47 +620,47 @@ impl Workspace {
         if self.opening_key() == Some(key) {
             self.chats.opening = None;
         }
-        let gone = if self.session.key.as_deref() == Some(key) {
-            let folder = self.session.folder.clone();
-            Some(self.load_chat(folder, None, cx))
-        } else {
-            let of_key = |c: &Chat| c.session.key.as_deref() == Some(key);
-            let at = self.chats.behind.iter().position(of_key);
-            at.map(|at| self.chats.behind.remove(at))
-        };
-        if let Some(mut chat) = gone {
-            chat.host.send(Command::Forget {
-                key: Some(key.to_owned()),
-            });
-            // An archived one may come back.
-            chat.keep_draft(&mut self.drafts);
+        if let Some(id) = self.chat_of(key) {
+            self.drop_chat(id, cx);
         }
         cx.notify();
     }
 
-    /// Names the chat saved under `key`, loaded or not; the name counts as the person's own.
+    /// Lets go of chat `id` without saving it (again); one on screen makes way for a new chat of
+    /// its folder.
+    pub(crate) fn drop_chat(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        let gone = if id == self.chats.here {
+            let folder = self.session.folder.clone();
+            Some(self.load_chat(folder, None, cx))
+        } else {
+            let at = self.chats.behind.iter().position(|c| c.id == id);
+            at.map(|at| self.chats.behind.remove(at))
+        };
+        if let Some(mut chat) = gone {
+            chat.host.send(Command::Forget {
+                key: chat.session.key.clone(),
+            });
+            // An archived one may come back.
+            if chat.session.key.is_some() {
+                chat.keep_draft(&mut self.drafts);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Names the loaded chat `id`; the name counts as the person's own.
     ///
     /// # Errors
     /// Why it couldn't be named, in words.
-    pub(crate) fn rename_chat(
+    pub(crate) fn rename_loaded(
         &mut self,
-        key: &str,
+        id: ChatId,
         name: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err("A chat needs a name.".into());
-        }
-        let done = match self.chat_of(key) {
-            Some(id) => self
-                .with_chat(id, cx, |this, _| this.name_here(name))
-                .unwrap_or(Ok(())),
-            None => self.history.rename(key, &name),
-        };
-        self.reload_saved(cx);
+        let done = self.with_chat(id, cx, |this, _| this.name_here(name));
         cx.notify();
-        done
+        done.unwrap_or(Ok(()))
     }
 
     /// Names the chat in the window's fields, here and in the store once it's saved.
@@ -668,7 +668,7 @@ impl Workspace {
         // The turn running there would save over the new name as another session.
         if let Some(there) = &self.session.elsewhere.turn {
             return Err(format!(
-                "A turn is running in it {}. Rename it once that ends.",
+                "a turn is running in it {}. Rename it once that ends",
                 there.place.phrase()
             ));
         }
@@ -724,7 +724,9 @@ impl Workspace {
         for host in &running {
             host.send(Command::Stop);
         }
-        let wait = (!running.is_empty()).then(|| {
+        let stops = !running.is_empty();
+        self.finish_writes(cx);
+        let wait = stops.then(|| {
             cx.background_executor()
                 .timer(Duration::from_millis(180))
         });

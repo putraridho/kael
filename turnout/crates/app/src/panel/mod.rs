@@ -13,6 +13,7 @@ mod menu;
 mod rename;
 mod rows;
 mod search;
+mod store;
 mod tip;
 
 use std::collections::HashMap;
@@ -99,10 +100,19 @@ pub(crate) struct RowMenu {
     pub(crate) on: Option<usize>,
 }
 
+/// A chat to name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// The one saved under this key.
+    Saved(String),
+    /// One of this window's that has nothing saved yet.
+    Loaded(ChatId),
+}
+
 /// A title being changed in its row.
 pub(crate) struct Rename {
     pub(crate) line: LineId,
-    pub(crate) key: String,
+    pub(crate) of: Named,
     pub(crate) field: Entity<TextArea>,
     /// Whether it had the keyboard already: it is shut when that goes elsewhere.
     pub(crate) typed_in: bool,
@@ -167,7 +177,15 @@ pub(crate) struct Panel {
     /// The list's own keyboard focus: one stop for Tab.
     pub(crate) list: FocusHandle,
     pub(crate) search: Search,
+    /// The words that what shows was found by.
     pub(crate) words: Words,
+    /// What was found by the words before still shows, or the list, until the store has looked
+    /// for the ones typed now.
+    held: bool,
+    /// The person moved among the finds since they typed: their place stays when more come in.
+    stepped: bool,
+    /// Enter was pressed before the finds were in: the first one opens once they are.
+    opens: bool,
     pub(crate) by: HashMap<LineId, By>,
     /// Titles of finds that start further on, so the word found in them shows.
     pub(crate) starts: HashMap<LineId, String>,
@@ -175,6 +193,9 @@ pub(crate) struct Panel {
     pub(crate) field: Entity<TextArea>,
     look: Option<Task<()>>,
     pub(crate) menu: Option<RowMenu>,
+    /// The line pressed last, while the pointer is still on it: its tooltip stays away, so
+    /// none comes up over what the press just changed.
+    pressed: Option<LineId>,
     pub(crate) rename: Option<Rename>,
     pub(crate) picked: Picked,
     pub(crate) bar: Option<Bar>,
@@ -183,9 +204,7 @@ pub(crate) struct Panel {
     /// The Delete button beside it.
     pub(crate) go: FocusHandle,
     bar_ends: Option<Task<()>>,
-    /// Counts the changes made to the store, so rows read before one are not shown after it.
-    writes: u64,
-    writing: usize,
+    writes: store::Writes,
     kept: keep::Kept,
     _ages: Task<()>,
     _subs: Vec<Subscription>,
@@ -253,20 +272,23 @@ impl Panel {
             list: cx.focus_handle().tab_stop(true),
             search: Search::default(),
             words: Words::default(),
+            held: false,
+            stepped: false,
+            opens: false,
             by: HashMap::new(),
             starts: HashMap::new(),
             starts_for: 0.0,
             field,
             look: None,
             menu: None,
+            pressed: None,
             rename: None,
             picked: Picked::default(),
             bar: None,
             keep: cx.focus_handle().tab_stop(true),
             go: cx.focus_handle().tab_stop(true),
             bar_ends: None,
-            writes: 0,
-            writing: 0,
+            writes: store::Writes::default(),
             kept,
             _ages: ages,
             _subs: vec![typed],
@@ -290,18 +312,26 @@ impl Panel {
         }
     }
 
-    /// How many chats have a turn running, the ones that wait for the person among them.
+    /// How many chats this window runs a turn of, the ones that wait for the person among them.
     pub(crate) fn running(&self) -> usize {
-        self.all.iter().filter(|c| c.busy()).count()
+        self.all.iter().filter(|c| c.runs_here()).count()
+    }
+
+    /// The chats behind the one on screen that wait for the person, the longest-waiting first.
+    pub(crate) fn needing(&self) -> Vec<&LiveChat> {
+        let waits = |c: &&LiveChat| !c.on_screen && c.status == Status::NeedsYou;
+        let mut needing: Vec<&LiveChat> = self.live.iter().filter(waits).collect();
+        needing.sort_by_key(|c| c.since_ms);
+        needing
     }
 
     /// The dot on the button that shows the panel, while it is hidden: amber when a chat behind
     /// the one on screen waits for the person, plain when one has ended there unseen.
     pub(crate) fn news(&self) -> Option<gpui::Hsla> {
-        let mut behind = self.live.iter().filter(|c| !c.on_screen);
-        if behind.clone().any(|c| c.status == Status::NeedsYou) {
+        if !self.needing().is_empty() {
             return Some(Palette::needs().into());
         }
+        let mut behind = self.live.iter().filter(|c| !c.on_screen);
         behind.any(|c| c.unseen).then(|| Palette::text().into())
     }
 
@@ -346,7 +376,7 @@ impl Workspace {
     /// Reads the saved sessions off the UI thread.
     pub(crate) fn reload_saved(&mut self, cx: &mut Context<Self>) {
         let history = self.history.clone();
-        let writes = self.panel.writes;
+        let writes = self.panel.writes.count;
         let archived = if self.panel.view == View::Archived {
             KNOWN
         } else {
@@ -359,7 +389,7 @@ impl Workspace {
             let (rows, archived) = task.await;
             let _ = this.update(cx, |this, cx| {
                 // Read before a change that has been made since: what shows is newer.
-                if this.panel.writes != writes || this.panel.writing > 0 {
+                if this.panel.writes.count != writes || this.panel.writes.under_way > 0 {
                     return;
                 }
                 let p = &mut this.panel;
@@ -412,6 +442,7 @@ impl Workspace {
     /// Opens a folder's group, or closes it.
     pub(crate) fn fold_folder(&mut self, folder: &str, open: bool, cx: &mut Context<Self>) {
         let p = &mut self.panel;
+        p.pressed = Some(LineId::Folder(folder.to_owned()));
         if open {
             p.fold.closed.remove(folder);
         } else {

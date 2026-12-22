@@ -1,11 +1,27 @@
 //! A chat renamed in its own row, whether it's open or not.
 
 use gpui::{px, AppContext, Context, Focusable, Window};
-use turnout_core::domain::sidebar::LineId;
+use turnout_core::domain::live::ChatId;
+use turnout_core::domain::sidebar::{ChatLine, LineId};
 
-use super::{Bar, Rename};
+use super::{Named, Panel, Rename};
 use crate::input::{FieldEvent, Height, TextArea};
 use crate::window::Workspace;
+
+impl Panel {
+    /// The chat `of` names, as the list shows it.
+    pub(super) fn named(&self, of: &Named) -> Option<ChatLine> {
+        match of {
+            Named::Saved(key) => self.chat(key),
+            Named::Loaded(id) => self.loaded(*id).cloned(),
+        }
+    }
+
+    /// The chat `id` of this window.
+    pub(super) fn loaded(&self, id: ChatId) -> Option<&ChatLine> {
+        self.all.iter().find(|c| c.live == Some(id))
+    }
+}
 
 impl Workspace {
     /// Turns the title of `line` into a field. Enter or a click elsewhere keeps what is typed,
@@ -16,10 +32,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let LineId::Chat(key) = line else {
-            return;
+        let of = match line {
+            LineId::Chat(key) => Named::Saved(key.clone()),
+            LineId::Unsaved(id) => Named::Loaded(*id),
+            _ => return,
         };
-        let Some(chat) = self.panel.chat(key) else {
+        let Some(chat) = self.panel.named(&of).filter(|c| !c.draft) else {
             return;
         };
         let field = cx.new(|cx| {
@@ -47,7 +65,7 @@ impl Workspace {
         let focus = field.read(cx).focus_handle(cx);
         self.panel.rename = Some(Rename {
             line: line.clone(),
-            key: key.clone(),
+            of,
             field,
             typed_in: false,
             _events: events,
@@ -70,26 +88,44 @@ impl Workspace {
         }
         cx.notify();
         let name = rename.field.read(cx).text().trim().to_owned();
-        let was = self.panel.chat(&rename.key).map(|c| c.title);
+        let was = self.panel.named(&rename.of).map(|c| c.title);
         if !keep || name.is_empty() || was.as_deref() == Some(name.as_str()) {
             return;
         }
-        match self.rename_chat(&rename.key, name.clone(), cx) {
-            Ok(()) => {
-                let p = &mut self.panel;
-                p.writes += 1;
-                p.stale = true;
-                let rows = self.saved.iter_mut().chain(&mut self.panel.archived_rows);
-                for row in rows.filter(|r| r.key == rename.key) {
-                    row.title.clone_from(&name);
-                }
-                self.reload_saved(cx);
-            }
-            Err(e) => {
-                let e = e.trim_end_matches('.').to_owned();
-                self.say(Bar::Problem(format!("Couldn\u{2019}t rename that: {e}.")), cx);
+        let loaded = match &rename.of {
+            Named::Saved(key) => self.chat_of(key),
+            Named::Loaded(id) => Some(*id),
+        };
+        if let Some(id) = loaded {
+            if let Err(e) = self.rename_loaded(id, name.clone(), cx) {
+                self.couldnt("rename", &e, cx);
+                return;
             }
         }
+        let Named::Saved(key) = rename.of else {
+            return;
+        };
+        for row in self.saved.iter_mut().chain(&mut self.panel.archived_rows) {
+            if row.key == key {
+                row.title.clone_from(&name);
+            }
+        }
+        self.panel.stale = true;
+        if loaded.is_some() {
+            // Its engine saves the name; rows read before it did are not shown.
+            self.panel.writes.count += 1;
+            self.reload_saved(cx);
+            return;
+        }
+        self.write_store(
+            move |store| store.rename(&key, &name),
+            |this, did, cx| {
+                if let Err(e) = did {
+                    this.couldnt("rename", &e, cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// The field shuts once the keyboard has left it, or its row is gone.

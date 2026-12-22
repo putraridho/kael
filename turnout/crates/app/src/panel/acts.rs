@@ -2,6 +2,7 @@
 //! change at once; the store is written off the UI thread and read again after.
 
 use gpui::{Context, Window};
+use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::{SessionMark, SessionRow};
 use turnout_core::domain::sidebar::say::Asked;
 use turnout_core::domain::sidebar::ChatLine;
@@ -10,36 +11,6 @@ use super::{Bar, Undo};
 use crate::window::Workspace;
 
 impl Workspace {
-    /// Changes the store off the UI thread, then reads it again; what shows was changed already.
-    /// `then` gets the outcome.
-    fn write_store(
-        &mut self,
-        write: impl FnOnce(&(dyn turnout_core::application::HistoryPort + Send + Sync)) -> Result<(), String>
-            + Send
-            + 'static,
-        then: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.panel.writes += 1;
-        self.panel.writing += 1;
-        let history = self.history.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { write(history.as_ref()) });
-        cx.spawn(async move |this, cx| {
-            let did = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.panel.writes += 1;
-                this.panel.writing -= 1;
-                then(this, did, cx);
-                this.reload_saved(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// The chats saved under `keys`, sorted by whether they can be archived or deleted now.
     fn asked(&self, keys: &[String]) -> Asked {
         let chats: Vec<ChatLine> = keys.iter().filter_map(|k| self.panel.chat(k)).collect();
@@ -104,7 +75,7 @@ impl Workspace {
             },
             cx,
         );
-        self.mark_all(asked.ready, SessionMark::Archive(true), cx);
+        self.mark_chats(asked.ready, SessionMark::Archive(true), cx);
     }
 
     /// Undo: brings back the chats just archived, and the one that was on screen onto it.
@@ -112,10 +83,12 @@ impl Workspace {
         self.panel.bar = None;
         self.saved.extend(undo.rows);
         self.panel.changed_by_hand();
-        self.mark_all(undo.keys, SessionMark::Archive(false), cx);
+        self.mark_chats(undo.keys, SessionMark::Archive(false), cx);
         if let Some((folder, key)) = undo.on_screen {
-            // Only onto the empty chat that took its place, never away from something else.
-            if self.session.untouched() {
+            // Only onto the empty chat that took its place, never away from something else or
+            // from a message being written.
+            let writing = !self.composer.read(cx).text().trim().is_empty();
+            if self.session.untouched() && !writing && self.attachments.is_empty() {
                 self.open(folder, Some(key), cx);
             }
         }
@@ -141,29 +114,23 @@ impl Workspace {
             },
             cx,
         );
-        self.mark_all(keys.to_vec(), SessionMark::Archive(false), cx);
+        self.mark_chats(keys.to_vec(), SessionMark::Archive(false), cx);
     }
 
     /// Pins the chats saved under `keys`, or takes the pins off.
     pub(crate) fn pin_chats(&mut self, keys: &[String], on: bool, cx: &mut Context<Self>) {
-        for row in self.saved.iter_mut().filter(|r| keys.contains(&r.key)) {
-            row.pinned = on;
-        }
         self.panel.picked.clear();
-        self.panel.changed_by_hand();
-        self.mark_all(keys.to_vec(), SessionMark::Pin(on), cx);
+        self.mark_chats(keys.to_vec(), SessionMark::Pin(on), cx);
     }
 
-    fn mark_all(&mut self, keys: Vec<String>, mark: SessionMark, cx: &mut Context<Self>) {
-        self.write_store(
-            move |store| keys.iter().try_for_each(|k| store.mark(k, mark.clone())),
-            |this, did, cx| {
-                if let Err(e) = did {
-                    this.say(Bar::Problem(format!("Couldn\u{2019}t save that: {e}.")), cx);
-                }
-            },
-            cx,
-        );
+    /// Lets go of chat `id`, which was never saved and runs nothing; on screen, a new chat of its
+    /// folder takes its place.
+    pub(super) fn discard_unsaved(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        let idle = self.panel.loaded(id).is_some_and(|c| c.key.is_none() && !c.busy());
+        if idle {
+            self.drop_chat(id, cx);
+            self.panel.changed_by_hand();
+        }
     }
 
     /// Asks once before deleting the chats saved under `keys`. Asked for with the keyboard, the
@@ -209,16 +176,16 @@ impl Workspace {
         };
         let keys = done.ready.clone();
         self.write_store(
-            move |store| store.delete(&keys).map(|_| ()),
-            move |this, did, cx| {
-                let bar = match did {
-                    Ok(()) => Bar::Done {
+            move |store| store.delete(&keys),
+            move |this, did, cx| match did {
+                Ok(_) => this.say(
+                    Bar::Done {
                         text: done.done("Deleted"),
                         undo: None,
                     },
-                    Err(e) => Bar::Problem(format!("Couldn\u{2019}t delete that: {e}.")),
-                };
-                this.say(bar, cx);
+                    cx,
+                ),
+                Err(e) => this.couldnt("delete", &e, cx),
             },
             cx,
         );

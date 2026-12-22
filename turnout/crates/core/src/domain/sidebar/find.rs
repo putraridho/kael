@@ -37,14 +37,35 @@ fn folded(text: &str) -> String {
     text.chars().map(plain).collect()
 }
 
+/// `word` without what only stands around it: quotes, brackets, the end of a sentence, the mark
+/// of a tag. What belongs to a name stays ("C++", ".env", "main.rs").
+fn bare(word: &str) -> &str {
+    let around = |c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '\u{201c}' | '\u{201d}' | '\u{2018}' | '\u{2019}' | '`' | ',' | ';' | ':' | '!'
+                | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+        )
+    };
+    let inner = word
+        .trim_start_matches(|c| around(c) || c == '#')
+        .trim_end_matches(|c| around(c) || c == '.');
+    if inner.is_empty() {
+        word
+    } else {
+        inner
+    }
+}
+
 /// What is typed in the search field, as words that all have to be there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words(Vec<String>);
 
 impl Words {
-    /// The words of `query`.
+    /// The words of `query`, each without the quotes and the punctuation around it, unless it
+    /// is nothing else.
     pub fn of(query: &str) -> Self {
-        Self(query.split_whitespace().map(folded).collect())
+        Self(query.split_whitespace().map(|w| folded(bare(w))).collect())
     }
 
     /// Whether there are none.
@@ -117,10 +138,10 @@ pub struct Found {
 }
 
 /// The chats that answer `words`, best first: by title, then by folder or tag, the newest first
-/// in each, then those among `said` (the store's own finds, in its order).
-pub fn found(
+/// in each, then those among `said`, the store's own finds.
+pub fn found<'a>(
     words: &Words,
-    chats: &[ChatLine],
+    chats: impl IntoIterator<Item = &'a ChatLine> + Clone,
     names: &HashMap<String, Label>,
     said: &[SessionRow],
 ) -> Vec<Found> {
@@ -128,7 +149,8 @@ pub fn found(
         return Vec::new();
     }
     let mut hits: Vec<Found> = chats
-        .iter()
+        .clone()
+        .into_iter()
         .filter_map(|chat| {
             let title = folded(&chat.title);
             if words.0.iter().all(|w| title.contains(w.as_str())) {
@@ -151,10 +173,9 @@ pub fn found(
             by,
         })
         .collect();
-    hits.sort_by_key(|h| (h.by, Reverse(h.chat.when_ms)));
     let have: HashSet<&str> = hits.iter().filter_map(|h| h.chat.key.as_deref()).collect();
     let known: HashMap<&str, &ChatLine> = chats
-        .iter()
+        .into_iter()
         .filter_map(|c| Some((c.key.as_deref()?, c)))
         .collect();
     let more: Vec<Found> = said
@@ -168,6 +189,7 @@ pub fn found(
         })
         .collect();
     hits.extend(more);
+    hits.sort_by_key(|h| (h.by, Reverse(h.chat.when_ms)));
     hits
 }
 
@@ -292,13 +314,28 @@ mod tests {
     fn what_was_said_comes_last_and_no_chat_twice() {
         let said = [
             row("a", "/tmp/w/kael", 3),
-            row("t", "/tmp/w/site", 9),
             row("old", "/w/y", 0),
+            row("older", "/w/y", 2),
+            row("t", "/tmp/w/site", 9),
         ];
         assert_eq!(
             keys("parser", &some(), &said),
-            ["b:Title", "a:Title", "c:Folder", "t:Said", "old:Said"]
+            ["b:Title", "a:Title", "c:Folder", "t:Said", "older:Said", "old:Said"],
+            "the newest first there too"
         );
+    }
+
+    #[test]
+    fn quotes_and_punctuation_around_a_word_are_not_part_of_it() {
+        let all = ["b:Title", "a:Title", "c:Folder"];
+        for query in ["parser\"", "\u{201c}Parser\u{201d}", "(parser)?", "`parser`,", "parser."] {
+            assert_eq!(keys(query, &some(), &[]), all, "{query}");
+        }
+        assert_eq!(keys("#release", &some(), &[]), ["t:Folder"], "a tag as it is written");
+        assert_eq!(Words::of("C++ .env {} don\u{2019}t C# main.rs a, b").0, [
+            "c++", ".env", "{}", "don\u{2019}t", "c#", "main.rs", "a", "b"
+        ]);
+        assert_eq!(Words::of("\"parser\"").marks("the parser\", parser"), [4..10, 13..19]);
     }
 
     #[test]

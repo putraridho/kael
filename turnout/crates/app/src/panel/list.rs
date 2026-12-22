@@ -40,7 +40,7 @@ impl Workspace {
             .border_r_1()
             .border_color(Palette::line());
         if archived {
-            pane = pane.child(self.archived_header(t, cx));
+            pane = pane.child(self.archived_header(t, width, cx));
         } else {
             pane = pane
                 .child(self.panel_header(t, width, cx))
@@ -52,8 +52,6 @@ impl Workspace {
     }
 
     fn panel_header(&self, t: Type, width: f32, cx: &mut Context<Self>) -> Div {
-        let count = say::running(self.panel.running())
-            .filter(|_| width >= ROOM_FOR_COUNT * f32::from(t.body()) / 13.0);
         let folder = crate::sessions::folder_name(&self.session.folder).to_owned();
         let new = self.session.untouched();
         div()
@@ -70,15 +68,7 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Sessions"),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(t.small())
-                    .text_color(Palette::muted())
-                    .children(count),
-            )
+            .child(self.header_count(t, width, cx))
             .child(
                 div()
                     .flex()
@@ -99,6 +89,56 @@ impl Workspace {
                     )
                     .child(self.hide_button(t, cx)),
             )
+    }
+
+    /// How many chats behind the one on screen need the person, which goes to the first of them,
+    /// or how many run. The row that says so may be scrolled away, or another list may show.
+    pub(super) fn header_count(&self, t: Type, width: f32, cx: &mut Context<Self>) -> Div {
+        let room = width >= ROOM_FOR_COUNT * f32::from(t.body()) / 13.0;
+        let needing = self.panel.needing();
+        let place = div().flex().flex_1().min_w_0().items_center();
+        let Some(first) = needing.first() else {
+            let count = say::running(self.panel.running()).filter(|_| room);
+            return place.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .children(count),
+            );
+        };
+        let (id, says) = (first.id, say::need_you(needing.len()));
+        let tip = format!("Go to \u{201c}{}\u{201d}", first.title);
+        place.child(
+            div()
+                .id("needs-you")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(t.len(5.0))
+                .h(t.len(22.0))
+                // Its words stand where "2 running" stands.
+                .mx(t.len(-6.0))
+                .px(t.len(6.0))
+                .rounded(Radius::KEY)
+                .text_size(t.small())
+                .text_color(Palette::needs())
+                .cursor_pointer()
+                .hover(|s| s.bg(Palette::hover()))
+                .active(crate::ui::pressed)
+                .tab_index(0)
+                .focus_visible(crate::ui::focus_ring)
+                .tooltip(crate::tooltip::text(if room { tip } else { format!("{says}. {tip}") }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_chat(id, cx);
+                    this.type_message(window, cx);
+                }))
+                .map(|d| match room {
+                    true => d.child(says),
+                    false => d.child(Icon::NeedsYou.view(t.len(14.0), Palette::needs())),
+                }),
+        )
     }
 
     pub(super) fn hide_button(&self, t: Type, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -238,9 +278,9 @@ impl Workspace {
     ) -> impl IntoElement {
         let path = folder.path.clone();
         let open = folder.open;
-        let menu_open = self.menu_is_on(&turnout_core::domain::sidebar::LineId::Folder(
-            path.clone(),
-        ));
+        let id = turnout_core::domain::sidebar::LineId::Folder(path.clone());
+        let menu_open = self.menu_is_on(&id);
+        let pressed = self.panel.pressed.as_ref() == Some(&id);
         let (to_fold, to_menu, to_new) = (path.clone(), path.clone(), path.clone());
         let chevron = if open {
             Icon::ChevronDown
@@ -272,7 +312,7 @@ impl Workspace {
             .group("line")
             .text_color(Palette::text2())
             .when(menu_open, |d| d.bg(quiet()))
-            .tooltip(crate::tooltip::text(tilde(&path)))
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.left_line(*over)))
             .on_click(cx.listener(move |this, _, _, cx| this.fold_folder(&to_fold, !open, cx)))
             .on_mouse_down(
                 gpui::MouseButton::Right,
@@ -282,8 +322,12 @@ impl Workspace {
             )
             .child(
                 div()
+                    // Not on the whole line: the + at its end says what it does itself.
+                    .id(gpui::ElementId::Name(format!("path:{path}").into()))
+                    .when(!pressed, |d| d.tooltip(crate::tooltip::text(tilde(&path))))
                     .flex()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .items_center()
                     .gap(t.len(4.0))
@@ -322,6 +366,13 @@ impl Workspace {
             )
     }
 
+    /// The pointer came onto a line or left it: the tooltip of one just pressed may show again.
+    pub(super) fn left_line(&mut self, over: bool) {
+        if !over {
+            self.panel.pressed = None;
+        }
+    }
+
     /// What the list says when it has no rows.
     fn nothing_here(&self, t: Type) -> Option<Div> {
         let p = &self.panel;
@@ -334,7 +385,6 @@ impl Workspace {
                 "No chats yet".into(),
                 "What you send is kept here, by folder.".into(),
             ),
-            View::Found if p.search.waiting() => return None,
             View::Found => (
                 "No chats match".into(),
                 "Try fewer words, or part of one.".into(),

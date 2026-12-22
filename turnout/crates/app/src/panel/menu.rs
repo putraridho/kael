@@ -2,15 +2,21 @@
 //! keyboard's menu key.
 
 use gpui::{deferred, div, prelude::*, px, Context, Pixels, Point, Window};
+use turnout_core::domain::live::ChatId;
 use turnout_core::domain::sidebar::keys::folder_above;
 use turnout_core::domain::sidebar::{ChatLine, Line, LineId};
 
-use super::{RowMenu, View};
+use super::{Named, Panel, RowMenu, View};
 use crate::drafts::Slot;
 use crate::icon::Icon;
 use crate::theme::{Palette, Type};
 use crate::ui::{divider, menu, MenuRow};
 use crate::window::Workspace;
+
+/// Whether the row of `chat` has a menu: all but the empty new chat's.
+pub(super) fn has_menu(chat: &ChatLine) -> bool {
+    chat.key.is_some() || chat.draft || chat.when_ms > 0
+}
 
 /// What a menu acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +27,8 @@ pub(crate) enum Of {
     Folder(String),
     /// The unsent new chat of a folder.
     Draft(String),
+    /// A chat of this window that has nothing saved yet: its first turn runs, or failed.
+    Unsaved(ChatId),
 }
 
 /// What a row of a menu does.
@@ -128,6 +136,37 @@ fn chat_items(chats: &[&ChatLine], running: usize, archived: bool) -> Vec<Item> 
     }
 }
 
+/// The rows for a chat that has nothing saved yet: while its first turn runs, the same ones in
+/// the same places as once it is.
+fn unsaved_items(running: bool) -> Vec<Item> {
+    if !running {
+        return vec![
+            Item::new(Act::Rename, "Rename"),
+            Item::new(Act::Discard, "Discard the chat").apart(),
+        ];
+    }
+    let (stop, wait) = ("Stop the turn first", "Once the turn ends");
+    vec![
+        Item::new(Act::Rename, "Rename"),
+        Item::new(Act::Pin(true), "Pin").unless(true, wait),
+        Item::new(Act::Select, "Select").unless(true, wait),
+        Item::new(Act::Archive, "Archive").unless(true, stop).apart(),
+        Item::new(Act::Delete, "Delete\u{2026}").unless(true, stop),
+    ]
+}
+
+/// The row of `labels` that a typed `letter` goes to: the next that starts with it, from the one
+/// after `on`, and around.
+fn typed_to(labels: &[&str], on: Option<usize>, letter: char) -> Option<usize> {
+    let starts = |i: &usize| {
+        let first = labels[*i].chars().next();
+        first.is_some_and(|c| c.to_lowercase().eq(letter.to_lowercase()))
+    };
+    let n = labels.len();
+    let from = on.map_or(0, |i| i + 1);
+    (0..n).map(|i| (from + i) % n).find(starts)
+}
+
 fn folder_items(open: bool) -> Vec<Item> {
     vec![
         Item::new(Act::New, "New chat here"),
@@ -148,6 +187,31 @@ fn placed(at: Point<Pixels>, size: (Pixels, Pixels), window: (Pixels, Pixels)) -
     gpui::point(fit(at.x, size.0, window.0), fit(at.y, size.1, window.1))
 }
 
+impl Panel {
+    /// A chat that was just saved for the first time has another line from now on: the menu or
+    /// the field open on the old one goes along.
+    pub(super) fn saved_now(&mut self) {
+        let line = |all: &[ChatLine], id: ChatId| {
+            let chat = all.iter().find(|c| c.live == Some(id))?;
+            Some((chat.id.clone(), chat.key.clone()?))
+        };
+        if let Some(menu) = &mut self.menu {
+            if let Of::Unsaved(id) = menu.of {
+                if let Some((id, key)) = line(&self.all, id) {
+                    (menu.line, menu.of) = (id, Of::Chats(vec![key]));
+                }
+            }
+        }
+        if let Some(rename) = &mut self.rename {
+            if let Named::Loaded(id) = rename.of {
+                if let Some((id, key)) = line(&self.all, id) {
+                    (rename.line, rename.of) = (id, Named::Saved(key));
+                }
+            }
+        }
+    }
+}
+
 impl Workspace {
     /// Whether a menu is open on `line`.
     pub(super) fn menu_is_on(&self, line: &LineId) -> bool {
@@ -158,18 +222,23 @@ impl Workspace {
     pub(super) fn chat_menu(&mut self, line: &LineId, at: Point<Pixels>, cx: &mut Context<Self>) {
         let p = &mut self.panel;
         let LineId::Chat(key) = line else {
-            let draft = p.pane().lines.iter().filter_map(Line::chat);
-            let mut draft = draft.filter(|c| c.draft && c.id == *line).map(|c| &c.folder);
-            if let Some(folder) = draft.next().cloned() {
-                p.menu = Some(RowMenu {
-                    of: Of::Draft(folder),
-                    at,
-                    line: line.clone(),
-                    on: None,
-                });
-                self.menu = None;
-                cx.notify();
-            }
+            let mut chats = p.pane().lines.iter().filter_map(Line::chat);
+            let Some(chat) = chats.find(|c| c.id == *line).filter(|c| has_menu(c)) else {
+                return;
+            };
+            let of = match chat.live {
+                Some(id) if !chat.draft => Of::Unsaved(id),
+                _ => Of::Draft(chat.folder.clone()),
+            };
+            p.pane_mut().at = Some(line.clone());
+            p.menu = Some(RowMenu {
+                of,
+                at,
+                line: line.clone(),
+                on: None,
+            });
+            self.menu = None;
+            cx.notify();
             return;
         };
         let keys = if p.picked.has(key) {
@@ -248,6 +317,10 @@ impl Workspace {
             }
             Some(Of::Folder(folder)) => folder_items(!p.fold.closed.contains(folder)),
             Some(Of::Draft(_)) => vec![Item::new(Act::Discard, "Discard the draft")],
+            Some(Of::Unsaved(id)) => match p.loaded(*id) {
+                Some(chat) => unsaved_items(chat.busy()),
+                None => Vec::new(),
+            },
             None => Vec::new(),
         }
     }
@@ -328,6 +401,16 @@ impl Workspace {
         }
     }
 
+    /// A letter typed with the menu open goes to a row, never to the box behind it.
+    pub(super) fn type_in_menu(&mut self, letter: char, cx: &mut Context<Self>) {
+        let items = self.items();
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        if let Some(menu) = &mut self.panel.menu {
+            menu.on = typed_to(&labels, menu.on, letter).or(menu.on);
+            cx.notify();
+        }
+    }
+
     /// Does what row `i` of the open menu says, and shuts it.
     pub(super) fn press_menu(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.items().into_iter().nth(i);
@@ -347,6 +430,11 @@ impl Workspace {
                 Act::Archive => self.archive_chats(&keys, cx),
                 Act::Restore => self.restore_chats(&keys, cx),
                 Act::Delete => self.ask_delete(&keys, window, cx),
+                _ => {}
+            },
+            Of::Unsaved(id) => match item.act {
+                Act::Rename => self.start_row_rename(&open.line, window, cx),
+                Act::Discard => self.discard_unsaved(id, cx),
                 _ => {}
             },
             Of::Draft(folder) => {
@@ -405,6 +493,7 @@ mod tests {
             pinned,
             tags: Vec::new(),
             also_open: None,
+            runs_in: None,
         })
     }
 
@@ -442,6 +531,27 @@ mod tests {
         let b = chat("b", false);
         let items = chat_items(&[&a, &b], 1, false);
         assert!(items.iter().all(|i| i.why_not.is_none()), "the other one can be");
+    }
+
+    #[test]
+    fn a_chat_not_saved_yet_can_be_named_and_its_rows_stay_where_they_are_once_it_is() {
+        let running = unsaved_items(true);
+        let a = chat("a", false);
+        assert_eq!(labels(&running), labels(&chat_items(&[&a], 1, false)));
+        let free: Vec<&Item> = running.iter().filter(|i| i.why_not.is_none()).collect();
+        assert_eq!(free.len(), 1);
+        assert_eq!(free[0].act, Act::Rename);
+        assert_eq!(labels(&unsaved_items(false)), ["Rename", "Discard the chat"]);
+    }
+
+    #[test]
+    fn a_letter_goes_to_the_next_row_that_starts_with_it() {
+        let rows = ["Rename", "Pin", "Select", "Archive", "Restore"];
+        assert_eq!(typed_to(&rows, None, 'r'), Some(0));
+        assert_eq!(typed_to(&rows, Some(0), 'R'), Some(4));
+        assert_eq!(typed_to(&rows, Some(4), 'r'), Some(0));
+        assert_eq!(typed_to(&rows, Some(2), 'x'), None);
+        assert_eq!(typed_to(&[], None, 'x'), None);
     }
 
     #[test]

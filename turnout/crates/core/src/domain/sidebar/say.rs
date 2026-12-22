@@ -19,6 +19,8 @@ pub struct Asked {
     pub ready: Vec<String>,
     /// How many have a turn running, and are left alone.
     pub running: usize,
+    /// Which other programs run those of them that don't run in this window.
+    pub runs_in: Vec<Place>,
     /// Where the ready ones that another program has open are.
     pub elsewhere: Vec<Place>,
     /// The title, when it was asked for one chat.
@@ -37,6 +39,7 @@ impl Asked {
             elsewhere: ready.iter().filter_map(|c| c.also_open).collect(),
             ready: ready.iter().filter_map(|c| c.key.clone()).collect(),
             running: running.len(),
+            runs_in: running.iter().filter_map(|c| c.runs_in).collect(),
             title: match chats {
                 [one] => Some(one.title.clone()),
                 _ => None,
@@ -46,12 +49,12 @@ impl Asked {
 
     /// Why none of it can be done, when none can.
     pub fn refusal(&self) -> Option<String> {
-        (self.ready.is_empty() && self.running > 0).then(|| {
-            if self.running == 1 {
-                "This chat is still running. Stop it first.".to_owned()
-            } else {
-                format!("These {} chats are still running. Stop them first.", self.running)
+        (self.ready.is_empty() && self.running > 0).then(|| match self.runs_in.as_slice() {
+            [place] if self.running == 1 => {
+                format!("This chat is running {}. Stop it there first.", place.phrase())
             }
+            _ if self.running == 1 => "This chat is still running. Stop it first.".to_owned(),
+            _ => format!("These {} chats are still running. Stop them first.", self.running),
         })
     }
 
@@ -137,6 +140,15 @@ pub fn more(hidden: usize, all: bool) -> String {
 /// "2 running", for the panel's header; nothing when nothing runs.
 pub fn running(n: usize) -> Option<String> {
     (n > 0).then(|| format!("{n} running"))
+}
+
+/// "1 needs you", for the panel's header, in place of [`running`].
+pub fn need_you(n: usize) -> String {
+    if n == 1 {
+        "1 needs you".to_owned()
+    } else {
+        format!("{n} need you")
+    }
 }
 
 /// How long ago, in as few letters as it takes: "now", "5m", "3h", "2d", "1y".

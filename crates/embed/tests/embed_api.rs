@@ -19,6 +19,7 @@ fn the_audit_log_export_keeps_its_signature() {
 #[test]
 fn the_session_marks_and_workspace_exports_keep_their_signatures() {
     let _: fn(&std::path::Path, &kael_embed::Mark) -> Result<(), String> = kael_embed::mark_chat;
+    let _: fn(&[PathBuf], &kael_embed::Mark) -> Result<(), String> = kael_embed::mark_chats;
     let _: fn(usize) -> kael_embed::ChatPage = kael_embed::archived_page;
     let _: fn(&str, Option<&str>, usize) -> kael_embed::ChatPage = kael_embed::search_page;
     let _: fn(&[PathBuf]) -> Result<usize, String> = kael_embed::delete_chats;
@@ -81,6 +82,7 @@ fn the_desktop_live_session_exports_keep_their_signatures() {
     let _: fn(&Path, &str) = live::routed;
     let _: fn(&Path) = live::end;
     let _ = |state: &Path, session: &Path| -> Option<live::Marker> { live::running_elsewhere(state, session, &live::marker_alive) };
+    let _ = |state: &Path| -> Vec<live::Marker> { live::others_running(state, &live::marker_alive) };
     let _: fn(&live::Marker) -> bool = live::marker_alive;
     let _: fn(u32) -> bool = live::process_alive;
     let _: (&str, &str) = (live::TERMINAL, live::DESKTOP);

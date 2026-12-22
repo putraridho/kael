@@ -596,7 +596,12 @@ impl Workspace {
                 r.short_reason(),
             ),
             None if shell => (String::new(), "Shell".to_owned(), None),
-            None => (String::new(), "Choosing a model".to_owned(), None),
+            // The same words as the line under the message box and the chat's row.
+            None => (
+                String::new(),
+                turnout_core::domain::live::before_a_model(&self.session, now_ms()).to_owned(),
+                None,
+            ),
         };
         let mut meta_tip: Vec<String> = Vec::new();
         if let Some(route) = &turn.route {

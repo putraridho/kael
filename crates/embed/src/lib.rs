@@ -71,7 +71,7 @@ pub mod prefs {
 /// and the turn running in it, with the step it is on.
 pub mod live {
     pub use kael_turn::infrastructure::inflight::{
-        begin_in, doing, end, marker_alive, process_alive, routed, running_elsewhere, Marker, RunningTurn, DESKTOP, TERMINAL,
+        begin_in, doing, end, marker_alive, others as others_running, process_alive, routed, running_elsewhere, Marker, RunningTurn, DESKTOP, TERMINAL,
     };
     pub use kael_turn::infrastructure::presence::{announce, leave, open_alive, open_elsewhere, others, Held, Open};
     pub use kael_turn::infrastructure::ask_files::{give, posted};

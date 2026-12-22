@@ -84,6 +84,7 @@ pub(crate) mod tests {
             pinned: false,
             tags: Vec::new(),
             also_open: None,
+            runs_in: None,
         }
     }
 

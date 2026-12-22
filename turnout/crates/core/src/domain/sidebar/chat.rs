@@ -50,6 +50,8 @@ pub struct ChatLine {
     pub tags: Vec<String>,
     /// Another program that has it open too.
     pub also_open: Option<Place>,
+    /// Another program that runs a turn of it now.
+    pub runs_in: Option<Place>,
     /// It is the one on screen.
     pub open: bool,
     /// What it's up to.
@@ -73,17 +75,28 @@ impl ChatLine {
             pinned: row.pinned,
             tags: row.tags.clone(),
             also_open: row.also_open,
+            runs_in: row.runs_in,
             open: false,
-            doing: Doing::Nothing,
-            says: String::new(),
+            doing: row.runs_in.map_or(Doing::Nothing, |_| Doing::Running),
+            says: row.runs_in.map(runs_there).unwrap_or_default(),
             draft: false,
         }
     }
 
-    /// Whether a turn of it runs, waiting for the person or not.
+    /// Whether a turn of it runs, here or in another program, waiting for the person or not.
     pub fn busy(&self) -> bool {
         matches!(self.doing, Doing::Running | Doing::NeedsYou)
     }
+
+    /// Whether this window runs a turn of it.
+    pub fn runs_here(&self) -> bool {
+        self.busy() && self.live.is_some() && self.runs_in.is_none()
+    }
+}
+
+/// What a chat whose turn runs in `place` is doing.
+fn runs_there(place: Place) -> String {
+    format!("Running {}", place.phrase())
 }
 
 /// `title` as a row shows it: on one line, and never empty.
@@ -140,6 +153,7 @@ pub fn gather(saved: &[SessionRow], live: &[LiveChat]) -> Vec<ChatLine> {
                     pinned: false,
                     tags: Vec::new(),
                     also_open: None,
+                    runs_in: None,
                     open: false,
                     doing: Doing::Nothing,
                     says: String::new(),
@@ -156,6 +170,13 @@ pub fn gather(saved: &[SessionRow], live: &[LiveChat]) -> Vec<ChatLine> {
         line.open = chat.on_screen;
         line.doing = doing(chat);
         line.says.clone_from(&chat.line);
+        if line.busy() {
+            // One turn at a time: what the store read a moment ago is over.
+            line.runs_in = None;
+        } else if let Some(place) = line.runs_in {
+            line.doing = Doing::Running;
+            line.says = runs_there(place);
+        }
         if let Some(words) = chat.line.strip_prefix(DRAFT).filter(|_| blank(chat)) {
             line.draft = true;
             line.title = named(words);
@@ -179,6 +200,21 @@ mod tests {
         assert_eq!(all[1].doing, Doing::Running);
         assert_eq!(all[1].when_ms, 4, "its age is its last save");
         assert_eq!(all[0].doing, Doing::Nothing);
+    }
+
+    #[test]
+    fn a_turn_in_another_program_shows_whether_the_chat_is_open_here_or_not() {
+        let mut there = row("a", "/w/x", 5);
+        there.runs_in = Some(Place::Terminal);
+        let all = gather(&[there.clone(), row("b", "/w/x", 4)], &[]);
+        assert!(all[0].busy() && !all[0].runs_here() && !all[1].busy());
+        let all = gather(&[there.clone()], &[live(1, Some("a"), Status::Idle)]);
+        assert_eq!(all[0].doing, Doing::Running);
+        assert_eq!(all[0].says, "Running in the terminal");
+        assert!(!all[0].runs_here());
+        let all = gather(&[there], &[live(1, Some("a"), Status::NeedsYou)]);
+        assert_eq!(all[0].doing, Doing::NeedsYou, "what runs here counts first");
+        assert!(all[0].runs_here());
     }
 
     #[test]

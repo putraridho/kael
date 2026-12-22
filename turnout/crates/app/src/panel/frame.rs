@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{point, px, Context, Focusable, Window};
+use turnout_core::domain::live::ChatId;
 use turnout_core::domain::motion::Pace;
 use turnout_core::domain::sidebar::find::{found, from_near, Words};
 use turnout_core::domain::sidebar::moves::{blend, Step};
-use turnout_core::domain::sidebar::{arrange, folder, gather, hold, keys, Doing, Line, LineId};
+use turnout_core::domain::sidebar::{arrange, folder, gather, hold, keys, Line, LineId};
 
 use super::list::{BOX, TEXT};
 use super::rows::room_for_title;
@@ -173,6 +174,7 @@ impl Workspace {
         self.keep_panel(cx);
         self.keep_rename(window, cx);
         self.take_changes(cx);
+        self.open_waited(window, cx);
         self.keyboard_place(window, cx);
         let still = crate::theme::still();
         let p = &mut self.panel;
@@ -311,14 +313,31 @@ impl Workspace {
                 || p.archived_rows.iter().any(|r| r.key == k)
                 || p.search.said().iter().any(|r| r.key == k)
         });
+        self.panel.saved_now();
         self.lay_found(false);
         self.lay_archived();
     }
 
-    /// The search's list. `anew`: the words changed, so the first find is picked.
+    /// The search's list. `anew`: the words changed, or their finds came in, so the first find
+    /// is picked.
     pub(super) fn lay_found(&mut self, anew: bool) {
         let p = &mut self.panel;
-        let hits = found(&p.words, &p.all, &p.names, p.search.said());
+        let words = Words::of(p.search.text());
+        // The empty chat on screen has no row, so it isn't found either.
+        let rowless: Vec<ChatId> = p
+            .live
+            .iter()
+            .filter(|c| !p.shelf.has_row(c))
+            .map(|c| c.id)
+            .collect();
+        let chats = p.all.iter().filter(|c| !c.live.is_some_and(|id| rowless.contains(&id)));
+        let hits = found(&words, chats, &p.names, p.search.said());
+        // Nothing yet, but the store is still looking: what shows stays until it has answered.
+        p.held = hits.is_empty() && p.search.waiting();
+        if p.held {
+            return;
+        }
+        p.words = words;
         p.by = hits.iter().map(|h| (h.chat.id.clone(), h.by)).collect();
         let lines: Vec<Line> = hits
             .into_iter()
@@ -346,7 +365,6 @@ impl Workspace {
                 let mut chat = turnout_core::domain::sidebar::ChatLine::saved(r);
                 if let Some(open) = p.all.iter().find(|c| c.id == chat.id) {
                     chat = open.clone();
-                    chat.doing = Doing::Nothing;
                 }
                 Line::Chat { chat, tall: true }
             })
@@ -462,6 +480,7 @@ mod tests {
                 pinned: false,
                 tags: Vec::new(),
                 also_open: None,
+                runs_in: None,
             };
             let chat = ChatLine::saved(&row);
             (Line::Chat { chat, tall: false }, Step::Stays, 1.0)

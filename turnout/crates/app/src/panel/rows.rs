@@ -186,7 +186,7 @@ impl Workspace {
                     .child(age(now_ms().saturating_sub(chat.when_ms)))
                     .into_any_element(),
             };
-            let has_menu = (chat.key.is_some() || chat.draft) && !going;
+            let has_menu = super::menu::has_menu(chat) && !going;
             let shown = (keyed || menu_open) && has_menu;
             div()
                 .child(
@@ -219,7 +219,10 @@ impl Workspace {
                         div()
                             .id(SharedString::from(format!("place-{name}")))
                             .flex_none()
-                            .tooltip(crate::tooltip::text(format!("Also open {}", place.short())))
+                            .tooltip(crate::tooltip::text(match chat.runs_in {
+                                Some(there) => format!("A turn is running {}", there.phrase()),
+                                None => format!("Also open {}", place.short()),
+                            }))
                             .child(
                                 match place {
                                     Place::Terminal => Icon::Terminal,
@@ -269,12 +272,15 @@ impl Workspace {
                 d.hover(|s| s.bg(quiet()))
                     .active(|s| s.bg(Palette::raised()))
             })
-            .tooltip(super::tip::of_chat(
-                &chat.title,
-                &tilde(&chat.folder),
-                room,
-                chat.pinned && view == View::Chats && !active,
-            ))
+            .when(p.pressed.as_ref() != Some(&id), |d| {
+                d.tooltip(super::tip::of_chat(
+                    &chat.title,
+                    &tilde(&chat.folder),
+                    room,
+                    chat.pinned && view == View::Chats && !active,
+                ))
+            })
+            .on_hover(cx.listener(|this, over: &bool, _, _| this.left_line(*over)))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {

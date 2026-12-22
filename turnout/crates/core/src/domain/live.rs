@@ -82,6 +82,15 @@ pub fn slow_start(session: &Session, now_ms: u64) -> bool {
             .is_some_and(|turn| now_ms.saturating_sub(turn.asked_ms) >= SLOW_START_MS)
 }
 
+/// What a turn that has no model yet waits for: the engine to be ready, or the choice.
+pub fn before_a_model(session: &Session, now_ms: u64) -> &'static str {
+    if slow_start(session, now_ms) {
+        "Getting ready"
+    } else {
+        "Choosing a model"
+    }
+}
+
 fn line(session: &Session, unseen: bool, now_ms: u64) -> String {
     match session.status() {
         Status::NeedsYou => needs_line(session).into(),
@@ -133,8 +142,9 @@ fn working_line(session: &Session, now_ms: u64) -> String {
         Some(turn) if turn.steps.last().is_some_and(|s| s.state == StepState::Running) => {
             format!("Step {}", turn.steps.len())
         }
-        Some(_) if slow_start(session, now_ms) => "Getting ready".into(),
-        Some(turn) if turn.route.is_none() => "Choosing a model".into(),
+        Some(turn) if turn.route.is_none() || slow_start(session, now_ms) => {
+            before_a_model(session, now_ms).into()
+        }
         Some(turn) => turn.activity().into(),
         None => "Working".into(),
     }

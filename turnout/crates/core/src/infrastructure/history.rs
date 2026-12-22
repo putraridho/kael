@@ -1,6 +1,9 @@
 //! The saved sessions of every folder, from jev-code's own session store (the list the
 //! terminal's `/resume` reads).
 
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
 use kael_embed as engine;
 
 use crate::application::{HistoryPort, OlderRead, Opened};
@@ -28,18 +31,65 @@ const NEWEST_BYTES: usize = 192 * 1024;
 /// jev-code's session store.
 pub struct SavedSessions;
 
-/// The rows for `chats`, each with where else it is open now.
+/// What the other programs hold and run now, each as its session and the program's own name.
+#[derive(Default, PartialEq, Eq, Hash)]
+struct Others {
+    open: Vec<(String, String)>,
+    running: Vec<(String, String)>,
+}
+
+impl Others {
+    fn now(state: &Path) -> Self {
+        let mut open: Vec<_> = engine::live::others(state, &engine::live::open_alive)
+            .into_iter()
+            .map(|o| (o.session, o.surface))
+            .collect();
+        open.sort_unstable();
+        let mut running: Vec<_> = engine::live::others_running(state, &engine::live::marker_alive)
+            .into_iter()
+            .map(|m| (m.session, m.surface))
+            .collect();
+        running.sort_unstable();
+        Self { open, running }
+    }
+
+    fn place(list: &[(String, String)], key: &Path) -> Option<Place> {
+        let (_, surface) = list.iter().find(|(session, _)| Path::new(session) == key)?;
+        Some(place_of(surface))
+    }
+}
+
+/// Refuses when another program runs a turn in one of `keys`: it saves the session again when
+/// the turn ends, over whatever was done to it meanwhile. `then` says what to do about it.
+fn nothing_runs_there(keys: &[PathBuf], then: &str) -> Result<(), String> {
+    let Some(state) = engine::state_dir() else {
+        return Ok(());
+    };
+    let there = |key: &PathBuf| {
+        engine::live::running_elsewhere(&state, key, &engine::live::marker_alive)
+    };
+    match keys.iter().find_map(there) {
+        Some(marker) => {
+            let place = place_of(&marker.surface).phrase();
+            Err(match keys.len() {
+                1 => format!("a turn is running in it {place}. {then} once that ends"),
+                _ => format!("a turn is running in one of them {place}. {then} once that ends"),
+            })
+        }
+        None => Ok(()),
+    }
+}
+
+/// The rows for `chats`, each with where else it is open or runs now.
 fn rows(chats: Vec<engine::SavedChat>) -> Vec<SessionRow> {
-    let open: Vec<engine::live::Open> = engine::state_dir()
-        .map(|state| engine::live::others(&state, &|o| engine::live::process_alive(o.pid)))
-        .unwrap_or_default();
+    let others = engine::state_dir().map(|s| Others::now(&s)).unwrap_or_default();
     chats
         .into_iter()
         .map(|c| SessionRow {
-            also_open: open
-                .iter()
-                .find(|o| std::path::Path::new(&o.session) == c.path)
-                .map(|o| place_of(&o.surface)),
+            // The terminal may say only that it runs a turn.
+            also_open: Others::place(&others.open, &c.path)
+                .or_else(|| Others::place(&others.running, &c.path)),
+            runs_in: Others::place(&others.running, &c.path),
             key: c.path.display().to_string(),
             title: c.title,
             folder: c.project.display().to_string(),
@@ -56,7 +106,11 @@ impl HistoryPort for SavedSessions {
         rows(engine::chat_page(None, limit).chats)
     }
 
-    fn mark(&self, key: &str, mark: SessionMark) -> Result<(), String> {
+    fn mark(&self, keys: &[String], mark: SessionMark) -> Result<(), String> {
+        let keys: Vec<PathBuf> = keys.iter().map(Into::into).collect();
+        if mark == SessionMark::Archive(true) {
+            nothing_runs_there(&keys, "Archive it")?;
+        }
         let mark = match mark {
             SessionMark::Pin(on) => engine::Mark::Pin(on),
             SessionMark::Archive(on) => engine::Mark::Archive(on),
@@ -65,26 +119,26 @@ impl HistoryPort for SavedSessions {
                     .ok_or("a tag is one word of letters, digits, - _ or ., at most 32 long")?,
             ),
         };
-        engine::mark_chat(std::path::Path::new(key), &mark)
+        engine::mark_chats(&keys, &mark)
+    }
+
+    fn restore(&self, key: &str) -> Result<bool, String> {
+        let path = PathBuf::from(key);
+        if !engine::saved_chat(&path).is_some_and(|c| c.archived) {
+            return Ok(false);
+        }
+        engine::mark_chats(&[path], &engine::Mark::Archive(false)).map(|()| true)
     }
 
     fn rename(&self, key: &str, name: &str) -> Result<(), String> {
-        let path = std::path::Path::new(key);
-        // The turn running there would save over a session changed under it as a new one.
-        let running = engine::state_dir().and_then(|state| {
-            engine::live::running_elsewhere(&state, path, &engine::live::marker_alive)
-        });
-        if let Some(there) = running {
-            return Err(format!(
-                "A turn is running in it {}. Rename it once that ends.",
-                place_of(&there.surface).phrase()
-            ));
-        }
-        engine::rename_chat(path, name)
+        let path = PathBuf::from(key);
+        nothing_runs_there(std::slice::from_ref(&path), "Rename it")?;
+        engine::rename_chat(&path, name)
     }
 
     fn delete(&self, keys: &[String]) -> Result<usize, String> {
-        let keys: Vec<std::path::PathBuf> = keys.iter().map(Into::into).collect();
+        let keys: Vec<PathBuf> = keys.iter().map(Into::into).collect();
+        nothing_runs_there(&keys, "Delete it")?;
         engine::delete_chats(&keys)
     }
 
@@ -102,7 +156,7 @@ impl HistoryPort for SavedSessions {
             bytes: NEWEST_BYTES,
             back_to,
         };
-        let read = engine::newest_turns(std::path::Path::new(key), reach)?;
+        let read = engine::newest_turns(Path::new(key), reach)?;
         let saved = read.conversation;
         // The estimate counts the older turns too, once they are read.
         let last = saved.turns.iter().rfind(|t| !t.note).cloned();
@@ -137,14 +191,18 @@ impl HistoryPort for SavedSessions {
     }
 
     fn stamp(&self) -> u64 {
-        engine::state_dir().map_or(0, |state| stamp_in(&state))
+        engine::state_dir().map_or(0, |state| {
+            let mut all = std::collections::hash_map::DefaultHasher::new();
+            (stamp_in(&state), Others::now(&state)).hash(&mut all);
+            all.finish()
+        })
     }
 }
 
 /// The newest change time, in ms, of the session index and of each folder the session files
 /// are saved in (a save replaces its file, which changes the folder).
-fn stamp_in(state: &std::path::Path) -> u64 {
-    let ms = |p: &std::path::Path| {
+fn stamp_in(state: &Path) -> u64 {
+    let ms = |p: &Path| {
         std::fs::metadata(p)
             .and_then(|m| m.modified())
             .ok()
