@@ -28,6 +28,11 @@ fn record_chars(r: &TurnRecord) -> usize {
             .map(|t| char_count(t))
             .sum::<usize>() }
 
+/// The estimate of [`Sessions::context_tokens_estimate`] for these turns alone.
+pub fn tokens_estimate(turns: &[TurnRecord]) -> usize {
+    turns.iter().map(record_chars).sum::<usize>() / CHARS_PER_TOKEN
+}
+
 impl Sessions {
     pub fn new() -> Self {
         Self::default()
@@ -130,7 +135,7 @@ impl Sessions {
 
     /// Rough token size of the whole dialogue at the built-in four characters per token.
     pub fn context_tokens_estimate(&self) -> usize {
-        self.context_chars() / CHARS_PER_TOKEN
+        tokens_estimate(&self.log)
     }
 
     /// Characters of the whole dialogue (prompts, replies and tool rows), for estimating its

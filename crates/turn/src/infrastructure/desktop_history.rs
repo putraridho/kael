@@ -203,6 +203,68 @@ pub fn saved_conversation(key: &Path) -> Option<SavedConversation> {
     })
 }
 
+/// How far back [`newest_turns`] reads: the shared store's own reach.
+pub use kael_session::infrastructure::saved_session_wire::Reach;
+
+/// The end of a saved session, for showing a long one at once.
+#[derive(Debug)]
+pub struct NewestTurns {
+    /// The session with only its newest turns, and the estimate of the context those fill.
+    pub conversation: SavedConversation,
+    /// How many turns its log had when it was read, notes among them.
+    pub logged: usize,
+    /// When its first turn was asked, in ms since the epoch; 0 when unknown.
+    pub started_ms: u64,
+    /// The turns before those, still to be read; `None` when `conversation` has them all.
+    pub older: Option<OlderTurns>,
+}
+
+/// The older turns of a saved session, as they were when its newest ones were read.
+pub struct OlderTurns {
+    body: String,
+    part: std::ops::Range<usize>,
+}
+
+impl std::fmt::Debug for OlderTurns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OlderTurns({} bytes)", self.part.len())
+    }
+}
+
+impl OlderTurns {
+    /// Reads them, oldest first, with the estimate of the context they fill.
+    pub fn read(self) -> (Vec<SavedTurn>, usize) {
+        let log = kael_session::infrastructure::saved_session_wire::older(&self.body, self.part);
+        drop(self.body);
+        let tokens = kael_session::domain::session::tokens_estimate(&log);
+        (log.into_iter().map(owned_turn).collect(), tokens)
+    }
+}
+
+/// The newest turns of the session saved under `key`, as far back as `reach` says, read from
+/// the store alone. How long it takes goes by what is read, not by how long the session is.
+pub fn newest_turns(key: &Path, reach: Reach) -> Option<NewestTurns> {
+    let text = session_file::load_text(key).ok()?;
+    let read = kael_session::infrastructure::saved_session_wire::newest(&text.body, reach).ok()?;
+    let logged = match read.older {
+        Some(_) => usize::try_from(text.turns).unwrap_or(usize::MAX),
+        None => read.saved.sessions.turns(),
+    };
+    let saved = read.saved;
+    Some(NewestTurns {
+        conversation: SavedConversation {
+            // The first prompt names a session with no name, and it may be among the older ones.
+            title: if read.older.is_some() { text.title } else { saved.sessions.title().unwrap_or_default() },
+            project: PathBuf::from(&saved.project),
+            turns: saved.sessions.log().iter().map(saved_turn).collect(),
+            context_tokens: saved.sessions.context_tokens_estimate(),
+        },
+        logged,
+        started_ms: read.started_ms,
+        older: read.older.map(|part| OlderTurns { body: text.body, part }),
+    })
+}
+
 /// The history entry of the session saved under `key`, if there is one.
 pub fn saved_chat(key: &Path) -> Option<SavedChat> {
     session_file::summary(&state()?, key).map(SavedChat::from)
@@ -219,17 +281,26 @@ pub fn follow_session(engine: &mut Engine) -> Option<Vec<SavedTurn>> {
     engine.follow().map(|came| came.iter().map(saved_turn).collect())
 }
 
+/// The turns of the session `engine` holds from the `from`th logged one on, oldest first.
+pub fn saved_turns_from(engine: &Engine, from: usize) -> Vec<SavedTurn> {
+    engine.sessions.log().iter().skip(from).map(saved_turn).collect()
+}
+
 fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
+    owned_turn(r.clone())
+}
+
+fn owned_turn(r: kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
     SavedTurn {
-        prompt: r.prompt.clone(),
-        provider: r.provider,
-        model: r.model.clone(),
-        reply: r.reply.clone(),
-        tools: r.tools.clone(),
-        ok: r.ok,
-        shown: r.shown.clone(),
         note: r.is_note(),
         stopped: r.reply == kael_session::domain::turn_record::INTERRUPTED_NOTE,
+        prompt: r.prompt,
+        provider: r.provider,
+        model: r.model,
+        reply: r.reply,
+        tools: r.tools,
+        ok: r.ok,
+        shown: r.shown,
     }
 }
 
@@ -304,6 +375,33 @@ mod tests {
         assert_eq!(delete_chats_in(state.path(), &[key.clone(), PathBuf::from("/nope.json")]), Ok(1));
         assert!(saved_conversation(&key).is_none());
         assert_eq!(chat_page_in(state.path(), None, 10).chats[0].path, other);
+    }
+
+    #[test]
+    fn a_long_session_is_read_from_its_end_and_the_rest_after() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let mut sessions = Sessions::new();
+        for i in 0..9_u64 {
+            let mut turn = TurnRecord { prompt: format!("question {i}"), provider: ProviderId::Claude, model: "m".into(), reply: format!("answer {i}"), tools: vec![], ok: true, shown: Default::default() };
+            turn.shown.asked_ms = 100 + i;
+            sessions.record(turn);
+        }
+        let saved = SavedSession { project: project_key(project.path()), saved_ms: 2_000, sessions, current: None };
+        let key = save_session(state.path(), &new_session_file(state.path(), project.path(), 2_000), &saved, None).unwrap().key;
+        let whole = saved_conversation(&key).unwrap();
+
+        let read = newest_turns(&key, Reach { turns: 4, bytes: usize::MAX, back_to: None }).unwrap();
+        assert_eq!((read.logged, read.started_ms), (9, 100));
+        assert_eq!((read.conversation.title.as_str(), read.conversation.turns.as_slice()), ("question 0", &whole.turns[5..]));
+        let (older, tokens) = read.older.unwrap().read();
+        assert_eq!(older, whole.turns[..5]);
+        assert!(tokens + read.conversation.context_tokens <= whole.context_tokens);
+
+        let all = newest_turns(&key, Reach { turns: 40, bytes: usize::MAX, back_to: None }).unwrap();
+        assert!(all.older.is_none());
+        assert_eq!((all.logged, all.conversation), (9, whole));
+        assert!(newest_turns(Path::new("/nope.json"), Reach { turns: 4, bytes: 1, back_to: None }).is_none());
     }
 
     #[test]

@@ -327,6 +327,23 @@ pub fn get(conn: &Connection, key: &Path) -> std::io::Result<Option<Row>> {
     Ok(found.and_then(|(k, b, r)| row_of(k, b, r)))
 }
 
+/// A session's text as it is stored, with what its row says of it.
+pub struct Text {
+    pub body: String,
+    pub title: String,
+    /// How many turns its log has.
+    pub turns: u64,
+}
+
+/// The text of the session stored under `key`, not read any further.
+pub fn text(conn: &Connection, key: &Path) -> std::io::Result<Option<Text>> {
+    conn.query_row("SELECT body, title, turns FROM sessions WHERE key = ?1", params![key_text(key)], |r| {
+        Ok(Text { body: r.get(0)?, title: r.get(1)?, turns: to_u64(r.get(2)?) })
+    })
+    .optional()
+    .map_err(io)
+}
+
 /// The revision the session stored under `key` is at, read without its turns.
 pub fn revision(conn: &Connection, key: &Path) -> std::io::Result<Option<u64>> {
     conn.query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0).map(to_u64)).optional().map_err(io)

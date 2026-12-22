@@ -155,6 +155,14 @@ pub fn load_moved(path: &Path) -> Result<SavedSession, ResumeError> {
     Ok(row.saved)
 }
 
+/// The text of the session stored under `path`, for reading only its newest turns
+/// ([`super::saved_session_wire::newest`]).
+pub fn load_text(path: &Path) -> Result<session_db::Text, ResumeError> {
+    let state = session_db::state_of_key(path).ok_or(ResumeError::NotFound)?;
+    let db = session_db::open(&state).map_err(|e| db_error(&e))?;
+    session_db::text(&db, path).map_err(|e| db_error(&e))?.ok_or(ResumeError::NotFound)
+}
+
 /// Every stored session of every project, newest first: `(key, session, size)`.
 pub fn scan_all(state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)> {
     session_db::open(state_dir)
