@@ -9,6 +9,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(what_waits_for_the_next_message_survives_collecting_the_workers),
     scenario!(a_compacted_conversation_still_collects_its_workers),
     scenario!(workers_that_end_right_after_compacting_are_collected_with_the_summary),
+    scenario!(with_the_daemon_off_the_planner_is_never_told_to_leave_its_workers),
     scenario!(two_terminals_on_one_conversation_collect_the_workers_once),
     scenario!(workers_of_a_conversation_left_with_new_are_collected_when_it_is_resumed),
     scenario!(workers_are_collected_after_settings_changed),
@@ -58,6 +59,11 @@ fn messages_run_while_workers_work_and_their_work_is_collected_by_itself(w: &Wor
         fail!("that workers go on is said once, not after every turn:\n{}", p.screen_tail());
     }
     ask(&mut p, "thank you")?;
+    p.send("/compact\r")?;
+    p.expect("compacted", 20, "the compacted conversation")?;
+    if read(&path_in(&w.pids, "prompt.txt"))?.contains("not merged yet") {
+        fail!("merged work is not summed up as unmerged");
+    }
     quit_with_ctrl_d(&mut p)
 }
 
@@ -79,6 +85,10 @@ fn finished_work_waits_for_plan_mode_and_survives_leaving_kael(w: &World) -> R {
     p.wait_exit(10)?;
     let mut p = Pty::new(w, &[&w.repo, "-c"], "workers-back")?;
     p.expect("Nothing merges in plan mode", 30, "why it still waits in the reopened conversation")?;
+    let shown = p.printed();
+    if shown.find("Nothing merges in plan mode") < shown.find("resumed 1 turn") {
+        fail!("what waits is said under the conversation, not above it:\n{}", p.screen_tail());
+    }
     p.send("/mode edit\r")?;
     p.expect("FAKE COLLECTED", 40, "the work collected once the conversation is open again")?;
     if !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
@@ -90,7 +100,7 @@ fn finished_work_waits_for_plan_mode_and_survives_leaving_kael(w: &World) -> R {
     p.send("\x04")?;
     p.wait_exit(10)?;
     let mut p = Pty::new(w, &[&w.repo, "-c"], "workers-shown")?;
-    p.expect("workers finished, Kael collected their work", 20, "the collecting turn in the reopened conversation")?;
+    p.expect("workers finished, Kael went to collect their work", 20, "the collecting turn in the reopened conversation")?;
     if p.printed().contains("Workers have these pieces") {
         fail!("nor what its models are told about the workers:\n{}", p.screen_tail());
     }
@@ -294,4 +304,20 @@ fn two_terminals_on_one_conversation_collect_the_workers_once(w: &World) -> R {
     }
     quit_with_ctrl_d(&mut a)?;
     quit_with_ctrl_d(&mut b)
+}
+
+fn with_the_daemon_off_the_planner_is_never_told_to_leave_its_workers(w: &World) -> R {
+    w.add_planner()?;
+    let mut p = Pty::start(w, &[&w.repo], "workers-no-daemon", Some(w.env(&[("JEV_DELEGATE_DAEMON", Some("off"))])), 100, 30)?;
+    prompt_ready(&mut p, 15)?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.send("swarm splitwork please\r")?;
+    p.expect("FAKE HANDED OUT", 40, "the planner's answer")?;
+    let sent = read(&path_in(&w.pids, "prompt.txt"))?;
+    let told = read(&path_in(&w.pids, "planner-hand-out.jsonl"))?;
+    if sent.contains("Kael starts your next turn") || told.contains("Kael starts your next turn") || !in_repo(w, "one.txt") {
+        fail!("without the daemon the planner waits for its workers in its own turn:\n{sent}\n{told}");
+    }
+    quit_with_ctrl_d(&mut p)
 }

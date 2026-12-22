@@ -74,10 +74,12 @@ impl Repl {
             return Flow::Continue;
         }
         let prompt = compact_prompt(focus, &self.engine.sessions);
+        self.tell_open_work();
         let end = {
             let context = self.engine.summary_context();
             run_turn(context.engine, &self.console, &prompt, io.interrupt).await
         };
+        self.engine.set_open_work(None);
         let TurnEnd::Done(report, elapsed) = end else { return Flow::Aborted };
         self.finish(&report, elapsed);
         if report.status != TurnStatus::Answered || report.text.trim().is_empty() {

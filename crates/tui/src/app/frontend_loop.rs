@@ -4,7 +4,6 @@
 //! keys while a turn works: typing queues the next message, Esc and Ctrl-C stop the turn,
 //! and approvals are answered on a card. Between lines the session comes back here.
 
-use kael_orchestration::infrastructure::worker_tasks_file;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -141,7 +140,8 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     };
     let mut repl = repl;
-    repl.engine.set_calls_back(true);
+    let workers_outlive_turns = kael_orchestration::interface::mcp::compose::daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
+    repl.engine.set_calls_back(workers_outlive_turns);
     let console = repl.console.clone();
     let project = repl.engine.dir().to_path_buf();
     let state_dir = repl.state_dir().map(std::path::Path::to_path_buf);
@@ -150,7 +150,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let tracked = lineedit::completion::tracked_files(&project);
     let mut app = App::new(project.clone(), History::load(opts.history.as_deref()), repl.engine.mode(), route_label(&repl), tracked);
     app.fullscreen = FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst);
-    app.workers_outlive_turns = kael_orchestration::interface::mcp::compose::daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
+    app.workers_outlive_turns = workers_outlive_turns;
     app.opened_ms = kael_shared::infrastructure::jsonl_log::now_ms();
     app.motion = crate::render::motion::Motion::for_style(style);
     refresh(&mut app, &repl);
@@ -168,7 +168,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut task: Option<JoinHandle<Done>> = None;
     let mut mode_picked_during_turn = false;
     let mut calling_back = false;
-    let mut turn_of: Option<String> = None;
     let mut tick = timer(term_env().tick(crate::render::motion::FRAME));
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
@@ -217,7 +216,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 if let Some(started) = start(&mut idle, &line, echo, style, &mut screen, &mut app) {
                     task = Some(started);
                 }
-            } else if !app.quit_after_turn && app.waiting_since().is_none() {
+            } else if !app.quit_after_turn && app.waiting_since().is_none() && rx.is_empty() {
                 let blocked = idle.as_ref().and_then(|(r, _)| r.engine.call_back_blocked());
                 match call_back::next(&mut app, state_dir.as_deref(), blocked) {
                     call_back::Next::Nothing => {}
@@ -230,12 +229,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         task = turn::start_call_back(&mut idle, planner);
                     }
                 }
-            }
-        }
-        if let (true, None, Some(state)) = (task.is_some(), turn_of.as_ref(), state_dir.as_deref()) {
-            turn_of.clone_from(&app.conversation);
-            if let Some(conversation) = &turn_of {
-                worker_tasks_file::turn_began(state, conversation);
             }
         }
         if !app.suspended {
@@ -335,9 +328,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 let mut after = Vec::new();
                 while let Ok(msg) = rx.try_recv() {
                     after.extend(app.on_front(msg));
-                }
-                if let Some((conversation, state)) = turn_of.take().zip(state_dir.as_deref()) {
-                    worker_tasks_file::turn_ended(state, &conversation);
                 }
                 match done {
                     Some((repl, stops, flow)) => {

@@ -52,11 +52,11 @@ impl Repl {
     /// notes are dropped once a model was started (they went with it).
     pub async fn run_recorded(&mut self, sent: &str, label: &str, io: &mut Io<'_>) -> Flow {
         self.mark_turn_started(label);
-        let work = self.open_work();
-        self.engine.set_open_work(work);
+        self.tell_open_work();
         self.plan_before = views::turns::plan_readings(&self.engine.runtime);
         let started = Instant::now();
         let end = run_turn(&mut self.engine, &self.console, sent, io.interrupt).await;
+        self.engine.set_open_work(None);
         self.mark_turn_ended();
         match end {
             TurnEnd::Aborted => {
@@ -94,6 +94,12 @@ impl Repl {
     /// before it.
     pub(in crate::repl) fn is_fresh(&self) -> bool {
         !self.log.turns().iter().any(|t| t.status == TurnStatus::Answered)
+    }
+
+    /// Have the next turn's model told of [`Self::open_work`], as it is now.
+    pub(in crate::repl) fn tell_open_work(&mut self) {
+        let work = self.open_work();
+        self.engine.set_open_work(work);
     }
 
     /// The pieces of an earlier request that workers still have, or have done and that are not

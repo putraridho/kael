@@ -2,6 +2,7 @@
 //! CLI and everything it started, and reports `Cancelled`), a second one while it is
 //! stopping gives up on waiting.
 
+use kael_orchestration::infrastructure::worker_tasks_file;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,10 +175,34 @@ fn turn_ui(engine: &Engine, console: &Console) -> Box<dyn Ui> {
     }
 }
 
+/// Says, while it lives, that a turn of the conversation runs in this program, so no other one
+/// open on it collects the workers this turn may still be waiting for or handing work to.
+struct TurnHere(Option<(std::path::PathBuf, String)>);
+
+impl TurnHere {
+    /// `conversation` is `None` for the first turn of one, which nobody else can have open.
+    fn mark(conversation: Option<String>) -> Self {
+        let here = kael_shared::infrastructure::jsonl_log::state_dir().zip(conversation);
+        if let Some((state, conversation)) = &here {
+            worker_tasks_file::turn_began(state, conversation);
+        }
+        Self(here)
+    }
+}
+
+impl Drop for TurnHere {
+    fn drop(&mut self) {
+        if let Some((state, conversation)) = &self.0 {
+            worker_tasks_file::turn_ended(state, conversation);
+        }
+    }
+}
+
 /// Run one turn that Ctrl-C (or Esc) can stop. The status line shows while it runs and is
 /// gone when this returns. With type-ahead on, keys typed meanwhile queue messages on the
 /// console; a Ctrl-C stop drops that queue (Esc keeps it: it is how a message is sent now).
 pub async fn run_turn(engine: &mut Engine, console: &Console, prompt: &str, interrupt: &mut dyn Interrupt) -> TurnEnd {
+    let _here = TurnHere::mark(engine.conversation_key());
     interrupt.drain();
     let cancel = Cancel::new();
     let started = Instant::now();

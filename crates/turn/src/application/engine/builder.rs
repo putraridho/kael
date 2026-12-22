@@ -75,6 +75,7 @@ impl Engine {
             uncensored_model: None,
             orch_setup: None,
             calling_back: None,
+            swarm_asked: None,
             open_work: None,
             track_changes: true,
             working_tree: None,

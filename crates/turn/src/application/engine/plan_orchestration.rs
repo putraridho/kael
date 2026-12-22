@@ -43,7 +43,7 @@ impl Engine {
         base: &RoutingState,
     ) -> (Outcome, bool) {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
-        let swarm = orchestrate::wants_swarm(prompt);
+        let swarm = self.swarm_asked.unwrap_or_else(|| orchestrate::wants_swarm(prompt));
         if let Some(planner) = &self.calling_back {
             return (self.returning_planner(planner, normal, tool_ready, input, base), false);
         }
@@ -97,7 +97,8 @@ impl Engine {
                         avoid.push(pair);
                     }
                 }
-                let mcp = self.orch_setup.as_ref().and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
+                let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup { call_back: s.call_back || self.calling_back.is_some(), ..s.clone() });
+                let mcp = setup.and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
                 let moved = if spec == normal.spec || (self.backend_factory)(normal.spec.provider).capabilities().mcp.is_supported() {
                     String::new()
                 } else {

@@ -105,6 +105,7 @@ impl Engine {
         let read = if on { PromptRoute::read(typed) } else { PromptRoute::default() };
         let cleared = self.session_asks.take(&read);
         self.asked = RouteIntent::new(read, &self.session_asks, cleared);
+        self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
     }
 
     /// What the session asks of routing until it is handed back, for `/model asks`.
@@ -123,6 +124,7 @@ impl Engine {
     /// After a turn: the next one obeys the session's asks until its message is read.
     pub(super) fn settle_asks(&mut self) {
         self.asked = RouteIntent::standing(&self.session_asks);
+        self.swarm_asked = None;
     }
 
     /// A pin that came from the repo's team file: the person's routing rules still apply.

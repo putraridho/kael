@@ -167,6 +167,7 @@ fn turn_file(state_dir: &Path, conversation: &str) -> PathBuf {
 /// A turn of `conversation` runs here from now on: no other terminal calls its planner back
 /// until [`turn_ended`], for it may still be handing pieces out.
 pub fn turn_began(state_dir: &Path, conversation: &str) {
+    turn_elsewhere(state_dir, conversation);
     let path = turn_file(state_dir, conversation);
     let start = super::process_liveness::ProcLiveness.me().start.map_or(String::new(), |s| s.to_string());
     let _ = std::fs::create_dir_all(state_dir.join("workers").join("tasks")).and_then(|()| std::fs::write(path, start));
@@ -176,20 +177,23 @@ pub fn turn_ended(state_dir: &Path, conversation: &str) {
     let _ = std::fs::remove_file(turn_file(state_dir, conversation));
 }
 
-/// Whether a turn of `conversation` runs in another terminal. What a killed one left goes.
+/// Whether a turn of `conversation` runs in another terminal. What killed ones left goes, for
+/// every conversation.
 fn turn_elsewhere(state_dir: &Path, conversation: &str) -> bool {
-    let mark = format!("{}.turn-", conversation_file_name(conversation));
     let Ok(files) = std::fs::read_dir(state_dir.join("workers").join("tasks")) else { return false };
-    files.flatten().any(|f| {
+    let mine = conversation_file_name(conversation);
+    let mut elsewhere = false;
+    for f in files.flatten() {
         let name = f.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(&mark)).and_then(|pid| pid.parse().ok()) else { return false };
+        let Some((of, pid)) = name.to_str().and_then(|n| n.rsplit_once(".turn-")).and_then(|(of, pid)| Some((of, pid.parse().ok()?))) else { continue };
         let start = std::fs::read_to_string(f.path()).ok().and_then(|s| s.parse().ok());
-        let alive = super::process_liveness::ProcLiveness.alive(&Owner { pid, start });
-        if !alive {
+        if !super::process_liveness::ProcLiveness.alive(&Owner { pid, start }) {
             let _ = std::fs::remove_file(f.path());
+        } else if of == mine && pid != std::process::id() {
+            elsewhere = true;
         }
-        alive && pid != std::process::id()
-    })
+    }
+    elsewhere
 }
 
 /// The call this program made is over. How many were made for the same pieces, when they are

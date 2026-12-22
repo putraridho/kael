@@ -26,7 +26,7 @@ pub fn history_block(turns: &[TurnRecord], style: Style, width: usize) -> String
     }
     for t in turns.iter().skip(skipped) {
         if t.is_call_back() {
-            out.extend(gutter("", &[lk.faint(if t.ok { "workers finished, Kael collected their work" } else { "workers finished, collecting their work was cut short" })], width, &lk));
+            out.extend(gutter("", &[lk.faint("workers finished, Kael went to collect their work")], width, &lk));
             out.push(String::new());
             out.extend(answer_of(t, style, body, width, &lk));
             continue;

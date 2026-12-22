@@ -347,9 +347,9 @@ const CALL_BACK_FLAG: &str = "--call-back";
 /// Put with the prompt of a planner that is called back: it overrules what every model is told
 /// about waiting for commands and never promising to come back
 /// ([`kael_shared::domain::background::NOTE`]).
-pub const CALL_BACK_NOTE: &str = "(kael: Workers are the one exception to waiting for what you started: Kael does wake you when they end. \
-Once you handed pieces out with `delegate` and did your own part, say in a line what is running and end your turn. Do not wait for them and do not \
-check on them. Kael starts your next turn by itself when every worker has ended, and you collect their results with `wait` then.)";
+pub const CALL_BACK_NOTE: &str = "(kael: Workers are the one exception to waiting for what you started. When the `delegate` tool answers that Kael \
+starts your next turn, it does: hand your pieces out, do your own part, say in a line what is running, and end your turn without waiting for them or \
+checking on them. When it answers that you should call `wait`, call it before you answer.)";
 
 /// The delegate binary next to `exe`: [`DELEGATE_BIN`] (where `cargo build` puts it),
 /// [`DELEGATE_BIN_INSTALLED`] (where the installers put it) or [`DELEGATE_BIN_OLD`], the first

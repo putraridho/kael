@@ -325,7 +325,10 @@ impl Sessions {
         let start = self.log.len().saturating_sub(max_turns);
         self.log[start..]
             .iter()
-            .map(|r| format!("user: {}\nassistant: {}", r.prompt, r.reply.chars().take(reply_chars).collect::<String>()))
+            .map(|r| {
+                let asked = if r.is_call_back() { "(workers finished)" } else { r.prompt.as_str() };
+                format!("user: {asked}\nassistant: {}", r.reply.chars().take(reply_chars).collect::<String>())
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }

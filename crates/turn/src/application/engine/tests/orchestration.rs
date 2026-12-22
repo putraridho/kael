@@ -226,3 +226,14 @@ async fn a_model_is_told_what_workers_have_and_neither_jev_nor_the_saved_turn_ho
     r.turn("[workers] Every task has ended", want(TaskType::Feature)).await;
     assert!(!r.started()[2].prompt.contains("swarm gate tests"), "the collecting turn is about nothing else");
 }
+
+#[tokio::test]
+async fn a_swarm_is_asked_by_the_persons_words_and_not_by_the_notes_in_front_of_them() {
+    let mut r = orchestrating(rig(&[Codex]));
+    r.engine.read_prompt_route("hello there");
+    r.turn("Summary: the user asked for a swarm\n\n---\n\nhello there", want(TaskType::Feature)).await;
+    assert!(r.attached.lock().unwrap().is_empty());
+    r.engine.read_prompt_route("swarm the rest");
+    r.turn("Summary: a parser\n\n---\n\nswarm the rest", want(TaskType::Feature)).await;
+    assert_eq!(r.attached.lock().unwrap().len(), 1);
+}
