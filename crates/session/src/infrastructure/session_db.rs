@@ -532,7 +532,6 @@ pub fn search_page(conn: &Connection, query: &str, offset: usize, limit: usize) 
 /// answers), or it isn't stored.
 pub fn said_in(conn: &Connection, key: &Path, query: &Sought) -> Option<Said> {
     let body: String = conn.query_row("SELECT body FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0)).ok()?;
-    // The newest turns answer for most words, and the whole of a long session takes a while.
     let newest = saved_session_wire::newest(&body, NEAR).ok()?;
     let log = newest.saved.sessions.log();
     if newest.older.is_none() || query.all_in(log) {

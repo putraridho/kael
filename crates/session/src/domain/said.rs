@@ -133,7 +133,6 @@ impl Sought {
         if self.is_empty() {
             return found;
         }
-        // The last few words gone over: as many as the longest of the ones sought has parts.
         let most = self.0.iter().map(Vec::len).max().unwrap_or(0);
         let mut last: Vec<Range<usize>> = Vec::with_capacity(most);
         for word in words(text) {
@@ -146,7 +145,6 @@ impl Sought {
                 let run = &last[from..];
                 let fits = parts.iter().zip(run).enumerate().map(|(i, (part, at))| {
                     let fit = fit(&text[at.clone()], part)?;
-                    // Only the last part may be the start of a longer word.
                     (i + 1 == parts.len() || fit == Fit::Same).then_some(fit)
                 });
                 if let Some(Some(fit)) = fits.collect::<Option<Vec<Fit>>>().map(|f| f.last().copied()) {
@@ -218,7 +216,6 @@ impl Sought {
             return None;
         }
         let turn = &log[at];
-        // What was written is quoted before what a tool was called with.
         let rank = |(nth, text): &(usize, &str)| (self.held([*text]), *nth < 2, std::cmp::Reverse(*nth));
         let (_, text) = texts(turn).enumerate().max_by_key(rank)?;
         let (text, marks) = self.quoted(text);
@@ -240,7 +237,6 @@ impl Sought {
             return (String::new(), Vec::new());
         };
         let at = found[first].2.start;
-        // Back over a word or two of the same line.
         let line = text[..at].rfind('\n').map_or(0, |end| end + 1);
         let over: Vec<usize> = text[line..at].split_whitespace().rev().take(BEFORE).map(|w| w.as_ptr() as usize - text.as_ptr() as usize).collect();
         let from = over.last().copied().unwrap_or(at);
@@ -368,7 +364,6 @@ mod tests {
         assert!(said.text.starts_with("\u{2026}Then the question"), "no word of the line before: {}", said.text);
         let said = Sought::of("first").said_in(&log).unwrap();
         assert!(said.text.starts_with("First of all"), "{}", said.text);
-        // The stretch with both, not the first place with one.
         let long = format!("parser {} the parser at 1234", "word ".repeat(80));
         let said = Sought::of("1234 parser").said_in(&[turn(7, &long, "", &[])]).unwrap();
         assert_eq!(said.text, "\u{2026}word the parser at 1234");
