@@ -283,7 +283,6 @@ mod tests {
     fn boot_frame_clears_before_each_row_and_avoids_vt100_pending_wrap_and_scroll_bugs() {
         let rows = vec!["row one".to_string(), "row two".to_string()];
 
-        // Shorter than height: clears line before each row, then moves down and clears remainder.
         let first = super::format_boot_frame(&rows, 24, true, false);
         assert_eq!(first, "\x1b[?2026h\x1b[?25l\x1b[2J\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\r\n\x1b[J\x1b[?2026l");
 
@@ -293,15 +292,12 @@ mod tests {
         let resized = super::format_boot_frame(&rows, 24, false, true);
         assert_eq!(resized, "\x1b[?2026h\x1b[2J\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\r\n\x1b[J\x1b[?2026l");
 
-        // Exact height: must NOT emit trailing \r\n\x1b[J (would scroll bottom row off screen).
         let exact = super::format_boot_frame(&rows, 2, false, false);
         assert_eq!(exact, "\x1b[?2026h\x1b[H\x1b[2Krow one\r\n\x1b[2Krow two\x1b[?2026l");
 
-        // Empty frame still clears from home.
         let empty = super::format_boot_frame(&[], 24, false, false);
         assert_eq!(empty, "\x1b[?2026h\x1b[H\x1b[J\x1b[?2026l");
 
-        // Never emits \x1b[K after a row (would delete the last character under pending_wrap).
         assert!(!first.contains("\x1b[K") && !steady.contains("\x1b[K") && !exact.contains("\x1b[K"));
         assert_eq!(super::BOOT_ERASE, b"\x1b[?2026h\x1b[2J\x1b[H\x1b[?25h\x1b[?2026l");
     }

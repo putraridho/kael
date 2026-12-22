@@ -300,7 +300,6 @@ fn compact_screen(
     let title = title_line(look, motion, version, since, state, NODE_STEP * 4);
     let tagline = tagline_line(look, motion, since, state, NODE_STEP * 5);
 
-    // At width = 40, `7 + 2 + 30 = 39` keeps the tagline cleanly unclipped; wider gets 3 spaces.
     let gap = if width <= MIN_WIDTH { "  " } else { "   " };
     let block_w = MARK_WIDTH + gap.len() + display_width(&title).max(display_width(&tagline));
     let pad = " ".repeat(width.saturating_sub(block_w) / 2);
@@ -736,12 +735,10 @@ mod tests {
         let state = settled_state();
         let rows = screen(&lk, Motion::MOVING, "1.66.2", Duration::from_millis(800), &state, 80, 24);
 
-        // Icon: filled dots Ink, hollow rings Faint (never status colors).
         assert!(rows[0].contains(&lk.ink(DOT[0])));
         assert!(rows[0].contains(&lk.faint(RING[0])));
         assert!(!rows[0].contains(&lk.added(DOT[0])));
 
-        // Telemetry chips: Ready=✓ green+ink, NeedsLogin=◌ amber+faint, Off=○ empty+faint, TimedOut=✗ rust+faint.
         assert!(rows[8].contains(&format!("{} {}", lk.added("✓"), lk.ink("claude"))));
         assert!(rows[8].contains(&format!("{} {}", lk.added("✓"), lk.ink("codex"))));
         assert!(rows[8].contains(&format!("{} {}", lk.added("✓"), lk.ink("gemini"))));
@@ -750,11 +747,9 @@ mod tests {
         assert!(rows[9].contains(&format!("{} {}", lk.decide("◌"), lk.faint("oathbreaker"))));
         assert!(rows[9].contains(&format!("{} {}", lk.alert("✗"), lk.faint("nanogpt"))));
 
-        // Settled meter: all 10 dots in Role::Added + ready summary.
         assert!(rows[11].contains(&lk.added("●●●●●●●●●●")));
         assert_eq!(strip_ansi(&rows[11]).trim(), "●●●●●●●●●●  3 ready · claude, codex, gemini · 0.8s");
 
-        // Zero-ready settled state uses Role::Decide (amber) and suggests /doctor.
         let mut none_ready = BootState::default_providers();
         for (p, _) in DISPLAY_PROVIDERS {
             none_ready.record(&avail(p, State::NotInstalled), Duration::from_millis(300));
@@ -769,14 +764,12 @@ mod tests {
     fn three_phase_icon_motion_ignition_resonance_ripple_and_lock_in() {
         let mut state = BootState::default_providers();
 
-        // Phase 1: Ignition (0..216ms) follows K-stroke order.
         assert!(IGNITION_END <= Duration::from_millis(333));
         assert_eq!(cell_role(0, 0, Motion::MOVING, Duration::ZERO, &state), Role::Empty);
         assert_eq!(cell_role(0, 0, Motion::MOVING, INK_TIME, &state), Role::Ink);
         assert_eq!(cell_role(0, 2, Motion::MOVING, INK_TIME, &state), Role::Empty);
         assert_eq!(cell_role(0, 1, Motion::MOVING, INK_TIME, &state), Role::Faint);
 
-        // Phase 2a: Living resonance after ignition — exactly 1 K-dot softens Ink -> Secondary every 160ms.
         let t_res0 = IGNITION_END;
         assert_eq!(cell_role(0, 0, Motion::MOVING, t_res0, &state), Role::Secondary);
         assert_eq!(cell_role(1, 0, Motion::MOVING, t_res0, &state), Role::Ink);
@@ -785,21 +778,15 @@ mod tests {
         assert_eq!(cell_role(0, 0, Motion::MOVING, t_res1, &state), Role::Ink);
         assert_eq!(cell_role(1, 0, Motion::MOVING, t_res1, &state), Role::Secondary);
 
-        // Phase 2b: Provider-ready acknowledgement ripple sweeps STROKE_ORDER over 180ms on K-dots ONLY.
-        // Hollow rings MUST stay Role::Faint throughout so the K silhouette never inverts.
         let ready_at = Duration::from_millis(500);
         state.record(&avail(ProviderId::Claude, State::Ready), ready_at);
-        // Step 0 (0..36ms): spine top (0,0) ripples to Secondary while (1,0) stays Ink (overrides resonance).
         assert_eq!(cell_role(0, 0, Motion::MOVING, ready_at, &state), Role::Secondary);
         assert_eq!(cell_role(1, 0, Motion::MOVING, ready_at, &state), Role::Ink);
-        // Step 2 (72..108ms): (2,0) dot ripples to Secondary; rings stay Role::Faint.
         let step2 = ready_at + RIPPLE_STEP * 2;
         assert_eq!(cell_role(2, 0, Motion::MOVING, step2, &state), Role::Secondary);
-        // Step 4 (144..180ms): both arms (0,2)/(2,2) ripple simultaneously to Secondary.
         let step4 = ready_at + RIPPLE_STEP * 4;
         assert_eq!(cell_role(0, 2, Motion::MOVING, step4, &state), Role::Secondary);
         assert_eq!(cell_role(2, 2, Motion::MOVING, step4, &state), Role::Secondary);
-        // Verify all 3 hollow rings stay strictly Role::Faint across every step of the ripple.
         for step in 0..5 {
             let t = ready_at + RIPPLE_STEP * step;
             for (r, c) in [(0, 1), (1, 2), (2, 1)] {
@@ -807,7 +794,6 @@ mod tests {
             }
         }
 
-        // Phase 3: Pre-flight lock-in — all 6 K-dots solid Ink, all 3 rings Faint.
         state.finish(ready_at + RIPPLE_STEP * 2);
         for r in 0..3 {
             for c in 0..3 {
@@ -816,7 +802,6 @@ mod tests {
             }
         }
 
-        // Motion::STILL is always locked to target roles regardless of time or state.
         let fresh = BootState::default_providers();
         for r in 0..3 {
             for c in 0..3 {
@@ -830,7 +815,6 @@ mod tests {
     fn compact_and_tiny_responsive_tiers_fit_cleanly_without_clipping() {
         let state = mid_probe_state();
 
-        // Compact tier: 80×9 (6 rows, 3×3 single-glyph mark + summary + meter).
         let compact = screen(&plain(), Motion::STILL, "1.66.2", Duration::from_millis(600), &state, 80, 9);
         assert_eq!(compact.len(), 6);
         assert_eq!(compact[0].trim(), "●  ○  ●   K A E L   1.66.2");
@@ -840,13 +824,11 @@ mod tests {
         assert!(compact[4].is_empty());
         assert_eq!(compact[5].trim(), "●●●●●○○○○○  checking your AI accounts · 4/7 · 0.6s");
 
-        // Width = 40 compact keeps the full tagline unclipped.
         let compact_40 = screen(&plain(), Motion::STILL, "1.66.2", Duration::ZERO, &state, 40, 7);
         assert_eq!(compact_40.len(), 6);
         assert!(compact_40[1].contains(TAGLINE), "tagline must not clip at width=40: {:?}", compact_40[1]);
         assert!(compact_40.iter().all(|r| display_width(r) <= 40));
 
-        // Width = 40 compact with long ready provider names cascades cleanly without mid-word clipping.
         let mut long_names = BootState::default_providers();
         long_names.record(&avail(ProviderId::DeepSeek, State::Ready), Duration::from_millis(120));
         long_names.record(&avail(ProviderId::Oathbreaker, State::Ready), Duration::from_millis(180));
@@ -855,7 +837,6 @@ mod tests {
         assert_eq!(compact_long[3].trim(), "✓ deepseek  +2  ● 4 checking");
         assert!(display_width(&compact_long[3]) <= 40);
 
-        // Zero-ready settled state at width = 37 falls back cleanly before clipping `/doctor`.
         let mut none_ready = BootState::default_providers();
         for (p, _) in DISPLAY_PROVIDERS {
             none_ready.record(&avail(p, State::NotInstalled), Duration::from_millis(300));
@@ -866,7 +847,6 @@ mod tests {
         assert_eq!(zero_37[0].trim(), "●●●●●●●●●●  no provider ready");
         assert!(!zero_37[0].contains("/doct"), "must not clip /doctor mid-word: {:?}", zero_37[0]);
 
-        // Tiny tier: narrow (30×24), very short (80×4), and degenerate sizes including 0×0.
         let tiny_narrow = screen(&plain(), Motion::STILL, "1.66.2", Duration::ZERO, &state, 30, 24);
         assert_eq!(tiny_narrow.len(), 1);
         assert_eq!(display_width(&tiny_narrow[0]), 30);
@@ -902,19 +882,16 @@ mod tests {
     fn progress_meter_reflects_live_counts_and_loops_when_provider_list_empty() {
         let lk = dark();
         let fresh = BootState::default_providers();
-        // 0/7 done while moving: 1 pulsing dot + 9 empty dots.
         let p0 = progress_dots(&lk, Motion::MOVING, Duration::ZERO, &fresh);
         assert_eq!(strip_ansi(&p0).chars().count(), METER);
         assert!(p0.starts_with(&lk.ink("●")));
         let p0_dim = progress_dots(&lk, Motion::MOVING, PULSE, &fresh);
         assert!(p0_dim.starts_with(&lk.faint("●")));
 
-        // 4/7 done: 5 solid + 1 pulsing + 4 empty = 10 dots.
         let mid = mid_probe_state();
         let p4 = progress_dots(&plain(), Motion::STILL, Duration::ZERO, &mid);
         assert_eq!(p4, "●●●●●○○○○○");
 
-        // Empty provider list falls back to loop_fill.
         let empty = BootState { providers: Vec::new(), last_ready_at: None, settled_at: None };
         assert_eq!(progress_dots(&plain(), Motion::MOVING, LOOP_STEP * 0, &empty), "●○○○○○○○○○");
         assert_eq!(progress_dots(&plain(), Motion::MOVING, LOOP_STEP * 9, &empty), "●●●●●●●●●●");
@@ -924,14 +901,12 @@ mod tests {
     #[test]
     fn vertical_centering_pads_top_and_clamps_to_height() {
         let state = BootState::default_providers();
-        // Full 12-row boot screen centered in 24 rows prepends 6 blank rows (6 top, 6 bottom).
         let boot_rows = screen(&plain(), Motion::STILL, "1.66.2", Duration::ZERO, &state, 80, 24);
         assert_eq!(boot_rows.len(), 12);
         let vcentered = center_vertically(boot_rows, 24);
         assert_eq!(vcentered.len(), 18);
         assert_eq!(&vcentered[..6], &["", "", "", "", "", ""]);
 
-        // Rule settles within 1/3s entrance budget.
         assert!(NODE_STEP * 5 + RULE_DRAW <= Duration::from_millis(333));
 
         assert_eq!(center_vertically(vec!["a".into(), "b".into(), "c".into()], 2), vec!["a", "b"]);
