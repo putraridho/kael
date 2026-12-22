@@ -167,6 +167,13 @@ pub fn note_heard(now_ms: u64, fingerprint: u64, avail: &[Availability]) {
     *heard_store() = Some(Heard { at_ms: now_ms, fingerprint, avail: avail.to_vec() });
 }
 
+/// Put a provider's later `answer` in the place of the one heard first.
+pub fn note_late(answer: &Availability) {
+    if let Some(slot) = heard_store().as_mut().and_then(|h| h.avail.iter_mut().find(|a| a.provider == answer.provider)) {
+        *slot = answer.clone();
+    }
+}
+
 /// What this process heard under the same settings while it is fresh.
 pub fn heard(now_ms: u64, fingerprint: u64) -> Option<Vec<Availability>> {
     let store = heard_store();
@@ -263,7 +270,10 @@ mod tests {
         avail[0].state = State::Unknown;
         assert_eq!(heard(1_000, 42), None, "nothing heard under these settings");
         note_heard(1_000, 42, &avail);
-        assert_eq!(heard(2_000, 42), Some(avail));
+        assert_eq!(heard(2_000, 42), Some(avail.clone()));
+        avail[0].state = State::Ready;
+        note_late(&avail[0]);
+        assert_eq!(heard(2_000, 42), Some(avail), "one that answered later is known from then on");
         assert!(heard_just_now(1_000 + JUST_NOW_MS - 1) && !heard_just_now(1_000 + JUST_NOW_MS));
         assert_eq!(heard(2_000, 43), None, "other settings, another machine");
         assert_eq!(heard(1_000 + TTL_MS, 42), None, "too old");

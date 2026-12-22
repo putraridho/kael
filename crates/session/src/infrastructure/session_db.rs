@@ -701,7 +701,7 @@ mod tests {
         assert_eq!((row.saved.sessions.title().as_deref(), row.saved.saved_ms, row.rev), (Some("Parser fixes"), 5, 2));
         assert!(!row.saved.sessions.wants_generated_name(), "a name the person gave is never replaced");
         assert_eq!(revision(&db, &key).unwrap(), Some(2));
-        assert_eq!(search(&db, "fixes").unwrap(), [key.clone()], "found by its new name");
+        assert_eq!(search(&db, "fixes").unwrap(), std::slice::from_ref(&key), "found by its new name");
         assert!(!rename(&mut db, &dir.join("sessions/a/none.json"), "x").unwrap());
     }
 

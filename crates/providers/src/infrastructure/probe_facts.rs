@@ -241,6 +241,10 @@ impl ProviderHost for SystemProbes {
         super::probe_cache::save(path, now_ms, fingerprint, avail);
     }
 
+    fn note_late(&self, answer: &Availability) {
+        super::probe_cache::note_late(answer);
+    }
+
     fn asked_just_now(&self, now_ms: u64) -> bool {
         super::probe_cache::heard_just_now(now_ms)
     }

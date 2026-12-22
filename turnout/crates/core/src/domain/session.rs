@@ -518,6 +518,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ready_engine_adds_only_what_the_window_did_not_show_yet() {
+        let turn = |prompt: &str| Turn {
+            end: Some(TurnEnd::Done),
+            ..Turn::new(prompt, vec![], 1)
+        };
+        let saved = vec![turn("one"), turn("two")];
+        let prompts = |s: &Session| -> Vec<String> {
+            s.turns.iter().map(|t| t.prompt.clone()).collect()
+        };
+        let open = || Session {
+            starting: true,
+            ..Session::reopened(Some("k".into()), "t".into(), "/src".into(), saved.clone(), None)
+        };
+        let mut s = open();
+        s.ready(saved.clone(), Some((10, 100)));
+        assert_eq!((prompts(&s).len(), s.starting), (2, false));
+        assert_eq!((s.context, s.context_estimated), (Some((10, 100)), true));
+
+        // The terminal saved a turn and the person sent one before the engine was ready.
+        let mut s = open();
+        s.submit("mine", vec![], 5);
+        let mut more = saved.clone();
+        more.push(turn("theirs"));
+        s.ready(more, None);
+        assert_eq!(prompts(&s), ["one", "two", "theirs", "mine"]);
+        assert_eq!(s.turns[2].typed_in, Some(Place::Terminal));
+        assert!(s.busy(), "the message sent still runs");
+    }
+
+    #[test]
     fn what_turns_spend_adds_up_and_turns_without_counts_are_named() {
         let mut s = Session::new("/src");
         let _ = s.submit("first", vec![], 0);

@@ -148,6 +148,11 @@ impl Runtime {
         }));
     }
 
+    /// Whether answers of the background retry or refresh are still to come.
+    pub fn still_asking(&self) -> bool {
+        self.late.is_some()
+    }
+
     /// Apply what the background retry has found so far, announce (through the `on_ready`
     /// given to [`Runtime::retry_slow_probes`]) each provider that became Ready by it, and
     /// return whether anything changed. Call it where no turn is running (before a command
@@ -168,6 +173,9 @@ impl Runtime {
                         LateMerge::Refresh => availability::retry::merge_refresh(&mut merged, answer.clone()),
                     };
                     applied |= changed;
+                    if changed {
+                        self.host.note_late(&answer);
+                    }
                     if changed && answer.state == State::Ready && !was_ready {
                         now_ready.push(answer);
                     }

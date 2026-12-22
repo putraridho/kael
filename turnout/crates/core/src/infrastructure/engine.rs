@@ -11,7 +11,7 @@ pub use kael_embed::serve_question_tool_if_asked;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -154,6 +154,8 @@ struct Host {
     /// looked after less often.
     shown: Arc<AtomicBool>,
     look: Arc<tokio::sync::Notify>,
+    /// When the last turn ended.
+    ended_ms: Arc<AtomicU64>,
     /// Says to other programs that the chat's session is open here.
     held: Shared<Option<engine::live::Held>>,
     /// The chat was archived or deleted: nothing more runs in it.
@@ -179,6 +181,7 @@ impl Host {
             carry: Arc::default(),
             shown: Arc::new(AtomicBool::new(true)),
             look: Arc::default(),
+            ended_ms: Arc::default(),
             held: Arc::default(),
             gone: Arc::default(),
         }
@@ -392,6 +395,8 @@ impl Host {
                 )));
             }
         }
+        self.tell(Update::Providers(providers(&eng)));
+        self.await_a_model(&mut eng).await;
         let saved = engine::saved_turns(&eng);
         let context = context_window(
             saved.iter().rfind(|t| !t.note),
@@ -410,6 +415,21 @@ impl Host {
                 .collect(),
         ));
         *slot = Some(eng);
+    }
+
+    /// A provider whose CLI was too slow for the first round of asking is asked again behind
+    /// it, with more time. While none can answer yet, the chat isn't ready: a message sent now
+    /// waits for the first that can rather than fail.
+    async fn await_a_model(&self, eng: &mut engine::Engine) {
+        eng.runtime.retry_slow_probes(|_| {});
+        while !providers(eng).iter().any(|p| p.ready)
+            && eng.runtime.still_asking()
+            && !self.updates.is_closed()
+            && !self.gone.load(Ordering::Acquire)
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            eng.runtime.absorb_late();
+        }
     }
 
     /// `/compact`: a read-only turn summarises the session; when a summary comes back, the
@@ -536,6 +556,7 @@ impl Host {
                 return;
             };
             apply_steer(eng, &steer);
+            eng.runtime.absorb_late();
             // Watch the planner's workers while the turn runs.
             let watching = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let team = eng.state_dir().map(Path::to_path_buf).map(|state| {
@@ -604,8 +625,8 @@ impl Host {
             if let Some(running) = ui.running.take() {
                 running.end();
             }
-            let shown = host.shown.load(Ordering::Relaxed);
-            host.hold(eng.session_path().filter(|_| shown));
+            host.ended_ms.store(now_ms(), Ordering::Relaxed);
+            host.hold(eng.session_path());
             if let Some(usage) = &report.usage {
                 if let (Some(used), Some(window)) = (usage.context_tokens, usage.window_tokens) {
                     let _ = updates.send(Update::Turn(TurnEvent::Context {
@@ -773,6 +794,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How often it looks for a chat behind the one on screen. Opening the chat looks at once.
 const LOOK_BEHIND: Duration = Duration::from_secs(10);
 
+/// How long a chat behind counts as open here after its turn ended.
+const HELD_AFTER_MS: u64 = 5_000;
+
 /// How long a chat is on screen before its engine starts by itself.
 const SETTLED: Duration = Duration::from_millis(300);
 
@@ -822,13 +846,19 @@ impl Host {
                 continue;
             };
             let Some(eng) = guard.as_mut() else { continue };
+            if eng.runtime.absorb_late() {
+                self.tell(Update::Providers(providers(eng)));
+            }
             let (Some(state), Some(key)) = (
                 eng.state_dir().map(Path::to_path_buf),
                 eng.session_path().map(Path::to_path_buf),
             ) else {
                 continue;
             };
-            self.hold(Some(&key).filter(|_| shown).map(PathBuf::as_path));
+            // A turn that just ended here is still news there, where it says who typed it.
+            let ended = self.ended_ms.load(Ordering::Relaxed);
+            let open = shown || now_ms().saturating_sub(ended) < HELD_AFTER_MS;
+            self.hold(open.then_some(key.as_path()));
             let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
             let running =
                 engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
