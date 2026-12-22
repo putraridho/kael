@@ -686,7 +686,7 @@ impl Workspace {
         let has_reasoning = !turn.reasoning.trim().is_empty();
         let has_steps = !turn.steps.is_empty();
         if has_reasoning || has_steps {
-            let work_gap = t.len(6.0);
+            let work_gap = t.len(12.0);
             let mut work = div().flex().flex_col().min_w_0().gap(work_gap);
             if has_reasoning {
                 let thinking = running && turn.answer.is_empty();
