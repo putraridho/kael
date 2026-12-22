@@ -37,6 +37,20 @@ pub fn save(path: &Path, cooldowns: &Cooldowns, now_ms: u64) -> std::io::Result<
     Ok(merged)
 }
 
+/// Remove `provider` from the persisted cooldown file (pruning expired entries and
+/// preserving other providers' active cooldowns) and return the resulting set.
+pub fn clear_provider(path: &Path, provider: ProviderId, now_ms: u64) -> std::io::Result<Cooldowns> {
+    if !path.exists() {
+        return Ok(Cooldowns::default());
+    }
+    let mut current = load(path).merged(&Cooldowns::default(), now_ms);
+    if current.clear(provider).is_none() && current.entries().is_empty() {
+        return Ok(current);
+    }
+    super::atomic_file::write_atomic(path, &serde_json::to_string(&CooldownFile::from(&current))?)?;
+    Ok(current)
+}
+
 pub fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))

@@ -22,6 +22,11 @@ impl DiskWatch {
         &self.disk
     }
 
+    pub fn replace(&mut self, disk: Cooldowns, stamp: Option<(SystemTime, u64)>) {
+        self.disk = disk;
+        self.stamp = stamp;
+    }
+
     #[cfg(any(test, feature = "testing"))]
     pub fn reloads(&self) -> usize {
         self.reloads

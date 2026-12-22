@@ -240,3 +240,97 @@ fn a_still_screen_neither_folds_nor_draws_its_header() {
     let rows = render_full(&a, 100, 30, t0, ON).0.rows;
     assert!(rows.iter().any(|r| strip_ansi(r) == "codex 71%") && strip_ansi(&rows[0]).contains("──"), "{rows:#?}");
 }
+
+#[test]
+fn full_screen_welcome_staggers_ink_in_and_draws_try_rule_from_the_left() {
+    let mut a = full_app();
+    a.motion = Motion::MOVING;
+    let t0 = Instant::now();
+    a.observe(t0);
+    let settled = still(&mut a, t0);
+    let lk = Look::new(ON);
+
+    let title_idx = settled.iter().position(|r| strip_ansi(r).contains("What are we working on?")).expect("welcome title");
+    let try_idx = settled.iter().position(|r| strip_ansi(r).contains("TRY ─")).expect("TRY rule");
+    let resume_idx = settled.iter().position(|r| strip_ansi(r).contains("/resume")).expect("resume row");
+
+    let f0 = render_full(&a, 140, 30, t0, ON).0.rows;
+    assert!(f0[title_idx].contains(&lk.empty("       What are we working on?")), "title starts empty: {:?}", f0[title_idx]);
+    assert!(!strip_ansi(&f0[resume_idx]).contains("/resume"), "later welcome rows stagger in: {:?}", f0[resume_idx]);
+    let try_0 = strip_ansi(&f0[try_idx]);
+    assert!(try_0.contains("TRY") && !try_0.contains('─'), "TRY label stays intact while rule starts undrawn: {try_0:?}");
+
+    let try_early = strip_ansi(&render_full(&a, 140, 30, t0 + ms(15), ON).0.rows[try_idx]);
+    let try_whole = strip_ansi(&settled[try_idx]);
+    let drawn_early = try_early.matches('─').count();
+    let drawn_whole = try_whole.matches('─').count();
+    assert!(try_early.contains("TRY ─"), "TRY must never be sliced mid-word on early frames: {try_early:?}");
+    assert!(drawn_early > 0 && drawn_early < drawn_whole / 2, "rule starts smoothly from the left: {drawn_early}/{drawn_whole}");
+
+    let f_mid = render_full(&a, 140, 30, t0 + motion::RULE_DRAW / 2, ON).0.rows;
+    let try_mid = strip_ansi(&f_mid[try_idx]);
+    let drawn_mid = try_mid.matches('─').count();
+    assert!(drawn_mid > drawn_early && drawn_mid < drawn_whole, "TRY rule draws progressively: {drawn_mid}/{drawn_whole} ({try_mid:?})");
+    assert!(try_mid.contains("TRY ─"), "draws from the left: {try_mid:?}");
+
+    let chat_col = |row: &str| row.split(" \x1b[38;2;52;51;47m┊\x1b[0m ").next().unwrap_or(row).to_string();
+    let f_done = render_full(&a, 140, 30, t0 + motion::BLOCK_TIME, ON).0.rows;
+    let done_chat: Vec<String> = f_done[title_idx..=resume_idx].iter().map(|r| chat_col(r)).collect();
+    let still_chat: Vec<String> = settled[title_idx..=resume_idx].iter().map(|r| chat_col(r)).collect();
+    assert_eq!(done_chat, still_chat);
+
+    a.motion = Motion::STILL;
+    assert_eq!(render_full(&a, 140, 30, t0, ON).0.rows[title_idx..=resume_idx], settled[title_idx..=resume_idx]);
+    let off = render_full(&a, 140, 30, t0, OFF).0.rows;
+    assert!(off.iter().all(|r| !r.contains('\x1b')));
+    assert!(off[try_idx].contains("TRY ─"));
+}
+
+#[test]
+fn welcome_resume_row_with_rule_glyph_is_not_misclassified_as_a_section_rule() {
+    let mut a = full_app();
+    a.last_session = Some(("fix ─ rule".into(), "1h ago".into()));
+    a.motion = Motion::MOVING;
+    let t0 = Instant::now();
+    a.observe(t0);
+    let settled = still(&mut a, t0);
+    let resume_idx = settled.iter().position(|r| strip_ansi(r).contains("fix ─ rule")).expect("resume row");
+
+    let early = strip_ansi(&render_full(&a, 140, 30, t0 + ms(15), ON).0.rows[resume_idx]);
+    assert!(!early.contains("/resume") && !early.contains("fix"), "resume row must stagger normally: {early:?}");
+
+    let done = strip_ansi(&render_full(&a, 140, 30, t0 + motion::BLOCK_TIME, ON).0.rows[resume_idx]);
+    assert!(done.contains("› /resume   fix ─ rule · 1h ago"), "{done:?}");
+}
+
+#[test]
+fn full_screen_input_underline_draws_left_to_right_and_settles_at_rule_draw() {
+    let mut a = full_app();
+    a.motion = Motion::MOVING;
+    let t0 = Instant::now();
+    a.observe(t0);
+    let settled = still(&mut a, t0);
+    let rule_idx = settled.len() - 2;
+    let whole = strip_ansi(&settled[rule_idx]).matches('─').count();
+    assert!(whole > 20, "settled input underline must span width: {:?}", settled[rule_idx]);
+
+    let f0 = render_full(&a, 140, 30, t0, ON).0.rows;
+    assert_eq!(strip_ansi(&f0[rule_idx]).matches('─').count(), 0, "underline starts blank: {:?}", f0[rule_idx]);
+
+    let mid_plain = strip_ansi(&render_full(&a, 140, 30, t0 + motion::RULE_DRAW / 2, ON).0.rows[rule_idx]);
+    assert!(mid_plain.starts_with('─'), "draws from the left edge: {mid_plain:?}");
+    let mid_count = mid_plain.matches('─').count();
+    assert!(mid_count > 0 && mid_count < whole, "part drawn: {mid_count}/{whole}");
+
+    let counts: Vec<usize> = (0..=180)
+        .step_by(20)
+        .map(|t| strip_ansi(&render_full(&a, 140, 30, t0 + ms(t), ON).0.rows[rule_idx]).matches('─').count())
+        .collect();
+    assert!(counts.windows(2).all(|w| w[0] <= w[1]), "monotonic growth: {counts:?}");
+
+    let done = render_full(&a, 140, 30, t0 + motion::RULE_DRAW, ON).0.rows;
+    assert_eq!(done[rule_idx], settled[rule_idx]);
+
+    a.motion = Motion::STILL;
+    assert_eq!(render_full(&a, 140, 30, t0, ON).0.rows[rule_idx], settled[rule_idx]);
+}

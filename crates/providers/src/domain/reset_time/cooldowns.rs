@@ -22,16 +22,11 @@ impl Cooldowns {
         self.until_ms.get(&p).and_then(|u| u.checked_sub(now_ms)).filter(|left| *left > 0)
     }
 
-    /// Forget a cooldown in this copy only. It does NOT lift a saved cooldown: once a
-    /// cooldown has been saved it cannot be forgiven, it can only expire. That is on
-    /// purpose. Saving merges the file in (later expiry per provider
-    /// wins) and [`crate::application::provider_registry::Runtime`] unions the file into what it reports,
-    /// because other processes share the file and one process must not erase a limit
-    /// another just learned. So after `clear` the entry comes back from disk on the
-    /// next save or read. Nothing in production calls this; it exists for tests and
-    /// for dropping a throwaway copy.
-    pub fn clear(&mut self, p: ProviderId) {
-        self.until_ms.remove(&p);
+    /// Forget a cooldown in this copy. To lift a persisted cooldown across runs and
+    /// processes, pair this with `ProviderHost::clear_cooldown` via
+    /// [`crate::application::provider_registry::Runtime::clear_cooldown`].
+    pub fn clear(&mut self, p: ProviderId) -> Option<u64> {
+        self.until_ms.remove(&p)
     }
 
     /// Per provider, the later of the two expiries (expired entries kept).

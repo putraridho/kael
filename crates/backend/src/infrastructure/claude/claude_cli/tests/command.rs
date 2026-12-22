@@ -102,6 +102,13 @@ fn every_run_turns_off_background_tasks_that_would_outlive_the_turn() {
     }
 }
 
+/// Claude Opus and Sonnet 5.6 always think and reject a request that turns thinking off, so
+/// a `MAX_THINKING_TOKENS` from the user's shell never reaches Claude Code.
+fn removes_thinking_budget(cmd: &tokio::process::Command) -> bool {
+    cmd.as_std().get_envs().any(|(k, v)| k == "MAX_THINKING_TOKENS" && v.is_none())
+        && cmd.as_std().get_envs().all(|(k, v)| k != "MAX_THINKING_TOKENS" || v.is_none())
+}
+
 #[test]
 fn claude_gets_its_effort_as_a_flag_once_and_no_thinking_budget() {
     let mut b = backend();
@@ -111,7 +118,7 @@ fn claude_gets_its_effort_as_a_flag_once_and_no_thinking_budget() {
     let a = args(&cmd);
     assert_eq!(a.iter().filter(|x| *x == "--effort").count(), 1, "{a:?}");
     assert!(a.windows(2).any(|w| w == ["--effort", "high"]), "{a:?}");
-    assert!(cmd.as_std().get_envs().all(|(k, _)| k != "MAX_THINKING_TOKENS"));
+    assert!(removes_thinking_budget(&cmd));
     assert!(!args(&backend().command(&req(None))).iter().any(|x| x == "--effort"));
 }
 
@@ -125,7 +132,7 @@ fn effort_sets_the_thinking_budget_in_the_environment_once_for_providers_without
     let budgets: Vec<_> = cmd.as_std().get_envs().filter(|(k, _)| *k == "MAX_THINKING_TOKENS").collect();
     assert_eq!(budgets.len(), 1);
     assert_eq!(budgets[0].1.and_then(|v| v.to_str()), Some("31999"));
-    assert!(backend().command(&req(None)).as_std().get_envs().all(|(k, _)| k != "MAX_THINKING_TOKENS"));
+    assert!(removes_thinking_budget(&backend().command(&req(None))));
 }
 
 #[test]

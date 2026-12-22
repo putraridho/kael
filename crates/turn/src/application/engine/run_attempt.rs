@@ -99,8 +99,9 @@ impl Engine {
             match (self.write_mcp)(mcp) {
                 Ok(()) => {
                     backend.attach_mcp(mcp);
-                    let note = if chosen.swarm { orchestrate::SWARM_PLANNER_NOTE } else { orchestrate::PLANNER_NOTE };
-                    sent = format!("{note}\n\n{sent}");
+                    if chosen.swarm {
+                        sent = format!("{}\n\n{sent}", orchestrate::SWARM_PLANNER_NOTE);
+                    }
                 }
                 Err(e) => ui.note(&format!("[orchestrate] could not write {}: {e}; running without workers", mcp.config_path.display())),
             }
