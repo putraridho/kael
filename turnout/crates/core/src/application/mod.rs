@@ -52,6 +52,9 @@ pub enum Command {
         attachments: Vec<String>,
         steer: Steer,
     },
+    /// Run a shell command typed as `!command`, in the session's folder. What it prints goes
+    /// ahead of the next message.
+    Shell { command: String },
     /// Run a turn that does git work.
     Canned { ask: Canned, steer: Steer },
     /// Summarise the session; the next message starts a fresh one from the summary.

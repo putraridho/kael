@@ -123,6 +123,7 @@ impl Workspace {
                         .flex_col()
                         .gap(t.len(8.0))
                         .px(t.len(12.0))
+                        .pt(t.len(6.0))
                         .pb(t.len(12.0)),
                 )
             })

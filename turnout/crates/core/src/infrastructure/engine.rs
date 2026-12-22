@@ -122,7 +122,7 @@ struct Host {
 fn starts_a_turn(command: &Command) -> bool {
     matches!(
         command,
-        Command::Send { .. } | Command::Canned { .. } | Command::Compact
+        Command::Send { .. } | Command::Shell { .. } | Command::Canned { .. } | Command::Compact
     )
 }
 
@@ -204,6 +204,7 @@ impl Host {
                     self.send(guard, label, Some(prompt), Vec::new(), steer, cancel);
                 }
                 Command::Compact => self.compact(guard, cancel),
+                Command::Shell { command } => self.shell(guard, command, cancel),
                 Command::Undo => self.undo(guard.as_mut()),
                 Command::Rename(name) => {
                     if let Some(eng) = guard.as_mut() {
@@ -322,6 +323,64 @@ impl Host {
             *lock(&carry) = Some(engine::canned::compact_note(summary));
             let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
             let _ = updates.send(Update::Compacted { turns });
+        });
+    }
+
+    /// `!command`: runs a shell command in the folder as a turn of one step, streaming what it
+    /// prints. What it printed goes ahead of the next message, as in the terminal.
+    fn shell(
+        &self,
+        guard: OwnedMutexGuard<Option<engine::Engine>>,
+        command: String,
+        cancel: engine::Cancel,
+    ) {
+        let (updates, carry) = (self.updates.clone(), self.carry.clone());
+        tokio::spawn(async move {
+            let Some(dir) = guard.as_ref().map(|eng| eng.dir().to_path_buf()) else {
+                let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
+                    "No folder is open.".into(),
+                ))));
+                return;
+            };
+            let _ = updates.send(Update::Turn(TurnEvent::StepStarted(format!("Bash {command}"))));
+            let run = {
+                let (command, updates, cancel) = (command.clone(), updates.clone(), cancel.clone());
+                tokio::task::spawn_blocking(move || {
+                    crate::infrastructure::shell::run(
+                        &command,
+                        &dir,
+                        &|| cancel.is_cancelled(),
+                        &mut |out| {
+                            let _ = updates
+                                .send(Update::Turn(TurnEvent::StepOutput(out.to_owned())));
+                        },
+                    )
+                })
+                .await
+            };
+            let ran = run.unwrap_or_else(|_| crate::infrastructure::shell::Ran {
+                failed: Some("The command stopped unexpectedly.".into()),
+                ..Default::default()
+            });
+            let output = match &ran.failed {
+                Some(why) => format!("Couldn't start it: {why}"),
+                None => ran.output.clone(),
+            };
+            let _ = updates.send(Update::Turn(TurnEvent::StepFinished {
+                ok: ran.ok(),
+                output,
+            }));
+            let note = shell_note(&command, &ran);
+            {
+                let mut kept = lock(&carry);
+                *kept = Some(match kept.take() {
+                    Some(earlier) => format!("{earlier}\n\n{note}"),
+                    None => note,
+                });
+            }
+            let end = if ran.stopped { TurnEnd::Stopped } else { TurnEnd::Done };
+            let _ = updates.send(Update::Turn(TurnEvent::Ended(end)));
+            drop(guard);
         });
     }
 
@@ -486,6 +545,23 @@ fn nothing_to_undo(eng: &engine::Engine) -> &'static str {
 
 /// What joins a note carried over from `/compact` to the prompt after it.
 const CARRIED: &str = "\n\n---\n\n";
+
+/// What the model is told of a `!command` the person ran, ahead of their next message.
+fn shell_note(command: &str, ran: &crate::infrastructure::shell::Ran) -> String {
+    let how = match (&ran.failed, ran.stopped, ran.code) {
+        (Some(why), _, _) => format!("it could not start: {why}"),
+        (_, true, _) => "the person stopped it".to_owned(),
+        (_, _, Some(code)) => format!("exit code {code}"),
+        _ => "it was killed".to_owned(),
+    };
+    let printed = if ran.output.trim().is_empty() {
+        "It printed nothing.".to_owned()
+    } else {
+        let tail = if ran.truncated { " (the last lines only)" } else { "" };
+        format!("What it printed{tail}:\n````\n{}\n````", ran.output)
+    };
+    format!("The person ran `{command}` in the project folder themselves ({how}). {printed}")
+}
 
 /// What a saved turn shows as the person's message: for a `/commit` or `/pr` turn the same
 /// short words it showed while it ran ("Commit the changes"), not the long prompt the engine

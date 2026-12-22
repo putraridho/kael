@@ -616,11 +616,8 @@ impl Workspace {
             Update::Turn(event) => {
                 let ended = matches!(event, TurnEvent::Ended(_));
                 if let Some(next) = self.session.apply(event, now) {
-                    self.host.send(Command::Send {
-                        text: next.text,
-                        attachments: next.attachments,
-                        steer: self.steer(),
-                    });
+                    let command = self.start_command(next.text, next.attachments);
+                    self.host.send(command);
                 }
                 if !self.session.busy() {
                     self._tick = None;
@@ -716,11 +713,8 @@ impl Workspace {
             Update::Workers(w) => self.session.workers = w,
             Update::Elsewhere(now) => {
                 if let Some(next) = self.session.elsewhere_now(now, now_ms()) {
-                    self.host.send(Command::Send {
-                        text: next.text,
-                        attachments: next.attachments,
-                        steer: self.steer(),
-                    });
+                    let command = self.start_command(next.text, next.attachments);
+                    self.host.send(command);
                     self.start_tick(cx);
                 }
             }
@@ -1040,6 +1034,21 @@ impl Workspace {
         }
     }
 
+    /// What starts a turn for `text`: a `!command` runs in a shell, anything else is sent to the
+    /// AI.
+    fn start_command(&self, text: String, attachments: Vec<String>) -> Command {
+        match turnout_core::domain::transcript::shell_command(&text) {
+            Some(command) => Command::Shell {
+                command: command.to_owned(),
+            },
+            None => Command::Send {
+                text,
+                attachments,
+                steer: self.steer(),
+            },
+        }
+    }
+
     pub(crate) fn steer(&self) -> Steer {
         Steer {
             mode: self.session.mode,
@@ -1105,11 +1114,8 @@ impl Workspace {
         let (text, attachments) = (last.prompt.clone(), last.attachments.clone());
         if let Submitted::Started(text) = self.session.submit(&text, attachments.clone(), now_ms())
         {
-            self.host.send(Command::Send {
-                text,
-                attachments,
-                steer: self.steer(),
-            });
+            let command = self.start_command(text, attachments);
+            self.host.send(command);
             self.start_tick(cx);
             self.land();
         }
@@ -1143,11 +1149,8 @@ impl Workspace {
             Submitted::Nothing => return,
             Submitted::Started(text) => {
                 self.composer.update(cx, |a, _| a.remember(&sent));
-                self.host.send(Command::Send {
-                    text,
-                    attachments,
-                    steer: self.steer(),
-                });
+                let command = self.start_command(text, attachments);
+                self.host.send(command);
                 self.start_tick(cx);
             }
             Submitted::Queued => self.composer.update(cx, |a, _| a.remember(&sent)),
