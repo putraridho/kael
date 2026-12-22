@@ -5774,9 +5774,11 @@ dependencies = [
 name = "turnout"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui",
  "gpui_platform",
  "jiff",
+ "raw-window-handle",
  "serde_json",
  "tokio",
  "turnout-core",

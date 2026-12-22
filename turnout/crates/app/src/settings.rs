@@ -13,6 +13,10 @@ use crate::window::{Menu, Workspace};
 
 /// The folder Turnout keeps its own files in, beside jev-code's config.
 pub(crate) fn folder() -> Option<PathBuf> {
+    // A test's window reads and writes none of the files of who runs it.
+    if cfg!(test) {
+        return None;
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))

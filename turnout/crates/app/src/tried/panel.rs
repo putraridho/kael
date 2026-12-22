@@ -1,0 +1,207 @@
+//! The panel, tried.
+
+use gpui::{Modifiers, MouseButton, Result};
+
+use super::{chat, turns, Chat, Tried};
+
+fn some() -> Vec<Chat> {
+    let mut old = chat("Zebra crossing", "/w/kael", 900, turns(2, "striped"));
+    old.archived = true;
+    vec![
+        chat("Fix the parser", "/w/repo", 5, turns(3, "done")),
+        chat("Speed up the list", "/w/repo", 10, turns(3, "done")),
+        chat("Port the gateway", "/w/kael", 20, turns(3, "done")),
+        chat("Draft the notes", "/w/kael", 400, turns(3, "done")),
+        old,
+    ]
+}
+
+#[test]
+fn a_new_chat_takes_the_typing_with_it_from_wherever_it_was() -> Result<()> {
+    let w = Tried::with(some())?;
+    for before in ["ctrl-f", "ctrl-f down", "ctrl-f down f2", "ctrl-f down delete"] {
+        w.keys(before)?;
+        assert_ne!(w.keyboard_on()?, "message", "{before}");
+        w.keys("ctrl-n")?;
+        w.types("hi there");
+        assert_eq!(w.keyboard_on()?, "message", "{before}");
+        assert_eq!(w.typed()?, ("hi there".into(), String::new()), "{before}");
+        w.keys("ctrl-a backspace escape")?;
+    }
+    assert_eq!(w.saved.archived("Fix the parser"), Some(false), "and nothing was renamed or gone");
+    Ok(())
+}
+
+#[test]
+fn down_in_the_empty_search_field_goes_to_the_open_chat_or_the_first() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.keys("ctrl-f down")?;
+    assert_eq!(w.keyboard_on()?, "list");
+    w.keys("down enter")?;
+    assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("Fix the parser", "message"));
+    w.click(w.row("Port the gateway")?);
+    w.keys("ctrl-f down down enter")?;
+    assert_eq!(w.on_screen()?, "Draft the notes", "the one under the open one");
+    Ok(())
+}
+
+#[test]
+fn a_chat_archived_from_the_keyboard_is_a_ctrl_z_away() -> Result<()> {
+    let w = Tried::with(some())?;
+    let before = w.lines()?;
+    w.click(w.row("Port the gateway")?);
+    w.keys("ctrl-f down space tab tab")?;
+    assert_ne!(w.keyboard_on()?, "list");
+    // Tab goes over the button that lets go of them to Archive.
+    w.keys("enter")?;
+    assert_eq!(w.saved.archived("Port the gateway"), Some(true));
+    assert_eq!(w.keyboard_on()?, "list", "it is back where it was before the button");
+    w.keys("tab")?;
+    assert_eq!(w.keyboard_on()?, "undo", "and Undo is next");
+    w.keys("shift-tab ctrl-z")?;
+    w.settle();
+    assert_eq!(w.saved.archived("Port the gateway"), Some(false));
+    assert_eq!(w.on_screen()?, "Port the gateway", "it was on screen, so it is again");
+    assert_eq!(w.lines()?, before);
+    Ok(())
+}
+
+#[test]
+fn archiving_and_deleting_leave_the_folders_where_they_are() -> Result<()> {
+    let w = Tried::with(some())?;
+    let folders = |lines: Vec<String>| lines.into_iter().filter(|l| l.starts_with('[')).collect::<Vec<_>>();
+    assert_eq!(folders(w.lines()?), ["[repo]", "[kael]"]);
+    for title in ["Fix the parser", "Speed up the list"] {
+        archive(&w, title)?;
+        w.settle();
+        assert_eq!(w.saved.archived(title), Some(true));
+        if title == "Fix the parser" {
+            assert_eq!(folders(w.lines()?), ["[repo]", "[kael]"], "though kael has a newer one now");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn delete_asks_and_only_then_does_it() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.click(w.row("Draft the notes")?);
+    w.keys("ctrl-f down delete")?;
+    assert_eq!(w.keyboard_on()?, "keep");
+    w.keys("enter")?;
+    assert_eq!(w.saved.archived("Draft the notes"), Some(false), "kept");
+    w.keys("delete left enter")?;
+    w.settle();
+    assert_eq!(w.saved.archived("Draft the notes"), None);
+    assert!(!w.lines()?.contains(&"Draft the notes".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn enter_in_the_search_opens_what_was_found_and_nothing_else() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.keys("ctrl-f")?;
+    w.types("gateway");
+    w.keys("enter")?;
+    w.pass(300);
+    assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("Port the gateway", "message"));
+    w.keys("ctrl-f")?;
+    w.types("nowhere");
+    w.keys("enter")?;
+    w.pass(300);
+    assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("Port the gateway", "search"));
+    assert!(w.lines()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_find_that_is_archived_says_so_and_leads_there() -> Result<()> {
+    let w = Tried::with(some())?;
+    w.keys("ctrl-f")?;
+    w.types("striped");
+    w.pass(300);
+    assert_eq!(w.lines()?, ["1 archived"]);
+    w.click(w.row("matches")?);
+    assert_eq!(w.lines()?, ["Zebra crossing"]);
+    w.click(w.row("Zebra crossing")?);
+    assert_eq!(w.on_screen()?, "Zebra crossing");
+    w.keys("ctrl-n")?;
+    assert_eq!(w.lines()?, ["1 archived"], "a new chat is in no list of archived ones");
+    Ok(())
+}
+
+/// Archives the chat called `title` from the menu of its row.
+fn archive(w: &Tried, title: &str) -> Result<()> {
+    w.press(w.row(title)?, MouseButton::Right, Modifiers::default());
+    w.types("a");
+    w.keys("enter")
+}
+
+#[test]
+fn a_notice_stays_as_long_as_the_pointer_is_on_it() -> Result<()> {
+    let w = Tried::with(some())?;
+    archive(&w, "Draft the notes")?;
+    let says = |w: &Tried| w.look(|w, _, _| w.panel.bar.is_some());
+    w.moves_to(w.look(|w, _, _| w.panel.foot.bounds().center())?);
+    w.pass(20_000);
+    assert!(says(&w)?);
+    w.moves_to(w.middle());
+    w.pass(6_000);
+    assert!(!says(&w)?);
+    Ok(())
+}
+
+#[test]
+fn a_press_meant_for_a_notice_that_just_went_opens_nothing() -> Result<()> {
+    let chats = (0..40).map(|i| chat(&format!("chat {i}"), &format!("/w/f{}", i / 5), i, turns(1, "a")));
+    let w = Tried::with(chats.collect())?;
+    archive(&w, "chat 0")?;
+    let foot = w.look(|w, _, _| w.panel.foot.bounds().center())?;
+    w.moves_to(w.middle());
+    let says = |w: &Tried| w.look(|w, _, _| w.panel.bar.is_some());
+    w.pass(8_000);
+    while says(&w)? {
+        w.pass(50);
+    }
+    let before = w.on_screen()?;
+    w.click(foot);
+    assert_eq!(w.on_screen()?, before);
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    w.click(foot);
+    assert_ne!(w.on_screen()?, before, "a moment later it is for the row there");
+    Ok(())
+}
+
+#[test]
+fn the_wheel_shuts_an_open_menu() -> Result<()> {
+    let w = Tried::with(some())?;
+    let row = w.row("Fix the parser")?;
+    w.press(row, MouseButton::Right, Modifiers::default());
+    assert!(w.look(|w, _, _| w.panel.menu.is_some())?);
+    // Beside the menu, which hangs over the rows under this one.
+    w.wheel(gpui::point(row.x - gpui::px(40.0), row.y), 40.0);
+    assert!(w.look(|w, _, _| w.panel.menu.is_none())?);
+    Ok(())
+}
+
+#[test]
+fn a_chat_left_with_words_in_its_box_says_draft_until_they_go() -> Result<()> {
+    let w = Tried::with(some())?;
+    let drafts = |w: &Tried| {
+        w.look(|w, _, _| {
+            let chats = w.panel.pane().lines.iter().filter_map(|l| l.chat());
+            chats.filter(|c| c.unsent).map(|c| c.title.clone()).collect::<Vec<_>>()
+        })
+    };
+    w.click(w.row("Fix the parser")?);
+    w.types("half a");
+    assert!(drafts(&w)?.is_empty(), "the one on screen shows its own words");
+    w.click(w.row("Port the gateway")?);
+    assert_eq!(drafts(&w)?, ["Fix the parser"]);
+    w.click(w.row("Fix the parser")?);
+    assert_eq!(w.typed()?.0, "half a");
+    w.keys("ctrl-a backspace")?;
+    w.click(w.row("Port the gateway")?);
+    assert!(drafts(&w)?.is_empty());
+    Ok(())
+}

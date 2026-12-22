@@ -2,22 +2,26 @@
 //! light, warm greys, amber only for "needs you", red for failures, green for added lines. No glow; the
 //! only things that loop are the slow marks of a running turn (see `crate::mark`).
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba};
 use turnout_core::domain::motion::Motion;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
-static STILL: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Only the window's own thread draws, so only that one asks.
+    static STILL: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Whether motion is reduced: what moves or fades changes at once instead.
 pub fn still() -> bool {
-    STILL.load(Ordering::Relaxed)
+    STILL.get()
 }
 
 /// Turns reduced motion on or off for everything drawn after this.
 pub fn set_still(on: bool) {
-    STILL.store(on, Ordering::Relaxed);
+    STILL.set(on);
 }
 
 /// Draws everything after this with the light palette, or the dark one.

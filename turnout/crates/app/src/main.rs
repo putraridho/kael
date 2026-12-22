@@ -38,6 +38,8 @@ mod transcript;
 mod ui;
 mod web_image;
 mod welcome;
+#[cfg(all(test, target_os = "linux"))]
+mod tried;
 mod when;
 mod window;
 mod workers;
