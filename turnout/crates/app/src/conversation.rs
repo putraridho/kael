@@ -149,6 +149,18 @@ impl Workspace {
                     .on_hover(Self::pointer_on(("turn", i), cx))
                     .into_any_element(),
             };
+            let el = if self.new_from == Some(i) && stand_in.is_none() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(t.len(18.0))
+                    .child(new_line(t))
+                    .child(el)
+                    .into_any_element()
+            } else {
+                el
+            };
             // The turn just sent keeps room under it for its reply, so its message sits near the
             // top of the view and the text comes in below it without anything moving.
             if i + 1 == turns && self.has_room(i) {
@@ -1069,6 +1081,24 @@ impl Workspace {
         view.children(shown.map(|s| unfold(s, px(0.0), step_rest(step, moved_past, t))))
             .children(step_tail(step, moved_past, open, t))
     }
+}
+
+/// The line above what came in while the person was in another session.
+fn new_line(t: Type) -> Div {
+    let rule = || div().flex_1().h(px(1.0)).bg(Palette::line());
+    div()
+        .flex()
+        .items_center()
+        .gap(t.len(10.0))
+        .child(rule())
+        .child(
+            div()
+                .text_size(t.small())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(Palette::text2())
+                .child("New"),
+        )
+        .child(rule())
 }
 
 fn note_line(provider: Option<&str>, text: String, t: Type) -> Div {

@@ -20,6 +20,7 @@ mod input;
 mod motion;
 mod page;
 mod prose;
+mod reading;
 mod reasoning;
 mod redraw;
 mod session_menu;
