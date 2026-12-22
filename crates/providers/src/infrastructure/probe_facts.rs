@@ -190,6 +190,10 @@ impl ProviderHost for SystemProbes {
         super::cooldown_file::save(path, cooldowns, now_ms)
     }
 
+    fn clear_cooldown(&self, path: &Path, provider: ProviderId, now_ms: u64) -> std::io::Result<crate::domain::reset_time::cooldowns::Cooldowns> {
+        super::cooldown_file::clear_provider(path, provider, now_ms)
+    }
+
     fn reported_windows(&self) -> crate::domain::window_book::WindowBook {
         let backend = self.fundings().identity(ProviderId::Codex);
         let windows =

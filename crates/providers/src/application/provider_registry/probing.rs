@@ -88,16 +88,18 @@ impl Runtime {
         });
     }
 
-    /// Probe again (for `/providers refresh`). Cooldowns, unusable models and plan
-    /// readings are kept: a re-login does not end a usage limit. A provider that failed
-    /// its login is offered again once the probe sees it logged in. The per-token
+    /// Probe again (for `/providers refresh`). Unusable models and plan readings are
+    /// kept; cooldowns are kept unless current plan usage shows headroom. A provider that
+    /// failed its login is offered again once the probe sees it logged in. The per-token
     /// allowance is recomputed because a key may have been added.
     pub async fn refresh(&mut self) {
         let host = self.host.clone();
         self.apply_probe(availability::probe_all(|p| host.probe(p)).await);
-        self.forget_pauses(self.host.now_ms());
-        self.forgive_logins(self.host.now_ms());
-        self.forgive_credit(self.host.now_ms());
+        let now_ms = self.host.now_ms();
+        self.forget_pauses(now_ms);
+        self.forgive_logins(now_ms);
+        self.forgive_credit(now_ms);
+        self.forgive_cooldowns_with_headroom(now_ms);
         self.read_credit().await;
     }
 

@@ -278,12 +278,26 @@ impl Runtime {
     }
 
     pub fn note_plan(&mut self, p: ProviderId, plan: PlanUsage) {
-        if self.plan.get(&p) == Some(&plan) {
-            return;
+        let headroom = plan_has_headroom(&plan);
+        if self.plan.get(&p) != Some(&plan) {
+            self.plan.insert(p, plan);
+            if let Some(path) = &self.plan_path {
+                self.host.save_plans(path, &self.plan);
+            }
         }
-        self.plan.insert(p, plan);
-        if let Some(path) = &self.plan_path {
-            self.host.save_plans(path, &self.plan);
+        if headroom && self.current_cooldowns().entries().contains_key(&p) {
+            self.clear_cooldown(p);
+        }
+    }
+
+    pub(super) fn forgive_cooldowns_with_headroom(&mut self, now_ms: u64) {
+        let to_clear: Vec<ProviderId> = kael_shared::ALL_PROVIDERS
+            .iter()
+            .copied()
+            .filter(|p| self.cooldown_left(*p, now_ms).is_some() && self.plan_usage(*p).is_some_and(|u| plan_has_headroom(&u)))
+            .collect();
+        for p in to_clear {
+            self.clear_cooldown(p);
         }
     }
 
@@ -312,4 +326,8 @@ impl Runtime {
         };
         fresh.or_else(|| self.plan.get(&p).cloned()).filter(|u| self.host.plan_is_current(u, now_s))
     }
+}
+
+fn plan_has_headroom(plan: &PlanUsage) -> bool {
+    plan.utilization < 1.0 && plan.other.as_ref().is_none_or(|o| o.utilization < 1.0)
 }

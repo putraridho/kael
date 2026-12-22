@@ -48,6 +48,8 @@ pub trait ProviderHost: ReadinessHost {
     fn save_probe_cache(&self, path: &Path, now_ms: u64, fingerprint: u64, avail: &[Availability]);
     fn load_cooldowns(&self, path: &Path) -> Cooldowns;
     fn save_cooldowns(&self, path: &Path, cooldowns: &Cooldowns, now_ms: u64) -> std::io::Result<Cooldowns>;
+    /// Remove `provider` from the persisted cooldown file and return the remaining set.
+    fn clear_cooldown(&self, path: &Path, provider: ProviderId, now_ms: u64) -> std::io::Result<Cooldowns>;
     /// The saved circuit breakers (see [`crate::domain::breaker`]); nothing when there is no file.
     fn load_breakers(&self, path: &Path) -> Breakers;
     /// Merge `breakers` into the saved ones, write them, and return the merged set.

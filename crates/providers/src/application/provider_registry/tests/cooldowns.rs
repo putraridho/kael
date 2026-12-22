@@ -88,3 +88,61 @@ use crate::domain::reset_time::cooldowns::Cooldowns;
         rt.cool_down(Claude, None, NOW);
         assert!(rt.cooldowns.active(Claude, NOW).is_some());
     }
+
+    #[test]
+    fn clear_cooldown_removes_provider_from_memory_and_disk_without_affecting_others() {
+        let (dir, path) = shared_path("clear");
+        let mut rt = runtime();
+        let now = rt.host.now_ms();
+        rt.cooldown_path = Some(path.clone());
+        rt.cool_down(Claude, None, now);
+        rt.cool_down(Codex, None, now);
+        assert!(rt.cooldown_left(Claude, now).is_some());
+        assert!(rt.cooldown_left(Codex, now).is_some());
+
+        rt.clear_cooldown(Claude);
+
+        assert!(rt.cooldown_left(Claude, now).is_none());
+        assert!(rt.usable(now + 1).contains(some_model(Claude)));
+        assert!(rt.cooldown_left(Codex, now).is_some());
+        let on_disk = rt.host.load_cooldowns(&path);
+        assert!(on_disk.active(Claude, now).is_none());
+        assert!(on_disk.active(Codex, now).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn note_plan_with_headroom_clears_active_cooldown() {
+        use kael_backend::domain::plan_usage::{PlanUsage, PlanWindow};
+
+        let (dir, path) = shared_path("headroom");
+        let mut rt = runtime();
+        let now = rt.host.now_ms();
+        rt.cooldown_path = Some(path.clone());
+        rt.note_plan(Claude, PlanUsage::single("seven_day", 0.95, None));
+        rt.cool_down(Claude, None, now);
+        assert!(rt.cooldown_left(Claude, now).is_some());
+
+        rt.note_plan(Claude, PlanUsage::single("seven_day", 1.0, None));
+        assert!(rt.cooldown_left(Claude, now).is_some());
+
+        rt.note_plan(Claude, PlanUsage {
+            window: "seven_day".into(),
+            utilization: 0.95,
+            resets_at: None,
+            other: Some(PlanWindow { window: "five_hour".into(), utilization: 0.09, resets_at: None }),
+        });
+        assert!(rt.cooldown_left(Claude, now).is_none());
+        assert!(rt.host.load_cooldowns(&path).active(Claude, now).is_none());
+
+        rt.cool_down(Claude, None, now);
+        assert!(rt.cooldown_left(Claude, now).is_some());
+        rt.note_plan(Claude, PlanUsage {
+            window: "seven_day".into(),
+            utilization: 0.95,
+            resets_at: None,
+            other: Some(PlanWindow { window: "five_hour".into(), utilization: 0.09, resets_at: None }),
+        });
+        assert!(rt.cooldown_left(Claude, now).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
