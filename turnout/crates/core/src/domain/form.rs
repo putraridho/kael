@@ -174,6 +174,11 @@ impl Field {
         Ok(Some(value))
     }
 
+    /// Whether the answer is typed (text or a number) rather than picked from a list.
+    pub fn typed(&self) -> bool {
+        matches!(self.kind, Kind::Text | Kind::Whole | Kind::Number)
+    }
+
     /// What the field takes, in a few words for next to the question ("2 to 12 characters",
     /// "1 to 5", "pick 1 or 2"); empty when nothing limits it.
     pub fn rule(&self) -> String {

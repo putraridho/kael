@@ -63,6 +63,56 @@ pub struct Question {
     /// The rules of the form field this question stands for; `None` for the AI's own
     /// questions.
     pub field: Option<Field>,
+    /// Whether an answer of one's own may be typed. A closed list (a form's choices, or an AI
+    /// question that takes none) offers no "Something else" row.
+    pub other: bool,
+}
+
+impl Question {
+    /// Whether the answer is mostly typed: there is nothing to pick, or the form field takes
+    /// text or a number (its choices are only its default or "Leave empty").
+    pub fn typed(&self) -> bool {
+        self.choices.is_empty() || self.field.as_ref().is_some_and(Field::typed)
+    }
+
+    /// How to answer it, in a few words for next to the question ("Pick one", "Type it below,
+    /// 2 to 12 characters"). A limit the question already says isn't said again.
+    pub fn hint(&self) -> String {
+        let typed = self.typed();
+        let rule = self
+            .field
+            .as_ref()
+            .map(Field::rule)
+            .filter(|r| !self.text.to_lowercase().contains(&r.to_lowercase()))
+            .unwrap_or_default();
+        let how = if typed {
+            "Type it below"
+        } else if self.multi {
+            "Pick any"
+        } else {
+            "Pick one"
+        };
+        match (rule.is_empty(), typed) {
+            (true, _) => how.to_owned(),
+            (false, true) => format!("{how}, {rule}"),
+            // A list's rule says how many to pick on its own ("Pick 1 to 2").
+            (false, false) => rule,
+        }
+    }
+}
+
+impl Approval {
+    /// What it would do on one line, for the card's title: the first line of the summary, with
+    /// "…" when more follows (the card's body shows it all).
+    pub fn headline(&self) -> String {
+        let mut lines = self.summary.lines().map(str::trim).filter(|l| !l.is_empty());
+        let first = lines.next().unwrap_or_default();
+        if lines.next().is_some() {
+            format!("{first} …")
+        } else {
+            first.to_owned()
+        }
+    }
 }
 
 /// The AI's questions, or an MCP server's form, waiting for the person.
@@ -156,9 +206,9 @@ impl Picks {
         picks
     }
 
-    /// Picks `label` on question `q`: a single-choice question keeps only it, a multi-choice
-    /// one toggles it, and [`LEAVE_EMPTY`] stands alone. A new pick clears the question's
-    /// error and its skip.
+    /// Picks `label` on question `q`: a single-choice question keeps only it (and drops a typed
+    /// answer, so the two never both count), a multi-choice one toggles it, and [`LEAVE_EMPTY`]
+    /// stands alone. A new pick clears the question's error and its skip.
     pub fn pick(&mut self, questions: &Questions, q: usize, label: &str) {
         let multi = questions.questions.get(q).is_some_and(|x| x.multi);
         let Some(picked) = self.labels.get_mut(q) else {
@@ -174,6 +224,9 @@ impl Picks {
             }
         } else {
             *picked = vec![label.to_owned()];
+            if let Some(other) = self.other.get_mut(q) {
+                other.clear();
+            }
         }
         self.changed(q);
     }
@@ -305,6 +358,7 @@ mod tests {
             ],
             multi,
             field: None,
+            other: true,
         };
         Questions {
             id: 1,
@@ -332,6 +386,67 @@ mod tests {
             picks.labels,
             vec![vec!["B".to_owned()], vec!["B".to_owned()]]
         );
+    }
+
+    #[test]
+    fn a_click_drops_typed_text_and_typing_drops_the_click_on_a_single_choice() {
+        let qs = two();
+        let mut picks = Picks::for_questions(&qs);
+        picks.type_other(&qs, 0, "mars");
+        picks.pick(&qs, 0, "B");
+        assert_eq!(
+            picks.reply(0),
+            Reply::Picked {
+                labels: vec!["B".into()],
+                other: None
+            },
+            "the click is the answer, not the old typed text"
+        );
+        picks.type_other(&qs, 0, "venus");
+        assert_eq!(
+            picks.reply(0),
+            Reply::Picked {
+                labels: vec![],
+                other: Some("venus".into())
+            }
+        );
+        picks.type_other(&qs, 1, "both");
+        picks.pick(&qs, 1, "A");
+        assert_eq!(picks.other[1], "both", "a multi-choice question keeps both");
+    }
+
+    #[test]
+    fn the_hint_says_how_to_answer_once() {
+        use super::super::form::Kind;
+        let mut qs = form_card();
+        qs.questions[0].text = "Service name: 2 to 4 characters".into();
+        assert_eq!(qs.questions[0].hint(), "Type it below", "the question says the limit");
+        qs.questions[0].text = "Service name".into();
+        assert_eq!(qs.questions[0].hint(), "Type it below, 2 to 4 characters");
+        // An optional note: a text field with only "Leave empty" to click.
+        qs.questions[0].choices.truncate(1);
+        assert_eq!(qs.questions[0].hint(), "Type it below, 2 to 4 characters");
+        assert_eq!(qs.questions[1].hint(), "Pick any");
+        if let Some(f) = qs.questions[1].field.as_mut() {
+            f.kind = Kind::YesNo;
+        }
+        qs.questions[1].multi = false;
+        assert_eq!(qs.questions[1].hint(), "Pick one");
+    }
+
+    #[test]
+    fn the_approval_title_is_one_line() {
+        let mut a = Approval {
+            id: 1,
+            tool: "Task".into(),
+            summary: "description=tidy up\nprompt=Read the code.\n  Then push.".into(),
+            always: None,
+            no_always: None,
+            shown_ms: 0,
+        };
+        assert_eq!(a.headline(), "description=tidy up …");
+        a.summary = "cargo test".into();
+        assert_eq!(a.headline(), "cargo test");
     }
 
     #[test]

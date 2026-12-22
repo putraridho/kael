@@ -2,7 +2,8 @@
 //! the conversation, closing Settings, a new session or a menu shutting hand it back, so typing
 //! never goes nowhere. Tab and Shift-Tab step through the composer and the buttons, as in any
 //! window; a button reached with Tab keeps the keyboard until the mouse is used again, scrolls
-//! into view if it was out of sight, and Esc gives the keyboard back to the composer.
+//! into view if it was out of sight, and Esc gives the keyboard back to the composer. A stop
+//! that stops being drawn (a card that went away) gives it back too.
 
 use gpui::prelude::*;
 use gpui::{
@@ -60,6 +61,22 @@ impl Workspace {
             _ => {}
         }
         window.focus(&composer, cx);
+    }
+
+    /// What had the keyboard is no longer drawn: a card's row or button that went away with
+    /// the card, or Next that can't be pressed until the question is answered. Typing goes
+    /// back to the composer (to the window while Settings or Changes hide it) rather than
+    /// nowhere.
+    pub(crate) fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome {
+            return;
+        }
+        let to = if self.centre == Centre::Conversation {
+            self.composer.read(cx).focus_handle(cx)
+        } else {
+            self.focus_handle(cx)
+        };
+        window.focus(&to, cx);
     }
 
     /// The title field shuts once the keyboard has left it (Tab, a click on a button or the

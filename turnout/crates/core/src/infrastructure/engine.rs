@@ -24,7 +24,7 @@ use crate::domain::transcript::{
     one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
 };
 use crate::infrastructure::history::place_of;
-use crate::infrastructure::{forms, prefs};
+use crate::infrastructure::{forms, prefs, rules};
 
 /// Milliseconds since the epoch.
 pub fn now_ms() -> u64 {
@@ -157,6 +157,12 @@ impl Host {
                 }
                 Command::Approve { id, answer } => {
                     let sender = lock(&self.waits).permissions.remove(&id);
+                    if let (Some(_), ApprovalAnswer::No(said)) = (&sender, &answer) {
+                        // What was said goes to the model; the turn shows it too.
+                        if let Some(note) = rules::told(said) {
+                            self.tell(Update::Turn(TurnEvent::Note(note)));
+                        }
+                    }
                     if let Some(sender) = sender {
                         let _ = sender.send(Some(decision(answer)));
                     }
@@ -700,6 +706,7 @@ fn relay(
                         .collect(),
                     multi: q.multi,
                     field: None,
+                    other: true,
                 })
                 .collect();
             let note = match place {
@@ -1110,19 +1117,23 @@ fn show_questions(
     rx
 }
 
-/// Take the card for the engine's request `request` down: the CLI withdrew it.
-fn withdraw_questions(updates: &UnboundedSender<Update>, waits: &Shared<Waits>, request: &str) {
-    let id = {
+/// Take the card for the engine's request `request` down: the CLI withdrew it. True when the
+/// card was still waiting for an answer.
+fn withdraw_questions(
+    updates: &UnboundedSender<Update>,
+    waits: &Shared<Waits>,
+    request: &str,
+) -> bool {
+    let (id, waiting) = {
         let mut waits = lock(waits);
         let id = waits.by_request.remove(request);
-        if let Some(id) = id {
-            waits.questions.remove(&id);
-        }
-        id
+        let waiting = id.is_some_and(|id| waits.questions.remove(&id).is_some());
+        (id, waiting)
     };
     if let Some(id) = id {
         let _ = updates.send(Update::QuestionsGone(id));
     }
+    waiting
 }
 
 /// How many times a form whose answer does not fit is shown again before it is cancelled.
@@ -1225,7 +1236,7 @@ impl engine::Ui for TurnoutUi {
         };
         let (always, no_always) = match offer {
             Ok(always) => (Some(always.label()).filter(|l| !l.is_empty()), None),
-            Err(refusal) => (None, Some(refusal.line())),
+            Err(refusal) => (None, Some(rules::asks_each_time(refusal.why()))),
         };
         let _ = self.updates.send(Update::Approval(Approval {
             id,
@@ -1269,6 +1280,7 @@ impl engine::Ui for TurnoutUi {
                     .collect(),
                 multi: q.multi_select,
                 field: None,
+                other: q.allow_other,
             })
             .collect();
         let rx = show_questions(
@@ -1341,8 +1353,12 @@ impl engine::Ui for TurnoutUi {
         })
     }
 
+    /// The server took its form back before it was answered: the card goes, and the turn says
+    /// so, so the form doesn't just vanish.
     fn elicitation_withdrawn(&mut self, req: &engine::ElicitationRequest) {
-        withdraw_questions(&self.updates, &self.waits, &req.id);
+        if withdraw_questions(&self.updates, &self.waits, &req.id) {
+            self.turn(TurnEvent::Note(forms::withdrawn(&req.server)));
+        }
     }
 }
 
@@ -1529,6 +1545,38 @@ mod tests {
         );
         assert_eq!(back_at(&K::Quota { resets_at: None }), None);
         assert_eq!(back_at(&K::Network), None);
+    }
+
+    #[tokio::test]
+    async fn a_form_taken_back_before_its_answer_leaves_a_note_and_one_after_does_not() {
+        use engine::Ui as _;
+        let (updates, mut seen) = unbounded_channel();
+        let mut ui = TurnoutUi {
+            updates,
+            waits: Arc::default(),
+            answering: false,
+            steps: None,
+        };
+        let req = copies_form();
+        let _pending = ui.elicit(&req);
+        let Ok(Update::Questions(_)) = seen.try_recv() else {
+            panic!("the form shows")
+        };
+        ui.elicitation_withdrawn(&req);
+        assert!(matches!(seen.try_recv(), Ok(Update::QuestionsGone(_))));
+        let Ok(Update::Turn(TurnEvent::Note(note))) = seen.try_recv() else {
+            panic!("the turn says the form was taken back")
+        };
+        assert_eq!(note, forms::withdrawn(&req.server));
+
+        let _pending = ui.elicit(&req);
+        let Ok(Update::Questions(card)) = seen.try_recv() else {
+            panic!("the form shows again")
+        };
+        lock(&ui.waits).questions.remove(&card.id);
+        ui.elicitation_withdrawn(&req);
+        assert!(matches!(seen.try_recv(), Ok(Update::QuestionsGone(_))));
+        assert!(seen.try_recv().is_err(), "an answered form is not said to be taken back");
     }
 
     #[tokio::test]

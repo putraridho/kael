@@ -368,6 +368,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                             ],
                             multi: true,
                             field: None,
+                            other: true,
                         },
                         Question {
                         header: "Error type".into(),
@@ -378,6 +379,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                         ],
                         multi: false,
                         field: None,
+                        other: true,
                     },
                     ],
                     shown_ms: shown,
@@ -406,6 +408,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                         ],
                         multi: false,
                         field: None,
+                        other: false,
                     }],
                     shown_ms: shown,
                     from: Some("deploy".into()),

@@ -673,12 +673,13 @@ impl Workspace {
             .gap(t.len(5.0))
             .child(div().flex_none().child(format!("{who} wants to {verb}")))
             .child(
+                // One line: the body below shows the whole of it.
                 div()
                     .min_w_0()
                     .truncate()
                     .font_family(face::MONO)
                     .text_size(t.mono())
-                    .child(a.summary.clone()),
+                    .child(a.headline()),
             );
         let command = div()
             .flex()
@@ -717,8 +718,14 @@ impl Workspace {
             card = card.note(why.clone());
         }
         if let Some(always) = &a.always {
+            // Plain words on the button; the exact rule it saves in the tooltip.
+            let words = turnout_core::infrastructure::rules::always_words(always);
             card = card.action(Action::new(
-                Button::new("allow-always", format!("Always allow {always} here")),
+                Button::new("allow-always", format!("Always allow {words} here")).tooltip(
+                    format!(
+                        "Saves the rule {always} in this folder's settings, so it isn't asked again."
+                    ),
+                ),
                 cx.listener(|this, _, _, cx| this.approve(ApprovalAnswer::Always, cx)),
             ));
         }
@@ -736,7 +743,9 @@ impl Workspace {
     }
 
     /// The AI's questions, one at a time, as a panel across the top of the composer: the
-    /// question, its choices, Skip, and Next (Answer on the last one).
+    /// question, its choices, Back, Skip, and Next (Answer on the last one). The dashes at the
+    /// top show the questions; one already reached shows again on a click. The choice rows are
+    /// stops for Tab like the buttons, and Up and Down move between them.
     fn question_panel(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let (Some(qs), Some(picks)) = (&self.session.questions, &self.picks) else {
             return div();
@@ -754,13 +763,31 @@ impl Workspace {
         if total > 1 {
             let mut pager = div().flex().items_center().gap(t.len(3.0));
             for i in 0..total {
-                pager = pager.child(div().w(t.len(10.0)).h(px(2.0)).rounded(Radius::MARK).bg(
-                    if i == qi {
+                let dash = div()
+                    .w(t.len(10.0))
+                    .h(px(2.0))
+                    .rounded(Radius::MARK)
+                    .bg(if i == qi {
                         Palette::text2()
+                    } else if i <= self.reached {
+                        Palette::muted()
                     } else {
                         Palette::line_strong()
-                    },
-                ));
+                    });
+                // A taller strip than the dash, so it is easy to hit.
+                let mut hit = div()
+                    .id(("question-page", i))
+                    .flex()
+                    .items_center()
+                    .h(t.len(14.0))
+                    .child(dash);
+                if i != qi && i <= self.reached {
+                    hit = hit
+                        .cursor_pointer()
+                        .tooltip(crate::tooltip::text(format!("Question {}", i + 1)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go_to_question(i, cx)));
+                }
+                pager = pager.child(hit);
             }
             card = card.aside(
                 div()
@@ -789,15 +816,6 @@ impl Workspace {
                     .child(note.clone()),
             );
         }
-        let typed_only = q.choices.is_empty();
-        let rule = q.field.as_ref().map(|f| f.rule()).unwrap_or_default();
-        let how = match (typed_only, q.multi) {
-            (true, _) if rule.is_empty() => "Type it below".to_string(),
-            (true, _) => format!("Type it below, {rule}"),
-            (false, true) if rule.is_empty() => "Pick any".to_string(),
-            (false, true) => rule,
-            (false, false) => "Pick one".to_string(),
-        };
         panel = panel.child(
             div()
                 .flex()
@@ -809,55 +827,62 @@ impl Workspace {
                     div()
                         .text_size(t.small())
                         .text_color(Palette::muted())
-                        .child(how),
+                        .child(q.hint()),
                 ),
         );
         let chosen = picks.labels.get(qi).cloned().unwrap_or_default();
+        let multi = q.multi;
+        let rows = &self.card_rows;
         for (ci, c) in q.choices.iter().enumerate() {
             let on = chosen.contains(&c.label);
             let label = c.label.clone();
-            panel = panel.child(
-                div()
-                    .id(("choice", qi * 100 + ci))
-                    .flex()
-                    .items_center()
-                    .gap(t.len(10.0))
-                    .h(t.len(34.0))
-                    .px(t.len(12.0))
-                    .rounded(Radius::CONTROL)
-                    .border_1()
-                    .border_color(if on {
-                        Palette::text2()
-                    } else {
-                        Palette::line()
-                    })
-                    .when(on, |d| d.bg(Palette::raised()))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Palette::hover()))
-                    .child(tick(on, q.multi, t))
-                    .child(div().flex_none().child(c.label.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_right()
-                            .text_size(t.small())
-                            .text_color(Palette::muted())
-                            .child(c.description.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks)
-                        {
-                            picks.pick(qs, qi, &label);
-                        }
-                        cx.notify();
-                    })),
-            );
+            let row = div()
+                .id(("choice", qi * 100 + ci))
+                .flex()
+                .items_center()
+                .gap(t.len(10.0))
+                .h(t.len(34.0))
+                .px(t.len(12.0))
+                .rounded(Radius::CONTROL)
+                .border_1()
+                .border_color(if on {
+                    Palette::text2()
+                } else {
+                    Palette::line()
+                })
+                .when(on, |d| d.bg(Palette::raised()))
+                .cursor_pointer()
+                .hover(|s| s.bg(Palette::hover()))
+                .child(tick(on, q.multi, t))
+                .child(div().flex_none().child(c.label.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child(c.description.clone()),
+                );
+            panel = panel.child(rows.stop(row, ci).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
+                        picks.pick(qs, qi, &label);
+                    }
+                    // One choice is the whole answer: the typed one goes, from the box too.
+                    if !multi {
+                        this.composer.update(cx, |a, cx| a.set_text("", cx));
+                    }
+                    cx.notify();
+                },
+            )));
         }
-        let typed = picks.other.get(qi).is_some_and(|o| !o.trim().is_empty());
-        panel = panel.child(
-            div()
+        // A closed list takes no answer of one's own, so it offers no row for one.
+        if q.other {
+            let typed = picks.other.get(qi).is_some_and(|o| !o.trim().is_empty());
+            let typed_only = q.typed();
+            let row = div()
                 .id("choice-other")
                 .flex()
                 .items_center()
@@ -881,8 +906,9 @@ impl Workspace {
                     "Your answer, type it below…".to_string()
                 } else {
                     "Something else, type it below…".to_string()
-                }))
-                .on_click(cx.listener(move |this, _, w, cx| {
+                }));
+            panel = panel.child(rows.stop(row, q.choices.len()).on_click(cx.listener(
+                move |this, _, w, cx| {
                     if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
                         if !qs.questions.get(qi).is_some_and(|q| q.multi) {
                             if let Some(l) = picks.labels.get_mut(qi) {
@@ -893,17 +919,8 @@ impl Workspace {
                     let focus = this.composer.read(cx).focus_handle(cx);
                     w.focus(&focus, cx);
                     cx.notify();
-                })),
-        );
-        // What is wrong with this answer, next to it.
-        if let Some(error) = picks.error(qi) {
-            panel = panel.child(
-                div()
-                    .id("question-error")
-                    .text_size(t.small())
-                    .text_color(Palette::failed())
-                    .child(error.to_owned()),
-            );
+                },
+            )));
         }
         let answered = picks.answered(qi);
         let last = qi + 1 >= total;
@@ -915,19 +932,35 @@ impl Workspace {
         } else {
             ("Skip", "Never answered for you. Skip leaves just this one out.")
         };
-        card.body(panel)
-            .note(skip_hint)
-            .action(Action::new(
-                Button::new("skip-questions", skip).kind(Kind::Quiet),
-                cx.listener(|this, _, _, cx| this.skip_question(cx)),
-            ))
-            .main(Action::new(
-                Button::new("answer", if last { "Answer" } else { "Next" })
-                    .key(crate::ui::cmd_enter())
-                    .disabled(!answered),
-                cx.listener(|this, _, _, cx| this.next_question(cx)),
-            ))
-            .render(t)
+        // What is wrong with this answer stands where the hint was, so nothing above moves.
+        let note = match picks.error(qi) {
+            Some(error) => div()
+                .id("question-error")
+                .text_color(Palette::failed())
+                .child(error.to_owned()),
+            None => div().id("question-hint").child(skip_hint),
+        };
+        let mut card = card.body(panel).note(note);
+        if qi > 0 {
+            card = card.action(Action::new(
+                Button::new("question-back", "Back")
+                    .kind(Kind::Quiet)
+                    .key(crate::card_keys::back_key())
+                    .tooltip("The question before. Answers are kept."),
+                cx.listener(move |this, _, _, cx| this.go_to_question(qi - 1, cx)),
+            ));
+        }
+        card.action(Action::new(
+            Button::new("skip-questions", skip).kind(Kind::Quiet),
+            cx.listener(|this, _, _, cx| this.skip_question(cx)),
+        ))
+        .main(Action::new(
+            Button::new("answer", if last { "Answer" } else { "Next" })
+                .key(crate::ui::cmd_enter())
+                .disabled(!answered),
+            cx.listener(|this, _, _, cx| this.next_question(cx)),
+        ))
+        .render(t)
     }
 
     /// Who is asking: the provider the running turn is on.
