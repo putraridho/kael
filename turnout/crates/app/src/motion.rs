@@ -25,6 +25,9 @@ pub(crate) enum Piece {
     Output(usize, usize),
     PlanDone(usize),
     Files(usize),
+    Sent(usize),
+    Route(usize),
+    Who(usize),
 }
 
 impl Piece {
@@ -40,7 +43,10 @@ impl Piece {
             | Piece::Step(turn, _)
             | Piece::Output(turn, _)
             | Piece::PlanDone(turn)
-            | Piece::Files(turn) => turn,
+            | Piece::Files(turn)
+            | Piece::Sent(turn)
+            | Piece::Route(turn)
+            | Piece::Who(turn) => turn,
         }
     }
 }
@@ -141,12 +147,12 @@ impl Moving {
         });
     }
 
-    /// `piece`'s measure on its way to `to` (a share of a bar): from nothing the first time when
-    /// it just arrived, else from where it was.
-    pub(crate) fn share(&mut self, piece: Piece, to: f32, first: First) -> f32 {
+    /// `piece`'s measure on its way to `to` at `pace` (a share of a bar, a size): from nothing
+    /// the first time when it just arrived, else from where it was.
+    pub(crate) fn share(&mut self, piece: Piece, to: f32, first: First, pace: Pace) -> f32 {
         let now = self.now();
         let fold = self.folds.entry(piece).or_insert_with(|| Fold {
-            glide: Glide::resting(if first == First::Grow { 0.0 } else { to }, Pace::OPEN),
+            glide: Glide::resting(if first == First::Grow { 0.0 } else { to }, pace),
             height: Rc::default(),
         });
         fold.glide.head_for(to, now);
@@ -205,6 +211,43 @@ impl Moving {
         self.folds.retain(|piece, _| piece.turn() < turn);
         self.lines.retain(|piece, _| piece.turn() < turn);
     }
+}
+
+/// How much smaller a message just sent starts than it ends up, at each side it grows to.
+const POP_FROM: f32 = 0.08;
+
+/// The most (in pixels) a message's box starts short of its size, so its words never stand
+/// outside it: a long message's box grows by less than 8%.
+const POP_INSET: f32 = 10.0;
+
+/// A message just sent, `at` along its pop (0 to 1, a hair past 1 on the way): it comes up 6 px
+/// into place while its `fill` grows out from its right edge. It doesn't fade, and its words keep
+/// their size, since GPUI can't scale what it has laid out.
+pub(crate) fn pop(at: f32, words: Div, fill: impl Fn() -> Div) -> Div {
+    if at == 1.0 {
+        return div().relative().child(fill().absolute().inset_0()).child(words.relative());
+    }
+    let short = (1.0 - at) * POP_FROM;
+    let edge = px(((1.0 - at) * 1.5).max(0.0));
+    let under = div().absolute().right_0().top(edge).bottom(edge).flex();
+    let under = if short > 0.0 {
+        under
+            .left_0()
+            .child(
+                div()
+                    .flex_none()
+                    .w(gpui::relative(short))
+                    .max_w(px((1.0 - at) * POP_INSET)),
+            )
+            .child(fill().flex_1())
+    } else {
+        under.left(gpui::relative(short)).child(fill().flex_1())
+    };
+    div()
+        .relative()
+        .top(px(6.0 * (1.0 - at)))
+        .child(under)
+        .child(words.relative())
 }
 
 /// `body` as much as `shown` says: its height grows or shrinks and it fades with it. `gap` is the

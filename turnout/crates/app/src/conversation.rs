@@ -15,12 +15,16 @@ use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
 use crate::motion::{unfold, First, Piece, Words};
+use turnout_core::domain::motion::Pace;
 use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, enter, Button, Kind};
 use crate::web_image::WebImage;
 use crate::window::Workspace;
+
+/// How far below the top of the view a message just sent comes to rest, at the default text size.
+const ROOM_ABOVE: f32 = 20.0;
 
 /// "0:42" or "12:05" for a span in ms.
 pub fn clock(ms: u64) -> String {
@@ -129,6 +133,8 @@ impl Workspace {
                 finished: !turn.running(),
             })
             .collect();
+        let turns = ids.len();
+        let mut after = self.after_turns(t);
         let plan = self
             .seen
             .borrow()
@@ -139,8 +145,23 @@ impl Workspace {
                 Some(height) => div().flex_none().h(*height),
                 None => self.turn_view(i, turn, t, cx),
             };
-            // The same id either way, so a turn coming back into view doesn't fade in again.
-            column = column.child(enter(("turn", i), el, 8.0));
+            // The turn just sent keeps room under it for its reply, so its message sits near the
+            // top of the view and the text comes in below it without anything moving.
+            if i + 1 == turns && self.has_room(i) {
+                let room = self.scroll.bounds().size.height - t.len(ROOM_ABOVE) - t.len(24.0);
+                column = column.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(t.len(18.0))
+                        .min_h(room.max(px(0.0)))
+                        .child(el)
+                        .children(std::mem::take(&mut after)),
+                );
+            } else {
+                column = column.child(el);
+            }
         }
         if !ids.is_empty() {
             let (seen, scroll) = (self.seen.clone(), self.scroll.clone());
@@ -159,22 +180,7 @@ impl Workspace {
                 }
             });
         }
-        if let Some(there) = &self.session.elsewhere.turn {
-            column = column.child(crate::elsewhere::running_there(there, t));
-        }
-        if let Some(place) = self.session.elsewhere.place() {
-            column = column.child(crate::elsewhere::two_places(place, t));
-        }
-        if let Some(notice) = &self.notice {
-            column = column.child(enter(
-                SharedString::from(notice.clone()),
-                div()
-                    .text_size(t.small())
-                    .text_color(Palette::text2())
-                    .child(notice.clone()),
-                4.0,
-            ));
-        }
+        column = column.children(after);
         div()
             .flex()
             .flex_col()
@@ -187,9 +193,30 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(column),
+                    // Another session fades in once, as one piece.
+                    .child(enter(("session", self.opened), column, 0.0)),
             )
             .child(self.composer_dock(t, cx))
+    }
+
+    /// What follows the turns: a turn running in another program, that the session is open in
+    /// two places, and the last notice.
+    fn after_turns(&self, t: Type) -> Vec<gpui::AnyElement> {
+        let mut after = Vec::new();
+        if let Some(there) = &self.session.elsewhere.turn {
+            after.push(crate::elsewhere::running_there(there, t).into_any_element());
+        }
+        if let Some(place) = self.session.elsewhere.place() {
+            after.push(crate::elsewhere::two_places(place, t).into_any_element());
+        }
+        if let Some(notice) = &self.notice {
+            let line = div()
+                .text_size(t.small())
+                .text_color(Palette::text2())
+                .child(notice.clone());
+            after.push(enter(SharedString::from(notice.clone()), line, 4.0).into_any_element());
+        }
+        after
     }
 
     /// What the AI is doing now, or how the newest turn ended, on one line just above the
@@ -351,21 +378,35 @@ impl Workspace {
         let mut col = div().flex().flex_col().min_w_0().gap(t.len(12.0));
         // What was sent.
         let mut sent = div().flex().flex_col().items_end().gap(t.len(6.0));
+        let first = self.first(index);
+        let gap = t.len(12.0);
+        let popped = self
+            .moving
+            .borrow_mut()
+            .share(Piece::Sent(index), 1.0, first, Pace::POP);
         if !turn.attachments.is_empty() {
-            sent = sent.child(self.sent_attachments(index, &turn.attachments, t, cx));
+            // Attachments come up with the message, as one piece.
+            sent = sent.child(
+                div()
+                    .relative()
+                    .top(px(6.0 * (1.0 - popped)))
+                    .child(self.sent_attachments(index, &turn.attachments, t, cx)),
+            );
         }
         if let Some(place) = turn.typed_in {
             sent = sent.child(crate::elsewhere::typed_label(place, turn.asked_ms, t));
         }
         if !turn.prompt.is_empty() {
             sent = sent.child(
-                div()
-                    .max_w(gpui::relative(0.8))
-                    .px(t.len(14.0))
-                    .py(t.len(8.0))
-                    .rounded(Radius::PANEL)
-                    .bg(Palette::surface())
-                    .child(turn.prompt.clone()),
+                crate::motion::pop(
+                    popped,
+                    div()
+                        .px(t.len(14.0))
+                        .py(t.len(8.0))
+                        .child(turn.prompt.clone()),
+                    || div().rounded(Radius::PANEL).bg(Palette::surface()),
+                )
+                .max_w(gpui::relative(0.8)),
             );
         }
         let sent_at = crate::attachments::wall_clock(turn.asked_ms);
@@ -386,7 +427,9 @@ impl Workspace {
         if let Some(route) = &turn.route {
             if !route.reason.is_empty() {
                 let plain = route.plain(&provider_name(&route.provider));
-                col = col.child(note_line(Some(&route.provider), plain, t));
+                let line = note_line(Some(&route.provider), plain, t);
+                let shown = self.moving.borrow_mut().fold(Piece::Route(index), true, first);
+                col = col.children(shown.map(|s| unfold(s, gap, line)));
             }
         }
         // A turn that no model could finish says so once, in its card: the switch line and the
@@ -396,13 +439,10 @@ impl Workspace {
             && turn.switches.last().is_some_and(|s| s.to.is_none());
         if !no_route_card {
             if let Some(block) = self.switch_block(index, turn, t, cx) {
-                let first = self.first(index);
                 let shown = self.moving.borrow_mut().fold(Piece::Switch(index), true, first);
-                col = col.children(shown.map(|s| unfold(s, t.len(12.0), block)));
+                col = col.children(shown.map(|s| unfold(s, gap, block)));
             }
         }
-        let first = self.first(index);
-        let gap = t.len(12.0);
         for (k, n) in turn.notes.iter().enumerate() {
             if carded && n.starts_with("[error]") {
                 continue;
@@ -439,39 +479,39 @@ impl Workspace {
             ),
             None => (String::new(), "Choosing a model".to_owned()),
         };
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.len(8.0))
-                .child(if who_id.is_empty() {
-                    Icon::Auto
-                        .view(t.icon(), Palette::text())
-                        .into_any_element()
-                } else {
-                    icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
-                })
-                .child(div().font_weight(FontWeight::MEDIUM).child(who))
-                .when_some(took, |d, took| {
-                    d.child(
-                        div()
-                            .font_family(face::MONO)
-                            .text_size(t.mono())
-                            .text_color(Palette::muted())
-                            .child(clock(took)),
-                    )
-                })
-                .child(
+        let who = div()
+            .flex()
+            .items_center()
+            .gap(t.len(8.0))
+            .child(if who_id.is_empty() {
+                Icon::Auto
+                    .view(t.icon(), Palette::text())
+                    .into_any_element()
+            } else {
+                icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
+            })
+            .child(div().font_weight(FontWeight::MEDIUM).child(who))
+            .when_some(took, |d, took| {
+                d.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(t.len(6.0))
-                        .text_size(t.small())
-                        .text_color(state_color)
-                        .child(crate::ui::dot(Some(state_color)))
-                        .child(state),
-                ),
-        );
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .text_color(Palette::muted())
+                        .child(clock(took)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.len(6.0))
+                    .text_size(t.small())
+                    .text_color(state_color)
+                    .child(crate::ui::dot(Some(state_color)))
+                    .child(state),
+            );
+        let shown = self.moving.borrow_mut().fold(Piece::Who(index), true, first);
+        col = col.children(shown.map(|s| unfold(s, gap, who)));
 
         // What the model reasoned: one line while it thinks, a closed block once it answers.
         if !turn.reasoning.trim().is_empty() {
@@ -883,7 +923,7 @@ impl Workspace {
                 let filled = self
                     .moving
                     .borrow_mut()
-                    .share(Piece::PlanDone(index), part(done), first);
+                    .share(Piece::PlanDone(index), part(done), first, Pace::OPEN);
                 d.child(
                     div()
                         .flex()
