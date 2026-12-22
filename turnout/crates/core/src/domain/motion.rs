@@ -251,6 +251,8 @@ pub struct Roll<T> {
     now: T,
     was: Option<T>,
     since: u64,
+    /// The words waiting to show, and since when.
+    next: Option<(T, u64)>,
 }
 
 impl<T: Clone + PartialEq> Roll<T> {
@@ -260,32 +262,53 @@ impl<T: Clone + PartialEq> Roll<T> {
             now: words,
             was: None,
             since: now,
+            next: None,
         }
     }
 
     /// Asks the line to show `words` at `now`; returns whether it has to be looked at again,
-    /// because words are moving or wait their turn. `still` shows them at once.
-    pub fn show(&mut self, words: &T, now: u64, still: bool) -> bool {
+    /// because words are moving or wait their turn. `still` shows them at once. `linger` is how
+    /// long the words there stay on after others are asked for: words that say less wait, in case
+    /// ones that say more follow.
+    pub fn show(&mut self, words: &T, linger: u64, now: u64, still: bool) -> bool {
         if still {
             if self.now != *words {
                 self.since = now;
             }
             self.now = words.clone();
             self.was = None;
+            self.next = None;
             return false;
         }
         let gone = now.saturating_sub(self.since);
         if Pace::ROLL.over(gone) {
             self.was = None;
         }
-        if self.now != *words {
-            if gone < WORDS_STAY_MS {
+        if self.now == *words {
+            self.next = None;
+        } else {
+            let asked = match &self.next {
+                Some((next, asked)) if next == words => *asked,
+                _ => now,
+            };
+            if gone < WORDS_STAY_MS || now.saturating_sub(asked) < linger {
+                self.next = Some((words.clone(), asked));
                 return true;
             }
+            self.next = None;
             self.was = Some(std::mem::replace(&mut self.now, words.clone()));
             self.since = now;
         }
         self.was.is_some()
+    }
+
+    /// Asks the line to show `words` as [`Roll::show`] does, without waiting for the ones there
+    /// to have stayed: for an end or a question the person should see now.
+    pub fn show_now(&mut self, words: &T, now: u64, still: bool) -> bool {
+        if self.now != *words {
+            self.since = self.since.min(now.saturating_sub(WORDS_STAY_MS));
+        }
+        self.show(words, 0, now, still)
     }
 
     /// The words showing, the ones leaving if any, and how far along the change is at `now`.
@@ -463,23 +486,43 @@ mod tests {
     #[test]
     fn words_roll_once_and_rest() {
         let mut r = Roll::new("one", 0);
-        assert!(!r.show(&"one", 1000, false));
-        assert!(r.show(&"two", 1000, false));
+        assert!(!r.show(&"one", 0, 1000, false));
+        assert!(r.show(&"two", 0, 1000, false));
         let (now, was, at) = r.view(1100);
         assert_eq!((*now, was.copied()), ("two", Some("one")));
         assert!(at > 0.5 && at < 1.0);
-        assert!(!r.show(&"two", 1200, false));
+        assert!(!r.show(&"two", 0, 1200, false));
         assert_eq!(r.view(1200), (&"two", None, 1.0));
     }
 
     #[test]
     fn words_that_come_too_soon_wait_and_only_the_newest_shows() {
         let mut r = Roll::new("one", 0);
-        r.show(&"two", 1000, false);
-        assert!(r.show(&"three", 1250, false), "looked at again later");
+        r.show(&"two", 0, 1000, false);
+        assert!(r.show(&"three", 0, 1250, false), "looked at again later");
         assert_eq!(r.view(1250).0, &"two");
-        assert!(r.show(&"four", 1500, false));
+        assert!(r.show(&"four", 0, 1500, false));
         assert_eq!(r.view(1500).0, &"four");
+    }
+
+    #[test]
+    fn words_that_say_less_wait_for_ones_that_say_more() {
+        let mut r = Roll::new("Working: Read a", 0);
+        assert!(r.show(&"Working", 1000, 2000, false));
+        assert!(!r.show(&"Working: Read a", 0, 2400, false));
+        assert!(r.show(&"Working", 1000, 3000, false));
+        r.show(&"Working: Run b", 0, 3400, false);
+        assert_eq!(r.view(3400).0, &"Working: Run b", "never went back to the bare word");
+        r.show(&"Working", 1000, 5000, false);
+        r.show(&"Working", 1000, 6000, false);
+        assert_eq!(r.view(6000).0, &"Working");
+    }
+
+    #[test]
+    fn an_end_or_a_question_does_not_wait() {
+        let mut r = Roll::new("Working", 1000);
+        r.show_now(&"Needs you", 1010, false);
+        assert_eq!(r.view(1010).0, &"Needs you");
     }
 
     #[test]
@@ -487,7 +530,7 @@ mod tests {
         let mut r = Roll::new(0, 0);
         let (mut changes, mut last) = (0, 0);
         for ms in (1000..2000).step_by(8) {
-            r.show(&(ms as i32), ms, false);
+            r.show(&(ms as i32), 0, ms, false);
             if *r.view(ms).0 != last {
                 last = *r.view(ms).0;
                 changes += 1;
@@ -499,7 +542,7 @@ mod tests {
     #[test]
     fn with_motion_reduced_words_change_at_once() {
         let mut r = Roll::new("one", 0);
-        assert!(!r.show(&"two", 10, true));
+        assert!(!r.show(&"two", 0, 10, true));
         assert_eq!(r.view(10), (&"two", None, 1.0));
     }
 

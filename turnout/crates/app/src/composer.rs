@@ -8,6 +8,7 @@ use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::icon::{self, Icon};
+use crate::motion::{unfold, First, Piece};
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{divider, enter, menu, menu_label, Action, AskCard, Button, Kind, MenuRow};
 use crate::window::{Menu, Workspace};
@@ -43,6 +44,7 @@ impl Workspace {
 
     /// Messages queued behind the running turn, in a well at the top of the composer.
     fn queue_view(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        let gap = t.len(2.0);
         let mut col = div()
             .flex()
             .flex_col()
@@ -73,71 +75,75 @@ impl Workspace {
                 ))),
         );
         for (i, text) in self.session.queue.iter().enumerate() {
-            col = col.child(
-                div()
-                    .id(("queued", i))
-                    .group(SharedString::from(format!("queued-row-{i}")))
-                    .flex()
-                    .items_center()
-                    .gap(t.len(10.0))
-                    .h(t.len(32.0))
-                    .px(t.len(6.0))
-                    .rounded(Radius::ROW)
-                    .when(i == 0, |d| d.bg(Palette::raised()))
-                    .hover(|s| s.bg(Palette::raised()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(face::MONO)
-                            .text_size(t.mono())
-                            .text_color(Palette::faint())
-                            .child(format!("{}", i + 1)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(if i == 0 {
-                                Palette::text()
-                            } else {
-                                Palette::text2()
-                            })
-                            .child(one_line(text)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(t.len(2.0))
-                            .when(i > 0, |d| {
-                                d.invisible().group_hover(
-                                    SharedString::from(format!("queued-row-{i}")),
-                                    |s| s.visible(),
-                                )
-                            })
-                            .child(
-                                crate::ui::icon_button(("requeue", i), Icon::Edit, false, t)
-                                    .tooltip(crate::tooltip::text("Edit this message"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_queued(i, window, cx)
-                                    })),
+            let shown = self
+                .moving
+                .borrow_mut()
+                .fold(Piece::Queued(i), true, First::Grow);
+            let row = div()
+                .id(("queued", i))
+                .group(SharedString::from(format!("queued-row-{i}")))
+                .flex()
+                .items_center()
+                .gap(t.len(10.0))
+                .h(t.len(32.0))
+                .px(t.len(6.0))
+                .rounded(Radius::ROW)
+                .when(i == 0, |d| d.bg(Palette::raised()))
+                .hover(|s| s.bg(Palette::raised()))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .text_color(Palette::faint())
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(if i == 0 {
+                            Palette::text()
+                        } else {
+                            Palette::text2()
+                        })
+                        .child(one_line(text)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(t.len(2.0))
+                        .when(i > 0, |d| {
+                            d.invisible().group_hover(
+                                SharedString::from(format!("queued-row-{i}")),
+                                |s| s.visible(),
                             )
-                            .child(
-                                crate::ui::icon_button(("unqueue", i), Icon::Close, false, t)
-                                    .tooltip(crate::tooltip::text("Remove from the queue"))
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.unqueue(i, cx)),
-                                    ),
-                            ),
-                    ),
-            );
+                        })
+                        .child(
+                            crate::ui::icon_button(("requeue", i), Icon::Edit, false, t)
+                                .tooltip(crate::tooltip::text("Edit this message"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_queued(i, window, cx)
+                                })),
+                        )
+                        .child(
+                            crate::ui::icon_button(("unqueue", i), Icon::Close, false, t)
+                                .tooltip(crate::tooltip::text("Remove from the queue"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.unqueue(i, cx)),
+                                ),
+                        ),
+                );
+            col = col.children(shown.map(|s| unfold(s, gap, row)));
         }
         col
     }
 
     fn composer_box(&self, t: Type, cx: &mut Context<Self>) -> Div {
+        self.moving.borrow_mut().queued(self.session.queue.len());
         let busy = self.session.busy();
         let asking = self.session.approval.is_some() || self.session.questions.is_some();
         let mut outer = div()
@@ -162,7 +168,12 @@ impl Workspace {
             && self.session.approval.is_none()
             && self.session.questions.is_none()
         {
-            boxed = boxed.child(self.queue_view(t, cx));
+            let shown = self
+                .moving
+                .borrow_mut()
+                .fold(Piece::Queue, true, First::Grow);
+            let queue = self.queue_view(t, cx);
+            boxed = boxed.children(shown.map(|s| unfold(s, t.len(8.0), queue)));
         }
         if !self.attachments.is_empty() {
             // Past six, chips go to one line each in one row that scrolls sideways, so the box

@@ -1,6 +1,6 @@
 //! The line under the conversation that says what the AI is doing now, or how its last turn
 //! ended. It sits just above the message box, so it stays in view however far up the person
-//! has scrolled, and it never moves or blinks: only its words change.
+//! has scrolled. It never blinks: its words roll over to the next ones, at most twice a second.
 
 use turnout_core::domain::transcript::{StepState, Turn, TurnEnd};
 
@@ -35,8 +35,11 @@ pub(crate) enum Waiting {
     Question,
 }
 
-/// The status for the newest turn.
-pub(crate) fn status(turn: &Turn, waiting: Waiting) -> Status {
+/// How long the model thinks without a word before the line says it still is.
+const LONG_THINK_MS: u64 = 30_000;
+
+/// The status for the newest turn at `now_ms`.
+pub(crate) fn status(turn: &Turn, waiting: Waiting, now_ms: u64) -> Status {
     let s = |words, detail: &str, tone| Status {
         words,
         detail: detail.to_owned(),
@@ -50,6 +53,11 @@ pub(crate) fn status(turn: &Turn, waiting: Waiting) -> Status {
                 let running = turn.steps.iter().rev().find(|st| st.state == StepState::Running);
                 match running {
                     Some(step) => s("Working", &step.label, Tone::Busy),
+                    None if turn.activity() == "Thinking"
+                        && now_ms.saturating_sub(turn.heard_ms) >= LONG_THINK_MS =>
+                    {
+                        s("Still thinking", "", Tone::Busy)
+                    }
                     None => s(turn.activity(), "", Tone::Busy),
                 }
             }
@@ -87,27 +95,34 @@ mod tests {
 
     #[test]
     fn a_running_turn_says_what_it_is_doing() {
-        assert_eq!(status(&turn(None), Waiting::Nothing).words, "Thinking");
+        assert_eq!(status(&turn(None), Waiting::Nothing, 0).words, "Thinking");
         let mut writing = turn(None);
         writing.answer = "Hello".into();
-        assert_eq!(status(&writing, Waiting::Nothing).words, "Writing");
-        assert_eq!(status(&writing, Waiting::Nothing).tone, Tone::Busy);
+        assert_eq!(status(&writing, Waiting::Nothing, 0).words, "Writing");
+        assert_eq!(status(&writing, Waiting::Nothing, 0).tone, Tone::Busy);
+    }
+
+    #[test]
+    fn a_long_think_says_it_is_still_going() {
+        let turn = Turn::new("hi", vec![], 1_000);
+        assert_eq!(status(&turn, Waiting::Nothing, 30_999).words, "Thinking");
+        assert_eq!(status(&turn, Waiting::Nothing, 31_000).words, "Still thinking");
     }
 
     #[test]
     fn a_card_waiting_on_you_comes_first() {
-        let st = status(&turn(None), Waiting::Question);
+        let st = status(&turn(None), Waiting::Question, 0);
         assert_eq!((st.words, st.tone), ("Needs you", Tone::Needs));
-        assert_eq!(status(&turn(None), Waiting::Approval).detail, "Allow or deny the request below");
+        assert_eq!(status(&turn(None), Waiting::Approval, 0).detail, "Allow or deny the request below");
     }
 
     #[test]
     fn an_ended_turn_says_how_and_stays() {
-        assert_eq!(status(&turn(Some(TurnEnd::Done)), Waiting::Nothing).words, "Done");
-        assert_eq!(status(&turn(Some(TurnEnd::Stopped)), Waiting::Nothing).tone, Tone::Stopped);
-        let failed = status(&turn(Some(TurnEnd::Failed("\nRate limited\nmore".into()))), Waiting::Nothing);
+        assert_eq!(status(&turn(Some(TurnEnd::Done)), Waiting::Nothing, 0).words, "Done");
+        assert_eq!(status(&turn(Some(TurnEnd::Stopped)), Waiting::Nothing, 0).tone, Tone::Stopped);
+        let failed = status(&turn(Some(TurnEnd::Failed("\nRate limited\nmore".into()))), Waiting::Nothing, 0);
         assert_eq!((failed.words, failed.detail.as_str(), failed.tone), ("Failed", "Rate limited", Tone::Failed));
-        let none = status(&turn(Some(TurnEnd::NoRoute("[error] No model could finish".into()))), Waiting::Nothing);
+        let none = status(&turn(Some(TurnEnd::NoRoute("[error] No model could finish".into()))), Waiting::Nothing, 0);
         assert_eq!(none.detail, "No model could finish");
     }
 }

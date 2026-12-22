@@ -14,7 +14,7 @@ use turnout_core::infrastructure::engine::{now_ms, provider_name};
 use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
-use crate::motion::{unfold, First, Piece, Words};
+use crate::motion::{rolled, unfold, First, Piece, Words};
 use turnout_core::domain::motion::{Pace, REST_MS};
 use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
@@ -280,7 +280,7 @@ impl Workspace {
         } else {
             Waiting::Nothing
         };
-        let st = status(turn, waiting);
+        let st = status(turn, waiting, now_ms());
         let color: Hsla = match st.tone {
             Tone::Busy => Palette::text().into(),
             Tone::Needs => Palette::needs().into(),
@@ -304,19 +304,44 @@ impl Workspace {
             _ if running && turn.asked_ms > 0 => Some(now_ms().saturating_sub(turn.asked_ms)),
             _ => None,
         };
-        let detail = if st.words == "Working" && !st.detail.is_empty() {
-            step_label(&self.session.folder, &st.detail, Palette::text2().into(), t)
-                .into_any_element()
-        } else {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(Palette::muted())
-                .child(st.detail.clone())
-                .into_any_element()
+        let words = Words {
+            main: st.words.to_owned(),
+            rest: st.detail.clone(),
         };
+        // What ends the turn or waits on the person shows now; the rest may wait its turn.
+        let at_once = st.tone != Tone::Busy;
+        let line = self.moving.borrow_mut().line(
+            Piece::Status,
+            &words,
+            at_once,
+            t.small() * 1.5,
+            |words, at| {
+                let toned = words.main == st.words && matches!(st.tone, Tone::Needs | Tone::Failed);
+                let main = div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if toned { color } else { Palette::text().into() })
+                    .child(words.main.clone());
+                let detail = if words.main == "Working" {
+                    step_label(&self.session.folder, &words.rest, Palette::text2().into(), t)
+                } else {
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(Palette::muted())
+                        .child(words.rest.clone())
+                };
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(t.len(8.0))
+                    .min_w_0()
+                    .child(rolled(main, at.main))
+                    .when(!words.rest.is_empty(), |d| d.child(rolled(detail, at.rest)))
+            },
+        );
         Some(
             div()
                 .id("turn-status")
@@ -328,17 +353,7 @@ impl Workspace {
                 .px(t.len(4.0))
                 .text_size(t.small())
                 .child(mark)
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(match st.tone {
-                            Tone::Needs | Tone::Failed => color,
-                            _ => Palette::text().into(),
-                        })
-                        .child(st.words),
-                )
-                .when(!st.detail.is_empty(), |d| d.child(detail))
+                .child(line.flex_1())
                 .when_some(took, |d, took| {
                     d.child(
                         div()
@@ -348,8 +363,7 @@ impl Workspace {
                             .text_color(Palette::muted())
                             .child(clock(took)),
                     )
-                })
-                .child(div().flex_1()),
+                }),
         )
     }
 
@@ -528,16 +542,19 @@ impl Workspace {
                         .child(clock(took)),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.len(6.0))
-                    .text_size(t.small())
-                    .text_color(state_color)
-                    .child(crate::ui::dot(Some(state_color)))
-                    .child(state),
-            );
+            // While the newest turn runs, the line above the message box says what it's doing.
+            .when(turn.end.is_some() || index + 1 < self.session.turns.len(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.len(6.0))
+                        .text_size(t.small())
+                        .text_color(state_color)
+                        .child(crate::ui::dot(Some(state_color)))
+                        .child(state),
+                )
+            });
         let shown = self.moving.borrow_mut().fold(Piece::Who(index), true, first);
         col = col.children(shown.map(|s| unfold(s, gap, who)));
 
@@ -733,24 +750,22 @@ impl Workspace {
         let line = self.moving.borrow_mut().line(
             Piece::Reasoning(index),
             &words,
+            false,
             t.small() * 1.5,
-            |words| {
+            |words, at| {
+                let gist = div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(Palette::muted())
+                    .child(words.rest.clone());
                 div()
                     .flex()
                     .gap(t.len(6.0))
                     .min_w_0()
-                    .child(div().flex_none().child(words.main.clone()))
-                    .when(!words.rest.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(Palette::muted())
-                                .child(words.rest.clone()),
-                        )
-                    })
+                    .child(rolled(div().flex_none().child(words.main.clone()), at.main))
+                    .when(!words.rest.is_empty(), |d| d.child(rolled(gist, at.rest)))
             },
         );
         let head = div()
@@ -827,39 +842,7 @@ impl Workspace {
             .gap(t.len(8.0))
             .text_size(t.small())
             .text_color(Palette::text2())
-            .child(
-                match turn
-                    .steps
-                    .iter()
-                    .rposition(|s| s.state == StepState::Running)
-                    .filter(|&i| self.step_settled(index, i))
-                {
-                    // The AI shared its plan: say where it is in that, then what it's running.
-                    Some(i) if turn.plan().is_some_and(|(_, all, _)| all > 0) => {
-                        let (done, all, now) = turn.plan().unwrap_or_default();
-                        div()
-                            .flex()
-                            .gap(t.len(6.0))
-                            .min_w_0()
-                            .child(format!("Step {} of {all}", (done + 1).min(all)))
-                            .when(!now.is_empty(), |d| {
-                                d.child("\u{b7}")
-                                    .child(div().text_color(Palette::text()).child(now))
-                            })
-                            .child(step_label(&self.session.folder, &turn.steps[i].label, Palette::muted().into(), t))
-                    }
-                    Some(i) => div()
-                        .flex()
-                        .gap(t.len(6.0))
-                        .min_w_0()
-                        .child(format!("Step {} \u{b7}", i + 1))
-                        .child(step_label(&self.session.folder, &turn.steps[i].label, Palette::text().into(), t)),
-                    None => div().child(format!(
-                        "{total} {}",
-                        if total == 1 { "step" } else { "steps" }
-                    )),
-                },
-            );
+            .child(self.steps_line(index, turn, t));
         if failed > 0 {
             let all_moved_past = turn
                 .steps
@@ -979,6 +962,55 @@ impl Workspace {
             })
             .child(head)
             .child(rows)
+    }
+
+    /// The words at the top of the step list: how many steps there are, or the one running now
+    /// (once it has run a moment) and, when the AI shared its plan, where it is in that.
+    fn steps_line(&self, index: usize, turn: &Turn, t: Type) -> Div {
+        let total = turn.steps.len();
+        let running = turn
+            .steps
+            .iter()
+            .rposition(|s| s.state == StepState::Running)
+            .filter(|&i| self.step_settled(index, i));
+        let plan = turn.plan().filter(|(_, all, _)| *all > 0);
+        let words = match (running, &plan) {
+            (Some(i), Some((done, all, _))) => Words {
+                main: format!("Step {} of {all}", (done + 1).min(*all)),
+                rest: turn.steps[i].label.clone(),
+            },
+            (Some(i), None) => Words {
+                main: format!("Step {}", i + 1),
+                rest: turn.steps[i].label.clone(),
+            },
+            (None, _) => Words {
+                main: format!("{total} {}", if total == 1 { "step" } else { "steps" }),
+                rest: String::new(),
+            },
+        };
+        let now = plan.map(|(_, _, now)| now).filter(|now| !now.is_empty());
+        self.moving.borrow_mut().line(
+            Piece::StepsLine(index),
+            &words,
+            !turn.running(),
+            t.small() * 1.5,
+            |words, at| {
+                let label = |color| step_label(&self.session.folder, &words.rest, color, t);
+                let rest = div().flex().gap(t.len(6.0)).min_w_0().child("\u{b7}");
+                let rest = match &now {
+                    Some(now) => rest
+                        .child(div().text_color(Palette::text()).child(now.clone()))
+                        .child(label(Palette::muted().into())),
+                    None => rest.child(label(Palette::text().into())),
+                };
+                div()
+                    .flex()
+                    .gap(t.len(6.0))
+                    .min_w_0()
+                    .child(rolled(div().flex_none().child(words.main.clone()), at.main))
+                    .when(!words.rest.is_empty(), |d| d.child(rolled(rest, at.rest)))
+            },
+        )
     }
 
     /// Step `i` of turn `index` as a row. One with more to show opens on a click: an edit's file
