@@ -17,6 +17,7 @@ mod focus;
 mod follow;
 mod icon;
 mod input;
+mod page;
 mod prose;
 mod reasoning;
 mod redraw;
