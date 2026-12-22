@@ -205,7 +205,7 @@ pub struct Workspace {
     /// What drawing the message box's menu needs, open or not.
     pub(crate) steer_view: crate::steer_menu::SteerView,
     /// The command menu over a "/" in the composer.
-    pub(crate) slash: crate::commands::Slash,
+    pub(crate) slash: crate::slash::Slash,
     /// Cmd-K, while it is open.
     pub(crate) palette: Option<crate::palette::Open>,
     /// What Cmd-K gave the keyboard back to, which keeps it though the mouse shut that.
@@ -463,7 +463,7 @@ impl Workspace {
             workers_open: true,
             menu: None,
             steer_view: crate::steer_menu::SteerView::default(),
-            slash: crate::commands::Slash::default(),
+            slash: crate::slash::Slash::default(),
             palette: None,
             given_back: None,
             narrow: false,
@@ -1975,6 +1975,16 @@ impl Workspace {
             self.left_open = !self.left_open;
         }
         cx.notify();
+    }
+
+    /// Opens the panel of chats if it is hidden, and leaves Settings, which have no room for it.
+    pub(crate) fn show_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.centre == Centre::Settings {
+            self.centre = Centre::Conversation;
+        }
+        if !self.sessions_shown() {
+            self.flip_sessions(cx);
+        }
     }
 
     /// Opens the details pane, or hides it; at a narrow width it takes the place of Sessions.

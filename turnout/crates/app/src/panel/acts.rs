@@ -173,6 +173,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.panel.from_box = false;
         let asked = self.asked(keys);
         if let Some(why) = asked.refusal() {
             self.say(Bar::Problem(why), cx);
@@ -188,12 +189,30 @@ impl Workspace {
         self.say(Bar::Delete(asked), cx);
     }
 
+    /// Asks before deleting the chat on screen, in the panel, which is opened for it.
+    pub(crate) fn ask_delete_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.session.key.clone() {
+            self.show_sessions(cx);
+            self.ask_delete(&[key], window, cx);
+            self.panel.from_box = true;
+        }
+    }
+
+    /// The question is answered: the keyboard goes back to where it was asked from.
+    fn back_from_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.from_box {
+            self.type_message(window, cx);
+        } else {
+            self.back_to_list(window, cx);
+        }
+    }
+
     /// Delete, after the question.
     pub(crate) fn delete_chats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Bar::Delete(asked)) = self.panel.bar.take() else {
             return;
         };
-        self.back_to_list(window, cx);
+        self.back_from_question(window, cx);
         // A turn may have started since the question was asked.
         let now = self.asked(&asked.ready);
         if let Some(why) = now.refusal() {
@@ -225,7 +244,7 @@ impl Workspace {
     /// Keep, after the question.
     pub(crate) fn keep_chats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.bar = None;
-        self.back_to_list(window, cx);
+        self.back_from_question(window, cx);
         cx.notify();
     }
 

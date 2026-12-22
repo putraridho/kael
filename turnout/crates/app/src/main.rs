@@ -33,6 +33,7 @@ mod selection;
 mod session_menu;
 mod sessions;
 mod settings;
+mod slash;
 mod status;
 mod steer_draw;
 mod steer_label;

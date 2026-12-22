@@ -328,7 +328,7 @@ impl Workspace {
         });
         self.panel.saved_now();
         self.lay_archived();
-        self.palette_changed();
+        self.palette_changed(cx);
     }
 
     pub(super) fn lay_archived(&mut self) {

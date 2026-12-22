@@ -3,6 +3,7 @@
 //! only says what is found and which row is picked; the window draws it and does it.
 
 pub mod commands;
+mod entries;
 pub mod find;
 pub mod finder;
 pub mod rank;

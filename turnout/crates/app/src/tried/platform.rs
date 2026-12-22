@@ -42,6 +42,8 @@ pub(super) struct Dispatcher(Mutex<Due>);
 struct Due {
     main: VecDeque<RunnableVariant>,
     timers: Vec<(Duration, RunnableVariant)>,
+    /// Cmd-K's looks into the store, while that takes its time.
+    stalled: Option<Vec<RunnableVariant>>,
     now: Duration,
 }
 
@@ -53,6 +55,14 @@ impl Dispatcher {
     /// Runs what waits for the UI thread, and what that asks for, until nothing does.
     pub(super) fn run(&self) {
         while let Some(next) = self.due(|d| d.main.pop_front()) {
+            next.run();
+        }
+    }
+
+    /// Has the store take its time over what Cmd-K looks for, or answer.
+    pub(super) fn stalls(&self, on: bool) {
+        let kept = self.due(|d| std::mem::replace(&mut d.stalled, on.then(Vec::new)));
+        for next in kept.unwrap_or_default() {
             next.run();
         }
     }
@@ -88,7 +98,17 @@ impl PlatformDispatcher for Dispatcher {
     }
 
     fn dispatch(&self, runnable: RunnableVariant, _: Priority) {
-        runnable.run();
+        let looks = runnable.metadata().location.file().ends_with("palette/looks.rs");
+        let now = self.due(|d| match &mut d.stalled {
+            Some(kept) if looks => {
+                kept.push(runnable);
+                None
+            }
+            _ => Some(runnable),
+        });
+        if let Some(runnable) = now {
+            runnable.run();
+        }
     }
 
     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _: Priority) {
@@ -106,6 +126,7 @@ impl PlatformDispatcher for Dispatcher {
 
 type OnFrame = Box<dyn FnMut(RequestFrameOptions)>;
 type OnInput = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
+type OnResize = Box<dyn FnMut(Size<Pixels>, f32)>;
 
 /// What the one window has asked to be told of.
 #[derive(Default)]
@@ -113,6 +134,9 @@ struct Asked {
     frame: Option<OnFrame>,
     input: Option<OnInput>,
     typing: Option<PlatformInputHandler>,
+    resize: Option<OnResize>,
+    /// How wide it was made since it was opened.
+    wide: Option<f32>,
 }
 
 /// The window, as the system would hold it.
@@ -140,6 +164,16 @@ impl Screen {
         result.propagate
     }
 
+    /// Makes the window `wide`.
+    pub(super) fn widen(&self, wide: f32) {
+        self.0.borrow_mut().wide = Some(wide);
+        let taken = self.0.borrow_mut().resize.take();
+        if let Some(mut resize) = taken {
+            resize(size(px(wide), px(TALL)), 1.0);
+            self.0.borrow_mut().resize.get_or_insert(resize);
+        }
+    }
+
     /// Types `text` into the field that has the keyboard, if one does.
     pub(super) fn typed(&self, text: &str) {
         let taken = self.0.borrow_mut().typing.take();
@@ -164,7 +198,8 @@ impl HasDisplayHandle for Screen {
 
 impl PlatformWindow for Screen {
     fn bounds(&self) -> Bounds<Pixels> {
-        Bounds::new(Point::default(), size(px(WIDE), px(TALL)))
+        let wide = self.0.borrow().wide.unwrap_or(WIDE);
+        Bounds::new(Point::default(), size(px(wide), px(TALL)))
     }
     fn is_maximized(&self) -> bool {
         false
@@ -239,7 +274,9 @@ impl PlatformWindow for Screen {
     fn on_active_status_change(&self, _: Box<dyn FnMut(bool)>) {}
     fn on_visibility_change(&self, _: Box<dyn FnMut(WindowVisibility)>) {}
     fn on_hover_status_change(&self, _: Box<dyn FnMut(bool)>) {}
-    fn on_resize(&self, _: Box<dyn FnMut(Size<Pixels>, f32)>) {}
+    fn on_resize(&self, callback: OnResize) {
+        self.0.borrow_mut().resize = Some(callback);
+    }
     fn on_moved(&self, _: Box<dyn FnMut()>) {}
     fn on_display_changed(&self, _: Box<dyn FnMut()>) {}
     fn on_should_close(&self, _: Box<dyn FnMut() -> bool>) {}

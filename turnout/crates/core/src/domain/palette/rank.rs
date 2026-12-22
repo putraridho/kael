@@ -31,14 +31,17 @@ pub struct Found {
 pub enum RowId {
     Chat(LineId),
     Command(Action),
+    Name,
 }
 
 /// A row to pick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Chat(Found),
-    /// A command, and the words typed after its name, if it takes some.
-    Command(Entry, Option<String>),
+    /// A command.
+    Command(Entry),
+    /// Gives the chat on screen this name.
+    Name(String),
 }
 
 impl Row {
@@ -46,8 +49,14 @@ impl Row {
     pub fn id(&self) -> RowId {
         match self {
             Row::Chat(found) => RowId::Chat(found.chat.id.clone()),
-            Row::Command(entry, _) => RowId::Command(entry.action),
+            Row::Command(entry) => RowId::Command(entry.action),
+            Row::Name(_) => RowId::Name,
         }
+    }
+
+    /// Whether Enter may have it without the person going to it first.
+    pub fn at_hand(&self) -> bool {
+        !matches!(self, Row::Command(entry) if entry.careful)
     }
 }
 
@@ -146,20 +155,22 @@ pub fn before_typing(index: &Index, offered: &[Entry]) -> Vec<Row> {
     let chats = chats.into_iter().take(FIRST).map(|n| Row::Chat(n.found(None, None)));
     let of = |app: bool| {
         let these = offered.iter().filter(move |e| (e.group == Group::App) == app);
-        these.map(|e| Row::Command(*e, None))
+        these.map(|e| Row::Command(*e))
     };
     chats.chain(of(true)).chain(of(false)).collect()
 }
 
-/// How a command answers a search.
+/// How a command answers a search, best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Asked {
-    /// Its whole name is typed.
+    /// All of its name is typed.
     ByName,
     /// Its name or its label starts with what is typed.
     Starts,
     /// The words are in what it says.
     Words,
+    /// Some are only in what it is found by.
+    Unsaid,
 }
 
 fn asked(entry: &Entry, words: &Words) -> Option<Asked> {
@@ -167,22 +178,47 @@ fn asked(entry: &Entry, words: &Words) -> Option<Asked> {
     const MEANT: usize = 3;
     let phrase = words.phrase();
     // As the message box takes them.
-    let name = phrase.strip_prefix('/').unwrap_or(&phrase);
+    let (slash, name) = phrase.strip_prefix('/').map_or((false, phrase.as_str()), |n| (true, n));
     let label = folded(entry.label);
     if name.is_empty() {
         return Some(Asked::Words);
     }
-    if entry.names().any(|n| n == name) {
-        return Some(Asked::ByName);
+    let meant = slash || name.chars().count() >= MEANT;
+    let on = entry.names().filter_map(|n| goes_on(n, &label, name)).min();
+    if name == label || entry.names().any(|n| n == name) || on == Some(Asked::ByName) {
+        return Some(if meant { Asked::ByName } else { Asked::Starts });
     }
-    let long = name.chars().count() >= MEANT;
-    let labelled = (long || !entry.careful) && label.starts_with(name);
-    if labelled || (long && entry.names().any(|n| n.starts_with(name))) {
+    if (meant || !entry.careful) && label.starts_with(name)
+        || meant && entry.names().any(|n| n.starts_with(name))
+        || on.is_some()
+    {
         return Some(Asked::Starts);
     }
-    let all = format!("{label} {} {}", folded(entry.hint), entry.slug);
-    let there = !entry.careful && words.iter().all(|w| starts_one(w, &all));
-    there.then_some(Asked::Words)
+    if !meant && entry.careful {
+        return None;
+    }
+    let has = |w: &str, all: &str| starts_one(w, all) || slash && label.contains(w);
+    let mut said = format!("{label} {} {}", folded(entry.hint), entry.slug);
+    if name.split_whitespace().all(|w| has(w, &said)) {
+        return Some(Asked::Words);
+    }
+    said = format!("{said} {}", entry.words);
+    (meant && !slash && name.split_whitespace().all(|w| has(w, &said))).then_some(Asked::Unsaid)
+}
+
+/// What it is for a command when `typed` is its `name` and then words of its `label`: "rename
+/// chat" is all of "Rename this chat", "rename ch" the start of it.
+fn goes_on(name: &str, label: &str, typed: &str) -> Option<Asked> {
+    let rest = typed.strip_prefix(name)?.strip_prefix(' ')?;
+    let label: Vec<&str> = label.split(' ').collect();
+    let (before, last) = rest.rsplit_once(' ').unwrap_or(("", rest));
+    if !before.split_whitespace().all(|w| label.contains(&w)) {
+        return None;
+    }
+    if label.last() == Some(&last) {
+        return Some(Asked::ByName);
+    }
+    label.iter().any(|w| w.starts_with(last)).then_some(Asked::Starts)
 }
 
 /// The words after "rename" in `query`: the new title.
@@ -192,11 +228,49 @@ fn new_title(query: &str) -> Option<String> {
     name.eq_ignore_ascii_case("rename").then(|| title.trim().to_owned())
 }
 
-/// What answers `query`, best first: a command typed by its name; the chats with it in their
-/// titles, the ones that start with it first; in their folders and tags; other commands; then
-/// what the store found in what was said (`hits`). The newest first in each, and the chat on
-/// screen after the others. `waiting`: the store still looks, and `hits` are for the words typed
-/// before, of which only those that hold the new ones too stay.
+/// The commands that answer, by where they go.
+#[derive(Default)]
+struct Commands {
+    /// Typed by all of their name: over everything.
+    named: Vec<Row>,
+    /// Only started, and harmless: under the chats whose titles start so too, over the others.
+    started: Vec<Row>,
+    /// Found by a word, or careful and not typed out: under every chat found by its names.
+    others: Vec<Row>,
+}
+
+impl Commands {
+    fn of(offered: &[Entry], words: &Words) -> Self {
+        let phrase = words.phrase();
+        let mut found: Vec<(Asked, Entry)> = offered
+            .iter()
+            .filter_map(|e| {
+                let asked = asked(e, words)?;
+                // "pr" is all of a name, though it starts many words.
+                let named = asked == Asked::ByName || e.names().any(|n| n == phrase);
+                Some((asked, Entry { careful: e.careful && !named, ..*e }))
+            })
+            .collect();
+        found.sort_by_key(|(asked, _)| *asked);
+        let mut all = Self::default();
+        for (asked, entry) in found {
+            let to = match asked {
+                Asked::ByName => &mut all.named,
+                Asked::Starts if !entry.careful => &mut all.started,
+                _ => &mut all.others,
+            };
+            to.push(Row::Command(entry));
+        }
+        all
+    }
+}
+
+/// What answers `query`, best first: a command typed by all of its name; the chats whose titles
+/// start with it; the harmless commands that do; the chats with it in their titles, then in
+/// their folders and tags; other commands; then what the store found in what was said (`hits`).
+/// The newest first in each, and the chat on screen after the others. `waiting`: the store still
+/// looks, and `hits` are for the words typed before, of which only those that hold the new ones
+/// too stay.
 ///
 /// Only once the store has answered, and with nothing at all, come names that are nearly it.
 pub fn typed(
@@ -218,23 +292,31 @@ pub fn typed(
     }
     titles.sort_by_key(|(fit, n)| (n.chat.open, *fit, newest(n)));
     folders.sort_by_key(|(_, n)| (n.chat.open, newest(n)));
-
-    let mut commands: Vec<(Asked, &Entry)> =
-        offered.iter().filter_map(|e| Some((asked(e, &words)?, e))).collect();
-    commands.sort_by_key(|(asked, _)| *asked);
-    let rename = offered.iter().find(|e| e.action == Action::Rename);
-    let rename = rename.and_then(|e| Some(Row::Command(*e, Some(new_title(query)?))));
-    let row = |(_, e): &(Asked, &Entry)| Row::Command(**e, None);
-    let named = commands.iter().filter(|(asked, _)| *asked != Asked::Words).map(row);
-    let others = commands.iter().filter(|(asked, _)| *asked == Asked::Words).map(row);
-
-    let mut rows: Vec<Row> = named.collect();
+    let starts = |(fit, _): &(Fit, &Names)| *fit <= Fit::Starts;
+    // The one on screen isn't gone to, but its first letters are not for a command either.
+    let here = titles.iter().any(|t| t.1.chat.open && starts(t));
+    let (start, titles): (Vec<_>, Vec<_>) =
+        titles.into_iter().partition(|t| starts(t) && !t.1.chat.open);
+    let start: Vec<Row> =
+        start.into_iter().take(MOST).map(|(_, n)| Row::Chat(n.found(None, None))).collect();
     let titles = titles.into_iter().map(|(_, n)| n.found(None, None));
     let folders = folders.into_iter().map(|(tag, n)| n.found(tag, None));
-    rows.extend(titles.chain(folders).take(MOST).map(Row::Chat));
+    let chats = titles.chain(folders).take(MOST - start.len()).map(Row::Chat);
+    let renames = offered.iter().any(|e| e.action == Action::Rename);
+
+    let commands = Commands::of(offered, &words);
+    let mut rows = commands.named;
+    rows.extend(start);
+    if here {
+        rows.extend(chats);
+        rows.extend(commands.started);
+    } else {
+        rows.extend(commands.started);
+        rows.extend(chats);
+    }
     // Under any chat of that name: "rename token" may look for one called "Rename Token".
-    rows.extend(rename);
-    rows.extend(others);
+    rows.extend(new_title(query).filter(|_| renames).map(Row::Name));
+    rows.extend(commands.others);
     rows.extend(said(index, &words, hits, waiting, &rows));
     if rows.is_empty() && !waiting {
         rows = near(index, offered, &words);
@@ -249,7 +331,7 @@ fn said(index: &Index, words: &Words, hits: &[Hit], waiting: bool, rows: &[Row])
         .iter()
         .filter_map(|r| match r {
             Row::Chat(found) => Some(&found.chat.id),
-            Row::Command(..) => None,
+            Row::Command(_) | Row::Name(_) => None,
         })
         .collect();
     let known: HashMap<&str, &ChatLine> = index
@@ -287,7 +369,7 @@ fn near(index: &Index, offered: &[Entry], words: &Words) -> Vec<Row> {
     let commands = offered.iter().filter(|e| {
         !e.careful && (nearly(words, &folded(e.label)) || nearly(words, e.slug))
     });
-    chats.chain(commands.map(|e| Row::Command(*e, None))).collect()
+    chats.chain(commands.map(|e| Row::Command(*e))).collect()
 }
 
 /// `rows`, that the store has just added to, with nothing new over the picked one: what stood
@@ -341,8 +423,8 @@ pub(super) mod tests {
         let name = |r: &Row| match r {
             Row::Chat(f) if f.said.is_some() => format!("{}\u{2026}", f.chat.key.as_deref().unwrap_or("-")),
             Row::Chat(f) => f.chat.key.clone().unwrap_or_default(),
-            Row::Command(e, None) => format!("/{}", e.slug),
-            Row::Command(e, Some(arg)) => format!("/{} {arg}", e.slug),
+            Row::Command(e) => format!("/{}", e.slug),
+            Row::Name(title) => format!("name it {title}"),
         };
         rows.iter().map(name).collect()
     }
@@ -387,7 +469,10 @@ pub(super) mod tests {
     fn a_command_typed_by_its_name_is_on_top() {
         let chats = [chat("a", "Archive the logs", "/w/x", 1), chat("s", "Settings page", "/w/x", 2)];
         assert_eq!(finds("archive", &chats, &[]), ["/archive", "a"]);
-        assert_eq!(finds("set", &chats, &[]), ["/settings", "s"]);
+        assert_eq!(finds("set", &chats, &[]), ["s", "/settings"], "a title that starts so first");
+        assert_eq!(finds("page set", &chats, &[]), ["s"]);
+        assert_eq!(finds("sett", &chats[..1], &[]), ["/settings"]);
+        assert_eq!(finds("new", &[chat("n", "Say new", "/w/x", 1)], &[]), ["/new", "n"]);
         assert_eq!(finds("open an", &chats, &[]), ["/folder"], "by its label");
         assert_eq!(finds("/arch", &chats, &[]), ["/archive"], "as in the message box");
         assert_eq!(finds("archive the", &chats, &[]), ["a"], "words that aren't for it");
@@ -397,27 +482,131 @@ pub(super) mod tests {
     fn a_word_in_a_label_finds_the_command_under_the_chats() {
         let chats = [chat("a", "Answer the mail", "/w/x", 1)];
         assert_eq!(finds("answer", &chats, &[]), ["a", "/copy"]);
-        assert_eq!(finds("panel", &chats, &[]), ["/sessions"]);
+        assert_eq!(finds("panel", &chats, &[]), ["/sessions", "/details"]);
+    }
+
+    /// Of [`finds`], what Enter may have without the person going to it.
+    fn at_hand(query: &str, chats: &[ChatLine]) -> Vec<String> {
+        let mut rows = typed(&index(chats), &entries(), query, &[], false);
+        rows.retain(Row::at_hand);
+        names(&rows)
+    }
+
+    const CAREFUL: [&str; 7] =
+        ["/compact", "/archive", "/delete", "/commit", "/pr", "/edit mode", "/full auto"];
+
+    #[test]
+    fn a_careful_command_is_at_hand_only_by_all_of_its_name() {
+        for word in [
+            "changes", "request", "turn", "co", "com", "commi", "un", "ar", "archiv", "del", "remove",
+            "auto", "full", "edit", "the", "chat",
+        ] {
+            let all = at_hand(word, &[]);
+            assert!(!all.iter().any(|r| CAREFUL.contains(&r.as_str())), "{word}: {all:?}");
+        }
+        for (typed, slug) in [
+            ("commit", "/commit"),
+            ("Commit the changes", "/commit"),
+            ("commit changes", "/commit"),
+            ("pr", "/pr"),
+            ("pull request", "/pr"),
+            ("open a pull request", "/pr"),
+            ("delete", "/delete"),
+            ("delete this chat", "/delete"),
+            ("full auto", "/full auto"),
+            ("full auto mode", "/full auto"),
+            ("edit mode", "/edit mode"),
+        ] {
+            assert_eq!(at_hand(typed, &[]).first().map(String::as_str), Some(slug), "{typed}");
+        }
+        assert!(finds("comm", &[], &[]).contains(&"/commit".to_owned()), "it shows, to go to");
+        assert_eq!(finds("commit the", &[chat("a", "Commit the docs", "/w", 1)], &[])[0], "a");
     }
 
     #[test]
-    fn a_letter_or_two_or_a_word_in_a_label_does_nothing_much() {
-        for word in ["changes", "request", "chat older", "turn", "co", "un", "ar"] {
-            let all = finds(word, &[], &[]);
-            let asks = ["/commit", "/pr", "/compact", "/undo", "/archive"];
-            assert!(!all.iter().any(|r| asks.contains(&r.as_str())), "{word}: {all:?}");
+    fn letters_that_start_a_title_are_for_the_chat() {
+        let chats = [
+            chat("pricing", "Pricing page copy", "/w/x", 9),
+            chat("compare", "Compare Postgres and SQLite", "/w/x", 8),
+            chat("style", "Commit message style guide", "/w/x", 7),
+            chat("arch", "Architecture notes", "/w/x", 6),
+            chat("the", "The copy on the token page", "/w/x", 5),
+            chat("cop", "Copy the old theme", "/w/x", 4),
+        ];
+        for (typed, first) in [
+            ("pr", "pricing"),
+            ("com", "compare"),
+            ("comm", "style"),
+            ("arc", "arch"),
+            ("the", "the"),
+            ("cop", "cop"),
+        ] {
+            assert_eq!(finds(typed, &chats, &[])[0], first, "{typed}");
         }
-        assert_eq!(finds("commit", &[], &[]), ["/commit"]);
-        assert_eq!(finds("pull request", &[], &[]), Vec::<String>::new());
-        assert_eq!(finds("open a pull", &[], &[]), ["/pr"]);
+        let mut here = chats[..1].to_vec();
+        here[0].open = true;
+        assert_eq!(finds("pr", &here, &[]), ["pricing", "/pr"], "nor when it is on screen");
+    }
+
+    #[test]
+    fn a_command_is_found_by_other_words_for_it() {
+        for (typed, slug) in [
+            ("dark mode", "/theme"),
+            ("sidebar", "/sessions"),
+            ("close", "/sessions"),
+            ("find", "/archived"),
+            ("bigger", "/larger text"),
+            ("text size", "/larger text"),
+            ("mode", "/mode"),
+            ("plan", "/plan mode"),
+        ] {
+            let now = State { any_archived: true, saved: true, started: true, ..State::default() };
+            let rows = typed_with(&offered(&now), typed);
+            assert_eq!(rows.first().map(String::as_str), Some(slug), "{typed}: {rows:?}");
+        }
+        let running = State { busy: true, ..State::default() };
+        assert_eq!(typed_with(&offered(&running), "stop"), ["/stop"]);
+    }
+
+    fn typed_with(offered: &[Entry], query: &str) -> Vec<String> {
+        let mut rows = typed(&index(&[]), offered, query, &[], false);
+        rows.retain(Row::at_hand);
+        names(&rows)
+    }
+
+    #[test]
+    fn a_slash_finds_what_it_finds_in_the_message_box() {
+        let here = finds("/co", &[], &[]);
+        let there = super::super::commands::matching("/co", &entries());
+        let mut there: Vec<String> =
+            there.map(|(all, _)| all.iter().map(|e| format!("/{}", e.slug)).collect()).unwrap_or_default();
+        assert_eq!(here[0], "/copy");
+        let mut all = here.clone();
+        all.sort();
+        there.sort();
+        assert_eq!(all, there);
+        assert_eq!(finds("/", &[], &[]).len(), entries().len());
     }
 
     #[test]
     fn rename_takes_the_new_title_unless_a_chat_is_called_so() {
         assert_eq!(finds("rename", &some(), &[]), ["/rename"]);
-        assert_eq!(finds("rename Router Retries", &some(), &[]), ["/rename Router Retries"]);
+        assert_eq!(finds("rename Router Retries", &some(), &[]), ["name it Router Retries"]);
         let one = [chat("a", "Rename Token to Lexeme", "/w/x", 1)];
-        assert_eq!(finds("rename token", &one, &[]), ["a", "/rename token"]);
+        assert_eq!(finds("rename token", &one, &[]), ["a", "name it token"]);
+    }
+
+    #[test]
+    fn rename_chat_does_not_name_it_chat() {
+        for query in ["rename chat", "rename this chat", "Rename This Chat", "/rename chat"] {
+            assert_eq!(finds(query, &some(), &[])[0], "/rename", "{query}");
+        }
+        assert_eq!(finds("rename chat", &some(), &[]), ["/rename", "name it chat"]);
+        // Two rows, each to be gone to.
+        let one = [chat("a", "Rename Token to Lexeme", "/w/x", 1)];
+        let rows = typed(&index(&one), &entries(), "rename c", &[], false);
+        assert_eq!(names(&rows), ["/rename", "name it c"]);
+        assert_ne!(rows[0].id(), rows[1].id());
     }
 
     #[test]
@@ -444,7 +633,7 @@ pub(super) mod tests {
         assert_eq!(names(&rows), ["a\u{2026}"]);
         let marks = match &rows[0] {
             Row::Chat(f) => f.said.as_ref().and_then(|s| s.marks.first().cloned()),
-            Row::Command(..) => None,
+            _ => None,
         };
         assert_eq!(marks, Some(4..9), "marked anew");
     }
@@ -469,7 +658,7 @@ pub(super) mod tests {
             let rows = typed(&index(&[both.clone()]), &[], query, &[], false);
             rows.first().map(|r| match r {
                 Row::Chat(f) => f.tag.clone(),
-                Row::Command(..) => None,
+                _ => None,
             })
         };
         assert_eq!(tag("crash pars"), Some(Some("Parser".into())));

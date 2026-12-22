@@ -3,6 +3,9 @@
 //! tested where they are; here is what only shows once they work together.
 
 mod chats;
+mod commands;
+mod keyboard;
+mod looks;
 mod palette;
 mod panel;
 mod platform;
@@ -489,7 +492,8 @@ impl Tried {
             let name = |(i, row): (usize, &Row)| {
                 let name = match row {
                     Row::Chat(found) => found.chat.title.clone(),
-                    Row::Command(entry, _) => format!("/{}", entry.slug),
+                    Row::Command(entry) => format!("/{}", entry.slug),
+                    Row::Name(title) => format!("name it {title}"),
                 };
                 if at == Some(i) { format!("> {name}") } else { name }
             };

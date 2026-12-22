@@ -1,5 +1,5 @@
-//! Cmd-K while it is open: what is typed, the rows for it, and the one that is picked. There
-//! always is a picked row when there is any, the first one unless the person moved.
+//! Cmd-K while it is open: what is typed, the rows for it, and the one that is picked: the first
+//! that Enter may have, unless the person moved.
 
 use super::commands::Entry;
 use super::find::{Hit, Search};
@@ -12,7 +12,7 @@ pub enum Pressed {
     Run(Box<Row>),
     /// Nothing yet: the store still looks, and the first it finds opens.
     Wait,
-    /// Nothing: there is no row.
+    /// Nothing: no row is picked.
     Nothing,
 }
 
@@ -23,6 +23,9 @@ pub struct Finder {
     offered: Vec<Entry>,
     search: Search,
     rows: Vec<Row>,
+    /// The rows are for the words typed before: nothing has the new ones yet, and the store may.
+    /// They stay so that nothing blinks, and no key takes one.
+    old: bool,
     picked: Option<RowId>,
     /// Enter was pressed before anything was found.
     enter: bool,
@@ -40,16 +43,28 @@ impl Finder {
         finder
     }
 
-    /// The rows for what is typed, and the first of them picked.
-    fn lay(&mut self) {
+    /// The rows for what is typed.
+    fn answers(&self) -> Vec<Row> {
         let text = self.search.text();
-        self.rows = if text.trim().is_empty() {
-            before_typing(&self.index, &self.offered)
-        } else {
-            let said = self.search.said();
-            typed(&self.index, &self.offered, text, said, self.search.waiting())
-        };
-        self.picked = self.rows.first().map(Row::id);
+        if text.trim().is_empty() {
+            return before_typing(&self.index, &self.offered);
+        }
+        let said = self.search.said();
+        typed(&self.index, &self.offered, text, said, self.waiting())
+    }
+
+    /// Shows the rows for what is typed, once there are some or the store has none.
+    fn lay(&mut self) {
+        let rows = self.answers();
+        self.old = rows.is_empty() && self.waiting();
+        if !self.old {
+            self.rows = rows;
+            self.pick_first();
+        }
+    }
+
+    fn pick_first(&mut self) {
+        self.picked = self.rows.iter().find(|r| r.at_hand()).map(Row::id);
     }
 
     /// Notes what is typed now. Returns the number of the look into what was said that it asks
@@ -74,53 +89,91 @@ impl Finder {
         self.search.waiting()
     }
 
+    /// Whether the rows, or that there are none, are for the words typed before.
+    pub fn old(&self) -> bool {
+        self.old
+    }
+
     /// The store's finds for look number `look`. The pick stays where it is, with nothing new
     /// over it. Returns what an Enter that waited for them opens.
     pub fn land(&mut self, look: u64, said: Vec<Hit>) -> Option<Row> {
         if !self.search.land(look, said) {
             return None;
         }
-        let (was, picked) = (std::mem::take(&mut self.rows), self.picked.take());
+        let picked = self.picked.take().filter(|_| !self.old);
+        let was = std::mem::take(&mut self.rows);
         self.lay();
         if let Some(picked) = picked {
             self.rows = under_pick(std::mem::take(&mut self.rows), &was, &picked);
-            self.pick_id(&picked);
+            self.picked = Some(picked);
         }
         // Not a name that is only nearly it: that is for the person to see first.
-        let sure = |r: &&Row| matches!(r, Row::Chat(f) if self.search.said().iter().any(|h| Some(&h.row.key) == f.chat.key.as_ref()));
-        let enter = std::mem::take(&mut self.enter);
-        self.rows.first().filter(|_| enter).filter(sure).cloned()
+        let sure = |r: &Row| matches!(r, Row::Chat(f) if self.search.said().iter().any(|h| Some(&h.row.key) == f.chat.key.as_ref()));
+        let first = self.at().and_then(|at| self.rows.get(at)).filter(|r| sure(r)).cloned();
+        let entered = self.wait_no_more();
+        first.filter(|_| entered)
+    }
+
+    /// An Enter that waits for the store is taken back: the person does something else. Returns
+    /// whether one did.
+    pub fn wait_no_more(&mut self) -> bool {
+        std::mem::take(&mut self.enter)
+    }
+
+    /// What can run now.
+    pub fn offered(&self) -> &[Entry] {
+        &self.offered
     }
 
     /// The chats and what can run changed: the rows say so, each where it is, and what is gone
-    /// goes.
+    /// goes. A command that can run now comes in.
     pub fn changed(&mut self, index: Index, offered: Vec<Entry>) {
         let at = self.at();
         let was = std::mem::replace(&mut self.index, index);
-        self.offered = offered;
-        let rows = std::mem::take(&mut self.rows);
-        self.rows = rows
-            .into_iter()
-            .filter_map(|row| match row {
-                Row::Chat(mut found) => match self.index.chat(&found.chat) {
-                    Some(now) => {
-                        found.chat.clone_from(now);
-                        Some(Row::Chat(found))
-                    }
-                    // Only the store knew it.
-                    None if was.chat(&found.chat).is_none() => Some(Row::Chat(found)),
-                    None => None,
-                },
-                Row::Command(old, arg) => {
-                    let now = self.offered.iter().find(|e| e.action == old.action)?;
-                    Some(Row::Command(*now, arg))
+        let could = std::mem::replace(&mut self.offered, offered);
+        let can = |e: &Entry| self.offered.iter().find(|now| now.action == e.action);
+        let rows = std::mem::take(&mut self.rows).into_iter();
+        let rows = rows.filter_map(|row| match row {
+            Row::Chat(mut found) => match self.index.chat(&found.chat) {
+                Some(now) => {
+                    found.chat.clone_from(now);
+                    Some(Row::Chat(found))
                 }
-            })
-            .collect();
+                // Only the store knew it.
+                None => was.chat(&found.chat).is_none().then_some(Row::Chat(found)),
+            },
+            Row::Command(old) => Some(Row::Command(Entry { careful: old.careful, ..*can(&old)? })),
+            Row::Name(title) => Some(Row::Name(title)),
+        });
+        self.rows = rows.collect();
         // The pick, also when it goes by another name now; else the one in its place.
         if self.at().is_none() {
             let last = self.rows.len().saturating_sub(1);
-            self.picked = at.and_then(|at| self.rows.get(at.min(last))).map(Row::id);
+            let next = at.and_then(|at| self.rows.get(at.min(last)));
+            self.picked = next.filter(|r| r.at_hand()).map(Row::id);
+        }
+        let new = |e: &Entry| !could.iter().any(|was| was.action == e.action);
+        if !self.old && self.offered.iter().any(new) {
+            self.let_in(new);
+        }
+    }
+
+    /// Puts the commands that are `new` where they belong, but for those over the pick, which
+    /// show with the next letter.
+    fn let_in(&mut self, new: impl Fn(&Entry) -> bool) {
+        let (all, picked) = (self.answers(), self.at());
+        for (i, row) in all.iter().enumerate() {
+            if !matches!(row, Row::Command(e) if new(e)) {
+                continue;
+            }
+            let place = |r: &Row| self.rows.iter().position(|now| now.id() == r.id());
+            let at = all[..i].iter().rev().find_map(place).map_or(0, |over| over + 1);
+            if picked.is_none_or(|p| at > p) {
+                self.rows.insert(at, row.clone());
+            }
+        }
+        if picked.is_none() {
+            self.pick_first();
         }
     }
 
@@ -135,36 +188,33 @@ impl Finder {
         self.rows.iter().position(|r| r.id() == *picked)
     }
 
-    fn pick_id(&mut self, id: &RowId) {
-        self.picked = Some(id.clone());
-        if self.at().is_none() {
-            self.picked = self.rows.first().map(Row::id);
-        }
-    }
-
     /// Picks row `at`.
     pub fn pick(&mut self, at: usize) {
-        if let Some(row) = self.rows.get(at) {
+        if let Some(row) = self.rows.get(at).filter(|_| !self.old) {
             self.picked = Some(row.id());
         }
     }
 
-    /// Moves the pick by `by` rows: by one it goes round, by more it stops at the ends.
+    /// Moves the pick by `by` rows: by one it goes round, by more it stops at the ends. From no
+    /// row it goes to the first, or up to the last.
     pub fn step(&mut self, by: isize) {
         let n = self.rows.len();
-        let Some(at) = self.at() else {
+        if n == 0 {
             return;
-        };
-        self.pick(match by {
-            1 => (at + 1) % n,
-            -1 => (at + n - 1) % n,
-            _ => at.saturating_add_signed(by).min(n - 1),
+        }
+        self.pick(match (self.at(), by) {
+            (None, ..=-1) => n - 1,
+            (None, _) => 0,
+            (Some(at), 1) => (at + 1) % n,
+            (Some(at), -1) => (at + n - 1) % n,
+            (Some(at), _) => at.saturating_add_signed(by).min(n - 1),
         });
     }
 
     /// Enter.
     pub fn enter(&mut self) -> Pressed {
-        match self.at().and_then(|at| self.rows.get(at)) {
+        let picked = self.at().filter(|_| !self.old);
+        match picked.and_then(|at| self.rows.get(at)) {
             Some(row) => Pressed::Run(Box::new(row.clone())),
             None if self.waiting() => {
                 self.enter = true;
@@ -261,6 +311,7 @@ mod tests {
         assert_eq!(names(f.rows()), ["t\u{2026}"]);
         assert_eq!(on(&f), "t\u{2026}");
         f.typed("zebra7");
+        assert_eq!(names(f.rows()), ["t\u{2026}"], "it stays in sight");
         assert_eq!(f.enter(), Pressed::Wait);
     }
 
@@ -285,9 +336,85 @@ mod tests {
     }
 
     #[test]
+    fn what_shows_stays_until_the_store_has_answered() {
+        let mut f = finder();
+        f.typed("p");
+        let was = f.rows().to_vec();
+        let look = f.typed("pz").unwrap_or_default();
+        assert!(f.old() && f.rows() == was && f.at() == Some(0), "nothing blinks");
+        f.step(1);
+        f.pick(1);
+        assert_eq!(f.at(), Some(0), "but it is not for these words");
+        assert_eq!(f.enter(), Pressed::Wait);
+        assert_eq!(f.land(look, Vec::new()), None);
+        assert!(!f.old() && f.rows().is_empty());
+        f.typed("pzq");
+        assert!(f.old() && f.rows().is_empty(), "nor does there being none");
+        f.typed("parser");
+        assert!(!f.old());
+        assert_eq!(on(&f), "b");
+    }
+
+    #[test]
+    fn an_enter_that_waits_can_be_taken_back() {
+        let mut f = finder();
+        let look = f.typed("zebra").unwrap_or_default();
+        f.enter();
+        assert!(f.wait_no_more() && !f.wait_no_more());
+        assert_eq!(f.land(look, vec![hit(row("a", "/tmp/w/kael", 3), "zebra")]), None);
+        assert_eq!(on(&f), "a\u{2026}");
+        f.typed("nowhere");
+        f.enter();
+        f.land(2, Vec::new());
+        assert!(!f.wait_no_more(), "it is over once the store has answered");
+    }
+
+    #[test]
+    fn a_careful_command_has_to_be_gone_to() {
+        let mut f = finder();
+        let look = f.typed("comp").unwrap_or_default();
+        assert_eq!((names(f.rows()), f.at()), (vec!["/compact".to_owned()], None));
+        f.land(look, Vec::new());
+        assert_eq!(f.enter(), Pressed::Nothing);
+        f.step(1);
+        assert_eq!(on(&f), "/compact");
+        let look = f.typed("compa").unwrap_or_default();
+        f.land(look, vec![hit(row("a", "/tmp/w/kael", 3), "compare")]);
+        assert_eq!(names(f.rows()), ["/compact", "a\u{2026}"]);
+        assert_eq!(on(&f), "a\u{2026}");
+        f.typed("compact");
+        assert_eq!(on(&f), "/compact");
+    }
+
+    #[test]
+    fn a_command_that_can_run_now_comes_in_under_the_pick() {
+        let less = |slug: &'static str| entries().into_iter().filter(move |e| e.slug != slug).collect();
+        let mut f = Finder::new(index(&some()), less("copy"));
+        f.changed(index(&some()), entries());
+        let all = names(&before_typing(&index(&some()), &entries()));
+        assert_eq!(names(f.rows()), all, "where it belongs");
+        assert_eq!(f.at(), Some(0));
+
+        let mut f = Finder::new(index(&some()), less("archive"));
+        let look = f.typed("archive").unwrap_or_default();
+        f.land(look, Vec::new());
+        assert!(f.rows().is_empty());
+        f.changed(index(&some()), entries());
+        assert_eq!(on(&f), "/archive");
+
+        let mut f = Finder::new(index(&[]), less("copy"));
+        f.typed("the");
+        assert!(!names(f.rows()).contains(&"/copy".to_owned()));
+        f.step(-1);
+        let was = names(f.rows());
+        f.changed(index(&[]), entries());
+        assert_eq!(names(f.rows()), was, "never over the pick");
+    }
+
+    #[test]
     fn a_command_that_cannot_run_any_more_goes() {
         let mut f = finder();
-        let look = f.typed("arch").unwrap_or_default();
+        let look = f.typed("archive").unwrap_or_default();
         f.land(look, Vec::new());
         assert_eq!(on(&f), "/archive");
         let left = entries().into_iter().filter(|e| e.slug != "archive").collect();

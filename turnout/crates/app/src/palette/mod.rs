@@ -3,9 +3,12 @@
 //! in what order and which row is picked is [`turnout_core::domain::palette`]'s; this hands it
 //! the keys and the store's finds, and does what is picked. [`draw`] draws it.
 //!
-//! It only borrows the keyboard: shut with nothing picked, all is as it was.
+//! It only borrows the keyboard: shut with nothing picked, all is as it was. What is picked is
+//! done in [`run`], and typing goes on in the message box.
 
 mod draw;
+mod looks;
+mod run;
 
 use std::time::Duration;
 
@@ -13,16 +16,15 @@ use gpui::{
     point, px, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Keystroke,
     Modifiers, Pixels, Point, ScrollHandle, Subscription, Task, Window,
 };
-use turnout_core::domain::palette::find::Hit;
-use turnout_core::domain::palette::rank::{Found, MOST};
-use turnout_core::domain::palette::{offered, unavailable, Finder, Group, Index, Pressed, Row};
+use turnout_core::domain::palette::{offered, Finder, Index, Pressed};
 
 use crate::input::{FieldEvent, Height, TextArea};
-use crate::transcript::goal::Goal;
-use crate::window::{Centre, Workspace};
+use crate::window::Workspace;
+use looks::Looks;
 
-/// How long the typing pauses before the store is asked.
-const PAUSE: Duration = Duration::from_millis(100);
+/// How long after the last letter the typing is over: only then does it get smaller, once, and a
+/// store that still hasn't answered is said to be looking.
+const OVER: Duration = Duration::from_millis(400);
 
 /// How many rows Page Up and Page Down pass.
 const PAGE: isize = 7;
@@ -37,9 +39,12 @@ pub(crate) struct Open {
     look: u64,
     looks: Looks,
     pub(crate) scroll: ScrollHandle,
-    /// How tall the list was before the typing: it gets no smaller until that pauses and the store
-    /// has answered, so it doesn't shrink and grow again with each letter.
+    /// How tall the rows and the line under them were while the typing goes on: they get no
+    /// smaller until it is over and the store has answered.
     held: Pixels,
+    /// Whether the typing is over, and what says so.
+    over: bool,
+    ends: Option<Task<()>>,
     /// Where the pointer was last, so that rows moving under a still one pick nothing.
     pointer: Point<Pixels>,
 }
@@ -54,15 +59,6 @@ struct Back {
 
 /// Which card is up: its approval's number and its questions'.
 type Card = (Option<u64>, Option<u64>);
-
-/// Where the look into what was said is.
-enum Looks {
-    Done,
-    /// It starts once the typing pauses; another letter starts the wait again.
-    Soon(#[allow(dead_code)] Task<()>),
-    /// The store looks. What is typed meanwhile waits for it, so that it never has two to do.
-    Now(#[allow(dead_code)] Task<()>),
-}
 
 impl Workspace {
     /// Which card asks now.
@@ -91,10 +87,17 @@ impl Workspace {
         if self.steer_view.repeats(e) {
             return true;
         }
-        if self.palette.is_some() {
+        let Some(open) = &mut self.palette else {
+            if !self.welcome {
+                self.open_palette(window, cx);
+            }
+            return true;
+        };
+        if open.finder.wait_no_more() {
+            // Pressed again for want of an answer: for other words, not for the message box.
+            open.field.update(cx, |field, cx| field.select_all(cx));
+        } else {
             self.close_palette(window, cx);
-        } else if !self.welcome {
-            self.open_palette(window, cx);
         }
         true
     }
@@ -105,7 +108,6 @@ impl Workspace {
         self.menu = None;
         self.panel.menu = None;
         self.selection_menu = None;
-        self.close_commands(cx);
         let field = cx.new(|cx| {
             let mut area = TextArea::new("Search chats and commands", None, cx);
             let height = Height {
@@ -125,7 +127,7 @@ impl Workspace {
         });
         let focus = field.read(cx).focus_handle(cx);
         self.palette = Some(Open {
-            finder: Finder::new(self.palette_index(), offered(&self.state_now())),
+            finder: Finder::new(self.palette_index(), offered(&self.state_now(cx))),
             field,
             _typed: typed,
             back: Back {
@@ -137,6 +139,8 @@ impl Workspace {
             looks: Looks::Done,
             scroll: ScrollHandle::new(),
             held: px(0.0),
+            over: true,
+            ends: None,
             pointer: window.mouse_position(),
         });
         window.focus(&focus, cx);
@@ -170,6 +174,10 @@ impl Workspace {
     ) -> Option<bool> {
         let open = self.palette.as_mut()?;
         let m = key.modifiers;
+        if key.key != "enter" && !(key.key == "k" && m == Modifiers::secondary_key(cx)) {
+            // Or it would open under the hands, and what is typed next would be a message.
+            open.finder.wait_no_more();
+        }
         let by = match key.key.as_str() {
             _ if m.modified() => None,
             "up" => Some(-1),
@@ -200,10 +208,12 @@ impl Workspace {
     }
 
     fn palette_typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let line = Self::t(cx).len(draw::FOOT);
         let Some(open) = &mut self.palette else {
             return;
         };
         let was = open.finder.text().to_owned();
+        let (tall, late) = (open.tall(line), open.late());
         let look = open.finder.typed(text);
         if open.finder.text().split_whitespace().ne(was.split_whitespace()) {
             open.scroll.set_offset(Point::default());
@@ -212,72 +222,42 @@ impl Workspace {
             open.look = look;
         }
         if text.trim().is_empty() {
-            (open.held, open.looks) = (px(0.0), Looks::Done);
+            (open.held, open.looks, open.ends) = (px(0.0), Looks::Done, None);
         } else {
-            open.held = open.held.max(open.scroll.bounds().size.height);
-            self.look_soon(PAUSE, window, cx);
+            open.held = open.held.max(tall);
+            // Once it was said that the store looks, that stays until it has answered.
+            open.over = late && open.finder.waiting();
+            open.ends = (!open.over).then(|| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(OVER).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(open) = &mut this.palette {
+                            open.over = true;
+                            open.let_go();
+                            cx.notify();
+                        }
+                    });
+                })
+            });
+            self.look_soon(looks::PAUSE, window, cx);
         }
         cx.notify();
     }
 
-    /// Asks the store for the chats where the words were said, `after` a while from the last
-    /// letter, or once it has done the look it is at.
-    fn look_soon(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.palette else {
-            return;
-        };
-        if matches!(open.looks, Looks::Now(_)) {
-            return;
+    /// What can run may have changed since the last frame.
+    fn palette_offers(&mut self, cx: &gpui::App) {
+        let can = self.palette.as_ref().map(|open| open.finder.offered());
+        if can.is_some_and(|can| *can != offered(&self.state_now(cx))) {
+            self.palette_changed(cx);
         }
-        open.looks = Looks::Soon(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(after).await;
-            let _ = this.update_in(cx, |this, window, cx| this.look_now(window, cx));
-        }));
-    }
-
-    fn look_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.palette else {
-            return;
-        };
-        if !open.finder.waiting() {
-            // One letter, which is in everything that was ever said.
-            (open.held, open.looks) = (px(0.0), Looks::Done);
-            cx.notify();
-            return;
-        }
-        let (look, query, history) = (open.look, open.finder.text().to_owned(), self.history.clone());
-        open.looks = Looks::Now(cx.spawn_in(window, async move |this, cx| {
-            let looks = cx.background_executor();
-            let said = looks.spawn(async move { history.search(&query, MOST) }).await;
-            let _ = this.update_in(cx, |this, window, cx| this.looked(look, said, window, cx));
-        }));
-    }
-
-    /// The store answered look number `look`: its finds go under what shows, and an Enter that
-    /// waited for them opens the first. Words typed meanwhile are looked for next.
-    fn looked(&mut self, look: u64, said: Vec<Hit>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.palette else {
-            return;
-        };
-        open.looks = Looks::Done;
-        let opens = open.finder.land(look, said);
-        if open.finder.waiting() {
-            self.look_soon(Duration::ZERO, window, cx);
-        } else {
-            open.held = px(0.0);
-        }
-        if let Some(row) = opens {
-            self.run_row(row, window, cx);
-        }
-        cx.notify();
     }
 
     /// The chats, or what can run, changed: the rows say so.
-    pub(crate) fn palette_changed(&mut self) {
+    pub(crate) fn palette_changed(&mut self, cx: &gpui::App) {
         if self.palette.is_none() {
             return;
         }
-        let (index, offered) = (self.palette_index(), offered(&self.state_now()));
+        let (index, offered) = (self.palette_index(), offered(&self.state_now(cx)));
         if let Some(open) = &mut self.palette {
             open.finder.changed(index, offered);
         }
@@ -300,43 +280,27 @@ impl Workspace {
             }
         }
     }
-
-    /// Shuts it and opens or runs `row`.
-    fn run_row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.palette.as_ref().map(|open| open.finder.text().to_owned());
-        self.preview = None;
-        match row {
-            Row::Chat(found) => {
-                self.close_palette(window, cx);
-                self.open_found(&found, &query.unwrap_or_default(), cx);
-                self.type_message(window, cx);
-            }
-            Row::Command(entry, _) if unavailable(entry.action, &self.state_now()).is_some() => {}
-            Row::Command(entry, arg) => {
-                self.close_palette(window, cx);
-                if entry.group != Group::App {
-                    // It is about the chat, or says something in it.
-                    self.centre = Centre::Conversation;
-                }
-                self.run_command(entry.action, arg.unwrap_or_default(), window, cx);
-            }
-        }
-    }
-
-    /// Opens a chat found by `query`: where its words were said, when that is what found it.
-    fn open_found(&mut self, found: &Found, query: &str, cx: &mut Context<Self>) {
-        self.back_to_chats(cx);
-        match (&found.said, &found.chat.key) {
-            (Some(said), Some(key)) => {
-                let goal = Goal::new(query, said);
-                self.open_to(found.chat.folder.clone(), Some(key.clone()), Some(goal), cx);
-            }
-            _ => self.open_line(&found.chat, cx),
-        }
-    }
 }
 
 impl Open {
+    /// How tall the rows are, with the line under them, `line` tall, while there is one.
+    pub(crate) fn tall(&self, line: Pixels) -> Pixels {
+        let rows = self.scroll.bounds().size.height;
+        if self.finder.rows().is_empty() { rows } else { rows + line }
+    }
+
+    /// Whether the store takes its time over what is typed.
+    pub(crate) fn late(&self) -> bool {
+        self.over && self.finder.waiting()
+    }
+
+    /// Gets as small as what shows, if nothing more is to come.
+    fn let_go(&mut self) {
+        if self.over && !self.finder.waiting() {
+            self.held = px(0.0);
+        }
+    }
+
     /// Scrolls just far enough to show the picked row with `edge` beyond it, and, on the way up,
     /// the heading over it.
     fn show_pick(&self, up: bool, edge: Pixels) {

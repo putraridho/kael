@@ -183,6 +183,8 @@ pub(crate) struct Panel {
     pub(crate) keep: FocusHandle,
     /// The Delete button beside it.
     pub(crate) go: FocusHandle,
+    /// The delete was asked for from the message box, which gets the keyboard back.
+    from_box: bool,
     /// The Undo button, and whether the keyboard is on it.
     pub(crate) undo: FocusHandle,
     on_undo: bool,
@@ -247,6 +249,7 @@ impl Panel {
             bar: None,
             keep: cx.focus_handle().tab_stop(true),
             go: cx.focus_handle().tab_stop(true),
+            from_box: false,
             undo: cx.focus_handle().tab_stop(true),
             on_undo: false,
             bar_held: false,

@@ -1,14 +1,13 @@
 //! Cmd-K as it is drawn: the field, the list under it, and a line that says what Enter does.
 
-use std::time::Duration;
-
 use gpui::{
-    deferred, div, prelude::*, px, Animation, AnimationExt, AnyElement, Context, Div,
-    FontWeight, HighlightStyle, MouseDownEvent, MouseMoveEvent, SharedString, Stateful, StyledText, Window,
+    deferred, div, prelude::*, px, AnyElement, Context, Div, FontWeight, HighlightStyle,
+    MouseDownEvent, MouseMoveEvent, SharedString, Stateful, StyledText, Window,
 };
 use turnout_core::domain::palette::find::Said;
 use turnout_core::domain::palette::rank::Found;
-use turnout_core::domain::palette::{Action, Entry, Finder, Row};
+use turnout_core::domain::palette::{Action, Entry, Finder, Group, Row};
+use turnout_core::domain::session::Mode;
 use turnout_core::domain::sidebar::Doing;
 
 use super::Open;
@@ -24,7 +23,7 @@ const WIDE: f32 = 600.0;
 const FIELD: f32 = 48.0;
 const ROW: f32 = 34.0;
 const SAID: f32 = 52.0;
-const FOOT: f32 = 34.0;
+pub(super) const FOOT: f32 = 34.0;
 const LIST: f32 = 430.0;
 
 /// The space around the rows, and in them before what they say: the field's words stand over
@@ -42,7 +41,8 @@ const MARGIN: f32 = 16.0;
 fn heading(finder: &Finder, row: &Row) -> Option<&'static str> {
     finder.text().trim().is_empty().then(|| match row {
         Row::Chat(_) => "Chats",
-        Row::Command(entry, _) => entry.group.label(),
+        Row::Command(entry) => entry.group.label(),
+        Row::Name(_) => Group::Chat.label(),
     })
 }
 
@@ -70,7 +70,15 @@ fn icon_of(action: Action) -> Icon {
         Action::Rename => Icon::Edit,
         Action::New => Icon::Plus,
         Action::Pin => Icon::Pin,
-        Action::Archive => Icon::Archive,
+        Action::Archive | Action::Archived => Icon::Archive,
+        Action::Restore => Icon::Rewind,
+        Action::Delete => Icon::Trash,
+        Action::Stop => Icon::Stop,
+        Action::Modes => Icon::ChevronsUpdown,
+        Action::Mode(Mode::Ask) => Icon::Ask,
+        Action::Mode(Mode::Edit) => Icon::Edit,
+        Action::Mode(Mode::Plan) => Icon::Plan,
+        Action::Mode(Mode::Auto) => Icon::AutoMode,
         Action::Model => Icon::Auto,
         Action::Effort => Icon::Effort,
         Action::Orchestrate => Icon::Orchestrate,
@@ -84,6 +92,8 @@ fn icon_of(action: Action) -> Icon {
         Action::Details => Icon::PanelRight,
         Action::Theme if crate::theme::light() => Icon::Moon,
         Action::Theme => Icon::Sun,
+        Action::LargerText => Icon::Plus,
+        Action::SmallerText => Icon::Minus,
         Action::Settings => Icon::Settings,
     }
 }
@@ -93,6 +103,8 @@ fn key_of(action: Action) -> Option<String> {
     match action {
         Action::New => Some(shortcut("N")),
         Action::Settings => Some(shortcut(",")),
+        Action::LargerText => Some(shortcut("+")),
+        Action::SmallerText => Some(shortcut("-")),
         _ => None,
     }
 }
@@ -103,10 +115,23 @@ fn enter_does(row: &Row) -> String {
         Row::Chat(found) if found.said.is_some() => "Enter opens the chat at these words".into(),
         Row::Chat(found) if found.chat.open => "Enter goes back to this chat".into(),
         Row::Chat(_) => "Enter opens the chat".into(),
-        Row::Command(_, Some(_)) => "Enter gives this chat that name".into(),
-        Row::Command(entry, None) => format!("Enter {}", entry.does()),
+        Row::Name(_) => "Enter gives this chat that name".into(),
+        Row::Command(entry) => format!("Enter {}", entry.does()),
     }
 }
+
+/// The line under the rows.
+fn foot(open: &Open) -> String {
+    let picked = open.finder.at().and_then(|at| open.finder.rows().get(at));
+    match picked {
+        _ if open.finder.old() && open.late() => LOOKING.into(),
+        Some(row) => enter_does(row),
+        None => "Pick one with the arrows, or type all of its name".into(),
+    }
+}
+
+/// Said once the store takes its time.
+const LOOKING: &str = "Looking through what was said\u{2026}";
 
 impl Workspace {
     /// Cmd-K, or nothing while it is shut.
@@ -116,6 +141,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        self.palette_offers(cx);
         let open = self.palette.as_ref()?;
         let runs = |r: &Row| matches!(r, Row::Chat(f) if f.chat.doing == Doing::Running);
         if !crate::theme::still() && open.finder.rows().iter().any(runs) {
@@ -129,13 +155,15 @@ impl Workspace {
         let tall = t.len(LIST).min(room).max(t.len(ROW));
 
         let rows = open.finder.rows();
-        let at = open.finder.at();
+        // Rows for the words before stay as they are for a moment, then say that they are.
+        let at = open.finder.at().filter(|_| !(open.finder.old() && open.late()));
+        let line = if rows.is_empty() { px(0.0) } else { t.len(FOOT) };
         let mut list = div()
             .id("palette-list")
             .flex()
             .flex_col()
             .max_h(tall)
-            .min_h(open.held.min(tall))
+            .min_h(open.held.min(tall + t.len(FOOT)) - line)
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
             .p(t.len(EDGE));
@@ -146,10 +174,9 @@ impl Workspace {
             list = list.child(self.palette_row(i, row, at == Some(i), t, cx));
         }
         if rows.is_empty() {
-            list = list.child(nothing(&open.finder, t));
+            list = list.child(nothing(open.late(), t));
         }
-        let does = at.and_then(|at| rows.get(at)).map(enter_does);
-        let foot = (does.is_some() || open.finder.waiting()).then(|| {
+        let foot = (!rows.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -160,7 +187,7 @@ impl Workspace {
                 .border_color(Palette::line())
                 .text_size(t.small())
                 .text_color(Palette::muted())
-                .child(div().min_w_0().truncate().children(does))
+                .child(div().min_w_0().truncate().child(foot(open)))
         });
         let panel = div()
             .flex()
@@ -172,6 +199,11 @@ impl Workspace {
             .bg(Palette::surface())
             .shadow(elevation())
             .occlude()
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                if let Some(open) = &mut this.palette {
+                    open.finder.wait_no_more();
+                }
+            }))
             .child(field(open, t))
             .child(list)
             .children(foot);
@@ -210,11 +242,15 @@ impl Workspace {
     ) -> Stateful<Div> {
         let said = match row {
             Row::Chat(found) => found.said.as_ref(),
-            Row::Command(..) => None,
+            Row::Command(_) | Row::Name(_) => None,
         };
         let line = match row {
             Row::Chat(found) => self.chat_line(found, t),
-            Row::Command(entry, arg) => command_line(entry, arg.as_deref(), t),
+            Row::Command(entry) => command_line(entry, t),
+            Row::Name(title) => {
+                let words = format!("Rename this chat to \u{201c}{title}\u{201d}");
+                line(Icon::Edit, words.into(), t)
+            }
         };
         div()
             .id(("palette-row", i))
@@ -231,10 +267,10 @@ impl Workspace {
                 this.palette_point(i, e.position, cx);
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(open) = &mut this.palette {
-                    open.finder.pick(i);
+                let open = this.palette.as_ref();
+                if let Some(row) = open.and_then(|open| open.finder.rows().get(i)).cloned() {
+                    this.run_row(row, window, cx);
                 }
-                this.palette_enter(window, cx);
             }))
             .child(line)
             .children(said.map(|said| quote(said, t)))
@@ -317,12 +353,8 @@ fn line(icon: Icon, words: SharedString, t: Type) -> Div {
         )
 }
 
-fn command_line(entry: &Entry, arg: Option<&str>, t: Type) -> Div {
-    let words = match arg {
-        Some(title) => format!("{} to \u{201c}{title}\u{201d}", entry.label).into(),
-        None => entry.label.into(),
-    };
-    line(icon_of(entry.action), words, t)
+fn command_line(entry: &Entry, t: Type) -> Div {
+    line(icon_of(entry.action), entry.label.into(), t)
         .child(div().flex_1())
         .children(key_of(entry.action).map(|key| quiet(t).child(key)))
 }
@@ -343,27 +375,15 @@ fn quote(said: &Said, t: Type) -> Div {
         .child(StyledText::new(said.text.clone()).with_highlights(marks))
 }
 
-/// In place of the rows when there are none. That the store is still looking is said only once
-/// it has taken a while.
-fn nothing(finder: &Finder, t: Type) -> AnyElement {
-    let says = |text: &'static str| {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(t.len(ROW))
-            .px(t.len(IN))
-            .text_size(t.body())
-            .text_color(Palette::muted())
-            .child(text)
-    };
-    if !finder.waiting() {
-        return says("No chat or command matches").into_any_element();
-    }
-    let late = Animation::new(Duration::from_millis(700));
-    says("Looking through what was said\u{2026}")
-        .with_animation("palette-looks", late, |d, gone| {
-            d.opacity(if gone < 1.0 { 0.0 } else { 1.0 })
-        })
-        .into_any_element()
+/// In place of the rows when there are none.
+fn nothing(late: bool, t: Type) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(t.len(ROW))
+        .px(t.len(IN))
+        .text_size(t.body())
+        .text_color(Palette::muted())
+        .child(if late { LOOKING } else { "No chat or command matches" })
 }

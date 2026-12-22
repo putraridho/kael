@@ -1,15 +1,17 @@
-//! Cmd-K, tried, and the menu a "/" opens over the message box.
+//! Cmd-K, tried: what it finds and shows, and that shut again it leaves all as it was. Its
+//! commands are in [`super::commands`].
 
 use gpui::{point, px, Point, Result};
 use turnout_core::application::{Command, Update};
 use turnout_core::domain::asks::Approval;
 use turnout_core::domain::session::NEW_CHAT;
 
+use super::commands::slash;
 use super::{chat, turns, Chat, Tried};
 use crate::window::Centre;
 
 /// Four chats; the notes were said to be "striped" long ago, and an archived one is all stripes.
-fn some() -> Vec<Chat> {
+pub(super) fn some() -> Vec<Chat> {
     let mut notes = turns(200, "an answer");
     notes[37].answer = "striped, as asked".into();
     let mut old = chat("Zebra crossing", "/w/kael", 900, turns(2, "striped"));
@@ -24,22 +26,16 @@ fn some() -> Vec<Chat> {
 }
 
 /// The rows it shows.
-fn finds(w: &Tried) -> Result<Vec<String>> {
+pub(super) fn finds(w: &Tried) -> Result<Vec<String>> {
     Ok(w.finds()?.ok_or_else(|| std::io::Error::other("it is shut"))?)
 }
 
 /// Opens it and types `text`, and lets the store answer.
-fn search(w: &Tried, text: &str) -> Result<Vec<String>> {
+pub(super) fn search(w: &Tried, text: &str) -> Result<Vec<String>> {
     w.keys("ctrl-k")?;
     w.types(text);
     w.pass(300);
     finds(w)
-}
-
-/// The commands the menu over the message box shows, the highlighted one after "> "; none when
-/// it is shut.
-fn slash(w: &Tried) -> Result<Option<Vec<&'static str>>> {
-    w.look(|w, _, cx| w.commands(cx).map(|asked| asked.entries.iter().map(|e| e.slug).collect()))
 }
 
 /// The turn at the top of the conversation.
@@ -88,7 +84,6 @@ fn a_chat_is_found_by_what_was_said_and_opens_there() -> Result<()> {
     let w = Tried::with(some())?;
     w.keys("ctrl-k")?;
     w.types("striped");
-    assert_eq!(finds(&w)?, Vec::<String>::new(), "no title has it");
     w.pass(300);
     assert_eq!(finds(&w)?, ["> Draft the notes"], "nor does an archived one come up");
     w.keys("enter")?;
@@ -105,7 +100,7 @@ fn enter_before_the_finds_are_in_waits_and_opens_no_other_chat() -> Result<()> {
     assert_eq!(search(&w, "done")?.len(), 3);
     w.keys("ctrl-a")?;
     w.types("striped");
-    assert_eq!(finds(&w)?, Vec::<String>::new(), "none of them holds it");
+    assert!(w.look(|w, _, _| w.palette.as_ref().is_some_and(|p| p.finder.old()))?, "none of them holds it");
     w.keys("enter")?;
     assert_eq!(w.on_screen()?, NEW_CHAT);
     w.pass(300);
@@ -287,68 +282,6 @@ fn nothing_typed_for_it_answers_a_card() -> Result<()> {
 }
 
 #[test]
-fn it_offers_only_what_can_be_done_now() -> Result<()> {
-    let w = Tried::with(some())?;
-    w.keys("ctrl-k")?;
-    let commands = |w: &Tried| -> Result<Vec<String>> {
-        Ok(finds(w)?.into_iter().filter(|r| r.contains('/')).collect())
-    };
-    let empty = commands(&w)?;
-    for no in ["/copy", "/export", "/compact", "/archive", "/pin", "/undo", "/diff", "/cost"] {
-        assert!(!empty.iter().any(|c| c == no), "{no}");
-    }
-    w.keys("down enter")?;
-    w.keys("ctrl-k")?;
-    let saved = commands(&w)?;
-    for yes in ["/copy", "/export", "/compact", "/archive", "/pin", "/rename"] {
-        assert!(saved.iter().any(|c| c == yes), "{yes}");
-    }
-    // One that can't run any more by the time Enter comes does nothing.
-    w.types("archive");
-    assert_eq!(finds(&w)?[0], "> /archive");
-    w.look(|w, _, _| w.session.key = None)?;
-    w.keys("enter")?;
-    assert_eq!(w.saved.archived("Port the gateway"), Some(false));
-    Ok(())
-}
-
-#[test]
-fn its_commands_do_what_they_say() -> Result<()> {
-    let w = Tried::with(some())?;
-    w.types("a draft");
-    let shown = |w: &Tried| w.look(|w, _, _| (w.sessions_shown(), w.details_shown()));
-    let run = |text: &str| -> Result<()> {
-        w.keys("ctrl-k")?;
-        w.types(text);
-        w.keys("enter")
-    };
-    run("hide the se")?;
-    assert_eq!(shown(&w)?, (false, true));
-    run("sessions")?;
-    run("hide det")?;
-    assert_eq!(shown(&w)?, (true, false));
-    assert_eq!((w.keyboard_on()?, w.typed()?.as_str()), ("message", "a draft"));
-    run("settings")?;
-    assert!(w.look(|w, _, _| w.centre == Centre::Settings)?);
-    run("new chat")?;
-    assert!(w.look(|w, _, _| w.centre == Centre::Conversation)?);
-
-    run("fix")?;
-    assert_eq!(w.on_screen()?, "Fix the parser");
-    run("rename")?;
-    let field = w.look(|w, window, cx| {
-        let (field, _) = w.title_edit.as_ref()?;
-        let field = field.read(cx);
-        Some((field.text().to_owned(), gpui::Focusable::focus_handle(field, cx).is_focused(window)))
-    })?;
-    assert_eq!(field, Some(("Fix the parser".into(), true)));
-    w.keys("escape")?;
-    run("rename Mend the parser")?;
-    assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("Mend the parser", "message"));
-    Ok(())
-}
-
-#[test]
 fn a_held_key_does_nothing_twice() -> Result<()> {
     let w = Tried::with(some())?;
     let hold = |key: &'static str| -> Result<()> {
@@ -386,45 +319,6 @@ fn the_pointer_picks_and_presses_a_row() -> Result<()> {
     assert_eq!(finds(&w)?[1], "> Port the gateway");
     w.click(third);
     assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("Port the lexer", "message"));
-    Ok(())
-}
-
-#[test]
-fn it_gets_no_smaller_until_the_store_has_answered() -> Result<()> {
-    let w = Tried::with(some())?;
-    let tall = |w: &Tried| {
-        w.look(|w, _, _| w.palette.as_ref().map_or(px(0.0), |p| p.scroll.bounds().size.height))
-    };
-    w.keys("ctrl-k")?;
-    let open = tall(&w)?;
-    w.types("gate");
-    assert_eq!(tall(&w)?, open);
-    w.pass(300);
-    assert!(tall(&w)? < px(60.0), "then it is as tall as its one row");
-    Ok(())
-}
-
-#[test]
-fn a_slash_opens_the_commands_over_the_message_box() -> Result<()> {
-    let w = Tried::with(some())?;
-    w.says(w.newest_engine(), Update::Ready { came: Vec::new(), context: None });
-    w.types("/");
-    let all = slash(&w)?.unwrap_or_default();
-    assert!(all.contains(&"rename") && !all.contains(&"copy"), "{all:?}");
-    w.keys("down enter")?;
-    assert_eq!((w.typed()?.as_str(), slash(&w)?), ("", None));
-    w.keys("escape")?;
-    // One that can't run now says so, and is no message.
-    w.types("/copy");
-    w.keys("enter")?;
-    assert_eq!((w.typed()?.as_str(), w.look(|w, _, _| w.session.busy())?), ("/copy", false));
-    // What is no command goes to the AI, and Esc leaves the words alone.
-    w.keys("ctrl-a")?;
-    w.types("/striped");
-    w.keys("escape")?;
-    assert_eq!((w.typed()?.as_str(), slash(&w)?), ("/striped", None));
-    w.keys("enter")?;
-    assert!(w.look(|w, _, _| w.session.busy())?);
     Ok(())
 }
 

@@ -1,6 +1,10 @@
 //! The commands: what the composer's "/" and ⌘K offer, and which of them can run now. Each entry
 //! is something Turnout does itself, except Compact, Commit and Pull request, which run a turn
-//! with jev-code's own prompts for `/compact`, `/commit` and `/pr`.
+//! with jev-code's own prompts for `/compact`, `/commit` and `/pr`. They are listed in
+//! [`super::entries`].
+
+use super::entries::ENTRIES;
+use crate::domain::session::Mode;
 
 /// What a command does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +27,16 @@ pub enum Action {
     Pin,
     /// Archive the session.
     Archive,
+    /// Bring the archived session back into the list.
+    Restore,
+    /// Ask whether to delete the session.
+    Delete,
+    /// Stop the running turn.
+    Stop,
+    /// Work in this mode from the next turn on.
+    Mode(Mode),
+    /// Open the menu of modes.
+    Modes,
     /// Open the model menu.
     Model,
     /// Open the effort menu.
@@ -41,12 +55,18 @@ pub enum Action {
     PullRequest,
     /// Pick another folder to work in.
     Folder,
+    /// Show the archived chats.
+    Archived,
     /// Show or hide the panel of chats.
     Sessions,
     /// Show or hide the details pane.
     Details,
     /// Switch between dark and light.
     Theme,
+    /// Make all text a step larger.
+    LargerText,
+    /// Make all text a step smaller.
+    SmallerText,
     /// Open settings.
     Settings,
 }
@@ -65,6 +85,9 @@ pub struct State {
     /// A turn of it runs in another program.
     pub runs_elsewhere: bool,
     pub pinned: bool,
+    pub archived: bool,
+    /// The mode the next turn works in.
+    pub mode: Mode,
     /// How full it is is known.
     pub measured: bool,
     /// A turn was counted.
@@ -81,13 +104,19 @@ pub struct State {
     pub in_settings: bool,
     pub sessions_shown: bool,
     pub details_shown: bool,
+    /// Some chat is archived.
+    pub any_archived: bool,
+    /// The text is at its largest.
+    pub largest: bool,
+    /// The text is at its smallest.
+    pub smallest: bool,
     /// The light palette is in use.
     pub light: bool,
 }
 
 /// Why `action` can't run now, in words to show; `None` when it can.
 #[must_use]
-pub const fn unavailable(action: Action, now: &State) -> Option<&'static str> {
+pub fn unavailable(action: Action, now: &State) -> Option<&'static str> {
     const FIRST_TURN: &str = "The running turn has to end first.";
     let busy = now.busy || now.runs_elsewhere;
     Some(match action {
@@ -103,7 +132,17 @@ pub const fn unavailable(action: Action, now: &State) -> Option<&'static str> {
         Action::Rename if now.runs_elsewhere => FIRST_TURN,
         Action::Pin if !now.saved => "You can pin a chat after its first turn.",
         Action::Archive if !now.saved => "You can archive a chat after its first turn.",
+        Action::Archive if now.archived => "It is archived already.",
         Action::Archive if busy => "Stop the running turn before you archive.",
+        Action::Restore if !now.archived => "It isn't archived.",
+        Action::Delete if !now.saved => "You can delete a chat after its first turn.",
+        Action::Delete if busy => "Stop the running turn before you delete.",
+        Action::Stop if now.runs_elsewhere => "Stop it where it runs.",
+        Action::Stop if !now.busy => "No turn is running.",
+        Action::Mode(mode) if now.mode == mode => "That mode is on.",
+        Action::Archived if !now.any_archived => "No chat is archived.",
+        Action::LargerText if now.largest => "The text is at its largest.",
+        Action::SmallerText if now.smallest => "The text is at its smallest.",
         Action::Why if !now.started => "No model was picked yet.",
         Action::Diff if !now.changed => "This chat changed no files.",
         Action::Undo if !now.undoable => "There's nothing to put back.",
@@ -124,7 +163,23 @@ pub fn offered(now: &State) -> Vec<Entry> {
         Action::Orchestrate if now.helpers => "",
         _ => e.hint,
     };
-    can.map(|e| Entry { label: e.label_now(now), hint: hint(e), ..*e }).collect()
+    can.map(|e| Entry {
+        label: e.label_now(now),
+        hint: hint(e),
+        careful: e.careful || matches!(e.action, Action::Mode(m) if leave(m) > leave(now.mode)),
+        ..*e
+    })
+    .collect()
+}
+
+/// How much `mode` lets the AI do without asking.
+const fn leave(mode: Mode) -> u8 {
+    match mode {
+        Mode::Plan => 0,
+        Mode::Ask => 1,
+        Mode::Edit => 2,
+        Mode::Auto => 3,
+    }
 }
 
 /// A group of entries, in the order the menu shows them.
@@ -132,6 +187,8 @@ pub fn offered(now: &State) -> Vec<Entry> {
 pub enum Group {
     /// About this chat.
     Chat,
+    /// What it may do without asking.
+    Mode,
     /// The model and how it works.
     Model,
     /// Files the session changed.
@@ -146,6 +203,7 @@ impl Group {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Chat => "This chat",
+            Self::Mode => "Mode",
             Self::Model => "Model",
             Self::Changes => "Changes",
             Self::App => "Turnout",
@@ -168,46 +226,16 @@ pub struct Entry {
     pub hint: &'static str,
     /// Its group.
     pub group: Group,
-    /// Whether it asks the AI, changes files or takes the chat away, so that only its name finds
-    /// it: a letter or two, or a word that happens to be in its label, must not bring it under
-    /// Enter.
+    /// Words that find it in Cmd-K besides the ones it shows.
+    pub words: &'static str,
+    /// Whether "/" has it too.
+    pub slash: bool,
+    /// Whether it asks the AI, changes files, lets the AI do more or takes the chat away, so that
+    /// Cmd-K never has it under Enter unless all of its name is typed, or the person goes to it.
     pub careful: bool,
 }
 
-const fn entry(
-    action: Action,
-    slug: &'static str,
-    label: &'static str,
-    hint: &'static str,
-    group: Group,
-) -> Entry {
-    Entry {
-        action,
-        slug,
-        label,
-        hint,
-        group,
-        aliases: &[],
-        careful: false,
-    }
-}
-
 impl Entry {
-    /// The same entry, also run by `names`.
-    const fn aka(self, names: &'static [&'static str]) -> Self {
-        Self {
-            aliases: names,
-            ..self
-        }
-    }
-
-    const fn careful(self) -> Self {
-        Self {
-            careful: true,
-            ..self
-        }
-    }
-
     /// What it says it would do now.
     const fn label_now(&self, now: &State) -> &'static str {
         match self.action {
@@ -233,16 +261,26 @@ impl Entry {
             Action::New => "starts one in this folder",
             Action::Pin => "does it here and in Kael",
             Action::Archive => "takes it off the list; it waits under Archived",
-            Action::Model | Action::Effort => "shows the choices",
+            Action::Restore => "puts it back in the list",
+            Action::Delete => "asks you once before it goes",
+            Action::Stop => "ends it now",
+            Action::Mode(Mode::Ask) => "has the AI ask before every change",
+            Action::Mode(Mode::Edit) => "lets the AI edit files, and ask before commands",
+            Action::Mode(Mode::Plan) => "has the AI plan only, and change nothing",
+            Action::Mode(Mode::Auto) => "lets the AI run everything without asking",
+            Action::Modes | Action::Model | Action::Effort => "shows the choices",
             Action::Orchestrate => "changes it from the next turn on",
             Action::Why => "shows it in Details",
             Action::Diff => "shows the changed files",
             Action::Undo => "puts back the files the last turn changed",
             Action::Commit | Action::PullRequest => "asks the AI to do it",
             Action::Folder => "lets you pick one",
+            Action::Archived => "shows them in the sessions panel",
             Action::Sessions | Action::Details if self.label.starts_with("Hide") => "hides it",
             Action::Sessions | Action::Details => "shows it",
-            Action::Theme => "changes it for every window",
+            Action::Theme | Action::LargerText | Action::SmallerText => {
+                "changes it for every window"
+            }
             Action::Settings => "opens them",
         }
     }
@@ -252,132 +290,6 @@ impl Entry {
         std::iter::once(self.slug).chain(self.aliases.iter().copied())
     }
 }
-
-/// Every entry, grouped.
-pub const ENTRIES: [Entry; 22] = [
-    entry(
-        Action::Compact,
-        "compact",
-        "Compact the chat",
-        "Summarize older turns to make room",
-        Group::Chat,
-    )
-    .aka(&["summarize"])
-    .careful(),
-    entry(
-        Action::Context,
-        "context",
-        "How full the chat is",
-        "",
-        Group::Chat,
-    ),
-    entry(
-        Action::Cost,
-        "cost",
-        "Tokens and time used",
-        "",
-        Group::Chat,
-    ),
-    entry(
-        Action::Copy,
-        "copy",
-        "Copy the last answer",
-        "",
-        Group::Chat,
-    ),
-    entry(
-        Action::Export,
-        "export",
-        "Save the chat as Markdown",
-        "",
-        Group::Chat,
-    ),
-    entry(
-        Action::Rename,
-        "rename",
-        "Rename this chat",
-        "",
-        Group::Chat,
-    ),
-    entry(
-        Action::Pin,
-        "pin",
-        "Pin this chat",
-        "",
-        Group::Chat,
-    )
-    .aka(&["unpin"]),
-    entry(
-        Action::Archive,
-        "archive",
-        "Archive this chat",
-        "",
-        Group::Chat,
-    )
-    .careful(),
-    entry(Action::Model, "model", "Pin a model", "", Group::Model),
-    entry(
-        Action::Effort,
-        "effort",
-        "How hard it thinks",
-        "",
-        Group::Model,
-    ),
-    entry(
-        Action::Orchestrate,
-        "orchestrate",
-        "Use helpers",
-        "Split big work across models",
-        Group::Model,
-    )
-    .aka(&["helpers"]),
-    entry(Action::Why, "why", "Why this model", "", Group::Model),
-    entry(
-        Action::Diff,
-        "diff",
-        "Review what changed",
-        "",
-        Group::Changes,
-    )
-    .aka(&["changes"]),
-    entry(
-        Action::Undo,
-        "undo",
-        "Undo the last turn",
-        "",
-        Group::Changes,
-    )
-    .careful(),
-    entry(
-        Action::Commit,
-        "commit",
-        "Commit the changes",
-        "In this repo's message style",
-        Group::Changes,
-    )
-    .careful(),
-    entry(
-        Action::PullRequest,
-        "pr",
-        "Open a pull request",
-        "",
-        Group::Changes,
-    )
-    .aka(&["pull"])
-    .careful(),
-    entry(Action::New, "new", "New chat", "", Group::App),
-    entry(Action::Folder, "folder", "Open another folder", "", Group::App),
-    entry(
-        Action::Sessions,
-        "sessions",
-        "Show the sessions panel",
-        "",
-        Group::App,
-    ),
-    entry(Action::Details, "details", "Show details", "", Group::App),
-    entry(Action::Theme, "theme", "Switch to light", "", Group::App),
-    entry(Action::Settings, "settings", "Settings", "", Group::App),
-];
 
 /// What the composer's text asks of the menu: `None` when the text isn't a command; otherwise
 /// the entries of `offered` that match, in their order, and the words typed after the command.
@@ -392,6 +304,7 @@ pub fn matching<'a>(text: &'a str, offered: &[Entry]) -> Option<(Vec<Entry>, &'a
     let typed_arg = rest.contains(char::is_whitespace);
     let found = offered
         .iter()
+        .filter(|e| e.slash)
         .filter(|e| {
             if typed_arg {
                 e.names().any(|n| n == word)
@@ -419,15 +332,14 @@ pub fn by_name(text: &str) -> Option<Entry> {
     if word.is_empty() {
         return None;
     }
-    if let Some(exact) = ENTRIES.iter().find(|e| e.names().any(|n| n == word)) {
+    let listed = || ENTRIES.iter().filter(|e| e.slash);
+    if let Some(exact) = listed().find(|e| e.names().any(|n| n == word)) {
         return Some(*exact);
     }
     if rest.contains(char::is_whitespace) {
         return None;
     }
-    let mut starts = ENTRIES
-        .iter()
-        .filter(|e| e.names().any(|n| n.starts_with(&word)));
+    let mut starts = listed().filter(|e| e.names().any(|n| n.starts_with(&word)));
     match (starts.next(), starts.next()) {
         (Some(only), None) => Some(*only),
         _ => None,
@@ -448,9 +360,13 @@ mod tests {
             spent: true,
             changed: true,
             undoable: true,
+            any_archived: true,
             ..State::default()
         }
     }
+
+    /// What it offers, but for what only makes sense at other times.
+    const OTHER_TIMES: [Action; 3] = [Action::Stop, Action::Restore, Action::Mode(Mode::Ask)];
 
     fn slugs(text: &str) -> Vec<&'static str> {
         matching(text, &offered(&full()))
@@ -468,19 +384,22 @@ mod tests {
 
     #[test]
     fn an_empty_chat_offers_nothing_that_needs_one() {
-        assert_eq!(offered(&full()).len(), ENTRIES.len());
+        let missing = ENTRIES.iter().filter(|e| !offered(&full()).iter().any(|o| o.action == e.action));
+        assert!(missing.map(|e| e.action).eq(OTHER_TIMES));
         assert_eq!(
             gone(State::default()),
-            ["compact", "context", "cost", "copy", "export", "pin", "archive", "why", "diff", "undo"]
+            ["compact", "context", "cost", "copy", "export", "pin", "archive", "delete", "why", "diff", "undo", "archived"]
         );
     }
 
     #[test]
     fn what_a_running_turn_would_spoil_waits_for_it() {
         let here = State { busy: true, ..full() };
-        assert_eq!(gone(here), ["compact", "archive", "undo", "commit", "pr"]);
+        assert_eq!(gone(here), ["compact", "archive", "delete", "undo", "commit", "pr"]);
+        assert_eq!(unavailable(Action::Stop, &here), None);
         let there = State { runs_elsewhere: true, ..full() };
-        assert_eq!(gone(there), ["compact", "rename", "archive", "undo", "commit", "pr"]);
+        assert_eq!(gone(there), ["compact", "rename", "archive", "delete", "undo", "commit", "pr"]);
+        assert_eq!(unavailable(Action::Stop, &there), Some("Stop it where it runs."));
     }
 
     #[test]
@@ -492,6 +411,27 @@ mod tests {
             unavailable(Action::Copy, &State::default()),
             Some("There's no answer to copy yet.")
         );
+    }
+
+    #[test]
+    fn an_archived_chat_is_restored_and_not_archived_again() {
+        let now = State { archived: true, ..full() };
+        assert_eq!(gone(now), ["archive"]);
+        assert_eq!(unavailable(Action::Restore, &now), None);
+    }
+
+    #[test]
+    fn letting_the_ai_do_more_is_a_careful_thing_and_less_is_not() {
+        let careful = |mode: Mode| -> Vec<&str> {
+            let all = offered(&State { mode, ..full() });
+            let modes = all.iter().filter(|e| matches!(e.action, Action::Mode(_)));
+            assert_eq!(modes.clone().count(), 3, "not the one that is on");
+            modes.filter(|e| e.careful).map(|e| e.label).collect()
+        };
+        assert_eq!(careful(Mode::Plan), ["Ask mode", "Edit mode", "Full auto mode"]);
+        assert_eq!(careful(Mode::Ask), ["Edit mode", "Full auto mode"]);
+        assert_eq!(careful(Mode::Edit), ["Full auto mode"]);
+        assert!(careful(Mode::Auto).is_empty());
     }
 
     #[test]
@@ -524,14 +464,16 @@ mod tests {
     #[test]
     fn only_a_slash_opens_it() {
         assert!(matching("hello /undo", &ENTRIES).is_none());
-        assert_eq!(slugs("/").len(), ENTRIES.len());
+        let slash = |all: &[Entry]| all.iter().filter(|e| e.slash).count();
+        assert_eq!(slugs("/").len(), slash(&offered(&full())));
+        assert_eq!(named("/delete"), None, "it goes to the AI, as before");
     }
 
     #[test]
     fn filters_by_command_or_words() {
         assert_eq!(slugs("/und"), vec!["undo"]);
         assert_eq!(slugs("/changed"), vec!["diff"]);
-        assert_eq!(slugs("/MOD"), vec!["model", "why"]);
+        assert_eq!(slugs("/MOD"), vec!["mode", "model", "why"]);
     }
 
     #[test]

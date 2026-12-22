@@ -274,6 +274,12 @@ impl Workspace {
         self.open_steer(|menu| menu.on(on), window, cx);
     }
 
+    /// `/mode`: the menu on the mode that is on.
+    pub(crate) fn open_mode_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = Spot::Mode(self.session.mode);
+        self.open_steer(|menu| menu.on(on), window, cx);
+    }
+
     /// `/effort`: the menu with the efforts open, on the one that is on.
     pub(crate) fn open_effort_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = self.listed_in(&Sub::Efforts).1.unwrap_or(0);

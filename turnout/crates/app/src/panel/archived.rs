@@ -46,6 +46,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the archived chats with the keyboard on them, and the panel for them if it is hidden.
+    pub(crate) fn go_to_archived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_sessions(cx);
+        self.show_archived(cx);
+        window.focus(&self.panel.list, cx);
+    }
+
     /// Back to the list.
     pub(crate) fn leave_archived(&mut self, cx: &mut Context<Self>) {
         let p = &mut self.panel;
