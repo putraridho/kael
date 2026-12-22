@@ -654,7 +654,11 @@ impl Host {
                     if n == 1 { "" } else { "s" }
                 )
             }
-            Err(error) => format!("Nothing was undone: {error}"),
+            Err(error) => {
+                let why = error.to_string();
+                let why = why.strip_prefix("not undone: ").unwrap_or(&why);
+                format!("No files were put back: {why}.")
+            }
         };
         self.tell(Update::Undone(line));
         self.tell(Update::Undoable(eng.last_changes().is_some()));

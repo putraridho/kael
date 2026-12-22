@@ -78,6 +78,29 @@ fn folder() -> String {
         .unwrap_or_else(|| ".".into())
 }
 
+/// Quits the ordinary way, which ends every running turn and command first, when the system
+/// tells the program to end (logging out, `kill`).
+#[cfg(unix)]
+fn quit_when_told(runtime: &tokio::runtime::Handle, cx: &mut App) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (tell, told) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move {
+        if let Ok(mut ended) = signal(SignalKind::terminate()) {
+            ended.recv().await;
+            let _ = tell.send(());
+        }
+    });
+    cx.spawn(async move |cx| {
+        if told.await.is_ok() {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(unix))]
+fn quit_when_told(_: &tokio::runtime::Handle, _: &mut App) {}
+
 fn main() {
     let started = std::time::Instant::now();
     // An agent may start this program as its question tool's server; that run ends here.
@@ -172,6 +195,7 @@ fn main() {
                 cx.activate(true);
                 return;
             }
+            quit_when_told(&handle, cx);
             let start: chats::StartEngine = std::rc::Rc::new(move || {
                 let (host, updates) =
                     turnout_core::infrastructure::engine::EngineHost::start(&handle, true);
