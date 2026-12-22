@@ -315,17 +315,19 @@ pub fn closed_for_now(text: &str) -> String {
     while i < bytes.len() {
         let rest = &last[i..];
         let next_is_word = |w: usize| rest[w..].starts_with(|c: char| !c.is_whitespace());
+        // Every step lands on a character's start: a letter outside ASCII is more than a byte.
+        let char_width = rest.chars().next().map_or(1, char::len_utf8);
         let step = match (open.last().copied(), bytes[i]) {
             (Some(Open::Code), b'`') => {
                 open.pop();
                 1
             }
-            (Some(Open::Code), _) => 1,
+            (Some(Open::Code), _) => char_width,
             (Some(Open::Address(..)), b')') => {
                 open.pop();
                 1
             }
-            (Some(Open::Address(..)), _) => 1,
+            (Some(Open::Address(..)), _) => char_width,
             (_, b'`') => {
                 open.push(Open::Code);
                 1
@@ -362,7 +364,7 @@ pub fn closed_for_now(text: &str) -> String {
                 }
                 width
             }
-            _ => rest.chars().next().map_or(1, char::len_utf8),
+            _ => char_width,
         };
         i += step;
     }
@@ -825,6 +827,23 @@ mod tests {
         assert_eq!(shown("Run `cargo te").text, "Run cargo te");
         assert_eq!(shown("Almost **").text, "Almost ");
         assert_eq!(shown("2 ** 3 is 8").text, "2 ** 3 is 8");
+    }
+
+    #[test]
+    fn letters_outside_ascii_never_split_while_streaming() {
+        let answers = [
+            "A `naïve` guess and **café** ~~déjà~~ vu",
+            "See [le résumé](https://ex.am/plé) — `日本語` *ok* 🎉 `x🎉y`",
+            "`ünïcödé` in code and [ß](ü",
+        ];
+        for answer in answers {
+            for (cut, _) in answer.char_indices().chain([(answer.len(), ' ')]) {
+                let shown = closed_for_now(&answer[..cut]);
+                assert!(!inline(&shown).text.contains('`'), "{shown:?}");
+            }
+        }
+        assert_eq!(closed_for_now("Use `naï"), "Use `naï`");
+        assert_eq!(closed_for_now("[ß](ü"), "ß");
     }
 
     #[test]

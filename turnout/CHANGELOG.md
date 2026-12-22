@@ -5,6 +5,7 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Reopened sessions look as they did.** Steps keep their names instead of showing raw tool output, a turn you stopped reads as stopped (not failed, with no made-up time), and the Cost and Context panels stay. Changed-line counts come from the real diff, so they no longer grow every turn and a file you put back drops out. A retried answer no longer keeps text from the model that failed, step paths are relative to the folder, and text with letters like "ï" inside `code` no longer closes the app while it streams.
 - **A tidier step list.** Every row uses the same columns, the folded "2 steps done" row
   included, so the numbers and words line up. Rows differ only by their mark: a diamond while a
   step runs, a clearer check when it's done and a cross when it failed, all in the same dot glyphs.
