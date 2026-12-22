@@ -391,6 +391,9 @@ impl Workspace {
     ) {
         self.chats.opening = None;
         self.stop_seeking();
+        if self.finding.by_key {
+            self.leave_commands(cx);
+        }
         let Some(key) = resume else {
             if !(self.session.untouched() && self.session.folder == folder) {
                 self.open_chat(folder, None, cx);
@@ -601,7 +604,7 @@ impl Workspace {
         self.steer_view.chat_changed();
         self.preview = None;
         self.commands_hidden = false;
-        self.command_at = None;
+        self.finding.stop();
         self.selection_menu = None;
         self.selection_pointer = None;
         self.over.clear();

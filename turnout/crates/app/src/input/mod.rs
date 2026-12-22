@@ -41,7 +41,6 @@ pub(crate) mod ink {
     pub struct Ink {
         pub ink: Hsla,
         pub faint: Hsla,
-        pub muted: Hsla,
         pub chip: Hsla,
     }
 
@@ -50,7 +49,6 @@ pub(crate) mod ink {
             Self {
                 ink: Palette::text().into(),
                 faint: Palette::faint().into(),
-                muted: Palette::muted().into(),
                 chip: Palette::raised().into(),
             }
         }

@@ -85,6 +85,11 @@ impl Undo {
         self.run = None;
     }
 
+    /// Whether there is a step to undo.
+    pub fn can_undo(&self) -> bool {
+        !self.done.is_empty()
+    }
+
     /// The text to go back to, given the text `now`; `None` with nothing to undo.
     pub fn undo(&mut self, now: Snapshot) -> Option<Snapshot> {
         let back = self.done.pop()?;

@@ -1,6 +1,6 @@
 //! The panel from the keyboard: the list is one stop for Tab, and the arrows move in it.
 
-use gpui::{Context, Keystroke, Window};
+use gpui::{Context, Focusable, Keystroke, Window};
 use turnout_core::domain::sidebar::keys::{self, Go};
 use turnout_core::domain::sidebar::{say, ChatLine, Line, LineId};
 
@@ -52,42 +52,22 @@ impl Workspace {
             cx.notify();
             return true;
         }
-        use gpui::Focusable;
-        let field = self.panel.field.read(cx).focus_handle(cx);
-        if field.is_focused(window) {
-            let go = match key.key.as_str() {
-                "home" | "end" => None,
-                other => go(other),
-            };
-            return match go.filter(|_| plain && self.panel.search.on()) {
-                Some(go) => {
-                    self.step_found(go, cx);
-                    true
-                }
-                None if plain && key.key == "down" => {
-                    self.key_to_list(window, cx);
-                    true
-                }
-                // Up has nowhere to go in one line of text.
-                None => false,
-            };
-        }
-        let undoes = m.secondary(cx) && key.key == "z" && !m.shift && !m.alt;
-        if undoes && (self.panel.list.is_focused(window) || self.panel.undo.is_focused(window)) {
-            self.undo_offered(window, cx);
-            return true;
+        if m.secondary(cx) && key.key == "z" && !m.shift && !m.alt {
+            if self.panel.list.is_focused(window) || self.panel.undo.is_focused(window) {
+                self.undo_offered(window, cx);
+                return true;
+            }
+            // After an archive with the mouse typing is in the message box, which may have
+            // something of its own to undo.
+            let box_ = self.composer.read(cx);
+            if box_.focus_handle(cx).is_focused(window) && !box_.can_undo() {
+                return self.undo_archived(cx);
+            }
         }
         if !self.panel.list.is_focused(window) {
             return false;
         }
         self.key_in_list(key, window, cx)
-    }
-
-    /// The keyboard goes from the search field into the list: to the open chat, or the first line.
-    fn key_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel.pane_mut().at = None;
-        window.focus(&self.panel.list, cx);
-        cx.notify();
     }
 
     /// A key with a row's menu open: all but Esc end here, so none is typed into what is behind
@@ -207,8 +187,7 @@ impl Workspace {
                 };
                 self.show_all(folder, !all, cx);
             }
-            Line::Archived => self.show_archived(false, cx),
-            Line::Matches(_) => self.show_archived(true, cx),
+            Line::Archived => self.show_archived(cx),
         }
     }
 

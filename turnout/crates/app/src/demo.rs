@@ -5,7 +5,7 @@ use gpui::Context;
 use turnout_core::application::{BackTo, Command, EnginePort, HistoryPort, Opened, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
 use turnout_core::domain::session::{Conversation, Pick, Session, SessionRow};
-use turnout_core::domain::sidebar::find::{Finds, Hit};
+use turnout_core::domain::sidebar::find::Hit;
 use turnout_core::domain::steer_menu::Sub;
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
 use turnout_core::infrastructure::engine::now_ms;
@@ -70,15 +70,11 @@ impl HistoryPort for Saved {
         Ok(keys.len())
     }
 
-    fn search(&self, query: &str, limit: usize) -> Finds {
+    fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
         let query = query.to_lowercase();
         let mut rows = self.sessions(limit);
         rows.retain(|r| r.title.to_lowercase().contains(&query));
-        let chats = rows.into_iter().map(|row| Hit { row, said: None });
-        Finds {
-            chats: chats.collect(),
-            archived: Vec::new(),
-        }
+        rows.into_iter().map(|row| Hit { row, said: None }).collect()
     }
 
     fn archived(&self, _: usize) -> Vec<SessionRow> {

@@ -208,9 +208,8 @@ pub struct Workspace {
     pub(crate) steer_view: crate::steer_menu::SteerView,
     /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
     pub(crate) commands_hidden: bool,
-    /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
-    /// typed by its name.
-    pub(crate) command_at: Option<usize>,
+    /// What the command menu finds and where the person is in it.
+    pub(crate) finding: crate::finding::Finding,
     /// Unsent drafts of the sessions that aren't open, a new session's too: switching back
     /// brings its draft back.
     pub(crate) drafts: crate::drafts::Drafts,
@@ -354,7 +353,7 @@ impl Workspace {
             area.set_height(crate::composer::MESSAGE, cx);
             area
         });
-        let panel = crate::panel::Panel::new(window, cx);
+        let panel = crate::panel::Panel::new(cx);
         let me = window.window_handle();
         let weak = cx.entity().downgrade();
         // Arrow keys reach the composer's own bindings before any listener, so the open
@@ -393,16 +392,14 @@ impl Workspace {
                         this.attach_paths(files, cx);
                     }
                     FieldEvent::Changed => {
-                        this.command_at = None;
                         this.selection_menu = None;
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
                         this.steer_typed(&text, cx);
-                        if !text.starts_with('/') {
-                            this.commands_hidden = false;
-                            this.left_commands(&text, cx);
-                        }
-                        if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
+                        this.commands_typed(&text, window, cx);
+                        // A search typed over a form is no answer to it.
+                        let answers = this.picks.as_mut().filter(|_| !this.finding.by_key);
+                        if let (Some(qs), Some(picks)) = (&this.session.questions, answers) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
                             picks.type_other(qs, qi, &text);
                         }
@@ -458,7 +455,7 @@ impl Workspace {
             menu: None,
             steer_view: crate::steer_menu::SteerView::default(),
             commands_hidden: false,
-            command_at: None,
+            finding: crate::finding::Finding::default(),
             drafts: crate::drafts::Drafts::default(),
             title_edit: None,
             tagging: false,
@@ -1534,6 +1531,7 @@ impl Render for Workspace {
             ),
         });
         self.fit_message_box(window.viewport_size().height, t, cx);
+        self.finding.window = window.viewport_size().height;
         let viewport_w = f32::from(window.viewport_size().width);
         let narrow = viewport_w < NARROW;
         let left_open = if narrow {
@@ -1636,7 +1634,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
-            .on_action(cx.listener(Self::find_chats))
             .on_action(cx.listener(Self::escape))
             .on_action(
                 cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),

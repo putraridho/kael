@@ -2,20 +2,15 @@
 //! where the list is scrolled to. Rows have known heights, so only the ones in view are drawn
 //! and a change further up never moves what the person is looking at.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui::{point, px, Context, Focusable, Window};
-use turnout_core::domain::live::ChatId;
+use gpui::{point, px, Context, Window};
 use turnout_core::domain::motion::Pace;
-use turnout_core::domain::session::SessionRow;
-use turnout_core::domain::sidebar::find::{found, found_archived, from_near, Found, Words};
 use turnout_core::domain::sidebar::moves::{blend, Step};
-use turnout_core::domain::sidebar::{arrange, folder, gather, hold, keys, refold, Line, LineId};
+use turnout_core::domain::sidebar::{arrange, folder, gather, hold, keys, refold, Doing, Line, LineId};
 use turnout_core::infrastructure::engine::now_ms;
 
 use super::list::{BOX, TEXT};
-use super::rows::room_for_title;
 use super::tip::width_of;
 use super::{Pane, Spot, View};
 use crate::theme::Type;
@@ -32,10 +27,6 @@ pub(super) const BEYOND: f32 = 240.0;
 /// height. Closed folders stand close together.
 fn measures(line: &Line, over: Option<&Line>, t: Type) -> (f32, f32) {
     let len = |at: f32| f32::from(t.len(at));
-    if matches!(line, Line::Matches(_)) {
-        // On its own it comes under the words that say nothing was found.
-        return (len(if over.is_none() { 60.0 } else { 12.0 }), len(30.0));
-    }
     let first = over.is_none();
     let closed = matches!((over, line), (Some(Line::Folder(_)), Line::Folder(f)) if !f.open);
     let (over, height) = match line {
@@ -44,7 +35,7 @@ fn measures(line: &Line, over: Option<&Line>, t: Type) -> (f32, f32) {
         Line::Chat { tall: true, .. } => (0.0, len(48.0)),
         Line::Chat { .. } => (0.0, len(30.0)),
         Line::More { .. } => (0.0, len(28.0)),
-        Line::Archived | Line::Matches(_) => (len(12.0), len(30.0)),
+        Line::Archived => (len(12.0), len(30.0)),
     };
     (if first { 0.0 } else { over }, height)
 }
@@ -180,8 +171,7 @@ impl Workspace {
         self.keep_panel(cx);
         self.keep_rename(window, cx);
         self.take_changes(cx);
-        self.open_waited(window, cx);
-        self.keyboard_place(window, cx);
+        self.keyboard_place(window);
         let still = crate::theme::still();
         let p = &mut self.panel;
         if still && p.turning.take().is_some() {
@@ -216,17 +206,14 @@ impl Workspace {
         if let Some(chats) = chats {
             p.chats.lay_out(chats, t);
         }
-        if p.view == View::Found && (p.found.laid != Some(t) || p.starts_for != p.width) {
-            p.starts_for = p.width;
-            p.starts = starts(&p.found.lines, &p.words, p.width, t, window);
-        }
-        for pane in [&mut p.found, &mut p.archived] {
-            if pane.due(t) {
-                let lines = settled(&pane.lines);
-                pane.lay_out(lines, t);
-            }
+        if p.archived.due(t) {
+            let lines = settled(&p.archived.lines);
+            p.archived.lay_out(lines, t);
         }
         p.pane_mut().show_wanted();
+        if p.shown && !still && p.turns_a_mark() {
+            self.beat(cx);
+        }
     }
 
     /// Shortens the folder's path to what the box at the foot has room for.
@@ -243,7 +230,7 @@ impl Workspace {
         p.path = (of, folder::shortened(&whole, fits));
     }
 
-    /// Lays the lists out again when a chat, a fold or the search changed.
+    /// Lays the lists out again when a chat or a fold changed.
     fn take_changes(&mut self, cx: &mut Context<Self>) {
         let (live, unsent) = (self.panel_chats(), self.unsent());
         let p = &mut self.panel;
@@ -324,6 +311,10 @@ impl Workspace {
         if open != p.open_at {
             if let Some((id, _)) = &open {
                 p.chats.reveal = Some(id.clone());
+                // The keyboard begins at another chat put on screen, when it next comes here.
+                if !p.keyed && p.open_at.as_ref().is_none_or(|(was, _)| was != id) {
+                    p.chats.at = None;
+                }
             }
             p.open_at = open;
         }
@@ -331,65 +322,17 @@ impl Workspace {
         p.picked.retain(|k| {
             all.iter().any(|c| c.key.as_deref() == Some(k))
                 || p.archived_rows.iter().any(|r| r.key == k)
-                || p.search.said().iter().any(|h| h.row.key == k)
-                || p.search.archived().iter().any(|h| h.row.key == k)
         });
         self.panel.saved_now();
-        self.lay_found(false);
         self.lay_archived();
-    }
-
-    /// The search's list. `anew`: the words changed, or their finds came in, so the first find
-    /// is picked.
-    pub(super) fn lay_found(&mut self, anew: bool) {
-        let p = &mut self.panel;
-        let words = Words::of(p.search.text());
-        // The empty chat on screen has no row, so it isn't found either.
-        let rowless: Vec<ChatId> = p
-            .live
-            .iter()
-            .filter(|c| !p.shelf.has_row(c))
-            .map(|c| c.id)
-            .collect();
-        let chats = p.all.iter().filter(|c| !c.live.is_some_and(|id| rowless.contains(&id)));
-        let hits = found(&words, chats, &p.names, p.search.said());
-        // Nothing yet, but the store is still looking: what shows stays until it has answered.
-        p.held = hits.is_empty() && p.search.waiting();
-        if p.held {
-            return;
-        }
-        let row = |hit: &Found| Line::Chat {
-            chat: hit.chat.clone(),
-            tall: true,
-        };
-        let mut lines: Vec<Line> = hits.iter().map(row).collect();
-        let archived = found_archived(&words, p.search.archived());
-        if !archived.is_empty() {
-            lines.push(Line::Matches(archived.len()));
-        }
-        let hits = hits.into_iter().chain(archived);
-        p.hits = hits.map(|h| (h.chat.id.clone(), h)).collect();
-        p.words = words;
-        let old = p.found.set(lines);
-        p.found.at = if anew {
-            None
-        } else {
-            let at = p.found.at.take();
-            at.and_then(|at| keys::keep(&old, &p.found.lines, &at))
-        }
-        // Not the archived ones on its own: Enter opens a chat, or nothing.
-        .or_else(|| p.found.lines.iter().find(|l| l.chat().is_some()).map(Line::id));
+        self.finds_changed();
     }
 
     pub(super) fn lay_archived(&mut self) {
         let p = &mut self.panel;
-        let rows: Vec<&SessionRow> = if p.only_found {
-            p.search.archived().iter().map(|h| &h.row).collect()
-        } else {
-            p.archived_rows.iter().collect()
-        };
-        let lines: Vec<Line> = rows
-            .into_iter()
+        let lines: Vec<Line> = p
+            .archived_rows
+            .iter()
             .map(|r| {
                 let mut chat = turnout_core::domain::sidebar::ChatLine::saved(r);
                 if let Some(open) = p.all.iter().find(|c| c.id == chat.id) {
@@ -405,10 +348,11 @@ impl Workspace {
 
     /// With the keyboard on the list, there is always a line it is on: the open chat's to begin
     /// with.
-    fn keyboard_place(&mut self, window: &Window, cx: &Context<Self>) {
+    fn keyboard_place(&mut self, window: &Window) {
         let p = &mut self.panel;
+        let was_keyed = p.keyed;
         p.keyed = p.list.is_focused(window) && window.last_input_was_keyboard();
-        p.searching = p.field.read(cx).focus_handle(cx).is_focused(window);
+        let came = p.keyed && !was_keyed;
         p.on_undo = p.undo.is_focused(window);
         p.bar_held = window.is_window_hovered()
             && p.foot.bounds().contains(&window.mouse_position());
@@ -421,7 +365,7 @@ impl Workspace {
         let pane = p.pane_mut();
         if pane.at.is_some() {
             // What the panel says at its foot must not cover the line the keyboard is on.
-            if shrank {
+            if shrank || came {
                 pane.reveal.clone_from(&pane.at);
             }
             return;
@@ -444,6 +388,13 @@ impl Workspace {
 }
 
 impl super::Panel {
+    /// Whether the mark of a running chat, which turns, is in view.
+    fn turns_a_mark(&self) -> bool {
+        let pane = self.pane();
+        let runs = |s: &&Spot| s.line.chat().is_some_and(|c| c.doing == Doing::Running);
+        pane.spots.iter().filter(runs).any(|s| pane.near(s))
+    }
+
     /// Looks again once the pointer has rested on the list, for the layout that waits for it.
     fn wait(&mut self, cx: &mut Context<Workspace>) {
         if self.waits.is_some() {
@@ -465,31 +416,6 @@ impl super::Panel {
     }
 }
 
-/// The titles whose found word would be cut off, starting near that word instead.
-fn starts(
-    lines: &[Line],
-    words: &Words,
-    width: f32,
-    t: Type,
-    window: &Window,
-) -> HashMap<LineId, String> {
-    let mut starts = HashMap::new();
-    for chat in lines.iter().filter_map(Line::chat) {
-        let marks = words.marks(&chat.title);
-        let Some(first) = marks.first() else {
-            continue;
-        };
-        let room = room_for_title(chat, width, t);
-        let wide = |s: &str| width_of(&s.to_owned().into(), t.body(), window);
-        // With room for the dots that end it when more follows.
-        let fits = |s: &str| wide(s) + wide("\u{2026}") <= room;
-        if wide(&chat.title) > room && !fits(&chat.title[..first.end]) {
-            starts.insert(chat.id.clone(), from_near(&chat.title, first, fits));
-        }
-    }
-    starts
-}
-
 fn settled(lines: &[Line]) -> Vec<(Line, Step, f32)> {
     lines
         .iter()
@@ -508,6 +434,7 @@ fn ids(lines: &[Line]) -> Vec<(LineId, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turnout_core::domain::session::SessionRow;
     use turnout_core::domain::sidebar::ChatLine;
 
     fn lines(n: std::ops::Range<usize>) -> Vec<(Line, Step, f32)> {

@@ -80,8 +80,6 @@ pub enum Line {
     },
     /// Opens the archived chats.
     Archived,
-    /// Under what a search found: so many archived chats match too.
-    Matches(usize),
 }
 
 impl Line {
@@ -92,7 +90,7 @@ impl Line {
             Line::Folder(f) => LineId::Folder(f.path.clone()),
             Line::Chat { chat, .. } => chat.id.clone(),
             Line::More { folder, .. } => LineId::More(folder.clone()),
-            Line::Archived | Line::Matches(_) => LineId::Archived,
+            Line::Archived => LineId::Archived,
         }
     }
 
@@ -289,7 +287,6 @@ mod tests {
                     if *all { "-".into() } else { format!("+{hidden}") }
                 }
                 Line::Archived => "archived".into(),
-                Line::Matches(n) => format!("{n} archived"),
             })
             .collect()
     }

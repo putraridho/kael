@@ -358,11 +358,14 @@ impl Moving {
     /// The clock for something that loops, drawn this frame; `None` with motion reduced, when it
     /// stands still.
     pub(crate) fn looping(&mut self) -> Option<u64> {
-        if crate::theme::still() {
-            return None;
-        }
-        self.loops = true;
-        Some(self.now())
+        let now = self.loop_clock();
+        self.loops |= now.is_some();
+        now
+    }
+
+    /// That clock alone, for a place that asks for its next beat itself.
+    pub(crate) fn loop_clock(&self) -> Option<u64> {
+        (!crate::theme::still()).then(|| self.now())
     }
 
     /// Whether something drawn since the last call loops: draw it again a beat later.

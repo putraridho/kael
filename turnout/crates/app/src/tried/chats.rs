@@ -111,21 +111,3 @@ fn what_an_engine_says_goes_to_its_own_chat() -> Result<()> {
     assert_eq!(last(&w)?.as_deref(), Some("for the first, behind"));
     Ok(())
 }
-
-#[test]
-fn a_find_opens_at_its_turn_though_that_was_not_read_yet() -> Result<()> {
-    let w = Tried::with(vec![chat("Long", "/w/repo", 5, turns(200, "an answer"))])?;
-    w.keys("ctrl-f")?;
-    w.types("37");
-    w.pass(300);
-    w.keys("enter")?;
-    w.pass(300);
-    assert_eq!(w.on_screen()?, "Long");
-    let top = w.look(|w, _, _| w.scroll.at_top().map(|(key, _)| key.turn))?;
-    assert!(top.is_some_and(|turn| (30..=37).contains(&turn)), "{top:?}");
-    w.keys("end")?;
-    w.pass(300);
-    let top = w.look(|w, _, _| w.scroll.at_top().map(|(key, _)| key.turn))?;
-    assert!(top.is_some_and(|turn| turn > 180), "{top:?}");
-    Ok(())
-}

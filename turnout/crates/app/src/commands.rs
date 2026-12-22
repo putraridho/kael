@@ -1,5 +1,6 @@
-//! The command menu: "/" in the composer, or ⌘K. Most entries Turnout does itself; Compact,
-//! Commit and Pull request run a turn.
+//! The command menu: "/" in the composer, or ⌘K, which also finds any chat (see
+//! [`crate::finding`]). Most entries Turnout does itself; Compact, Commit and Pull request run a
+//! turn.
 
 use std::path::{Path, PathBuf};
 
@@ -7,192 +8,188 @@ use gpui::prelude::*;
 use gpui::Focusable;
 use gpui::{anchored, deferred, div, px, Anchor, ClipboardItem, Context, FontWeight, Window};
 use turnout_core::application::Canned;
-use turnout_core::domain::palette::{by_name, matching, Action, Entry, Group};
+use turnout_core::domain::palette::{by_name, matching, Action, Entry};
 use turnout_core::domain::session::SessionMark;
+use turnout_core::domain::sidebar::find::{By, Found};
 
+use crate::finding::RowId;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{cmd, kbd, menu_label};
 use crate::window::{Centre, Workspace};
 
-enum PaletteItem {
+/// A row of the menu.
+#[derive(Clone, Copy)]
+enum Item<'a> {
     Command(Entry),
-    Session {
-        key: String,
-        folder: String,
-        title: String,
-        hint: String,
-    },
+    Chat(&'a Found),
+}
+
+impl Item<'_> {
+    fn id(self) -> RowId {
+        match self {
+            Item::Command(entry) => RowId::Command(entry.action),
+            Item::Chat(found) => RowId::Chat(found.chat.id.clone()),
+        }
+    }
+
+    /// The heading it stands under.
+    fn heading(self) -> &'static str {
+        match self {
+            Item::Command(entry) => entry.group.label(),
+            Item::Chat(_) => "Chats",
+        }
+    }
 }
 
 impl Workspace {
     /// The entries the composer's text asks for, and the words after the command; `None` while
-    /// the menu is shut.
+    /// the menu is shut. Over a card only its key opens it: a "/" typed there answers the card.
     pub(crate) fn commands(&self, cx: &Context<Self>) -> Option<(Vec<Entry>, String)> {
-        if self.commands_hidden
-            || self.centre != Centre::Conversation
-            || self.session.approval.is_some()
-            || self.session.questions.is_some()
-        {
+        let card = self.session.approval.is_some() || self.session.questions.is_some();
+        let by_key = self.finding.by_key;
+        if self.commands_hidden || self.centre != Centre::Conversation || (card && !by_key) {
             return None;
         }
-        let text = self.composer.read(cx).text();
-        matching(text).map(|(found, arg)| (found, arg.to_owned()))
+        let (mut found, arg) = matching(self.composer.read(cx).text())?;
+        found.retain(|entry| !by_key || entry.means(arg));
+        Some((found, arg.to_owned()))
     }
 
-    fn palette_items(&self, cx: &Context<Self>) -> Option<(Vec<PaletteItem>, String)> {
+    /// The rows of the menu: the commands, then the chats.
+    fn menu_rows(&self, cx: &Context<Self>) -> Option<(Vec<Item<'_>>, String)> {
         let (found, arg) = self.commands(cx)?;
-        let raw = self.composer.read(cx).text();
-        let query = raw
-            .trim()
-            .strip_prefix('/')
-            .unwrap_or("")
-            .trim()
-            .to_lowercase();
-        let tag_query = query.trim_start_matches('#');
-        let mut items: Vec<PaletteItem> = found.into_iter().map(PaletteItem::Command).collect();
-        let open_key = self.session.key.as_ref();
-        let limit = if query.is_empty() { 5 } else { 8 };
-        for s in self
-            .saved
-            .iter()
-            .filter(|s| Some(&s.key) != open_key)
-            .filter(|s| {
-                query.is_empty()
-                    || s.title.to_lowercase().contains(&query)
-                    || s.folder.to_lowercase().contains(&query)
-                    || (!tag_query.is_empty()
-                        && s.tags
-                            .iter()
-                            .any(|t| t.to_lowercase().contains(tag_query)))
-            })
-            .take(limit)
-        {
-            let folder_label = Path::new(&s.folder)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&s.folder)
-                .to_owned();
-            items.push(PaletteItem::Session {
-                key: s.key.clone(),
-                folder: s.folder.clone(),
-                title: s.title.clone(),
-                hint: folder_label,
-            });
-        }
-        Some((items, arg))
+        let chats = self.finding.chats.iter().map(Item::Chat);
+        Some((found.into_iter().map(Item::Command).chain(chats).collect(), arg))
     }
 
-    /// ⌘K: starts a command or session search in the composer. A draft there is put aside and
-    /// comes back when the menu shuts or its command has run; a "/" already typed just shows
-    /// the menu again.
+    /// Whether the menu has no row.
+    pub(crate) fn menu_empty(&self, cx: &Context<Self>) -> bool {
+        self.menu_rows(cx).is_none_or(|(items, _)| items.is_empty())
+    }
+
+    /// ⌘K: starts a command or a search for a chat in the composer. A draft there is put aside
+    /// and comes back when the menu shuts or its command has run; a "/" just typed goes on as
+    /// the search.
     pub(crate) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome {
+            return;
+        }
         self.centre = Centre::Conversation;
-        self.commands_hidden = false;
-        self.composer.update(cx, |a, cx| {
-            if !a.text().starts_with('/') {
-                a.set_aside("/", cx);
-            }
-        });
+        self.menu = None;
+        self.preview = None;
         let area = self.composer.read(cx).focus_handle(cx);
         window.focus(&area, cx);
-        cx.notify();
+        if self.commands(cx).is_none() {
+            self.composer.update(cx, |a, cx| a.set_aside("/", cx));
+        }
+        self.commands_hidden = false;
+        self.finding.by_key = true;
+        self.find_chats(window, cx);
     }
 
     /// Esc or a click elsewhere: shuts the command menu, and puts back the draft ⌘K set aside.
     pub(crate) fn close_commands(&mut self, cx: &mut Context<Self>) {
-        self.composer.update(cx, |a, cx| {
-            a.bring_back(cx);
-        });
-        self.commands_hidden = true;
+        self.leave_commands(cx);
         cx.notify();
     }
 
-    /// The composer's text stopped being a command: with the "/" deleted the draft ⌘K set aside
-    /// comes back; with other words in its place, those are the draft now.
-    pub(crate) fn left_commands(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.composer.update(cx, |a, cx| {
-            if text.is_empty() {
-                a.bring_back(cx);
-            } else {
-                a.drop_aside();
-            }
-        });
+    /// The menu is done with: the draft ⌘K set aside comes back. One that starts with "/" doesn't
+    /// open it again.
+    pub(crate) fn leave_commands(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |a, cx| a.bring_back(cx));
+        self.commands_hidden = self.composer.read(cx).text().starts_with('/');
+        self.finding.stop();
     }
 
-    /// After a command from the menu ran: the draft ⌘K set aside comes back.
-    fn bring_back_draft(&mut self, cx: &mut Context<Self>) {
-        self.composer.update(cx, |a, cx| {
-            a.bring_back(cx);
-        });
+    /// The composer's text is `text` now. With all of it deleted, the "/" too, the draft ⌘K set
+    /// aside comes back; other words in its place are what is searched for next.
+    pub(crate) fn commands_typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !text.starts_with('/') {
+            if self.finding.by_key && !text.is_empty() {
+                let text = format!("/{text}");
+                self.composer.update(cx, |a, cx| a.set_text(&text, cx));
+                return;
+            }
+            self.leave_commands(cx);
+        }
+        self.find_chats(window, cx);
     }
 
     /// The highlighted row of `items`: the one picked with the arrows, else the command typed
-    /// by its name; `None` while neither, when Enter runs nothing.
-    fn highlighted(&self, items: &[PaletteItem], cx: &Context<Self>) -> Option<usize> {
-        if let Some(at) = self.command_at {
-            return (!items.is_empty()).then(|| at.min(items.len() - 1));
+    /// by its name, else, once ⌘K opened the menu and what is typed is no command, the first
+    /// chat. `None` with none of them, when Enter runs nothing.
+    fn highlighted(&self, items: &[Item], cx: &Context<Self>) -> Option<usize> {
+        let at = |id: &RowId| items.iter().position(|i| i.id() == *id);
+        if let Some(picked) = self.finding.picked.as_ref().and_then(at) {
+            return Some(picked);
         }
-        let named = by_name(self.composer.read(cx).text())?;
-        items
-            .iter()
-            .position(|i| matches!(i, PaletteItem::Command(e) if e.action == named.action))
+        let named = by_name(self.composer.read(cx).text());
+        if let Some(named) = named.and_then(|e| at(&RowId::Command(e.action))) {
+            return Some(named);
+        }
+        let search = self.finding.by_key && self.finding.search.on();
+        (search && matches!(items.first(), Some(Item::Chat(_)))).then_some(0)
     }
 
-    /// Moves the highlight up or down, wrapping; from no highlight, Down takes the first row
-    /// and Up the last.
+    /// Moves the highlight up or down, wrapping, and brings it into view; from no highlight,
+    /// Down takes the first row and Up the last.
     pub(crate) fn command_step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some((found, _)) = self.palette_items(cx) else {
+        let Some((items, _)) = self.menu_rows(cx) else {
             return;
         };
-        if found.is_empty() {
-            return;
-        }
-        let n = found.len() as isize;
-        let at = match self.highlighted(&found, cx) {
+        let n = items.len() as isize;
+        let at = match self.highlighted(&items, cx) {
+            _ if n == 0 => return,
             Some(at) => (at as isize + by).rem_euclid(n),
             None if by < 0 => n - 1,
             None => 0,
         };
-        self.command_at = Some(usize::try_from(at).unwrap_or(0));
+        let at = usize::try_from(at).unwrap_or(0);
+        // Its place among what the list holds: a heading stands over the first of each group.
+        let headed = |i: usize| i == 0 || items[i].heading() != items[i - 1].heading();
+        let headings = (0..=at).filter(|i| headed(*i)).count();
+        let place = at + headings;
+        let with_heading = headed(at) && (by < 0 || at == 0);
+        self.finding.scroll.scroll_to_item(place - usize::from(with_heading));
+        self.finding.picked = items.get(at).map(|i| i.id());
         cx.notify();
     }
 
-    /// Enter with the menu open: runs the highlighted entry. False when nothing matches, so the
-    /// text goes as a message; true with matches but none highlighted, so a word that only
-    /// matches a label (like "changes" in "Commit the changes") runs nothing and isn't sent.
+    /// Enter with the menu open: runs the highlighted row. False when the text goes as a message
+    /// instead: a "/" typed by hand that is no command and in no chat's name. True with matches
+    /// but none highlighted, so a word that only matches a label (like "changes" in "Commit the
+    /// changes") runs nothing and isn't sent, and always once ⌘K opened the menu.
     pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((found, arg)) = self.palette_items(cx) else {
+        let Some((items, arg)) = self.menu_rows(cx) else {
             return false;
         };
-        if found.is_empty() {
-            return false;
-        }
-        let Some(item) = self.highlighted(&found, cx).and_then(|at| found.get(at)) else {
-            return true;
-        };
-        match item {
-            PaletteItem::Command(entry) => self.run_command(entry.action, arg, window, cx),
-            PaletteItem::Session { folder, key, .. } => {
-                self.open_palette_session(folder.clone(), key.clone(), window, cx);
+        match self.highlighted(&items, cx).and_then(|at| items.get(at).copied()) {
+            Some(Item::Command(entry)) => self.run_command(entry.action, arg, window, cx),
+            Some(Item::Chat(found)) => {
+                let found = found.clone();
+                self.press_found(&found, window, cx);
             }
+            None if self.finding.by_key => {
+                if items.is_empty() {
+                    self.open_when_found();
+                }
+            }
+            None => return !sends(&items),
         }
         true
     }
 
-    fn open_palette_session(
-        &mut self,
-        folder: String,
-        key: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.composer.update(cx, |a, cx| {
-            a.take(window, cx);
-        });
-        self.bring_back_draft(cx);
-        self.command_at = None;
-        self.back_unless_found(|c| c.key.as_deref() == Some(&key), cx);
-        self.open(folder, Some(key), cx);
+    /// The titles of the chats the menu shows, the highlighted one after "> ".
+    #[cfg(test)]
+    pub(crate) fn menu_chats(&self, cx: &Context<Self>) -> Option<Vec<String>> {
+        let (items, _) = self.menu_rows(cx)?;
+        let at = self.highlighted(&items, cx);
+        let title = |(i, item): (usize, &Item)| match item {
+            Item::Command(_) => None,
+            Item::Chat(f) if at == Some(i) => Some(format!("> {}", f.chat.title)),
+            Item::Chat(f) => Some(f.chat.title.clone()),
+        };
+        Some(items.iter().enumerate().filter_map(title).collect())
     }
 
     fn run_command(
@@ -202,19 +199,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if action == Action::Rename && arg.is_empty() {
-            self.composer.update(cx, |a, cx| {
-                a.take(window, cx);
-            });
-            self.bring_back_draft(cx);
-            self.start_rename(window, cx);
-            return;
-        }
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
-        self.bring_back_draft(cx);
-        self.command_at = None;
+        self.leave_commands(cx);
+        if action == Action::Rename && arg.is_empty() {
+            self.start_rename(window, cx);
+            return;
+        }
         self.notice = None;
         match action {
             Action::Context => {
@@ -363,8 +355,12 @@ impl Workspace {
 
     /// The menu over the composer, or nothing while it's shut.
     pub(crate) fn command_menu(&self, t: Type, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (found, _) = self.palette_items(cx)?;
-        let at = self.highlighted(&found, cx);
+        let (items, _) = self.menu_rows(cx)?;
+        let at = self.highlighted(&items, cx);
+        let (by_key, waiting) = (self.finding.by_key, self.finding.search.waiting());
+        // Under the window's edge, with the message box it is typed in still in sight.
+        let room = (self.finding.window - t.len(180.0) - px(18.0)).max(t.len(120.0));
+        let tall = t.len(440.0).min(room);
         let head = div()
             .flex()
             .items_center()
@@ -385,7 +381,7 @@ impl Workspace {
                     .flex_1()
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("Type to filter commands or chats"),
+                    .child("Type a command, or any words from a chat"),
             )
             .child(
                 div()
@@ -400,28 +396,35 @@ impl Workspace {
             .id("command-list")
             .flex()
             .flex_col()
-            .max_h(t.len(440.0))
+            // As tall whatever it holds, so no row moves while more are found; small with nothing.
+            .when(!items.is_empty() || (by_key && !self.finding.none), |d| d.h(tall))
             .overflow_y_scroll()
+            .track_scroll(&self.finding.scroll)
             .p(t.len(4.0));
-        if found.is_empty() {
+        if items.is_empty() {
+            let says = match (waiting, by_key) {
+                (true, true) => "Looking through your chats\u{2026}",
+                (true, false) => "Looking through your chats. Enter sends it as a message.",
+                (false, true) => "No matching command or chat.",
+                (false, false) => "No matching command or chat. Enter sends it as a message.",
+            };
             list = list.child(
                 div()
                     .px(t.len(8.0))
                     .py(t.len(10.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child("No matching command or chat. Enter sends it as a message."),
+                    .child(says),
             );
         }
-        let mut group: Option<Group> = None;
-        let mut sessions_headed = false;
-        for (i, item) in found.iter().enumerate() {
+        let mut heading = "";
+        for (i, item) in items.iter().enumerate() {
+            if item.heading() != heading {
+                heading = item.heading();
+                list = list.child(menu_label(heading, t));
+            }
             match item {
-                PaletteItem::Command(e) => {
-                    if group != Some(e.group) {
-                        group = Some(e.group);
-                        list = list.child(menu_label(e.group.label(), t));
-                    }
+                Item::Command(e) => {
                     let mut words = div()
                         .flex()
                         .flex_1()
@@ -474,58 +477,23 @@ impl Workspace {
                             ),
                     );
                 }
-                PaletteItem::Session {
-                    key,
-                    folder,
-                    title,
-                    hint,
-                } => {
-                    if !sessions_headed {
-                        sessions_headed = true;
-                        list = list.child(menu_label("Chats", t));
-                    }
-                    let (folder_click, key_click) = (folder.clone(), key.clone());
-                    list = list.child(
-                        div()
-                            .id(("command-session", i))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(t.len(12.0))
-                            .h(t.len(30.0))
-                            .px(t.len(8.0))
-                            .rounded(Radius::ROW)
-                            .cursor_pointer()
-                            .when(at == Some(i), |d| d.bg(Palette::hover()))
-                            .hover(|d| d.bg(Palette::hover()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_palette_session(
-                                    folder_click.clone(),
-                                    key_click.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(t.body())
-                                    .text_color(Palette::text())
-                                    .child(title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(t.small())
-                                    .text_color(Palette::muted())
-                                    .child(hint.clone()),
-                            ),
-                    );
+                Item::Chat(found) => {
+                    list = list.child(self.found_row(i, found, at == Some(i), t, cx));
                 }
             }
         }
+        // Nothing is highlighted: Enter waits for a pick, so say how to pick.
+        let picks = !items.is_empty() && at.is_none();
+        let does = match at.and_then(|at| items.get(at)) {
+            Some(Item::Chat(found)) if found.said.is_some() => "Enter opens the chat at these words.",
+            Some(Item::Chat(_)) => "Enter opens the chat.",
+            None if picks && !by_key && sends(&items) => {
+                "Enter sends it as a message. Pick a chat with"
+            }
+            None if picks => "Enter runs a command typed by its name. Pick another with",
+            None => "",
+            _ => "Compact, commit and pull request ask the AI.",
+        };
         let foot = div()
             .flex()
             .items_center()
@@ -536,29 +504,13 @@ impl Workspace {
             .border_color(Palette::line())
             .text_size(t.small())
             .text_color(Palette::muted())
-            .when(!found.is_empty() && at.is_none(), |d| {
-                // Nothing typed by name: Enter waits for a pick, so say how to pick.
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child("Enter runs a command typed by its name. Pick another with"),
-                )
-                .child(kbd("↑", t))
-                .child(kbd("↓", t))
-            })
-            .when(found.is_empty() || at.is_some(), |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child("Compact, commit and pull request ask the AI. The rest runs here."),
-                )
-                .child(div().flex_none().child("Also opens with"))
-                .child(kbd(cmd(), t))
-                .child(kbd("K", t))
+            .child(div().flex_1().min_w_0().truncate().child(does))
+            .map(|d| match picks {
+                true => d.child(kbd("↑", t)).child(kbd("↓", t)),
+                false => d
+                    .child(div().flex_none().child("Also opens with"))
+                    .child(kbd(cmd(), t))
+                    .child(kbd("K", t)),
             });
         let panel = div()
             .flex()
@@ -585,6 +537,12 @@ impl Workspace {
             .with_priority(1),
         )
     }
+}
+
+/// Whether Enter sends what was typed by hand after a "/", with these rows under it and none of
+/// them highlighted: chats that only have it said in them don't keep it from being a message.
+fn sends(items: &[Item]) -> bool {
+    items.iter().all(|i| matches!(i, Item::Chat(found) if found.by == By::Said))
 }
 
 /// What the session's turns spent, as `/cost` says it. Turns with no token counts (their

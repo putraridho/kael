@@ -169,17 +169,6 @@ pub fn need_you(n: usize) -> String {
     }
 }
 
-/// Under what a search found: "1 match in Archived".
-pub fn matches(n: usize) -> String {
-    format!("{} in Archived", found(n))
-}
-
-/// Over the archived chats a search found: "1 match".
-pub fn found(n: usize) -> String {
-    let noun = if n == 1 { "match" } else { "matches" };
-    format!("{n} {noun}")
-}
-
 /// How long ago, in as few letters as it takes: "now", "5m", "3h", "2d", "5mo", "1y".
 pub fn age(ms: u64) -> String {
     let s = ms / 1000;
@@ -283,7 +272,5 @@ mod tests {
         let days = |n: u64| age(n * 86_400_000);
         assert_eq!([days(30), days(31), days(173), days(223)], ["30d", "1mo", "5mo", "7mo"]);
         assert_eq!([days(364), days(365), days(800)], ["11mo", "1y", "2y"]);
-        assert_eq!(matches(1), "1 match in Archived");
-        assert_eq!(matches(3), "3 matches in Archived");
     }
 }

@@ -106,7 +106,7 @@ fn a_menu_left_open_is_shut_by_a_switch_and_its_picks_stay_in_their_chat() -> Re
     assert_eq!(w.on_screen()?, "Two");
     assert!(!menu_open(&w)?);
     w.keys("down enter")?;
-    let both = |w: &Tried| -> Result<_> { Ok((mode(w)?, w.typed()?.0)) };
+    let both = |w: &Tried| -> Result<_> { Ok((mode(w)?, w.typed()?)) };
     assert_eq!(both(&w)?, (Mode::Plan, String::new()), "the keys pick nothing");
     picks(&w, Mode::Auto)?;
     opens(&w)?;
@@ -231,9 +231,8 @@ fn enter_held_on_a_row_of_the_panel_sends_nothing_in_the_chat_it_opens() -> Resu
     let w = two()?;
     w.types("not yet");
     w.click(w.row("Two")?);
-    w.keys("ctrl-f")?;
-    w.types("one");
-    w.pass(300);
+    w.to_list()?;
+    w.keys("up")?;
     down(&w, "enter")?;
     assert_eq!(w.on_screen()?, "One");
     w.look(|w, window, cx| {
@@ -243,7 +242,7 @@ fn enter_held_on_a_row_of_the_panel_sends_nothing_in_the_chat_it_opens() -> Resu
     for _ in 0..3 {
         down(&w, "enter")?;
     }
-    assert_eq!(w.typed()?.0, "not yet");
+    assert_eq!(w.typed()?, "not yet");
     assert_eq!(w.look(|w, _, _| w.session.turns.iter().count())?, 1);
     Ok(())
 }
@@ -387,35 +386,30 @@ fn a_key_held_elsewhere_does_not_go_on_in_the_message_box() -> Result<()> {
     let one = w.newest_engine();
     w.says(one, Update::Ready { came: Vec::new(), context: None });
     w.types("not yet");
-    // The chat on screen, found by the search or gone to in the list, and its title renamed.
+    // The chat on screen, gone to in the list, and its title renamed.
     let renames = |w: &Tried| w.look(|w, window, cx| w.start_rename(window, cx));
-    for from in ["search", "list", "title"] {
+    for from in ["list", "title"] {
         match from {
-            "search" => {
-                w.keys("ctrl-f")?;
-                w.types("one");
-                w.pass(300);
-            }
-            "list" => w.keys("ctrl-f escape down")?,
+            "list" => w.to_list()?,
             _ => renames(&w)?,
         }
         w.settle();
         assert_ne!(w.keyboard_on()?, "message", "{from}");
         held(&w, "enter")?;
         assert_eq!(w.on_screen()?, "One");
-        assert_eq!((w.keyboard_on()?, w.typed()?.0.as_str()), ("message", "not yet"), "{from}");
+        assert_eq!((w.keyboard_on()?, w.typed()?.as_str()), ("message", "not yet"), "{from}");
         assert!(!busy(&w)?, "{from}");
     }
     w.keys("enter")?;
     assert!(busy(&w)?, "pressed again, it sends");
 
-    for from in ["ctrl-f", "ctrl-f down", "title"] {
-        if from == "title" {
-            renames(&w)?;
-            w.settle();
-        } else {
-            w.keys(from)?;
+    for from in ["ctrl-k", "list", "title"] {
+        match from {
+            "ctrl-k" => w.keys(from)?,
+            "list" => w.to_list()?,
+            _ => renames(&w)?,
         }
+        w.settle();
         held(&w, "escape")?;
         assert_eq!((stops(&w, one), w.keyboard_on()?), (0, "message"), "{from}");
     }
@@ -427,7 +421,8 @@ fn a_key_held_elsewhere_does_not_go_on_in_the_message_box() -> Result<()> {
 #[test]
 fn enter_held_on_keep_opens_nothing_in_the_list() -> Result<()> {
     let w = two()?;
-    w.keys("ctrl-f down down delete")?;
+    w.to_list()?;
+    w.keys("down delete")?;
     assert_eq!(w.keyboard_on()?, "keep");
     held(&w, "enter")?;
     assert_eq!((w.on_screen()?.as_str(), w.keyboard_on()?), ("One", "list"));

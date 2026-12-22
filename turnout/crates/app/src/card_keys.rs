@@ -100,7 +100,8 @@ impl Workspace {
             return false;
         }
         // The card is behind the open menu then.
-        if self.steering().is_some() || self.steer_view.repeats(e) {
+        let behind = self.steering().is_some() || self.commands(cx).is_some();
+        if behind || self.steer_view.repeats(e) {
             return true;
         }
         if self.session.approval.is_some() {

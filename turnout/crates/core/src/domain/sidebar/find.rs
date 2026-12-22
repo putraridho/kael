@@ -1,6 +1,7 @@
 //! Finding a chat: by its title, its folder and its tags at once, and by what was said in it once
 //! the store has looked.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -57,7 +58,7 @@ fn bare(word: &str) -> &str {
     }
 }
 
-/// What is typed in the search field, as words that all have to be there.
+/// What is searched for, as words that all have to be there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words(Vec<String>);
 
@@ -72,49 +73,6 @@ impl Words {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-
-    /// The stretches of `text` that are one of the words, in order and apart, to mark them.
-    pub fn marks(&self, text: &str) -> Vec<Range<usize>> {
-        let chars: Vec<(usize, char)> = text.char_indices().map(|(i, c)| (i, plain(c))).collect();
-        let mut hit = vec![false; chars.len()];
-        for word in &self.0 {
-            let word: Vec<char> = word.chars().collect();
-            if word.is_empty() {
-                continue;
-            }
-            for (at, stretch) in chars.windows(word.len()).enumerate() {
-                if stretch.iter().map(|(_, c)| *c).eq(word.iter().copied()) {
-                    hit[at..at + word.len()].fill(true);
-                }
-            }
-        }
-        let mut marks: Vec<Range<usize>> = Vec::new();
-        for (i, (start, _)) in chars.iter().enumerate().filter(|(i, _)| hit[*i]) {
-            let end = chars.get(i + 1).map_or(text.len(), |(next, _)| *next);
-            match marks.last_mut() {
-                Some(m) if m.end == *start => m.end = end,
-                _ => marks.push(*start..end),
-            }
-        }
-        marks
-    }
-}
-
-/// `text` for a line too short to show the find at `mark` from its start: from the first word on
-/// from which the find `fits`, or, when none does, from the find itself.
-pub fn from_near(text: &str, mark: &Range<usize>, fits: impl Fn(&str) -> bool) -> String {
-    let words = text.char_indices().filter(|(i, c)| {
-        let after_space = text[..*i].chars().next_back().is_some_and(char::is_whitespace);
-        after_space && !c.is_whitespace() && *i <= mark.start
-    });
-    let mut last = format!("\u{2026}{}", &text[mark.start..]);
-    for (i, _) in words {
-        if fits(&format!("\u{2026}{}", &text[i..mark.end])) {
-            last = format!("\u{2026}{}", &text[i..]);
-            break;
-        }
-    }
-    last
 }
 
 /// What in a chat answers the search.
@@ -149,14 +107,6 @@ pub struct Hit {
     pub said: Option<Said>,
 }
 
-/// What the store found for a search.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Finds {
-    pub chats: Vec<Hit>,
-    /// The archived chats that answer too, which the list leaves out.
-    pub archived: Vec<Hit>,
-}
-
 /// A chat found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -170,86 +120,80 @@ pub struct Found {
     pub said: Option<Said>,
 }
 
-/// The chats that answer `words`, best first: by title, then by folder or tag, the newest first
-/// in each, then those among `said`, the store's own finds.
+/// The chats that answer `words`, best first: by title, then by folder or tag, then those of
+/// `said`, the store's own finds; the newest first in each. The one on screen is not among them.
 pub fn found<'a>(
     words: &Words,
-    chats: impl IntoIterator<Item = &'a ChatLine> + Clone,
+    chats: impl IntoIterator<Item = &'a ChatLine>,
     names: &HashMap<String, Label>,
     said: &[Hit],
 ) -> Vec<Found> {
     if words.is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<Found> = chats
-        .clone()
+    let hits: HashMap<&str, &Hit> = said.iter().map(|h| (h.row.key.as_str(), h)).collect();
+    let mut chats: Vec<Cow<ChatLine>> = chats.into_iter().map(Cow::Borrowed).collect();
+    let known: HashSet<String> = chats.iter().filter_map(|c| c.key.clone()).collect();
+    let more = said.iter().filter(|h| !known.contains(&h.row.key));
+    chats.extend(more.map(|h| Cow::Owned(ChatLine::saved(&h.row))));
+    let answers = |chat: &ChatLine| {
+        if let Some((by, tag)) = named(words, chat, names) {
+            return Some((by, tag, None));
+        }
+        let hit = hits.get(chat.key.as_deref()?)?;
+        Some((By::Said, None, hit.said.clone()))
+    };
+    let mut all: Vec<Found> = chats
         .into_iter()
+        .filter(|c| !c.open)
         .filter_map(|chat| {
-            let title = folded(&chat.title);
-            let found = |by, tag| Found {
-                chat: chat.clone(),
+            let (by, tag, said) = answers(&chat)?;
+            Some(Found {
+                chat: chat.into_owned(),
                 by,
                 tag,
-                said: None,
-            };
-            if words.0.iter().all(|w| title.contains(w.as_str())) {
-                return Some(found(By::Title, None));
-            }
-            let folder = folded(&names.get(&chat.folder).map(Label::full).unwrap_or_default());
-            // Every word has to be somewhere, the ones in neither name in a tag.
-            let mut tagged = None;
-            for word in &words.0 {
-                if title.contains(word.as_str()) || folder.contains(word.as_str()) {
-                    continue;
-                }
-                let tag = chat.tags.iter().find(|t| folded(t).contains(word.as_str()))?;
-                tagged = tagged.or_else(|| Some(tag.clone()));
-            }
-            Some(found(By::Folder, tagged))
+                said,
+            })
         })
         .collect();
-    let have: HashSet<&str> = hits.iter().filter_map(|h| h.chat.key.as_deref()).collect();
-    let known: HashMap<&str, &ChatLine> = chats
-        .into_iter()
-        .filter_map(|c| Some((c.key.as_deref()?, c)))
-        .collect();
-    let more: Vec<Found> = said
-        .iter()
-        .filter(|hit| !have.contains(hit.row.key.as_str()))
-        .map(|hit| Found {
-            chat: known
-                .get(hit.row.key.as_str())
-                .map_or_else(|| ChatLine::saved(&hit.row), |c| (*c).clone()),
-            by: By::Said,
-            tag: None,
-            said: hit.said.clone(),
-        })
-        .collect();
-    hits.extend(more);
-    hits.sort_by_key(|h| (h.by, Reverse(h.chat.when_ms)));
-    hits
+    all.sort_by_key(|f| (f.by, Reverse(f.chat.when_ms)));
+    all
 }
 
-/// The archived chats among `hits`, the store's finds, as [`found`] has the others: by title when
-/// that answers `words`, else by what was said.
-pub fn found_archived(words: &Words, hits: &[Hit]) -> Vec<Found> {
-    let by_title = |chat: &ChatLine| {
-        let title = folded(&chat.title);
-        words.0.iter().all(|w| title.contains(w.as_str()))
-    };
-    let found = |hit: &Hit| {
-        let chat = ChatLine::saved(&hit.row);
-        let titled = by_title(&chat);
-        Found {
-            chat,
-            by: if titled { By::Title } else { By::Said },
-            tag: None,
-            said: hit.said.clone().filter(|_| !titled),
+/// Whether the names of `chat` answer `words`: its title alone, or that with its folder and its
+/// tags, and then the first tag that has a word neither of the other two has.
+fn named(
+    words: &Words,
+    chat: &ChatLine,
+    names: &HashMap<String, Label>,
+) -> Option<(By, Option<String>)> {
+    let title = folded(&chat.title);
+    if words.0.iter().all(|w| title.contains(w.as_str())) {
+        return Some((By::Title, None));
+    }
+    let folder = folded(&names.get(&chat.folder).map(Label::full).unwrap_or_default());
+    let mut tagged = None;
+    for word in &words.0 {
+        if title.contains(word.as_str()) || folder.contains(word.as_str()) {
+            continue;
         }
+        let tag = chat.tags.iter().find(|t| folded(t).contains(word.as_str()))?;
+        tagged = tagged.or_else(|| Some(tag.clone()));
+    }
+    Some((By::Folder, tagged))
+}
+
+/// The `n` newest of `chats`, for when nothing is searched for yet, without the one on screen.
+pub fn newest<'a>(chats: impl IntoIterator<Item = &'a ChatLine>, n: usize) -> Vec<Found> {
+    let mut newest: Vec<&ChatLine> = chats.into_iter().filter(|c| !c.open).collect();
+    newest.sort_by_key(|c| Reverse(c.when_ms));
+    let found = |chat: &ChatLine| Found {
+        chat: chat.clone(),
+        by: By::Title,
+        tag: None,
+        said: None,
     };
-    let mut all: Vec<Found> = hits.iter().map(found).collect();
-    all.sort_by_key(|h| Reverse(h.chat.when_ms));
-    all
+    newest.into_iter().take(n).map(found).collect()
 }
 
 /// The search as it goes: what is typed, and what the store found in the chats for it.
@@ -258,7 +202,7 @@ pub struct Search {
     text: String,
     asked: u64,
     landed: u64,
-    finds: Finds,
+    said: Vec<Hit>,
 }
 
 impl Search {
@@ -267,7 +211,7 @@ impl Search {
         &self.text
     }
 
-    /// Whether the person searches.
+    /// Whether anything is searched for.
     pub fn on(&self) -> bool {
         !self.text.trim().is_empty()
     }
@@ -283,7 +227,7 @@ impl Search {
         self.asked += 1;
         if !self.on() {
             self.landed = self.asked;
-            self.finds = Finds::default();
+            self.said = Vec::new();
             return None;
         }
         Some(self.asked)
@@ -291,23 +235,13 @@ impl Search {
 
     /// The store's finds for look number `look`; ones for words since changed are dropped.
     /// Returns whether they were taken.
-    pub fn land(&mut self, look: u64, finds: Finds) -> bool {
-        if look != self.asked || !self.on() {
+    pub fn land(&mut self, look: u64, said: Vec<Hit>) -> bool {
+        if !self.wants(look) || !self.on() {
             return false;
         }
         self.landed = look;
-        self.finds = finds;
+        self.said = said;
         true
-    }
-
-    /// The store may answer otherwise now: the number of another look for the same words, or
-    /// `None` when nothing is searched.
-    pub fn again(&mut self) -> Option<u64> {
-        if !self.on() {
-            return None;
-        }
-        self.asked += 1;
-        Some(self.asked)
     }
 
     /// Whether `look` is still the one wanted, once its short wait is over.
@@ -323,18 +257,7 @@ impl Search {
     /// The store's finds. Those for the words before stay until the new ones are in, so the
     /// list doesn't empty and fill again at every letter.
     pub fn said(&self) -> &[Hit] {
-        &self.finds.chats
-    }
-
-    /// The archived chats that answer the words last looked for.
-    pub fn archived(&self) -> &[Hit] {
-        &self.finds.archived
-    }
-
-    /// Lets go of chats that were archived, deleted or brought back.
-    pub fn forget(&mut self, keys: &[String]) {
-        self.finds.chats.retain(|h| !keys.contains(&h.row.key));
-        self.finds.archived.retain(|h| !keys.contains(&h.row.key));
+        &self.said
     }
 }
 
@@ -352,13 +275,6 @@ mod tests {
 
     fn hit(row: SessionRow) -> Hit {
         Hit { row, said: None }
-    }
-
-    fn finds(key: &str) -> Finds {
-        Finds {
-            chats: vec![hit(row(key, "/w", 1))],
-            archived: vec![hit(row("gone", "/w", 1))],
-        }
     }
 
     fn keys(query: &str, chats: &[ChatLine], said: &[Hit]) -> Vec<String> {
@@ -387,21 +303,6 @@ mod tests {
         assert_eq!(keys("fix kael", &some(), &[]), ["a:Folder"], "every word somewhere");
         assert!(keys("tmp", &some(), &[]).is_empty(), "the path above is no name");
         assert!(keys("  ", &some(), &[]).is_empty());
-    }
-
-    #[test]
-    fn archived_finds_say_what_answers_too() {
-        let said = Some(Said {
-            text: "the lexer".into(),
-            ..Said::default()
-        });
-        let hit = |key: &str, when| Hit {
-            row: row(key, "/w", when),
-            said: said.clone(),
-        };
-        let all = found_archived(&Words::of("lexer"), &[hit("Lexer", 1), hit("other", 2)]);
-        let brief: Vec<_> = all.iter().map(|f| (f.chat.title.as_str(), f.by, f.said.is_some())).collect();
-        assert_eq!(brief, [("other", By::Said, true), ("Lexer", By::Title, false)]);
     }
 
     #[test]
@@ -463,32 +364,28 @@ mod tests {
         assert_eq!(Words::of("C++ .env {} don\u{2019}t C# main.rs a, b").0, [
             "c++", ".env", "{}", "don\u{2019}t", "c#", "main.rs", "a", "b"
         ]);
-        assert_eq!(Words::of("\"parser\"").marks("the parser\", parser"), [4..10, 13..19]);
     }
 
     #[test]
-    fn the_words_are_marked_where_they_are() {
-        let w = Words::of("ne ive");
-        assert_eq!(w.marks("naïve nine"), [2..6, 9..11]);
-        assert_eq!(Words::of("ab ba").marks("xabax ab"), [1..4, 6..8], "overlaps join");
-        assert!(Words::of("").marks("abc").is_empty());
-        assert!(Words::of("long word").marks("ab").is_empty());
+    fn the_chat_on_screen_is_not_among_the_finds() {
+        let mut chats = some();
+        chats[0].open = true;
+        let said = [hit(row("a", "/tmp/w/kael", 3))];
+        assert_eq!(keys("parser", &chats, &said), ["b:Title", "c:Folder"]);
+        let newest: Vec<String> = newest(&chats, 2).into_iter().map(|f| f.chat.title).collect();
+        assert_eq!(newest, ["Bump it", "Parser again"]);
     }
 
     #[test]
-    fn a_long_title_can_start_near_what_was_found() {
-        let text = "find out which part takes the longest";
-        let at = |n: usize| from_near(text, &(15..19), |s| s.chars().count() <= n);
-        assert_eq!(at(15), "\u{2026}out which part takes the longest");
-        assert_eq!(at(11), "\u{2026}which part takes the longest");
-        assert_eq!(at(5), "\u{2026}part takes the longest");
-        assert_eq!(at(1), "\u{2026}part takes the longest");
-        let han = from_near("解析器的空行", &(9..18), |_| false);
-        assert_eq!(han, "\u{2026}的空行");
+    fn a_chat_only_the_store_knows_ranks_by_its_title_too() {
+        let mut far = row("far", "/w/y", 0);
+        far.title = "The parser of old".into();
+        assert_eq!(keys("parser", &some()[..1], &[hit(far)]), ["a:Title", "far:Title"]);
     }
 
     #[test]
     fn finds_for_other_words_are_dropped() {
+        let finds = |key: &str| vec![hit(row(key, "/w", 1))];
         let mut s = Search::default();
         let first = s.typed("zeb");
         let second = s.typed("zebra");
@@ -501,13 +398,7 @@ mod tests {
         assert_eq!(s.typed("zebra "), None, "a space asks for nothing new");
         assert_eq!(s.typed("zebras"), Some(3));
         assert_eq!(s.said().len(), 1, "kept until the new ones are in");
-        assert_eq!(s.archived().len(), 1);
-        let look = s.again();
-        assert!(look == Some(4) && s.waiting() && s.said().len() == 1);
-        assert!(!s.land(3, finds("c")) && s.land(4, finds("b")));
-        s.forget(&["b".into(), "gone".into()]);
-        assert!(s.said().is_empty() && s.archived().is_empty());
         assert_eq!(s.typed(""), None);
-        assert!(!s.on() && !s.waiting() && !s.land(5, finds("c")));
+        assert!(!s.on() && !s.waiting() && s.said().is_empty() && !s.land(4, finds("c")));
     }
 }

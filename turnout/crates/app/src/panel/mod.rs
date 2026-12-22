@@ -11,8 +11,7 @@ mod keys;
 mod list;
 mod menu;
 mod rename;
-mod rows;
-mod search;
+pub(crate) mod rows;
 mod store;
 mod tip;
 
@@ -21,13 +20,11 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use gpui::{
-    actions, App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle,
-    Subscription, Task, Window,
+    App, Context, Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
 };
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::session::{SessionRow, Status, NEW_CHAT};
 use turnout_core::domain::sidebar::chat::{blank, DRAFT};
-use turnout_core::domain::sidebar::find::{By, Found, Search, Words};
 use turnout_core::domain::sidebar::folder::Label;
 use turnout_core::domain::sidebar::moves::Step;
 use turnout_core::domain::sidebar::pick::Picked;
@@ -36,17 +33,9 @@ use turnout_core::domain::sidebar::say::Asked;
 use turnout_core::domain::sidebar::shelf::Shelf;
 use turnout_core::domain::sidebar::{ChatLine, Fold, Line, LineId};
 
-use crate::input::{FieldEvent, Height, TextArea};
+use crate::input::TextArea;
 use crate::theme::Palette;
-use crate::transcript::goal::Goal;
 use crate::window::Workspace;
-
-actions!(turnout_panel, [FindChats]);
-
-/// Binds the panel's key: Cmd-F or Ctrl-F to search the chats.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(crate::secondary!("f"), FindChats, None)]);
-}
 
 /// How many saved chats the panel knows.
 pub(crate) const KNOWN: usize = 2000;
@@ -56,8 +45,6 @@ pub(crate) const KNOWN: usize = 2000;
 pub(crate) enum View {
     /// Every chat, by folder.
     Chats,
-    /// What the search finds.
-    Found,
     /// The archived chats.
     Archived,
 }
@@ -146,7 +133,6 @@ pub(crate) enum Bar {
 pub(crate) struct Panel {
     pub(crate) view: View,
     pub(crate) chats: Pane,
-    pub(crate) found: Pane,
     pub(crate) archived: Pane,
     /// Every chat there is, as the lists show it.
     all: Vec<ChatLine>,
@@ -158,8 +144,6 @@ pub(crate) struct Panel {
     recent: Recent,
     pub(crate) fold: Fold,
     archived_rows: Vec<SessionRow>,
-    /// Of the archived chats only the ones the search found show.
-    pub(crate) only_found: bool,
     pub(crate) any_archived: bool,
     /// Whether the store was read at least once.
     pub(crate) read: bool,
@@ -175,9 +159,8 @@ pub(crate) struct Panel {
     turning: Option<(Instant, Vec<(Line, Step)>)>,
     /// The open chat's line and whether it was in Active, to bring it into view when it moves.
     open_at: Option<(LineId, bool)>,
-    /// This frame shows the keyboard on the list, or on the search's finds.
+    /// This frame shows the keyboard on the list.
     pub(crate) keyed: bool,
-    pub(crate) searching: bool,
     /// Whether it is on screen.
     pub(crate) shown: bool,
     /// How wide it is drawn, and the folder's path as it fits at its foot.
@@ -185,24 +168,6 @@ pub(crate) struct Panel {
     path: ((String, f32, gpui::Pixels), String),
     /// The list's own keyboard focus: one stop for Tab.
     pub(crate) list: FocusHandle,
-    pub(crate) search: Search,
-    /// The words that what shows was found by.
-    pub(crate) words: Words,
-    /// What was found by the words before still shows, or the list, until the store has looked
-    /// for the ones typed now.
-    held: bool,
-    /// The person moved among the finds since they typed: their place stays when more come in.
-    stepped: bool,
-    /// Enter was pressed before the finds were in: the first one opens once they are.
-    opens: bool,
-    pub(crate) hits: HashMap<LineId, Found>,
-    /// What was typed when the store last looked: the words its finds are for.
-    sought: String,
-    /// Titles of finds that start further on, so the word found in them shows.
-    pub(crate) starts: HashMap<LineId, String>,
-    starts_for: f32,
-    pub(crate) field: Entity<TextArea>,
-    look: Option<Task<()>>,
     pub(crate) menu: Option<RowMenu>,
     /// The line pressed last, while the pointer is still on it: its tooltip stays away, so
     /// none comes up over what the press just changed.
@@ -227,32 +192,10 @@ pub(crate) struct Panel {
     writes: store::Writes,
     kept: keep::Kept,
     _ages: Task<()>,
-    _subs: Vec<Subscription>,
 }
 
 impl Panel {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let field = cx.new(|cx| {
-            let mut area = TextArea::new("Search chats", None, cx);
-            let height = Height {
-                min: gpui::px(0.0),
-                max_rows: 1,
-            };
-            area.set_height(height, cx);
-            area.set_single_line(cx);
-            area.set_history(false);
-            area.set_plain_placeholder();
-            area
-        });
-        let typed = cx.subscribe_in(
-            &field,
-            window,
-            |this, _, event: &FieldEvent, window, cx| match event {
-                FieldEvent::Changed => this.searched(cx),
-                FieldEvent::Submit => this.open_found(window, cx),
-                FieldEvent::Escape | FieldEvent::Files => {}
-            },
-        );
+    pub(crate) fn new(cx: &mut Context<Workspace>) -> Self {
         // Ages go on while nothing else happens.
         let ages = cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -266,7 +209,6 @@ impl Panel {
         Self {
             view: View::Chats,
             chats: Pane::default(),
-            found: Pane::default(),
             archived: Pane::default(),
             all: Vec::new(),
             names: HashMap::new(),
@@ -279,7 +221,6 @@ impl Panel {
                 ..Fold::default()
             },
             archived_rows: Vec::new(),
-            only_found: false,
             any_archived: false,
             read: false,
             stale: true,
@@ -292,19 +233,7 @@ impl Panel {
             shown: true,
             width: 0.0,
             path: Default::default(),
-            searching: false,
             list: cx.focus_handle().tab_stop(true),
-            search: Search::default(),
-            words: Words::default(),
-            held: false,
-            stepped: false,
-            opens: false,
-            hits: HashMap::new(),
-            sought: String::new(),
-            starts: HashMap::new(),
-            starts_for: 0.0,
-            field,
-            look: None,
             menu: None,
             pressed: None,
             rename: None,
@@ -321,7 +250,6 @@ impl Panel {
             writes: store::Writes::default(),
             kept,
             _ages: ages,
-            _subs: vec![typed],
         }
     }
 
@@ -329,7 +257,6 @@ impl Panel {
     pub(crate) fn pane(&self) -> &Pane {
         match self.view {
             View::Chats => &self.chats,
-            View::Found => &self.found,
             View::Archived => &self.archived,
         }
     }
@@ -337,7 +264,6 @@ impl Panel {
     pub(crate) fn pane_mut(&mut self) -> &mut Pane {
         match self.view {
             View::Chats => &mut self.chats,
-            View::Found => &mut self.found,
             View::Archived => &mut self.archived,
         }
     }
@@ -375,26 +301,26 @@ impl Panel {
         behind.any(|c| c.unseen).then(|| Palette::text().into())
     }
 
-    /// Whether `focus` is one of the panel's fields, which keep the keyboard.
+    /// Whether `focus` is the field a chat is renamed in, which keeps the keyboard.
     pub(crate) fn typing(&self, focus: &FocusHandle, cx: &App) -> bool {
-        self.field.read(cx).focus_handle(cx) == *focus
-            || self
-                .rename
-                .as_ref()
-                .is_some_and(|r| r.field.read(cx).focus_handle(cx) == *focus)
+        let rename = self.rename.as_ref();
+        rename.is_some_and(|r| r.field.read(cx).focus_handle(cx) == *focus)
     }
 
     /// The chat saved under `key`, archived ones too.
     pub(crate) fn chat(&self, key: &str) -> Option<ChatLine> {
         let has = |c: &&ChatLine| c.key.as_deref() == Some(key);
-        self.all
-            .iter()
-            .find(has)
-            .or_else(|| {
-                let lines = self.found.lines.iter().chain(&self.archived.lines);
-                lines.filter_map(Line::chat).find(has)
-            })
-            .cloned()
+        let archived = self.archived.lines.iter().filter_map(Line::chat);
+        self.all.iter().chain(archived).find(has).cloned()
+    }
+
+    /// Every chat that is or could be a row of the list, archived ones aside. The empty chat on
+    /// screen has none.
+    pub(crate) fn listed(&self) -> Vec<&ChatLine> {
+        let empty = |c: &&LiveChat| !self.shelf.has_row(c);
+        let empty: HashSet<ChatId> = self.live.iter().filter(empty).map(|c| c.id).collect();
+        let listed = |c: &&ChatLine| !c.live.is_some_and(|id| empty.contains(&id));
+        self.all.iter().filter(listed).collect()
     }
 
     /// The person changed the list: it is laid out with the next frame, whatever the pointer is
@@ -466,13 +392,10 @@ impl Workspace {
         live
     }
 
-    /// Opens the chat on `line`, saved or not.
+    /// Opens `chat`, saved or not.
     pub(crate) fn open_line(&mut self, chat: &ChatLine, cx: &mut Context<Self>) {
         match (chat.live, &chat.key) {
-            (_, Some(key)) => {
-                let goal = self.goal_in(&chat.id);
-                self.open_to(chat.folder.clone(), Some(key.clone()), goal, cx);
-            }
+            (_, Some(key)) => self.open(chat.folder.clone(), Some(key.clone()), cx),
             // Its draft waits in the folder's new chat.
             (_, None) if chat.draft => self.open(chat.folder.clone(), None, cx),
             (Some(id), None) => self.show_chat(id, cx),
@@ -480,15 +403,6 @@ impl Workspace {
         }
         self.centre = crate::window::Centre::Conversation;
         cx.notify();
-    }
-
-    /// The words to go to in the chat on `line`: the ones it was found by, when that is by what
-    /// was said in it.
-    fn goal_in(&self, line: &LineId) -> Option<Goal> {
-        let p = &self.panel;
-        let found = p.view == View::Found || (p.view == View::Archived && p.only_found);
-        let hit = p.hits.get(line).filter(|h| found && h.by == By::Said)?;
-        Some(Goal::new(&p.sought, hit.said.as_ref()?))
     }
 
     /// Opens a folder's group, or closes it.
@@ -517,12 +431,5 @@ impl Workspace {
         }
         p.changed_by_hand();
         cx.notify();
-    }
-
-    /// Shows the panel, whatever the window's width.
-    fn show_panel(&mut self) {
-        self.left_open = true;
-        self.left_narrow = true;
-        self.right_narrow = false;
     }
 }

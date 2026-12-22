@@ -1,5 +1,6 @@
 //! What moves for as long as a turn runs: the working mark, the light that crosses the words of
-//! what is running, and the dots on the arrow back to the newest text. All of them keep one slow
+//! what is running, the mark of a running chat in a list, and the dots on the arrow back to the
+//! newest text. All of them keep one slow
 //! time, so the window never has two rhythms at once, and none of them blinks: a place gets
 //! brighter once in a round at the most.
 
@@ -20,7 +21,7 @@ const REACH: usize = 34;
 const HALF_WIDTH: f32 = 5.0;
 
 /// How far through its round a loop is, 0 to 1.
-fn round(now_ms: u64) -> f32 {
+pub fn round(now_ms: u64) -> f32 {
     (now_ms % ROUND_MS) as f32 / ROUND_MS as f32
 }
 

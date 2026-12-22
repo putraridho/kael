@@ -15,6 +15,7 @@ mod details;
 mod drafts;
 mod elsewhere;
 mod file_facts;
+mod finding;
 mod focus;
 mod floating;
 mod follow;
@@ -144,7 +145,6 @@ fn main() {
             input::bind_keys(cx);
             window::bind_keys(cx);
             focus::bind_keys(cx);
-            panel::bind_keys(cx);
             #[cfg(feature = "demo")]
             let scene = demo::scene();
             #[cfg(feature = "demo")]

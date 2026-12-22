@@ -6,7 +6,7 @@ use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
 use crate::domain::session::{
     Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
 };
-use crate::domain::sidebar::find::Finds;
+use crate::domain::sidebar::find::Hit;
 use crate::domain::transcript::{Turn, TurnEvent};
 use crate::domain::turns::Older;
 
@@ -273,9 +273,8 @@ pub trait HistoryPort {
     fn delete(&self, keys: &[String]) -> Result<usize, String>;
 
     /// The sessions whose title, prompts, replies or tools match every word of `query`, best
-    /// match first, at most `limit`, each with where the words were said; and, apart, the
-    /// archived ones that do.
-    fn search(&self, query: &str, limit: usize) -> Finds;
+    /// match first, at most `limit`, each with where the words were said. No archived ones.
+    fn search(&self, query: &str, limit: usize) -> Vec<Hit>;
 
     /// The archived sessions, newest first, at most `limit`.
     fn archived(&self, limit: usize) -> Vec<SessionRow>;

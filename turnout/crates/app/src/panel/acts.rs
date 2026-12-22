@@ -44,7 +44,6 @@ impl Workspace {
         self.saved = stay;
         let p = &mut self.panel;
         p.archived_rows.retain(|r| !keys.contains(&r.key));
-        p.search.forget(keys);
         p.picked.retain(|k| !keys.iter().any(|gone| gone == k));
         p.changed_by_hand();
         out
@@ -96,10 +95,11 @@ impl Workspace {
 
     /// Undoes what the panel offers to at its foot.
     pub(super) fn undo_offered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Bar::Done { undo: Some(undo), .. }) = &self.panel.bar {
-            let undo = undo.clone();
-            let back = undo.keys.first().cloned().map(LineId::Chat);
-            self.undo_archive(undo, cx);
+        let back = match &self.panel.bar {
+            Some(Bar::Done { undo: Some(undo), .. }) => undo.keys.first().cloned().map(LineId::Chat),
+            _ => None,
+        };
+        if self.undo_archived(cx) {
             self.back_to_list(window, cx);
             if window.last_input_was_keyboard() && back.is_some() {
                 let pane = self.panel.pane_mut();
@@ -109,8 +109,13 @@ impl Workspace {
         }
     }
 
-    /// Undo: brings back the chats just archived, and the one that was on screen onto it.
-    pub(crate) fn undo_archive(&mut self, undo: Undo, cx: &mut Context<Self>) {
+    /// Brings back the chats just archived, and the one that was on screen onto it, while the
+    /// panel offers that. False when it doesn't.
+    pub(super) fn undo_archived(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Bar::Done { undo: Some(undo), .. }) = &self.panel.bar else {
+            return false;
+        };
+        let undo = undo.clone();
         self.panel.bar = None;
         self.saved.extend(undo.rows);
         self.panel.changed_by_hand();
@@ -123,21 +128,14 @@ impl Workspace {
                 self.open(folder, Some(key), cx);
             }
         }
+        true
     }
 
     /// Restore, in the archived chats.
     pub(crate) fn restore_chats(&mut self, keys: &[String], cx: &mut Context<Self>) {
         let asked = self.asked(keys);
-        let p = &self.panel;
-        let matches = p.search.archived().iter().map(|h| &h.row);
-        let matches = matches.filter(|r| !p.archived_rows.iter().any(|a| a.key == r.key));
-        let back: Vec<SessionRow> = p
-            .archived_rows
-            .iter()
-            .chain(matches)
-            .filter(|r| keys.contains(&r.key))
-            .cloned()
-            .collect();
+        let archived = self.panel.archived_rows.iter();
+        let back: Vec<SessionRow> = archived.filter(|r| keys.contains(&r.key)).cloned().collect();
         self.take_out(keys);
         self.saved.extend(back);
         self.panel.picked.clear();

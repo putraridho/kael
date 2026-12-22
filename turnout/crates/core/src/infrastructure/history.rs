@@ -11,7 +11,7 @@ pub use kael_embed::Sought;
 use crate::application::{BackTo, HistoryPort, OlderRead, Opened};
 use crate::domain::elsewhere::Place;
 use crate::domain::session::{Conversation, SessionMark, SessionRow, Spent};
-use crate::domain::sidebar::find::{Finds, Hit, Said};
+use crate::domain::sidebar::find::{Hit, Said};
 use crate::domain::turns::{Older, Turns};
 use crate::infrastructure::engine::{context_window, shown_turns};
 
@@ -148,25 +148,20 @@ impl HistoryPort for SavedSessions {
         engine::delete_chats(&keys)
     }
 
-    fn search(&self, query: &str, limit: usize) -> Finds {
-        let hits = |found: Vec<engine::SavedChat>| {
-            let keys: Vec<PathBuf> = found.iter().map(|c| c.path.clone()).collect();
-            let said = engine::said_in(&keys, query);
-            let hit = |(row, said): (SessionRow, Option<engine::Said>)| Hit {
-                row,
-                said: said.map(|s| Said {
-                    text: s.text,
-                    marks: s.marks,
-                    asked_ms: s.asked_ms,
-                    from_end: s.from_end,
-                }),
-            };
-            rows(found).into_iter().zip(said).map(hit).collect()
+    fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let found = engine::search_page(query, None, limit).chats;
+        let keys: Vec<PathBuf> = found.iter().map(|c| c.path.clone()).collect();
+        let said = engine::said_in(&keys, query);
+        let hit = |(row, said): (SessionRow, Option<engine::Said>)| Hit {
+            row,
+            said: said.map(|s| Said {
+                text: s.text,
+                marks: s.marks,
+                asked_ms: s.asked_ms,
+                from_end: s.from_end,
+            }),
         };
-        Finds {
-            chats: hits(engine::search_page(query, None, limit).chats),
-            archived: hits(engine::search_archived(query, limit).chats),
-        }
+        rows(found).into_iter().zip(said).map(hit).collect()
     }
 
     fn archived(&self, limit: usize) -> Vec<SessionRow> {

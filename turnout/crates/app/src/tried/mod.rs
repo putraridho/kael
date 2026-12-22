@@ -3,6 +3,7 @@
 //! tested where they are; here is what only shows once they work together.
 
 mod chats;
+mod finds;
 mod panel;
 mod platform;
 mod steer;
@@ -24,7 +25,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::motion::Motion;
 use turnout_core::domain::session::{Conversation, SessionMark, SessionRow, Spent};
-use turnout_core::domain::sidebar::find::{Finds, Hit, Said};
+use turnout_core::domain::sidebar::find::{Hit, Said};
 use turnout_core::domain::transcript::{Turn, TurnEnd};
 use turnout_core::domain::turns::{Older, Turns};
 use turnout_core::infrastructure::engine::now_ms;
@@ -143,7 +144,7 @@ impl HistoryPort for Saved {
     }
 
     /// Finds one word, in the prompts and the answers.
-    fn search(&self, query: &str, _: usize) -> Finds {
+    fn search(&self, query: &str, _: usize) -> Vec<Hit> {
         let words = Sought::of(query);
         let hit = |chat: &Chat| {
             let text = |t: &Turn| format!("{} {}", t.prompt, t.answer);
@@ -159,12 +160,7 @@ impl HistoryPort for Saved {
                 }),
             })
         };
-        let chats = self.chats();
-        let (archived, listed): (Vec<&Chat>, Vec<&Chat>) = chats.iter().partition(|c| c.archived);
-        Finds {
-            chats: listed.into_iter().filter_map(hit).collect(),
-            archived: archived.into_iter().filter_map(hit).collect(),
-        }
+        self.chats().iter().filter(|c| !c.archived).filter_map(hit).collect()
     }
 
     fn open(&self, key: &str, back_to: Option<BackTo>) -> Option<Opened> {
@@ -264,7 +260,6 @@ impl Tried {
             crate::input::bind_keys(cx);
             crate::window::bind_keys(cx);
             crate::focus::bind_keys(cx);
-            crate::panel::bind_keys(cx);
             let window = cx.open_window(WindowOptions::default(), |window, cx| {
                 cx.new(|cx| Workspace::new("/w/repo".into(), start, history, window, cx))
             });
@@ -424,7 +419,6 @@ impl Tried {
                     Line::Heading(section) => section.title().to_owned(),
                     Line::More { hidden, .. } => format!("+{hidden}"),
                     Line::Archived => "Archived".to_owned(),
-                    Line::Matches(n) => format!("{n} archived"),
                 })
                 .collect()
         })
@@ -439,7 +433,6 @@ impl Tried {
                 Line::Chat { chat, .. } => chat.title == title,
                 Line::Folder(f) => f.label.full() == title,
                 Line::Archived => title == "Archived",
-                Line::Matches(_) => title == "matches",
                 _ => false,
             };
             let spot = pane.spots.iter().find(|s| named(&s.line))?;
@@ -456,8 +449,6 @@ impl Tried {
             let on = |handle: &gpui::FocusHandle| handle.is_focused(window);
             if on(&w.composer.read(cx).focus_handle(cx)) {
                 "message"
-            } else if on(&w.panel.field.read(cx).focus_handle(cx)) {
-                "search"
             } else if on(&w.panel.list) {
                 "list"
             } else if on(&w.panel.undo) {
@@ -470,12 +461,26 @@ impl Tried {
         })
     }
 
-    /// What the message box and the search field hold.
-    fn typed(&self) -> Result<(String, String)> {
-        self.look(|w, _, cx| {
-            let text = |field: &gpui::Entity<crate::input::TextArea>| field.read(cx).text().to_owned();
-            (text(&w.composer), text(&w.panel.field))
-        })
+    /// What the message box holds.
+    fn typed(&self) -> Result<String> {
+        self.look(|w, _, cx| w.composer.read(cx).text().to_owned())
+    }
+
+    /// Presses Tab until the panel's list has the keyboard.
+    fn to_list(&self) -> Result<()> {
+        for _ in 0..40 {
+            if self.keyboard_on()? == "list" {
+                return Ok(());
+            }
+            self.keys("tab")?;
+        }
+        Err(std::io::Error::other("Tab never reaches the list"))?
+    }
+
+    /// The titles of the chats the command menu shows, the highlighted one as "> title"; none
+    /// when it is shut.
+    fn finds(&self) -> Result<Option<Vec<String>>> {
+        self.look(|w, _, cx| w.menu_chats(cx))
     }
 
     /// The title of the chat on screen.

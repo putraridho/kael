@@ -1,5 +1,5 @@
 //! The list of chats beside the conversation: which chats are in it, under which headings, in
-//! what order, and what the keyboard, the search field and a selection do to it. It only says
+//! what order, and what the keyboard, a search and a selection do to it. It only says
 //! what is where; the window draws it.
 
 pub mod chat;

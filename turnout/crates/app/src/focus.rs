@@ -42,7 +42,7 @@ pub(crate) struct EscOpen {
     pub delete: bool,
     /// Chats are picked in the panel.
     pub picked: bool,
-    /// The panel's search field or its list has the keyboard.
+    /// The panel's list has the keyboard.
     pub in_panel: bool,
     /// The title is being renamed.
     pub rename: bool,
@@ -58,8 +58,6 @@ pub(crate) struct EscOpen {
     pub commands: bool,
     /// The panel shows the archived chats.
     pub archived: bool,
-    /// The panel shows what a search found.
-    pub search: bool,
 }
 
 /// What one Esc does.
@@ -79,43 +77,40 @@ pub(crate) enum EscStep {
     /// Only gives the keyboard back to the message box.
     ToBox,
     CloseCommands,
-    /// Back to the list, or to what was searched.
+    /// Back to the list of chats.
     LeaveArchived,
-    ClearSearch,
     StopTurn,
 }
 
 /// What Esc does, wherever it is pressed: one press, one step, the innermost thing first.
 ///
-/// 1. What lies over everything or waits for an answer: a selection, a row's menu, a rename in a
+/// 1. The commands over the message box: a click anywhere else shuts them, so nothing is over them.
+/// 2. What lies over everything or waits for an answer: a selection, a row's menu, a rename in a
 ///    row, the question before a delete, picked chats.
-/// 2. With the keyboard in the panel, what the panel shows: Archived, then the search; with
-///    neither, the keyboard goes back to the message box.
-/// 3. What is open over the conversation or in its place: the title's rename, a preview, a menu,
+/// 3. With the keyboard in the panel's list: Archived, or else the keyboard goes back to the
+///    message box.
+/// 4. What is open over the conversation or in its place: the title's rename, a preview, a menu,
 ///    a page. One press closes Settings, whatever has the keyboard in it.
-/// 4. A button gives the keyboard back to the message box.
-/// 5. From the message box: the commands over it, then Archived or a search left on in the panel,
-///    as a person who is done with a search presses Esc wherever they type.
-/// 6. Only with none of these does it stop the turn.
+/// 5. A button gives the keyboard back to the message box.
+/// 6. From the message box, Archived in the panel; and only with none of these does it stop the
+///    turn.
 pub(crate) fn esc_step(open: EscOpen) -> EscStep {
     let in_panel = |step: bool| open.in_panel && step;
     let steps = [
+        (open.commands, EscStep::CloseCommands),
         (open.selection, EscStep::Unselect),
         (open.row_menu, EscStep::CloseRowMenu),
         (open.row_rename, EscStep::EndRowRename),
         (open.delete, EscStep::KeepChats),
         (open.picked, EscStep::StopPicking),
         (in_panel(open.archived), EscStep::LeaveArchived),
-        (in_panel(open.search), EscStep::ClearSearch),
         (in_panel(true), EscStep::ToBox),
         (open.rename, EscStep::EndRename),
         (open.preview, EscStep::ClosePreview),
         (open.menu, EscStep::CloseMenu),
         (open.page, EscStep::ClosePage),
         (open.button, EscStep::ToBox),
-        (open.commands, EscStep::CloseCommands),
         (open.archived, EscStep::LeaveArchived),
-        (open.search, EscStep::ClearSearch),
     ];
     let first = steps.into_iter().find(|(open, _)| *open);
     first.map_or(EscStep::StopTurn, |(_, step)| step)
@@ -195,6 +190,13 @@ impl Workspace {
             _ => {}
         }
         window.focus(&composer, cx);
+    }
+
+    /// The keyboard goes to the message box.
+    pub(crate) fn type_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx).focus_handle(cx);
+        window.focus(&composer, cx);
+        cx.notify();
     }
 
     /// What had the keyboard is no longer drawn: a card's row or button that went away with
@@ -281,7 +283,7 @@ impl Workspace {
         if self.welcome || self.centre == Centre::Settings {
             return open;
         }
-        self.panel.esc_open(open, window, cx)
+        self.panel.esc_open(open, window)
     }
 
     /// Esc: see [`esc_step`].
@@ -310,7 +312,6 @@ impl Workspace {
             EscStep::ToBox => self.type_message(window, cx),
             EscStep::CloseCommands => self.close_commands(cx),
             EscStep::LeaveArchived => self.leave_archived(cx),
-            EscStep::ClearSearch => self.clear_search(cx),
             EscStep::StopTurn => self.stop(cx),
         }
     }
@@ -451,7 +452,6 @@ mod tests {
             button: true,
             commands: true,
             archived: true,
-            search: true,
         };
         let mut steps = Vec::new();
         while steps.last() != Some(&EscStep::StopTurn) && steps.len() < 20 {
@@ -469,15 +469,14 @@ mod tests {
                 EscStep::ToBox => (open.button, open.in_panel) = (false, false),
                 EscStep::CloseCommands => open.commands = false,
                 EscStep::LeaveArchived => open.archived = false,
-                EscStep::ClearSearch => open.search = false,
                 EscStep::StopTurn => {}
             }
             steps.push(step);
         }
         use EscStep::*;
         let order = [
-            Unselect, CloseRowMenu, EndRowRename, KeepChats, StopPicking, EndRename, ClosePreview,
-            CloseMenu, ClosePage, ToBox, CloseCommands, LeaveArchived, ClearSearch, StopTurn,
+            CloseCommands, Unselect, CloseRowMenu, EndRowRename, KeepChats, StopPicking, EndRename, ClosePreview,
+            CloseMenu, ClosePage, ToBox, LeaveArchived, StopTurn,
         ];
         assert_eq!(steps, order);
     }
@@ -487,15 +486,11 @@ mod tests {
         let mut open = EscOpen {
             in_panel: true,
             archived: true,
-            search: true,
             page: true,
-            commands: true,
             ..EscOpen::default()
         };
         assert_eq!(esc_step(open), EscStep::LeaveArchived);
         open.archived = false;
-        assert_eq!(esc_step(open), EscStep::ClearSearch);
-        open.search = false;
         assert_eq!(esc_step(open), EscStep::ToBox);
         open.in_panel = false;
         assert_eq!(esc_step(open), EscStep::ClosePage);

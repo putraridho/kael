@@ -112,6 +112,16 @@ impl Entry {
         }
     }
 
+    /// Whether the words `arg` typed after its name are for it: the new title, or words of what
+    /// it says ("new chat"). Others are searched for: "commit message style" commits nothing.
+    #[must_use]
+    pub fn means(&self, arg: &str) -> bool {
+        let label = self.label.to_lowercase();
+        let mut words = arg.split_whitespace();
+        self.action == Action::Rename
+            || words.all(|w| label.split(' ').any(|l| l == w.to_lowercase()))
+    }
+
     /// Its slug and aliases.
     fn names(&self) -> impl Iterator<Item = &'static str> {
         std::iter::once(self.slug).chain(self.aliases.iter().copied())
@@ -331,6 +341,19 @@ mod tests {
         assert_eq!(named("/the"), None);
         assert_eq!(named("/pull"), None);
         assert_eq!(slugs("/pull"), vec!["pr"]);
+    }
+
+    #[test]
+    fn words_that_are_not_for_a_command_are_searched_for() {
+        let means = |text: &str| {
+            let (found, arg) = matching(text).unwrap_or_default();
+            found.first().map(|e| e.means(arg))
+        };
+        assert_eq!(means("/commit"), Some(true));
+        assert_eq!(means("/new chat"), Some(true));
+        assert_eq!(means("/commit the changes"), Some(true));
+        assert_eq!(means("/commit message style"), Some(false));
+        assert_eq!(means("/rename Message style"), Some(true));
     }
 
     #[test]

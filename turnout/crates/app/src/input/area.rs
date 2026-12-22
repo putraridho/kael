@@ -21,7 +21,7 @@ use gpui::{
 use super::history::Recall;
 use super::ink::{Ink, Mode};
 use super::lines::{Lines, Rows};
-use super::undo::{EditKind, Undo as Steps};
+use super::undo::{EditKind, Snapshot, Undo as Steps};
 use super::{paint, FieldEvent};
 
 #[allow(clippy::disallowed_types, missing_docs)]
@@ -183,8 +183,6 @@ pub struct TextArea {
     /// The text as shaped, shared with each frame without copying.
     shown: SharedString,
     placeholder: SharedString,
-    /// The placeholder is to be read, not only to say that the area is empty.
-    plain_placeholder: bool,
     mode: Option<Mode>,
     height: Height,
     disabled: bool,
@@ -212,9 +210,9 @@ pub struct TextArea {
     /// The draft's own undo steps, kept aside while Up shows sent messages: a walk through
     /// them is no step to undo, and the draft's steps come back with it.
     draft_steps: Option<Steps>,
-    /// Text put aside while the field shows something else for a moment (the command menu's
-    /// "/"), for the owner to bring back.
-    aside: Option<String>,
+    /// The text put aside while the field shows something else for a moment (the command menu's
+    /// "/"), empty or not, with its caret and its undo steps, for the owner to bring back.
+    aside: Option<(Snapshot, Steps)>,
     /// Whether pasted files (and images) are handed to the owner instead of pasted as text.
     takes_files: bool,
     /// Files pasted and not yet collected.
@@ -264,7 +262,6 @@ impl TextArea {
             lines: Lines::default(),
             shown: SharedString::default(),
             placeholder: placeholder.into(),
-            plain_placeholder: false,
             mode,
             height: Height::default(),
             disabled: false,
@@ -378,11 +375,6 @@ impl TextArea {
         cx.notify();
     }
 
-    /// Draws the placeholder strong enough to read, for a field that says what it is only there.
-    pub fn set_plain_placeholder(&mut self) {
-        self.plain_placeholder = true;
-    }
-
     /// The text shown while it is empty.
     pub fn set_placeholder(
         &mut self,
@@ -429,19 +421,27 @@ impl TextArea {
     /// Shows `text` for a moment, putting what was written aside until [`Self::bring_back`].
     /// Text already aside stays: the first draft is the one to keep.
     pub fn set_aside(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.aside.is_none() && !self.lines.text().trim().is_empty() {
-            self.aside = Some(self.lines.text().to_owned());
+        if self.aside.is_none() {
+            let steps = std::mem::take(&mut self.steps);
+            self.aside = Some((self.lines.snapshot(), steps));
+            self.lines.take();
         }
         self.set_text(text, cx);
     }
 
-    /// Puts the text set aside back, in place of what is shown. False with nothing aside.
-    pub fn bring_back(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.aside.take() else {
-            return false;
-        };
-        self.set_text(&text, cx);
-        true
+    /// Puts the text set aside back as it was, in place of what is shown; with nothing aside,
+    /// what is shown stays.
+    pub fn bring_back(&mut self, cx: &mut Context<Self>) {
+        if let Some((was, steps)) = self.aside.take() {
+            self.set_text(&was.text, cx);
+            self.lines.restore(was);
+            self.steps = steps;
+        }
+    }
+
+    /// Whether Undo would do something.
+    pub fn can_undo(&self) -> bool {
+        self.steps.can_undo()
     }
 
     /// Swaps the draft for `text` (another session's, or nothing for a new one) and returns
@@ -451,7 +451,7 @@ impl TextArea {
         let draft = self
             .aside
             .take()
-            .unwrap_or_else(|| self.lines.text().to_owned());
+            .map_or_else(|| self.lines.text().to_owned(), |(was, _)| was.text);
         self.recall.end();
         let text = self.fit(text).into_owned();
         self.lines.set(&text);
@@ -463,11 +463,6 @@ impl TextArea {
         cx.emit(FieldEvent::Changed);
         cx.notify();
         draft
-    }
-
-    /// Forgets the text set aside: what is written now is the draft.
-    pub fn drop_aside(&mut self) {
-        self.aside = None;
     }
 
     /// Undo (`back`) or Redo: the text as it was before the last step, or after it again.
@@ -1303,8 +1298,7 @@ impl Body {
     /// What the area shows (its text, else the placeholder) and in which colour.
     fn shown(area: &TextArea, t: &Ink) -> (SharedString, Hsla, Option<Range<usize>>) {
         if area.lines.text().is_empty() {
-            let ink = if area.plain_placeholder { t.muted } else { t.faint };
-            (area.placeholder.clone(), ink, None)
+            (area.placeholder.clone(), t.faint, None)
         } else {
             (area.shown.clone(), t.ink, area.lines.marked())
         }

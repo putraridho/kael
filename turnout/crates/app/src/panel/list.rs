@@ -1,11 +1,11 @@
-//! The panel itself, drawn: its header, the search field, the list that shows, the line at its
-//! foot and the folder. Only the rows in view are built.
+//! The panel itself, drawn: its header, the list that shows, the line at its foot and the
+//! folder. Only the rows in view are built.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString, Window};
 use turnout_core::domain::sidebar::say;
 use turnout_core::domain::sidebar::{FolderLine, Line};
 
-use super::rows::{quiet, slot_button, Row};
+use super::rows::{fill, quiet, slot_button, Row};
 use super::{Pane, Spot, View};
 use crate::icon::Icon;
 use crate::sessions::tilde;
@@ -29,8 +29,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let archived = self.panel.view == View::Archived;
-        let mut pane = div()
+        let header = match self.panel.view {
+            View::Chats => self.panel_header(t, width, cx),
+            View::Archived => self.archived_header(t, width, cx),
+        };
+        div()
             .flex()
             .flex_col()
             .flex_none()
@@ -38,15 +41,9 @@ impl Workspace {
             .h_full()
             .bg(Palette::chrome())
             .border_r_1()
-            .border_color(Palette::line());
-        if archived {
-            pane = pane.child(self.archived_header(t, width, cx));
-        } else {
-            pane = pane
-                .child(self.panel_header(t, width, cx))
-                .child(self.search_field(t, cx));
-        }
-        pane.child(self.the_list(t, window, cx))
+            .border_color(Palette::line())
+            .child(header)
+            .child(self.the_list(t, window, cx))
             .children(self.panel_foot(t, cx))
             .child(self.folder_box(t, cx))
     }
@@ -179,7 +176,6 @@ impl Workspace {
         let list = div()
             .id(match self.panel.view {
                 View::Chats => "chats",
-                View::Found => "found-chats",
                 View::Archived => "archived-chats",
             })
             .size_full()
@@ -257,16 +253,22 @@ impl Workspace {
                 all,
             } => {
                 let (path, all) = (folder.clone(), *all);
-                plain_line(format!("more:{folder}"), keyed, calm, t)
+                plain_line(format!("more:{folder}"), keyed, false, calm, t)
                     .child(say::more(*hidden, all))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_all(&path, !all, cx)))
                     .into_any_element()
             }
-            Line::Archived => leads_on("archived-line", "Archived".into(), keyed, calm, t)
-                .on_click(cx.listener(|this, _, _, cx| this.show_archived(false, cx)))
-                .into_any_element(),
-            Line::Matches(n) => leads_on("archived-matches", say::matches(*n), keyed, calm, t)
-                .on_click(cx.listener(|this, _, _, cx| this.show_archived(true, cx)))
+            Line::Archived => plain_line("archived-line".into(), keyed, false, calm, t)
+                .child(div().flex_1().child("Archived"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .w(t.len(28.0))
+                        .justify_end()
+                        .child(Icon::ChevronRight.view(t.small(), Palette::faint())),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.show_archived(cx)))
                 .into_any_element(),
         };
         div()
@@ -282,8 +284,6 @@ impl Workspace {
                     .flex_col()
                     .w_full()
                     .h(px(spot.full))
-                    // A hair between the fills of two rows, so they never run into one.
-                    .py(px(1.0))
                     .child(el),
             )
     }
@@ -332,9 +332,7 @@ impl Workspace {
             );
         let calm = self.panel.menu.is_some();
         let tip = super::tip::of_folder(cx.entity().downgrade(), &path);
-        plain_line(format!("folder:{path}"), keyed, calm, t)
-            .when(!calm, |d| d.group("line"))
-            .when(menu_open, |d| d.bg(quiet()))
+        plain_line(format!("folder:{path}"), keyed, menu_open, calm, t)
             .on_hover(cx.listener(|this, over: &bool, _, _| this.left_line(*over)))
             .on_click(cx.listener(move |this, _, _, cx| this.fold_folder(&to_fold, !open, cx)))
             .on_mouse_down(
@@ -399,7 +397,7 @@ impl Workspace {
     /// What the list says when it has no rows.
     fn nothing_here(&self, t: Type) -> Option<Div> {
         let p = &self.panel;
-        if p.pane().lines.iter().any(|l| !matches!(l, Line::Matches(_))) {
+        if !p.pane().lines.is_empty() {
             return None;
         }
         let (title, more): (SharedString, SharedString) = match p.view {
@@ -407,14 +405,6 @@ impl Workspace {
             View::Chats => (
                 "No chats yet".into(),
                 "What you send is kept here, by folder.".into(),
-            ),
-            View::Found => (
-                "No chats match".into(),
-                "Try fewer words, or part of one.".into(),
-            ),
-            View::Archived if p.only_found => (
-                "No matches left".into(),
-                "What matched is no longer archived.".into(),
             ),
             View::Archived => (
                 "Nothing archived".into(),
@@ -506,7 +496,7 @@ impl Workspace {
     }
 
     /// A new chat in `folder`, whichever way it was asked for. It is in no list of archived
-    /// chats or of finds, so every chat shows again.
+    /// chats, so every chat shows again.
     pub(crate) fn new_chat(&mut self, folder: String, cx: &mut Context<Self>) {
         self.back_to_chats(cx);
         self.open(folder, None, cx);
@@ -526,29 +516,9 @@ fn heading(title: &'static str, t: Type) -> Div {
         .child(title)
 }
 
-/// A quiet line that leads to another list.
-fn leads_on(
-    id: &str,
-    says: String,
-    keyed: bool,
-    calm: bool,
-    t: Type,
-) -> gpui::Stateful<Div> {
-    plain_line(id.to_owned(), keyed, calm, t)
-        .child(div().flex_1().child(says))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .w(t.len(28.0))
-                .justify_end()
-                .child(Icon::ChevronRight.view(t.small(), Palette::faint())),
-        )
-}
-
 /// A small, quiet line that does something when pressed. `calm`: it doesn't answer the pointer,
-/// which is over a menu.
-fn plain_line(id: String, keyed: bool, calm: bool, t: Type) -> gpui::Stateful<Div> {
+/// which is over a menu; `lit`: that menu is its own.
+fn plain_line(id: String, keyed: bool, lit: bool, calm: bool, t: Type) -> gpui::Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(id.into()))
         .flex()
@@ -556,13 +526,10 @@ fn plain_line(id: String, keyed: bool, calm: bool, t: Type) -> gpui::Stateful<Di
         .size_full()
         .gap(t.len(6.0))
         .px(t.len(TEXT))
-        .rounded(Radius::ROW)
+        .relative()
         .text_size(t.small())
         .text_color(Palette::muted())
         .cursor_pointer()
-        .when(!calm, |d| {
-            d.hover(|s| s.bg(quiet()).text_color(Palette::text2()))
-                .active(|s| s.bg(Palette::raised()))
-        })
-        .when(keyed, |d| d.map(super::rows::ring))
+        .when(!calm, |d| d.group("line").hover(|s| s.text_color(Palette::text2())))
+        .child(fill(lit.then(quiet), !calm, keyed))
 }
