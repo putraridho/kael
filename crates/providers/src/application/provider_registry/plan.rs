@@ -217,11 +217,11 @@ impl Runtime {
         self.credit_reading(p).is_some_and(|r| r.empty())
     }
 
-    /// A configured native API account whose balance can be checked must prove spendable credit
-    /// before its first route. A failed balance lookup is uncertainty, not permission to spend.
-    /// Custom backends use their own billing policy rather than the public account's balance.
+    /// A configured native DeepSeek API account must prove spendable credit before its first
+    /// route. A failed balance lookup is uncertainty, not permission to spend. Custom backends
+    /// use their own billing policy rather than the public DeepSeek account's balance.
     pub fn credit_unverified(&self, p: ProviderId) -> bool {
-        credit_key_setting(p).is_some()
+        p == ProviderId::DeepSeek
             && self.avail.iter().any(|a| a.provider == p && a.state == crate::domain::availability::State::Ready)
             && self.fundings.of(p) == crate::domain::funding::Funding::ApiKey
             && self.credit_reading(p).is_none()
@@ -261,8 +261,7 @@ impl Runtime {
     /// A short label for `PLANS` when `p` uses Jitera models (instead of a native subscription
     /// meter): `"jitera"` when Codex's advertised model list includes a `jitera` model or the
     /// host reports a Jitera configuration for Claude/Codex. For pay-per-token uncensored hosts,
-    /// returns `"balance unverified"` when a live balance check failed or `"pay per token"` when
-    /// no balance reading exists.
+    /// returns `"pay per token"` until a live balance reading arrives.
     pub fn plan_label(&self, p: ProviderId) -> Option<String> {
         if p == ProviderId::Codex
             && self.avail.iter().any(|a| {
@@ -273,13 +272,7 @@ impl Runtime {
             return Some("jitera".to_string());
         }
         if p.is_uncensored_host() {
-            if self.credit_reading(p).is_some() {
-                return None;
-            }
-            if self.credit_unverified(p) {
-                return Some("balance unverified".to_string());
-            }
-            return Some("pay per token".to_string());
+            return self.credit_reading(p).is_none().then(|| "pay per token".to_string());
         }
         self.host.plan_label(p)
     }

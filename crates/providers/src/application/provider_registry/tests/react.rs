@@ -256,21 +256,20 @@ use crate::application::provider_registry::BlockReason;
     fn an_api_account_waits_until_its_balance_is_verified() {
         use crate::domain::credit::Credit;
         use crate::domain::funding::{Funding, Fundings};
-        for provider in [ProviderId::DeepSeek, ProviderId::Oathbreaker, ProviderId::NanoGpt] {
-            let mut rt = Runtime::for_tests(vec![availability(provider, State::Ready)]);
-            rt.fundings = Fundings::default().with(provider, Funding::ApiKey);
-            assert!(!rt.usable(NOW).has_provider(provider), "{provider}");
-            assert!(rt.exclusion(provider, NOW).unwrap().contains("balance could not be verified"), "{provider}");
-            assert!(rt.render(NOW).contains(&format!("{provider} left out: balance could not be verified")), "{provider}");
-            assert!(rt.render_summary(NOW).contains("no provider is ready"), "{provider}");
-            rt.note_credit(provider, Credit { text: "$1.00 left".into(), spendable: true }, NOW);
-            assert!(rt.usable(NOW).has_provider(provider), "{provider}");
-        }
+        let mut rt = Runtime::for_tests(vec![availability(ProviderId::DeepSeek, State::Ready)]);
+        rt.fundings = Fundings::default().with(ProviderId::DeepSeek, Funding::ApiKey);
+        assert!(!rt.usable(NOW).has_provider(ProviderId::DeepSeek));
+        assert!(rt.exclusion(ProviderId::DeepSeek, NOW).unwrap().contains("balance could not be verified"));
+        assert!(rt.render(NOW).contains("deepseek left out: balance could not be verified"));
+        assert!(rt.render_summary(NOW).contains("no provider is ready"));
+        rt.note_credit(ProviderId::DeepSeek, Credit { text: "$1.00 left".into(), spendable: true }, NOW);
+        assert!(rt.usable(NOW).has_provider(ProviderId::DeepSeek));
+
         for provider in [ProviderId::Oathbreaker, ProviderId::NanoGpt] {
-            let mut no_key = Runtime::for_tests(vec![availability(provider, State::NoKey)]);
-            no_key.fundings = Fundings::default().with(provider, Funding::ApiKey);
-            assert!(!no_key.credit_unverified(provider), "an unconfigured key is not unverified");
-            assert!(!no_key.render(NOW).contains("balance could not be verified"));
+            let mut host = Runtime::for_tests(vec![availability(provider, State::Ready)]);
+            host.fundings = Fundings::default().with(provider, Funding::ApiKey);
+            assert!(!host.credit_unverified(provider), "uncensored hosts do not block on unverified balance");
+            assert!(host.usable(NOW).has_provider(provider));
         }
     }
 
