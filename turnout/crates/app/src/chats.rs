@@ -234,7 +234,6 @@ impl Workspace {
     /// Every loaded chat that is on screen, or that would be missed if the list left it out: one
     /// that runs, waits on the person, ended while another was on screen, or isn't saved. The
     /// one on screen comes first.
-    #[allow(dead_code)] // The sessions list shows them.
     pub(crate) fn live_chats(&self) -> Vec<LiveChat> {
         let now = now_ms();
         let here = LiveChat::of(self.chats.here, &self.session, true, false, now);
@@ -249,7 +248,6 @@ impl Workspace {
     }
 
     /// The saved chat pressed last, while its turns are read: its row reads as open already.
-    #[allow(dead_code)] // The sessions list lights the row with it.
     pub(crate) fn opening_key(&self) -> Option<&str> {
         self.chats.opening.as_ref().map(|o| o.key.as_str())
     }
@@ -267,7 +265,6 @@ impl Workspace {
     }
 
     /// Whether a turn runs here in the chat saved under `key`.
-    #[allow(dead_code)] // The sessions list asks before it archives or deletes.
     pub(crate) fn chat_busy(&self, key: &str) -> bool {
         if self.session.key.as_deref() == Some(key) {
             return self.session.busy();
@@ -616,7 +613,6 @@ impl Workspace {
     ///
     /// # Errors
     /// Why it couldn't be named, in words.
-    #[allow(dead_code)] // The sessions list renames in the row.
     pub(crate) fn rename_chat(
         &mut self,
         key: &str,

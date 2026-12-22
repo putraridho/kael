@@ -91,12 +91,19 @@ fn line(session: &Session, unseen: bool, now_ms: u64) -> String {
             _ => "Stopped with an error".into(),
         },
         Status::Idle if unseen => "Finished".into(),
+        Status::Idle if stopped(session) => "Stopped".into(),
         Status::Idle => match session.turns.len() {
             0 => "No turns yet".into(),
             1 => "1 turn".into(),
             n => format!("{n} turns"),
         },
     }
+}
+
+/// Whether the person stopped its last turn.
+fn stopped(session: &Session) -> bool {
+    let end = session.turns.last().and_then(|t| t.end.as_ref());
+    end == Some(&TurnEnd::Stopped)
 }
 
 /// What the chat waits on the person for.
@@ -200,5 +207,12 @@ mod tests {
         let mut s = asked(false);
         s.apply(TurnEvent::Ended(TurnEnd::NoRoute("none".into())), 2_000);
         assert_eq!(shown(&s, true, 3_000).line, "No model could finish");
+    }
+
+    #[test]
+    fn a_turn_the_person_stopped_is_not_called_finished() {
+        let mut s = asked(false);
+        s.apply(TurnEvent::Ended(TurnEnd::Stopped), 2_000);
+        assert_eq!(shown(&s, false, 3_000).line, "Stopped");
     }
 }

@@ -388,6 +388,12 @@ impl TextArea {
         }
     }
 
+    /// Selects all of the text, so what is typed next takes its place.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.lines.select_all();
+        cx.notify();
+    }
+
     /// Makes it one line that scrolls sideways instead of wrapping, so Home and End reach the
     /// whole text; line breaks become spaces.
     pub fn set_single_line(&mut self, cx: &mut Context<Self>) {

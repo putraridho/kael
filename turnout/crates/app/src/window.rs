@@ -264,9 +264,9 @@ pub struct Workspace {
     pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
     pub(crate) scroll: ScrollHandle,
-    /// The sessions list's scroll and the details pane's, so a row reached with Tab can be
-    /// scrolled into view.
-    pub(crate) sessions_scroll: ScrollHandle,
+    /// The panel of chats at the left.
+    pub(crate) panel: crate::panel::Panel,
+    /// The details pane's scroll, so a row reached with Tab can be scrolled into view.
     pub(crate) details_scroll: ScrollHandle,
     /// The focus handles of buttons and rows that scroll into view when Tab reaches them, by
     /// their element id.
@@ -345,6 +345,7 @@ impl Workspace {
             );
             area
         });
+        let panel = crate::panel::Panel::new(window, cx);
         let me = window.window_handle();
         let weak = cx.entity().downgrade();
         // Arrow keys reach the composer's own bindings before any listener, so the open
@@ -356,7 +357,8 @@ impl Workspace {
             let key = e.keystroke.clone();
             let took = weak
                 .update(cx, |this, cx| {
-                    (!key.modifiers.modified() && this.arrow(&key.key, cx))
+                    this.panel_key(&key, window, cx)
+                        || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                         || this.card_key(&key, window, cx)
                 })
                 .unwrap_or(false);
@@ -470,7 +472,7 @@ impl Workspace {
             new_from: None,
             notice: None,
             scroll: ScrollHandle::new(),
-            sessions_scroll: ScrollHandle::new(),
+            panel,
             details_scroll: ScrollHandle::new(),
             tab_handles: std::cell::RefCell::new(HashMap::new()),
             reveal_focus: std::rc::Rc::default(),
@@ -495,6 +497,7 @@ impl Workspace {
             _watch: None,
             _subs: subs,
         };
+        this.restore_panel();
         this.reload_saved(cx);
         this.ask_system_motion(cx);
         this._watch = Some(this.watch_saved(cx));
@@ -529,22 +532,6 @@ impl Workspace {
                 last = Some(stamp);
             }
         })
-    }
-
-    /// Reads the saved sessions off the UI thread.
-    pub(crate) fn reload_saved(&mut self, cx: &mut Context<Self>) {
-        let history = self.history.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { history.sessions(200) });
-        cx.spawn(async move |this, cx| {
-            let rows = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.saved = rows;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn take(&mut self, update: Update, cx: &mut Context<Self>) {
@@ -1467,7 +1454,7 @@ impl Workspace {
     }
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_selection(cx) {
+        if self.leave_selection(cx) || self.panel_escape(window, cx) {
             return;
         }
         // The window's Esc outranks the fields' own, so a rename is cancelled here.
@@ -1533,9 +1520,12 @@ impl Render for Workspace {
         } else {
             None
         };
-        crate::tooltip::set_menu_open(self.menu.is_some() || self.commands(cx).is_some());
+        crate::tooltip::set_menu_open(
+            self.menu.is_some() || self.panel.menu.is_some() || self.commands(cx).is_some(),
+        );
         self.ease(window);
         self.keep_title_edit(window, cx);
+        self.panel_frame(window, cx);
         self.release_card_rows(window, cx);
         self.keep_typing_target(window, cx);
         crate::theme::set_light(match t.theme {
@@ -1558,6 +1548,7 @@ impl Render for Workspace {
         } else {
             self.right_open
         };
+        self.panel.shown = left_open;
         let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
@@ -1650,6 +1641,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
+            .on_action(cx.listener(Self::find_chats))
             .on_action(cx.listener(Self::escape))
             .on_action(
                 cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
@@ -1705,7 +1697,7 @@ impl Render for Workspace {
                             "left-pane",
                             left_open,
                             px(left_w),
-                            self.sessions_pane(t, left_w, cx),
+                            self.sessions_pane(t, left_w, window, cx),
                         ))
                         .when(left_open, |d| {
                             d.child(self.resize_handle("resize-left", PanelSide::Left, cx))
@@ -1733,6 +1725,7 @@ impl Render for Workspace {
             })
             .children(preview)
             .children(self.selection_context_menu(t, window, cx))
+            .children(self.panel_menu(t, window, cx))
     }
 }
 
@@ -1808,17 +1801,23 @@ impl Workspace {
             .border_b_1()
             .border_color(Palette::line())
             .when(!in_settings, |d| {
+                let shown = if narrow {
+                    self.left_narrow
+                } else {
+                    self.left_open
+                };
+                let news = self.panel.news().filter(|_| !shown);
                 d.child(
                     icon_button(
                         "toggle-sessions",
                         Icon::PanelLeft,
-                        if narrow {
-                            self.left_narrow
-                        } else {
-                            self.left_open
-                        },
+                        shown,
                         t,
                     )
+                    .relative()
+                    .children(news.map(|color| {
+                        crate::ui::dot(Some(color)).absolute().top(px(3.0)).right(px(3.0))
+                    }))
                     .tooltip(crate::tooltip::text("Sessions"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if narrow {

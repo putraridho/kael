@@ -64,11 +64,13 @@ pub enum Icon {
     Archive,
     Sun,
     Moon,
+    Trash,
+    Select,
 }
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 54] = [
+    pub const ALL: [Icon; 56] = [
         Icon::Plus,
         Icon::Search,
         Icon::Attach,
@@ -123,6 +125,8 @@ impl Icon {
         Icon::Archive,
         Icon::Sun,
         Icon::Moon,
+        Icon::Trash,
+        Icon::Select,
     ];
 
     /// Its name in the design.
@@ -182,6 +186,8 @@ impl Icon {
             Icon::Archive => "archive",
             Icon::Sun => "sun",
             Icon::Moon => "moon",
+            Icon::Trash => "trash",
+            Icon::Select => "select",
         }
     }
 
@@ -242,6 +248,8 @@ impl Icon {
             Icon::Archive => r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/>"#,
             Icon::Sun => r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>"#,
             Icon::Moon => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
+            Icon::Trash => r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#,
+            Icon::Select => r#"<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>"#,
         }
     }
 
