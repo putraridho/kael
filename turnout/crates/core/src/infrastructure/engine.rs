@@ -1034,6 +1034,8 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         notes: vec![],
         thinking: false,
         reasoning: saved_reasoning(&t.shown.thinking),
+        thought_ms: None,
+        heard_ms: t.shown.asked_ms,
         steps,
         answer,
         end: Some(end),
@@ -1086,10 +1088,7 @@ fn saved_step(summary: &str, shown: Option<&engine::ShownStep>) -> Step {
         } else {
             StepState::Done
         },
-        output: shown
-            .filter(|_| failed)
-            .map(|s| s.preview.clone())
-            .unwrap_or_default(),
+        output: shown.map(|s| s.preview.clone()).unwrap_or_default(),
         edit: shown.and_then(|s| s.edit.as_ref()).map(saved_edit),
     }
 }
@@ -1864,13 +1863,17 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Read /w/src/lib.rs", StepState::Done, ""),
+                ("Read /w/src/lib.rs", StepState::Done, "1\tuse crate::token;"),
                 (
                     "Bash cargo test",
                     StepState::Failed,
                     "Exit code 101\nerror[E0425]"
                 ),
-                ("Edit /w/a.txt", StepState::Done, ""),
+                (
+                    "Edit /w/a.txt",
+                    StepState::Done,
+                    "The file a.txt has been updated."
+                ),
                 // A step whose outcome wasn't kept still shows, named.
                 ("Bash ls", StepState::Done, ""),
             ]

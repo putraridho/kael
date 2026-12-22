@@ -6,4 +6,5 @@ pub mod forms;
 pub mod history;
 pub mod prefs;
 pub mod rules;
+pub mod system_motion;
 pub mod team;

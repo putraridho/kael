@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use gpui::{div, prelude::*, px, Context, Div, FontWeight};
+use turnout_core::domain::motion::Motion;
 
 use crate::icon::Icon;
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
@@ -30,7 +31,10 @@ fn parse(text: &str) -> Type {
             .find(|th| th.label() == get("theme"))
             .unwrap_or_default(),
         compact: get("spacing") == "Compact",
-        reduce_motion: get("motion") == "Reduced",
+        motion: Motion::ALL
+            .into_iter()
+            .find(|m| m.label() == get("motion"))
+            .unwrap_or_default(),
     }
 }
 
@@ -59,7 +63,7 @@ pub fn save(t: Type) {
             "code_text": t.code.map(TextSize::label),
             "theme": t.theme.label(),
             "spacing": spacing,
-            "motion": if t.reduce_motion { "Reduced" } else { "Full" },
+            "motion": t.motion.label(),
         });
         let _ = std::fs::write(f, json.to_string());
     }
@@ -361,25 +365,12 @@ impl Workspace {
             ))
             .child(choice(
                 "Motion",
-                "Reduced shows new text, panels and scrolling at once, with no fading",
+                "Reduced shows everything at once, with no fading. System does what this computer's own setting asks",
                 self.segments(
                     "motion",
-                    vec![
-                        (
-                            "Full",
-                            Type {
-                                reduce_motion: false,
-                                ..t
-                            },
-                        ),
-                        (
-                            "Reduced",
-                            Type {
-                                reduce_motion: true,
-                                ..t
-                            },
-                        ),
-                    ],
+                    Motion::ALL
+                        .map(|motion| (motion.label(), Type { motion, ..t }))
+                        .to_vec(),
                     t,
                     cx,
                 ),
@@ -657,8 +648,9 @@ mod tests {
         assert_eq!(t.code, Some(TextSize::Small));
         assert_eq!(t.theme, Theme::Light);
         assert!(t.compact);
-        assert!(!t.reduce_motion);
-        assert!(parse(r#"{"motion":"Reduced"}"#).reduce_motion);
+        assert_eq!(t.motion, Motion::System);
+        assert_eq!(parse(r#"{"motion":"Reduced"}"#).motion, Motion::Reduced);
+        assert_eq!(parse(r#"{"motion":"Full"}"#).motion, Motion::Full);
     }
 
     #[test]

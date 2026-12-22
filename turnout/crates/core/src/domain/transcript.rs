@@ -404,6 +404,12 @@ pub struct Turn {
     pub thinking: bool,
     /// What the model reasoned, its blocks apart by a blank line; shown when asked for.
     pub reasoning: String,
+    /// How long the model thought before what it reasoned came in, in ms; `None` for a turn
+    /// whose thinking this window didn't see.
+    pub thought_ms: Option<u64>,
+    /// When the engine last said something about the turn, in ms since the epoch: thinking that
+    /// comes in started then.
+    pub heard_ms: u64,
     /// Tool steps, in order.
     pub steps: Vec<Step>,
     /// The answer so far.
@@ -451,7 +457,7 @@ pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
     out
 }
 
-/// The lines of output kept for a failed step.
+/// The lines of output kept for a step.
 const OUTPUT_LINES: usize = 12;
 
 impl Turn {
@@ -461,6 +467,7 @@ impl Turn {
             prompt: prompt.into(),
             attachments,
             asked_ms,
+            heard_ms: asked_ms,
             ..Self::default()
         }
     }
@@ -487,6 +494,11 @@ impl Turn {
 
     /// Takes in one event.
     pub fn apply(&mut self, event: TurnEvent, now_ms: u64) {
+        let heard_ms = self.heard_ms;
+        // A bare "thinking" mark says it goes on, not that something came in.
+        if !matches!(&event, TurnEvent::Thinking(text) if text.trim().is_empty()) {
+            self.heard_ms = now_ms;
+        }
         match event {
             TurnEvent::Routed(route) => {
                 if let Some(last) = self.switches.last_mut() {
@@ -518,6 +530,8 @@ impl Turn {
                 self.thinking = true;
                 let text = text.trim();
                 if !text.is_empty() {
+                    let took = now_ms.saturating_sub(heard_ms);
+                    self.thought_ms = Some(self.thought_ms.unwrap_or(0).saturating_add(took));
                     if !self.reasoning.is_empty() {
                         self.reasoning.push_str("\n\n");
                     }
@@ -578,9 +592,7 @@ impl Turn {
             } else {
                 StepState::Failed
             };
-            if !ok {
-                step.output = tail_lines(&output, OUTPUT_LINES);
-            }
+            step.output = tail_lines(&output, OUTPUT_LINES);
         }
     }
 
@@ -1143,6 +1155,25 @@ mod tests {
         assert!(!turn.thinking);
         assert_eq!(turn.took_ms, Some(3_000));
         assert_eq!(turn.answer, "Hello");
+    }
+
+    #[test]
+    fn thinking_time_leaves_out_the_steps_and_the_writing() {
+        let mut turn = Turn::new("hi", vec![], 1_000);
+        assert_eq!(turn.thought_ms, None);
+        turn.apply(TurnEvent::Thinking(String::new()), 2_000);
+        turn.apply(TurnEvent::Thinking("First.".into()), 5_000);
+        turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 5_000);
+        turn.apply(
+            TurnEvent::StepFinished {
+                ok: true,
+                output: "one".into(),
+            },
+            9_000,
+        );
+        turn.apply(TurnEvent::Thinking("Then.".into()), 11_000);
+        assert_eq!(turn.thought_ms, Some(6_000));
+        assert_eq!(turn.steps[0].output, "one", "kept to show when opened");
     }
 
     #[test]

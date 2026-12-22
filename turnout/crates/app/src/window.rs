@@ -271,6 +271,13 @@ pub struct Workspace {
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
     /// Whether the person follows the conversation's end, so the view keeps it in sight.
     follow: crate::follow::Follow,
+    /// Where the pieces of the conversation that open, close and change their words are.
+    pub(crate) moving: RefCell<crate::motion::Moving>,
+    /// The turn this window saw running last: its place and when it was asked. What it adds is
+    /// new, so it grows in; what a reopened session holds was there already.
+    watched: Option<(usize, u64)>,
+    /// Whether the computer asks for less motion (see [`Motion::System`]).
+    system_still: bool,
     /// How much of the last turn's answer shows while it comes in: its turn and the bytes.
     pub(crate) reveal: Option<(usize, usize)>,
     /// The step running now (its turn and index) and since when: the steps header names it only
@@ -369,6 +376,12 @@ impl Workspace {
             ),
             // A System theme follows the system's own switch.
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            // The computer's motion setting may have changed while another window was in front.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.ask_system_motion(cx);
+                }
+            }),
         ];
         host.send(Command::Open {
             folder: folder.clone(),
@@ -432,6 +445,9 @@ impl Workspace {
             settings_scroll: ScrollHandle::new(),
             check_at: std::rc::Rc::default(),
             follow: crate::follow::Follow::default(),
+            moving: RefCell::default(),
+            watched: None,
+            system_still: false,
             reveal: None,
             step_since: None,
             focus: cx.focus_handle(),
@@ -441,6 +457,7 @@ impl Workspace {
             _subs: subs,
         };
         this.reload_saved(cx);
+        this.ask_system_motion(cx);
         this._watch = Some(this.watch_saved(cx));
         let area = this.composer.read(cx).focus_handle(cx);
         window.focus(&area, cx);
@@ -520,6 +537,8 @@ impl Workspace {
                 self.flipped_reasoning.clear();
                 self.open_outputs.clear();
                 self.open_switches.clear();
+                self.moving.get_mut().forget_from(0);
+                self.watched = None;
                 self.scroll_to_end();
                 self.diffs = None;
                 self.refresh_diffs(cx);
@@ -608,6 +627,8 @@ impl Workspace {
             Update::Undoable(can) => self.session.undoable = can,
             Update::Problem(line) => self.notice = Some(line),
             Update::Compacted { turns } => {
+                self.moving.get_mut().forget_from(0);
+                self.watched = None;
                 let summary = self.session.turns.pop();
                 self.session.turns = summary.into_iter().collect();
                 self.session.key = None;
@@ -637,6 +658,15 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// The person opened something in the conversation: once the turn has ended, the view stays
+    /// on it. While one runs, the newest text is still followed.
+    pub(crate) fn stay_on_opened(&mut self) {
+        if !self.session.busy() {
+            self.follow
+                .opened(f32::from(self.scroll.max_offset().y));
+        }
     }
 
     /// Whether the view follows the conversation's end (the person hasn't scrolled up).
@@ -673,6 +703,47 @@ impl Workspace {
         );
         scroll.set_offset(gpui::point(offset.x, px(y)));
         cx.notify();
+    }
+
+    /// Reads the computer's own motion setting off the UI thread, and redraws if it changed.
+    fn ask_system_motion(&self, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async { turnout_core::infrastructure::system_motion::reduced() });
+        cx.spawn(async move |this, cx| {
+            let still = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.system_still != still {
+                    this.system_still = still;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Notes the turn running now, and forgets how the pieces of an earlier one in its place
+    /// stood.
+    fn watch_turn(&mut self) {
+        let Some(last) = self.session.turns.len().checked_sub(1) else {
+            return;
+        };
+        let turn = &self.session.turns[last];
+        let now = (last, turn.asked_ms);
+        if turn.running() && self.watched != Some(now) {
+            self.moving.get_mut().forget_from(last);
+            self.watched = Some(now);
+        }
+    }
+
+    /// How a new piece of turn `index` shows: growing in when the turn ran in front of the
+    /// person, at once when it was there already.
+    pub(crate) fn first(&self, index: usize) -> crate::motion::First {
+        if self.watched.is_some_and(|(turn, _)| turn == index) {
+            crate::motion::First::Grow
+        } else {
+            crate::motion::First::AtOnce
+        }
     }
 
     /// Whether step `step` of turn `turn` has been running long enough (a third of a second) to
@@ -1287,7 +1358,10 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Self::t(cx);
-        crate::theme::set_still(t.reduce_motion);
+        let still = t.motion.still(self.system_still);
+        crate::theme::set_still(still);
+        cx.set_reduce_motion(still);
+        self.watch_turn();
         crate::tooltip::set_menu_open(self.menu.is_some() || self.commands(cx).is_some());
         self.ease(window);
         self.keep_title_edit(window, cx);
@@ -1321,6 +1395,9 @@ impl Render for Workspace {
                 let read = self.answers.get_mut().reads().bytes;
                 let started = std::time::Instant::now();
                 let view = self.conversation(t, cx).into_any_element();
+                if self.moving.get_mut().take_more() {
+                    window.request_animation_frame();
+                }
                 let read = self.answers.get_mut().reads().bytes - read;
                 crate::redraw::frame(started.elapsed(), read);
                 view

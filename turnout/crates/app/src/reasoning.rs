@@ -26,6 +26,15 @@ pub(crate) fn gist(reasoning: &str, thinking: bool) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// "Thought for 12s" for `ms` of thinking; under a second reads as a moment.
+pub(crate) fn thought_for(ms: u64) -> String {
+    match ms / 1000 {
+        0 => "Thought for a moment".to_owned(),
+        s if s < 60 => format!("Thought for {s}s"),
+        s => format!("Thought for {}m {}s", s / 60, s % 60),
+    }
+}
+
 /// The paragraphs of `reasoning` to show in its open block, each with the bold title it opens
 /// with, if any (summaries often start "**Checking the callers**"), and the rest of its text,
 /// with bold marks dropped since the block is plain text.
@@ -97,6 +106,13 @@ mod tests {
             ]
         );
         assert_eq!(super::paragraphs("**Only a title**"), vec![(Some("Only a title".to_owned()), String::new())]);
+    }
+
+    #[test]
+    fn how_long_it_thought_reads_in_seconds() {
+        assert_eq!(super::thought_for(400), "Thought for a moment");
+        assert_eq!(super::thought_for(12_900), "Thought for 12s");
+        assert_eq!(super::thought_for(83_000), "Thought for 1m 23s");
     }
 
     #[test]
