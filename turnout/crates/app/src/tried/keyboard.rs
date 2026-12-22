@@ -220,6 +220,7 @@ fn tab_reaches_every_choice_in_settings() -> Result<()> {
                 [
                     ("page", format!("{:?}", w.settings_page)),
                     ("size", format!("{:?}", t.size)),
+                    ("theme", format!("{:?}", t.theme)),
                     ("spacing", format!("{}", t.compact)),
                     ("motion", format!("{:?}", t.motion)),
                 ]
@@ -235,8 +236,8 @@ fn tab_reaches_every_choice_in_settings() -> Result<()> {
         }
     }
     let kinds = |kind: &str| reached.iter().filter(|r| r.starts_with(kind)).count();
-    let all = ["page", "size", "spacing", "motion"].map(kinds);
-    assert_eq!(all, [4, 3, 1, 2], "all but the one that is on: {reached:?}");
+    let all = ["page", "size", "theme", "spacing", "motion"].map(kinds);
+    assert_eq!(all, [4, 3, 2, 1, 2], "all but the one that is on: {reached:?}");
     Ok(())
 }
 

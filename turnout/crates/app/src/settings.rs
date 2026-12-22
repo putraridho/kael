@@ -442,7 +442,9 @@ impl Workspace {
         let label = t.code.map_or("Same as text".to_owned(), |s| {
             format!("{} \u{b7} {}", s.label(), s.body() as u32 - 1)
         });
-        let mut el = Self::trigger("code-size", div().into_any_element(), label, open, t)
+        let button = Self::trigger("code-size", div().into_any_element(), label, open, t).relative();
+        let mut el = self
+            .revealing(button, "code-size-tab", &self.settings_scroll, cx)
             .text_size(t.body())
             .text_color(Palette::text())
             .border_1()

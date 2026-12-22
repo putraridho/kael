@@ -76,8 +76,8 @@ impl Workspace {
 
     /// Cmd-K opens it. Open, with words in it, it selects them, for others to be typed: what is
     /// typed next would else be a message. With none it shuts it. Once, however long it is held.
-    /// True when `e` is that key. It is heard here rather than bound to an action, which isn't told whether the
-    /// key is held.
+    /// True when `e` is that key. It is heard here rather than bound to an action, which isn't told
+    /// whether the key is held.
     pub(crate) fn palette_flips(
         &mut self,
         e: &KeyDownEvent,

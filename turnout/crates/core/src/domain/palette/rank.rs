@@ -272,9 +272,9 @@ impl Commands {
 /// What answers `query`, best first: a command typed by all of its name; the chats whose titles
 /// start with it; the harmless commands that do; the chats with it in their titles, then in
 /// their folders and tags; other commands; then what the store found in what was said (`hits`),
-/// and last the commands that don't show the words they are found by. The newest first in each, and the chat on screen after the others. `waiting`: the store still
-/// looks, and `hits` are for the words typed before, of which only those that hold the new ones
-/// too stay.
+/// and last the commands that don't show the words they are found by. The newest first in each,
+/// and the chat on screen after the others. `waiting`: the store still looks, and `hits` are for
+/// the words typed before, of which only those that hold the new ones too stay.
 ///
 /// Only once the store has answered, and with nothing at all, come names that are nearly it.
 pub fn typed(
