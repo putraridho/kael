@@ -1033,7 +1033,7 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         switches: vec![],
         notes: vec![],
         thinking: false,
-        reasoning: String::new(),
+        reasoning: saved_reasoning(&t.shown.thinking),
         steps,
         answer,
         end: Some(end),
@@ -1044,6 +1044,28 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         tokens: tokens.map(|k| (k.input, k.output)),
         context: tokens.and_then(|k| k.context).zip(window),
     }
+}
+
+/// A saved turn's reasoning, with its blocks apart again. The engine keeps a turn's thinking as
+/// one run of text, its blocks end to end ("…split.Then I check…"), so a sentence's end that
+/// runs straight into the next block's capital letter or bold title starts a new paragraph.
+fn saved_reasoning(thinking: &str) -> String {
+    let chars: Vec<char> = thinking.chars().collect();
+    let mut out = String::with_capacity(thinking.len() + 16);
+    for (i, &c) in chars.iter().enumerate() {
+        out.push(c);
+        let next = |k: usize| chars.get(i + k).copied();
+        let starts_block = match next(1) {
+            Some(n) if n.is_uppercase() => true,
+            // A bold title opens the next block: "**" and then a capital.
+            Some('*') => next(2) == Some('*') && next(3).is_some_and(char::is_uppercase),
+            _ => false,
+        };
+        if matches!(c, '.' | '!' | '?' | ':') && starts_block {
+            out.push_str("\n\n");
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// Why a turn got no answer, from the note the engine saved in place of one
@@ -1981,6 +2003,19 @@ mod tests {
             (900, 500),
             "cut lines can't be compared: the engine's counts"
         );
+    }
+
+    #[test]
+    fn a_saved_turn_keeps_its_reasoning_in_paragraphs() {
+        let mut t = saved(&[], vec![], false, false);
+        t.shown.thinking =
+            "**Reading the parser.** Lines split here.**Checking callers** Then two: A and B.".into();
+        assert_eq!(
+            saved_turn(t).reasoning,
+            "**Reading the parser.** Lines split here.\n\n**Checking callers** Then two: A and B."
+        );
+        assert_eq!(saved_reasoning("Use e.g. the parser. Then stop."), "Use e.g. the parser. Then stop.");
+        assert_eq!(saved_reasoning(""), "");
     }
 
     #[test]

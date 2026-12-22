@@ -11,7 +11,7 @@ use crate::application::Steer;
 use crate::domain::session::{Check, Effort, Mode, Pick};
 
 /// What the last session in either program left, as the window's controls. Where nothing was
-/// kept: ask, auto routing, automatic effort, orchestration on, reasoning hidden, checks auto.
+/// kept: ask, auto routing, automatic effort, orchestration on, reasoning closed, checks auto.
 pub fn load(state: &Path) -> Steer {
     from_saved(&Saved::load(state))
 }

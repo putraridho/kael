@@ -18,6 +18,7 @@ mod follow;
 mod icon;
 mod input;
 mod prose;
+mod reasoning;
 mod redraw;
 mod session_menu;
 mod sessions;

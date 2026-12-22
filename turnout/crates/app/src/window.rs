@@ -204,6 +204,8 @@ pub struct Workspace {
     /// Whether the workers panel shows its rows.
     pub(crate) workers_open: bool,
     pub(crate) open_steps: HashSet<usize>,
+    /// Turns whose reasoning block the person opened or closed against the session's default.
+    pub(crate) flipped_reasoning: HashSet<usize>,
     /// Failed steps (their turn and index) showing all their output.
     pub(crate) open_outputs: HashSet<(usize, usize)>,
     /// The details pane's folds turned over from how they start.
@@ -391,6 +393,7 @@ impl Workspace {
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
+            flipped_reasoning: HashSet::new(),
             open_outputs: HashSet::new(),
             folds: HashSet::new(),
             open_switches: HashSet::new(),
@@ -502,6 +505,7 @@ impl Workspace {
                 self.session.reasoning = keep.reasoning;
                 self.session.check = keep.check;
                 self.open_steps.clear();
+                self.flipped_reasoning.clear();
                 self.open_outputs.clear();
                 self.open_switches.clear();
                 self.scroll_to_end();
