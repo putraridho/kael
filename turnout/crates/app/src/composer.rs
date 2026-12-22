@@ -31,7 +31,7 @@ impl Workspace {
             .px(t.len(32.0))
             .pb(t.len(20.0))
             .gap(t.len(8.0));
-        dock.children(self.status_line(t, cx)).child(
+        dock.children(self.status_line(t)).child(
             div()
                 .flex()
                 .flex_col()
@@ -294,13 +294,23 @@ impl Workspace {
                     .child(crate::ui::usage_ring(pct, t)),
             );
         }
-        if busy && !asking {
+        // Stop fades in and out in its place beside Send; once the turn is over a press on it
+        // does nothing.
+        let stop = busy && !asking;
+        let shows = self
+            .moving
+            .borrow_mut()
+            .buttons(("stop", 0), stop, false, 0);
+        if stop || shows > 0.0 {
             bar = bar.child(
                 Button::new("stop", "Stop")
                     .icon(Icon::Stop)
                     .key("Esc")
                     .render(t)
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                    .opacity(shows)
+                    .when(stop, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    }),
             );
         }
         bar = bar.child(

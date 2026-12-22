@@ -148,6 +148,7 @@ impl Button {
             el = el
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
+                .active(pressed)
                 .tab_index(0)
                 .focus_visible(focus_ring);
         }
@@ -329,6 +330,11 @@ pub fn elevation() -> Vec<BoxShadow> {
     ]
 }
 
+/// How a button held down shows it: a little fainter, at once.
+pub fn pressed(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    s.opacity(0.75)
+}
+
 /// How a button or row reached with Tab shows it: a ring outside it, in the text colour with
 /// a gap of the background between, so it reads on any fill (the dark Send button too) and
 /// moves nothing.
@@ -364,6 +370,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) 
         .when(active, |d| d.bg(Palette::raised()))
         .cursor_pointer()
         .hover(|s| s.bg(Palette::hover()))
+        .active(pressed)
         .tab_index(0)
         .focus_visible(focus_ring)
         .child(icon.view(t.icon(), fg))
