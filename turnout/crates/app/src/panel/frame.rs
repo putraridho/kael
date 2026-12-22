@@ -18,18 +18,19 @@ use super::{Pane, Spot, View};
 use crate::theme::Type;
 use crate::window::{clamp_panel_width, PanelSide, Workspace};
 
-/// How long the list keeps its places after the pointer last moved on it.
-const REST: Duration = Duration::from_millis(1500);
+/// How long the list keeps its places after the pointer last moved on it, if it doesn't leave:
+/// long enough to be done there, short of leaving Active out of date all day.
+const REST: Duration = Duration::from_secs(10);
 
 /// How far outside the view rows are drawn, so a scroll never shows a gap.
 pub(super) const BEYOND: f32 = 240.0;
 
 /// The space between a line and `over`, the one above it (none over the first), and its own
-/// height. Folders with nothing showing in them stand close together.
+/// height. Closed folders stand close together.
 fn measures(line: &Line, over: Option<&Line>, t: Type) -> (f32, f32) {
     let len = |at: f32| f32::from(t.len(at));
     let first = over.is_none();
-    let closed = matches!((over, line), (Some(Line::Folder(_)), Line::Folder(_)));
+    let closed = matches!((over, line), (Some(Line::Folder(_)), Line::Folder(f)) if !f.open);
     let (over, height) = match line {
         Line::Folder(_) if closed => (len(2.0), len(28.0)),
         Line::Heading(_) | Line::Folder(_) => (len(12.0), len(28.0)),
@@ -67,7 +68,7 @@ impl Pane {
         while let Some((line, step, shows)) = lines.next() {
             let mut piece = vec![line];
             while shows < 1.0 {
-                let Some((line, ..)) = lines.next_if(|(_, s, _)| *s == step) else {
+                let Some((line, ..)) = lines.next_if(|(_, s, f)| (*s, *f) == (step, shows)) else {
                     break;
                 };
                 piece.push(line);
@@ -420,9 +421,10 @@ fn starts(
         };
         let room = room_for_title(chat, width, t);
         let wide = |s: &str| width_of(&s.to_owned().into(), t.body(), window);
-        let dots = wide("\u{2026}");
-        if wide(&chat.title) > room && wide(&chat.title[..first.end]) + dots > room {
-            starts.insert(chat.id.clone(), from_near(&chat.title, first.start));
+        // With room for the dots that end it when more follows.
+        let fits = |s: &str| wide(s) + wide("\u{2026}") <= room;
+        if wide(&chat.title) > room && !fits(&chat.title[..first.end]) {
+            starts.insert(chat.id.clone(), from_near(&chat.title, first, fits));
         }
     }
     starts

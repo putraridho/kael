@@ -211,8 +211,15 @@ pub fn hold(shown: &[Line], chats: &[ChatLine]) -> Option<Vec<Line>> {
                 let now = by_id
                     .get(&chat.id)
                     .or_else(|| chat.live.and_then(|id| by_live.get(&id)))?;
+                let mut now = (*now).clone();
+                // It leaves Active once the list is laid out again; until then it says there how
+                // it ended.
+                if *tall && now.doing == Doing::Nothing {
+                    now.doing = chat.doing;
+                    now.says.clone_from(&chat.says);
+                }
                 Some(Line::Chat {
-                    chat: (*now).clone(),
+                    chat: now,
                     tall: *tall,
                 })
             }
@@ -385,6 +392,18 @@ mod tests {
         assert_eq!(words(&held)[4], "renamed");
         assert_eq!(held[4].chat().map(|c| c.doing), Some(Doing::NeedsYou));
         assert_eq!(hold(&before, &now[1..]), None, "a chat that's gone isn't kept");
+    }
+
+    #[test]
+    fn a_held_chat_in_active_goes_on_saying_how_it_ended() {
+        let mut shelf = Shelf::default();
+        let mut ended = opened(1, "k0", "/w/kael");
+        ended.unseen = true;
+        ended.line = "Stopped".into();
+        let shown = list(&eight(), &[ended], &mut shelf, &Fold::default());
+        let held = hold(&shown, &gather(&eight(), &[])).unwrap_or_default();
+        let first = held.get(1).and_then(Line::chat);
+        assert_eq!(first.map(|c| (c.doing, c.open)), Some((Doing::Stopped, false)));
     }
 
     #[test]

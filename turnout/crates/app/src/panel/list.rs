@@ -1,7 +1,7 @@
 //! The panel itself, drawn: its header, the search field, the list that shows, the line at its
 //! foot and the folder. Only the rows in view are built.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, SharedString, Window};
 use turnout_core::domain::sidebar::say;
 use turnout_core::domain::sidebar::{FolderLine, Line};
 
@@ -22,7 +22,13 @@ pub(super) const TEXT: f32 = 8.0;
 const ROOM_FOR_COUNT: f32 = 226.0;
 
 impl Workspace {
-    pub(crate) fn sessions_pane(&self, t: Type, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn sessions_pane(
+        &self,
+        t: Type,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let archived = self.panel.view == View::Archived;
         let mut pane = div()
             .flex()
@@ -40,7 +46,7 @@ impl Workspace {
                 .child(self.panel_header(t, width, cx))
                 .child(self.search_field(t, cx));
         }
-        pane.child(self.the_list(t, cx))
+        pane.child(self.the_list(t, window, cx))
             .children(self.panel_foot(t, cx))
             .child(self.folder_box(t, cx))
     }
@@ -106,7 +112,7 @@ impl Workspace {
     }
 
     /// The list that shows, with a hairline over it once it is scrolled.
-    fn the_list(&self, t: Type, cx: &mut Context<Self>) -> Div {
+    fn the_list(&self, t: Type, window: &Window, cx: &mut Context<Self>) -> Div {
         let pane = self.panel.pane();
         let scrolled = pane.scroll.offset().y < px(-0.5);
         let list = div()
@@ -122,7 +128,7 @@ impl Workspace {
             .px(t.len(BOX))
             .on_hover(cx.listener(|this, over: &bool, _, cx| this.pointer_on_list(*over, cx)))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.pointer_on_list(true, cx)))
-            .child(self.lines(pane, t, cx));
+            .child(self.lines(pane, t, window, cx));
         div()
             .relative()
             .flex_1()
@@ -141,12 +147,12 @@ impl Workspace {
     }
 
     /// The rows in view, each in its place.
-    fn lines(&self, pane: &Pane, t: Type, cx: &mut Context<Self>) -> Div {
+    fn lines(&self, pane: &Pane, t: Type, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut all = div().relative().w_full().h(px(pane.tall));
         let mut last = None;
         for spot in pane.spots.iter().filter(|s| pane.near(s)) {
             let keyed = self.panel.keyed && pane.at.as_ref() == Some(&spot.line.id());
-            let line = self.line(spot, keyed, t, cx);
+            let line = self.line(spot, keyed, t, window, cx);
             // The one with the ring goes over its neighbours.
             if keyed {
                 last = Some(line);
@@ -157,7 +163,14 @@ impl Workspace {
         all.children(last)
     }
 
-    fn line(&self, spot: &Spot, keyed: bool, t: Type, cx: &mut Context<Self>) -> Div {
+    fn line(
+        &self,
+        spot: &Spot,
+        keyed: bool,
+        t: Type,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let going = spot.step == turnout_core::domain::sidebar::moves::Step::Goes;
         let el: AnyElement = match &spot.line {
             Line::Heading(section) => heading(section.title(), t).into_any_element(),
@@ -170,7 +183,7 @@ impl Workspace {
                     going,
                     view: self.panel.view,
                 };
-                self.chat_row(row, t, cx).into_any_element()
+                self.chat_row(row, t, window, cx).into_any_element()
             }
             Line::More {
                 folder,

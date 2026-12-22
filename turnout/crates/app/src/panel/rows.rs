@@ -2,7 +2,8 @@
 //! is doing, or, under the pointer, its menu button, or its tick box. Whatever is in the slot,
 //! nothing else in the row moves.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, Hsla, Pixels, SharedString, Stateful};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, Hsla, Pixels, SharedString, Stateful,
+    Window};
 use turnout_core::domain::sidebar::find::By;
 use turnout_core::domain::sidebar::say::age;
 use turnout_core::domain::sidebar::{ChatLine, Doing, LineId};
@@ -111,7 +112,13 @@ fn mark(doing: Doing, t: Type) -> Option<AnyElement> {
 }
 
 impl Workspace {
-    pub(super) fn chat_row(&self, row: Row, t: Type, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn chat_row(
+        &self,
+        row: Row,
+        t: Type,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let Row {
             chat,
             tall,
@@ -245,7 +252,7 @@ impl Workspace {
                 d.bg(quiet())
             })
             .child(first)
-            .when(tall, |d| d.child(self.second_line(chat, active, view, t)))
+            .when(tall, |d| d.child(self.second_line(chat, active, view, t, window)))
             .when(keyed, |d| d.map(ring));
         if going || renaming.is_some() {
             return row;
@@ -295,8 +302,16 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The folder, and after it what the chat is doing. The folder gives way first.
-    fn second_line(&self, chat: &ChatLine, active: bool, view: View, t: Type) -> Div {
+    /// The folder, and after it what the chat is doing. The folder gives way first, and all at
+    /// once: a letter or two of it say nothing.
+    fn second_line(
+        &self,
+        chat: &ChatLine,
+        active: bool,
+        view: View,
+        t: Type,
+        window: &Window,
+    ) -> Div {
         let folder = self
             .panel
             .names
@@ -319,6 +334,11 @@ impl Workspace {
             (None, Palette::muted().into())
         };
         let says = says.filter(|s| !s.trim().is_empty());
+        let wide = |s: &str| super::tip::width_of(&s.to_owned().into(), t.small(), window);
+        let room = px(self.panel.width) - t.len(2.0 * (BOX + TEXT)) - px(1.0);
+        let named = says.as_deref().is_none_or(|says| {
+            wide(says) + wide(&folder).min(t.len(44.0)) + t.len(12.0) <= room
+        });
         div()
             .flex()
             .w_full()
@@ -326,12 +346,15 @@ impl Workspace {
             .items_center()
             .text_size(t.small())
             .text_color(Palette::muted())
-            .child(div().min_w(t.len(16.0)).truncate().child(folder))
+            .when(named, |d| d.child(div().min_w_0().truncate().child(folder)))
+            .when(named && says.is_some(), |d| {
+                d.child(div().flex_none().px(t.len(4.0)).child("\u{b7}"))
+            })
             .when_some(says, |d, says| {
-                d.child(div().flex_none().px(t.len(4.0)).child("\u{b7}")).child(
+                d.child(
                     div()
                         .flex_shrink_0()
-                        .max_w(gpui::relative(0.82))
+                        .max_w_full()
                         .truncate()
                         .text_color(color)
                         .child(says),

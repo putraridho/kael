@@ -79,15 +79,21 @@ impl Words {
     }
 }
 
-/// `text` from the word before the one at `at` on, for a line too short to show it from its start.
-pub fn from_near(text: &str, at: usize) -> String {
-    let before = text[..at].trim_end();
-    let word = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-    let from = if at - word > 24 { at } else { word };
-    if from == 0 {
-        return text.to_owned();
+/// `text` for a line too short to show the find at `mark` from its start: from the first word on
+/// from which the find `fits`, or, when none does, from the find itself.
+pub fn from_near(text: &str, mark: &Range<usize>, fits: impl Fn(&str) -> bool) -> String {
+    let words = text.char_indices().filter(|(i, c)| {
+        let after_space = text[..*i].chars().next_back().is_some_and(char::is_whitespace);
+        after_space && !c.is_whitespace() && *i <= mark.start
+    });
+    let mut last = format!("\u{2026}{}", &text[mark.start..]);
+    for (i, _) in words {
+        if fits(&format!("\u{2026}{}", &text[i..mark.end])) {
+            last = format!("\u{2026}{}", &text[i..]);
+            break;
+        }
     }
-    format!("\u{2026}{}", text[from..].trim_start())
+    last
 }
 
 /// What in a chat answers the search.
@@ -299,7 +305,7 @@ mod tests {
     fn the_words_are_marked_where_they_are() {
         let w = Words::of("ne ive");
         assert_eq!(w.marks("naïve nine"), [2..6, 9..11]);
-        assert_eq!(Words::of("ab ba").marks("xabax"), [1..4], "overlaps join");
+        assert_eq!(Words::of("ab ba").marks("xabax ab"), [1..4, 6..8], "overlaps join");
         assert!(Words::of("").marks("abc").is_empty());
         assert!(Words::of("long word").marks("ab").is_empty());
     }
@@ -307,10 +313,13 @@ mod tests {
     #[test]
     fn a_long_title_can_start_near_what_was_found() {
         let text = "find out which part takes the longest";
-        assert_eq!(from_near(text, 15), "\u{2026}which part takes the longest");
-        assert_eq!(from_near("part one", 0), "part one");
-        assert_eq!(from_near("解析器的空行", 9), "解析器的空行", "no word to start at");
-        assert_eq!(from_near(&format!("{} b", "a".repeat(40)), 41), "\u{2026}b");
+        let at = |n: usize| from_near(text, &(15..19), |s| s.chars().count() <= n);
+        assert_eq!(at(15), "\u{2026}out which part takes the longest");
+        assert_eq!(at(11), "\u{2026}which part takes the longest");
+        assert_eq!(at(5), "\u{2026}part takes the longest");
+        assert_eq!(at(1), "\u{2026}part takes the longest");
+        let han = from_near("解析器的空行", &(9..18), |_| false);
+        assert_eq!(han, "\u{2026}的空行");
     }
 
     #[test]

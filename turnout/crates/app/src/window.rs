@@ -1691,7 +1691,7 @@ impl Render for Workspace {
                             "left-pane",
                             left_open,
                             px(left_w),
-                            self.sessions_pane(t, left_w, cx),
+                            self.sessions_pane(t, left_w, window, cx),
                         ))
                         .when(left_open, |d| {
                             d.child(self.resize_handle("resize-left", PanelSide::Left, cx))

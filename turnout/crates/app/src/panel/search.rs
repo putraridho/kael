@@ -17,6 +17,9 @@ use crate::window::{Centre, Workspace};
 /// How long the typing pauses before the store is asked.
 const PAUSE: Duration = Duration::from_millis(120);
 
+/// Below this width the field leaves out its keys.
+const ROOM_FOR_HINT: f32 = 172.0;
+
 /// The most chats the store is asked for.
 const MOST: usize = 60;
 
@@ -25,6 +28,7 @@ impl Workspace {
         let p = &self.panel;
         let empty = p.search.text().is_empty();
         let typing = p.searching;
+        let hint = p.width >= ROOM_FOR_HINT * f32::from(t.body()) / 13.0;
         div()
             .id("search-chats")
             .flex()
@@ -58,7 +62,9 @@ impl Workspace {
                     .child(p.field.clone()),
             )
             .map(|d| {
-                if empty {
+                if empty && !hint {
+                    d
+                } else if empty {
                     d.child(
                         div()
                             .flex_none()
