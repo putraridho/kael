@@ -14,6 +14,7 @@ use turnout_core::infrastructure::engine::{now_ms, provider_name};
 use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
+use crate::status::Tone;
 use crate::motion::{rolled, unfold, First, Piece, Words};
 use turnout_core::domain::motion::{Pace, REST_MS};
 use crate::prose::{Block, Line, Mark};
@@ -235,8 +236,25 @@ impl Workspace {
         if shows == 0.0 && !away {
             return None;
         }
-        let round = crate::ui::icon_button("jump-to-end", Icon::ArrowDown, false, t)
-            .rounded_full()
+        // While a turn runs it shows that more is coming, and the arrow once pointed at.
+        let pointed = self.over.contains(&("jump-to-end", 0));
+        let keyed = self.keyed == Some("jump-to-end".into());
+        let runs = self.running_clock();
+        let arrow = {
+            let mut moving = self.moving.borrow_mut();
+            let arrow = pointed || !self.session.busy();
+            moving.buttons(("jump-arrow", 0), arrow, keyed, 0)
+        };
+        let round = crate::ui::round_button("jump-to-end", t)
+            .children((arrow > 0.0).then(|| {
+                let icon = Icon::ArrowDown.view(t.icon(), Palette::text2());
+                div().absolute().opacity(arrow).child(icon)
+            }))
+            .children((arrow < 1.0).then(|| {
+                let dots = crate::mark::more_coming(runs, t);
+                dots.absolute().opacity(1.0 - arrow)
+            }))
+            .on_hover(Self::pointer_on(("jump-to-end", 0), cx))
             .border_1()
             .border_color(Palette::line_strong())
             .bg(Palette::surface())
@@ -283,7 +301,7 @@ impl Workspace {
     /// message box, so it's in view however far up the person has scrolled (see
     /// `crate::status`). Nothing before the first turn.
     pub(crate) fn status_line(&self, t: Type) -> Option<gpui::Stateful<Div>> {
-        use crate::status::{status, Tone, Waiting};
+        use crate::status::{status, Waiting};
         let turn = self.session.turns.last()?;
         let waiting = if self.session.approval.is_some() {
             Waiting::Approval
@@ -299,17 +317,8 @@ impl Workspace {
             Tone::Done | Tone::Stopped => Palette::muted().into(),
             Tone::Failed => Palette::failed().into(),
         };
-        let mark = match st.tone {
-            Tone::Done => Icon::Done.view(t.icon(), Palette::added()).into_any_element(),
-            Tone::Stopped => Icon::Stop.view(t.icon(), Palette::muted()).into_any_element(),
-            _ => div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .w(t.icon())
-                .child(crate::ui::dot(Some(color)))
-                .into_any_element(),
-        };
+        let light = self.running_clock();
+        let mark = self.status_mark(st.tone, color, light, t);
         let running = turn.end.is_none();
         let took = match turn.took_ms {
             Some(took) if !running => Some(took),
@@ -329,13 +338,27 @@ impl Workspace {
             t.small() * 1.5,
             |words, at| {
                 let toned = words.main == st.words && matches!(st.tone, Tone::Needs | Tone::Failed);
-                let main = div()
-                    .flex_none()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if toned { color } else { Palette::text().into() })
-                    .child(words.main.clone());
+                let main = if st.tone == Tone::Busy {
+                    crate::mark::lit(&words.main, 0, light)
+                } else {
+                    // Words on their way out keep the colour they had while the turn ran.
+                    let quiet = words.main != st.words;
+                    div()
+                        .text_color(match (toned, quiet) {
+                            (true, _) => color,
+                            (_, true) => Palette::text2().into(),
+                            _ => Palette::text().into(),
+                        })
+                        .child(words.main.clone())
+                };
+                let main = main.flex_none().font_weight(FontWeight::MEDIUM);
                 let detail = if words.main == "Working" {
-                    step_label(&self.session.folder, &words.rest, Palette::text2().into(), t)
+                    let before = words.main.chars().count() + 1;
+                    let verb = |verb: &str| match light {
+                        Some(_) => crate::mark::lit(verb, before, light),
+                        None => in_color(Palette::text2())(verb),
+                    };
+                    step_label(&self.session.folder, &words.rest, verb, t)
                 } else {
                     div()
                         .min_w_0()
@@ -377,6 +400,53 @@ impl Workspace {
                     )
                 }),
         )
+    }
+
+    /// The clock of what loops while the turn runs, for the light on what is running; `None` with
+    /// motion reduced, and while the turn waits on the person, when nothing is running.
+    fn running_clock(&self) -> Option<u64> {
+        let runs = self.session.turns.last().is_some_and(Turn::running)
+            && self.session.approval.is_none()
+            && self.session.questions.is_none();
+        runs.then(|| self.moving.borrow_mut().looping()).flatten()
+    }
+
+    /// The mark in front of the status words: the working mark while the turn runs, then how it
+    /// ended, or a dot in `color`. One gives way to the next over half a second.
+    fn status_mark(&self, tone: Tone, color: Hsla, light: Option<u64>, t: Type) -> Div {
+        let first = self.first(self.session.turns.len().saturating_sub(1));
+        let now = match tone {
+            Tone::Busy => 0,
+            Tone::Done => 1,
+            Tone::Stopped => 2,
+            Tone::Needs | Tone::Failed => 3,
+        };
+        let shows = [0, 1, 2, 3].map(|mark| {
+            let to = if mark == now { 1.0 } else { 0.0 };
+            let piece = Piece::Mark(mark);
+            self.moving.borrow_mut().share(piece, to, first, Pace::MARK)
+        });
+        let place = |mark: gpui::AnyElement, shows: f32| {
+            (shows > 0.0).then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(shows)
+                    .child(mark)
+            })
+        };
+        let icon = |icon: Icon, color: gpui::Rgba| icon.view(t.icon(), color).into_any_element();
+        div()
+            .relative()
+            .flex_none()
+            .size(t.icon())
+            .children((shows[0] > 0.0).then(|| crate::mark::working(shows[0], light, t)))
+            .children(place(icon(Icon::Done, Palette::added()), shows[1]))
+            .children(place(icon(Icon::Stop, Palette::muted()), shows[2]))
+            .children(place(crate::ui::dot(Some(color)).into_any_element(), shows[3]))
     }
 
     fn first_run(&self, t: Type) -> Div {
@@ -1007,13 +1077,13 @@ impl Workspace {
             !turn.running(),
             t.small() * 1.5,
             |words, at| {
-                let label = |color| step_label(&self.session.folder, &words.rest, color, t);
+                let label = |color| step_label(&self.session.folder, &words.rest, in_color(color), t);
                 let rest = div().flex().gap(t.len(6.0)).min_w_0().child("\u{b7}");
                 let rest = match &now {
                     Some(now) => rest
                         .child(div().text_color(Palette::text()).child(now.clone()))
-                        .child(label(Palette::muted().into())),
-                    None => rest.child(label(Palette::text().into())),
+                        .child(label(Palette::muted())),
+                    None => rest.child(label(Palette::text())),
                 };
                 div()
                     .flex()
@@ -1039,7 +1109,9 @@ impl Workspace {
         let moved_past = turn.moved_past(i);
         let open = self.open_outputs.contains(&(index, i));
         let opens = step_opens(step, moved_past);
-        let row = step_row(&self.session.folder, i + 1, step, t);
+        let runs = step.state == StepState::Running;
+        let light = runs.then(|| self.running_clock()).flatten();
+        let row = step_row(&self.session.folder, i + 1, step, light, t);
         let id = ("step-row", index * 100_000 + i);
         let pressed = |row: Div, tip: &'static str| {
             row.id(id)
@@ -1118,9 +1190,14 @@ fn note_line(provider: Option<&str>, text: String, t: Type) -> Div {
         .child(div().flex_1().min_w_0().child(crate::ui::rich(&text)))
 }
 
-/// A step's words, with what it acted on in the mono face after them; paths inside the
-/// session's `folder` read from it.
-fn step_label(folder: &str, label: &str, color: Hsla, t: Type) -> Div {
+/// Words in one colour.
+fn in_color(color: gpui::Rgba) -> impl Fn(&str) -> Div {
+    move |words| div().text_color(color).child(words.to_owned())
+}
+
+/// A step's words, drawn by `verb_in`, with what it acted on in the mono face after them; paths
+/// inside the session's `folder` read from it.
+fn step_label(folder: &str, label: &str, verb_in: impl FnOnce(&str) -> Div, t: Type) -> Div {
     let (verb, arg) = step_words(&turnout_core::domain::paths::relative_label(folder, label));
     div()
         .flex()
@@ -1128,7 +1205,7 @@ fn step_label(folder: &str, label: &str, color: Hsla, t: Type) -> Div {
         .gap(t.len(6.0))
         .min_w_0()
         .overflow_hidden()
-        .child(div().flex_none().text_color(color).child(verb))
+        .child(verb_in(&verb).flex_none())
         .when(!arg.is_empty(), |d| {
             d.child(
                 div()
@@ -1222,7 +1299,8 @@ fn step_opens(step: &Step, moved_past: bool) -> StepOpens {
 /// One step: the same row for every state, with only the mark telling them apart (a diamond while
 /// it runs, a check when done, a cross when it failed, a square when the person stopped the turn
 /// while it ran).
-fn step_row(folder: &str, number: usize, step: &Step, t: Type) -> Div {
+/// A step's row; `light` is the clock of the light on one that runs.
+fn step_row(folder: &str, number: usize, step: &Step, light: Option<u64>, t: Type) -> Div {
     let mark = match step.state {
         StepState::Running => Icon::Running
             .view(t.icon(), Palette::text())
@@ -1237,10 +1315,9 @@ fn step_row(folder: &str, number: usize, step: &Step, t: Type) -> Div {
             .view(t.icon(), Palette::muted())
             .into_any_element(),
     };
-    let words = if step.state == StepState::Running {
-        Palette::text().into()
-    } else {
-        Palette::text2().into()
+    let words = |words: &str| match step.state {
+        StepState::Running => crate::mark::lit(words, 0, light),
+        _ => in_color(Palette::text2())(words),
     };
     let counts = step
         .edit

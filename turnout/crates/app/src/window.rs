@@ -301,6 +301,8 @@ pub struct Workspace {
     focus: FocusHandle,
     _pump: Task<()>,
     _tick: Option<Task<()>>,
+    /// The next redraw of what loops, while something does.
+    beat: Option<Task<()>>,
     /// Looks each second whether a session was saved anywhere, to keep the list current.
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -475,6 +477,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             _pump: pump,
             _tick: None,
+            beat: None,
             _watch: None,
             _subs: subs,
         };
@@ -1095,6 +1098,21 @@ impl Workspace {
         }));
     }
 
+    /// Draws what loops again a beat from now, if that isn't coming already.
+    fn beat(&mut self, cx: &mut Context<Self>) {
+        if self.beat.is_some() {
+            return;
+        }
+        self.beat = Some(cx.spawn(async move |this, cx| {
+            let beat = Duration::from_millis(turnout_core::domain::loops::BEAT_MS);
+            cx.background_executor().timer(beat).await;
+            let _ = this.update(cx, |this, cx| {
+                this.beat = None;
+                cx.notify();
+            });
+        }));
+    }
+
     /// An arrow key for the attachment preview or the command menu; true when one took it.
     fn arrow(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let by = match key {
@@ -1532,6 +1550,9 @@ impl Render for Workspace {
                 let view = self.conversation(t, cx).into_any_element();
                 if self.moving.get_mut().take_more() {
                     window.request_animation_frame();
+                }
+                if self.moving.get_mut().take_loops() {
+                    self.beat(cx);
                 }
                 let read = self.answers.get_mut().reads().bytes - read;
                 crate::redraw::frame(started.elapsed(), read);

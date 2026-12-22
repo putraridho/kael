@@ -1,6 +1,6 @@
 //! Turnout's look, on the Waffle system's faces and spacing: one solid background, dark or
-//! light, warm greys, amber only for "needs you", red for failures, green for added lines. No glow, no
-//! looping motion.
+//! light, warm greys, amber only for "needs you", red for failures, green for added lines. No glow; the
+//! only things that loop are the slow marks of a running turn (see `crate::mark`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -42,12 +42,59 @@ fn pick(dark: u32, light: u32) -> Rgba {
 pub struct Palette;
 
 #[allow(missing_docs)]
+/// The most the slow light changes a colour's brightness.
+const LIT: f32 = 0.09;
+
+/// A colour's brightness, 0 (black) to 1 (white), as WCAG counts it.
+fn brightness(c: Rgba) -> f32 {
+    let line = |v: f32| {
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * line(c.r) + 0.7152 * line(c.g) + 0.0722 * line(c.b)
+}
+
+/// `share` of the way from one colour to another.
+fn mix(from: Rgba, to: Rgba, share: f32) -> Rgba {
+    let at = |a: f32, b: f32| a + (b - a) * share;
+    Rgba {
+        r: at(from.r, to.r),
+        g: at(from.g, to.g),
+        b: at(from.b, to.b),
+        a: at(from.a, to.a),
+    }
+}
+
+/// `from` with `light` (0 to 1) on it: on its way to `to`, but never further than `LIT` from its
+/// own brightness.
+fn lit(from: Rgba, to: Rgba, light: f32) -> Rgba {
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..12 {
+        let mid = (low + high) / 2.0;
+        if (brightness(mix(from, to, mid)) - brightness(from)).abs() < LIT {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    mix(from, to, light * low)
+}
+
 impl Palette {
     pub fn text() -> Rgba {
         pick(0x00EC_E9E2, 0x001F_1E1B)
     }
     pub fn text2() -> Rgba {
         pick(0x00A2_9B90, 0x005E_5850)
+    }
+    /// The quiet text colour with `light` (0 to 1) of the slow light on it that crosses what is
+    /// running. At its brightest it is less than a tenth of full brightness away, which is too
+    /// little for a change to count as a flash (WCAG 2.3.1), however often it came.
+    pub fn text2_lit(light: f32) -> Rgba {
+        lit(Self::text2(), Self::text(), light)
     }
     pub fn muted() -> Rgba {
         pick(0x007C_766B, 0x0085_7E73)
@@ -292,6 +339,16 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_light_on_running_words_is_too_faint_to_be_a_flash() {
+        for (text2, text) in [(0x00A2_9B90, 0x00EC_E9E2), (0x005E_5850, 0x001F_1E1B)] {
+            let (from, to) = (rgb(text2), rgb(text));
+            assert!((brightness(lit(from, to, 0.0)) - brightness(from)).abs() < 0.001);
+            let most = (brightness(lit(from, to, 1.0)) - brightness(from)).abs();
+            assert!(most < 0.1 && most > 0.05, "{most}");
+        }
+    }
 
     #[test]
     fn sizes_step_and_stop_at_the_ends() {

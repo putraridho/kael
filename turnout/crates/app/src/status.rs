@@ -1,6 +1,7 @@
 //! The line under the conversation that says what the AI is doing now, or how its last turn
 //! ended. It sits just above the message box, so it stays in view however far up the person
-//! has scrolled. It never blinks: its words roll over to the next ones, at most twice a second.
+//! has scrolled. It never blinks: its words roll over to the next ones, at most twice a second,
+//! and its mark and the light on its words move slowly (see `crate::mark`).
 
 use turnout_core::domain::transcript::{StepState, Turn, TurnEnd};
 

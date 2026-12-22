@@ -32,6 +32,8 @@ pub(crate) enum Piece {
     Footer(usize),
     /// The line above the message box, whichever turn it speaks of.
     Status,
+    /// Each of the marks before it, by which one it is.
+    Mark(usize),
     /// The list of messages waiting for the turn to end, and each of them.
     Queue,
     Queued(usize),
@@ -56,7 +58,7 @@ impl Piece {
             | Piece::Route(turn)
             | Piece::Who(turn)
             | Piece::Footer(turn) => turn,
-            Piece::Status | Piece::Queue | Piece::Queued(_) => 0,
+            Piece::Status | Piece::Mark(_) | Piece::Queue | Piece::Queued(_) => 0,
         }
     }
 }
@@ -130,6 +132,8 @@ pub(crate) struct Moving {
     buttons: HashMap<TextId, Appearing>,
     /// Whether something drawn this frame has further to go.
     more: bool,
+    /// Whether something drawn this frame loops.
+    loops: bool,
 }
 
 impl Default for Moving {
@@ -141,6 +145,7 @@ impl Default for Moving {
             inks: HashMap::new(),
             buttons: HashMap::new(),
             more: false,
+            loops: false,
         }
     }
 }
@@ -325,6 +330,21 @@ impl Moving {
             self.buttons.remove(&id);
         }
         shows
+    }
+
+    /// The clock for something that loops, drawn this frame; `None` with motion reduced, when it
+    /// stands still.
+    pub(crate) fn looping(&mut self) -> Option<u64> {
+        if crate::theme::still() {
+            return None;
+        }
+        self.loops = true;
+        Some(self.now())
+    }
+
+    /// Whether something drawn since the last call loops: draw it again a beat later.
+    pub(crate) fn take_loops(&mut self) -> bool {
+        std::mem::take(&mut self.loops)
     }
 
     /// Whether something drawn since the last call has further to go: ask for another frame.

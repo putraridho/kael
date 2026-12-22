@@ -84,6 +84,12 @@ impl Pace {
         curve: Curve::new(0.165, 0.84, 0.44, 1.0),
     };
 
+    /// The working mark arriving, and giving way to how the turn ended.
+    pub const MARK: Pace = Pace {
+        ms: 500,
+        curve: Curve::new(0.42, 0.0, 0.58, 1.0),
+    };
+
     /// How far along a move at this pace is, `gone` milliseconds after it started.
     pub fn at(self, gone: u64) -> f32 {
         self.curve.at(gone as f32 / self.ms.max(1) as f32)
