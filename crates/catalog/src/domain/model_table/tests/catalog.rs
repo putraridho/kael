@@ -36,7 +36,7 @@ fn the_evidence_picks_each_tasks_first_choice() {
     assert_eq!(first(TaskType::HardDebug, false), "claude-opus-5-5", "Terminal-Bench 4.1 62.12% and FrontierSWE 62.3%");
     assert_eq!(first(TaskType::Security, false), "gemini-4-argon", "ties Opus on measured score (Opus lost 3 points on Terminal-Bench 4.1), cheaper per task");
     assert_eq!(first(TaskType::Review, false), "gemini-4-argon", "ties Opus on measured score, cheaper per task");
-    assert_eq!(first(TaskType::Docs, false), "gemini-4-hydrogen", "ties Sonnet on measured score, cheaper per task");
+    assert_eq!(first(TaskType::Docs, false), "claude-sonnet-5-6", "Intelligence Index 59, ahead of Hydrogen and Sonnet 5.5; no Text Arena figure for any of them");
     for t in [TaskType::Explain, TaskType::CurrentInfo, TaskType::SimpleEdit] {
         assert_eq!(first(t, false), "gpt-6.1-terra", "{t}: good enough and cheapest per task");
     }
@@ -160,6 +160,25 @@ fn gemini_helium_is_routed_beside_hydrogen_and_ranks_by_its_own_evidence() {
         let at = |id: &str| chain.iter().position(|s| s.id == id).unwrap_or_else(|| panic!("{id} not in the {t} chain"));
         assert!(at("gemini-4-hydrogen") < at("gemini-helium"), "Hydrogen comes first for {t} while both are listed");
     }
+}
+
+#[test]
+fn claude_5_6_is_routed_beside_5_5_and_ranks_by_its_own_evidence() {
+    use crate::domain::evidence::{measured, Basis};
+    let opus = find(Claude, "claude-opus-5-6").expect("Opus 5.6 is in the catalog");
+    let sonnet = find(Claude, "claude-sonnet-5-6").expect("Sonnet 5.6 is in the catalog");
+    assert_eq!((opus.tier, opus.routed), (Tier::Top, true));
+    assert_eq!((sonnet.tier, sonnet.routed), (Tier::Everyday, true));
+    assert!(measured(opus, Basis::Task(TaskType::Explain)).is_some() && measured(sonnet, Basis::Task(TaskType::Explain)).is_some());
+    assert!(measured(opus, Basis::Task(TaskType::HardDebug)).is_some(), "Terminal-Bench 4.1 counts for hard debugging");
+    let hard_debug = default_chain(TaskType::HardDebug, false);
+    let at = |id: &str| hard_debug.iter().position(|s| s.id == id).unwrap_or_else(|| panic!("{id} not in the hard debug chain"));
+    assert!(at("claude-opus-5-5") < at("claude-opus-5-6"), "Opus 5.6 has no FrontierSWE figure yet, and missing evidence never helps");
+    let docs = default_chain(TaskType::Docs, false);
+    assert_eq!(docs[0].id, "claude-sonnet-5-6", "its Intelligence Index of 59 leads the everyday models");
+    assert!(find(Claude, "claude-opus-5-5").is_some_and(|m| m.routed) && find(Claude, "claude-sonnet-5-5").is_some_and(|m| m.routed));
+    let first_opus = models().iter().position(|m| m.provider == Claude && m.id.starts_with("claude-opus-")).unwrap();
+    assert_eq!(models()[first_opus].id, MODEL_STRONG, "a bare \"opus\" keeps naming the model kael-claude switches to");
 }
 
 #[test]

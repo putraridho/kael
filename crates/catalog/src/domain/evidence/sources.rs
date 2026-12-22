@@ -62,6 +62,13 @@ pub static VALS_HELIUM: Source =
 /// LMArena's Code/WebDev board for Gemini Helium (xhigh effort, read 2026-12-22).
 pub static ARENA_WEBDEV_HELIUM: Source =
     source("LMArena", "https://arena.ai/leaderboard/code/webdev", Day::new(2026, 12, 22), Independent);
+/// Claude Opus 5.6 and Sonnet 5.6 on Artificial Analysis (read 2026-12-22): Intelligence Index
+/// 65 and 59 at max effort. No Coding Agent Index or cost per task yet.
+pub static AA_CLAUDE_5_6: Source =
+    source("Artificial Analysis", "https://artificialanalysis.ai/leaderboards/models", Day::new(2026, 12, 22), Independent);
+/// Claude Opus 5.6's Terminal-Bench 4.1 run (max effort, read 2026-12-22).
+pub static VALS_OPUS_5_6: Source =
+    source("Vals AI", "https://www.vals.ai/benchmarks/terminal-bench-4-1", Day::new(2026, 12, 22), Independent).of_edition("4.1");
 /// Gemini 4 Argon's write-up: hallucination rates of Argon, GPT-6 Astra and GPT-6.1 Sol, Argon's price.
 pub static AA_ARGON: Source = source(
     "Artificial Analysis",
@@ -142,6 +149,10 @@ pub static ANTHROPIC_OPUS_DOCS: Source = source(
     Day::new(2026, 9, 22),
     Vendor,
 );
+/// Anthropic's Claude Opus 5.6 and Sonnet 5.6 launch: prices unchanged from 5.5, thinking
+/// always on.
+pub static ANTHROPIC_CLAUDE_5_6: Source =
+    source("Anthropic", "https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6", Day::new(2026, 12, 21), Vendor);
 /// OpenAI's API price list (read 2026-12-07).
 pub static OPENAI_PRICING: Source = source("OpenAI", "https://developers.openai.com/api/docs/pricing", Day::new(2026, 12, 7), Vendor);
 /// DeepSeek's price list (read 2026-12-07): `deepseek-flash` is DeepSeek-V4.1-Flash-1017 and
@@ -158,7 +169,7 @@ pub static DATASTUDIOS_PRICES: Source = source(
 
 /// Every source above, so tests can check each one is used and well formed.
 #[cfg(test)]
-pub static ALL: [&Source; 31] = [
+pub static ALL: [&Source; 34] = [
     &AA_LEADERBOARD,
     &AA_CODING_AGENTS,
     &AA_INDEX_V5,
@@ -170,6 +181,9 @@ pub static ALL: [&Source; 31] = [
     &AA_HELIUM_MODEL,
     &VALS_HELIUM,
     &ARENA_WEBDEV_HELIUM,
+    &AA_CLAUDE_5_6,
+    &VALS_OPUS_5_6,
+    &ANTHROPIC_CLAUDE_5_6,
     &AA_ARGON,
     &AA_GROK_4_7,
     &AA_NEON,
