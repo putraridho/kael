@@ -156,6 +156,9 @@ pub struct Delegator {
     scan: Scanner,
     /// Runs a finished worker's tests before its work may merge on its own.
     checks: Arc<dyn Checks>,
+    /// One worker test suite at a time: test runners already parallelize across CPU cores, so
+    /// overlapping suites across parallel worktrees multiply RAM and thrash the machine.
+    verify_gate: Arc<tokio::sync::Semaphore>,
     /// Work whose tests pass merges without the planner's review (`JEV_AUTO_MERGE=0` turns it off).
     auto_merge: bool,
     /// One change to the main tree at a time: applies and undos share its index and the
@@ -213,6 +216,7 @@ impl Delegator {
             log,
             scan,
             checks,
+            verify_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             auto_merge: true,
             main_tree: tokio::sync::Mutex::new(()),
             merged: Arc::default(),
@@ -224,6 +228,13 @@ impl Delegator {
     /// How a finished worker's tests are found and run.
     pub fn with_checks(mut self, checks: Box<dyn Checks>) -> Self {
         self.checks = Arc::from(checks);
+        self
+    }
+
+    /// Share a verification gate across delegators (for example, every conversation in the
+    /// delegate daemon) so heavy test suites do not overlap across conversations either.
+    pub fn with_verify_gate(mut self, gate: Arc<tokio::sync::Semaphore>) -> Self {
+        self.verify_gate = gate;
         self
     }
 

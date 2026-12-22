@@ -460,3 +460,90 @@ async fn a_worker_that_finished_with_nothing_unread_is_not_run_again() {
     assert!(out.ok, "{:?}", out.error);
     assert_eq!(r.started.lock().unwrap().len(), 1);
 }
+
+/// A test runner that signals once it starts, then polls `stop()` until stopped or `limit` passes.
+struct StoppableChecks {
+    started: Arc<AtomicBool>,
+    calls: Arc<AtomicUsize>,
+    limit: Duration,
+}
+
+impl Checks for StoppableChecks {
+    fn test_command(&self, _dir: &Path) -> Option<String> {
+        Some("npm test".into())
+    }
+    fn run(&self, _dir: &Path, _command: &str, stop: &dyn Fn() -> bool) -> CheckRun {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.started.store(true, Ordering::SeqCst);
+        let until = Instant::now() + self.limit;
+        while Instant::now() < until {
+            if stop() {
+                return CheckRun::Stopped;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        CheckRun::Passed
+    }
+}
+
+#[tokio::test]
+async fn a_worker_stays_running_during_verify_and_can_be_stopped_while_tests_run() {
+    let pilot = Arc::new(FakePilot::default());
+    let started = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut r = piloted(rig(&[Claude], TaskType::Feature), &pilot);
+    r.d = r.d.with_checks(Box::new(StoppableChecks { started: started.clone(), calls: calls.clone(), limit: Duration::from_secs(5) }));
+    let d = Arc::new(r.d);
+    let wt = r.wt;
+    let run = {
+        let d = Arc::clone(&d);
+        tokio::spawn(async move { d.delegate(brief("fix it")).await })
+    };
+    while !started.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lock(&d.live).values().any(|w| w.running), "worker stays running while its tests execute");
+    let t0 = Instant::now();
+    pilot.queued.lock().unwrap().push_back(PilotMessage::Stop);
+    let out = run.await.unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(3), "test run was cut promptly: {:?}", t0.elapsed());
+    assert!(!out.ok);
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("stopped") && e.contains("nothing of its work was kept")), "{:?}", out.error);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(wt.removed.lock().unwrap().len(), 1, "its worktree was removed");
+    assert_eq!(pilot.finished.lock().unwrap().len(), 1, "its pilot inbox was cleaned up");
+}
+
+#[tokio::test]
+async fn a_worker_waiting_for_the_verify_gate_can_be_stopped_immediately() {
+    let pilot = Arc::new(FakePilot::default());
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let _held = gate.acquire().await.unwrap();
+    let started = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut r = piloted(rig(&[Claude], TaskType::Feature), &pilot);
+    r.d = r
+        .d
+        .with_verify_gate(gate.clone())
+        .with_checks(Box::new(StoppableChecks { started, calls: calls.clone(), limit: Duration::from_secs(5) }));
+    let d = Arc::new(r.d);
+    let wt = r.wt;
+    let run = {
+        let d = Arc::clone(&d);
+        tokio::spawn(async move { d.delegate(brief("fix it")).await })
+    };
+    while r.started.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(lock(&d.live).values().any(|w| w.running), "worker stays running while queued for tests");
+    let t0 = Instant::now();
+    pilot.queued.lock().unwrap().push_back(PilotMessage::Stop);
+    let out = run.await.unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(2), "queued verify was stopped without waiting for the gate");
+    assert!(!out.ok);
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("stopped")), "{:?}", out.error);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "tests never started");
+    assert_eq!(wt.removed.lock().unwrap().len(), 1);
+    assert_eq!(pilot.finished.lock().unwrap().len(), 1);
+}

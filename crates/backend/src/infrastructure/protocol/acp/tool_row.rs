@@ -44,7 +44,7 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
 /// The server and tool of a call to a connected (MCP) tool, when its raw input names them:
 /// Antigravity's `call_mcp_tool` carries `ServerName` and `ToolName` beside its `Arguments`,
 /// and says nothing else that tells one call from another.
-fn connected_tool(raw: &Value) -> Option<(&str, &str)> {
+pub(super) fn connected_tool(raw: &Value) -> Option<(&str, &str)> {
     let field = |keys: [&str; 3]| keys.iter().find_map(|k| raw[*k].as_str()).map(str::trim).filter(|v| !v.is_empty() && !v.contains(char::is_whitespace));
     Some((field(["ServerName", "server_name", "serverName"])?, field(["ToolName", "tool_name", "toolName"])?))
 }

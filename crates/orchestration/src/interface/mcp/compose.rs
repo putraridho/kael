@@ -110,7 +110,7 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
             }
         }
     }
-    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, look_again: false }), conversation, cell: OnceCell::new(), policy_for });
+    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, look_again: false }), conversation, cell: OnceCell::new(), policy_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
     if state.is_some_and(|s| has_leftovers(&s)) {
         warm(&lazy);
     }
@@ -128,8 +128,11 @@ fn warm(lazy: &Arc<Lazy>) {
     });
 }
 
-/// How the daemon builds a delegator for a planner's hello.
+/// How the daemon builds a delegator for a planner's hello. Every conversation hosted by the
+/// daemon shares one verification gate so parallel swarms across conversations do not overlap
+/// heavy test suites.
 fn make_lazy(policy_for: Arc<PolicyFor>) -> Make {
+    let verify_gate = Arc::new(tokio::sync::Semaphore::new(1));
     Box::new(move |hello: &Hello| {
         let lazy = Arc::new(Lazy {
             dir: hello.dir.clone(),
@@ -137,6 +140,7 @@ fn make_lazy(policy_for: Arc<PolicyFor>) -> Make {
             conversation: hello.conversation.clone(),
             cell: OnceCell::new(),
             policy_for: policy_for.clone(),
+            verify_gate: verify_gate.clone(),
         });
         if log::state_dir().is_some_and(|s| has_leftovers(&s)) {
             warm(&lazy);

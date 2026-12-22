@@ -87,6 +87,7 @@ fn segments_allowed(segments: &[Vec<Word>]) -> bool {
         searches_only(segment)
             || filters_only(segment)
             || runs_python_tests(segment)
+            || runs_js_checks(segment)
             || segment_text(segment).is_some_and(|text| bash_rules(&text).is_ok_and(|rules| rules_allow(&rules)))
     })
 }
@@ -135,6 +136,54 @@ fn runs_python_tests(segment: &[Word]) -> bool {
         ("pytest" | "py.test", _, flags) => pytest_flags_ok(flags),
         (_, true, ["-m", "pytest", flags @ ..]) => pytest_flags_ok(flags),
         (_, true, ["-m", "unittest", ..]) => true,
+        _ => false,
+    }
+}
+
+/// JavaScript/TypeScript test, typecheck and lint tools a worker may run inside its own
+/// throwaway worktree (directly, from `node_modules/.bin`, or through `npx`/`pnpm`/`yarn`).
+const JS_CHECK_TOOLS: &[&str] = &["vitest", "jest", "tsc", "eslint", "prettier", "biome", "oxlint"];
+
+/// Whether `script` is a standard test, lint, typecheck, format-check or build script name
+/// for `npm run <script>` / `pnpm run <script>` / `yarn run <script>` / `bun run <script>`.
+fn is_js_check_script(script: &str) -> bool {
+    let matches_prefix = |base: &str| {
+        script == base
+            || script
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('-'))
+    };
+    ["test", "lint", "typecheck", "type-check", "ts-check", "tsc", "check", "build"]
+        .iter()
+        .any(|base| matches_prefix(base))
+        || matches!(script, "format:check" | "format-check")
+}
+
+/// One simple command that runs a JavaScript/TypeScript project's tests, typechecker, linter
+/// or build inside the worker's throwaway worktree: `npx vitest run ...`, `npx tsc --noEmit`,
+/// `npx eslint ...`, `npm run ts-check`, `pnpm run lint`, `./node_modules/.bin/vitest ...`.
+/// Never allows `npx -y`/`--package`/`-c` (which could fetch or run arbitrary packages) or
+/// unrelated package scripts like `npm run deploy`.
+fn runs_js_checks(segment: &[Word]) -> bool {
+    let Some((program, args)) = segment.split_first() else { return false };
+    if program.quoted {
+        return false;
+    }
+    let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+    let local_bin = program
+        .text
+        .strip_prefix("./node_modules/.bin/")
+        .or_else(|| program.text.strip_prefix("node_modules/.bin/"));
+    if let Some(tool) = local_bin {
+        return JS_CHECK_TOOLS.contains(&tool);
+    }
+    match (program.text.as_str(), args.as_slice()) {
+        (tool, _) if JS_CHECK_TOOLS.contains(&tool) => true,
+        ("npx", ["--no" | "--no-install", tool, ..]) | ("npx" | "pnpx" | "bunx", [tool, ..]) => {
+            JS_CHECK_TOOLS.contains(tool)
+        }
+        ("pnpm", ["exec", tool, ..]) | ("yarn", [tool, ..]) if JS_CHECK_TOOLS.contains(tool) => true,
+        ("npm" | "pnpm" | "yarn" | "bun", ["run", script, ..]) => is_js_check_script(script),
         _ => false,
     }
 }

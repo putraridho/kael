@@ -219,3 +219,49 @@ fn a_worker_runs_the_projects_python_tests_but_not_arbitrary_python() {
         assert!(!worker_may_run(command), "{command}");
     }
 }
+
+#[test]
+fn a_worker_runs_the_projects_js_tests_and_checks_but_not_arbitrary_npx_or_scripts() {
+    for command in [
+        "npx vitest run src/domain/docs/hooks/__tests__/use-export-pdf.test.ts",
+        "npx --no-install vitest run src/a.test.ts",
+        "npx tsc --noEmit",
+        "npx eslint src/a.ts",
+        "npx prettier --check src/a.ts",
+        "npx jest src/a.test.ts",
+        "npx biome check src/",
+        "npx oxlint src/",
+        "pnpm exec vitest run src/a.test.ts",
+        "yarn vitest run src/a.test.ts",
+        "./node_modules/.bin/vitest run src/a.test.ts",
+        "vitest run src/a.test.ts",
+        "npm run ts-check",
+        "npm run lint",
+        "npm run test:unit",
+        "npm run format:check",
+        "pnpm run typecheck",
+        "yarn run build",
+        "npx vitest run src/a.test.ts && npm run ts-check && npx eslint src/a.ts",
+        "cd web && npx vitest run src/a.test.ts",
+    ] {
+        assert!(worker_may_run(command), "{command}");
+    }
+    for command in [
+        "npx -y vitest",
+        "npx --yes vitest",
+        "npx -p evil vitest",
+        "npx --package=evil vitest",
+        "npx -c 'rm -rf .'",
+        "npx some-random-pkg",
+        "npx vitest run /etc/passwd",
+        "npx vitest run ../secret.test.ts",
+        "npm run deploy",
+        "npm run start",
+        "npm run db:migrate",
+        "npm --prefix /tmp run test",
+        "pnpm exec sh -c ls",
+        "node -e 'console.log(1)'",
+    ] {
+        assert!(!worker_may_run(command), "{command}");
+    }
+}

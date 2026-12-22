@@ -3,7 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -208,9 +208,6 @@ impl Delegator {
                 }
             }
         };
-        if let Some(pilot) = &self.pilot {
-            pilot.finish(id);
-        }
         let usage = match &ran {
             _ if cut => Usage { measurement: Measurement::Unavailable, ..Usage::default() },
             Ran::Turn(result) => match result.as_ref() {
@@ -336,19 +333,27 @@ impl Delegator {
             None => self.policy.outgoing(&base, spec.provider, spec.id, (self.now)()),
         };
         let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, messaging, hold).await;
-        self.update(&id, |w| w.running = false).await;
+        let finish_pilot = || {
+            if let Some(pilot) = &self.pilot {
+                pilot.finish(&id);
+            }
+        };
+        let stopped_error = || {
+            format!(
+                "the person stopped worker {id} ({} {}) from Kael; nothing of its work was kept. Ask them what they want before delegating this again.",
+                spec.provider, spec.id
+            )
+        };
         let result = match ran {
             Ran::Turn(result) => *result,
             Ran::Stopped => {
+                finish_pilot();
                 if in_place {
                     self.take(&id).await;
                 } else {
                     let _ = self.forget(&id).await;
                 }
-                return Err(AttemptOutcome::Stop(format!(
-                    "the person stopped worker {id} ({} {}) from Kael; nothing of its work was kept. Ask them what they want before delegating this again.",
-                    spec.provider, spec.id
-                )));
+                return Err(AttemptOutcome::Stop(stopped_error()));
             }
         };
         let wall_ms = started.elapsed().as_millis() as u64;
@@ -358,6 +363,7 @@ impl Delegator {
         };
         let out = match result {
             Err(err) => {
+                finish_pilot();
                 log(&Err(err.clone()), &[], None);
                 if in_place {
                     self.take(&id).await;
@@ -384,6 +390,7 @@ impl Delegator {
             landing,
         };
         if in_place {
+            finish_pilot();
             self.take(&id).await;
             let landing = Landing::Report { discarded: vec![] };
             log(&Ok(out), &[], Some(landing.tag()));
@@ -396,6 +403,7 @@ impl Delegator {
         let diff = match read.await {
             Ok(diff) => diff,
             Err(e) => {
+                finish_pilot();
                 log(&Ok(out), &[], None);
                 let _ = self.forget(&id).await;
                 return Err(AttemptOutcome::Stop(format!("worker {id} finished but its changes could not be read: {e:#}")));
@@ -405,42 +413,129 @@ impl Delegator {
         let stats: Vec<FileStat> = parts.iter().map(FileDiff::stat).collect();
         let files: Vec<String> = stats.iter().map(|s| s.path.clone()).collect();
         if req.read_only || parts.is_empty() {
+            finish_pilot();
             let _ = self.forget(&id).await;
             let landing = if req.read_only { Landing::Report { discarded: files.clone() } } else { Landing::NoChanges };
             log(&Ok(out), &files, Some(landing.tag()));
             return Ok(Finished::done(done(landing, vec![], String::new(), vec![])));
         }
-        let verdict = self.verify(&path, req.review, reservation.slot()).await;
+        let verdict = match self.verify(&id, &path, req.review, tools.len(), reservation.slot()).await {
+            Verified::Verdict(verdict) => verdict,
+            Verified::Stopped => {
+                finish_pilot();
+                let _ = self.forget(&id).await;
+                return Err(AttemptOutcome::Stop(stopped_error()));
+            }
+        };
+        self.update(&id, |w| w.running = false).await;
+        finish_pilot();
         log(&Ok(out), &files, Some(verdict.tag()));
         Ok(Finished::Pending(Box::new(Pending { result: done(Landing::NoChanges, stats, String::new(), vec![]), patch: diff, verdict })))
     }
 
+    /// Resolves when the person sends [`PilotMessage::Stop`] to worker `id`; never resolves
+    /// when there is no pilot.
+    async fn wait_for_pilot_stop(&self, id: &str) {
+        let Some(pilot) = self.pilot.clone() else {
+            return std::future::pending().await;
+        };
+        let id = id.to_string();
+        loop {
+            let (inbox, worker) = (pilot.clone(), id.clone());
+            let messages = Self::off_thread(move || inbox.take(&worker)).await.unwrap_or_default();
+            if messages.iter().any(|m| matches!(m, PilotMessage::Stop)) {
+                return;
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
     /// Whether a finished editing worker's work may merge on its own: the project's tests,
-    /// run in its worktree, must pass. Touches nothing outside the worktree.
-    pub(super) async fn verify(&self, worktree: &Path, review: bool, slot: Arc<Mutex<CreateSlot>>) -> Verdict {
+    /// run in its worktree, must pass. Touches nothing outside the worktree. Serialized
+    /// through [`Delegator::verify_gate`] so parallel workers do not overlap heavy test suites,
+    /// and stoppable from Kael while waiting or running.
+    pub(super) async fn verify(&self, id: &str, worktree: &Path, review: bool, tools: usize, slot: Arc<Mutex<CreateSlot>>) -> Verified {
         if review {
-            return Verdict::Review(ReviewReason::Asked);
+            return Verified::Verdict(Verdict::Review(ReviewReason::Asked));
         }
         if !self.auto_merge {
-            return Verdict::Review(ReviewReason::Off);
+            return Verified::Verdict(Verdict::Review(ReviewReason::Off));
         }
         let (checks, dir) = (self.checks.clone(), worktree.to_path_buf());
-        let ran = Self::off_thread(move || {
-            let command = checks.test_command(&dir)?;
-            let run = checks.run(&dir, &command, &|| lock(&slot).cancelled);
-            Some((command, run))
-        });
-        let (command, run) = match ran.await {
-            Ok(Some(found)) => found,
-            Ok(None) => return Verdict::Review(ReviewReason::NoTestCommand),
-            Err(e) => return Verdict::Review(ReviewReason::TestsNotRun { command: "the tests".into(), error: format!("{e:#}") }),
+        let command = match Self::off_thread(move || checks.test_command(&dir)).await {
+            Ok(Some(command)) => command,
+            Ok(None) => return Verified::Verdict(Verdict::Review(ReviewReason::NoTestCommand)),
+            Err(e) => return Verified::Verdict(Verdict::Review(ReviewReason::TestsNotRun { command: "the tests".into(), error: format!("{e:#}") })),
         };
-        Verdict::Review(match run {
-            CheckRun::Passed => return Verdict::Passed { command },
+        let note = |activity: &str, step: String| {
+            if let Some(records) = &self.records {
+                records.note_activity(id, tools, activity);
+                records.note_step(id, &WorkerStep::Note(step).capped());
+            }
+        };
+        let _permit = match self.verify_gate.try_acquire() {
+            Ok(permit) => permit,
+            Err(_) => {
+                note(&format!("waiting to run {command}"), format!("waiting to run tests: {command}"));
+                let acquired = self.verify_gate.acquire();
+                tokio::select! {
+                    permit = acquired => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => return Verified::Verdict(Verdict::Review(ReviewReason::TestsNotRun { command, error: "verification gate closed".into() })),
+                    },
+                    () = self.wait_for_pilot_stop(id) => {
+                        if let Some(records) = &self.records {
+                            records.note_step(id, &WorkerStep::Note("you stopped it".into()));
+                        }
+                        return Verified::Stopped;
+                    }
+                }
+            }
+        };
+        note(&format!("running {command}"), format!("running tests: {command}"));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (checks, dir, cmd, stopped_flag) = (self.checks.clone(), worktree.to_path_buf(), command.clone(), stopped.clone());
+        let ran = Self::off_thread(move || checks.run(&dir, &cmd, &|| lock(&slot).cancelled || stopped_flag.load(Ordering::SeqCst)));
+        let result = if self.pilot.is_some() {
+            tokio::pin!(ran);
+            let stop = self.wait_for_pilot_stop(id);
+            tokio::pin!(stop);
+            let mut stop_seen = false;
+            loop {
+                tokio::select! {
+                    res = &mut ran => break res,
+                    () = &mut stop, if !stop_seen => {
+                        stop_seen = true;
+                        stopped.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        } else {
+            ran.await
+        };
+        if stopped.load(Ordering::SeqCst) {
+            if let Some(records) = &self.records {
+                records.note_step(id, &WorkerStep::Note("you stopped it".into()));
+            }
+            return Verified::Stopped;
+        }
+        let run = match result {
+            Ok(run) => run,
+            Err(e) => return Verified::Verdict(Verdict::Review(ReviewReason::TestsNotRun { command, error: format!("{e:#}") })),
+        };
+        Verified::Verdict(Verdict::Review(match run {
+            CheckRun::Passed => return Verified::Verdict(Verdict::Passed { command }),
             CheckRun::Failed { output } => ReviewReason::TestsFailed { command, output },
             CheckRun::TimedOut { after } => ReviewReason::TestsTimedOut { command, after },
             CheckRun::Stopped => ReviewReason::TestsNotRun { command, error: "the delegation was cancelled".into() },
             CheckRun::CouldNotStart { error } => ReviewReason::TestsNotRun { command, error },
-        })
+        }))
     }
+}
+
+/// Outcome of running a finished editing worker's tests.
+pub(super) enum Verified {
+    Verdict(Verdict),
+    /// The person stopped the worker from Kael while it was waiting for or running its tests.
+    Stopped,
 }
