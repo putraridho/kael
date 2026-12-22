@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Focusable, Keystroke, Pixels, Point, Task, Window};
+use gpui::{Context, Focusable, KeyDownEvent, Keystroke, Pixels, Point, Task, Window};
 use turnout_core::domain::session::{Effort, Pick};
 use turnout_core::domain::steer_menu::{At, Key, Pressed, Roll, Spot, SteerMenu, Sub};
 use turnout_core::infrastructure::engine::now_ms;
@@ -47,6 +47,8 @@ pub(crate) struct SteerView {
     due: Option<Task<()>>,
     /// The key that is down.
     down: Option<Down>,
+    /// Whether the key heard last was down already, as far as this can tell.
+    held: bool,
     /// When a key last moved the highlight, and whether by being held.
     pub(crate) moved: Option<(Instant, bool)>,
     /// The message when the menu opened: once it reads differently, something was typed.
@@ -102,6 +104,13 @@ impl SteerView {
             up: None,
         });
         still
+    }
+
+    /// Whether `e`, the key just heard, is held down rather than pressed again. macOS tells no
+    /// window that a key was let go while Cmd is down, so there two presses of Cmd-Enter would
+    /// look like one; but there, unlike on X11, GPUI knows a held key.
+    pub(crate) fn repeats(&self, e: &KeyDownEvent) -> bool {
+        e.is_held || (self.held && !cfg!(target_os = "macos"))
     }
 
     /// `key` was let go, or the keyboard repeats it.
@@ -368,6 +377,7 @@ impl Workspace {
     /// A key pressed anywhere in the window, or held down. True when the menu took it.
     pub(crate) fn steer_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let held = self.steer_view.held(&key.key, Instant::now());
+        self.steer_view.held = held;
         if self.steering().is_none() {
             return held && self.steer_view.down.as_ref().is_some_and(|d| d.ours);
         }
@@ -628,6 +638,28 @@ mod tests {
         assert!(!view.held("escape", at(9100)), "pressed again");
         assert!(!view.held("enter", at(9110)) && !view.held("escape", at(9120)));
         assert!(!view.held("escape", at(20_000)), "let go in another window");
+    }
+
+    #[test]
+    fn a_held_yes_key_answers_one_card() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let down = |is_held| KeyDownEvent {
+            keystroke: Keystroke::parse("ctrl-enter").unwrap_or_default(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let mut view = SteerView::default();
+        let mut press = |ms| {
+            view.held = view.held("enter", at(ms));
+            view.repeats(&down(false))
+        };
+        assert!(!press(0), "the first card");
+        if !cfg!(target_os = "macos") {
+            assert!(press(500) && press(530), "the next one shows, the key still down");
+        }
+        assert!(!press(5000), "pressed again for it");
+        assert!(view.repeats(&down(true)), "GPUI says it is held");
     }
 
     #[test]
