@@ -22,13 +22,9 @@ impl AnswerBlocks {
     }
 
     /// How many blocks there are.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.settled.len() + self.tail.len()
-    }
-
-    /// The last block.
-    pub fn last(&self) -> Option<&Block> {
-        self.tail.last().or_else(|| self.settled.last())
     }
 }
 

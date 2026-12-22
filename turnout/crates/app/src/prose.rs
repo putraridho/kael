@@ -262,34 +262,6 @@ fn parse_image_line(line: &str) -> Option<(String, String)> {
     (!src.is_empty()).then_some((alt, src))
 }
 
-/// The last words of a line still coming in, in bands that grow fainter toward the end, so new
-/// text arrives gently instead of popping in: (bytes, alpha) from the oldest band to the newest.
-pub fn fading_tail(text: &str) -> Vec<(Range<usize>, f32)> {
-    const BAND: usize = 6;
-    const ALPHAS: [f32; 3] = [0.75, 0.5, 0.25];
-    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    let n = starts.len();
-    let at = |chars_from_end: usize| {
-        n.checked_sub(chars_from_end)
-            .and_then(|i| starts.get(i).copied())
-            .unwrap_or(0)
-    };
-    ALPHAS
-        .iter()
-        .enumerate()
-        .map(|(k, alpha)| {
-            let from = at(BAND * (ALPHAS.len() - k));
-            let to = if k + 1 == ALPHAS.len() {
-                text.len()
-            } else {
-                at(BAND * (ALPHAS.len() - k - 1))
-            };
-            (from..to, *alpha)
-        })
-        .filter(|(r, _)| !r.is_empty())
-        .collect()
-}
-
 /// Whether an unfinished last line would be drawn as one kind of block now and another once its
 /// line ends (see [`closed_for_now`]).
 fn changes_kind_when_whole(line: &str) -> bool {
@@ -984,20 +956,5 @@ mod tests {
             closed_for_now("**[A](https://a.b)** and **[B](https://li"),
             "**[A](https://a.b)** and **B**"
         );
-    }
-
-    #[test]
-    fn the_newest_words_fade_in_bands_that_never_overlap() {
-        let text = "Here are all the tickets assigned to you";
-        let bands = fading_tail(text);
-        assert_eq!(bands.len(), 3);
-        assert_eq!(bands.last().map(|(r, _)| r.end), Some(text.len()));
-        for w in bands.windows(2) {
-            assert_eq!(w[0].0.end, w[1].0.start);
-            assert!(w[0].1 > w[1].1, "fainter toward the end");
-        }
-        let short = fading_tail("Hé!");
-        assert_eq!(short, vec![(0..4, 0.25)]);
-        assert!(fading_tail("").is_empty());
     }
 }
