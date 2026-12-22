@@ -11,6 +11,7 @@ use turnout_core::domain::transcript::{
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
+use crate::cull::TurnId;
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
 use crate::prose::{Block, Line, Mark};
@@ -112,8 +113,50 @@ impl Workspace {
         if self.session.turns.is_empty() {
             column = column.child(self.first_run(t));
         }
-        for (i, turn) in self.session.turns.iter().enumerate() {
-            column = column.child(enter(("turn", i), self.turn_view(i, turn, t, cx), 8.0));
+        // Turns far out of view stand in as empty boxes of their height (see `crate::cull`).
+        // The first child is the title row; with turns there is no first-run card, so turn `i`
+        // is child `1 + i`.
+        let ids: Vec<TurnId> = self
+            .session
+            .turns
+            .iter()
+            .map(|turn| TurnId {
+                asked_ms: turn.asked_ms,
+                prompt: turn.prompt.len(),
+                answer: turn.answer.len(),
+                steps: turn.steps.len(),
+                finished: !turn.running(),
+            })
+            .collect();
+        let plan = self
+            .seen
+            .borrow()
+            .plan(&ids, self.scroll.offset().y, t);
+        let drew_all = plan.iter().all(Option::is_none);
+        for (i, (turn, stand_in)) in self.session.turns.iter().zip(&plan).enumerate() {
+            let el = match stand_in {
+                Some(height) => div().flex_none().h(*height),
+                None => self.turn_view(i, turn, t, cx),
+            };
+            // The same id either way, so a turn coming back into view doesn't fade in again.
+            column = column.child(enter(("turn", i), el, 8.0));
+        }
+        if !ids.is_empty() {
+            let (seen, scroll) = (self.seen.clone(), self.scroll.clone());
+            column = column.on_children_prepainted(move |bounds, window, _| {
+                let turns = bounds.get(1..).unwrap_or_default();
+                let resized = seen.borrow_mut().record(
+                    ids.clone(),
+                    turns,
+                    scroll.offset().y,
+                    scroll.bounds(),
+                    t,
+                    drew_all,
+                );
+                if resized {
+                    window.refresh();
+                }
+            });
         }
         if let Some(there) = &self.session.elsewhere.turn {
             column = column.child(crate::elsewhere::running_there(there, t));
@@ -269,14 +312,7 @@ impl Workspace {
             {
                 ("Needs you", Palette::needs().into())
             }
-            None => (
-                if turn.thinking && turn.steps.is_empty() && turn.answer.is_empty() {
-                    "Thinking"
-                } else {
-                    "Working"
-                },
-                Palette::text().into(),
-            ),
+            None => (turn.activity(), Palette::text().into()),
             Some(TurnEnd::Done) => ("Done", Palette::muted().into()),
             Some(TurnEnd::Stopped) => ("Stopped", Palette::muted().into()),
             Some(TurnEnd::Failed(_)) => ("Failed", Palette::failed().into()),
@@ -744,7 +780,8 @@ fn step_line(
 const STEP_NUMBER_WIDTH: f32 = 28.0;
 
 /// One step: the same row for every state, with only the mark telling them apart (a diamond while
-/// it runs, a check when done, a cross when it failed, all from the same dot glyphs). A failed step adds the last lines of its
+/// it runs, a check when done, a cross when it failed, a square when the person stopped the turn
+/// while it ran). A failed step adds the last lines of its
 /// output under its words, in the same mono face, with no box; once the turn has moved past it
 /// (the AI fixed its mistake and went on) only the last line stays.
 /// What a click on a step row shows.
@@ -784,6 +821,9 @@ fn step_row(folder: &str, number: usize, step: &Step, moved_past: bool, open: bo
             .into_any_element(),
         StepState::Failed => Icon::Failed
             .view(t.icon(), Palette::failed())
+            .into_any_element(),
+        StepState::Stopped => Icon::Stop
+            .view(t.icon(), Palette::muted())
             .into_any_element(),
     };
     let words = if step.state == StepState::Running {
@@ -1164,6 +1204,10 @@ fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
                         color: Some(Palette::muted().into()),
                     });
                 }
+                Mark::Picture => {
+                    style.background_color = Some(Palette::raised().into());
+                    style.color = Some(Palette::text2().into());
+                }
                 Mark::Link => {
                     let lit = hot
                         .as_ref()
@@ -1211,42 +1255,86 @@ fn styled_link(line: &Line, cursor: bool, hot: Option<usize>) -> StyledText {
         .with_font_family_overrides(mono)
 }
 
-fn styled_el(id: (&'static str, usize), line: &Line, cursor: bool) -> gpui::AnyElement {
-    if line.links.is_empty() {
-        return styled(line, cursor).into_any_element();
-    }
-    let hot = HOVERED_LINK
-        .with(std::cell::Cell::get)
-        .filter(|(name, at, _)| (*name, *at) == id)
-        .map(|(_, _, link)| link);
-    let text = styled_link(line, cursor, hot);
-    let ranges: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
-    let urls: Vec<String> = line.links.iter().map(|(_, u)| u.clone()).collect();
-    let spans = ranges.clone();
-    gpui::InteractiveText::new(id, text)
-        .on_click(ranges, move |ix, _, cx| {
-            if let Some(url) = urls.get(ix) {
-                cx.open_url(url);
-            }
-        })
-        .on_hover(move |at, _, window, _| {
-            let link = at.and_then(|at| spans.iter().position(|r| r.contains(&at)));
-            let now = link.map(|link| (id.0, id.1, link));
-            let was = HOVERED_LINK.with(std::cell::Cell::get);
-            // Leaving this text clears only its own link, not one another text just lit.
-            let next = match (now, was) {
-                (None, Some((name, at, _))) if (name, at) != id => was,
-                _ => now,
-            };
-            if next != was {
-                HOVERED_LINK.with(|h| h.set(next));
-                window.refresh();
-            }
-        })
-        .into_any_element()
-}
-
 impl Workspace {
+    /// A line of the answer as it is drawn: its marks, its links (opened by the system, their
+    /// underline brighter under the pointer) and its pictures as chips. Pressing a picture's chip shows it under the line by the same rules as a
+    /// picture on a line of its own; a picture is never handed to the system to open.
+    fn prose_el(
+        &self,
+        id: (&'static str, usize),
+        line: &Line,
+        cursor: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        if line.links.is_empty() && line.pictures.is_empty() {
+            return styled(line, cursor).into_any_element();
+        }
+        let hot = HOVERED_LINK
+            .with(std::cell::Cell::get)
+            .filter(|(name, at, _)| (*name, *at) == id)
+            .map(|(_, _, link)| link);
+        let text = styled_link(line, cursor, hot);
+        let spans: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
+        let ranges: Vec<_> = line
+            .links
+            .iter()
+            .map(|(r, _)| r.clone())
+            .chain(line.pictures.iter().map(|(r, _)| r.clone()))
+            .collect();
+        let urls: Vec<String> = line.links.iter().map(|(_, u)| u.clone()).collect();
+        let me = cx.entity().downgrade();
+        let text = gpui::InteractiveText::new(id, text)
+            .on_click(ranges, move |ix, _, cx| match urls.get(ix) {
+                Some(url) => cx.open_url(url),
+                None => {
+                    let key = (id.0, id.1, ix - urls.len());
+                    let _ = me.update(cx, |this, cx| {
+                        if !this.open_pictures.remove(&key) {
+                            this.open_pictures.insert(key);
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .on_hover(move |at, _, window, _| {
+                // Only a link lights up under the pointer; a picture's chip has its own fill.
+                let link = at.and_then(|at| spans.iter().position(|r| r.contains(&at)));
+                let now = link.map(|link| (id.0, id.1, link));
+                let was = HOVERED_LINK.with(std::cell::Cell::get);
+                // Leaving this text clears only its own link, not one another text just lit.
+                let next = match (now, was) {
+                    (None, Some((name, at, _))) if (name, at) != id => was,
+                    _ => now,
+                };
+                if next != was {
+                    HOVERED_LINK.with(|h| h.set(next));
+                    window.refresh();
+                }
+            });
+        let open: Vec<_> = line
+            .pictures
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| self.open_pictures.contains(&(id.0, id.1, *k)))
+            .collect();
+        if open.is_empty() {
+            return text.into_any_element();
+        }
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(t.len(6.0))
+            .child(text);
+        for (k, (_, pic)) in open {
+            // Apart from the ids of pictures on lines of their own (a turn's blocks).
+            let pid = (usize::MAX / 2).wrapping_add(id.1.wrapping_mul(64).wrapping_add(k));
+            col = col.child(self.inline_image(pid, &pic.alt, &pic.src, t, cx));
+        }
+        col.into_any_element()
+    }
+
     /// A picture in the answer. One on this computer shows once it's known to be a file there;
     /// one on the web shows its address and waits for the person to load it.
     fn inline_image(
@@ -1263,15 +1351,21 @@ impl Workspace {
                 state => self.web_image_card(id, alt, src, state, t, cx),
             };
         }
-        let p = std::path::PathBuf::from(src);
+        let p = std::path::PathBuf::from(src.strip_prefix("file://").unwrap_or(src));
         let resolved = if p.is_absolute() {
             p
         } else {
             std::path::PathBuf::from(&self.session.folder).join(p)
         };
-        match self.files.fact(&resolved.display().to_string()) {
+        let shown = resolved.display().to_string();
+        let label = if alt.is_empty() { "Picture" } else { alt };
+        match self.files.fact(&shown) {
             Some(Fact::File(_)) => picture(resolved, alt, t),
-            _ => image_card(if alt.is_empty() { src } else { alt }, t),
+            Some(Fact::Missing | Fact::Folder) => {
+                with_note(image_card(label, t), format!("Picture not found: {shown}"), t)
+            }
+            // Not looked up yet: the card alone until it is.
+            None => image_card(label, t),
         }
     }
 
@@ -1324,17 +1418,11 @@ impl Workspace {
                 )
             })
             .when_some(note, |d, note| {
-                d.flex_wrap().child(
-                    div()
-                        .w_full()
-                        .pl(t.icon() + t.len(8.0))
-                        .text_color(if failed || allowed.is_err() {
-                            Palette::text2()
-                        } else {
-                            Palette::muted()
-                        })
-                        .child(note),
-                )
+                if failed || allowed.is_err() {
+                    with_note(d, note, t)
+                } else {
+                    with_quiet_note(d, note, t)
+                }
             })
     }
 
@@ -1362,20 +1450,20 @@ impl Workspace {
             let cursor = caret_inline && i == last;
             let bid = base + i;
             col = col.child(match block {
-                Block::Para(line) => div().min_w_0().child(styled_el(("prose", bid), line, cursor)),
+                Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, cursor, t, cx)),
                 Block::Heading { level, line } => div()
                     .min_w_0()
                     .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
                     .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(styled_el(("prose", bid), line, false)),
+                    .child(self.prose_el(("prose", bid), line, false, t, cx)),
                 Block::Quote(line) => div()
                     .min_w_0()
                     .pl(t.len(12.0))
                     .border_l_2()
                     .border_color(Palette::line())
                     .text_color(Palette::text2())
-                    .child(styled_el(("prose", bid), line, false)),
+                    .child(self.prose_el(("prose", bid), line, false, t, cx)),
                 Block::Rule => div().h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
                 Block::Item {
                     depth,
@@ -1397,7 +1485,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(styled_el(("prose", bid), line, cursor)),
+                            .child(self.prose_el(("prose", bid), line, cursor, t, cx)),
                     ),
                 Block::Code(code) => {
                     // A Copy button in the corner shows while the pointer is over the block.
@@ -1463,7 +1551,7 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(Palette::text())
                                 .when_some(cell, |d, line| {
-                                    d.child(styled_el(("th", bid * 64 + c), line, false))
+                                    d.child(self.prose_el(("th", bid * 64 + c), line, false, t, cx))
                                 }),
                         );
                     }
@@ -1492,10 +1580,12 @@ impl Workspace {
                                     .text_size(t.small())
                                     .text_color(Palette::text2())
                                     .when_some(cell, |d, line| {
-                                        d.child(styled_el(
+                                        d.child(self.prose_el(
                                             ("td", (bid * 64 + ri) * 32 + c),
                                             line,
                                             false,
+                                            t,
+                                            cx,
                                         ))
                                     }),
                             );
@@ -1534,6 +1624,28 @@ fn picture(path: std::path::PathBuf, alt: &str, t: Type) -> Div {
                     .child(alt.to_owned()),
             )
         })
+}
+
+/// A picture's card with a line under its words saying why it isn't showing.
+fn with_note(card: Div, note: String, t: Type) -> Div {
+    card.flex_wrap().child(
+        div()
+            .w_full()
+            .pl(t.icon() + t.len(8.0))
+            .text_color(Palette::text2())
+            .child(note),
+    )
+}
+
+/// A picture's card with a quiet line under its words ("Loading…").
+fn with_quiet_note(card: Div, note: String, t: Type) -> Div {
+    card.flex_wrap().child(
+        div()
+            .w_full()
+            .pl(t.icon() + t.len(8.0))
+            .text_color(Palette::muted())
+            .child(note),
+    )
 }
 
 /// The stand-in for a picture that isn't showing: its mark and its words.

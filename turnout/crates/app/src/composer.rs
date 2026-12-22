@@ -1028,13 +1028,7 @@ fn attachment_card(path: &str, folder: &str, size: Option<u64>, t: Type) -> Div 
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
     let image = IMAGES.contains(&ext.as_str());
-    let size = size.map(|b| {
-        if b >= 1_048_576 {
-            format!("{:.1} MB", b as f64 / 1_048_576.0)
-        } else {
-            format!("{:.1} KB", b as f64 / 1024.0)
-        }
-    });
+    let size = size.map(turnout_core::domain::attachment::size_label);
     let in_folder = !folder.is_empty() && path.starts_with(folder);
     let kind = if image {
         "Image".to_string()

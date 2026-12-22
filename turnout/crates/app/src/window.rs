@@ -101,6 +101,17 @@ pub enum Menu {
 /// Below this width the details pane folds by itself.
 const NARROW: f32 = 1100.0;
 
+/// The notice shown when the person opens another session while a turn runs; it goes once
+/// the turn ends.
+const STOP_BEFORE_SWITCH: &str = "Stop the running turn before you switch sessions.";
+
+/// The notice shown when the system has no file picker to open.
+const NO_FILE_PICKER: &str =
+    "The file picker couldn't open. You can drag files onto the window or paste them instead.";
+
+/// The notice shown when the system has no folder picker to open.
+const NO_FOLDER_PICKER: &str = "The folder picker couldn't open on this system.";
+
 /// Which side panel is being dragged to resize.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelSide {
@@ -211,6 +222,12 @@ pub struct Workspace {
     pub(crate) files: crate::file_facts::FileFacts,
     /// Pictures from the web in answers that the person asked to load, by address.
     pub(crate) web_images: HashMap<String, crate::web_image::WebImage>,
+    /// Pictures inside a sentence that the person opened by pressing their chip: the line they
+    /// are in and which picture of it.
+    pub(crate) open_pictures: HashSet<(&'static str, usize, usize)>,
+    /// Where the turns were on the last frame, so the ones far out of view can stand in as
+    /// empty boxes (see [`crate::cull`]).
+    pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
     /// Which of the AI's questions is showing.
     pub(crate) page: usize,
     /// The furthest question reached on the card, so the ones before can be shown again.
@@ -384,6 +401,8 @@ impl Workspace {
             answers: RefCell::default(),
             files: crate::file_facts::FileFacts::default(),
             web_images: HashMap::new(),
+            open_pictures: HashSet::new(),
+            seen: std::rc::Rc::default(),
             notice: None,
             scroll: ScrollHandle::new(),
             sessions_scroll: ScrollHandle::new(),
@@ -476,6 +495,7 @@ impl Workspace {
                     }
                 }
                 let keep = std::mem::take(&mut self.session);
+                self.open_pictures.clear();
                 self.session = Session::reopened(key, title, folder, turns, context);
                 self.session.mode = keep.mode;
                 self.session.pick = keep.pick;
@@ -486,7 +506,7 @@ impl Workspace {
                 self.open_steps.clear();
                 self.open_outputs.clear();
                 self.open_switches.clear();
-                self.scroll.scroll_to_bottom();
+                self.scroll_to_end();
                 self.diffs = None;
                 self.refresh_diffs(cx);
             }
@@ -501,6 +521,10 @@ impl Workspace {
                 }
                 if !self.session.busy() {
                     self._tick = None;
+                    // The ask to stop first no longer holds once nothing runs.
+                    if self.notice.as_deref() == Some(STOP_BEFORE_SWITCH) {
+                        self.notice = None;
+                    }
                 }
                 if ended {
                     self.refresh_diffs(cx);
@@ -599,6 +623,13 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Jumps to the end of the conversation, drawing every turn on the way there in full: the
+    /// ones near the end may have stood in as empty boxes while the person was further up.
+    pub(crate) fn scroll_to_end(&mut self) {
+        self.seen.borrow_mut().redraw_all();
+        self.scroll.scroll_to_bottom();
     }
 
     /// Whether step `step` of turn `turn` has been running long enough (a third of a second) to
@@ -724,7 +755,7 @@ impl Workspace {
         self.start_tick(cx);
         self.centre = Centre::Conversation;
         self.notice = None;
-        self.scroll.scroll_to_bottom();
+        self.scroll_to_end();
         cx.notify();
     }
 
@@ -742,7 +773,7 @@ impl Workspace {
                 steer: self.steer(),
             });
             self.start_tick(cx);
-            self.scroll.scroll_to_bottom();
+            self.scroll_to_end();
         }
         cx.notify();
     }
@@ -789,7 +820,7 @@ impl Workspace {
         self.composer.update(cx, |a, cx| {
             a.take(window, cx);
         });
-        self.scroll.scroll_to_bottom();
+        self.scroll_to_end();
         cx.notify();
     }
 
@@ -1003,7 +1034,7 @@ impl Workspace {
     /// Opens a saved session, or a new one in the same folder.
     pub(crate) fn open(&mut self, folder: String, resume: Option<String>, cx: &mut Context<Self>) {
         if self.session.busy() {
-            self.notice = Some("Stop the running turn before you switch sessions.".into());
+            self.notice = Some(STOP_BEFORE_SWITCH.into());
             cx.notify();
             return;
         }
@@ -1020,12 +1051,20 @@ impl Workspace {
             multiple: false,
             prompt: Some("Open".into()),
         });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
                     let folder = path.display().to_string();
                     let _ = this.update(cx, |this, cx| this.open(folder, None, cx));
                 }
+            }
+            Ok(Ok(None)) => {}
+            // No picker on this system (or it failed): say so instead of doing nothing.
+            Ok(Err(_)) | Err(_) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(NO_FOLDER_PICKER.into());
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -1039,9 +1078,17 @@ impl Workspace {
             multiple: true,
             prompt: Some("Attach".into()),
         });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
                 let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
+            }
+            Ok(Ok(None)) => {}
+            // No picker on this system (or it failed): say so instead of doing nothing.
+            Ok(Err(_)) | Err(_) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(NO_FILE_PICKER.into());
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -1071,6 +1118,8 @@ impl Workspace {
             let learned = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.files.learn(learned);
+                // A file read in can change a turn's height (a picture shows): measure them all.
+                this.seen.borrow_mut().redraw_all();
                 cx.notify();
             });
         })
@@ -1094,6 +1143,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let got = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.seen.borrow_mut().redraw_all();
                 this.web_images.insert(
                     url,
                     match got {

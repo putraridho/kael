@@ -3,6 +3,7 @@
 
 use gpui::{div, prelude::*, px, Context, FontWeight, Hsla, SharedString};
 use turnout_core::domain::session::Status;
+use turnout_core::domain::transcript::StepState;
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::icon::Icon;
@@ -289,7 +290,8 @@ impl Workspace {
         }
     }
 
-    /// "Step 47" or "Thinking" for the running turn.
+    /// "Step 47", "Thinking" or "Writing" for the running turn: the same word as the
+    /// conversation header (see [`turnout_core::domain::transcript::Turn::activity`]).
     pub(crate) fn working_line(&self) -> String {
         match self.session.running() {
             Some(_)
@@ -309,9 +311,12 @@ impl Workspace {
                     .count();
                 format!("Team of {n} working")
             }
-            Some(turn) if !turn.steps.is_empty() => format!("Step {}", turn.steps.len()),
+            Some(turn) if turn.steps.last().is_some_and(|s| s.state == StepState::Running) => {
+                format!("Step {}", turn.steps.len())
+            }
             Some(turn) if turn.route.is_none() => "Choosing a model".into(),
-            _ => "Thinking".into(),
+            Some(turn) => turn.activity().into(),
+            None => "Working".into(),
         }
     }
 }

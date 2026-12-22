@@ -66,6 +66,8 @@ pub enum StepState {
     Done,
     /// Finished with an error or a non-zero exit.
     Failed,
+    /// Cut off when the person stopped the turn while it ran: neither done nor failed.
+    Stopped,
 }
 
 /// One tool step of a turn.
@@ -468,6 +470,21 @@ impl Turn {
         self.end.is_none()
     }
 
+    /// What the running turn is doing, in one word, the same in the conversation header and the
+    /// session list: "Working" while a step runs, "Writing" while its answer comes in, "Thinking"
+    /// before it has shown anything, and "Working" between steps.
+    pub fn activity(&self) -> &'static str {
+        if self.steps.iter().any(|s| s.state == StepState::Running) {
+            "Working"
+        } else if !self.answer.is_empty() {
+            "Writing"
+        } else if self.steps.is_empty() {
+            "Thinking"
+        } else {
+            "Working"
+        }
+    }
+
     /// Takes in one event.
     pub fn apply(&mut self, event: TurnEvent, now_ms: u64) {
         match event {
@@ -534,8 +551,12 @@ impl Turn {
                 self.thinking = false;
                 let kept = self.answer.trim_end().len();
                 self.answer.truncate(kept);
-                let ok = !matches!(end, TurnEnd::Failed(_));
-                self.finish_running(ok, String::new());
+                if end == TurnEnd::Stopped {
+                    self.stop_running();
+                } else {
+                    let ok = !matches!(end, TurnEnd::Failed(_));
+                    self.finish_running(ok, String::new());
+                }
                 self.took_ms = Some(now_ms.saturating_sub(self.asked_ms));
                 if end == TurnEnd::Stopped {
                     self.notes.retain(|n| !n.starts_with(STOPPED_NOTE));
@@ -560,6 +581,17 @@ impl Turn {
             if !ok {
                 step.output = tail_lines(&output, OUTPUT_LINES);
             }
+        }
+    }
+
+    /// Marks the steps still running as stopped: the person ended the turn before they finished.
+    fn stop_running(&mut self) {
+        for step in self
+            .steps
+            .iter_mut()
+            .filter(|s| s.state == StepState::Running)
+        {
+            step.state = StepState::Stopped;
         }
     }
 
@@ -1014,6 +1046,36 @@ mod tests {
             turn.apply(TurnEvent::StepStarted(format!("step {i}")), 1);
         }
         turn
+    }
+
+    #[test]
+    fn stopping_a_turn_marks_its_running_step_stopped_not_done() {
+        let mut turn = turn_with_steps(2);
+        turn.apply(TurnEvent::Ended(TurnEnd::Stopped), 3);
+        assert_eq!(turn.steps.first().map(|s| s.state), Some(StepState::Done));
+        assert_eq!(turn.steps.get(1).map(|s| s.state), Some(StepState::Stopped));
+        assert_eq!(turn.failed_steps(), 0);
+    }
+
+    #[test]
+    fn a_running_turn_names_what_it_is_doing() {
+        let mut turn = Turn::new("fix it", vec![], 0);
+        assert_eq!(turn.activity(), "Thinking");
+        turn.apply(TurnEvent::Thinking("hmm".into()), 1);
+        assert_eq!(turn.activity(), "Thinking");
+        turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 1);
+        assert_eq!(turn.activity(), "Working");
+        turn.apply(TurnEvent::StepFinished { ok: true, output: String::new() }, 1);
+        assert_eq!(turn.activity(), "Working");
+        turn.apply(TurnEvent::Text("It reads".into()), 1);
+        assert_eq!(turn.activity(), "Writing");
+    }
+
+    #[test]
+    fn a_turn_that_ends_well_finishes_its_running_step() {
+        let mut turn = turn_with_steps(1);
+        turn.apply(TurnEvent::Ended(TurnEnd::Done), 3);
+        assert_eq!(turn.steps.first().map(|s| s.state), Some(StepState::Done));
     }
 
     #[test]

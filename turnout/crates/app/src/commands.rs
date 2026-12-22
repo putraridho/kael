@@ -286,7 +286,7 @@ impl Workspace {
             Action::Settings => self.centre = Centre::Settings,
         }
         if self.notice.is_some() {
-            self.scroll.scroll_to_bottom();
+            self.scroll_to_end();
         }
         cx.notify();
     }
