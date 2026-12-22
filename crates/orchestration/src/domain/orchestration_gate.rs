@@ -352,18 +352,6 @@ pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[Stri
     McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")) }
 }
 
-/// Put in front of the prompt of an orchestrated turn so the planner uses the tool
-/// instead of doing every piece itself. It says nothing about models: Jev picks them.
-pub const PLANNER_NOTE: &str = "[orchestration] This task splits into separate pieces. You have a `delegate` tool (MCP server \
-`jev`) that runs a piece in a cheaper worker model. It returns a task id at once and the worker runs in the background: start \
-every independent piece first, keep working on your own part, then call `wait` to collect the results. Give each a complete, \
-self-contained brief (a worker does not see this conversation). Mark research and lookups `read_only`: they \
-read your folder and return a report. An editing worker runs in its own git worktree from the last commit (it does not see your \
-uncommitted edits); when its tests pass and its changes apply cleanly, `wait` auto-merges them into your tree and you get its report \
-and file list (`undo` takes them back out). Otherwise you get the diff with the reason: files listed as not shown need \
-`show_diff`, `merge` only what you verified (pass `files` for a subset), and `discard` the rest. Pass `review: true` for risky \
-changes you want to read first. Do the integration work yourself. You cannot choose the worker's model.";
-
 /// Put in front of the prompt of a swarm turn so the planner fans out as wide as the work
 /// allows via `delegate` with the worker mailbox (`messaging: true`) enabled.
 pub const SWARM_PLANNER_NOTE: &str = "[swarm] The user asked for a swarm: fan this out as wide as the work allows. \
@@ -576,7 +564,6 @@ mod tests {
 
     #[test]
     fn the_planner_note_does_not_let_the_planner_pick_models() {
-        assert!(PLANNER_NOTE.contains("cannot choose the worker's model"));
         assert!(SWARM_PLANNER_NOTE.contains("cannot choose the worker's model"));
         assert!(SWARM_PLANNER_NOTE.contains("messaging: true"));
         assert!(SWARM_PLANNER_NOTE.contains("delegate"));
