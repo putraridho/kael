@@ -20,6 +20,7 @@ pub(crate) enum Piece {
     Reasoning(usize),
     Thoughts(usize),
     Steps(usize),
+    StepsLine(usize),
     FoldedSteps(usize),
     Step(usize, usize),
     Output(usize, usize),
@@ -29,6 +30,11 @@ pub(crate) enum Piece {
     Route(usize),
     Who(usize),
     Footer(usize),
+    /// The line above the message box, whichever turn it speaks of.
+    Status,
+    /// The list of messages waiting for the turn to end, and each of them.
+    Queue,
+    Queued(usize),
 }
 
 impl Piece {
@@ -40,6 +46,7 @@ impl Piece {
             | Piece::Reasoning(turn)
             | Piece::Thoughts(turn)
             | Piece::Steps(turn)
+            | Piece::StepsLine(turn)
             | Piece::FoldedSteps(turn)
             | Piece::Step(turn, _)
             | Piece::Output(turn, _)
@@ -49,6 +56,7 @@ impl Piece {
             | Piece::Route(turn)
             | Piece::Who(turn)
             | Piece::Footer(turn) => turn,
+            Piece::Status | Piece::Queue | Piece::Queued(_) => 0,
         }
     }
 }
@@ -67,6 +75,31 @@ pub(crate) enum First {
 pub(crate) struct Words {
     pub(crate) main: String,
     pub(crate) rest: String,
+}
+
+/// How long a line keeps words that said more than the ones asked for now: the pause between two
+/// steps of a turn.
+const LINGER_MS: u64 = 1000;
+
+/// Where each part of a line is as it rolls: how far below its place, and how much of it shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rolling {
+    pub(crate) main: (Pixels, f32),
+    pub(crate) rest: (Pixels, f32),
+}
+
+impl Default for Rolling {
+    fn default() -> Self {
+        Self {
+            main: (px(0.0), 1.0),
+            rest: (px(0.0), 1.0),
+        }
+    }
+}
+
+/// `el` where its line's roll has it.
+pub(crate) fn rolled(el: Div, (below, shows): (Pixels, f32)) -> Div {
+    el.relative().top(below).opacity(shows)
 }
 
 /// A text of an answer: the kind of text it is and its place among them.
@@ -153,6 +186,15 @@ impl Moving {
         })
     }
 
+    /// Forgets the waiting messages from the `count`th on: they were sent or taken back.
+    pub(crate) fn queued(&mut self, count: usize) {
+        self.folds.retain(|piece, _| match piece {
+            Piece::Queue => count > 0,
+            Piece::Queued(at) => *at < count,
+            _ => true,
+        });
+    }
+
     /// Notes that `piece` is closed now, so it grows when it next opens.
     pub(crate) fn starts_closed(&mut self, piece: Piece) {
         self.folds.entry(piece).or_insert_with(|| Fold {
@@ -178,41 +220,57 @@ impl Moving {
     }
 
     /// `piece`'s line showing `words`, drawn by `draw`; words that changed roll up and fade out
-    /// while the new ones roll in from below. `line` is the line's height.
+    /// while the new ones roll in from below, the main ones only when they changed too. `line`
+    /// is the line's height; `at_once` words don't wait for the ones there to have stayed.
     pub(crate) fn line(
         &mut self,
         piece: Piece,
         words: &Words,
+        at_once: bool,
         line: Pixels,
-        draw: impl Fn(&Words) -> Div,
+        draw: impl Fn(&Words, Rolling) -> Div,
     ) -> Div {
         let now = self.now();
+        let still = crate::theme::still();
         let roll = self
             .lines
             .entry(piece)
             .or_insert_with(|| Roll::new(words.clone(), now));
-        self.more |= roll.show(words, now, crate::theme::still());
+        let fewer = roll.view(now).0.main == words.main && words.rest.is_empty();
+        self.more |= if at_once {
+            roll.show_now(words, now, still)
+        } else {
+            roll.show(words, if fewer { LINGER_MS } else { 0 }, now, still)
+        };
         let (showing, leaving, at) = roll.view(now);
         let far = line * 0.7;
         let row = div().relative().min_w_0().overflow_hidden();
-        match leaving {
-            None => row.child(draw(showing)),
-            Some(leaving) => row
-                .child(
-                    draw(showing)
-                        .relative()
-                        .top(far * (1.0 - at))
-                        .opacity(at),
-                )
-                .child(
-                    draw(leaving)
-                        .absolute()
-                        .left_0()
-                        .w_full()
-                        .top(-far * at)
-                        .opacity(1.0 - at),
-                ),
-        }
+        let Some(leaving) = leaving else {
+            return row.child(draw(showing, Rolling::default()));
+        };
+        let (coming, going) = ((far * (1.0 - at), at), (-far * at, 1.0 - at));
+        let same = showing.main == leaving.main;
+        let (stays, hidden) = ((px(0.0), 1.0), (px(0.0), 0.0));
+        row.child(draw(
+            showing,
+            Rolling {
+                main: if same { stays } else { coming },
+                rest: coming,
+            },
+        ))
+        .child(
+            draw(
+                leaving,
+                Rolling {
+                    main: if same { hidden } else { going },
+                    rest: going,
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full(),
+        )
     }
 
     /// The stretches of `text`, drawn with `id`, that are still fading in.
