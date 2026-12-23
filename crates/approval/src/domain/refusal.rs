@@ -34,6 +34,10 @@ pub enum Refusal {
     /// inside the home folder (never the home folder itself, never a hidden or credentials
     /// folder) or inside the system temp folder qualifies.
     FolderTooBroad,
+    /// A command another folder than the project's was named for: a rule says nothing of folders.
+    OtherFolder,
+    /// A worker's merge: a rule for it would merge every later one unseen.
+    EachMerge,
     /// A tool for which no narrow rule exists.
     NoRule,
 }
@@ -53,6 +57,8 @@ impl Refusal {
             Self::SensitiveFile => "it writes a hidden, settings or credentials file",
             Self::BadHost => "its address is not a plain host name",
             Self::FolderTooBroad => "the folder it touches is too broad or too sensitive to allow for good",
+            Self::OtherFolder => "it runs outside the project",
+            Self::EachMerge => "every merge puts other changes in your files",
             Self::NoRule => "no narrow rule exists for this tool",
         }
     }

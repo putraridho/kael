@@ -1,5 +1,6 @@
 //! What goes to stdin: prompts, images and mid-turn messages.
 
+use crate::domain::event::without_calls;
 use super::*;
 use crate::infrastructure::image_file::MediaType;
 
@@ -44,14 +45,14 @@ fn a_session_takes_a_message_mid_turn_and_reports_when_the_model_has_it() {
     assert!(session().steerable());
     assert!(backend().steer_line("x").is_none() && !backend().steerable());
     let replay = |content: &str| format!(r#"{{"type":"user","message":{{"role":"user","content":{content}}},"isReplay":true,"session_id":"s"}}"#);
-    let steered = |l: String| backend().parse_line(&l).into_iter().map(|e| match e {
+    let steered = |l: String| without_calls(backend().parse_line(&l)).into_iter().map(|e| match e {
         Event::Steered(t) => t,
         other => panic!("{other:?}"),
     }).collect::<Vec<_>>();
     assert_eq!(steered(replay(r#""also run clippy""#)), ["also run clippy"]);
     assert_eq!(steered(replay(r#"[{"type":"text","text":"a"},{"type":"text","text":"b"}]"#)), ["a\nb"]);
     let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}}"#;
-    assert!(matches!(backend().parse_line(result).as_slice(), [Event::ToolResult { ok: true, .. }]));
+    assert!(matches!(without_calls(backend().parse_line(result)).as_slice(), [Event::ToolResult { ok: true, .. }]));
 }
 
 #[test]

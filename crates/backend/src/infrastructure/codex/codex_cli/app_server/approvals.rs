@@ -20,6 +20,9 @@ use crate::infrastructure::mcp_elicitation_wire;
 use crate::{Decision, ElicitationAnswer, ElicitationRequest, Event, PermissionRequest};
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
+/// How the id of a command's second approval begins: its sandbox stopped it after a yes, and
+/// Codex asks to run it again without one.
+const SANDBOX_RETRY: &str = "sandbox-retry:";
 const FILE_CHANGE: &str = "item/fileChange/requestApproval";
 const PERMISSIONS: &str = "item/permissions/requestApproval";
 const ELICITATION: &str = "mcpServer/elicitation/request";
@@ -40,7 +43,7 @@ impl CodexBackend {
     pub(super) fn server_request(&self, method: &str, id: &Value, params: &Value) -> Vec<Event> {
         let key = id.to_string();
         let asked = match method {
-            COMMAND => Some((COMMAND, Event::PermissionRequest(command_request(key.clone(), params)))),
+            COMMAND => Some((COMMAND, Event::PermissionRequest(self.command_request(key.clone(), params)))),
             FILE_CHANGE => Some((FILE_CHANGE, Event::PermissionRequest(self.file_change_request(key.clone(), params)))),
             PERMISSIONS => Some((PERMISSIONS, Event::PermissionRequest(permissions_request(key.clone(), params)))),
             ELICITATION => Some((ELICITATION, elicitation(key.clone(), params))),
@@ -112,16 +115,57 @@ impl CodexBackend {
         Some(reply(&pending.id, super::user_input::result(&original, answers)))
     }
 
-    /// A patch: one file is an `Edit` of it, judged by the edit rules; several are one
-    /// question naming them all. The files come from the patch's `item/started`.
+    /// A command, without the `bash -lc` wrapper, so the rules see what the person would type.
+    /// Run in a folder other than the turn's, it names that folder, which is also the path that
+    /// blocks it when it is outside the project. One with no command (a network approval) is
+    /// named by its reason.
+    fn command_request(&self, id: String, params: &Value) -> PermissionRequest {
+        let command = shell_script(params["command"].as_str().unwrap_or("")).trim().to_string();
+        if command.is_empty() {
+            return permission(id, "codex_command", json!({"reason": params["reason"]}), None);
+        }
+        let mut input = json!({"command": command});
+        if let Some(reason) = params["reason"].as_str() {
+            input["description"] = json!(reason);
+        }
+        if params["approvalId"].as_str().is_some_and(|id| id.starts_with(SANDBOX_RETRY)) {
+            input["asked again"] = json!("Codex's sandbox stopped it; a yes runs it again without the sandbox");
+        }
+        let real = |dir: &std::path::Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let project = real(&self.state().request.as_ref().map(|r| r.dir.clone()).unwrap_or_default());
+        let cwd = params["cwd"].as_str().filter(|cwd| real(std::path::Path::new(cwd)) != project);
+        if let Some(cwd) = cwd {
+            input["folder"] = json!(cwd);
+        }
+        let outside = cwd.filter(|cwd| {
+            let folder = real(std::path::Path::new(cwd));
+            !folder.starts_with(&project) || folder.components().any(|part| part == std::path::Component::ParentDir)
+        });
+        permission(id, "Bash", input, outside.map(String::from))
+    }
+
+    /// A patch: one file is an `Edit` of it, judged by the edit rules; several, or one that moves,
+    /// are one question naming every place. The changes come from the patch's `item/started`.
     fn file_change_request(&self, id: String, params: &Value) -> PermissionRequest {
-        let paths = params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default();
+        let changes = params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default();
+        let paths: Vec<Value> = changes.iter().flat_map(|c| [&c["path"], &c["move_path"]]).filter(|p| p.is_string()).cloned().collect();
         let blocked = params["grantRoot"].as_str().map(String::from);
         match paths.as_slice() {
-            [path] => permission(id, "Edit", json!({"file_path": path}), blocked),
-            _ => permission(id, "codex_apply_patch", json!({"paths": paths, "reason": params["reason"]}), blocked),
+            [path] => permission(id, "Edit", json!({"file_path": path, "changes": changes}), blocked),
+            _ => permission(id, "codex_apply_patch", json!({"paths": paths, "reason": params["reason"], "changes": changes}), blocked),
         }
     }
+}
+
+/// One file of a patch as its question carries it: the path, what is done to it (`add`, `delete`
+/// or `update`), the diff, and where it moves.
+pub(super) fn file_change(change: &Value) -> Value {
+    let kind = &change["kind"];
+    let mut flat = json!({"path": change["path"], "kind": kind["type"].as_str().or(kind.as_str()), "diff": change["diff"]});
+    if let Some(to) = kind["move_path"].as_str() {
+        flat["move_path"] = to.into();
+    }
+    flat
 }
 
 /// The answer line (without the newline: the runner adds it).
@@ -133,20 +177,6 @@ fn permission(id: String, tool: &str, input: Value, blocked_path: Option<String>
     let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&input);
     let summary = kael_approval::domain::review::describe(tool, &input);
     PermissionRequest { id, tool: tool.to_string(), input, summary, blocked_path }
-}
-
-/// A command, without the `bash -lc` wrapper, so the rules see what the person would type.
-/// One with no command (a network approval) is named by its reason.
-fn command_request(id: String, params: &Value) -> PermissionRequest {
-    let command = shell_script(params["command"].as_str().unwrap_or("")).trim().to_string();
-    if command.is_empty() {
-        return permission(id, "codex_command", json!({"reason": params["reason"]}), None);
-    }
-    let mut input = json!({"command": command});
-    if let Some(reason) = params["reason"].as_str() {
-        input["description"] = json!(reason);
-    }
-    permission(id, "Bash", input, None)
 }
 
 fn permissions_request(id: String, params: &Value) -> PermissionRequest {

@@ -20,12 +20,12 @@ impl WorkerPolicy for PickyPolicy {
         OpenPolicy.outgoing(prompt, provider, model, now_ms)
     }
 
-    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool) -> kael_backend::TurnRequest {
-        OpenPolicy.request(dir, model, prompt, read_only)
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> kael_backend::TurnRequest {
+        OpenPolicy.request(dir, model, prompt, read_only, leave)
     }
 
-    fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn kael_backend::Approver> {
-        OpenPolicy.approver(dir, read_only)
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
+        OpenPolicy.approver(dir, read_only, repo, leave)
     }
 }
 
@@ -88,11 +88,11 @@ impl WorkerPolicy for DenyUnaskedPolicy {
         OpenPolicy.outgoing(prompt, provider, model, now_ms)
     }
 
-    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool) -> kael_backend::TurnRequest {
-        OpenPolicy.request(dir, model, prompt, read_only)
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> kael_backend::TurnRequest {
+        OpenPolicy.request(dir, model, prompt, read_only, leave)
     }
 
-    fn approver(&self, _dir: &Path, _read_only: bool) -> Arc<dyn kael_backend::Approver> {
+    fn approver(&self, _dir: &Path, _read_only: bool, _repo: &Path, _leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
         struct DenyAll;
         impl kael_backend::Approver for DenyAll {
             fn decide<'a>(

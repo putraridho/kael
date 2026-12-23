@@ -132,12 +132,16 @@ fn a_piped_key_is_checked_and_a_refused_one_is_not_saved(w: &World) -> R {
 
 fn the_first_start_asks_for_a_key_once_and_enter_skips_it(w: &World) -> R {
     let env = || Some(w.env(&[("JEV_API_KEY", None)]));
+    std::fs::remove_file(path_in(&w.jev_state(), "first-run-done"))?;
     let mut p = Pty::start(w, &[&w.repo], "first-key", env(), 100, 30)?;
     p.expect("WELCOME TO KAEL", 15, "the first start's own screen")?;
     p.expect("skip", 15, "how to skip it")?;
     p.send("\r")?;
     prompt_ready(&mut p, 20)?;
     p.expect("No Jev key, so Kael picks", 10, "the skip, said again once the screen is up")?;
+    if !wait_until(&mut p, |p| re(r"(?m)(^|\s)(ask mode|ASK\b)").is_match(&p.printed()), 10)? {
+        fail!("a first session starts in ask mode:\n{}", p.tail());
+    }
     quit_with_ctrl_d(&mut p)?;
     let mut q = Pty::start(w, &[&w.repo], "second-start", env(), 100, 30)?;
     prompt_ready(&mut q, 20)?;

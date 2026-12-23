@@ -113,9 +113,14 @@ How messages are handled:
 Kael runs the project's tests in the worker's worktree. When `wait` collects it, the tests
 passed and the changes apply cleanly, they are merged into your working tree and `wait`
 lists every file changed; `undo` takes them out. Otherwise (no test command, failing tests,
-a conflict, `review: true`, or `JEV_AUTO_MERGE=off`) `wait` gives the reason and the diffs
+a conflict, `review: true`, `kael` in ask mode, or `JEV_AUTO_MERGE=off`) `wait` gives the reason and the diffs
 that fit. Read a file it did not show with `show_diff`, `merge` what you checked, and
-`discard` the rest.
+`discard` the rest. In ask mode `kael` shows you the files and their changes before a `merge` runs.
+
+`kael` tells the workers of a conversation the mode you are in, also when you change it while they
+run. In auto mode an editing worker's commands are not asked about, as long as they stay in its
+worktree: naming your own folder, editing outside the worktree and git commands that change the
+repository are still refused.
 
 ## Settings
 

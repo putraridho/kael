@@ -3,13 +3,16 @@
 
 use std::sync::Arc;
 
-use kael_approval::domain::mode::Mode;
+use kael_approval::domain::mode::{Mode, SharedMode};
+use kael_approval::domain::tool_input::{InputValue, ToolInput};
+use kael_backend::{Approver, Decision, PermissionRequest};
 use kael_orchestration::application::ports::{Checks, QuickChecks};
 use kael_routing::domain::track_record::TrackRecords;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_shared::domain::acceptance::{judge, rework_of, Evidence, Prior, Quality};
 use kael_shared::application::deferred::Deferred;
 use kael_shared::{ProviderId, Usage};
+use crate::application::approve_tool::{EngineApprover, SharedUi};
 use crate::application::cancel::Cancel;
 use crate::application::ports::Ui;
 use crate::application::turn_report::{AttemptUsage, TurnReport};
@@ -199,6 +202,12 @@ impl Engine {
                 return 0;
             }
         }
+        if !self.may_check(&command, ui, cancel).await {
+            let v = Verification::Inconclusive { why: format!("you did not allow `{command}` in ask mode") };
+            ui.note(&v.summary());
+            report.verification = Some(v);
+            return 0;
+        }
         ui.note(&format!("[verify] running `{command}`"));
         let started = (self.now)();
         let verification = verify(checks, &self.dir, &command, cancel).await;
@@ -206,6 +215,35 @@ impl Engine {
         ui.note(&verification.summary());
         self.settle(report, &command, verification);
         took
+    }
+
+    /// In ask mode the check that Kael picked is asked about like the model's commands; one the
+    /// person named with `/verify` has their yes.
+    async fn may_check(&self, command: &str, ui: &mut dyn Ui, cancel: &Cancel) -> bool {
+        if self.mode != Mode::Ask || self.quality.verify != VerifyMode::Auto || self.trial_check().is_some() {
+            return true;
+        }
+        let shared_ui: SharedUi = std::sync::Mutex::new(&mut *ui);
+        let mode = SharedMode::new(self.mode);
+        let approver = EngineApprover {
+            ui: &shared_ui,
+            cancel,
+            dir: &self.dir,
+            mode: &mode,
+            hooks: &self.hooks,
+            allowed_tools: &self.allowed_tools,
+            rules: &*self.remembered_rules,
+            places: self.places(),
+            plans: None,
+            plan: None,
+            workers_wait: &|| false,
+            asks_about_reads: false,
+            saved_rule: Default::default(),
+            said_no: Default::default(),
+        };
+        let input = ToolInput::from_fields(vec![("command".into(), InputValue::Text(command.into())), ("asked by".into(), InputValue::Text("Kael, to check this change".into()))]);
+        let req = PermissionRequest { id: "kael-check".into(), tool: "Bash".into(), summary: command.into(), input, blocked_path: None };
+        !matches!(approver.decide(&req).await, Decision::Deny { .. })
     }
 
     /// Count the verdict against the provider that answered, keep a failure to tell the next

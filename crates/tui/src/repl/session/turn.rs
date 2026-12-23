@@ -179,6 +179,7 @@ impl Repl {
     /// `/new`, `/clear`, `/resume`: nothing of the old conversation stays in this session.
     pub fn fresh_session(&mut self) {
         self.engine.new_session();
+        self.leave_chat_mode();
         self.forget_log();
     }
 

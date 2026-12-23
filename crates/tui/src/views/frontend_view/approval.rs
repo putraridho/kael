@@ -5,6 +5,7 @@
 //! (`▸ [y] Allow once   [a] Always for …   [n] No, and say why`): `▸` and ink on the selected
 //! one, the rest secondary. No raised band and no bar: amber means the person decides.
 
+use kael_approval::domain::mode::Mode;
 use super::theme::Theme;
 use super::squeeze::{tightest, Tight};
 use super::CARD_INPUT_ROWS;
@@ -51,11 +52,11 @@ fn choice_rows(choices: &[Choice], width: usize, lk: &Look) -> Vec<String> {
     pieces.iter().map(|p| truncate_to_width(&format!("{INDENT}{p}"), width)).collect()
 }
 
-/// The status line while a card waits: the amber `ASK`, what waits, and the card's keys flush
+/// The status line while a card waits: the session's `mode`, what waits, and the card's keys flush
 /// right. The keys come first: on a narrow row the words give way.
-fn waiting_row(pairs: &[(&str, &str)], width: usize, lk: &Look) -> String {
+fn waiting_row(mode: Mode, pairs: &[(&str, &str)], width: usize, lk: &Look) -> String {
     let right = keys(pairs, width, lk);
-    let left = format!("{}   {}", look::mode_word("ask", lk), lk.faint("waiting for your answer"));
+    let left = format!("{}   {}", look::mode_word(mode.name(), lk), lk.faint("waiting for your answer"));
     if display_width(&right) + 2 + WAITING_MIN > width {
         return right;
     }
@@ -71,12 +72,12 @@ const WAITING_MIN: usize = 12;
 /// its title, the start of the command or its choices.
 ///
 /// [`squeeze`]: super::squeeze
-pub(super) fn approval_card(a: &crate::app::screen_state::Approval, w: usize, budget: usize, th: &Theme) -> Vec<String> {
+pub(super) fn approval_card(a: &crate::app::screen_state::Approval, mode: Mode, w: usize, budget: usize, th: &Theme) -> Vec<String> {
     let lk = Look::new(th.0);
-    tightest(budget, CARD_INPUT_ROWS, |t| approval_rows(a, w, t, &lk), Vec::len)
+    tightest(budget, CARD_INPUT_ROWS, |t| approval_rows(a, mode, w, t, &lk), Vec::len)
 }
 
-fn approval_rows(a: &crate::app::screen_state::Approval, w: usize, t: Tight, lk: &Look) -> Vec<String> {
+fn approval_rows(a: &crate::app::screen_state::Approval, mode: Mode, w: usize, t: Tight, lk: &Look) -> Vec<String> {
     let shell = a.tool == "Bash";
     let inner = w.saturating_sub(4).max(1);
     let mut rows = vec![decide_rule(&approval_title(&a.tool, None), "", w, lk)];
@@ -125,7 +126,7 @@ fn approval_rows(a: &crate::app::screen_state::Approval, w: usize, t: Tight, lk:
         rows.extend(t.aside(lines, w));
     }
     if t.keys {
-        rows.push(waiting_row(&[("←→", "choose"), ("⏎", "confirm"), ("esc", "no")], w, lk));
+        rows.push(waiting_row(mode, &[("←→", "choose"), ("⏎", "confirm"), ("esc", "no")], w, lk));
     }
     rows
 }
@@ -133,12 +134,12 @@ fn approval_rows(a: &crate::app::screen_state::Approval, w: usize, t: Tight, lk:
 /// A yes/no question in place of the box, shaped like the approval card: an amber `CONFIRM`
 /// rule, the question in ink, `▸ [y] Yes   [n] No` with `selected` (0 = yes) marked, and the
 /// keys under it. Within `budget` rows the question keeps its start (a cut one ends with `…`).
-pub(super) fn confirm_rows(question: &str, selected: usize, width: usize, budget: usize, th: &Theme) -> Vec<String> {
+pub(super) fn confirm_rows(question: &str, selected: usize, mode: Mode, width: usize, budget: usize, th: &Theme) -> Vec<String> {
     let lk = Look::new(th.0);
-    tightest(budget, CARD_INPUT_ROWS, |t| confirm_rows_in(question, selected, width, t, &lk), Vec::len)
+    tightest(budget, CARD_INPUT_ROWS, |t| confirm_rows_in(question, selected, mode, width, t, &lk), Vec::len)
 }
 
-fn confirm_rows_in(question: &str, selected: usize, width: usize, t: Tight, lk: &Look) -> Vec<String> {
+fn confirm_rows_in(question: &str, selected: usize, mode: Mode, width: usize, t: Tight, lk: &Look) -> Vec<String> {
     let mut rows = vec![decide_rule("confirm", "", width, lk)];
     if t.spaced {
         rows.push(String::new());
@@ -158,7 +159,7 @@ fn confirm_rows_in(question: &str, selected: usize, width: usize, t: Tight, lk: 
     ];
     rows.extend(choice_rows(&choices, width, lk));
     if t.keys {
-        rows.push(waiting_row(&[("←→", "choose"), ("⏎", "confirm"), ("esc", "no")], width, lk));
+        rows.push(waiting_row(mode, &[("←→", "choose"), ("⏎", "confirm"), ("esc", "no")], width, lk));
     }
     rows
 }
@@ -197,16 +198,16 @@ mod tests {
 
     #[test]
     fn a_confirm_is_shaped_like_the_approval_card() {
-        let rows = confirm_rows_in("Discard the draft?", 1, 80, Tight::LOOSE, &plain());
+        let rows = confirm_rows_in("Discard the draft?", 1, Mode::Plan, 80, Tight::LOOSE, &plain());
         assert!(rows[0].starts_with("── CONFIRM ─"), "{rows:?}");
         assert_eq!(rows[2], "  Discard the draft?");
         assert_eq!(rows[4], "    [y] Yes    ▸ [n] No");
         assert!(rows[5].ends_with("[←→] choose   [⏎] confirm   [esc] no"), "{rows:?}");
-        assert!(rows[5].starts_with("ASK   waiting for your answer"), "the status line says what waits: {rows:?}");
-        let narrow = confirm_rows_in("Discard?", 1, 40, Tight::LOOSE, &plain());
+        assert!(rows[5].starts_with("PLAN   waiting for your answer"), "the status line says the mode and what waits: {rows:?}");
+        let narrow = confirm_rows_in("Discard?", 1, Mode::Plan, 40, Tight::LOOSE, &plain());
         assert_eq!(narrow.last().unwrap(), "[←→] choose   [⏎] confirm   [esc] no", "keys first when narrow");
         for w in [1, 10, 30] {
-            assert!(confirm_rows_in("Discard the draft?", 0, w, Tight::LOOSE, &plain()).iter().all(|r| display_width(r) <= w.max(1) || r.is_empty()));
+            assert!(confirm_rows_in("Discard the draft?", 0, Mode::Plan, w, Tight::LOOSE, &plain()).iter().all(|r| display_width(r) <= w.max(1) || r.is_empty()));
         }
     }
 }

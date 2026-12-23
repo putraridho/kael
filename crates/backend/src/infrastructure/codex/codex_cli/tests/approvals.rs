@@ -62,6 +62,24 @@ fn a_command_approval_is_judged_as_bash_without_the_shell_wrapper() {
 }
 
 #[test]
+fn a_command_says_when_it_is_asked_about_again_and_where_it_runs() {
+    let b = backend();
+    open_thread(&b, &req(None));
+    let shown = |params: Value| {
+        let events = ask(&b, json!(1), "item/commandExecution/requestApproval", params);
+        let req = permission(&events);
+        let field = |name| req.input.str_field(name).map(String::from);
+        (field("folder"), field("asked again").is_some(), req.blocked_path.clone())
+    };
+    assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": "/tmp/proj"})), (None, false, None));
+    assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": "/tmp/proj", "approvalId": "sandbox-retry:1ab6"})), (None, true, None));
+    assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": "/tmp/proj/sub"})), (Some("/tmp/proj/sub".into()), false, None));
+    for outside in ["/tmp/other", "/tmp/proj/../other"] {
+        assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": outside})), (Some(outside.into()), false, Some(outside.into())));
+    }
+}
+
+#[test]
 fn a_patch_approval_names_the_file_from_its_item_and_the_root_it_wants() {
     let b = backend();
     open_thread(&b, &req(None));
@@ -75,6 +93,24 @@ fn a_patch_approval_names_the_file_from_its_item_and_the_root_it_wants() {
     b.parse_line(&patch(&["/p/a.rs", "/p/b.rs"]));
     let events = ask(&b, json!(4), "item/fileChange/requestApproval", json!({"itemId": "p1"}));
     assert_eq!(permission(&events).tool, "codex_apply_patch", "several files are one question, not an edit of one");
+}
+
+#[test]
+fn a_patch_approval_shows_what_the_patch_does_to_each_file() {
+    let b = backend();
+    open_thread(&b, &req(None));
+    let asks = |changes: serde_json::Value| {
+        b.parse_line(&note("item/started", json!({"item": {"type": "fileChange", "id": "p1", "status": "inProgress", "changes": changes}})));
+        let events = ask(&b, json!(3), "item/fileChange/requestApproval", json!({"itemId": "p1"}));
+        let req = permission(&events);
+        kael_approval::domain::review::review(&req.tool, &req.input, Some(std::path::Path::new("/p"))).lines
+    };
+    let new = json!({"path": "/p/new.rs", "kind": {"type": "add"}, "diff": "one\n-- two\n"});
+    assert_eq!(asks(json!([new])), ["new.rs", "+ one", "+ -- two"]);
+    let moved = json!({"path": "/p/a.rs", "kind": {"type": "update", "move_path": "/p/b.rs"}, "diff": "@@ -1,2 +1,2 @@\n same\n-old\n+n\u{1b}[2Kew\n"});
+    let gone = json!({"path": "/p/gone.rs", "kind": {"type": "delete"}, "diff": "last\n"});
+    assert_eq!(asks(json!([moved.clone()]))[..3], ["1 file", "", "a.rs"], "a move is no edit of one place, for the rules of the folder it leaves");
+    assert_eq!(asks(json!([moved, gone])), ["2 files", "", "a.rs", "moves to b.rs", "@@ -1,2 +1,2 @@", "  same", "- old", "+ n␛[2Kew", "", "gone.rs", "deletes this file", "- last"]);
 }
 
 #[test]

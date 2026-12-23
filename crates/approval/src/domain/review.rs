@@ -42,6 +42,7 @@ pub fn review(tool: &str, input: &ToolInput, project: Option<&Path>) -> Review {
         "Bash" => bash_review(input),
         "Write" => Review { lines: write_lines(input, project), ..Review::default() },
         "Edit" => Review { lines: edit_lines(input, project), ..Review::default() },
+        "codex_apply_patch" => Review { lines: patch_lines(input, project), ..Review::default() },
         "MultiEdit" => Review { lines: multi_edit_lines(input, project), ..Review::default() },
         "NotebookEdit" => Review { lines: notebook_lines(input, project), ..Review::default() },
         _ => Review { lines: telling_lines(tool, input, project).unwrap_or_else(|| all_fields(input)), ..Review::default() },
@@ -168,7 +169,38 @@ fn edit_lines(input: &ToolInput, project: Option<&Path>) -> Vec<String> {
     let all = if input.get("replace_all").and_then(InputValue::as_bool) == Some(true) { " (every occurrence)" } else { "" };
     let mut lines = vec![format!("{}{all}", visible(&shorten_path(input.str_field("file_path").unwrap_or("?"), project)))];
     lines.extend(change_lines(input));
+    if let Some([change]) = input.get("changes").map(InputValue::items) {
+        lines.extend(patched_lines(change, project));
+    }
     lines
+}
+
+/// What a patch of several files does, file by file.
+fn patch_lines(input: &ToolInput, project: Option<&Path>) -> Vec<String> {
+    let changes = input.get("changes").map_or(&[][..], InputValue::items);
+    if changes.is_empty() {
+        return all_fields(input);
+    }
+    let mut lines: Vec<String> = input.str_field("reason").map(|reason| key_value_lines("reason", reason)).unwrap_or_default();
+    lines.push(format!("{} file{}", changes.len(), if changes.len() == 1 { "" } else { "s" }));
+    for change in changes {
+        lines.extend([String::new(), visible(&shorten_path(change.str_field("path").unwrap_or("?"), project))]);
+        lines.extend(patched_lines(change, project));
+    }
+    lines
+}
+
+/// What a patch does to one file: its new or old content whole, or the hunks of its diff.
+fn patched_lines(change: &ToolInput, project: Option<&Path>) -> Vec<String> {
+    let diff = text_lines(change.str_field("diff").unwrap_or(""));
+    let whole = |mark: &str| -> Vec<String> { diff.iter().map(|l| format!("{mark} {l}")).collect() };
+    let moved = change.str_field("move_path").map(|to| format!("moves to {}", visible(&shorten_path(to, project))));
+    let changed = match change.str_field("kind") {
+        Some("add") => whole("+"),
+        Some("delete") => std::iter::once("deletes this file".to_string()).chain(whole("-")).collect(),
+        _ => diff.iter().map(|l| l.split_at_checked(1).filter(|(mark, _)| matches!(*mark, "+" | "-" | " ")).map_or_else(|| l.clone(), |(mark, rest)| format!("{mark} {rest}"))).collect(),
+    };
+    moved.into_iter().chain(changed).filter(|l| !l.is_empty()).collect()
 }
 
 fn multi_edit_lines(input: &ToolInput, project: Option<&Path>) -> Vec<String> {

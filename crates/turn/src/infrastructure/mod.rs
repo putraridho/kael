@@ -6,6 +6,7 @@ pub mod git_status;
 pub mod inflight;
 pub mod presence;
 pub mod ask_files;
+pub mod ask_review;
 pub mod preferences;
 pub mod canned;
 pub mod turn_log;

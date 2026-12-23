@@ -45,7 +45,7 @@ struct TurnState {
     /// The last error the server will not retry, for a turn that fails without one.
     last_error: Option<String>,
     /// The files each patch changes, by item id, for its approval question.
-    file_changes: std::collections::HashMap<String, Vec<String>>,
+    file_changes: std::collections::HashMap<String, Vec<Value>>,
     /// The server's questions waiting for an answer, by the id jev's request carries.
     pending: std::collections::HashMap<String, app_server::approvals::Pending>,
     /// A spawned sub-agent's name, once `thread/read` resolved it, by its agent (thread) id.

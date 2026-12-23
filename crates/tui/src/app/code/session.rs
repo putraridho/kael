@@ -40,9 +40,9 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     }
     let home = std::env::var("HOME").ok();
     let mut repl = timeline.time(Phase::Engine, || {
-        let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, Some(saved), past).with_persistence(state_dir.clone()).with_plans(state_dir.as_deref().and_then(kael_turn::infrastructure::plan_tool::plan_tool));
+        let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, Some(saved), past).with_persistence(state_dir.clone()).with_saved_mode().with_plans(state_dir.as_deref().and_then(kael_turn::infrastructure::plan_tool::plan_tool));
         let engine = if front_rx.is_some() { engine.with_streaming() } else { engine };
-        Repl::new(engine, console.clone(), home.clone(), term.stdout_tty).with_state_dir(state_dir.clone())
+        Repl::new(engine, console.clone(), home.clone(), term.stdout_tty).with_state_dir(state_dir.clone()).with_mode_by_flag(args.mode.is_some())
     });
     repl.enforce_team_limit();
     timeline.time(Phase::Banner, || startup(&mut repl, args, term, &console, state_dir.as_deref(), home.as_deref()));
@@ -116,6 +116,7 @@ pub(super) fn startup(repl: &mut Repl, args: &Args, term: &Term, console: &Conso
                     console.out(&history);
                 }
                 console.out(&views::startup::resumed_line(&info, now, style));
+                repl.back_in_chat_mode();
             }
             Err(e) => console.out(&style.dim(&format!("no session to continue ({e}); starting fresh"))),
         }

@@ -82,6 +82,7 @@ impl Engine {
         self.lent.push(Lent { before: self.mode, read_only: mode == Mode::Plan });
         self.mode = mode;
         self.so_far.set_read_only(self.runs_read_only());
+        self.tell_workers(false);
     }
 
     /// The command is done: go back to the mode before it, or to what the person picked meanwhile.
@@ -90,6 +91,7 @@ impl Engine {
             self.mode = lent.before;
         }
         self.so_far.set_read_only(self.runs_read_only());
+        self.tell_workers(false);
     }
 
     /// The mode the person is in, whatever a command runs in now.
@@ -97,7 +99,7 @@ impl Engine {
         self.lent.first().map_or(self.mode, |lent| lent.before)
     }
 
-    fn runs_read_only(&self) -> bool {
+    pub(super) fn runs_read_only(&self) -> bool {
         self.lent.last().is_some_and(|lent| lent.read_only)
     }
 
@@ -114,6 +116,7 @@ impl Engine {
         if open {
             self.mode = mode;
         }
+        self.mode_changed();
     }
 
     /// Hear of new settings from `news` while the next turn runs; `None` hears of none.
@@ -132,6 +135,7 @@ impl Engine {
         for from in std::iter::once(before).chain(&taken) {
             if after.mode != from.mode {
                 self.mode = after.mode;
+                self.mode_changed();
             }
             self.take_other_settings(from, after.clone());
         }

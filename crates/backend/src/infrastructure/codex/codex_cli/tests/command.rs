@@ -46,16 +46,17 @@ use super::*;
     }
 
     #[test]
-    fn ask_and_plan_mode_run_read_only_and_only_plan_mode_never_asks() {
+    fn only_plan_mode_runs_read_only_and_never_asks_and_ask_mode_asks_about_everything() {
         use kael_approval::domain::mode::Mode;
         let b = backend();
         let sandbox = |mode| b.sandbox_for(&TurnRequest { mode, ..req(None) }).to_string();
-        assert_eq!(sandbox(Mode::Ask), "read-only", "every edit asks first");
+        assert_eq!(sandbox(Mode::Ask), "workspace-write", "what the person allows can run");
         assert_eq!(sandbox(Mode::Plan), "read-only");
         assert_eq!(sandbox(Mode::Edit), "workspace-write");
         assert_eq!(sandbox(Mode::Auto), "workspace-write");
         assert_eq!(super::super::command::approval_policy(Mode::Plan), "never");
-        for mode in [Mode::Ask, Mode::Edit, Mode::Auto] {
+        assert_eq!(super::super::command::approval_policy(Mode::Ask), "untrusted");
+        for mode in [Mode::Edit, Mode::Auto] {
             assert_eq!(super::super::command::approval_policy(mode), "on-request", "{mode}");
         }
     }
@@ -73,8 +74,10 @@ use super::*;
             config_path: "/x.json".into(),
             quiet: None,
         });
+        let state = std::env::var("XDG_STATE_HOME").ok();
         for session in [None, Some("t1")] {
             let server = &config(&b, &req(session))["mcp_servers"]["kael"];
+            assert_eq!(server["env"]["XDG_STATE_HOME"].as_str(), state.as_deref(), "codex keeps this from its servers");
             assert_eq!(server["command"], "/bin/delegate_mcp", "{server}");
             assert_eq!(server["args"], serde_json::json!(["--dir", "/my repo"]), "a quoted argument stays one argument");
             assert_eq!(server["tool_timeout_sec"], 3600, "a delegate call outlives codex's 60 s default");
@@ -90,7 +93,7 @@ use super::*;
 
     #[test]
     fn golden_codex_args() {
-        const MASKED: &str = "# masked: the jev version";
+        const MASKED: &str = "# masked: the jev version, and where this machine keeps its state";
         const GOLDEN: &str = golden!("backend/codex_args.txt");
         let case = |name: &str, b: &CodexBackend, r: &TurnRequest| {
             let mut sent = open_thread(b, r).concat();
@@ -117,7 +120,11 @@ use super::*;
             case("resumed_with_mcp", &with_mcp, &req(Some("thread-1"))),
         ]
         .concat();
-        let actual = kael_testkit::golden::mask(&actual, &[(&format!("\"{}\"", env!("CARGO_PKG_VERSION")), "\"<version>\"")]);
+        let version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
+        let state = std::env::var("XDG_STATE_HOME").map(|dir| format!("\"env\":{},", serde_json::json!({ "XDG_STATE_HOME": dir }))).unwrap_or_default();
+        let mut masks = vec![(version.as_str(), "\"<version>\"")];
+        masks.extend((!state.is_empty()).then_some((state.as_str(), "")));
+        let actual = kael_testkit::golden::mask(&actual, &masks);
         let (head, body) = GOLDEN.split_once('\n').unwrap();
         assert_eq!(head, MASKED);
         assert_eq!(body, actual);
@@ -150,9 +157,7 @@ use super::*;
         for session in [None, Some("thread")] {
             assert!(!has(&backend(), &req(session)), "off by default");
             assert!(has(&on, &req(session)), "new and resumed turns");
-            for mode in [Mode::Plan, Mode::Ask] {
-                assert!(!has(&on, &TurnRequest { mode, ..req(session) }), "{mode} mode is read-only and stays closed");
-            }
+            assert!(!has(&on, &TurnRequest { mode: Mode::Plan, ..req(session) }), "plan mode is read-only and stays closed");
         }
         assert!(!has(&CodexBackend::new("codex", "read-only").with_network(true), &req(None)), "a read-only sandbox stays closed");
     }

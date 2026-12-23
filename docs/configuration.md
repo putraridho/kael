@@ -148,9 +148,15 @@ folder without it is counted as unmeasured, so its pass rate is not mistaken for
 
 ## Tool permissions
 
-A session starts in `edit` mode: edits go ahead and commands ask, so use Kael inside a git
-repository. `/mode` or Shift-Tab changes it (`ask`, `edit`, `plan`, `auto`) and is kept; `--mode`
-sets it for one session.
+The first session on a machine starts in `ask` mode, which asks before every edit and command.
+`/mode` changes the mode (`ask`, `edit`, `plan`, `auto`), Shift-Tab goes round `ask`, `plan` and
+`auto`, and the last one is kept; `--mode` sets it for one session. If you used Kael before this
+and never picked a mode, you stay in `edit`. So does a one-shot run (`kael -p`), where nobody can
+be asked.
+
+`edit` mode changes files without asking. Which commands it asks about is up to each CLI: Claude
+Code runs common file commands in the project without asking, `rm` too, and Codex runs whatever its
+sandbox holds. Use it inside a git repository.
 
 In `plan` mode nothing is changed. Reading the project goes ahead, reading outside it or on the web
 asks, and everything else is refused without asking: edits, shell commands that do more than read,
@@ -266,5 +272,5 @@ Kael no longer reads these. It starts with the default instead, and `kael doctor
 | `JEV_PROVIDERS` | `/provider on\|off` in a session; routing is on by default. |
 | `JEV_ORCHESTRATE` | `/orchestrate on\|off` in a session; on by default, off in one-shot runs. |
 | `JEV_VERIFY` | `/verify off\|auto\|<command>` in a session; `auto` by default. |
-| `CODE_PERMISSION_MODE` | `/mode` or Shift-Tab in a session, or `--mode`; `edit` by default. |
+| `CODE_PERMISSION_MODE` | `/mode` or Shift-Tab in a session, or `--mode`; `ask` in a first session. |
 | `JEV_ALLOW_CREDITS` | Nothing: Fable is used on a Claude Max or Ultra plan, which include it, and not on Pro. |

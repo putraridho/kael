@@ -9,6 +9,7 @@ use kael_backend::{
 };
 use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_approval::domain::plan_mode::plans_folder;
+use kael_orchestration::domain::leave::Leave;
 use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
 use kael_routing::domain::warm_cache as cache;
 use kael_approval::application::extension_hooks as hooks;
@@ -29,6 +30,26 @@ const KEPT_FAILED_CHARS: usize = 500;
 
 /// Where the missed turns in full go, under the project's folder.
 const HANDOFF_DIR: &str = "handoff";
+
+/// Which step each of the provider's calls is, for calls that run at once ([`Event::Call`]).
+#[derive(Default)]
+struct CallsById {
+    steps: std::collections::HashMap<String, usize>,
+    next: Option<String>,
+}
+
+impl CallsById {
+    fn started(&mut self, step: usize) {
+        if let Some(id) = self.next.take() {
+            self.steps.insert(id, step);
+        }
+    }
+
+    /// The step of the call that was just named.
+    fn named(&mut self) -> Option<usize> {
+        self.steps.get(&self.next.take()?).copied()
+    }
+}
 
 impl Engine {
     /// The prompt for `provider`: with the catch-up in front when its own session
@@ -134,6 +155,7 @@ impl Engine {
         };
         let mut tools: Vec<String> = Vec::new();
         let mut seen = kael_session::domain::turn_record::TurnShown::default();
+        let mut calls = CallsById::default();
         let mut steps: Vec<ToolStep> = Vec::new();
         let mut tool_errors = 0u32;
         let mut thrashing = crate::domain::thrashing::Thrashing::default();
@@ -156,11 +178,13 @@ impl Engine {
         let mode = SharedMode::new(self.mode);
         let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
         let mut moved = false;
+        let (told, host) = (self.workers_mode_file(), self.host.clone());
         let runtime = &mut self.runtime;
         let (saved_rule, said_no);
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
-            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
+            let workers_wait = || told.as_ref().and_then(|file| host.read_text(file).ok()).is_some_and(|mode| Leave::of_mode(&mode) == Leave::Asks);
+            let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {
@@ -190,9 +214,13 @@ impl Engine {
                     lock_ui(&shared_ui).event(other);
                     match other {
                         Event::Thinking(chunk) => seen.think(chunk),
-                        Event::Tool(_) => seen.call(),
-                        Event::ToolResult { ok, text, .. } => seen.result(*ok, text),
-                        Event::Edit { path, removed, added } => seen.edit(path, removed, added),
+                        Event::Call(id) => calls.next = Some(id.clone()),
+                        Event::Tool(_) => {
+                            calls.started(seen.steps.len());
+                            seen.call();
+                        }
+                        Event::ToolResult { ok, text, .. } => seen.result(calls.named(), *ok, text),
+                        Event::Edit { path, removed, added } => seen.edit(calls.named(), path, removed, added),
                         _ => {}
                     }
                     match other {
@@ -312,5 +340,24 @@ impl Engine {
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
         Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CallsById;
+
+    #[test]
+    fn a_result_finds_its_call_past_a_sub_agents_unnamed_ones() {
+        let mut calls = CallsById { next: Some("agent".into()), ..CallsById::default() };
+        calls.started(0);
+        calls.started(1);
+        calls.next = Some("edit".into());
+        calls.started(2);
+        calls.next = Some("edit".into());
+        assert_eq!((calls.named(), calls.named()), (Some(2), None));
+        calls.started(3);
+        calls.next = Some("agent".into());
+        assert_eq!(calls.named(), Some(0));
     }
 }

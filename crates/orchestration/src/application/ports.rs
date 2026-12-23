@@ -14,6 +14,7 @@ use kael_backend::{Approver, BackendFactory, ProviderId, TurnError, TurnOutcome,
 use kael_catalog::domain::model_table::{ModelSpec, TaskType};
 use kael_judgment::application::judge::Router;
 use kael_judgment::domain::want::ProviderWant;
+use crate::domain::leave::Leave;
 use crate::domain::delegation::DelegateRequest;
 use crate::domain::recovery::Scan;
 use crate::domain::worker::{Owner, Saved};
@@ -86,6 +87,11 @@ pub trait Records: Send + Sync {
     /// `conversation` to stop ([`crate::infrastructure::worker_tasks_file::stop`]).
     fn take_stop(&self, _conversation: &str) -> bool {
         false
+    }
+    /// How far the workers of `conversation` may go now, by the mode the person picked. Kael writes
+    /// it down before a planner starts, so a conversation without one asks.
+    fn leave(&self, _conversation: &str) -> Leave {
+        Leave::Usual
     }
 }
 
@@ -275,13 +281,18 @@ pub trait WorkerPolicy: Send + Sync {
     }
     /// The prompt as it may leave for `provider`, secrets blanked; the audit log is told.
     fn outgoing(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> String;
-    /// The request that runs a worker in `dir`: plan mode when `read_only`.
-    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool) -> TurnRequest;
+    /// The request that runs a worker in `dir`: plan mode when `read_only`, and with
+    /// [`Leave::All`] auto mode, in which every CLI that can asks Kael about its commands.
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> TurnRequest;
     /// Who answers the tool calls a worker's CLI asks Kael about, for a worker in `dir`.
     /// The rule; while the person watches the worker in Kael, what it refuses is put to them
-    /// instead (see [`Pilot`]).
-    fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn Approver>;
+    /// instead (see [`Pilot`]). `leave` is asked at each call, since the person may change the
+    /// mode meanwhile, and `repo` is their own folder, where a worker never writes.
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn Approver>;
 }
+
+/// How far a worker may go at this moment.
+pub type LeaveNow = Arc<dyn Fn() -> Leave + Send + Sync>;
 
 /// Reads everything recovery needs from disk in one blocking step.
 pub type Scanner = Arc<dyn Fn(&dyn Records, &dyn Liveness, &Path) -> Scan + Send + Sync>;

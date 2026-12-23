@@ -1,4 +1,4 @@
-# masked: the jev version
+# masked: the jev version, and where this machine keeps its state
 === fresh
 ["app-server","--disable","goals"]
 {"id":1,"method":"initialize","params":{"clientInfo":{"name":"kael","title":"Kael","version":"<version>"}}}

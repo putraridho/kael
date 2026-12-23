@@ -23,7 +23,7 @@ pub use kael_shared::domain::audit::Surface;
 pub use kael_shared::ProviderId;
 pub use kael_turn::application::cancel::Cancel;
 pub use kael_turn::application::engine::Engine;
-pub use kael_turn::application::engine::Naming;
+pub use kael_turn::application::engine::{Naming, Settings};
 pub use kael_turn::application::ports::{Answer, ElicitationReply, QuestionReply, SteerFilter, Ui};
 pub use kael_turn::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 pub use kael_turn::application::turn_report::TurnReport;
@@ -37,7 +37,7 @@ pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, build_desktop_engine_asking, catalog_models, model_context_window, provider_readiness, DesktopEngine, ProviderReadiness,
 };
 pub use kael_turn::infrastructure::desktop_history::{
-    archived_page, chat_page, delete_chats, follow_session, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
+    archived_page, chat_page, delete_chats, follow_session, leave_chat_in, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
     said_in, saved_conversation, saved_turns, saved_turns_from, search_page, ChatPage, NewestTurns, OlderTurns, Reach, Said,
     SavedChat, SavedConversation, SavedTurn, Sought,
 };
@@ -77,6 +77,18 @@ pub mod prefs {
     pub use kael_shared::infrastructure::system_host::SystemHost;
     pub use kael_turn::infrastructure::preferences::{save_effort, save_flag, save_pin, save_verify, Flag, Saved};
     pub use kael_turn::domain::verify_mode::VerifyMode;
+}
+
+/// How much a project's shared file lets anyone do in it unasked.
+pub mod limit {
+    pub use kael_approval::domain::profile::Profile;
+    pub use kael_turn::application::team_rules::{path_in, Team, TeamError};
+}
+
+/// All of what a tool call asks a yes for, a worker's changes among it.
+pub mod review {
+    pub use kael_approval::domain::review::Review;
+    pub use kael_turn::infrastructure::ask_review::{review_of, StillTheSame};
 }
 
 /// One session open in kael and Turnout at once: which program holds which session,

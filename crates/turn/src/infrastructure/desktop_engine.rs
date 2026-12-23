@@ -126,7 +126,8 @@ pub async fn build_desktop_engine_asking(
         .with_hooks(hooks)
         .with_downgrade_after(downgrade_after)
         .with_plans(state.as_deref().and_then(super::plan_tool::plan_tool))
-        .with_persistence_and_settings(state.clone(), state.as_deref());
+        .with_persistence_and_settings(state.clone(), state.as_deref())
+        .with_saved_mode();
     engine.set_pin(pin);
 
     DesktopEngine { engine, jev_key_present }
