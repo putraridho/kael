@@ -2,10 +2,9 @@
 # Land the current branch on main only after GitHub CI passed on it.
 #
 #   scripts/land.sh            push the branch, open (or reuse) its pull request, wait for
-#                              every check but the macOS one, then fast-forward main to it
+#                              every check, then fast-forward main to it
 #
-# main never moves to a commit CI has not seen green, macOS aside: its runners are often queued,
-# so that check runs on and a failure is fixed in a follow-up. The branch must be ahead of
+# main never moves to a commit CI has not seen green. The branch must be ahead of
 # origin/main (rebase first if main moved); nothing is merged or squashed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,7 +36,7 @@ echo "==> Waiting for CI on $branch (${sha:0:7})"
 while :; do
     sleep 30
     runs=$(gh api "repos/$repo/commits/$sha/check-runs?per_page=100" \
-        --jq '[.check_runs[] | select(.app.slug == "github-actions" and .name != "build and check (macos-latest)")]')
+        --jq '[.check_runs[] | select(.app.slug == "github-actions")]')
     total=$(jq length <<<"$runs")
     pending=$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")
     failed=$(jq -r '.[] | select(.status == "completed" and (.conclusion | IN("success", "skipped", "neutral") | not)) | .name' <<<"$runs")
