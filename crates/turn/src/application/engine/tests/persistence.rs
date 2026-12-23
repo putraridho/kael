@@ -412,6 +412,17 @@ async fn a_mode_picked_in_one_window_does_not_split_the_chat_another_runs_a_turn
     there.turn("two", want(TaskType::Feature)).await;
     assert_eq!(there.engine.session_path(), Some(key.as_path()));
     assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "nor does it undo the pick");
+    there.engine.set_mode(Mode::Auto);
+    here.engine.set_mode(Mode::Plan);
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "picked again, though it was in it");
+
+    let mut look = persisting(&repo, &state, &[Claude]);
+    look.engine = look.engine.with_mode(Mode::Auto).with_saved_mode();
+    look.engine.resume_from(&key).unwrap();
+    look.engine.leave_saved_mode();
+    let other = session_of(&repo, &state, &["another"], NOW + 5000).await.engine.session_path().unwrap().to_path_buf();
+    look.engine.resume_from(&other).unwrap();
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "only opened in auto");
     here.engine.set_mode(Mode::Ask);
     let saved = session_file::load_path(&repo.0, &key).unwrap();
     assert_eq!((saved.sessions.turns(), saved.mode), (2, Some(Mode::Ask)), "the turn from there is kept");

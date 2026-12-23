@@ -91,13 +91,14 @@ impl AcpUi {
     }
 
     /// A subagent's own calls arrive as tool calls but their results never do, so while a
-    /// delegating call is open they are shown already done instead of waiting in the queue.
+    /// delegating call is open they are shown already done instead of waiting in the queue. A
+    /// call with an id is never one of them.
     fn start_tool(&mut self, summary: &str) {
         let name = summary.split_whitespace().next().unwrap_or_default();
         let delegates = matches!(name, "Task" | "Agent");
-        let nested = !delegates && self.open.iter().any(|t| t.delegates);
-        let id = self.new_tool_id();
         let call = self.next_call.take();
+        let nested = !delegates && call.is_none() && self.open.iter().any(|t| t.delegates);
+        let id = self.new_tool_id();
         if !nested {
             self.open.push_back(OpenTool { id: id.clone(), call, delegates, writes: None });
         }
@@ -116,9 +117,11 @@ impl AcpUi {
     }
 
     fn end_tool(&mut self, ok: bool, text: &str) {
-        let call = self.next_call.take();
-        let at = self.open.iter().position(|t| call.is_some() && t.call == call).unwrap_or(0);
-        let Some(OpenTool { id, writes, .. }) = self.open.remove(at) else { return };
+        let at = match self.next_call.take() {
+            Some(call) => self.open.iter().position(|t| t.call.as_ref() == Some(&call)),
+            None => Some(0),
+        };
+        let Some(OpenTool { id, writes, .. }) = at.and_then(|at| self.open.remove(at)) else { return };
         if let (true, Some(path)) = (ok, writes) {
             self.wrote(path);
         }
@@ -134,8 +137,10 @@ impl AcpUi {
         }
     }
 
-    fn show_edit(&mut self, path: &str, removed: &[String], added: &[String]) {
-        let Some(tool) = self.open.back_mut() else { return };
+    fn show_edit(&mut self, call: Option<&str>, path: &str, removed: &[String], added: &[String]) {
+        let named = self.open.iter().rposition(|t| call.is_some() && t.call.as_deref() == call);
+        let at = named.unwrap_or_else(|| self.open.len().saturating_sub(1));
+        let Some(tool) = self.open.get_mut(at) else { return };
         if !tool.delegates {
             tool.writes = Some(path.to_string());
         }
@@ -291,8 +296,8 @@ impl Ui for AcpUi {
             Event::Tool(summary) => self.start_tool(summary),
             Event::ToolResult { ok, text, .. } => self.end_tool(*ok, text),
             Event::Edit { path, removed, added } => {
-                self.next_call = None;
-                self.show_edit(path, removed, added);
+                let call = self.next_call.take();
+                self.show_edit(call.as_deref(), path, removed, added);
             }
             Event::Failed { message } => self.aside(message),
             Event::SubAgent(step) => self.aside(&sub_agent_note(step)),
@@ -485,6 +490,27 @@ mod tests {
         assert!(lines[1].contains(r#""status":"completed""#), "{lines:?}");
         assert!(lines[2].contains(r#""toolCallId":"tool-1""#), "{lines:?}");
         assert!(lines[4].contains(r#""toolCallId":"tool-3""#) && lines[4].contains(r#""status":"failed""#), "{lines:?}");
+    }
+
+    #[test]
+    fn a_named_call_beside_a_subagent_gets_its_own_edit_and_result() {
+        let (mut ui, mut rx) = ui();
+        let call = |ui: &mut AcpUi, id: &str| ui.event(&Event::Call(id.into()));
+        for (id, summary) in [("agent", "Task look around"), ("w", "Write a.rs")] {
+            call(&mut ui, id);
+            ui.event(&Event::Tool(summary.into()));
+        }
+        call(&mut ui, "w");
+        ui.event(&Event::Edit { path: "a.rs".into(), removed: vec![], added: vec!["x".into()] });
+        for id in ["w", "gone", "agent"] {
+            call(&mut ui, id);
+            ui.event(&Event::ToolResult { ok: id == "agent", text: "x".into(), exit: None });
+        }
+        let lines = drain(&mut rx);
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert!(lines[2].contains(r#""toolCallId":"tool-2""#) && lines[2].contains("a.rs"), "{lines:?}");
+        assert!(lines[3].contains(r#""toolCallId":"tool-2""#) && lines[3].contains(r#""status":"failed""#), "{lines:?}");
+        assert!(lines[4].contains(r#""toolCallId":"tool-1""#) && lines[4].contains(r#""status":"completed""#), "{lines:?}");
     }
 
     #[test]

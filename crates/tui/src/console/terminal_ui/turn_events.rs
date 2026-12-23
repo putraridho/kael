@@ -60,8 +60,8 @@ impl Inner {
             Event::ToolResult { ok, text, exit } => {
                 self.discard_preview();
                 let call = self.next_call.take();
-                let at = self.tools_waiting.iter().position(|(id, _)| call.is_some() && *id == call).unwrap_or(0);
-                let tool = self.tools_waiting.remove(at).unwrap_or_default().1;
+                let at = if call.is_some() { self.tools_waiting.iter().position(|(id, _)| *id == call) } else { Some(0) };
+                let tool = at.and_then(|at| self.tools_waiting.remove(at)).unwrap_or_default().1;
                 let said = text.contains(kael_approval::domain::plan_mode::REFUSED);
                 let rows: Vec<String> = [uifmt::tool_result_row(&tool, *ok, text, style, width), uifmt::tool_output_fold(&tool, *ok, text, style, width)].into_iter().flatten().filter(|_| !said).collect();
                 let ok = *ok && exit.is_none_or(|c| c == 0);

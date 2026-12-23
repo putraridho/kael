@@ -182,7 +182,7 @@ impl Engine {
     }
 
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
-        if self.saves_mode && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
+        if self.saves_mode && !self.only_opened && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
             self.save_mode();
         }
         self.session_rev = self.session_store.revision(&path);
