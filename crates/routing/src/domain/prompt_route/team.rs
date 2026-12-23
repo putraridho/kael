@@ -130,17 +130,18 @@ impl TeamAsk {
     }
 
     fn read_sentence(&mut self, sentence: &Sentence, food: bool) {
-        let words = paused(&sentence.words.iter().flat_map(|w| apart(w)).collect::<Vec<_>>());
-        let about = sentence.asked && words.first().is_some_and(|w| ASKS_ABOUT.contains(w));
+        let mut words = paused(&sentence.words.iter().flat_map(|w| apart(w)).collect::<Vec<_>>());
+        suggested(&mut words);
+        let about = (sentence.asked && words.first().is_some_and(|w| ASKS_ABOUT.contains(w))) || words.first() == Some(&"why");
         let mut team = false;
         for at in 0..words.len() {
-            if refuses(&words, at, &ORCHESTRATE) {
+            if !about && refuses(&words, at, &ORCHESTRATE) {
                 self.orchestrate = Some(false);
             } else if !about && (wants(&words, at, &ORCHESTRATE) || by_way_of(&words, at, &ORCHESTRATE) || demands(&words, at, &ORCHESTRATE)) {
                 self.orchestrate = Some(true);
                 team = true;
             }
-            if refuses(&words, at, &AGENTS) {
+            if !about && refuses(&words, at, &AGENTS) {
                 if self.agents != Some(true) || !only_limits(&words, at) {
                     self.agents = Some(false);
                 }
@@ -148,13 +149,13 @@ impl TeamAsk {
                 self.agents = Some(true);
                 team = true;
             }
-            if refuses(&words, at, &SWARM) {
+            if !about && refuses(&words, at, &SWARM) {
                 self.swarm = Some(false);
             } else if !about && (wants_swarm(&words, at) || demands(&words, at, &SWARM)) {
                 self.swarm = Some(true);
                 team = true;
             }
-            if refuses(&words, at, &GRILL) {
+            if !about && refuses(&words, at, &GRILL) {
                 self.grill = Some(false);
             } else if !about && (wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (team && joined(&words, at))) {
                 self.grill = Some(true);
@@ -247,6 +248,26 @@ fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
         out.push(word);
     }
     out
+}
+
+/// "Why don't we grill this?", "why not use a swarm" and "shouldn't we grill it?" suggest it: the
+/// words that ask are taken off, and what is left is the instruction. "Don't we need a swarm?" is
+/// said as "we need a swarm".
+fn suggested(words: &mut Vec<&str>) {
+    let from = words.iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
+    let leads = words[from..].iter().take_while(|w| LEADS.contains(w)).count();
+    let at = from + leads;
+    let asks = match &words[at..] {
+        ["why", "don't" | "dont", "we" | "you" | "i", ..] => 3,
+        ["why", "not", ..] => 2,
+        ["shouldn't" | "can't" | "couldn't" | "won't", "we" | "you", ..] => 2,
+        ["don't" | "dont", "we" | "you", "need" | "want" | "think", ..] => 1,
+        _ => return,
+    };
+    words.drain(at..at + asks);
+    if words.get(at..at + 3).is_some_and(|next| matches!(next, ["we" | "you", "need" | "want", "to"])) {
+        words.drain(at..at + 3);
+    }
 }
 
 /// Whether `rest` starts with the work as an object, and nothing after it makes it another thing
@@ -365,7 +386,7 @@ fn by_way_of(words: &[&str], at: usize, topic: &Topic) -> bool {
         return false;
     }
     match words[at - 1] {
-        "use" | "want" | "pakai" | "pake" => {
+        "use" | "want" | "need" | "pakai" | "pake" => {
             let for_other_work = words.get(at + 1) == Some(&"for") && names_the_work(&words[at + 2..]).is_none() && !["now", "today"].contains(&words.get(at + 2).copied().unwrap_or_default());
             !for_other_work && (starts(words, at - 1) || instructed_by_me(words, at - 1))
         }
@@ -821,7 +842,8 @@ mod tests {
             "get another worker to grill it",
             "rewrite the login and have it grilled",
             "I want this grilled",
-            "I'd like this grilled", "I want it to be grilled", "we should grill this", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
+            "I'd like this grilled", "I want it to be grilled", "we should grill this", "Why don't we grill this? rewrite the token refresh", "rewrite the token refresh. Why don't you grill it too?", "why don't we grill it before merging", "don't you want to grill this?", "don't we need to grill this?",
+            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
             "grill the login rewrite", "grill this repo", "Find out why the worker doesn't stop and fix it and grill it", "orchestrate and grill the entire thing", "do the whole thing with grilling", "grill it carefully",
             "I want it grilled before merge",
             "get it grilled by codex",
@@ -968,7 +990,7 @@ mod tests {
     fn refusing_grilling_counts() {
         for no in [
             "no grilling", "swarm this, no grilling", "rename the field everywhere, don't grill it", "do not grill this", "when the build is green, don't grill it", "On the settings page, add a toggle, no grilling", "In src/login.rs, rename usr to user, don't grill it",
-            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
+            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "can you not grill this?", "can we skip grilling?", "why don't we skip grilling", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
             "If the change is small, skip grilling", "swarm this without grilling", "skip the grilling", "orchestrate this but no grill please",
             "I don't want you to grill this",
             "fix the login no grilling",
@@ -1031,6 +1053,8 @@ mod tests {
             "Skip grilling when only docs changed",
             "When only docs changed, skip grilling",
             "Set the label: no grilling",
+            "why no grilling?",
+            "why does kael not grill this",
             "Don't grill when only docs changed",
             "Rewrite the recipe page with grilling",
             "Add a filter for venues with grilling",
@@ -1059,7 +1083,7 @@ mod tests {
             "rebuild the settings pages, with orchestration",
             "do this with orchestration",
             "rework this feature using orchestration",
-            "orchestrate the migration", "use orchestration to port the handlers", "orchestrate the whole feature",
+            "why don't we orchestrate this?", "orchestrate the migration", "use orchestration to port the handlers", "orchestrate the whole feature",
             "use orchestration and grilling",
             "use orchestration for the migration",
             "add search and export, orchestrate it",
@@ -1216,7 +1240,7 @@ mod tests {
             "swarm test every crate",
             "swarm the handlers",
             "swarm this by crate",
-            "swarm this repo", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
+            "swarm this repo", "Rename usr to user everywhere. Why don't we swarm this?", "don't we need a swarm for this?", "why not use a swarm", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
             "spin up a swarm", "Port every handler, spin up a swarm for it", "kick off a swarm for this", "create a swarm to port the handlers", "make it a swarm", "have a swarm do this", "swarm mode: port the handlers", "swarm these 40 files",
             "swarm the 12 packages",
             "swarm the codebase",
