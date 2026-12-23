@@ -479,6 +479,14 @@ pub fn pinned(conn: &Connection) -> std::io::Result<Vec<Summary>> {
     summaries_where(conn, "AND m.pinned = 1 ORDER BY s.saved_ms DESC, s.key DESC", &[])
 }
 
+/// The first session a list of the project keyed `project` shows, leaving out the one under
+/// `skip`: the newest pinned one, else the newest (never archived, never empty).
+pub fn first_of_project(conn: &Connection, project: &str, skip: Option<&Path>) -> std::io::Result<Option<Summary>> {
+    let skip = skip.map(key_text).unwrap_or_default();
+    let filter = "AND s.project = ?1 AND s.key <> ?2 ORDER BY coalesce(m.pinned, 0) DESC, s.saved_ms DESC, s.key DESC LIMIT 1";
+    Ok(summaries_where(conn, filter, &[&project, &skip])?.pop())
+}
+
 /// The archived sessions (never empty ones), newest first, at most `limit`.
 pub fn archived(conn: &Connection, limit: usize) -> std::io::Result<Vec<Summary>> {
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);

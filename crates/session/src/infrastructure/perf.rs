@@ -1,7 +1,7 @@
 //! Timing harness for the session store and the history import (ignored; run with
 //! `cargo test --release -p kael-session perf:: -- --ignored --nocapture`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use kael_backend::ProviderId;
@@ -57,20 +57,14 @@ fn perf_save_after_each_of_500_turns() {
     let mut path = session_file::new_session_file(&state, &project, 10_000);
     let mut rev = None;
     let start = Instant::now();
-    let (mut in_save, mut in_prune) = (Duration::ZERO, Duration::ZERO);
     for i in 0..500 {
         saved.sessions.record(turn(i));
         saved.saved_ms = 10_000 + i as u64;
-        let t = Instant::now();
         let at = session_file::save(&state, &path, &saved, rev).unwrap();
-        in_save += t.elapsed();
-        let t = Instant::now();
-        session_file::prune(&state, &project, &at.key);
-        in_prune += t.elapsed();
         path = at.key;
         rev = Some(at.rev);
     }
-    eprintln!("PERF save+prune x500 (150 other sessions): {:?} (save {in_save:?}, prune {in_prune:?})", start.elapsed());
+    eprintln!("PERF save x500 (150 other sessions): {:?}", start.elapsed());
 }
 
 #[test]
@@ -91,7 +85,7 @@ fn perf_list_1000_sessions() {
     eprintln!("PERF list_sessions 1000: {:?}", best(5, || session_file::list_sessions(&state, &project, now, None).len()));
     eprintln!("PERF load_latest 1000: {:?}", best(5, || session_file::load_latest(&state, &project, now, None).is_ok()));
     eprintln!("PERF session_files 1000: {:?}", best(5, || session_file::session_files(&state, &project).len()));
-    eprintln!("PERF prune 1000: {:?}", best(5, || session_file::prune(&state, &project, Path::new("/none"))));
+    eprintln!("PERF first_listed 1000: {:?}", best(5, || session_file::first_listed(&state, &project, None).is_some()));
     eprintln!("PERF history_page 50: {:?}", best(5, || session_file::history_page(&state, None, 50).unwrap().1.len()));
     eprintln!("PERF scan_all 1000: {:?}", best(5, || session_file::scan_all(&state).len()));
 }

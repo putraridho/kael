@@ -10,6 +10,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **`/undo` and `/rewind` never undo another conversation's edits.** When two conversations in one folder changed the same file at the same time, undoing one of them put the file back to before both and lost the other's work. It now changes nothing and names the file.
 - **Models and workers are told to use `kael-grep` first for shell code search.** Routed turns and worker briefs now say to reach for `kael-grep`, the gitignore-aware, binary-safe, token-capped, pre-approved search tool, before `grep` or `rg`, and to narrow a capped search instead of switching tools.
 - **Questions to you stay private, and stale turns end on Windows.** The folder an AI's question to you passes through is now private to your user and can't be guessed, a leftover answer from an earlier run can no longer answer a new question, and on Windows a turn whose process has ended is no longer waited for forever.
+- **Kael keeps every chat.** Each folder kept only its newest 200, and every save deleted the older ones for good without saying so. Now a chat goes only when you delete it or run `/sessions clean`. `/sessions disk` shows how much space they take. Chats deleted before this can't be brought back. The start of the terminal no longer reads a folder's whole history to name its last chat, so it stays as fast with thousands of them.
 
 ## 1.68.0
 
