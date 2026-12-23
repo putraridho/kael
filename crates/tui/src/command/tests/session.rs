@@ -17,6 +17,11 @@ fn session_and_info_commands() {
     assert!(matches!(parse("/rewind 0"), Command::Invalid(_)));
     assert!(matches!(parse("/rewind x"), Command::Invalid(_)));
     assert!(matches!(parse("/rewind 1 2"), Command::Invalid(_)));
+    assert_eq!(parse("/fork"), Command::Fork(None));
+    assert_eq!(parse("/fork 2"), Command::Fork(Some(2)));
+    for wrong in ["/fork 0", "/fork two", "/fork 2 3"] {
+        assert_eq!(parse(wrong), Command::Invalid("usage: /fork [message number]".into()), "{wrong}");
+    }
     assert_eq!(parse("/resume"), Command::Resume(None));
     assert_eq!(parse("/rename parser fix"), Command::Rename(Some("parser fix".into())));
     assert_eq!(parse("/rename"), Command::Rename(None));

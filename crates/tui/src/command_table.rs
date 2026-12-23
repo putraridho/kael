@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 64] = [
+pub const COMMANDS: [Cmd; 65] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/orchestrate", args: "[on|off]", group: Group::Model, about: "Let a planner split a big task across cheaper workers", short: "Orchestration: planner and workers", example: "/orchestrate on", hint: "on|off" },
@@ -52,6 +52,7 @@ pub const COMMANDS: [Cmd; 64] = [
     Cmd { name: "/clear", args: "", group: Group::Session, about: "Clear the screen and start a fresh session", short: "Clear the screen, new session", example: "", hint: "" },
     Cmd { name: "/rename", args: "[name]", group: Group::Session, about: "Name this session, so /resume lists it by that name", short: "Name this session", example: "/rename parser fix", hint: "[name]" },
     Cmd { name: "/resume", args: "[search]", group: Group::Session, about: "Pick a previous session of this folder to continue", short: "Resume a session", example: "/resume parser", hint: "[search]" },
+    Cmd { name: "/fork", args: "[message]", group: Group::Session, about: "Go on in a copy of this chat, whole or up to an earlier message; this chat and your files stay as they are (no number: pick the message)", short: "Go on in a copy of this chat", example: "/fork 2", hint: "[message]" },
     Cmd { name: "/sessions", args: "[search|pin|tag|export|import]", group: Group::Session, about: "Search, tag, pin, archive, export and import saved sessions of every project", short: "Saved sessions of every project", example: "/sessions parser provider:codex since:7d", hint: "[search]" },
     Cmd { name: "/project", args: "[map|check|note]", group: Group::Session, about: "Project kind, repo map, test/lint with a fix loop, notes every session starts with", short: "Project map, checks and notes", example: "/project check test fix", hint: "map|check|note|notes|forget" },
     Cmd { name: "/edit", args: "", group: Group::Session, about: "Write your message in $EDITOR, then send it", short: "Write the message in your editor", example: "", hint: "" },

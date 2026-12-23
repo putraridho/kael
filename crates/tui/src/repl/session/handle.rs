@@ -147,6 +147,7 @@ impl Repl {
                 self.diff(args.as_deref(), running, io);
             }
             Command::Rewind(turn) => self.rewind(turn, io),
+            Command::Fork(message) => self.fork(message),
             Command::Undo => self.undo(io).await,
             Command::Ext(cmd) => return self.ext_command(cmd, io).await,
             Command::Unknown { ref typed, ref args, .. } => {

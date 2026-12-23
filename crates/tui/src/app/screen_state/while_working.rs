@@ -7,7 +7,7 @@ use crate::command::Command;
 
 /// Whether `cmd` goes on in another conversation.
 fn leaves(cmd: &Command) -> bool {
-    matches!(cmd, Command::New | Command::Clear | Command::Resume(_))
+    matches!(cmd, Command::New | Command::Clear | Command::Resume(_) | Command::Fork(_))
 }
 
 impl App {

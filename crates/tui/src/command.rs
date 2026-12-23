@@ -101,6 +101,9 @@ pub enum Command {
     Undo,
     /// `/rewind [turn]`: put the files back to before that turn (none: list the turns).
     Rewind(Option<usize>),
+    /// `/fork [message]`: go on in a copy that ends with the answer to that message (none: list
+    /// the messages).
+    Fork(Option<usize>),
     /// `/resume`: pick up the saved session of this folder.
     Resume(Option<String>),
     /// `/sessions ...`: the library of saved sessions.
@@ -271,6 +274,11 @@ pub fn parse(line: &str) -> Command {
             (None, _) => Command::Rewind(None),
             (Some(n), false) => n.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(|| invalid("usage: /rewind [turn number]"), |n| Command::Rewind(Some(n))),
             (Some(_), true) => invalid("usage: /rewind [turn number]"),
+        },
+        "/fork" => match (arg, extra) {
+            (None, _) => Command::Fork(None),
+            (Some(n), false) => n.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(|| invalid("usage: /fork [message number]"), |n| Command::Fork(Some(n))),
+            (Some(_), true) => invalid("usage: /fork [message number]"),
         },
         "/resume" => Command::Resume(rest()),
         "/rename" => Command::Rename(rest()),
