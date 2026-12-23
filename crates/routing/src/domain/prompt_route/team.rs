@@ -26,7 +26,7 @@ pub struct TeamAsk {
 }
 
 /// What the work is called when it is the object of a verb.
-const WORK: [&str; 23] = ["the following tasks", "the following jobs", "the following changes", "the following work", "the following", "the entire thing", "the whole lot", "all of them", "all of these", "all of that", "this", "it", "these", "that", "them", "everything", "all of it", "all of this", "all this", "the whole thing", "what you make", "ini", "semuanya"];
+const WORK: [&str; 30] = ["what you just did", "what you did", "what you just wrote", "what you wrote", "what you just changed", "what you changed", "what you built", "the following tasks", "the following jobs", "the following changes", "the following work", "the following", "the entire thing", "the whole lot", "all of them", "all of these", "all of that", "this", "it", "these", "that", "them", "everything", "all of it", "all of this", "all this", "the whole thing", "what you make", "ini", "semuanya"];
 /// What may follow "this", "that" or "these" and still name the work ("orchestrate this feature").
 const NOUNS: [&str; 22] = ["repo", "codebase", "file", "folder", "crate", "app", "thing", "implementation", "logic", "feature", "features", "request", "one", "project", "build", "plan", "port", "tickets", "issues", "issue", "ticket", "module"];
 /// What names the work after "the", "my" or "each" too.
@@ -50,12 +50,11 @@ pub(super) const LEADS: [&str; 41] = [
 const MODALS: [&str; 6] = ["can", "could", "would", "will", "want", "sure"];
 /// Before a comma or colon, these make what follows somebody's words or a list of examples
 /// ("rename the button to: grill it"), not an instruction.
-const INTRODUCES: [&str; 15] = ["reproduce", "repro", "types", "typing", "to", "say", "says", "saying", "reads", "read", "called", "named", "titled", "like", "as"];
+const INTRODUCES: [&str; 22] = ["entry", "option", "item", "command", "button", "menu", "heading", "reproduce", "repro", "types", "typing", "to", "say", "says", "saying", "reads", "read", "called", "named", "titled", "like", "as"];
 /// A question that starts with one of these asks about something; it asks for nothing.
 const ASKS_ABOUT: [&str; 16] = ["why", "how", "what", "what's", "when", "where", "which", "who", "does", "did", "is", "are", "was", "has", "should", "kenapa"];
 /// With one of these in the message, "grill" is most likely about food.
-const FOOD: [&str; 26] = [
-    "season", "marinate", "recipe", "recipes", "cook", "cooking", "cooked", "bake", "baking", "roast", "steak", "steaks", "burger", "burgers", "chicken", "beef", "fish", "salmon", "bbq", "barbecue",
+const FOOD: [&str; 35] = ["halloumi", "corn", "slice", "cheese", "tofu", "shrimp", "prawns", "veggies", "skewers", "season", "marinate", "recipe", "recipes", "cook", "cooking", "cooked", "bake", "baking", "roast", "steak", "steaks", "burger", "burgers", "chicken", "beef", "fish", "salmon", "bbq", "barbecue",
     "sausage", "sausages", "oven", "kitchen", "vegetables", "meat",
 ];
 /// What says no to what comes after it.
@@ -258,7 +257,7 @@ fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
             "why" if out.last().is_some_and(|last| TOLD_WHY.contains(last)) => false,
             "why" => next(1) == "not" || (["don't", "dont"].contains(&next(1)) && ["we", "you", "i"].contains(&next(2))),
             "don't" | "dont" => ["we", "you", "i"].contains(&next(1)) && ["need", "want", "think"].contains(&next(2)) && out.last() != Some(&"why"),
-            "shouldn't" | "can't" | "couldn't" | "won't" => ["we", "you", "i"].contains(&next(1)) && out.last() != Some(&"why"),
+            "shouldn't" | "can't" | "couldn't" | "won't" => ["we", "you", "i"].contains(&next(1)) && !out.iter().rev().take_while(|w| **w != ",").any(|w| ["why", "when", "what", "which", "where", "how"].contains(w)),
             "right" => ["away", "now"].contains(&next(1)),
             "as" => next(1) == "usual" || (["the", "they", "there", "these"].contains(&next(1)) && (2..6).any(|n| ["is", "are", "needs", "has", "have"].contains(&next(n)))),
             "like" => ["before", "last", "always", "usual"].contains(&next(1)),
@@ -273,13 +272,49 @@ fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
                 _ => false,
             },
             _ => false,
-        };
+        } || (says_it_all(&out) && opens_a_clause(&words[at..], &out));
         if pause && out.last().is_some_and(|last| *last != ",") {
             out.push(",");
         }
         out.push(word);
     }
     out
+}
+
+/// The clause that `said` ends with, when it is a whole command or refusal already: "no swarm",
+/// "grill this", "use 2 agents". "Fix the swarm" is not: it goes on about one.
+fn says_it_all(said: &[&str]) -> bool {
+    let clause = said.iter().rposition(|w| *w == ",").map_or(said, |cut| &said[cut + 1..]);
+    let way = |w: &str| TEAM.contains(&w) || AGENTS.nouns.contains(&w) || w == "agent";
+    match clause {
+        [.., "skip" | "no", "the", word] if way(word) => true,
+        [.., "the" | "every" | "each" | "that" | "which" | "whose", word] if way(word) => false,
+        [.., word] if way(word) => true,
+        [before @ .., "this" | "it" | "that" | "these" | "them" | "here" | "now"] => before.iter().any(|w| way(w)),
+        _ => false,
+    }
+}
+
+/// Whether `rest` starts another clause after a command or a refusal said in full, as people type
+/// without a comma: "no grilling its a typo", "don't use a swarm just fix it", "use 2 agents due to
+/// the size". After a "no", what to do in its place and what small job it is said of count too.
+fn opens_a_clause(rest: &[&str], said: &[&str]) -> bool {
+    let clause = said.iter().rposition(|w| *w == ",").map_or(said, |cut| &said[cut + 1..]);
+    let no = clause.iter().any(|w| NOT.contains(w) || ["no", "without", "needn't"].contains(w));
+    let of_the_program = clause.last().is_some_and(|w| AGENTS.nouns.contains(w)) && !clause.iter().any(|w| ["no", "use", "without", "using", "need", "want"].contains(w));
+    match rest {
+        ["it", ..] if clause.last().is_some_and(|w| ["grill", "swarm", "orchestrate", "grilling", "orchestrating", "swarming"].contains(w)) => false,
+        ["i" | "i'm" | "im" | "i've" | "i'd" | "i'll" | "it" | "it's" | "its" | "we" | "we're" | "we've" | "we'll" | "you" | "you're" | "they're" | "there's" | "there" | "nothing", ..] => true,
+        ["due" | "considering" | "cos" | "coz" | "b/c" | "seeing" | "anyway", ..] | ["in", "order", ..] => true,
+        ["as", why, ..] => ["it", "it's", "its", "i", "i'm", "we", "we're", "you", "this", "that", "there's", "my", "our", "nothing", "they're"].contains(why),
+        ["just", next, ..] => !["before", "after", "like", "as", "in", "for", "a", "the", "to"].contains(next),
+        ["to", "keep", ..] => true,
+        ["do" | "fix" | "ship", "it" | "this" | "that" | "the" | "them", ..] => no,
+        ["merge" | "commit" | "push" | "finish" | "keep", "it" | "this" | "that" | "the" | "them", ..] => no && !clause.last().is_some_and(|w| AGENTS.nouns.contains(w)),
+        ["ever", ..] | ["under", "any" | "no", ..] => no,
+        ["for", "a" | "an" | "something" | "such" | "one" | "docs" | "documentation" | "tests" | "typos" | "readme", ..] => no && !of_the_program,
+        _ => false,
+    }
 }
 
 /// "Why don't we grill this?", "why not use a swarm" and "shouldn't we grill it?" suggest it: the
@@ -321,6 +356,7 @@ fn on_the_work(rest: &[&str]) -> bool {
         Some(&"with" | &"using" | &"in") => rest.get(n + 1).is_some_and(|w| HOW.contains(w) || *w == "no" || w.contains('/') || TEAM.contains(w) || WHO.contains(w) || w.chars().all(|c| c.is_ascii_digit())),
         Some(&"for") => !rest.get(n + 1).is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit())),
         Some(&"this") => rest.get(n + 1) == Some(&"time"),
+        Some(&"you" | &"we" | &"i" | &"you've" | &"we've" | &"i've") => true,
         Some(next) => onward(next),
     }
 }
@@ -335,13 +371,19 @@ fn starts(words: &[&str], at: usize) -> bool {
     if ["always", "only", "still", "definitely", "really", "absolutely"].contains(&words[before]) {
         return starts(words, before);
     }
+    if ["kael", "jev"].contains(&words[before]) {
+        return before == 0 || LEADS.contains(&words[before - 1]);
+    }
+    if words[before] == "do" && (before == 0 || LEADS.contains(&words[before - 1])) {
+        return true;
+    }
     if LEADS.contains(&words[before]) {
         return words[before] != "and" || !(told_of_another(&words[..before]) || told_of_a_purpose(&words[..before]));
     }
     if causes(&words[..at]) {
         return true;
     }
-    if words[before] == "to" && before.checked_sub(1).is_some_and(|b| ["forget", "remember", "sure"].contains(&words[b])) {
+    if words[before] == "to" && before.checked_sub(1).is_some_and(|b| ["forget", "remember", "sure", "hesitate"].contains(&words[b])) {
         return true;
     }
     let done_first = ["be safe", "be sure", "before merging", "we merge", "you merge", "it merges", "it's done", "you're done", "when done", "it's risky", "more thing", "last thing", "as well"];
@@ -419,7 +461,9 @@ fn ends(words: &[&str], at: usize) -> bool {
 /// "`verb` this" as an instruction at `at`; "grill the login code" names a part of the work.
 fn wants(words: &[&str], at: usize, topic: &Topic) -> bool {
     let code = |w: &str| CODE.contains(&w);
+    let file = |w: &str| w.contains('/') || [".rs", ".ts", ".tsx", ".js", ".py", ".go", ".md"].iter().any(|kind| w.ends_with(kind));
     let part = match &words[at + 1..] {
+        [w, ..] if topic.verb == "grill" && file(w) => true,
         [the, which, ..] if topic.verb != "grill" || !OF_THE_WORK.contains(the) || SAYS_ABOUT.contains(which) => false,
         [_, _, w, ..] if code(w) || ["part", "parts", "logic"].contains(w) => true,
         [_, _, _, w, ..] => code(w),
@@ -437,7 +481,7 @@ fn wants_grilling(words: &[&str], at: usize, food: bool) -> bool {
 
 /// Whether the word at `at` is the whole sentence but for courtesies ("Orchestrate, please").
 fn bare(words: &[&str], at: usize) -> bool {
-    words.iter().enumerate().all(|(n, w)| n == at || LEADS.contains(w))
+    words[..at].iter().all(|w| LEADS.contains(w)) && (words[at + 1..].iter().all(|w| LEADS.contains(w)) || (words[at] == "orchestrate" && words[at + 1] == ","))
 }
 
 /// Whether the instruction at `at` is a sentence of its own ("Grill it.").
@@ -588,14 +632,17 @@ fn wants_swarm(words: &[&str], at: usize) -> bool {
     if next == Some(&"of") && !words[at + 2..].iter().take(2).any(|w| ["agents", "workers", "subagents", "models"].contains(w) || WHO.contains(w)) {
         return false;
     }
-    if at > 0 && !timed_by_the_job(&words[at + 1..]) {
+    let listed = at > 1 && words[at - 1] == "," && ["orchestration", "grilling"].contains(&words[at - 2]) && matches!(next, Some(&"and" | &"or" | &","));
+    if at > 0 && (listed || !timed_by_the_job(&words[at + 1..])) {
         return false;
     }
     if (on_the_work(&words[at + 1..]) || bare(words, at)) && (starts(words, at) || (at == 1 && ["mega", "super", "big", "hyper"].contains(&words[0]))) {
         return true;
     }
     let article = at > 0 && ["a", "the", "another", "one", "big", "mega"].contains(&words[at - 1]);
-    let head = at.checked_sub(1 + usize::from(article));
+    let sized = at > 1 && ["big", "huge", "large", "small", "full"].contains(&words[at - 1]) && ["a", "the", "one"].contains(&words[at - 2]);
+    let article = article || sized;
+    let head = at.checked_sub(1 + usize::from(article) + usize::from(sized));
     let as_the_way = match next {
         None => true,
         Some(&"in") => words.get(at + 2).is_some_and(|w| ["parallel", "chunks", "pieces", "small"].contains(w)),
@@ -930,7 +977,7 @@ fn closes(words: &[&str], at: usize) -> bool {
         ["today" | "tonight" | "yet" | "anymore" | "again" | "so", ..] => words[at] != "workers" || no_noun(words, at),
         [next, ..] => {
             let stops = [",", "and", "or", "nor", "no", "+", "but", "then", "please", "pls", "here", "now", "either", "too", "first", "needed", "necessary", "required", "step", "dulu", "ya"].contains(next);
-            stops || (next.ends_with("ly") && onward(next))
+            stops || (next.ends_with("ly") && onward(next) && words[at] != "workers")
         }
     }
 }
@@ -1590,6 +1637,50 @@ mod tests {
             for why in REASONS {
                 assert_eq!(read(&TeamAsk::read(&format!("Fix the login, {no}{why}"))), Some(false), "{no}{why}");
             }
+        }
+    }
+
+    /// What people put behind a command without a comma, and behind a "no" only.
+    const RUN_ONS: [&str; 26] = [
+        " its a typo", " it's a typo", " I'm in a hurry", " I dont trust it", " I'm low on usage", " we ship today", " there's no time", " you know why", " due to the cost", " due to the size", " cos it's tiny", " coz it's tiny", " b/c it's tiny", " considering the size of this", " in order to save tokens", " as it's a small change",
+        " as my usage is low", " to keep costs down", " to keep it cheap", " just do it", " just fix it", " this time", " for now", " please I'm tired", " thanks a lot", " nothing fancy",
+    ];
+    const RUN_ONS_OF_A_NO: [&str; 12] = [
+        " do it yourself", " fix it yourself", " ship it", " ever", " under any circumstances", " for a typo", " for a change this small", " for something this small", " for docs", " for an easy one", " at all", " either",
+    ];
+
+    #[test]
+    fn a_command_holds_when_the_next_clause_has_no_comma() {
+        let of = |commands: &[&str], ends: &[&str]| commands.iter().flat_map(|command| ends.iter().map(move |end| format!("{command}{end}"))).collect::<Vec<String>>();
+        let framed = |frames: Vec<String>, expected| framed(&frames.iter().map(String::as_str).collect::<Vec<_>>(), expected);
+        let wrong = framed(of(&["{do}", "use {it}", "please {do}"], &RUN_ONS), Some(true));
+        assert!(wrong.is_empty(), "{} not heard:\n{}", wrong.len(), wrong.join("\n"));
+        let every: Vec<&str> = RUN_ONS.into_iter().chain(RUN_ONS_OF_A_NO).collect();
+        let wrong = framed(of(&["don't use {it}", "dont use {it}", "please don't use {it}", "do it without {it}"], &every), Some(false));
+        assert!(wrong.is_empty(), "{} not refused:\n{}", wrong.len(), wrong.join("\n"));
+        let nos: [(&str, Read); 9] =
+            [("skip the grilling", |a| a.grill), ("no grilling", |a| a.grill), ("skip grilling", |a| a.grill), ("don't grill this", |a| a.grill), ("no swarm", |a| a.swarm), ("no orchestration", |a| a.orchestrate), ("no workers", |a| a.agents), ("don't use workers", |a| a.agents), ("no subagents", |a| a.agents)];
+        let dropped: Vec<String> = nos.iter().flat_map(|(no, read)| every.iter().map(move |end| (format!("Fix the login, {no}{end}"), read))).filter(|(message, read)| read(&TeamAsk::read(message)) != Some(false)).map(|(message, _)| message).collect();
+        assert!(dropped.is_empty(), "{} not refused:\n{}", dropped.len(), dropped.join("\n"));
+    }
+
+    #[test]
+    fn asking_kael_what_it_does_asks_for_nothing() {
+        let mut frames: Vec<String> = Vec::new();
+        for filler in ["", " the hell", " the heck", " on earth", " exactly", " all of a sudden", " in plan mode"] {
+            for modal in ["can't", "won't", "couldn't", "shouldn't"] {
+                frames.push(format!("why{filler} {modal} you {{do}}?"));
+                frames.push(format!("why{filler} {modal} we use {{it}} here?"));
+            }
+        }
+        frames.extend(["when can't we use {it}?", "which jobs can't you use {it} for?", "in what cases won't you {do}?", "for what reason can't we use {it}?", "can kael use {it}?", "can kael {do}?", "will kael use {it}?", "could kael use {it} here?", "make kael use {it} by default", "can you {do} or do I need to turn something on?"].map(String::from));
+        let wrong = framed(&frames.iter().map(String::as_str).collect::<Vec<_>>(), None);
+        assert!(wrong.is_empty(), "{} read as asked or refused:\n{}", wrong.len(), wrong.join("\n"));
+        for (yes, read) in [("kael, grill this", WAYS[0].2), ("hey kael swarm this", WAYS[1].2), ("kael use 2 agents for this", WAYS[3].2), ("don't swarm this, but do grill it", WAYS[0].2), ("ok now grill the changes you made", WAYS[0].2), ("grill src/auth.rs", WAYS[0].2), ("grill what you just did", WAYS[0].2), ("please orchestrate, it's a big one", WAYS[2].2), ("use a big swarm", WAYS[1].2), ("don't hesitate to use a swarm", WAYS[1].2)] {
+            assert_eq!(read(&TeamAsk::read(yes)), Some(true), "{yes:?}");
+        }
+        for other in ["let jev choose orchestration, swarm and grilling", "Halloumi: slice it and grill it", "Create a menu entry: Swarm this", "stop workers gracefully on SIGTERM"] {
+            assert_eq!(TeamAsk::read(other), TeamAsk::default(), "{other:?}");
         }
     }
 

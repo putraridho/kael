@@ -53,7 +53,7 @@ pub(super) fn weigh(words: &[&str], at: usize) -> Said {
 /// with grilling" has a "no" that is about the job.
 fn refusal(before: &[&str], of_a_job: bool) -> Said {
     let first = before.iter().take_while(|w| LEADS.contains(w)).count();
-    if before.get(first).is_some_and(|w| ASKS.contains(w)) || matches!(before[first..], ["do", "you" | "we" | "i" | "they", ..] | ["when", "do" | "does" | "did" | "is" | "will" | "would" | "should", ..]) {
+    if before.get(first).is_some_and(|w| ASKS.contains(w)) || matches!(before[first..], [_, "what" | "which", ..] | ["do", "you" | "we" | "i" | "they", ..] | ["when", "do" | "does" | "did" | "is" | "will" | "would" | "should", ..]) {
         return Said::Open;
     }
     let has = |a: &str, b: &str| before.windows(2).any(|two| two == [a, b]);
@@ -127,7 +127,8 @@ pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
         ["i" | "we", "see", "no", "need" | "point" | "reason", ..] => true,
         ["this" | "it" | "that", "is" | "isn't", ..] => matches!(clause, [.., "too", _, "for"] | [.., "too", _, "for", "a"] | [.., "overkill", "for"] | [.., "overkill", "for", "a"] | [_, "isn't", "worth", ..] | [_, "is", "not", "worth", ..]),
         ["hold", "off", ..] | ["i'd", "rather", "you", "didn't" | "don't", ..] => true,
-        ["try", "not", "to", ..] | ["stop" | "quit"] => true,
+        ["stop" | "quit"] => words[at] != "workers",
+        ["try", "not", "to", ..] => true,
         ["don't" | "dont", "waste", ..] | ["i", "told" | "asked", "you", "not", ..] => true,
         ["never", "mind", ..] | ["nevermind", ..] | ["forget" | "scrap" | "cancel" | "drop", ..] => clause.len() < 4,
         ["i" | "we" | "you", refused, what, ..] if no(refused) && ["think", "need", "want", "use", "have", "believe"].contains(what) => true,
@@ -144,7 +145,8 @@ fn put_off(words: &[&str], before: &[&str], at: usize, to: usize) -> bool {
     let clause = words[at + 1..to].split(|w| *w == "and").next().unwrap_or_default();
     let then = words.get(to + 1..).unwrap_or_default();
     let another_time = |said: &[&str]| said.windows(2).any(|two| matches!(two, ["another" | "next" | "other", "time"] | ["not", "now" | "yet" | "today"]));
-    before.iter().chain(clause).any(|w| LATER.contains(w)) || another_time(before) || another_time(clause) || (clause.last() == Some(&"after") && before.iter().any(|w| SUGGESTS.contains(w))) || matches!(then, ["not", "now" | "yet" | "today", ..])
+    let asks_too = words[at..].windows(3).any(|three| matches!(three, ["or", "do" | "should", "i" | "we" | "you"]));
+    asks_too || before.iter().chain(clause).any(|w| LATER.contains(w)) || another_time(before) || another_time(clause) || (clause.last() == Some(&"after") && before.iter().any(|w| SUGGESTS.contains(w))) || matches!(then, ["not", "now" | "yet" | "today", ..])
 }
 
 /// "Use a swarm if it's more than 20 files", "if this gets big, use 2 agents": how to work is then
