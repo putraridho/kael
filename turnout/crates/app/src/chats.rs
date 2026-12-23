@@ -582,6 +582,7 @@ impl Workspace {
         // A title being changed belongs to the chat being left.
         self.keep_title(cx);
         self.keep_step(true, cx);
+        self.plan_presses = Default::default();
         let top = self.scroll.at_top().filter(|_| !self.follow.following());
         let left = Left {
             spot: top.map(|(key, above)| Spot {

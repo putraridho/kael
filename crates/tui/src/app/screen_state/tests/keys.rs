@@ -241,6 +241,9 @@ fn quitting_as_a_turn_ends_waits_until_it_is_noted_and_a_second_press_does_not()
     a.on_front(FrontMsg::TurnEnded);
     assert!(a.on_key(ctrl_d, Instant::now()).is_empty(), "the turn is not noted yet");
     assert!(a.quit_after_turn, "Kael quits once it is");
+    let next_part = a.on_front(FrontMsg::TurnStarted);
+    assert!(matches!(next_part.as_slice(), [Action::Stop]), "a command's next part does not run");
+    a.on_front(FrontMsg::TurnEnded);
     assert!(matches!(a.on_key(ctrl_d, Instant::now()).as_slice(), [Action::Quit]));
 
     let mut a = app();

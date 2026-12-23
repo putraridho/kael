@@ -249,6 +249,24 @@ fn move_up_pressed_twice_in_one_place_moves_the_same_step_twice() -> Result<()> 
 }
 
 #[test]
+fn move_up_in_another_chat_moves_the_step_that_is_there() -> Result<()> {
+    let (w, one) = planned()?;
+    let at = on(&w, 2, -(9.0 + 24.0 * 2.0 + 12.0))?;
+    w.click(at);
+    w.click(w.row("Two")?);
+    let two = w.newest_engine();
+    w.says(two, Update::Ready { came: Vec::new(), context: None });
+    let mut plan = three();
+    plan.steps.swap(1, 2);
+    w.says(two, Update::Plan(plan));
+    w.look(|w, _, _| w.plan_presses.moved_ms = 0)?;
+    w.click(on(&w, 2, -(9.0 + 24.0 * 2.0 + 12.0))?);
+    assert_eq!(changes(&w, one), [PlanChange::Move { id: 3, up: true }]);
+    assert_eq!(changes(&w, two), [PlanChange::Move { id: 2, up: true }]);
+    Ok(())
+}
+
+#[test]
 fn a_step_is_moved_rewritten_and_taken_out_with_keys_alone() -> Result<()> {
     let (w, n) = planned()?;
     // Back from the message box: the last step's words come first.
