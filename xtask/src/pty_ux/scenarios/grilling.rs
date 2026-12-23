@@ -174,8 +174,8 @@ fn grill_and_orchestrate_in_a_message_need_no_question(w: &World) -> R {
         fail!("asked for in the message, it is grilled without a question: {} grillings\n{}", grills(w), p.screen_tail());
     }
     p.send("riskywork splitwork, no grilling\r")?;
-    p.expect("FAKE HANDED OUT", 40, "the next message's workers")?;
-    p.settle(3.0)?;
+    p.expect("FAKE COLLECTED", 60, "the next message's work collected")?;
+    p.settle(0.5)?;
     if grills(w) != 2 || p.printed().contains(QUESTION) {
         fail!("refused in the message, it is not grilled and not asked about:\n{}", p.screen_tail());
     }
@@ -229,6 +229,7 @@ fn what_the_planner_changes_beside_its_workers_is_said_not_to_be_grilled(w: &Wor
     if p.printed().contains(BESIDE) {
         fail!("the planner changed nothing itself:\n{}", p.screen_tail());
     }
+    take_the_work_out(w)?;
     std::fs::write(path_in(&w.pids, "planner-edits"), "")?;
     p.send("orchestrate this and grill it: splitwork again\r")?;
     p.expect("FAKE COLLECTED", 60, "the work collected")?;

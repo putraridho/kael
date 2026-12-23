@@ -102,7 +102,10 @@ case "$prompt" in
     piece=${prompt#*WORKERPIECE }
     piece=${piece%%:*}
     echo $$ > "$FAKE_PIDS/worker-$piece.pid"
-    while [ ! -e "$FAKE_PIDS/go-$piece" ] && [ -e "$FAKE_PIDS/prompt.txt" ]; do sleep 0.1; done
+    # Never before its planner has asked for the results: the planner would then have them in the
+    # turn that handed the work out, and Kael would not call it back.
+    handing_out() { kill -0 "$(cat "$FAKE_PIDS/handing-out" 2> /dev/null)" 2> /dev/null; }
+    while { [ ! -e "$FAKE_PIDS/go-$piece" ] || handing_out; } && [ -e "$FAKE_PIDS/prompt.txt" ]; do sleep 0.1; done
     echo "$piece" > "$piece.txt"
     emit '{"type":"result","subtype":"success","is_error":false,"result":"PIECE DONE","session_id":"piece-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0

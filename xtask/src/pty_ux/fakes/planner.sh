@@ -24,8 +24,11 @@ call initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":
 call tools/list '{}'
 case "$2" in
   hand-out)
+    echo $$ > "$FAKE_PIDS/handing-out"
     call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE one: write one.txt","part":"the first file","step":"s1"}}'
     call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the swarm file","step":"s2"}}'
+    # Its workers go on once it has the answer, or is waiting for theirs.
+    { sleep 1; : > "$FAKE_PIDS/handing-out"; } < /dev/null > /dev/null 2>&1 &
     call tools/call '{"name":"wait","arguments":{}}'
     ;;
   only-wait)

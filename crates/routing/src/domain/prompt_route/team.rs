@@ -159,7 +159,7 @@ impl TeamAsk {
             }
             if refuses(&words, at, &GRILL) {
                 self.grill = Some(false);
-            } else if wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || waits_for_it(&words, at) || (team && joined(&words, at)) {
+            } else if wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (!food && waits_for_it(&words, at)) || (team && joined(&words, at)) {
                 self.grill = Some(true);
             }
         }
@@ -219,6 +219,9 @@ fn onward(word: &str) -> bool {
     ONWARD.contains(&word) || (word.len() > 5 && word.ends_with("ly"))
 }
 
+/// Before a "why", these ask for the reason: "explain why not to use a swarm".
+const TOLD_WHY: [&str; 12] = ["explain", "me", "us", "out", "down", "know", "understand", "wonder", "document", "describe", "about", "is"];
+
 /// `words` with a comma before a reason or a courtesy ("no swarm because it's small", "grill it to
 /// be safe", "no grilling thanks"), where what the message asks for ends, and before a suggestion
 /// ("it touches payments so why don't we grill it").
@@ -230,6 +233,7 @@ fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
             "because" | "since" | "cause" | "cuz" | "bc" => !["they", "the", "of"].contains(&next(1)) && !next(1).ends_with(|c: char| c.is_ascii_digit()),
             "thanks" | "thx" | "plz" | "cheers" | "asap" | "though" | "tho" | "given" => true,
             "just" => next(1) == "in" && next(2) == "case",
+            "why" if out.last().is_some_and(|last| TOLD_WHY.contains(last)) => false,
             "why" => next(1) == "not" || (["don't", "dont"].contains(&next(1)) && ["we", "you", "i"].contains(&next(2))),
             "don't" | "dont" => ["we", "you", "i"].contains(&next(1)) && ["need", "want", "think"].contains(&next(2)) && out.last() != Some(&"why"),
             "shouldn't" | "can't" | "couldn't" | "won't" => ["we", "you", "i"].contains(&next(1)),
@@ -318,7 +322,8 @@ fn starts(words: &[&str], at: usize) -> bool {
     if before > 0 && done_first.contains(&[words[before - 1], words[before]].join(" ").as_str()) {
         return true;
     }
-    if ["should", "can", "could"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
+    let but = words[at..].windows(2).any(|two| two[0] == "but" && ["it's", "it", "that's", "there's", "not", "i", "we", "the", "this", "only"].contains(&two[1]));
+    if !but && ["should", "can", "could"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
         return true;
     }
     if words[before] == "to" && before.checked_sub(1).is_some_and(|b| (["want", "like", "need", "love", "prefer"].contains(&words[b]) && instructed_by_me(words, b)) || (words[b] == "free" && b > 0 && words[b - 1] == "feel")) {
@@ -583,13 +588,18 @@ fn to_be_grilled(words: &[&str], at: usize) -> bool {
         })
 }
 
-/// "Don't merge until it's grilled", "never ship it before you grill it".
+/// "Don't merge until it's grilled", "never ship it before you grill it". "Don't wait to merge until
+/// it's grilled" says the opposite.
 fn waits_for_it(words: &[&str], at: usize) -> bool {
     let Some(until) = (at.saturating_sub(3)..at).rev().find(|n| ["until", "till", "unless", "before"].contains(&words[*n])) else { return false };
-    let clause = words[..until].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
-    let lands = |w: &&str| ["merge", "ship", "land", "commit", "push", "release", "finish"].contains(w);
     let it = words[at] == "grilled" || (words[at] == "grill" && on_the_work(&words[at + 1..]));
-    it && words[clause..until].iter().any(lands) && words[clause..until].iter().any(|w| ["don't", "dont", "not", "never"].contains(w))
+    let clause = words[..until].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
+    let lands = |verb: &str| ["merge", "ship", "land", "commit", "release"].contains(&verb);
+    let refused = match &words[clause..until] {
+        ["don't" | "dont" | "never", verb, rest @ ..] | ["do", "not", verb, rest @ ..] => lands(verb) && (rest.is_empty() || names_the_work(rest) == Some(rest.len()) || *rest == ["anything"]),
+        _ => false,
+    };
+    it && refused
 }
 
 /// "don't merge without grilling", "nothing lands without a swarm": two refusals that ask for it.
@@ -639,11 +649,6 @@ fn wants_agents(words: &[&str], at: usize) -> bool {
         "agents" if before == Some("sub") => true,
         "agents" if before == Some("use") => ends(words, at) && starts(words, at - 1),
         "agents" => before.is_some_and(|b| COUNTS.contains(&b) || ROLES.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1)),
-        "workers" => {
-            let counted = before.is_some_and(|b| COUNTS.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1));
-            let of_a_tool = words.iter().any(|w| ["jest", "vitest", "pytest", "playwright", "sidekiq", "celery", "gunicorn", "uvicorn", "puma", "nginx", "webpack", "pool", "queue", "server", "tests", "threads"].contains(w));
-            counted && at > 1 && ["use", "spawn"].contains(&words[at - 2]) && starts(words, at - 2) && ends(words, at) && !of_a_tool
-        }
         "agent" => before.is_some_and(|b| one(b) || ROLES.contains(&b)),
         _ => false,
     }
@@ -697,9 +702,12 @@ fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
     }
     let Some(no) = no_before(words, at, topic) else { return false };
     let said = words[no];
+    if no > 0 && words[no - 1] == "why" {
+        return false;
+    }
     let next = words.get(at + 1);
     let on_it = words.get(at + 2).is_none_or(|w| ["this", "it", "that", "these"].contains(w)) || names_the_work(words.get(at + 2..).unwrap_or_default()).is_some();
-    let stops = next.is_none_or(|next| (onward(next) && !(noun && *next == "to")) || (*next == "on" && on_it) || ["or", "nor", "this", "either", "needed", "necessary", "required", "mode", "at", "+"].contains(next));
+    let stops = next.is_none_or(|next| (onward(next) && !(noun && *next == "to")) || (*next == "on" && on_it) || ["or", "nor", "no", "this", "either", "needed", "necessary", "required", "mode", "at", "+"].contains(next));
     let anything = next == Some(&"anything") && words.get(at + 2).is_none_or(|w| onward(w));
     let step = said == "skip" && next == Some(&"step");
     let any_work = topic.verb == "swarm" && next.is_some_and(|next| OF_THE_WORK.contains(next));
@@ -762,7 +770,7 @@ fn closes(words: &[&str], at: usize) -> bool {
         ["as", rest @ ..] => rest.first() == Some(&"well"),
         ["today" | "tonight" | "yet" | "anymore" | "again" | "so", ..] => words[at] != "workers" || no_noun(words, at),
         [next, ..] => {
-            let stops = [",", "and", "or", "nor", "+", "but", "then", "please", "pls", "here", "now", "either", "too", "first", "needed", "necessary", "required", "step", "dulu", "ya"].contains(next);
+            let stops = [",", "and", "or", "nor", "no", "+", "but", "then", "please", "pls", "here", "now", "either", "too", "first", "needed", "necessary", "required", "step", "dulu", "ya"].contains(next);
             stops || (next.ends_with("ly") && onward(next))
         }
     }
@@ -876,7 +884,7 @@ mod tests {
             "rewrite the login and have it grilled",
             "I want this grilled",
             "I'd like this grilled", "I want it to be grilled", "we should grill this", "Why don't we grill this? rewrite the token refresh", "rewrite the token refresh. Why don't you grill it too?", "why don't we grill it before merging", "don't you want to grill this?", "don't we need to grill this?",
-            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "Shouldn't this be grilled?", "hey grill this", "What if we grill it?", "how about we grill this", "shall we grill it", "to be safe grill it", "before merging grill it", "when it's done grill it", "one more thing grill it", "Doesn't this need grilling?", "don't merge until you grill it", "Do not merge until it's grilled", "Don't we need to grill this, it touches payments?", "Why don't we grill this, it touches money", "Shouldn't we grill this, it's risky?", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
+            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "Shouldn't this be grilled?", "hey grill this", "What if we grill it?", "how about we grill this", "shall we grill it", "to be safe grill it", "before merging grill it", "when it's done grill it", "one more thing grill it", "Doesn't this need grilling?", "don't merge until you grill it", "never ship this until it's grilled", "don't merge anything before it's grilled", "Do not merge until it's grilled", "Don't we need to grill this, it touches payments?", "Why don't we grill this, it touches money", "Shouldn't we grill this, it's risky?", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
             "grill the login rewrite", "grill this repo", "Find out why the worker doesn't stop and fix it and grill it", "orchestrate and grill the entire thing", "do the whole thing with grilling", "grill it carefully",
             "I want it grilled before merge",
             "get it grilled by codex",
@@ -901,9 +909,6 @@ mod tests {
             "need an agent to do quality check of the final product. do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.",
             "use two agents for this",
             "use agents for this",
-            "use 3 workers",
-            "spawn 3 workers to port the handlers",
-            "Port the handlers to axum, use two workers for this",
             "use 10 agents",
             "Run multiple agents on the migration",
             "have a reviewer agent look at it after",
@@ -930,6 +935,7 @@ mod tests {
             "riskywork: do it without workers, splitwork",
             "no workers",
             "no workers please, rename usr to user",
+            "just do it yourself, no workers no grilling",
             "this is small, no workers needed: split it",
             "workers aren't needed here",
             "please don't spin up workers",
@@ -1010,6 +1016,8 @@ mod tests {
             "No workers since v2, bring them back",
             "Set gunicorn to use no workers",
             "Speed up vitest: use 4 workers",
+            "In main.rs, spawn 3 workers at startup",
+            "The crawl is slow. Use 8 workers and a bounded channel.",
             "Use 4 workers in the pool",
             "When the limit is hit, don't start workers",
             "For the free plan, don't start workers",
@@ -1092,6 +1100,13 @@ mod tests {
             "When only docs changed, skip grilling",
             "Set the label: no grilling",
             "why no grilling?",
+            "Explain why not use grilling",
+            "Tell me why don't you grill this",
+            "Don't wait to merge until it's grilled",
+            "Don't block the merge until it's grilled, just merge it",
+            "You don't need to wait to merge until it's grilled",
+            "We could grill this but it's a one-line fix, so just merge it",
+            "The order status should not finish before it's grilled",
             "why does kael not grill this",
             "Don't grill when only docs changed",
             "Rewrite the recipe page with grilling",
