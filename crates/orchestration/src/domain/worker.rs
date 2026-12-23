@@ -29,6 +29,9 @@ pub struct Worker {
     pub path: Option<PathBuf>,
     /// Still running; a finished worker awaiting merge or discard is not load.
     pub running: bool,
+    /// It has finished its changes, and they are being tested and grilled: they are kept when the
+    /// server dies meanwhile.
+    pub grilling: bool,
     /// Files the planner has seen IN FULL: only these may be merged.
     pub shown: BTreeSet<String>,
     /// Files being read page by page: how many leading characters were seen.
@@ -49,6 +52,7 @@ impl Worker {
             created_ms: now_ms,
             path: None,
             running: true,
+            grilling: false,
             shown: BTreeSet::new(),
             covered: BTreeMap::new(),
             merged: BTreeSet::new(),
@@ -94,6 +98,7 @@ pub struct Saved {
     pub model: String,
     pub created_ms: u64,
     pub running: bool,
+    pub grilling: bool,
     pub shown: BTreeSet<String>,
     pub covered: BTreeMap<String, usize>,
     pub merged: BTreeSet<String>,
@@ -120,6 +125,7 @@ impl Saved {
             model: w.model.clone(),
             created_ms: w.created_ms,
             running: w.running,
+            grilling: w.grilling,
             shown: w.shown.clone(),
             covered: w.covered.clone(),
             merged: w.merged.clone(),
@@ -136,6 +142,7 @@ impl Saved {
             created_ms: self.created_ms,
             path: Some(self.path),
             running: false,
+            grilling: self.grilling,
             shown: self.shown,
             covered: self.covered,
             merged: self.merged,

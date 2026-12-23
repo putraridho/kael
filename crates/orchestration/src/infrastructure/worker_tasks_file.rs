@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::application::ports::Liveness;
 use crate::domain::grilling::GrillMode;
 use crate::domain::open_tasks::OpenTasks;
-use crate::domain::worker::Owner;
+use crate::domain::worker::{Owner, Saved};
 use crate::domain::leave::conversation_file_name;
 use crate::infrastructure::worker_file::Store;
 
@@ -87,8 +87,14 @@ pub fn server_alive(tasks: &OpenTasks) -> bool {
 
 /// The server of `conversation`'s pieces is gone: the ones that ran are lost, and the ones that
 /// ended (`tasks.ended`) are still to be collected, by the next server, from the saved records.
-pub fn server_gone(state_dir: &Path, conversation: &str, tasks: &OpenTasks) {
-    note(&state_dir.join("workers"), conversation, &OpenTasks { running: 0, ..tasks.clone() });
+/// So are those whose grilling it did not finish, and this says how many they are.
+pub fn server_gone(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -> usize {
+    use crate::application::ports::Records as _;
+    let workers = state_dir.join("workers");
+    let of_it = |s: &Saved| s.grilling && !s.running && s.conversation.as_deref() == Some(conversation) && s.owner.as_ref() == Some(&tasks.server);
+    let kept = Store { dir: workers.clone() }.load().iter().filter(|s| of_it(s)).count().min(tasks.running);
+    note(&workers, conversation, &OpenTasks { running: 0, ended: tasks.ended + kept, ..tasks.clone() });
+    kept
 }
 
 /// How many times Kael calls a planner back for the same pieces before it leaves them.

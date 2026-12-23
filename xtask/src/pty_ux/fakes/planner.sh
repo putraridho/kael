@@ -20,6 +20,14 @@ call() {
   IFS= read -r -t 60 reply <&"${SERVER[0]}"
   printf '%s\n' "$reply" >> "$log"
 }
+# Ask for the results until every piece ended, as a real planner does: its CLI says so each time.
+collect_all() {
+  while :; do
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"mcp__kael__wait","input":{}}]}}'
+    call tools/call '{"name":"wait","arguments":{}}'
+    case "$reply" in *'Call wait again'*) ;; *) return ;; esac
+  done
+}
 call initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fake","version":"1"}}'
 call tools/list '{}'
 case "$2" in
@@ -29,7 +37,7 @@ case "$2" in
     call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the swarm file","step":"s2"}}'
     # Its workers go on once it has the answer, or is waiting for theirs.
     { sleep 1; : > "$FAKE_PIDS/handing-out"; } < /dev/null > /dev/null 2>&1 &
-    call tools/call '{"name":"wait","arguments":{}}'
+    collect_all
     ;;
   only-wait)
     call tools/call '{"name":"wait","arguments":{}}'

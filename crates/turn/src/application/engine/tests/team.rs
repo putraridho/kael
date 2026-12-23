@@ -146,6 +146,27 @@ async fn plans_nearly_used_up_mean_no_swarm_of_jevs_own_and_the_question_says_so
 }
 
 #[tokio::test]
+async fn new_risky_work_beside_old_work_is_grilled_as_the_person_wants() {
+    use kael_orchestration::domain::grilling::GrillMode;
+    let mut r = session();
+    r.engine.set_grilling(Grilling::Always);
+    r.engine.read_prompt_route("swarm, collect the finished work, then rewrite the login");
+    r.engine.go_on_with(&[], GrillMode::Off);
+    r.turn("swarm, collect the finished work, then rewrite the login", judged(0.9, 0.1, 0.9)).await;
+    assert_eq!(grill_arg(&r).as_deref(), Some("on"), "the old work was not grilled, the new work is");
+}
+
+#[tokio::test]
+async fn with_orchestration_off_jev_picks_no_swarm() {
+    let mut r = session();
+    r.engine.set_orchestrate(false);
+    r.turn("port every handler and grill it", judged(0.9, 0.97, 0.1)).await;
+    assert!(r.ui.routes[0].contains("orchestrating"), "the message starts workers, and Jev does not say how many: {:?}", r.ui.routes);
+    r.turn("swarm: port every handler", judged(0.9, 0.1, 0.1)).await;
+    assert!(r.ui.routes[1].contains("swarming"), "a command holds: {:?}", r.ui.routes);
+}
+
+#[tokio::test]
 async fn the_turn_that_collects_the_work_grills_what_it_hands_out_again_as_the_work_was() {
     use kael_orchestration::domain::grilling::GrillMode;
     let mut r = session();

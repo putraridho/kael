@@ -32,8 +32,8 @@ once every task has ended, and you collect the results then.";
 
 /// How often a running task looks whether the person stopped it.
 const STOP_LOOK: Duration = Duration::from_millis(300);
-/// How much of the idle timeout a `wait` without a limit lasts while work waits for the person.
-const HELD_WAIT_SHARE: f64 = 2.0 / 3.0;
+/// How much of the idle timeout a `wait` without a limit lasts.
+const WAIT_SHARE: f64 = 2.0 / 3.0;
 
 /// Resolves when all of `tasks` ended, or one of them when `any`. A task whose sender is gone
 /// has ended too.
@@ -259,7 +259,10 @@ impl Delegator {
         let kept: Vec<String> = lock(&self.live)
             .iter()
             .filter(|(id, w)| !w.running && w.path.is_some() && !named.contains(id.as_str()))
-            .map(|(id, w)| if w.part.title.is_empty() { format!("- {id}") } else { format!("- {id}: {}", w.part.title) })
+            .map(|(id, w)| {
+                let title = if w.part.title.is_empty() { String::new() } else { format!(": {}", w.part.title) };
+                format!("- {id}{title}{}", if w.grilling { " (its grilling did not finish)" } else { "" })
+            })
             .collect();
         (!kept.is_empty()).then(|| {
             format!(
@@ -272,8 +275,8 @@ impl Delegator {
 
     /// Wait as [`Self::wait`] says and take nothing: the tasks to collect, or `None` when
     /// every task has been collected already. A silent call longer than the idle timeout would end
-    /// the planner's turn, and the person may be away for long, so while work waits for them it
-    /// answers in time to say so.
+    /// the planner's turn, and building, grilling and the person's answer can each take that long,
+    /// so without a limit it answers in time to say what still runs.
     async fn wait_for(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<Option<Vec<u64>>, String> {
         let wanted = self.wanted_tasks(ids)?;
         if wanted.is_empty() {
@@ -287,16 +290,7 @@ impl Delegator {
             return Ok(Some(wanted));
         }
         let ended = ended(receivers, any);
-        tokio::pin!(ended);
-        if let Some(limit) = timeout {
-            let _ = tokio::time::timeout(limit, ended).await;
-            return Ok(Some(wanted));
-        }
-        while tokio::time::timeout(self.idle_timeout.mul_f64(HELD_WAIT_SHARE), &mut ended).await.is_err() {
-            if self.waits_for_person() > 0 {
-                break;
-            }
-        }
+        let _ = tokio::time::timeout(timeout.unwrap_or_else(|| self.idle_timeout.mul_f64(WAIT_SHARE)), ended).await;
         Ok(Some(wanted))
     }
 

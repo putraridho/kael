@@ -14,6 +14,7 @@ use crate::domain::worker_part::{Part, WorkerState};
 use crate::domain::worker_step::WorkerStep;
 
 use super::delegation_log::handoff_key;
+use super::process_liveness::ProcLiveness;
 use super::worker_wire::SavedWire;
 
 /// One JSON file per worker under `<state dir>/workers`, so two servers sharing a state
@@ -207,6 +208,7 @@ impl Records for Store {
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .filter_map(|p| serde_json::from_slice::<SavedWire>(&std::fs::read(p).ok()?).ok().map(Saved::from))
             .filter(|s| plain_id(&s.worker_id))
+            .map(|s| Saved { running: s.running && !(s.grilling && !s.owner.as_ref().is_some_and(|o| ProcLiveness.alive(o))), ..s })
             .collect();
         out.sort_by(|a, b| a.worker_id.cmp(&b.worker_id));
         out
@@ -422,7 +424,7 @@ mod step_log_tests {
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let store = Store { dir: dir.join("workers") };
-        let saved = |id: &str, ms: u64, running: bool, pid: u32| Saved {
+        let saved = |id: &str, ms: u64, running: bool, pid: u32| Saved { grilling: false,
             worker_id: id.into(),
             path: dir.join(id),
             repo: repo.clone(),
@@ -474,7 +476,7 @@ mod step_log_tests {
             std::fs::write(path.join(file), "by the worker\n").unwrap();
         }
         let store = Store { dir: state.join("workers") };
-        store.save(&Saved {
+        store.save(&Saved { grilling: false,
             worker_id: "w1".into(),
             path,
             repo,

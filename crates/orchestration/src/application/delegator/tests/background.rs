@@ -8,6 +8,9 @@ async fn ended(d: &Delegator, id: &str) {
     let _ = rx.wait_for(|done| *done).await;
 }
 
+/// An idle limit that no `wait` of these tests comes near.
+const PATIENT: Duration = Duration::from_secs(30);
+
 #[tokio::test]
 async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
     let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
@@ -29,7 +32,7 @@ async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
 #[tokio::test]
 async fn parallel_tasks_fan_out_and_one_wait_collects_them_all() {
     let r = rig_on(FakeWorktrees::slow(Duration::from_millis(100)), &[Claude, Codex], TaskType::Feature);
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (a, b) = (d.start(brief("one")), d.start(brief("two")));
     assert_ne!(a, b);
     let text = d.wait(None, None, false).await.unwrap();
@@ -42,7 +45,7 @@ async fn parallel_tasks_fan_out_and_one_wait_collects_them_all() {
 async fn a_timed_wait_reports_what_ended_and_lists_the_rest() {
     let r = rig(&[Claude, Codex], TaskType::Feature);
     r.scripts.lock().unwrap().insert(Codex, SLOW);
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
     ended(&d, &fast).await;
     let text = d.wait(None, Some(Duration::ZERO), false).await.unwrap();
@@ -56,7 +59,7 @@ async fn a_timed_wait_reports_what_ended_and_lists_the_rest() {
 async fn wait_any_returns_as_soon_as_the_first_task_finishes() {
     let r = rig(&[Claude, Codex], TaskType::Feature);
     r.scripts.lock().unwrap().insert(Codex, SLOW);
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
     let begun = Instant::now();
     let text = d.wait(None, None, true).await.unwrap();
@@ -145,7 +148,7 @@ async fn parallel_workers_run_their_tests_one_at_a_time() {
     let ran = Arc::new(AtomicUsize::new(0));
     let mut r = rig(&[Claude, Codex, Gemini], TaskType::Feature);
     r.d = r.d.with_checks(Box::new(SlowChecks { delay: Duration::from_millis(120), in_flight: in_flight.clone(), ran: ran.clone() }));
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let _ = (d.start(brief("one")), d.start(brief("two")), d.start(brief("three")));
     let text = d.wait(None, None, false).await.unwrap();
     assert_eq!(ran.load(Ordering::SeqCst), 3, "every worker's tests ran");

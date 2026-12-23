@@ -2,9 +2,9 @@ use super::*;
 
 /// Refuses the models in `denied`, and paid ones (DeepSeek) on a retry when paid-fallback is off.
 #[derive(Default)]
-struct PickyPolicy {
-    denied: Vec<(ProviderId, &'static str)>,
-    paid_fallback_off: bool,
+pub(super) struct PickyPolicy {
+    pub(super) denied: Vec<(ProviderId, &'static str)>,
+    pub(super) paid_fallback_off: bool,
 }
 
 impl WorkerPolicy for PickyPolicy {

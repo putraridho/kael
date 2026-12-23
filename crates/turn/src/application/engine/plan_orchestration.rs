@@ -72,8 +72,9 @@ impl Engine {
         };
         if self.may_swarm() {
             plan.plans_low = self.plans_low(input);
-            plan.width = team_choice::width(&words, judged, plan.plans_low);
-            plan.spared = plan.width != team_choice::width(&words, judged, false);
+            let picks = judged.filter(|_| self.orchestrate);
+            plan.width = team_choice::width(&words, picks, plan.plans_low);
+            plan.spared = plan.width != team_choice::width(&words, picks, false);
             plan.grill = team_choice::grill(&words, judged, self.grilling, self.calls_back());
         }
         let allowed = match plan.wish {
@@ -132,8 +133,9 @@ impl Engine {
         }
         let key = GrillQuestion::key_of(self.turn_asked_ms.unwrap_or(self.turn_started_ms), plan.plans_low);
         let said = plan.words.ask.grill.map(|yes| if yes { GrillMode::On } else { GrillMode::Off });
-        let grill = said.or_else(|| self.work_grill.clone()).unwrap_or_else(|| plan.grill.mode(&key));
-        let pick = if plan.grill == GrillPick::Off { GrillPick::of(&grill) } else { plan.grill };
+        let wanted = plan.grill.mode(&key);
+        let grill = said.unwrap_or_else(|| self.work_grill.clone().map_or(wanted.clone(), |earlier| earlier.stricter(wanted.clone())));
+        let pick = if grill == wanted { plan.grill } else { GrillPick::of(&grill) };
         let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup {
             call_back: (s.call_back && !self.waits_for_workers) || self.calling_back.is_some(),
             asked: self.asked.turn_avoids(),

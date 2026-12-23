@@ -245,7 +245,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     call_back::Next::Nothing => {}
                     call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, &why), style),
                     call_back::Next::GivenUp(text) => say(&mut screen, &mut app, &text, style),
-                    call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
+                    call_back::Next::Lost { running, kept } => say(&mut screen, &mut app, &call_back::lost(running, kept), style),
                     call_back::Next::CallBack(open) => {
                         say(&mut screen, &mut app, &call_back::collecting(open.ended, open.cut_off), style);
                         calling_back = true;

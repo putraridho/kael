@@ -84,6 +84,12 @@ case "$prompt" in
     until mkdir "$FAKE_PIDS/grill-$nth" 2> /dev/null; do nth=$((nth + 1)); done
     verdict=$(sed -n "${nth}p" "$FAKE_PIDS/verdicts" 2> /dev/null)
     printf 'grilled\n' >> "$FAKE_PIDS/grills"
+    left=$(cat "$FAKE_PIDS/grill-seconds" 2> /dev/null || echo 0)
+    while [ "$left" -gt 0 ]; do
+      left=$((left - 1))
+      emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g1","name":"Bash","input":{"command":"cargo test"}}]}}'
+      sleep 1
+    done
     emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"${verdict:-VERDICT: ACCEPT}\",\"session_id\":\"grill-1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}"
     exit 0
     ;;

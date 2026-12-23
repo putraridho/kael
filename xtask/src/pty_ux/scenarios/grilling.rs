@@ -24,6 +24,8 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_card_that_comes_while_a_plan_step_is_typed_takes_none_of_it),
     scenario!(merge_it_anyway_is_the_yes_in_ask_mode_and_grilled_work_shows_its_changes),
     scenario!(plan_steps_follow_what_the_grilling_did_with_their_work),
+    scenario!(a_grilling_longer_than_the_idle_limit_does_not_end_a_one_shot_turn),
+    scenario!(finished_work_that_waits_on_the_card_outlives_its_background_process),
 ];
 
 const QUESTION: &str = "Should another worker grill the code before it merges?";
@@ -94,6 +96,45 @@ fn risky_work_asks_while_its_workers_run_and_only_the_merge_waits(w: &World) -> 
     }
     if grills(w) != 3 {
         fail!("one piece is looked at twice and the other once, not {} times", grills(w));
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_grilling_longer_than_the_idle_limit_does_not_end_a_one_shot_turn(w: &World) -> R {
+    w.add_planner()?;
+    let_both_finish(w)?;
+    std::fs::write(path_in(&w.pids, "grill-seconds"), "12")?;
+    let env = w.env(&[("CODE_IDLE_TIMEOUT_SECS", Some("9"))]);
+    let out = run_cli_with(w, &["-p", "grill this: splitwork please", &w.repo], Some(env), None, 90)?;
+    if !out.stdout.contains("FAKE HANDED OUT") || grills(w) != 2 || !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
+        fail!("both pieces are grilled once and merge ({} grillings):\n{}\n{}", grills(w), out.stdout, out.stderr);
+    }
+    Ok(())
+}
+
+fn finished_work_that_waits_on_the_card_outlives_its_background_process(w: &World) -> R {
+    let mut p = open(w, "grill-died")?;
+    p.send("riskywork splitwork please\r")?;
+    p.expect(QUESTION, 30, "the question about the risky work")?;
+    let_both_finish(w)?;
+    let waits = || {
+        let logs = std::fs::read_dir(path_in(&w.jev_state(), "workers")).map(|files| files.flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok()).filter(|t| t.contains("\"grilling\":true")).count());
+        logs.unwrap_or(0) == 2
+    };
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !waits() {
+        if std::time::Instant::now() > by {
+            fail!("both pieces should wait for the answer:\n{}", p.screen_tail());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for pid in w.daemons() {
+        kill(pid);
+    }
+    p.expect("The finished work of 2 workers is kept, but its", 15, "what became of the work")?;
+    p.expect("FAKE COLLECTED", 40, "the work collected")?;
+    if !in_repo(w, "one.txt") || !in_repo(w, "two.txt") {
+        fail!("both finished pieces are there:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }

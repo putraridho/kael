@@ -437,7 +437,10 @@ impl Delegator {
                 Verified::Verdict(verdict) => Grilled::Verdict { verdict, report: None },
                 Verified::Stopped => Grilled::Stopped,
             },
-            _ => self.grill(req, signals, excluded, &mut built, reservation.slot()).await,
+            _ => {
+                self.update(&id, |w| w.grilling = true).await;
+                self.grill(req, signals, excluded, &mut built, reservation.slot()).await
+            }
         };
         let Built { patch, summary, .. } = built;
         let stats: Vec<FileStat> = split_patch(&patch).iter().map(FileDiff::stat).collect();
@@ -463,7 +466,7 @@ impl Delegator {
                 return Ok(Finished::done(DelegateResult { summary, grilled: report, ..done(Landing::NoChanges, vec![]) }));
             }
         };
-        self.update(&id, |w| w.running = false).await;
+        self.update(&id, |w| (w.running, w.grilling) = (false, false)).await;
         finish_pilot();
         log(&Ok(out), &files, Some(verdict.tag()));
         Ok(Finished::Pending(Box::new(Pending { result: DelegateResult { summary, grilled: report, ..done(Landing::NoChanges, stats) }, patch, verdict })))

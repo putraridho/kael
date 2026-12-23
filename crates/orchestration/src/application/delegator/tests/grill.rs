@@ -380,6 +380,60 @@ async fn a_wait_answers_in_time_while_work_waits_for_the_person() {
 }
 
 #[tokio::test]
+async fn a_wait_answers_in_time_while_the_work_is_grilled() {
+    let g = grilling(&[Claude, Codex], &["for i in 1 2 3 4 5 6; do sleep 1; printf 'TOOL:Bash cargo test\\n'; done; printf 'FIN:VERDICT: ACCEPT\\n'"]);
+    let d = Arc::new(g.r.d);
+    d.start(brief("add paging"));
+    let started = Instant::now();
+    let text = d.wait(None, None, false).await.unwrap();
+    assert!(started.elapsed() < d.idle_timeout, "a planner that hears nothing for {:?} is stopped", d.idle_timeout);
+    assert!(text.contains("Still running") && text.contains("Call wait again") && !text.contains("the person"), "{text}");
+    let mut text = text;
+    while text.contains("Still running") {
+        text = d.wait(None, None, false).await.unwrap();
+    }
+    assert!(text.contains("grilling: worker"), "{text}");
+}
+
+#[tokio::test]
+async fn a_failed_reviewer_is_not_followed_by_one_kept_for_first_tries() {
+    let mut g = grilling(&[Claude, Codex, DeepSeek], &[SHRUG, ACCEPT]);
+    g.r.d.policy = Arc::new(super::worker_policy::PickyPolicy { paid_fallback_off: true, ..Default::default() });
+    let res = g.r.d.delegate(brief("add paging")).await;
+    assert!(res.grilled.is_some_and(|report| report.end == GrillEnd::Accepted));
+    let who: Vec<ProviderId> = g.prompts().iter().filter(|(_, prompt)| prompt.contains("You are grilling")).map(|p| p.0).collect();
+    assert!(who.len() == 2 && who[1] != DeepSeek, "the second look is no first try: {who:?}");
+}
+
+#[tokio::test]
+async fn a_problem_taken_back_twice_counts_once() {
+    const AGAIN: &str = "printf 'FIN:WITHDRAWN: a.rs:1 - page 0 crashes\\\\nSTILL WRONG: a.rs:9 - drops the last row\\\\nVERDICT: REJECT\\n'";
+    const DONE: &str = "printf 'FIN:WITHDRAWN: a.rs:1 - page 0 crashes\\\\nVERDICT: ACCEPT\\n'";
+    let g = grilling(&[Claude, Codex], &[REJECT, AGAIN, DONE]);
+    let report = g.r.d.delegate(brief("add paging")).await.grilled.unwrap();
+    assert_eq!(report.caught(), "found 2 problems: 1 fixed, 1 taken back after the builder's answer");
+}
+
+#[tokio::test]
+async fn work_that_dies_with_its_server_while_it_is_grilled_is_kept() {
+    let mut g = grilling(&[Claude, Codex], &["sleep 5; printf 'FIN:VERDICT: ACCEPT\\n'"]);
+    let state = temp_dir("dies");
+    let records = Arc::new(crate::infrastructure::worker_file::Store { dir: state.join("workers") });
+    g.r.d.records = Some(records.clone());
+    let seen = tokio::select! {
+        res = g.r.d.delegate(brief("add paging")) => panic!("it is being grilled: {:?}", res.landing),
+        seen = soon(|| records.load().into_iter().find(|s| s.grilling)) => seen,
+    };
+    assert!(seen.running, "its server is still there");
+    soon(|| records.load().is_empty().then_some(())).await;
+    let gone = Saved { owner: Some(crate::domain::worker::Owner { pid: u32::MAX - 7, start: Some(1) }), ..seen };
+    records.save(&gone);
+    let found = records.load().into_iter().find(|s| s.worker_id == gone.worker_id).unwrap();
+    assert!(!found.running && found.grilling, "finished, for its conversation to collect");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
 async fn the_planners_own_review_still_comes_after_grilling() {
     let g = grilling(&[Claude, Codex], &[ACCEPT]);
     let res = g.r.d.delegate(DelegateRequest { review: true, ..brief("x") }).await;

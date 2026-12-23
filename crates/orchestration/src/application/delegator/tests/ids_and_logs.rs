@@ -137,7 +137,7 @@ fn golden_delegate_log_row() {
 fn golden_worker_record() {
     let dir = temp_dir("golden-workers");
     let store = Store { dir: dir.join("workers") };
-    let typical = Saved {
+    let typical = Saved { grilling: false,
         worker_id: "w1".into(),
         path: "/work/wt/w1".into(),
         repo: "/work/app".into(),
@@ -152,7 +152,7 @@ fn golden_worker_record() {
         conversation: Some("1759999000000-4242".into()),
         part: Part { title: "tests for the empty case".into(), attempt: 1, took_over: None, asked: Vec::new() },
     };
-    let odd = Saved {
+    let odd = Saved { grilling: false,
         worker_id: "w-2_x".into(),
         path: "/work/wt/with space/é \"q\"".into(),
         repo: "/work/app".into(),

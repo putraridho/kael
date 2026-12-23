@@ -121,7 +121,9 @@ struct Tally {
     model: String,
     rounds: u32,
     found: Vec<String>,
-    withdrawn: usize,
+    withdrawn: Vec<String>,
+    /// How many reviewers failed and were replaced.
+    replaced: u32,
     /// What the last look said is wrong.
     wrong: Vec<String>,
     /// What replaced reviewers said.
@@ -138,12 +140,16 @@ impl Tally {
                 self.found.push(problem.clone());
             }
         }
-        self.withdrawn += review.withdrawn.len();
+        for problem in &review.withdrawn {
+            if !self.withdrawn.contains(problem) {
+                self.withdrawn.push(problem.clone());
+            }
+        }
         self.wrong = review.wrong();
     }
 
     fn report(&self, end: GrillEnd) -> GrillReport {
-        GrillReport { reviewer: self.reviewer.clone(), model: self.model.clone(), rounds: self.rounds, found: self.found.clone(), withdrawn: self.withdrawn, unread: self.unread.clone(), end }
+        GrillReport { reviewer: self.reviewer.clone(), model: self.model.clone(), rounds: self.rounds, found: self.found.clone(), withdrawn: self.withdrawn.len(), unread: self.unread.clone(), end }
     }
 
     /// Why the planner has to look at it: `wrong` stands and nobody said what to do about it.
@@ -274,6 +280,7 @@ impl Delegator {
             }
             if let Some(words) = take_said(said) {
                 match self.send_back(req, signals, built, "your message", person_prompt(&built.prompt, &built.steps, &words)).await {
+                    Fixed::Done if split_patch(&built.patch).is_empty() => return Grilled::NothingLeft((tally.rounds > 0).then(|| tally.report(GrillEnd::TakenBack))),
                     Fixed::Done => continue,
                     Fixed::Stopped => return Grilled::Stopped,
                     Fixed::Failed(why) => return handed_over(&tally, format!("the builder could not go on with the person's message: {why}")),
@@ -598,7 +605,7 @@ impl Delegator {
                 Some(current) => current,
                 None => {
                     let first_words = review_prompt(work, round, &tally.found, "");
-                    match self.seat_reviewer(req, signals, &out, built, &first_words) {
+                    match self.seat_reviewer(req, signals, &out, built, &first_words, tally.replaced) {
                         Ok(new) => new,
                         Err(none) => return Look::Nobody(if why.is_empty() { none } else { why }),
                     }
@@ -653,6 +660,7 @@ impl Delegator {
                 }
             }
             self.release(current).await;
+            tally.replaced += 1;
             if failed >= MAX_FAILED_REVIEWERS {
                 return Look::Nobody(why);
             }
@@ -661,8 +669,9 @@ impl Delegator {
 
     /// Take a reviewer for `built`: on another provider when one can serve, else another model of
     /// the builder's, else the builder's own model afresh. Reviewing is never below the tier that
-    /// writes code, and what bars a provider from the work bars it here too.
-    fn seat_reviewer(&self, req: &DelegateRequest, signals: &BriefSignals, excluded: &HashSet<(ProviderId, String)>, built: &Built, prompt: &str) -> Result<Reviewer<'_>, String> {
+    /// writes code, and what bars a provider from the work bars it here too. `replaced` others
+    /// failed at it before: a paid provider may be kept from taking over.
+    fn seat_reviewer(&self, req: &DelegateRequest, signals: &BriefSignals, excluded: &HashSet<(ProviderId, String)>, built: &Built, prompt: &str, replaced: u32) -> Result<Reviewer<'_>, String> {
         let screen = self.policy.screen(&self.worktrees.repo(), prompt, &req.brief);
         if screen.permitted.is_empty() {
             return Err(format!("{NOBODY}{}", screen.refusal));
@@ -679,7 +688,7 @@ impl Delegator {
         let part = Part { title: format!("grilling {}", built.name()), attempt: 1, took_over: None, asked: req.asked.clone() };
         let mut none = String::new();
         for left_out in [its_provider, its_model, HashSet::new()] {
-            match self.reserve(&signals, &barred.union(&left_out).cloned().collect(), prompt.len() + built.patch.len(), &id, 0, &part) {
+            match self.reserve(&signals, &barred.union(&left_out).cloned().collect(), prompt.len() + built.patch.len(), &id, replaced, &part) {
                 Ok(spec) => return Ok(Reviewer { seat: Reservation::new(self, &id), id, spec, tools: 0 }),
                 Err(e) => none = format!("{NOBODY}{e}"),
             }
