@@ -56,7 +56,7 @@ const FOOD: [&str; 26] = [
     "sausage", "sausages", "oven", "kitchen", "vegetables", "meat",
 ];
 /// What says no to what comes after it.
-const NOT: [&str; 15] = ["shouldn't", "doesn't", "doesnt", "don't", "dont", "never", "not", "wouldn't", "avoid", "skip", "stop", "off", "jangan", "tidak", "gak"];
+const NOT: [&str; 16] = ["disable", "shouldn't", "doesn't", "doesnt", "don't", "dont", "never", "not", "wouldn't", "avoid", "skip", "stop", "off", "jangan", "tidak", "gak"];
 /// What may stand between a "no" and what it refuses ("don't [start a] swarm", "no [need to]
 /// grill this", "no swarm [or] grilling").
 const BRIDGES: [&str; 59] = [
@@ -132,32 +132,33 @@ impl TeamAsk {
     fn read_sentence(&mut self, sentence: &Sentence, food: bool) {
         let mut words = paused(&sentence.words.iter().flat_map(|w| apart(w)).collect::<Vec<_>>());
         suggested(&mut words);
-        let about = (sentence.asked && words.first().is_some_and(|w| ASKS_ABOUT.contains(w))) || words.first() == Some(&"why");
+        let asks = words.first().is_some_and(|w| ASKS_ABOUT.contains(w));
+        let question = if words.first() == Some(&"why") || (sentence.asked && asks) { words.iter().position(|w| *w == ",").unwrap_or(words.len()) } else { 0 };
         let mut team = false;
-        for at in 0..words.len() {
-            if !about && refuses(&words, at, &ORCHESTRATE) {
+        for at in question..words.len() {
+            if refuses(&words, at, &ORCHESTRATE) {
                 self.orchestrate = Some(false);
-            } else if !about && (wants(&words, at, &ORCHESTRATE) || by_way_of(&words, at, &ORCHESTRATE) || demands(&words, at, &ORCHESTRATE)) {
+            } else if wants(&words, at, &ORCHESTRATE) || by_way_of(&words, at, &ORCHESTRATE) || demands(&words, at, &ORCHESTRATE) {
                 self.orchestrate = Some(true);
                 team = true;
             }
-            if !about && refuses(&words, at, &AGENTS) {
+            if refuses(&words, at, &AGENTS) {
                 if self.agents != Some(true) || !only_limits(&words, at) {
                     self.agents = Some(false);
                 }
-            } else if !about && wants_agents(&words, at) && no_before(&words, at, &AGENTS).is_none() {
+            } else if wants_agents(&words, at) && no_before(&words, at, &AGENTS).is_none() {
                 self.agents = Some(true);
                 team = true;
             }
-            if !about && refuses(&words, at, &SWARM) {
+            if refuses(&words, at, &SWARM) {
                 self.swarm = Some(false);
-            } else if !about && (wants_swarm(&words, at) || demands(&words, at, &SWARM)) {
+            } else if wants_swarm(&words, at) || demands(&words, at, &SWARM) {
                 self.swarm = Some(true);
                 team = true;
             }
-            if !about && refuses(&words, at, &GRILL) {
+            if refuses(&words, at, &GRILL) {
                 self.grill = Some(false);
-            } else if !about && (wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (team && joined(&words, at))) {
+            } else if wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (team && joined(&words, at)) {
                 self.grill = Some(true);
             }
         }
@@ -254,19 +255,21 @@ fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
 /// words that ask are taken off, and what is left is the instruction. "Don't we need a swarm?" is
 /// said as "we need a swarm".
 fn suggested(words: &mut Vec<&str>) {
-    let from = words.iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
-    let leads = words[from..].iter().take_while(|w| LEADS.contains(w)).count();
-    let at = from + leads;
-    let asks = match &words[at..] {
-        ["why", "don't" | "dont", "we" | "you" | "i", ..] => 3,
-        ["why", "not", ..] => 2,
-        ["shouldn't" | "can't" | "couldn't" | "won't", "we" | "you", ..] => 2,
-        ["don't" | "dont", "we" | "you", "need" | "want" | "think", ..] => 1,
-        _ => return,
-    };
-    words.drain(at..at + asks);
-    if words.get(at..at + 3).is_some_and(|next| matches!(next, ["we" | "you", "need" | "want", "to"])) {
-        words.drain(at..at + 3);
+    let mut from = 0;
+    while from < words.len() {
+        let at = from + words[from..].iter().take_while(|w| LEADS.contains(w)).count();
+        let asks = match &words[at..] {
+            ["why", "don't" | "dont", "we" | "you" | "i", ..] => 3,
+            ["why", "not", ..] => 2,
+            ["shouldn't" | "can't" | "couldn't" | "won't", "we" | "you" | "i", ..] => 2,
+            ["don't" | "dont", "we" | "you" | "i", "need" | "want" | "think", ..] => 1,
+            _ => 0,
+        };
+        words.drain(at..at + asks);
+        if asks > 0 && matches!(&words[at..], ["we" | "you" | "i", "need" | "want", "to", ..]) {
+            words.drain(at..at + 3);
+        }
+        from = words[at..].iter().position(|w| *w == ",").map_or(words.len(), |cut| at + cut + 1);
     }
 }
 
@@ -611,6 +614,11 @@ fn wants_agents(words: &[&str], at: usize) -> bool {
         "agents" if before == Some("sub") => true,
         "agents" if before == Some("use") => ends(words, at) && starts(words, at - 1),
         "agents" => before.is_some_and(|b| COUNTS.contains(&b) || ROLES.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1)),
+        "workers" => {
+            let counted = before.is_some_and(|b| COUNTS.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1));
+            let of_a_tool = words.iter().any(|w| ["jest", "vitest", "pytest", "playwright", "sidekiq", "celery", "gunicorn", "uvicorn", "puma", "nginx", "webpack", "pool", "queue", "server", "tests", "threads"].contains(w));
+            counted && at > 1 && words[at - 2] == "use" && starts(words, at - 2) && ends(words, at) && !of_a_tool
+        }
         "agent" => before.is_some_and(|b| one(b) || ROLES.contains(&b)),
         _ => false,
     }
@@ -673,7 +681,7 @@ fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
     if !(stops || step || anything || any_work || on_the_work(&words[at + 1..])) {
         return false;
     }
-    let ends_something = ["stop", "skip", "off", "avoid"].contains(&said);
+    let ends_something = ["disable", "stop", "skip", "off", "avoid"].contains(&said);
     if (ends_something || (words[at] == "workers" && said != "no")) && depends(words, no) && !on_the_work(&words[at + 1..]) {
         return false;
     }
@@ -843,7 +851,7 @@ mod tests {
             "rewrite the login and have it grilled",
             "I want this grilled",
             "I'd like this grilled", "I want it to be grilled", "we should grill this", "Why don't we grill this? rewrite the token refresh", "rewrite the token refresh. Why don't you grill it too?", "why don't we grill it before merging", "don't you want to grill this?", "don't we need to grill this?",
-            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
+            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "Don't we need to grill this, it touches payments?", "Why don't we grill this, it touches money", "Shouldn't we grill this, it's risky?", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
             "grill the login rewrite", "grill this repo", "Find out why the worker doesn't stop and fix it and grill it", "orchestrate and grill the entire thing", "do the whole thing with grilling", "grill it carefully",
             "I want it grilled before merge",
             "get it grilled by codex",
@@ -868,6 +876,8 @@ mod tests {
             "need an agent to do quality check of the final product. do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.",
             "use two agents for this",
             "use agents for this",
+            "use 3 workers",
+            "Port the handlers to axum, use two workers for this",
             "use 10 agents",
             "Run multiple agents on the migration",
             "have a reviewer agent look at it after",
@@ -973,6 +983,8 @@ mod tests {
             "Don't start workers to avoid the race in the queue",
             "No workers since v2, bring them back",
             "Set gunicorn to use no workers",
+            "Speed up vitest: use 4 workers",
+            "Use 4 workers in the pool",
             "When the limit is hit, don't start workers",
             "For the free plan, don't start workers",
             "After this many retries, don't start workers",
@@ -990,7 +1002,7 @@ mod tests {
     fn refusing_grilling_counts() {
         for no in [
             "no grilling", "swarm this, no grilling", "rename the field everywhere, don't grill it", "do not grill this", "when the build is green, don't grill it", "On the settings page, add a toggle, no grilling", "In src/login.rs, rename usr to user, don't grill it",
-            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "can you not grill this?", "can we skip grilling?", "why don't we skip grilling", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
+            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "can you not grill this?", "can we skip grilling?", "why don't we skip grilling", "disable grilling for this", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
             "If the change is small, skip grilling", "swarm this without grilling", "skip the grilling", "orchestrate this but no grill please",
             "I don't want you to grill this",
             "fix the login no grilling",
@@ -1240,7 +1252,7 @@ mod tests {
             "swarm test every crate",
             "swarm the handlers",
             "swarm this by crate",
-            "swarm this repo", "Rename usr to user everywhere. Why don't we swarm this?", "don't we need a swarm for this?", "why not use a swarm", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
+            "swarm this repo", "Rename usr to user everywhere. Why don't we swarm this?", "don't we need a swarm for this?", "why not use a swarm", "why not use a swarm, there are 40 files", "don't we need a swarm for this because it's huge?", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
             "spin up a swarm", "Port every handler, spin up a swarm for it", "kick off a swarm for this", "create a swarm to port the handlers", "make it a swarm", "have a swarm do this", "swarm mode: port the handlers", "swarm these 40 files",
             "swarm the 12 packages",
             "swarm the codebase",
@@ -1313,7 +1325,8 @@ mod tests {
             ("use subagents", |a| a.agents),
         ];
         let wishes = ["I want to ", "I'd like to ", "I would like to ", "we want to ", "I need to ", "We need to ", "I think we should ", "we should ", "you can ", "feel free to ", "Fix the login. I want to ", "Port the handlers, I'd like to ", "for this one ", "at the end "].map(String::from);
-        let openings: Vec<String> = wishes.into_iter().chain(openings(&[", ", " and ", ". ", ", then ", " and then ", " and also ", " and please ", " - ", ", so ", ", but "])).collect();
+        let suggests = ["Why don't we ", "why don't you ", "why not ", "Shouldn't we ", "don't we need to ", "don't you want to ", "Fix the login. Why don't we ", "Fix the login, don't we need to ", "why is the login slow, find out and fix it, ", "why does it crash on safari, fix it and ", "Why is the build failing - fix it, "].map(String::from);
+        let openings: Vec<String> = suggests.into_iter().chain(wishes).chain(openings(&[", ", " and ", ". ", ", then ", " and then ", " and also ", " and please ", " - ", ", so ", ", but "])).collect();
         let lost = misread(&openings, &requests, &[AFTER.as_slice(), &[" and tell me what changed", " carefully", " everywhere", " today"]].concat(), true);
         assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
     }
@@ -1378,6 +1391,7 @@ mod tests {
             assert_eq!(TeamAsk::read(wish).grill, Some(false), "{wish:?}");
         }
         let mut openings: Vec<String> = openings(&[", ", " and ", ". ", " - ", ", but ", ", and ", " but "]).collect();
+        openings.extend(["why is the login slow, find out and fix it, ", "why don't we cache this, ", "why not cache this in redis, ", "where is the leak, fix it and ", "Why is the build failing - fix it, "].map(String::from));
         openings.extend(["For something this small, ", "For cost reasons, ", "On second thought, ", "In the interest of time, ", "With limited usage left, ", "For this one, "].map(String::from));
         let lost = misread(&openings, &refusals, &[AFTER.as_slice(), &[" for this", " here", " this time", " now"]].concat(), false);
         assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
