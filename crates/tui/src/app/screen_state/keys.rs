@@ -127,7 +127,7 @@ impl App {
                     self.mode = self.mode.next();
                     vec![Action::Mode(self.mode)]
                 }
-                UserAction::Quit => vec![Action::Quit],
+                UserAction::Quit => self.quit(),
             };
         }
         if let Some(vim) = self.vim.as_mut() {
@@ -163,7 +163,7 @@ impl App {
             KeyCode::Esc => {}
             KeyCode::Char('d') if ctrl(&k) => {
                 if self.editor.is_empty() && !busy {
-                    return vec![Action::Quit];
+                    return self.quit();
                 }
                 self.editor.delete();
                 self.edited();
@@ -285,10 +285,20 @@ impl App {
             return Vec::new();
         }
         if self.last_ctrl_c.is_some_and(|t| now.duration_since(t) < INTERRUPT_WINDOW) {
-            return vec![Action::Quit];
+            return self.quit();
         }
         self.last_ctrl_c = Some(now);
         self.notice = Some(("Press Ctrl-C again to exit".into(), now));
         Vec::new()
+    }
+
+    /// Quit. A turn that has just ended is noted first, or the next start would take it for one cut
+    /// short and run it again; asked twice, quit at once.
+    fn quit(&mut self) -> Vec<Action> {
+        if self.ending && !self.quit_after_turn {
+            self.quit_after_turn = true;
+            return Vec::new();
+        }
+        vec![Action::Quit]
     }
 }
