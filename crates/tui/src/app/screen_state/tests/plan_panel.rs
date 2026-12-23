@@ -23,7 +23,7 @@ impl kael_session::application::ports::PlanStore for Nowhere {
         Ok(None)
     }
 
-    fn copy_turns(&self, _: &str, _: &str, _: Option<u64>) -> std::io::Result<()> {
+    fn copy_turns(&self, _: &str, _: &str, _: u64) -> std::io::Result<()> {
         Ok(())
     }
 }

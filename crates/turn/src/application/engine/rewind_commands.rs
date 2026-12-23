@@ -195,7 +195,7 @@ impl Engine {
             plan.for_another_conversation()
         });
         let conversation = self.conversation_key();
-        self.fork_into(forked, name, PlanFromThere { plan, conversation, until_ms: None })
+        self.fork_into(forked, name, PlanFromThere { plan, conversation })
     }
 
     /// Saves this conversation, then carries on in `forked` as a new session named `name`, with

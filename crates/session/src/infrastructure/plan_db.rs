@@ -194,7 +194,7 @@ impl PlanStore for DbPlans {
         let mut conn = session_db::open(&self.state_dir)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
         let Some(now) = get(&tx, conversation)? else { return Ok(()) };
-        let before = found(&tx, conversation, i64::MAX)?;
+        let before = found(&tx, conversation, at(asked_ms))?;
         let body = render(&now)?;
         if before.as_ref() == Some(&body) || (before.is_none() && now.is_empty()) {
             return Ok(());
@@ -211,15 +211,21 @@ impl PlanStore for DbPlans {
         found(&session_db::open(&self.state_dir)?, conversation, at(asked_ms))?.as_deref().map(parse).transpose()
     }
 
-    fn copy_turns(&self, conversation: &str, copy: &str, until_ms: Option<u64>) -> std::io::Result<()> {
-        session_db::open(&self.state_dir)?
+    /// A copy that remembers a plan has one too, if an empty one: with it goes what is remembered.
+    fn copy_turns(&self, conversation: &str, copy: &str, last_ms: u64) -> std::io::Result<()> {
+        let mut conn = session_db::open(&self.state_dir)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+        let copied = tx
             .execute(
                 "INSERT OR REPLACE INTO plan_turns (conversation, asked_ms, body)
-                 SELECT ?2, asked_ms, body FROM plan_turns WHERE conversation = ?1 AND asked_ms < ?3",
-                params![conversation, copy, until_ms.map_or(i64::MAX, at)],
+                 SELECT ?2, asked_ms, body FROM plan_turns WHERE conversation = ?1 AND asked_ms <= ?3",
+                params![conversation, copy, at(last_ms)],
             )
-            .map(|_| ())
-            .map_err(std::io::Error::other)
+            .map_err(std::io::Error::other)?;
+        if copied > 0 && get(&tx, copy)?.is_none() {
+            put(&tx, copy, &WorkPlan::default())?;
+        }
+        tx.commit().map_err(std::io::Error::other)
     }
 }
 
@@ -298,8 +304,9 @@ mod tests {
         plans.note_turn("c", 30).unwrap();
         let steps = |c: &str, ms| plans.at_turn(c, ms).unwrap().map(|p| p.steps.len());
         assert_eq!([1, 9, 10, 25, 30, 99].map(|ms| steps("c", ms)), [None, None, Some(1), Some(1), Some(0), Some(0)]);
-        plans.copy_turns("c", "copy", Some(30)).unwrap();
-        plans.copy_turns("c", "all", None).unwrap();
+        plans.copy_turns("c", "copy", 29).unwrap();
+        plans.copy_turns("c", "all", 30).unwrap();
+        assert_eq!(plans.load("copy").unwrap(), Some(WorkPlan::default()), "its own is there to be deleted with");
         assert_eq!((steps("copy", 99), steps("all", 99), steps("other", 99)), (Some(1), Some(0), None));
     }
 }
