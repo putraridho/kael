@@ -4,9 +4,10 @@ use crate::domain::read_command::Reads;
 
 /// Whether every command of a `sed` script prints, drops or replaces lines: `10,40p`, `$p`,
 /// `/from/,/to/p`, `/^#/d`, `20q`, `s/a/b/g`, several with `;`. Its commands that write a file or run
-/// something (`w`, `e`, and both as flags of `s`) are not among them.
+/// something (`w`, `e`, and both as flags of `s`) are not among them. Nor is a pattern with `[`,
+/// inside which a separator is text, so that the commands would be other ones than they look.
 pub(super) fn sed_prints(script: &str) -> bool {
-    !script.contains('\n') && script.split(';').all(sed_command)
+    !script.contains(['\n', '[']) && script.split(';').all(sed_command)
 }
 
 /// One command: at most two addresses, `!`, and a letter. A `;` or a separator inside a pattern
@@ -51,7 +52,12 @@ const AWK_NAMES: &[&str] = &["NR", "NF", "FNR", "FS", "OFS", "ORS", "RS", "BEGIN
 
 /// What an `awk` program does. It can only write or run something with `>`, `|`, `getline` or a
 /// call, so all four are looked for, in strings and patterns too when the two cannot be told apart.
+/// Comments, and backslashes that could stand before a quote, would hide where a string ends.
 pub(super) fn awk_reads(program: &str) -> Reads {
+    let escapes = program.split('\\').skip(1).all(|after| after.starts_with(['n', 't', '.']));
+    if program.contains(['#', '\n', '\r']) || !escapes {
+        return Reads::Not;
+    }
     // Without a `/` there is no pattern a quote could stand in, so strings are strings.
     let code = if program.contains('/') { program.to_string() } else { without_strings(program) };
     if program.contains("ENVIRON") && !program.contains("getline") && redirects(&code) == Some(false) {
@@ -60,17 +66,9 @@ pub(super) fn awk_reads(program: &str) -> Reads {
     if redirects(&code) == Some(false) && names_allowed(&code, &[]) { Reads::Here } else { Reads::Not }
 }
 
+/// `program` without the text in its strings, none of which holds a quote.
 fn without_strings(program: &str) -> String {
-    let (mut code, mut in_string, mut escaped) = (String::new(), false, false);
-    for c in program.chars() {
-        let ends = c == '"' && !escaped;
-        if !in_string {
-            code.push(if ends { ' ' } else { c });
-        }
-        in_string ^= ends;
-        escaped = in_string && c == '\\' && !escaped;
-    }
-    code
+    program.split('"').step_by(2).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether a `>` or `|` may send output somewhere. Before the first `{` nothing is printed, so

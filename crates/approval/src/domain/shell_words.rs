@@ -52,8 +52,8 @@ pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
 
 /// [`split_chain`] for a command that is judged once and saves no rule. It also takes what is
 /// plain text to the shell although it looks like more: `#` comments, blank lines, braces that
-/// hold one word or none (`stash@{0}`, `{}`), and a `$` before the end of a word or of its quotes
-/// (`"foo$"`).
+/// hold one word or none (`stash@{0}`, `{}`), a `$` before the end of a word or of its quotes
+/// (`"foo$"`), and `$?`, which is a number.
 pub(super) fn split_script(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
     split(command, true)
 }
@@ -100,6 +100,11 @@ fn split(command: &str, script: bool) -> Result<Vec<Vec<Word>>, Refusal> {
                     i += 1;
                 }
             }
+            '$' if script && at(i + 1) == Some('?') => {
+                word.text.push_str("$?");
+                in_word = true;
+                i += 1;
+            }
             '{' if script => {
                 let inner = chars[i + 1..].iter().take_while(|n| n.is_ascii_alphanumeric() || matches!(n, '-' | '_')).count();
                 if at(i + 1 + inner) != Some('}') {
@@ -131,7 +136,7 @@ fn split(command: &str, script: bool) -> Result<Vec<Vec<Word>>, Refusal> {
                     match at(i) {
                         None => return Err(BAD),
                         Some('"') => break,
-                        Some('$') if script && matches!(at(i + 1), Some('"' | ' ' | '|')) => word.text.push('$'),
+                        Some('$') if script && matches!(at(i + 1), Some('"' | ' ' | '|' | '?')) => word.text.push('$'),
                         Some('\\') if at(i + 1).is_some_and(|n| matches!(n, '$' | '`' | '"' | '\\')) => {
                             i += 1;
                             word.text.push(chars[i]);

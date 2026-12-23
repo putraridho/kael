@@ -47,7 +47,7 @@ const HARMLESS_ENV: &[(&str, &[&str])] = &[
 ];
 
 fn is_harmless_env(word: &Word) -> bool {
-    let Some((name, value)) = word.text.split_once('=') else { return false };
+    let Some((name, value)) = word.text.split_once('=').filter(|_| !word.quoted) else { return false };
     HARMLESS_ENV.iter().any(|(n, values)| *n == name && (values.is_empty() || values.contains(&value)))
 }
 
@@ -64,14 +64,14 @@ fn simple(segment: &[Word]) -> Option<Simple<'_>> {
 
 /// Programs that only print, whatever flags and files they are given.
 const PRINTS: &[&str] = &[
-    "ls", "cat", "tac", "rev", "head", "tail", "grep", "egrep", "fgrep", "kael-grep", "jev-grep", "wc", "nl", "cut", "tr", "column", "comm", "paste", "od", "hexdump", "strings",
+    "ls", "cat", "tac", "rev", "head", "tail", "grep", "egrep", "fgrep", "kael-grep", "jev-grep", "wc", "nl", "cut", "tr", "column", "comm", "paste", "od", "hexdump",
     "stat", "du", "df", "diff", "cmp", "md5sum", "sha1sum", "sha256sum", "sha512sum", "shasum", "b3sum", "cksum", "basename", "dirname", "realpath", "readlink", "pwd", "echo",
     "which", "type", "whoami", "id", "uname", "nproc", "seq", "sleep", "true", "false", "jq",
 ];
 
 /// The ones a `find -exec` or `xargs` may run on the files it is given.
 const PRINTS_FILES: &[&str] = &[
-    "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "nl", "ls", "stat", "du", "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "echo", "strings",
+    "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "nl", "ls", "stat", "du", "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "echo",
 ];
 
 fn command_reads((name, args): Simple, project: &Path) -> Reads {
@@ -79,6 +79,9 @@ fn command_reads((name, args): Simple, project: &Path) -> Reads {
     let here = |yes: bool| if yes { Reads::Here } else { Reads::Not };
     let known = |flags: &Flags| here(flags.parse(args).is_some());
     let mut pattern = None;
+    if args.iter().any(|word| word.glob) && !takes_wildcards(name, args) {
+        return Reads::Not;
+    }
     let does = match name {
         _ if asks_version(flags::VERSIONS, name, &texts) => Reads::Here,
         _ if asks_version(flags::TOOLCHAINS, name, &texts) => Reads::Elsewhere,
@@ -87,10 +90,11 @@ fn command_reads((name, args): Simple, project: &Path) -> Reads {
             Reads::Here
         }
         "tail" => here(!texts.iter().any(|arg| follows(arg))),
-        "wc" | "du" if texts.iter().any(|arg| arg.starts_with("--files0")) => Reads::Elsewhere,
+        "wc" | "du" if texts.iter().any(|arg| arg.starts_with("--f")) => Reads::Elsewhere,
+        _ if name.ends_with("sum") && texts.iter().any(|arg| arg.starts_with("--c") || arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')) => Reads::Elsewhere,
         "jq" if texts.iter().any(|arg| jq_looks_away(arg)) => Reads::Elsewhere,
         _ if PRINTS.contains(&name) => Reads::Here,
-        "printf" => here(!evaluates(&texts) && !texts.first().is_some_and(|arg| arg.starts_with('-'))),
+        "printf" => here(!evaluates(&texts) && !texts.first().is_some_and(|format| format.starts_with('-') || sets_a_variable(format))),
         "test" => here(!evaluates(&texts)),
         "[" => here(texts.last() == Some(&"]") && !evaluates(&texts)),
         "cd" => here(args.len() == 1 && !args[0].glob && !texts[0].starts_with('-')),
@@ -110,7 +114,7 @@ fn command_reads((name, args): Simple, project: &Path) -> Reads {
         "sort" => known(&flags::SORT),
         "tree" => known(&flags::TREE),
         "file" => known(&flags::FILE),
-        "uniq" => here(flags::UNIQ.parse(args).is_some_and(|parsed| parsed.operands.len() <= 1) && !args.iter().any(|word| word.glob)),
+        "uniq" => here(flags::UNIQ.parse(args).is_some_and(|parsed| parsed.operands.len() <= 1)),
         "find" => find_reads(args, project),
         "xargs" => xargs_reads(args, project),
         "sed" => {
@@ -130,6 +134,21 @@ fn command_reads((name, args): Simple, project: &Path) -> Reads {
     does.max(places(args, pattern, project))
 }
 
+/// Whether file names may take the place of a word: not where one more word changes what the
+/// command does, as after `git config`, `test` or `uniq`.
+fn takes_wildcards(name: &str, args: &[Word]) -> bool {
+    match name {
+        "git" => git_command(args).is_some_and(|(command, _)| matches!(command, "diff" | "log" | "show" | "blame" | "ls-files" | "grep" | "status" | "check-ignore")),
+        "find" | "rg" | "fd" | "fdfind" | "sort" | "tree" | "file" | "sed" | "awk" | "gawk" | "mawk" => true,
+        _ => PRINTS.contains(&name),
+    }
+}
+
+/// Bash's `printf %n` stores a number in the variable that an argument names, `PATH` too.
+fn sets_a_variable(format: &str) -> bool {
+    format.split('%').skip(1).any(|rest| rest.trim_start_matches(|c| " #+-'.*0123456789hlLqjzt".contains(c)).starts_with('n'))
+}
+
 fn asks_version(programs: &[(&str, &[&str])], name: &str, args: &[&str]) -> bool {
     matches!(args, [flag] if programs.iter().any(|(program, flags)| *program == name && flags.contains(flag)))
 }
@@ -145,15 +164,18 @@ fn evaluates(args: &[&str]) -> bool {
     args.iter().any(|arg| arg.contains(['$', '`']) || matches!(*arg, "-v" | "-R"))
 }
 
-/// Whether a `jq` program names the environment or another file: these words, unless they are the
-/// name of a field (`.env`).
+/// Whether an argument of `jq` is its program and names the environment or another file (these
+/// words, unless they are the name of a field, `.env`), or is a flag that reads the program from one.
 fn jq_looks_away(program: &str) -> bool {
+    if program.starts_with("--fr") || program.starts_with("--ru") || program.starts_with('-') && !program.starts_with("--") && program.contains(['f', 'L']) {
+        return true;
+    }
     let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
     ["env", "ENV", "import", "include"].iter().any(|word| {
         program.match_indices(word).any(|(at, _)| {
             let before = program[..at].chars().next_back();
             let after = program[at + word.len()..].chars().next();
-            !before.is_some_and(|c| is_name(c) || c == '.' || c == '-') && !after.is_some_and(is_name)
+            !before.is_some_and(|c| is_name(c) || c == '.') && !after.is_some_and(is_name)
         })
     })
 }
@@ -165,7 +187,8 @@ fn git_command(args: &[Word]) -> Option<(&str, &[Word])> {
         let texts: Vec<&str> = args.iter().take(2).map(|w| w.text.as_str()).collect();
         args = match texts[..] {
             ["--no-pager" | "-P" | "--no-optional-locks" | "--literal-pathspecs", ..] => &args[1..],
-            ["-C", _] | ["-c", "core.pager=cat" | "color.ui=never" | "color.ui=false" | "color.ui=always"] => &args[2..],
+            ["-C", _] if !args[1].glob => &args[2..],
+            ["-c", "core.pager=cat" | "color.ui=never" | "color.ui=false" | "color.ui=always"] => &args[2..],
             _ => break,
         };
     }
@@ -179,21 +202,31 @@ fn git_reads(args: &[Word]) -> Reads {
     let Some(parsed) = known.parse(rest) else { return Reads::Not };
     let operands = parsed.texts();
     let here = |yes: bool| if yes { Reads::Here } else { Reads::Not };
+    // Printing a commit's signature runs the program that checks it.
+    if rest.iter().any(|word| word.text.contains("%G") || word.text.contains("%(signature")) {
+        return Reads::Not;
+    }
+    // A repository can be larger than the project: these start at its top.
+    if operands.iter().any(|path| path.starts_with(":/") || path.starts_with(":(")) {
+        return Reads::Elsewhere;
+    }
+    // The command has to come first: `git stash -m list` stashes.
+    let first = rest.first().map(|word| word.text.as_str());
     match command {
         // Without one of these an operand is the name of a new branch or tag.
         "branch" | "tag" => here(operands.is_empty() || parsed.has(&["list", "l", "merged", "no-merged", "contains", "no-contains", "points-at"])),
         "reflog" => here(!matches!(operands.first(), Some(&("delete" | "expire" | "drop" | "write")))),
-        "stash" => here(matches!(operands.first(), Some(&("list" | "show")))),
-        "worktree" => here(operands == ["list"]),
-        "submodule" => here(matches!(operands.first(), None | Some(&"status"))),
+        "stash" => here(matches!(first, Some("list" | "show"))),
+        "worktree" => here(first == Some("list") && operands.len() == 1),
+        "submodule" => here(matches!(first, None | Some("status"))),
         "symbolic-ref" => here(operands.len() == 1),
         "remote" => match operands[..] {
             [] | ["get-url", _] => Reads::Here,
             ["show", ..] => Reads::Elsewhere,
             _ => Reads::Not,
         },
-        // A setting's name alone is read, with a value it is set.
-        "config" if operands.len() == 1 || parsed.has(&["get", "get-all", "get-regexp", "get-urlmatch", "list", "l"]) || matches!(operands.first(), Some(&("get" | "list"))) => Reads::Elsewhere,
+        // A setting's name alone is read, with a value it is set; `edit` and the like have no dot.
+        "config" if operands.len() == 1 && operands[0].contains('.') || parsed.has(&["get", "get-all", "get-regexp", "get-urlmatch", "list", "l"]) || matches!(operands.first(), Some(&("get" | "list"))) => Reads::Elsewhere,
         "config" => Reads::Not,
         // Another address may name a program to run (`ext::`, a repository on this disk).
         "ls-remote" if operands.iter().all(|remote| !remote.contains("::") && !remote.starts_with(['.', '/'])) => Reads::Elsewhere,
@@ -212,7 +245,8 @@ fn find_reads(args: &[Word], project: &Path) -> Reads {
             return Reads::Not;
         }
         if word.text == "-exec" {
-            let Some(end) = after.iter().position(|word| matches!(word.text.as_str(), ";" | "+")) else { return Reads::Not };
+            let ends = |at: &usize| after[*at].text == ";" || after[*at].text == "+" && *at > 0 && after[*at - 1].text == "{}";
+            let Some(end) = (0..after.len()).find(ends) else { return Reads::Not };
             does = does.max(given_files(&after[..end], "{}", project));
             rest = &after[end + 1..];
         } else if word.text.starts_with('-') && !flags::FIND.contains(&word.text.as_str()) {
@@ -257,10 +291,9 @@ fn given_files(command: &[Word], placeholder: &str, project: &Path) -> Reads {
 /// what `xargs` is given is inside the project. `printf` could spell any path.
 fn lists_files(commands: &[Simple]) -> bool {
     let filters = |(name, args): &Simple| {
-        let Some(parsed) = flags::KEEPS_LINES.parse(args) else { return false };
         match *name {
-            "head" | "tail" | "sort" => parsed.texts().iter().all(|arg| arg.parse::<u32>().is_ok()),
-            "grep" | "egrep" | "fgrep" => parsed.operands.len() == 1,
+            "head" | "tail" | "sort" => flags::ORDERS_LINES.parse(args).is_some_and(|parsed| parsed.texts().iter().all(|arg| arg.parse::<u32>().is_ok())),
+            "grep" | "egrep" | "fgrep" => flags::GREP_LINES.parse(args).is_some_and(|parsed| parsed.operands.len() == 1),
             _ => false,
         }
     };
@@ -272,7 +305,7 @@ fn prints_file_names(name: &str, args: &[Word]) -> bool {
     match name {
         "find" => !args.iter().any(|word| matches!(word.text.as_str(), "-printf" | "-ls" | "-exec")),
         "fd" | "fdfind" => true,
-        "ls" => args.iter().all(|word| !word.text.starts_with('-') || word.text[1..].chars().all(|c| "1aAtrSd".contains(c))),
+        "ls" => args.iter().all(|word| !word.text.starts_with('-') || word.text[1..].chars().all(|c| "1AtrSd".contains(c))),
         "rg" => with(&flags::RG, &["files", "l", "files-with-matches"], &["json", "stats", "type-list", "passthru", "c", "count", "count-matches", "vimgrep"]),
         "grep" | "egrep" | "fgrep" => with(&flags::GREP, &["l", "files-with-matches"], &["c", "count"]),
         "git" => match git_command(args) {
@@ -299,14 +332,11 @@ fn git_in_a_subfolder(commands: &[Simple], project: &Path) -> bool {
 /// The `sed` script that is an operand, and what all its scripts do.
 fn sed_reads(args: &[Word]) -> (Option<&Word>, Reads) {
     let Some(parsed) = flags::SED.parse(args) else { return (None, Reads::Not) };
-    let given: Vec<&str> = args.windows(2).filter(|pair| pair[0].text.starts_with('-') && !pair[0].text.starts_with("--") && pair[0].text.ends_with('e')).map(|pair| pair[1].text.as_str()).collect();
+    let given: Vec<&str> = parsed.values.iter().map(|(_, script)| script.as_str()).collect();
     let scripts = parsed.flags.iter().filter(|flag| matches!(flag.as_str(), "e" | "expression")).count();
-    if scripts != given.len() {
-        return (None, Reads::Not);
-    }
     let (operand, all) = match parsed.operands.first() {
-        _ if scripts > 0 => (None, given),
-        Some(script) if !script.glob => (Some(*script), vec![script.text.as_str()]),
+        _ if scripts > 0 && scripts == given.len() => (None, given),
+        Some(script) if scripts == 0 && !script.glob => (Some(*script), vec![script.text.as_str()]),
         _ => return (None, Reads::Not),
     };
     (operand, if all.iter().all(|script| scripts::sed_prints(script)) { Reads::Here } else { Reads::Not })
@@ -314,11 +344,13 @@ fn sed_reads(args: &[Word]) -> (Option<&Word>, Reads) {
 
 /// A command that asks a registry, a service or this machine for something.
 fn service_reads(name: &str, args: &[Word]) -> Reads {
+    let first = args.first().map(|word| word.text.as_str());
     let asks = flags::SERVICES.iter().filter(|(program, ..)| *program == name).any(|(_, commands, known)| {
         let words = |command: &str| command.split(' ').count();
         let command = commands.iter().find(|command| args.len() >= words(command) && command.split(' ').zip(args).all(|(word, arg)| word == arg.text));
-        // A package can also be named by an address, which npm fetches with git.
-        let plain = |parsed: Parsed| name != "npm" || !parsed.texts().iter().any(|package| package.contains(':') || package.starts_with(['.', '/']));
+        // A package can also be named by an address, which npm fetches with git: `a/b` is on GitHub.
+        let registered = |package: &str| !package.contains(':') && !package.strip_prefix('@').and_then(|scoped| scoped.split_once('/')).map_or(package, |(_, name)| name).contains('/');
+        let plain = |parsed: Parsed| name != "npm" || !parsed.operands.is_empty() && parsed.texts().iter().all(|package| registered(package)) || parsed.operands.is_empty() && first != Some("view");
         command.is_some_and(|command| known.parse(&args[words(command)..]).is_some_and(plain))
     });
     if asks { Reads::Elsewhere } else { Reads::Not }
@@ -384,7 +416,7 @@ mod tests {
             "git log -n 5 --format='%h %s' -- src", "git log --since '2 weeks ago' --author=me", "git diff --stat main...HEAD", "git diff --name-only | xargs grep -l x", "git blame -L 10,20 a.rs", "git ls-files '*.rs' | head",
             "# look around\nls\n\n# and here\ngit status", "ls # list", "grep -rn \"foo$\" src", "find . -type f | xargs -I{} cat {}", "find . -name '*.rs' -exec grep -l x {} +", "find . -exec wc -l {} \\;",
             "tac a", "comm -12 a b", "od -c a", "seq 3", "nproc", "date -Iseconds", "jq '.include' tsconfig.json", "jq '.imports' package.json", "jq '.environment' a.json", "grep x a /dev/null", "cat /dev/null",
-            "rg -n -A 3 '/api' src", "rg -tpy -g '!x' foo", "make --version", "/usr/bin/git status", "echo '---'; ls",
+            "rg -n -A 3 '/api' src", "rg -tpy -g '!x' foo", "make --version", "git shortlog -sn", "echo \"exit: $?\"", "ls src; echo $?", "awk '{printf \"%s\\n\", $1}' a", "printf '%d %-5s%%\\n' 1 a", "sed -ne '1,5p' a", "find . -name '*.rs' -exec wc -l {} \\; -print", "/usr/bin/git status", "echo '---'; ls",
         ]);
     }
 
@@ -399,7 +431,7 @@ mod tests {
             "find . | head -5 names | xargs cat", "cat .*/secret.txt", "jq --from-file /etc/hostname a", "jq -n 'import \"creds\" as $d {search:\"/x\"}; $d'",
             "cd nested && git status", "git -C nested diff", "cargo --version", "go version", "rg -g x --regexp=a /etc/passwd", "grep -- '-*' /home/u/.ssh/id_rsa", "grep --exclude-from /etc/hostname x a", "printf '\\057etc' | /usr/bin/xargs cat", "cd nested && /usr/bin/git status", "/usr/bin/git -C nested status",
             "git log -1 --name-only | xargs cat", "git diff --name-only -p | xargs cat", "echo x | grep -l --label=' /etc/hostname' x - | xargs cat", "ls -l | xargs cat", "printf 'x -- -l' | grep -e -l | xargs cat",
-            "find . -name hostname | grep -o '/etc/.*' | xargs cat", "find . | tail -c +5 | xargs cat", "printf 'x' | wc --files0-from=-", "git config user.email", "docker ps", "npm view react", "npm view react versions --json", "gh pr list --state open --limit 5", "gh pr view 12", "git ls-remote",
+            "find . -name hostname | grep -o '/etc/.*' | xargs cat", "find . | tail -c +5 | xargs cat", "printf 'x' | wc --files0-from=-", "git config user.email", "ls -a | xargs ls", "ls | grep -r x | xargs cat", "jq -n '0-env.TOKEN[7:]'", "jq -nf a.jq", "wc --files=list", "wc --f=list", "sha256sum -c sums", "git ls-files :/ | xargs cat", "git grep -n x :/", "npm view @a/b", "docker ps", "npm view react", "npm view react versions --json", "gh pr list --state open --limit 5", "gh pr view 12", "git ls-remote",
         ]);
     }
 
@@ -415,7 +447,9 @@ mod tests {
             "awk 'BEGIN{SYMTAB[\"AR\" \"GV\"][1]=\"/etc/hostname\"}{print}'", "awk '{print >> \"x\"}'", "awk '{print \"}\" > \"x\"}'", "awk '/\"/{print \"a\" > \"x\"}'", "awk 'BEGIN{f=\"system\"; @f(\"x\")}'", "awk 'BEGIN { while ((\"cmd\" | getline) > 0) print }'",
             "git cat-file --filters HEAD:a", "git show --textconv HEAD:a", "git diff --ext-diff", "pip list --log victim", "apt list -o Dir::Bin::dpkg=./x", "npm view git+file:evil", "npm ls --logs-dir=pwned", "pnpm list", "yarn list", "yarn -v", "java version",
             "gradle version", "rustc version", "git symbolic-ref HEAD refs/heads/x", "git config --edit", "git config --unset a.b", "git ls-files --format=/etc/passwd | xargs cat", "sed 's/a/b/e' a", "sed 's/a/b/w x' a", "sed 's/[/]/x/w y/' a", "sed '1r /etc/x' a", "sed -e p -e 'w x' a", "sed --expression='w x' a", "sed -ne 'w x' a", "sed -e'w x' a",
-            "ls \"$(rm x)\"", "ls \"$HOME\"", "{ rm x; }", "ls {a,b}", "ls {1..3}", "# x\nrm x", "ls # $(x)\nrm x", "docker logs -f x", "gh run watch 1", "git reflog -q delete x", "git config user.name x",
+            "ls \"$(rm x)\"", "ls \"$HOME\"", "{ rm x; }", "ls {a,b}", "ls {1..3}", "# x\nrm x", "ls # $(x)\nrm x", "docker logs -f x", "awk '#\"\nBEGIN{system(\"touch x\")}'", "awk '{print \"\\\"\" > \"x\"}'", "sed -n -e'1e touch x' p", "sed -e'w x' p", "sed 's/[/b/;s,],/c/w x,' a", "sed -n '/[/p;s,],/w x,' a",
+            "git stash -m list", "git stash -a -m list", "git stash -- list", "printf 'abc%n' PATH", "printf 'abc%-5n' PATH", "test *", "[ * ]", "printf *", "'LC_ALL=./x' ls", "ls | xargs -n [1t]* cat", "ls | xargs -I [1t]* cat", "git symbolic-ref refs/*",
+            "git reflog delet* HEAD@{0}", "git config user.*", "git log --format='%G?'", "find . -maxdepth 0 -exec cat + .{}/secret.txt \\;", "strings @list", "git -C * status", "npm view a/b", "npm view x@a/b", "npm view", "git config edit", "gh run watch 1", "git reflog -q delete x", "git config user.name x",
             "git log --output=x", "git diff --outp=x", "git diff --outp x", "git -c alias.x='!rm a' x", "git --exec-path=. status", "git x", "git", "git grep -O x", "git grep -nO./x a",
             "git grep --open=./x a", "git fetch", "git checkout .", "git bisect start",
             "python3 -c 'print(1)'", "python3 x.py", "cargo test", "cargo metadata", "npm test", "npm run build", "npx tsc --noEmit", "make", "make -v", "pytest -v",

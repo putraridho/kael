@@ -21,6 +21,8 @@ pub(super) struct Parsed<'a> {
     /// The flags' names, without dashes and values.
     pub flags: Vec<String>,
     pub operands: Vec<&'a Word>,
+    /// The values that were words of their own or glued to a short flag, with the flag's name.
+    pub values: Vec<(String, String)>,
 }
 
 impl Parsed<'_> {
@@ -40,7 +42,7 @@ impl Flags {
     /// this reads differently than the program does can never be a flag that was not looked at.
     /// For the same reason a wildcard may not stand where a file's name could become a flag.
     pub fn parse<'a>(&self, args: &'a [Word]) -> Option<Parsed<'a>> {
-        let mut parsed = Parsed { flags: Vec::new(), operands: Vec::new() };
+        let mut parsed = Parsed { flags: Vec::new(), operands: Vec::new(), values: Vec::new() };
         let mut args = args.iter();
         let mut flags_ended = false;
         while let Some(word) = args.next() {
@@ -54,7 +56,12 @@ impl Flags {
             } else if !dashed {
                 parsed.operands.push(word);
             } else if self.takes_next(text, &mut parsed.flags)? {
-                args.next().filter(|value| !value.glob && (!value.text.starts_with('-') || value.text == "-"))?;
+                let value = args.next().filter(|value| !value.glob && (!value.text.starts_with('-') || value.text == "-"))?;
+                parsed.values.push((parsed.flags.last()?.clone(), value.text.clone()));
+            } else if let Some(at) = text.find(|c| self.short_value.contains(c)).filter(|_| !text.starts_with("--")) {
+                parsed.values.push((parsed.flags.last()?.clone(), text[at + 1..].to_string()));
+            } else if let Some((_, value)) = text.split_once('=') {
+                parsed.values.push((parsed.flags.last()?.clone(), value.to_string()));
             }
         }
         Some(parsed)
@@ -150,9 +157,10 @@ pub(super) const FILE: Flags =
 
 pub(super) const SED: Flags = Flags { short: "nEr", short_value: "e", long: &["quiet", "silent", "regexp-extended"], long_value: &["expression"] };
 pub(super) const AWK: Flags = Flags { short: "", short_value: "Fv", ..NONE };
-pub(super) const XARGS: Flags = Flags { short: "0rt", short_value: "nPILd", long: &["null", "no-run-if-empty"], long_value: &[] };
-/// A filter in front of `xargs`: only what keeps or drops whole lines.
-pub(super) const KEEPS_LINES: Flags = Flags { short: "viEFwxPnru", ..NONE };
+pub(super) const XARGS: Flags = Flags { short: "0rt", short_value: "nPIL", long: &["null", "no-run-if-empty"], long_value: &[] };
+/// Filters in front of `xargs`: only what keeps, drops or orders whole lines.
+pub(super) const GREP_LINES: Flags = Flags { short: "viEFwxP", ..NONE };
+pub(super) const ORDERS_LINES: Flags = Flags { short: "nru", ..NONE };
 
 /// `find`'s tests and actions that change nothing.
 pub(super) const FIND: &[&str] = &[
@@ -184,7 +192,7 @@ const GIT_HISTORY: Flags = Flags {
 
 /// Git's reading commands and what each may be given.
 pub(super) const GIT: &[(&str, Flags)] = &[
-    ("diff", GIT_HISTORY), ("log", GIT_HISTORY), ("show", GIT_HISTORY), ("whatchanged", GIT_HISTORY), ("reflog", GIT_HISTORY), ("stash", GIT_HISTORY), ("shortlog", GIT_HISTORY),
+    ("diff", GIT_HISTORY), ("log", GIT_HISTORY), ("show", GIT_HISTORY), ("whatchanged", GIT_HISTORY), ("reflog", GIT_HISTORY), ("stash", GIT_HISTORY), ("shortlog", Flags { short: "snec", short_value: "", ..GIT_HISTORY }),
     ("rev-list", GIT_HISTORY), ("diff-tree", GIT_HISTORY), ("diff-index", GIT_HISTORY), ("diff-files", GIT_HISTORY), ("range-diff", GIT_HISTORY),
     ("status", Flags { short: "sbvz", short_value: "", long: &["short", "branch", "porcelain", "long", "verbose", "untracked-files", "ignored", "ignore-submodules", "column", "no-column", "show-stash", "ahead-behind", "no-ahead-behind", "renames", "no-renames", "untracked-files="], long_value: &[] }),
     ("blame", Flags { short: "wCMptlsfneb", short_value: "L", long: &["porcelain", "line-porcelain", "date=", "since=", "abbrev=", "show-email", "show-name", "show-number", "root", "first-parent", "ignore-rev="], long_value: &[] }),
