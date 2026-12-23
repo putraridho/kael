@@ -74,7 +74,7 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
         app.conversation = Some(repl.engine.start_conversation());
     }
     let cmd = commands::parse(line);
-    if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_))) {
+    if matches!(cmd, commands::Command::New | commands::Command::Clear | commands::Command::Resume(Some(_)) | commands::Command::Fork(Some(_))) {
         beside.leave_conversation();
     }
     beside.open(&mut repl);
