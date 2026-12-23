@@ -3,7 +3,7 @@
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
-use kael_catalog::domain::model_table::{MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
+use kael_catalog::domain::model_table::{find, Tier, MODEL_CHEAP, MODEL_MID, MODEL_TOP};
 use crate::application::app_state::App;
 use crate::application::session_state::SessionState;
 use crate::domain::model_choice::{allowed_tier, asked_tier, is_alias, TIERS};
@@ -17,6 +17,7 @@ use kael_shared::domain::route_note::RouteNote;
 use kael_shared::infrastructure::audit_wire::route_json;
 use kael_shared::infrastructure::env_file;
 use kael_shared::infrastructure::jsonl_log as log;
+use kael_shared::ProviderId;
 
 use super::proxy_handler::header;
 
@@ -111,10 +112,10 @@ pub(super) async fn choose_model(app: &App, meta: &Meta, req: &Value) -> Option<
             .and_then(|c| c["planner"].as_str())
             .map(|p| if p == MODEL_TOP { MODEL_TOP } else { app.orch.planner })
             .unwrap_or(app.orch.planner);
-        if planner == MODEL_STRONG {
-            st.sticky.tier = Some(2);
-        } else if planner == MODEL_TOP {
+        if planner == MODEL_TOP {
             st.sticky.tier = Some(3);
+        } else if find(ProviderId::Claude, planner).is_some_and(|m| m.tier == Tier::Top) {
+            st.sticky.tier = Some(2); // any Opus: ORCH_PLANNER may still name an older one
         }
         st.prompt_id = prompt_id.clone();
         st.orch_planner = Some(planner);

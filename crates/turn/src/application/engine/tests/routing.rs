@@ -140,8 +140,8 @@ async fn a_one_off_ask_overrides_a_session_avoid_only_for_what_it_names() {
     r.turn("x", want(TaskType::Feature)).await;
     r.engine.read_prompt_route("use opus for this");
     let report = r.turn("x", want(TaskType::Feature)).await;
-    assert_eq!(report.model.as_deref(), Some("claude-opus-5-5"), "{}", report.message);
-    assert!(r.ui.routes.last().unwrap().contains("using claude-opus-5-5 as you asked; not using claude, as you asked (this session)"), "{:?}", r.ui.routes);
+    assert_eq!(report.model.as_deref(), Some("claude-opus-5-6"), "{}", report.message);
+    assert!(r.ui.routes.last().unwrap().contains("using claude-opus-5-6 as you asked; not using claude, as you asked (this session)"), "{:?}", r.ui.routes);
 }
 
 #[tokio::test]

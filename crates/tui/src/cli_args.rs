@@ -458,7 +458,7 @@ mod tests {
     fn model_and_mode_set_how_the_session_starts() {
         use kael_backend::ProviderId;
         assert_eq!(ok(&["--model", "codex"]).pin, Some(Pin::Provider(ProviderId::Codex)));
-        assert_eq!(ok(&["-m", "opus", "proj"]).pin, Some(Pin::Model(ProviderId::Claude, "claude-opus-5-5".into())));
+        assert_eq!(ok(&["-m", "opus", "proj"]).pin, Some(Pin::Model(ProviderId::Claude, "claude-opus-5-6".into())));
         assert_eq!(ok(&["--model=auto"]).pin, Some(Pin::Auto));
         assert_eq!(ok(&["--mode", "plan"]).mode, Some(Mode::Plan));
         assert_eq!(ok(&["--mode=auto"]).mode, Some(Mode::Auto));
