@@ -2,7 +2,7 @@
 
 use crate::render::Notice;
 use crate::render::look::Look;
-use crate::console::terminal_ui::turn_views::Shown;
+use crate::console::terminal_ui::shown::Shown;
 use crate::command::Command;
 use crate::render as uifmt;
 use crate::repl::session::{Flow, Io, Repl};
@@ -71,6 +71,7 @@ impl Repl {
                 self.console.out(&format!("  mode: {}", views::prompt::mode_line(mode)));
             }
             Command::ShowMode => self.show_mode(),
+            Command::Plan(cmd) => return self.plan(&cmd, io).await,
             Command::New => {
                 self.fresh_session();
                 self.console.out(&format!("{} new session", Notice::Done.paint(style)));
@@ -141,7 +142,10 @@ impl Repl {
             Command::Sessions(cmd) => self.sessions(cmd),
             Command::Project(cmd) => return self.project(cmd, io).await,
             Command::Permissions(cmd) => self.permissions(cmd),
-            Command::Diff(args) => self.diff(args.as_deref(), io),
+            Command::Diff(args) => {
+                let running = self.engine.is_beside() && self.engine.look_at_running_turn().await;
+                self.diff(args.as_deref(), running, io);
+            }
             Command::Rewind(turn) => self.rewind(turn, io),
             Command::Undo => self.undo(io).await,
             Command::Ext(cmd) => return self.ext_command(cmd, io).await,
@@ -224,18 +228,5 @@ fn on_off(on: bool) -> &'static str {
         "on"
     } else {
         "off"
-    }
-}
-
-impl Repl {
-    /// Lay out the views that show at once while the turn about to start holds the session
-    /// ([`crate::command::while_working::TURN_VIEWS`]): each runs as typed, and the console keeps
-    /// what it shows until the turn ends.
-    pub fn keep_turn_views(&mut self, io: &mut Io<'_>) {
-        use futures_util::FutureExt;
-        let console = self.console.clone();
-        console.keep_turn_views(&crate::command::while_working::TURN_VIEWS, |cmd| {
-            let _ = self.handle(cmd.clone(), io).now_or_never();
-        });
     }
 }

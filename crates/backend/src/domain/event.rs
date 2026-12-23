@@ -62,6 +62,22 @@ pub enum SubAgentKind {
     Stopped { message: Option<String> },
 }
 
+/// Where one entry of a model's own to-do list stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TodoState {
+    #[default]
+    Open,
+    Doing,
+    Done,
+}
+
+/// One entry of a model's own to-do list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Todo {
+    pub text: String,
+    pub state: TodoState,
+}
+
 /// One thing a backend found in one stdout line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -91,6 +107,11 @@ pub enum Event {
     /// A step of a CLI's own native multi-agent feature; see [`SubAgentStep`].
     SubAgent(SubAgentStep),
     Plan(PlanUsage),
+    /// The tool of the quiet server `server` returned (see [`crate::McpAttachment::quiet`]).
+    Quiet { server: String },
+    /// The model's own to-do list, whole, each time it changes (Codex's `update_plan`, an ACP
+    /// agent's plan, Claude Code's `TodoWrite`).
+    Todos(Vec<Todo>),
     /// The CLI is waiting for the host to say whether it may run a tool. Only backends
     /// that are [`Backend::interactive`] produce it; [`run_turn_with`] answers it through
     /// the [`Approver`] and it never reaches `on_event`.
@@ -105,6 +126,9 @@ pub enum Event {
     /// [`Approver`] through its corresponding withdrawal callback and writes no answer; it never reaches
     /// `on_event`. An id that is not waiting (answered already, or not a question) is ignored.
     PermissionWithdrawn { id: String },
+    /// A turn's CLI exited and left process group `pgid` running, started by `command` (the
+    /// command line of its oldest process). Raised once per group, after the turn's answer.
+    BackgroundGroup { pgid: u32, command: String },
     /// A message the person typed while the turn ran (see [`Backend::steer_line`]) was picked
     /// up by the model: it is part of this turn now. The text is the message as sent.
     /// Backends report every user message they echo; [`run_turn_steered`] passes on only the

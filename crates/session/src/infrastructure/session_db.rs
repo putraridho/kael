@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::domain::said::{Said, Sought};
 use crate::domain::saved_session::SavedSession;
 use crate::domain::session_meta::{Meta, MetaStore};
-use crate::infrastructure::saved_session_wire;
+use crate::infrastructure::{plan_db, saved_session_wire};
 
 /// The database file, in the state folder.
 pub const DB_FILE: &str = "sessions.db";
@@ -134,7 +134,7 @@ pub fn open(state_dir: &Path) -> std::io::Result<Connection> {
             path.display()
         )));
     }
-    conn.execute_batch(UNINDEXED).map_err(io)?;
+    conn.execute_batch(UNINDEXED).and_then(|()| conn.execute_batch(plan_db::TABLE)).map_err(io)?;
     if version < SCHEMA {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
         let again: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(io)?;
@@ -574,7 +574,7 @@ pub fn search(conn: &Connection, query: &str) -> std::io::Result<Vec<PathBuf>> {
     Ok(keys)
 }
 
-/// Deletes the session stored under `key` (and its marks), all or nothing. True when there
+/// Deletes the session stored under `key` (its marks and its plan with it), all or nothing. True when there
 /// was one.
 pub fn delete(conn: &mut Connection, key: &Path) -> std::io::Result<bool> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
@@ -603,6 +603,7 @@ pub fn delete_many(conn: &mut Connection, keys: &[PathBuf]) -> std::io::Result<u
 /// The statements of one delete. The caller holds the transaction.
 fn delete_in(conn: &Connection, key: &Path) -> std::io::Result<bool> {
     let text = key_text(key);
+    let planned = plan_db::conversation_with_plan(conn, key);
     let rowid: Option<i64> = conn.query_row("SELECT id FROM sessions WHERE key = ?1", params![text], |r| r.get(0)).optional().map_err(io)?;
     if let Some(rowid) = rowid {
         conn.execute("DELETE FROM sessions_text WHERE rowid = ?1", params![rowid]).map_err(io)?;
@@ -610,6 +611,9 @@ fn delete_in(conn: &Connection, key: &Path) -> std::io::Result<bool> {
     }
     let n = conn.execute("DELETE FROM sessions WHERE key = ?1", params![text]).map_err(io)?;
     conn.execute("DELETE FROM marks WHERE key = ?1", params![crate::domain::session_meta::key_of(key)]).map_err(io)?;
+    if let Some(conversation) = planned {
+        plan_db::delete_unless_used(conn, &conversation)?;
+    }
     Ok(n > 0)
 }
 

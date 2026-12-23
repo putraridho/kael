@@ -113,15 +113,16 @@ impl Repl {
     /// A prompt the command writes for the person, run under `mode` when given (then put
     /// back), and kept in the log under the command's name.
     pub(in crate::repl) async fn canned(&mut self, prompt: &str, label: &str, mode: Option<Mode>, io: &mut Io<'_>) -> Flow {
-        let before = self.engine.mode();
         if let Some(m) = mode {
-            self.engine.set_mode(m);
-            self.console.err(&format!("  {}", self.console.err_style().dim(&format!("{label} runs in {m} mode: it is asked not to edit, and Claude and Codex cannot"))));
+            self.engine.lend_mode(m);
+            self.console.err(&format!("  {}", self.console.err_style().dim(&format!("{label} runs in {m} mode: it only reads"))));
         }
         self.engine.read_command_prompt(prompt);
         let sent = self.with_carry(prompt);
         let flow = self.run_recorded(&sent, label, io).await;
-        self.engine.set_mode(before);
+        if mode.is_some() {
+            self.engine.take_back_mode();
+        }
         flow
     }
 }

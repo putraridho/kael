@@ -102,6 +102,7 @@ never asked. The screens follow `NO_COLOR` and `--no-color`, and fall back to pl
 | `KAEL_ORCH_TRIGGER_P` | `0.60` | A request is orchestrated when Jev scores it multi-part at this cutoff or above (0 to 1). |
 | `KAEL_ORCH_REQUIRE_TOP` | `on` | Orchestrates only turns normal routing already sends to a top model, so planning never costs a tier the turn would not have paid for. `off`: a multi-part request on an everyday route is planned by a top model instead. |
 | `KAEL_AUTO_MERGE` | `on` | Merges eligible workers after checks pass. `off` requires explicit review and merge. |
+| `KAEL_PLAN_LIST` | `on` | `off` keeps no plan beside the chat, and gives no model the tool for it. |
 | `KAEL_DELEGATE_DAEMON` | `on` | A background process keeps workers running after Kael or the terminal closes. `off` runs workers inside the planner's own delegate tool, so they stop with it. |
 | `KAEL_DELEGATE_BIN` | next to `kael` | The delegate tool orchestration uses, if it is not next to `kael`. |
 
@@ -150,6 +151,12 @@ folder without it is counted as unmeasured, so its pass rate is not mistaken for
 A session starts in `edit` mode: edits go ahead and commands ask, so use Kael inside a git
 repository. `/mode` or Shift-Tab changes it (`ask`, `edit`, `plan`, `auto`) and is kept; `--mode`
 sets it for one session.
+
+In `plan` mode nothing is changed. Reading the project goes ahead, reading outside it or on the web
+asks, and everything else is refused without asking: edits, shell commands that do more than read,
+and every tool of an MCP server, since Kael can't tell which of them only read. Rules you saved
+earlier, `CODE_ALLOWED_TOOLS` and your Claude Code `allow` rules don't change that. To have a plan
+carried out, leave the mode first.
 
 | Setting | Default | What it does |
 | --- | --- | --- |

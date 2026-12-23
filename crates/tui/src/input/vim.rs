@@ -69,6 +69,11 @@ impl Vim {
         }
     }
 
+    /// Insert mode, for text that begins whatever mode the box was in.
+    pub fn type_on(&mut self) {
+        self.insert();
+    }
+
     fn insert(&mut self) -> Outcome {
         self.mode = VimMode::Insert;
         Outcome::Moved

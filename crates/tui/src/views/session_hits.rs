@@ -46,7 +46,7 @@ pub fn render_hits(hits: &[Hit], words: &[String], now_ms: u64, current_project:
             let e = &h.entry;
             let pin = if e.meta.pinned { lk.ink("★ ") } else { String::new() };
             let title: String = e.title().chars().filter(|c| !c.is_control()).take(70).collect();
-            let turns = if e.saved.sessions.turns() == 1 { "1 turn".to_string() } else { format!("{} turns", e.saved.sessions.turns()) };
+            let turns = if e.saved.sessions.turns_shown() == 1 { "1 turn".to_string() } else { format!("{} turns", e.saved.sessions.turns_shown()) };
             let mut facts = vec![turns, human_ago(now_ms.saturating_sub(e.saved.saved_ms))];
             let providers: Vec<&str> = e.saved.sessions.providers_used().iter().map(ProviderId::as_str).collect();
             facts.push(providers.join("+"));

@@ -3,6 +3,7 @@
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
 use crate::domain::file_patch::{first_page, split_patch, MAX_DIFF_CHARS};
 
+use crate::application::ports::StepEnd;
 use super::outcome::{Finished, Pending, Verdict};
 use super::{lock, Applied, Delegator};
 
@@ -11,6 +12,12 @@ impl Delegator {
     /// (or goes to review when its patch conflicts); one under review gets its first diff
     /// page. Called when the planner is not editing: inside `delegate` or `wait`.
     pub(super) async fn settle(&self, finished: Finished) -> DelegateResult {
+        let result = self.land(finished).await;
+        self.step_ended(&result.worker_id, StepEnd::of(&result)).await;
+        result
+    }
+
+    async fn land(&self, finished: Finished) -> DelegateResult {
         let pending = match finished {
             Finished::Done(result) => return *result,
             Finished::Pending(pending) => *pending,

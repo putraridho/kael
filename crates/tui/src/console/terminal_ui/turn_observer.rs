@@ -126,6 +126,18 @@ impl Ui for Console {
         g.emit_err(&indented(&block));
     }
 
+    fn moved(&mut self, text: &str) {
+        let mut g = self.lock();
+        g.flush_run();
+        if g.pending_text.is_none() && !g.live_answer.trim().is_empty() {
+            g.pending_text = Some(g.live_answer.clone());
+        }
+        g.flush_text(false);
+        g.tools_waiting.clear();
+        let line = format!("  {}", g.cfg.err_style.dim(&format!("→ {text}")));
+        g.emit_err(&line);
+    }
+
     fn no_route(&mut self, info: &NoRouteInfo, _text: &str) {
         let mut g = self.lock();
         match info {
@@ -145,6 +157,23 @@ impl Ui for Console {
                 let block = uifmt::problem_block("What you ruled out leaves no model for this turn", &[one_sentence(why)], &steps, g.cfg.err_style);
                 g.emit_err(&block);
             }
+        }
+    }
+
+    /// With a front its panel shows the plan; without one the plan is printed once, when the
+    /// turn is over.
+    fn plan(&mut self, news: PlanNews<'_>) {
+        let mut g = self.lock();
+        let msg = match news {
+            PlanNews::Begins(plan) => FrontMsg::PlanBegins(Box::new(plan.clone())),
+            PlanNews::Is(plan) => {
+                g.plan_to_print = Some(plan.clone()).filter(|p| !p.is_empty());
+                FrontMsg::Plan(Box::new(plan.clone()))
+            }
+        };
+        if let Some(front) = &g.front {
+            front.send(msg);
+            g.plan_to_print = None;
         }
     }
 
@@ -203,6 +232,10 @@ impl Ui for Console {
         let mut g = self.lock();
         let text = indented(&uifmt::questions_answered_elsewhere(answers, g.cfg.err_style));
         g.emit_err(&text);
+    }
+
+    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {
+        self.lock().close_question();
     }
 
     /// Erases the question's rows (when it is the last thing on a terminal that takes escape

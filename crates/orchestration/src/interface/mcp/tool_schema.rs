@@ -14,8 +14,8 @@ picks the worker's provider and model for cost and load, the same for every plan
 `effort` for harnesses that support it.\n\
 READ-ONLY pieces (read_only: true; research, finding code, explaining) run in your folder in plan mode, see your uncommitted edits, \
 change nothing and return a report.\n\
-EDITING pieces run in their own private git worktree cut from the last commit, so they do NOT see your uncommitted edits: commit what \
-a worker needs first or put it in the brief. When the worker finishes, jev runs the project's tests in its worktree. When you call \
+EDITING pieces run in their own private git worktree that starts from your working tree as it is when you delegate, uncommitted \
+edits and new files included (not files git ignores); edits you make after that are not in it. When the worker finishes, jev runs the project's tests in its worktree. When you call \
 wait and they passed and the changes apply cleanly, they are AUTO-MERGED into your working tree and you get the report and the list \
 of EVERY file changed (with +/- counts); undo(worker_id) takes them back out. Otherwise (no test command, failing tests, a conflict, \
 or review: true) you get the reason and the diffs of as many files as fit: review the diff yourself and merge only what you verified. \
@@ -150,6 +150,7 @@ fn delegate_tools() -> Vec<Value> {
                     "read_only": { "type": "boolean", "description": "True when the piece only reads and reports (no files change). It then runs in your folder in plan mode." },
                     "review": { "type": "boolean", "description": "True to review the diff yourself even if the tests pass (for risky changes). Default: auto-merge when tests pass." },
                     "part": { "type": "string", "description": "Optional: a short name for this piece, 2 to 5 words (\"tests for the empty case\"). The person sees it beside the worker." },
+                    "step": { "type": "string", "description": "The id of the plan step this piece carries out (s4), when there is a plan beside the chat. One piece per step: Kael shows the worker on it and ticks it once the work is merged, so leave its state alone." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high"], "description": "Optional: reasoning effort for harnesses that support it." },
                     "messaging": { "type": "boolean", "description": "Optional: true to let this worker message you and its peers (send_message, read_messages, peers); pass false to disable for isolated tasks. Default: true." }
                 },

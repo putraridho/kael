@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, BackendFactory, Decision, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnOutcome};
 use kael_session::application::ports::SessionStore;
+use kael_session::domain::work_plan::WorkPlan;
 use kael_shared::application::host::Host;
 use kael_approval::domain::always_plan::{Offer, Settled};
 use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
@@ -16,6 +17,14 @@ use crate::domain::route_facts::RouteFacts;
 
 /// Whether a steered message should still be sent when the turn comes to take it.
 pub type SteerFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The plan of the conversation as it is now; one without steps is no plan.
+#[derive(Debug, Clone, Copy)]
+pub enum PlanNews<'a> {
+    /// A message of the person's starts a turn with this plan: what changes from here is new.
+    Begins(&'a WorkPlan),
+    Is(&'a WorkPlan),
+}
 
 /// Where a turn shows its progress. The binary prints; tests record.
 /// `Send` because the runner calls back from inside its own future.
@@ -44,10 +53,19 @@ pub trait Ui: Send {
         self.note(f.text);
     }
 
+    /// The person changed a setting while the turn runs, and its answer goes on in another
+    /// attempt: `text` says where. What the attempt before had begun to write is dropped.
+    fn moved(&mut self, text: &str) {
+        self.note(text);
+    }
+
     /// No model can take the turn; nothing was started. `text` is the plain-words message.
     fn no_route(&mut self, _info: &NoRouteInfo, text: &str) {
         self.note(text);
     }
+
+    /// The plan beside the chat, whenever it may have changed.
+    fn plan(&mut self, _news: PlanNews<'_>) {}
 
     /// The user stopped the turn.
     fn cancelled(&mut self, text: &str) {
@@ -94,6 +112,10 @@ pub trait Ui: Send {
     /// The question asked for `req` was dropped unanswered: take it off the screen. Called
     /// once per such question, never for one that was answered.
     fn permission_withdrawn(&mut self, _req: &PermissionRequest) {}
+
+    /// The person picked auto mode while the question was open, which allows it: a hint saying so
+    /// follows.
+    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {}
 
     /// A server asks for information. This is never settled by tool permission policy.
     fn elicit(&mut self, _req: &backend::ElicitationRequest) -> ElicitationReply {

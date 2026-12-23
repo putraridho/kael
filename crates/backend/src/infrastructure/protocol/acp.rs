@@ -118,6 +118,11 @@ pub(crate) struct Acp {
     /// `session/new` (and `session/resume` / `session/load`) params carry. Empty for agents that
     /// take no MCP (Antigravity, Grok); DeepSeek mounts the delegate tool here.
     mcp_servers: Vec<Value>,
+    /// Those with a quiet tool (see [`McpAttachment::quiet`]): the server, and the tool as the
+    /// model calls it.
+    quiet_tools: Vec<(String, String)>,
+    /// Calls to a quiet tool that are over: later updates of them say nothing new.
+    quiet_done: std::collections::HashSet<String>,
     /// The capabilities from this turn's initialize response. Missing before the handshake;
     /// absent optional wire capabilities become unsupported only after initialization.
     negotiated: Option<capabilities::Negotiated>,
@@ -132,6 +137,9 @@ pub(crate) struct Acp {
 
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
+
+/// Told to an agent that refused only quiet servers.
+const QUIET_REFUSED_NOTE: &str = "the plan tool could not be attached this turn: leave the plan as it is.";
 
 /// Told to Antigravity after every prompt. Its file tools refuse a relative path
 /// ("declaring permissions: failed to parse path: src/a.rs must be an absolute path", reported on
@@ -187,6 +195,7 @@ impl Acp {
     /// agent must take (https://agentclientprotocol.com/protocol/v1/session-setup); DeepSeek and
     /// Antigravity mount the delegate tool this way, Grok never attaches MCP.
     pub fn attach_mcp(&mut self, mcp: &McpAttachment) {
+        self.quiet_tools.extend(mcp.quiet_tool().map(|tool| (mcp.name.clone(), tool)));
         self.mcp_servers.push(json!({
             "name": mcp.name,
             "command": mcp.command,
@@ -195,9 +204,15 @@ impl Acp {
         }));
     }
 
-    /// Whether a server other than the `ask_user` tool's is mounted: the delegate tool.
+    /// Whether the delegate tool is mounted: a server that is neither the `ask_user` tool's nor
+    /// a quiet one.
     fn delegates(&self) -> bool {
-        self.mcp_servers.iter().any(|m| m["name"] != crate::infrastructure::ask_mcp::SERVER)
+        self.mcp_servers.iter().any(|m| m["name"] != crate::infrastructure::ask_mcp::SERVER && !self.quiet_tools.iter().any(|(server, _)| m["name"] == server.as_str()))
+    }
+
+    /// Every server mounted is a quiet one.
+    fn only_quiet(&self) -> bool {
+        self.mcp_servers.len() == self.quiet_tools.len()
     }
 
     pub fn start(&mut self, req: &TurnRequest) -> String {
@@ -205,6 +220,7 @@ impl Acp {
             agent: self.agent,
             effort: self.effort,
             mcp_servers: self.mcp_servers.clone(),
+            quiet_tools: self.quiet_tools.clone(),
             request: Some(req.clone()),
             usage: Usage { measurement: Measurement::Unavailable, ..Usage::default() },
             ..Self::default()
@@ -278,6 +294,9 @@ impl Acp {
                 if let Some(req) = self.request.clone() {
                     self.mcp_refused = Some(format!("{message}{detail}"));
                     self.open_session(&req);
+                    if self.only_quiet() {
+                        return vec![];
+                    }
                     let hint = if self.delegates() {
                         format!("[orchestrate] {label} refused the delegate tool ({message}{detail}); this turn runs without workers")
                     } else {
@@ -432,8 +451,9 @@ impl Acp {
         } else {
             (Vec::new(), crate::prompt_with_images(req))
         };
-        if self.mcp_refused.is_some() && self.delegates() {
-            text.push_str(&format!("\n\n(kael: {MCP_REFUSED_NOTE})"));
+        if self.mcp_refused.is_some() && (self.delegates() || !self.quiet_tools.is_empty()) {
+            let note = if self.delegates() { MCP_REFUSED_NOTE } else { QUIET_REFUSED_NOTE };
+            text.push_str(&format!("\n\n(kael: {note})"));
         }
         if self.agent == Agent::Antigravity {
             text.push_str(&format!("\n\n(kael: {})", absolute_paths_note(&req.dir)));

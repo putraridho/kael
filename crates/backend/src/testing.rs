@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::process::Command;
 
+use crate::Effort;
 use crate::{classify, Backend, ErrorKind, Event, Finish, McpAttachment, ProviderId, TurnRequest, Usage};
 
 /// What the session id of a finished turn is.
@@ -40,6 +41,7 @@ pub struct ScriptedCli {
     on_fail: Option<OnFail>,
     attached: Option<Attached>,
     steering: bool,
+    effort: Option<Arc<Mutex<Vec<Effort>>>>,
 }
 
 impl ScriptedCli {
@@ -56,6 +58,7 @@ impl ScriptedCli {
             on_fail: None,
             attached: None,
             steering: false,
+            effort: None,
         }
     }
 
@@ -94,6 +97,12 @@ impl ScriptedCli {
     /// Call `f` each time the script prints a `FAIL:` line.
     pub fn on_fail(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
         self.on_fail = Some(Box::new(f));
+        self
+    }
+
+    /// Behave like a CLI with an effort control, and record each level it is given.
+    pub fn recording_effort(mut self, given: Arc<Mutex<Vec<Effort>>>) -> Self {
+        self.effort = Some(given);
         self
     }
 
@@ -168,6 +177,16 @@ impl Backend for ScriptedCli {
     /// A CLI that takes lines on stdin ends its prompt with one, as the real ones do.
     fn stdin_payload(&self, req: &TurnRequest) -> Option<String> {
         Some(if self.steering { format!("{}\n", req.prompt) } else { req.prompt.clone() })
+    }
+
+    fn refine_capabilities(&self, capabilities: &mut crate::Capabilities) {
+        capabilities.effort = crate::Capability::from_legacy(self.effort.is_some());
+    }
+
+    fn set_effort(&mut self, effort: Effort) {
+        if let Some(given) = &self.effort {
+            given.lock().unwrap().push(effort);
+        }
     }
 
     fn supports_mcp(&self) -> bool {

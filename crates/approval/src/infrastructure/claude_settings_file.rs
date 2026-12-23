@@ -111,6 +111,14 @@ fn remembered_with_local_trust(tool: &str, input: &crate::domain::tool_input::To
     (!rules.is_empty() && rules.iter().all(|r| allowed.contains(r))).then_some(rules)
 }
 
+/// Claude Code's `plansDirectory`: the project's local settings before its shared ones before the
+/// person's, each only where Claude Code is told to read it.
+pub fn plans_directory(host: &dyn Host, project: &Path, home: Option<&Path>) -> Option<String> {
+    let set_in = |file: PathBuf| load(&file).ok()?.text("plansDirectory");
+    let shared = || crate::application::extension_hooks::trust::project_settings_trusted(project).then(|| set_in(project.join(".claude").join("settings.json"))).flatten();
+    set_in(local_settings_path(project)).filter(|_| local_settings_trusted(host, project)).or_else(shared).or_else(|| set_in(user_settings_path(home?)))
+}
+
 /// Save what `always` says into the project's local settings: the rule and the folder in ONE
 /// write, so either both are there afterwards or neither is (a rule without its folder would
 /// be asked about again; a folder without its rule is more than was approved). False when
@@ -255,6 +263,10 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
 
     fn extra_directories(&self, project: &Path) -> Vec<PathBuf> {
         listing(project, None).directories.into_iter().map(PathBuf::from).collect()
+    }
+
+    fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String> {
+        plans_directory(&*self.host, project, home)
     }
 }
 

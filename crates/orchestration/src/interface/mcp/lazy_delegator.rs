@@ -12,7 +12,7 @@ use tokio::sync::OnceCell;
 use kael_judgment::application::judge::Router;
 use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 use crate::application::delegator::Delegator;
-use crate::application::ports::{router_judge, BoxFut, DelegateApi, MailboxApi, WorkerPolicy};
+use crate::application::ports::{router_judge, BoxFut, DelegateApi, MailboxApi, StepBoard, WorkerPolicy};
 use crate::domain::delegation::DelegateRequest;
 use crate::infrastructure::adapters;
 use crate::infrastructure::git_worktrees::GitWorktrees;
@@ -25,6 +25,10 @@ use kael_shared::infrastructure::jsonl_log as log;
 /// The privacy policy and permission mode workers run under, built from the state directory
 /// and the project: the binary supplies it (it lives outside this context).
 pub type PolicyFor = Box<dyn Fn(&Path, &Path) -> Arc<dyn WorkerPolicy> + Send + Sync>;
+
+/// The plan beside the chat of a conversation (`state directory`, `conversation`): the binary
+/// supplies it, as plans are kept outside this context.
+pub type StepsFor = Box<dyn Fn(&Path, &str) -> Arc<dyn StepBoard> + Send + Sync>;
 
 /// A planner's `provider:model` and the models its workers may not use.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,6 +51,7 @@ pub(super) struct Lazy {
     pub(super) conversation: Option<String>,
     pub(super) cell: OnceCell<Arc<Delegator>>,
     pub(super) policy_for: Arc<PolicyFor>,
+    pub(super) steps_for: Arc<StepsFor>,
     pub(super) verify_gate: Arc<tokio::sync::Semaphore>,
 }
 
@@ -61,6 +66,7 @@ impl Lazy {
             .with_log(log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl"))
             .with_claims(Some(state.join(kael_shared::application::claimed_changes::FILE)))
             .with_session(self.conversation.clone())
+            .with_steps(self.conversation.as_deref().map(|c| (self.steps_for)(&state, c)))
             .with_auto_merge(auto_merge_on(kael_shared::infrastructure::env_file::lookup("JEV_AUTO_MERGE").as_deref()))
             .with_verify_gate(self.verify_gate.clone())
             .with_records(Arc::new(Store { dir: state.join("workers") }))

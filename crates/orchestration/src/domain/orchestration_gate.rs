@@ -155,6 +155,72 @@ pub fn wants_swarm(prompt: &str) -> bool {
     false
 }
 
+/// What the person's own words ask of the agents, beside the gate: a swarm, or a team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// `swarm`: fan the work out as wide as it goes.
+    Swarm,
+    /// More than one agent, or a separate one to review or check: "do it with 2 agents",
+    /// "a quality agent checks the result", "use subagents".
+    Team,
+}
+
+impl Asked {
+    /// What a prompt asks for: a swarm wins over a team.
+    pub fn of(prompt: &str) -> Option<Self> {
+        if wants_swarm(prompt) {
+            Some(Self::Swarm)
+        } else if wants_team(prompt) {
+            Some(Self::Team)
+        } else {
+            None
+        }
+    }
+
+    /// What goes in front of the planner's prompt.
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Swarm => SWARM_PLANNER_NOTE,
+            Self::Team => TEAM_PLANNER_NOTE,
+        }
+    }
+
+    /// The word for the `[route]` line: `swarm` or `team`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Swarm => "swarm",
+            Self::Team => "team",
+        }
+    }
+}
+
+/// Whether a prompt asks for more than one agent: a count of agents ("2 agents", "two agents",
+/// "multiple agents"), subagents, another agent ("a second agent", "a separate agent"), or an
+/// agent with a reviewing or coding role ("a quality agent", "a reviewer agent", "coder
+/// agent"). A request for a sequence of steps is still a team request here: the person asked
+/// for the agents, so the sequence veto does not hold. Words about an agent product ("agent
+/// team", "multi-agent") are left alone: a prompt about the code of one is common.
+pub fn wants_team(prompt: &str) -> bool {
+    const COUNTS: [&str; 17] = [
+        "2", "3", "4", "5", "two", "three", "four", "five", "multiple", "several", "many", "parallel", "separate", "another",
+        "second", "independent", "other",
+    ];
+    const ROLES: [&str; 17] = [
+        "quality", "qa", "review", "reviewer", "reviewing", "audit", "auditor", "auditing", "checker", "checking", "verifier",
+        "verification", "critic", "coder", "coding", "fixer", "tester",
+    ];
+    let words: Vec<String> =
+        prompt.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    let agent = |w: &str| matches!(w, "agent" | "agents");
+    let plural = |w: &str| w == "agents";
+    words.iter().any(|w| matches!(w.as_str(), "subagent" | "subagents" | "sub-agent" | "sub-agents"))
+        || words.windows(2).any(|pair| {
+            let (before, next) = (pair[0].as_str(), pair[1].as_str());
+            let counted = COUNTS.contains(&before) && (plural(next) || (agent(next) && matches!(before, "separate" | "another" | "second" | "independent" | "other")));
+            counted || (ROLES.contains(&before) && agent(next))
+        })
+}
+
 fn is_docker_before(prompt: &str, prev_word: Option<&str>, prev_end: usize, start: usize) -> bool {
     prev_word.is_some_and(|w| w.eq_ignore_ascii_case("docker"))
         && !prompt[prev_end..start].is_empty()
@@ -376,7 +442,7 @@ pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[Stri
     if let Some(conversation) = conversation.filter(|s| !s.is_empty()) {
         args.extend(["--conversation".to_string(), conversation.to_string()]);
     }
-    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")) }
+    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")), quiet: None }
 }
 
 /// Put in front of the prompt of a swarm turn so the planner fans out as wide as the work
@@ -387,10 +453,23 @@ You have a `delegate` tool (MCP server `kael`) that runs each piece in a cheaper
 self-contained pieces you can (pieces editing the same file stay one piece) and start every independent piece in parallel \
 with `delegate` and `messaging: true`, giving each a clear `part` title and a complete, self-contained brief (a worker does \
 not see this conversation). Mark research and lookups `read_only`: they read your folder and return a report. Editing \
-workers run in isolated git worktrees from the last commit (they do not see uncommitted edits); when tests pass and changes \
+workers run in isolated git worktrees that start from your working tree, uncommitted edits included; when tests pass and changes \
 apply cleanly, `wait` auto-merges them (`undo` takes them back out). Otherwise review the diff (`show_diff`), `merge` only \
 what you verified, and `discard` the rest. Pass `review: true` for risky or security changes. Check mail noted by `wait`, \
 do the integration and final review yourself, and you cannot choose the worker's model.";
+
+/// Put in front of the prompt of a turn whose person asked for more than one agent: run the work
+/// through workers and have a separate worker check it, round after round, instead of doing it
+/// alone or starting agents through shell commands.
+pub const TEAM_PLANNER_NOTE: &str = "[team] The user asked for more than one agent. You have a `delegate` tool (MCP server `kael`) \
+that runs a piece of work in a worker model, and `wait` to collect it. Use them for the agents the user asked for; never start \
+agents yourself through shell commands (such as `claude -p` or a script that runs them). Give each worker a clear `part` title \
+and a complete, self-contained brief: it does not see this conversation. An editing worker starts from your working tree, \
+uncommitted edits included. When the user asked for one agent to do the work and another to check it, run it as rounds: \
+delegate the work, `wait`, then delegate the check as a separate `read_only` worker whose brief holds the request and asks for \
+a clear accept or reject with the reasons; on a reject, delegate the fixes with the checker's findings and check again. Stop \
+when a checker accepts or after five rounds, and say which. Pieces that do not depend on each other can run in parallel. You \
+cannot choose the worker's model; do the final review yourself.";
 
 #[cfg(test)]
 mod tests {
@@ -611,6 +690,43 @@ mod tests {
     }
 
     #[test]
+    fn wants_team_hears_a_request_for_more_than_one_agent() {
+        for yes in [
+            "need an agent to do quality check of the final product. do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.",
+            "use two agents for this",
+            "Run multiple agents on the migration",
+            "have a reviewer agent look at it after",
+            "spin up subagents for each package",
+            "then a separate agent should audit it",
+            "a QA agent verifies the screenshots",
+            "coder agent writes it, auditor agent checks it",
+        ] {
+            assert!(wants_team(yes), "expected true for {yes:?}");
+        }
+        for no in [
+            "fix the agent-team-run dock",
+            "the multi-agent orchestration page crashes",
+            "set the user agent header",
+            "this agent keeps failing",
+            "rename AgentTeam to AgentGroup",
+            "agents list is empty",
+            "",
+        ] {
+            assert!(!wants_team(no), "expected false for {no:?}");
+        }
+    }
+
+    #[test]
+    fn a_swarm_wins_over_a_team_and_each_has_its_note() {
+        assert_eq!(Asked::of("swarm it with 3 agents"), Some(Asked::Swarm));
+        assert_eq!(Asked::of("do it with 2 agents"), Some(Asked::Team));
+        assert_eq!(Asked::of("add a retry"), None);
+        assert!(Asked::Team.note().starts_with("[team]") && Asked::Team.note().contains("never start agents yourself"));
+        assert!(TEAM_PLANNER_NOTE.contains("read_only") && TEAM_PLANNER_NOTE.contains("cannot choose the worker's model"));
+        assert_eq!(Asked::Swarm.note(), SWARM_PLANNER_NOTE);
+    }
+
+    #[test]
     fn choose_swarm_planner_bypasses_gate_and_upgrades_everyday_routes() {
         let (opus, sonnet) = (spec(Claude, "claude-opus-5-5"), spec(Claude, "claude-sonnet-5-5"));
         let gemini = spec(Gemini, "gemini-4-argon");
@@ -641,6 +757,7 @@ mod tests {
                 command: command.into(),
                 args: args.iter().map(|a| a.to_string()).collect(),
                 config_path: dir.join("mcp.json"),
+                quiet: None,
             };
             write_mcp_config(&mcp).unwrap();
             std::fs::read_to_string(&mcp.config_path).unwrap()

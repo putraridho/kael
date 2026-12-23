@@ -77,6 +77,20 @@ pub fn continue_prompt(brief_prompt: &str, steps: &[WorkerStep], message: &str) 
     out
 }
 
+/// The prompt of a worker's single follow-up pass when a denied tool call caused its CLI to end
+/// without an answer (e.g. Antigravity ending empty on `reject_once`): keeps its brief and
+/// recaps its last steps so it preserves any edits already in the worktree and finishes
+/// without retrying or working around the denied call.
+#[must_use]
+pub fn tool_denied_recovery_prompt(brief_prompt: &str, steps: &[WorkerStep]) -> String {
+    let mut out = recap_prompt(brief_prompt, steps, "stopped without an answer after a tool call was denied", "before that denial");
+    out.push_str(
+        "\n\nThat command or tool call is not allowed in this worker sandbox. Do not retry it or work around it with another script or command. \
+         Finish the task without it, or if your edits are already done, summarize what you changed and note which checks could not run."
+    );
+    out
+}
+
 /// The brief, what happened to the run, and its last steps.
 fn recap_prompt(brief_prompt: &str, steps: &[WorkerStep], what_happened: &str, when: &str) -> String {
     let recap: Vec<String> = steps
@@ -130,5 +144,13 @@ mod tests {
         assert!(p.starts_with("Fix the importer.\n\n---\n") && p.contains("finished a pass at it") && p.contains("- ran Edit a.rs"), "{p}");
         assert!(!p.contains("stopped"), "{p}");
         assert!(p.ends_with("finish again:\nalso update the docs"), "{p}");
+    }
+
+    #[test]
+    fn a_tool_denied_recovery_keeps_the_brief_recaps_steps_and_forbids_workarounds() {
+        let p = tool_denied_recovery_prompt("Polish the panel.", &[WorkerStep::Tool("Edit panel.tsx".into())]);
+        assert!(p.starts_with("Polish the panel.\n\n---\n"), "{p}");
+        assert!(p.contains("after a tool call was denied") && p.contains("- ran Edit panel.tsx"), "{p}");
+        assert!(p.contains("Do not retry it or work around it") && p.contains("note which checks could not run"), "{p}");
     }
 }

@@ -14,6 +14,7 @@ use kael_approval::application::extensions as ext;
 use kael_approval::application::extensions::ExtCmd;
 use kael_approval::domain::mode::Mode;
 use crate::permissions_command::PermissionsCmd;
+use crate::plan_command::PlanCmd;
 use kael_routing::domain::decide::Pin;
 use crate::render as uifmt;
 
@@ -112,6 +113,8 @@ pub enum Command {
     Workflows,
     /// `/permissions [allow <rule> | remove <rule> | dir <path>]`.
     Permissions(PermissionsCmd),
+    /// `/plan`: the plan beside the chat.
+    Plan(PlanCmd),
     /// `/clear`: clear the screen and start a fresh session.
     Clear,
     /// `/compact [focus]`: summarise the conversation and go on from the summary.
@@ -278,6 +281,7 @@ pub fn parse(line: &str) -> Command {
             let path = line[head.len()..].trim();
             Command::Diff((!path.is_empty()).then(|| path.to_string()))
         }
+        "/plan" => crate::plan_command::parse_args(&line[head.len()..]).map_or_else(Command::Invalid, Command::Plan),
         "/permissions" => permissions_command::parse_args(&line[head.len()..]).map_or_else(Command::Invalid, Command::Permissions),
         "/model" => match (arg, extra, rest().as_deref()) {
             (None, _, _) => Command::ShowModel,

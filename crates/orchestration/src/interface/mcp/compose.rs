@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 
 use super::daemon::{self, Hello, Hosted, IdleRule, Make};
 use super::json_rpc::{handle, Role, Server};
-use super::lazy_delegator::{Lazy, Plan, PolicyFor};
+use super::lazy_delegator::{Lazy, Plan, PolicyFor, StepsFor};
 use super::proxy;
 use crate::application::delegator::TaskCounts;
 use crate::application::ports::BoxFut;
@@ -106,14 +106,14 @@ fn plan_of(hello: &Hello) -> Plan {
 }
 
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
-/// state directory and the project.
-pub async fn run(policy_for: PolicyFor) -> Result<()> {
+/// state directory and the project; `steps_for` finds the plan of a conversation.
+pub async fn run(policy_for: PolicyFor, steps_for: StepsFor) -> Result<()> {
     let Args { dir, planner, avoid, asked, conversation, call_back, daemon, worker } = parse_args(std::env::args().skip(1))?;
-    let policy_for = Arc::new(policy_for);
+    let (policy_for, steps_for) = (Arc::new(policy_for), Arc::new(steps_for));
     let state = log::state_dir();
     if daemon {
         let state = state.context("no state directory (is HOME set?)")?;
-        return daemon::run(&state, &daemon::env_print(), make_lazy(policy_for), IdleRule::default()).await;
+        return daemon::run(&state, &daemon::env_print(), make_lazy(policy_for, steps_for), IdleRule::default()).await;
     }
     let dir = match dir {
         Some(d) => d,
@@ -130,7 +130,7 @@ pub async fn run(policy_for: PolicyFor) -> Result<()> {
             return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
         }
     }
-    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, asked, look_again: false }), conversation, cell: OnceCell::new(), policy_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
+    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, asked, look_again: false }), conversation, cell: OnceCell::new(), policy_for, steps_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
     if state.is_some_and(|s| has_leftovers(&s)) {
         warm(&lazy);
     }
@@ -151,7 +151,7 @@ fn warm(lazy: &Arc<Lazy>) {
 /// How the daemon builds a delegator for a planner's hello. Every conversation hosted by the
 /// daemon shares one verification gate so parallel swarms across conversations do not overlap
 /// heavy test suites.
-fn make_lazy(policy_for: Arc<PolicyFor>) -> Make {
+fn make_lazy(policy_for: Arc<PolicyFor>, steps_for: Arc<StepsFor>) -> Make {
     let verify_gate = Arc::new(tokio::sync::Semaphore::new(1));
     Box::new(move |hello: &Hello| {
         let lazy = Arc::new(Lazy {
@@ -160,6 +160,7 @@ fn make_lazy(policy_for: Arc<PolicyFor>) -> Make {
             conversation: hello.conversation.clone(),
             cell: OnceCell::new(),
             policy_for: policy_for.clone(),
+            steps_for: steps_for.clone(),
             verify_gate: verify_gate.clone(),
         });
         if log::state_dir().is_some_and(|s| has_leftovers(&s)) {

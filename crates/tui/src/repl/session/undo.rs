@@ -10,6 +10,15 @@ impl Repl {
     pub(super) async fn undo(&mut self, io: &mut Io<'_>) {
         self.take_in_followed();
         let style = self.out_style();
+        if self.engine.is_beside() {
+            if self.engine.look_at_running_turn().await {
+                self.hands_over("/undo");
+            } else {
+                let before = if self.engine.last_changes().is_some() { ". To take back what came before it, stop it with Esc first" } else { ", and goes on" };
+                self.console.out(&format!("  {}", style.dim(&format!("Nothing to undo yet: what runs now changed no files so far{before}."))));
+            }
+            return;
+        }
         let Some(summary) = self.engine.last_changes().cloned() else {
             self.console.out(&format!("  {}", style.dim("Nothing to undo: the last turn changed no files.")));
             return;

@@ -166,6 +166,11 @@ impl Sessions {
         self.log.len()
     }
 
+    /// How many turns the person sees: a request that went on in another attempt is one.
+    pub fn turns_shown(&self) -> usize {
+        self.log.iter().filter(|r| r.moved().is_none()).count()
+    }
+
     /// Every logged turn, oldest first (for `/replay`).
     pub fn records(&self) -> &[TurnRecord] {
         &self.log

@@ -24,6 +24,12 @@ pub const CALL_BACK_LABEL: &str = "workers finished";
 pub const NOTES_END: &str = "\n\n---\n\n";
 
 impl TurnRecord {
+    /// What this attempt had answered when the person changed a setting and its request went on
+    /// in the next record ([`MOVED_NOTE`]); `None` for any other record.
+    pub fn moved(&self) -> Option<&str> {
+        self.reply.strip_suffix(MOVED_NOTE).filter(|_| !self.ok).map(str::trim)
+    }
+
     /// Kael started this turn by itself to collect its workers' results: nobody typed its prompt.
     pub fn is_call_back(&self) -> bool {
         self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
@@ -161,6 +167,10 @@ pub const UNDO_NOTE: &str = "(the user undid the changes of the previous turn)";
 
 /// What a turn that the user cancelled says in the next catch-up.
 pub const INTERRUPTED_NOTE: &str = "(interrupted by the user before it finished; files may be partly changed)";
+
+/// What an attempt says that was stopped because the person moved its request to another model
+/// or changed how it runs; the next record is the same request going on.
+pub const MOVED_NOTE: &str = "(stopped halfway: the user changed a setting and the request went on in the next turn; files may be partly changed)";
 
 impl TurnRecord {
     /// A note the conversation keeps for the models (an undo, a rollback from outside), not

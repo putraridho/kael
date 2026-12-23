@@ -11,6 +11,7 @@
 mod health;
 mod readiness;
 mod plan;
+mod copy;
 pub mod disk_watch;
 mod probing;
 mod react;

@@ -27,13 +27,30 @@ const OLD_RECORD: &str = "jev-linked-dependencies";
 /// say: they are linked, installed, or the project has no packages to install).
 pub(super) fn setup(repo: &Path, worktree: &Path) -> Option<String> {
     if link(repo, worktree) {
-        return None;
+        return empty_js_bins_note(repo, worktree);
     }
     let command = install_command(repo)?;
     match run_install(worktree, &command) {
         Ok(()) => None,
         Err(why) => Some(failed_note(&command, &why)),
     }
+}
+
+/// When a JavaScript project's mirrored `node_modules` has no `.bin` entries (for example,
+/// dependencies live in a container or were only partially installed on the host), tell the
+/// worker up front so it does not spend time on `npx`/`pnpm`/`node` workarounds.
+fn empty_js_bins_note(repo: &Path, worktree: &Path) -> Option<String> {
+    if !repo.join("package.json").is_file() || !worktree.join(PACKAGE_DIR).is_dir() {
+        return None;
+    }
+    let bin = worktree.join(PACKAGE_DIR).join(".bin");
+    let has_bins = std::fs::read_dir(&bin).ok().is_some_and(|mut entries| entries.next().is_some());
+    (!has_bins).then(|| {
+        "your worktree's `node_modules/.bin` has no installed binaries, so local JavaScript/TypeScript \
+         checks (`vitest`, `eslint`, `prettier`, `tsc`, etc.) cannot run here; do not try to install \
+         packages or work around missing binaries with `node`, and say in your report that checks could not run"
+            .into()
+    })
 }
 
 /// Link every git-ignored `node_modules` of `repo` into `worktree` at the same place, and
@@ -225,7 +242,7 @@ mod tests {
 
     use kael_testkit::temp_folder::Dir;
 
-    use super::{ failed_note, install_command, package_dirs, run_install, setup, stays_inside };
+    use super::{ empty_js_bins_note, failed_note, install_command, package_dirs, run_install, setup, stays_inside };
 
     #[test]
     fn only_ignored_package_folders_are_picked() {
@@ -269,5 +286,23 @@ mod tests {
         let d = Dir::new();
         d.write("package.json", "{}");
         assert_eq!(setup(d.path(), d.path()), None);
+    }
+
+    #[test]
+    fn an_empty_or_missing_node_modules_bin_warns_the_worker() {
+        let d = Dir::new();
+        d.write("node_modules/pkg/index.js", "");
+        assert_eq!(empty_js_bins_note(d.path(), d.path()), None, "not a JS project without package.json");
+
+        d.write("package.json", "{}");
+        let missing = empty_js_bins_note(d.path(), d.path()).expect("missing .bin warns");
+        assert!(missing.contains("node_modules/.bin") && missing.contains("cannot run"), "{missing}");
+
+        std::fs::create_dir_all(d.path().join("node_modules/.bin")).unwrap();
+        let empty = empty_js_bins_note(d.path(), d.path()).expect("empty .bin warns");
+        assert!(empty.contains("node_modules/.bin"), "{empty}");
+
+        d.write("node_modules/.bin/vitest", "#!/bin/sh\n");
+        assert_eq!(empty_js_bins_note(d.path(), d.path()), None, "populated .bin says nothing");
     }
 }

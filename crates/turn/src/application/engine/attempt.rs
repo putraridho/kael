@@ -8,6 +8,7 @@ use crate::domain::route_facts::RouteFacts;
 use crate::domain::turn_check::ToolStep;
 
 /// The model chosen for one attempt.
+#[derive(Clone)]
 pub(super) struct Chosen {
     pub(super) spec: &'static ModelSpec,
     pub(super) reason: String,
@@ -19,8 +20,8 @@ pub(super) struct Chosen {
     pub(super) legacy_tier: Option<usize>,
     /// Orchestration: the delegate tool to attach, when this model is the planner.
     pub(super) mcp: Option<McpAttachment>,
-    /// Whether this orchestrated turn was explicitly requested as a `swarm`.
-    pub(super) swarm: bool,
+    /// What the person asked of the agents when it got the delegate tool: a swarm or a team.
+    pub(super) asked: Option<kael_orchestration::domain::orchestration_gate::Asked>,
     /// What the person should be told before it starts: the model they asked for cannot
     /// take the turn.
     pub(super) notice: Option<String>,
@@ -56,6 +57,9 @@ pub(super) struct Attempt {
     pub(super) discarded: bool,
     /// The user cancelled it; `result` then holds a placeholder error that is never acted on.
     pub(super) cancelled: bool,
+    /// The person set something this attempt could not follow, so another one goes on from
+    /// here. `result` holds a placeholder error then, too.
+    pub(super) moved: bool,
     /// Interrupted after repeated failed edits/checks, for one quality retry.
     pub(super) thrashing: bool,
     /// A person denied a tool; automatic quality retries must respect that decision.

@@ -7,6 +7,7 @@ pub mod engine;
 pub mod guard_store;
 pub mod guards;
 pub mod judged;
+pub mod plan_watch;
 pub mod ports;
 pub mod remote_answers;
 pub mod rewind;

@@ -502,7 +502,7 @@ fn linear_on(providers: Vec<ProviderId>) -> crate::application::ports::McpDiscov
 #[tokio::test]
 async fn a_named_mcp_server_prefers_the_providers_configured_with_it() {
     let mut r = rig(&[Claude, Gemini, Codex]);
-    r.engine.mcp_discovery = linear_on(vec![Codex]);
+    r.engine.mcp_discovery = linear_on(vec![Codex]).into();
     let report = r.turn("Use Linear to find my issues", want(TaskType::Feature)).await;
     assert_eq!(report.provider, Some(Codex), "{}", report.message);
 }
@@ -510,7 +510,7 @@ async fn a_named_mcp_server_prefers_the_providers_configured_with_it() {
 #[tokio::test]
 async fn a_named_mcp_server_no_available_provider_has_still_runs() {
     let mut r = rig(&[Claude, Gemini]);
-    r.engine.mcp_discovery = linear_on(vec![Codex]);
+    r.engine.mcp_discovery = linear_on(vec![Codex]).into();
     let report = r.turn("Use Linear to find my issues", want(TaskType::Feature)).await;
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
 }
@@ -518,7 +518,7 @@ async fn a_named_mcp_server_no_available_provider_has_still_runs() {
 #[tokio::test]
 async fn a_named_mcp_server_on_an_ineligible_provider_does_not_block_auto_routing() {
     let mut r = rig(&[Codex, Grok]);
-    r.engine.mcp_discovery = linear_on(vec![Grok]);
+    r.engine.mcp_discovery = linear_on(vec![Grok]).into();
     let report = r.turn("Use Linear to find my issues", want(TaskType::Security)).await;
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
     assert_eq!(report.provider, Some(Codex));
@@ -528,7 +528,7 @@ async fn a_named_mcp_server_on_an_ineligible_provider_does_not_block_auto_routin
 #[tokio::test]
 async fn failover_keeps_routing_when_the_remaining_mcp_provider_is_ineligible() {
     let mut r = rig(&[Claude, Codex, Grok]);
-    r.engine.mcp_discovery = linear_on(vec![Claude, Grok]);
+    r.engine.mcp_discovery = linear_on(vec![Claude, Grok]).into();
     r.script(Claude, QUOTA);
     let report = r.turn("Use Linear to find my issues", want(TaskType::Security)).await;
     assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
@@ -539,7 +539,7 @@ async fn failover_keeps_routing_when_the_remaining_mcp_provider_is_ineligible() 
 #[tokio::test]
 async fn a_user_pin_wins_over_a_named_mcp_server() {
     let mut r = rig(&[Claude, Gemini]);
-    r.engine.mcp_discovery = linear_on(vec![Claude]);
+    r.engine.mcp_discovery = linear_on(vec![Claude]).into();
     r.engine.pin = Pin::Provider(Gemini);
     let report = r.turn("Use Linear to find my issues", want(TaskType::Feature)).await;
     assert_eq!(report.provider, Some(Gemini), "{}", report.message);
@@ -549,7 +549,7 @@ async fn a_user_pin_wins_over_a_named_mcp_server() {
 async fn naming_an_app_does_not_narrow_the_models() {
     let ready = [Claude, Gemini, Codex];
     let mut r = rig(&ready);
-    r.engine.mcp_discovery = linear_on(vec![Claude]);
+    r.engine.mcp_discovery = linear_on(vec![Claude]).into();
     r.engine.pin = Pin::Provider(Gemini);
     let report = r.turn("make the icon like https://linear.app", want(TaskType::Feature)).await;
     assert_eq!(report.provider, Some(Gemini), "{}", report.message);

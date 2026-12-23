@@ -36,7 +36,7 @@ use super::*;
     fn every_turn_runs_the_app_server_in_the_project_with_goals_off_and_no_deprecated_overrides() {
         let mut b = backend().with_network(true);
         b.set_effort(crate::Effort::High);
-        b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into() });
+        b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/x.json".into(), quiet: None });
         for session in [None, Some("thread-1")] {
             let cmd = b.command(&TurnRequest { extra_dirs: vec!["/opt/data".into()], ..req(session) });
             assert_eq!(args(&cmd), ["app-server", "--disable", "goals"], "a resumed turn runs the same server, and nothing goes as a -c override");
@@ -71,6 +71,7 @@ use super::*;
             command: "/bin/delegate_mcp".into(),
             args: vec!["--dir".into(), "/my repo".into()],
             config_path: "/x.json".into(),
+            quiet: None,
         });
         for session in [None, Some("t1")] {
             let server = &config(&b, &req(session))["mcp_servers"]["kael"];
@@ -103,6 +104,7 @@ use super::*;
             command: "/bin/delegate_mcp".into(),
             args: vec!["--dir".into(), "/repo".into()],
             config_path: "/state/mcp.json".into(),
+            quiet: None,
         });
         let mut images = req(None);
         images.images = vec!["/tmp/proj/shot.png".into(), "/tmp/shot 10,30.png".into()];

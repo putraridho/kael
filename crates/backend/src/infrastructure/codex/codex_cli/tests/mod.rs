@@ -11,6 +11,7 @@ mod approvals;
 mod command;
 mod errors;
 mod models;
+mod quiet_tools;
 mod stream_events;
 
     const TURN1: &str = fixture!("codex/app_server_turn1.jsonl");

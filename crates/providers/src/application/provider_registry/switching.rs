@@ -20,7 +20,7 @@ pub(super) fn switches_path(host: &dyn ProviderHost) -> Option<PathBuf> {
 }
 
 /// The last copy of the saved switches, re-read only when the file changed.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct SwitchWatch {
     stamp: Option<(SystemTime, u64)>,
     switches: Switches,

@@ -21,6 +21,14 @@ while IFS= read -r line; do
       # scenarios read back are left as the last turn wrote them.
       case "$prompt" in
         *'You name coding sessions'*) text="Fake session title" ;;
+        # A worker's piece, as the fake claude does it: it writes its file once the scenario says so.
+        *'WORKERPIECE '*)
+          piece=${prompt#*WORKERPIECE }
+          piece=${piece%%:*}
+          echo $$ > "$FAKE_PIDS/worker-$piece.pid"
+          while [ ! -e "$FAKE_PIDS/go-$piece" ] && [ -e "$FAKE_PIDS/prompt.txt" ]; do sleep 0.1; done
+          echo "$piece" > "$piece.txt"
+          text="PIECE DONE" ;;
         *)
           { printf '%s\n' "$@"; cat "$args"; } > "$FAKE_PIDS/codex-args.txt"
           printf '%s' "$prompt" > "$FAKE_PIDS/codex-prompt.txt"

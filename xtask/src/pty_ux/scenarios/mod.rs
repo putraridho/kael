@@ -12,6 +12,7 @@ mod project_commands;
 mod screen;
 mod session_commands;
 mod startup;
+mod turn_commands;
 mod turn_input;
 mod workers;
 
@@ -27,6 +28,7 @@ pub(super) fn all() -> Vec<Scenario> {
         screen::SCENARIOS,
         panels::SCENARIOS,
         turn_input::SCENARIOS,
+        turn_commands::SCENARIOS,
         workers::SCENARIOS,
         session_commands::SCENARIOS,
         project_commands::SCENARIOS,

@@ -252,12 +252,12 @@ impl Engine {
                 (decision, input, None)
             }
         };
-        let (outcome, swarm) = self.plan_orchestration(prompt, signals, &decision, &input, base);
+        let (outcome, asked) = self.plan_orchestration(prompt, signals, &decision, &input, base);
         if self.collects_work() && matches!(outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
             return Err(NoRoute::NothingUsable { task: decision.task });
         }
         let team = self.team_score(signals, &decision, &outcome);
-        let (spec, reason, mcp) = self.apply_orchestration(outcome, swarm, &decision, Some(&conversation));
+        let (spec, reason, mcp) = self.apply_orchestration(outcome, asked, &decision, Some(&conversation));
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
             let names = self.named_mcp.join(", ");
             if !matches!(input.pin, Pin::Auto) {
@@ -302,7 +302,7 @@ impl Engine {
             .chain(mcp.is_some().then_some("orchestrated"))
             .collect();
         let route = self.route_note(decision.rule.as_str(), &shaped_by, decision.task.as_str(), super::route_note::confidence_in(decision.task, signals), now);
-        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, swarm: swarm && mcp.is_some(), mcp, notice: set_aside.filter(|_| attempts == 0), effort, route })
+        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, asked: asked.filter(|_| mcp.is_some()), mcp, notice: set_aside.filter(|_| attempts == 0), effort, route })
     }
 
     /// Per usable provider, the tokens its request adds to the session's size `shared_tokens`
@@ -330,8 +330,9 @@ impl Engine {
             .collect()
     }
 
-    /// What each usable provider that is behind would be caught up with (the same text
-    /// prompt_for sends, git status included), for the privacy check; only worth building
+    /// What each usable provider would get with the prompt: the plan beside the chat, and when it
+    /// is behind what it would be caught up with (the same text prompt_for sends, git status
+    /// included), for the privacy check; only worth building
     /// when a rule could match it. The git status it read is kept, so what was checked is
     /// what is sent.
     fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> Vec<(ProviderId, String)> {
@@ -344,12 +345,15 @@ impl Engine {
         if self.guards.privacy.rule_count() == 0 {
             return Vec::new();
         }
+        let providers: Vec<ProviderId> = providers.into_iter().collect();
+        let plan = self.plan_text();
+        let mut catch_ups: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if behind.is_empty() {
-            return Vec::new();
+            return catch_ups;
         }
         let git = (self.git_status)(&self.dir);
-        let catch_ups = behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))).collect();
+        catch_ups.extend(behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))));
         self.git_snapshot = Some(git);
         catch_ups
     }
@@ -397,7 +401,7 @@ impl Engine {
             ..RouteFacts::default()
         };
         let route = self.route_note(super::route_note::LEGACY_RULE, &[], "", None, (self.now)());
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, swarm: false, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, asked: None, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
     }
 
 }
@@ -415,7 +419,7 @@ fn asked_first(reason: &str, asked: &[String]) -> String {
 /// Why a pin cannot run, without the words for a `/model` pin: `pinned provider codex
 /// cannot be used: not logged in` becomes `not logged in`. One clause of the route line,
 /// so it holds no `; `.
-fn plain_reason(what: &str) -> String {
+pub(super) fn plain_reason(what: &str) -> String {
     let reason = what.split_once("cannot be used: ").map_or(what, |(_, why)| why);
     reason.strip_prefix("pinned ").unwrap_or(reason).replace("; ", ", ")
 }

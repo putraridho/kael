@@ -15,13 +15,17 @@ impl App {
                 self.run_rows.clear();
                 self.sub_agents.clear();
                 self.stop_menu = None;
+                self.ending = false;
+                self.stopping = false;
                 self.working = Some(Working { label: "thinking".into(), activity: None, started: Instant::now() });
+                return self.next_part_started();
             }
             FrontMsg::TurnEnded => {
                 self.live_answer = None;
                 self.run_rows.clear();
                 self.sub_agents.clear();
-                self.working = None;
+                self.ending = self.working.take().is_some();
+                self.stopping = false;
                 self.stop_menu = None;
                 self.approval = None;
                 self.elicitation = None;
@@ -40,23 +44,28 @@ impl App {
                     None => self.sub_agents.push(chip),
                 }
             }
+            FrontMsg::BackgroundGroup { pgid, command } => {
+                if !self.background_pgids.iter().any(|b| b.pgid == pgid) {
+                    self.background_pgids.push(BackgroundProc { pgid, command, since: Instant::now() });
+                }
+            }
             FrontMsg::Activity(text) => {
                 if let Some(w) = self.working.as_mut() {
                     w.activity = Some(text);
                 }
             }
             FrontMsg::Approval(ask) => {
-                self.sheet = None;
+                self.question_came();
                 self.approval = Some(Approval::new(*ask, Instant::now()));
             }
             FrontMsg::ApprovalGone => self.approval = None,
             FrontMsg::Elicitation { request, reply } => {
-                self.sheet = None;
+                self.question_came();
                 self.elicitation = Some(Elicitation::new(request, reply, Instant::now()));
             }
             FrontMsg::ElicitationGone => self.elicitation = None,
             FrontMsg::Questions { request, reply } => {
-                self.sheet = None;
+                self.question_came();
                 self.asking = Some(Asking::new(request, reply, Instant::now()));
             }
             FrontMsg::QuestionsGone => self.asking = None,
@@ -94,6 +103,10 @@ impl App {
                     self.queue.remove(at);
                 }
             }
+            FrontMsg::Submit(line) if self.working.is_some() => return self.handed_over(line),
+            FrontMsg::Submit(line) => return vec![Action::Submit(line)],
+            FrontMsg::PlanBegins(plan) => self.plan_panel.begins(*plan),
+            FrontMsg::Plan(plan) => self.plan_panel.is_now(*plan),
             FrontMsg::SessionTitle(title) => return vec![Action::SetTitle(title)],
         }
         Vec::new()
@@ -103,10 +116,15 @@ impl App {
     pub fn on_paste(&mut self, text: &str) {
         if let Some((view, _)) = self.view.as_mut() {
             view.0.paste(text);
+        } else if self.command_over_card || (text.starts_with('/') && self.box_over_card()) {
+            self.editor.insert_str(text);
+            self.edited();
         } else if let Some(e) = self.elicitation.as_mut() {
             if e.editing() { e.editor.insert_str(text); }
         } else if let Some(a) = self.asking.as_mut() {
             if a.typing { a.editor.insert_str(text); }
+        } else if let Some(typing) = self.plan_panel.typing_mut().filter(|_| self.approval.is_none() && self.confirm.is_none()) {
+            typing.editor.insert_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
         } else if self.approval.is_none() && self.confirm.is_none() {
             self.editor.insert_str(text);
             self.edited();

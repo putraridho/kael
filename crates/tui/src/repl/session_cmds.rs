@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 mod compose;
 mod context;
-pub(super) use context::COMPACT_NOTE;
+pub(super) use context::{Compacted, COMPACT_NOTE};
 pub(super) mod pickers;
 mod setup;
 pub(crate) mod uncensored;

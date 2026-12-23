@@ -57,7 +57,7 @@ impl std::error::Error for ResumeError {}
 impl SavedSession {
     pub fn info(&self) -> SessionInfo {
         SessionInfo {
-            turns: self.sessions.turns(),
+            turns: self.sessions.turns_shown(),
             last_used_ms: self.saved_ms,
             providers: self.sessions.providers_used(),
             current: self.current.clone(),

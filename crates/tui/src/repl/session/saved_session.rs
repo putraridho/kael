@@ -27,7 +27,7 @@ impl Repl {
         let saved = self.engine.sessions.turns() > 0;
         let saving = self.engine.save_now();
         self.said_if_failed(saving, "the name");
-        let when = if saved { "" } else { " (kept with your first message)" };
+        let when = if saved || self.engine.is_beside() { "" } else { " (kept with your first message)" };
         self.console.out(&format!("{} this session is now called \u{201c}{set}\u{201d}{}", Notice::Done.paint(style), style.dim(when)));
     }
 
@@ -45,6 +45,9 @@ impl Repl {
             return self.resume_failed(&ResumeError::NotFound);
         }
         let now = self.now();
+        if let Some(entry) = query.and_then(|q| all.iter().find(|e| e.path == std::path::Path::new(q))) {
+            return self.resume_path(&entry.path);
+        }
         let candidates = match query.map(|q| (q, q.parse::<usize>())) {
             Some((_, Ok(n))) => match n.checked_sub(1).and_then(|i| all.get(i)) {
                 Some(one) => vec![one.clone()],
@@ -109,6 +112,9 @@ impl Repl {
 
     /// Continue the saved session at `path`.
     fn resume_path(&mut self, path: &std::path::Path) {
+        if self.hands_over(&format!("/resume {}", path.display())) {
+            return;
+        }
         let style = self.out_style();
         match self.engine.resume_from(path) {
             Ok(info) => {

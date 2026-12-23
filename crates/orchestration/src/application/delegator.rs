@@ -14,9 +14,9 @@
 //! 3. maps Jev's judgment of the brief (its task type, via the catalog's chains) to the
 //!    first model that passes.
 //!
-//! A worktree starts from `HEAD`, so the planner's UNCOMMITTED edits are invisible to
-//! workers: the tool description tells the planner to commit what a worker needs or put
-//! it in the brief.
+//! A worktree starts from a commit of the main tree as it is when the piece is delegated
+//! (uncommitted edits and untracked files included), so a worker sees the work in progress,
+//! and its diff, taken against that commit, holds only its own changes.
 //!
 //! Layout: [`pick_worker`] and the text helpers are pure; [`Worktrees`] is the only git
 //! door ([`GitWorktrees`] real, tests fake it); [`Delegator`] sequences judge, pick,
@@ -64,6 +64,7 @@ mod recover;
 mod reservation;
 mod review;
 mod run;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -83,7 +84,7 @@ use crate::domain::worker_part::Part;
 use crate::domain::worker_pick::{available_models, pick_worker, render_available_models, NoWorker, WorkerView};
 use kael_providers::application::provider_registry::Runtime;
 
-use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Mailbox, Pilot, Records, Scanner, WorkerPolicy, Worktrees};
+use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Mailbox, Pilot, Records, Scanner, StepBoard, WorkerPolicy, Worktrees};
 use background::Task;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -117,6 +118,8 @@ pub struct Delegator {
     pilot_grace: Duration,
     /// How long the person is quiet before held messages restart a worker ([`piloted::QUIET`]).
     pilot_quiet: Duration,
+    /// The plan beside the chat, whose steps workers carry out; `None` when there is none.
+    steps: Option<Arc<dyn StepBoard>>,
     /// The messages between the planner and the workers; `None` gives workers no messaging.
     mailbox: Option<Arc<dyn Mailbox>>,
     /// The server and config directory a worker's messaging tools are attached from.
@@ -198,6 +201,7 @@ impl Delegator {
             pilot: None,
             pilot_grace: piloted::UNWATCHED_GRACE,
             pilot_quiet: piloted::QUIET,
+            steps: None,
             mailbox: None,
             worker_mcp: None,
             mcp_writer: None,

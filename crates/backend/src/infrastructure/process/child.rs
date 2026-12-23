@@ -9,11 +9,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::BufReader;
-use tokio::process::Child;
 use tokio::task::JoinHandle;
 
 use super::output_pump::{Ended, Idle, Pump};
-use super::process_group::GroupKill;
+use super::process_group::RunningCli;
 use super::stderr_tail::{collect_stderr, last_chars, STDERR_SHOWN};
 use super::stdin_feed::StdinFeed;
 use crate::application::ports::{Approver, Backend, NoApprover, Steering};
@@ -31,20 +30,9 @@ const REAP_WAIT: Duration = Duration::from_secs(2);
 /// is drained in a few large reads rather than many 8 KiB ones.
 const STDOUT_BUFFER: usize = 64 << 10;
 
-/// Wait for the child to be reaped, killing it if it will not exit.
-async fn reap(child: &mut Child) -> Option<std::process::ExitStatus> {
-    match tokio::time::timeout(REAP_WAIT, child.wait()).await {
-        Ok(status) => status.ok(),
-        Err(_) => {
-            let _ = child.start_kill();
-            None
-        }
-    }
-}
-
 /// A stream that ended with no result: the stderr tail is the best explanation.
-async fn explain_eof(child: &mut Child, stderr: JoinHandle<String>) -> String {
-    let status = reap(child).await;
+async fn explain_eof(cli: &mut RunningCli, stderr: JoinHandle<String>) -> String {
+    let status = cli.ended(REAP_WAIT).await;
     let tail = tokio::time::timeout(REAP_WAIT, stderr).await.ok().and_then(Result::ok).unwrap_or_default();
     let tail = last_chars(&tail, STDERR_SHOWN);
     if !tail.is_empty() {
@@ -58,7 +46,8 @@ async fn explain_eof(child: &mut Child, stderr: JoinHandle<String>) -> String {
 
 /// Run one turn through `backend` and return its answer or a classified error.
 /// `on_event` sees `Tool`, `Text` and `Plan` events while the turn runs. The child
-/// is killed if the future is dropped, and after `idle_timeout` of silence.
+/// is stopped if the future is dropped (see [`super::process_group::stops_ended`]), and after
+/// `idle_timeout` of silence.
 pub async fn run_turn(
     backend: &dyn Backend,
     req: &TurnRequest,
@@ -115,6 +104,8 @@ async fn run_child(
 ) -> Result<TurnOutcome, TurnError> {
     let idle_timeout = crate::longest_silence(idle_timeout, backend.persistent());
     let mut cmd = backend.command(req);
+    let (mark, since) = (super::left_running::new_mark(), std::time::SystemTime::now());
+    cmd.env(super::left_running::MARK_VAR, &mark);
     let failure_log = super::failure_record::path_for_command(&cmd);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
@@ -122,19 +113,26 @@ async fn run_child(
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
     let other = |m: String| TurnError::new(ErrorKind::Other, m);
     let mut child = cmd.spawn().map_err(|e| spawn_failure(&program, cmd.as_std().get_current_dir(), &e))?;
-    let mut group = GroupKill(if cfg!(unix) { child.id() } else { None });
     let stdout = child.stdout.take().ok_or_else(|| other(format!("`{program}` gave no stdout")))?;
-    let mut feed = StdinFeed::start(child.stdin.take(), backend.stdin_payload(req), backend.interactive() || backend.steerable());
+    let mut feed = StdinFeed::start(child.stdin.take(), backend.stdin_payload(req), backend.asks_host(req.mode) || backend.steerable());
     let stderr = collect_stderr(child.stderr.take());
+    let mut cli = RunningCli::new(child, &stdout);
 
     let mut plan = None;
+    let mut backgrounded = false;
+    let mut watch = |e: &Event| {
+        if let Event::Tool(summary) = e {
+            backgrounded |= kael_shared::domain::background::spawned(std::slice::from_ref(summary)) > 0;
+        }
+        on_event(e);
+    };
     let mut pump = Pump {
         failure_log,
         backend,
         reader: BufReader::with_capacity(STDOUT_BUFFER, stdout),
         raw: Vec::new(),
         idle: idle_timeout,
-        on_event,
+        on_event: &mut watch,
         plan: &mut plan,
         approver,
         feed: &mut feed,
@@ -151,27 +149,27 @@ async fn run_child(
     let classified = |message: String| TurnError::new(backend.classify_error(&message), message);
     let result = match ended {
         Err(Idle) => {
-            let _ = child.start_kill();
             let secs = idle_timeout.as_secs_f32();
             Err(TurnError::new(ErrorKind::Stalled, format!("`{program}` printed nothing for {secs}s; stopped it")))
         }
-        Ok(Ended::Failed(message)) => {
-            let _ = child.start_kill();
-            Err(classified(message))
-        }
-        Ok(Ended::Finished(finish)) if not_taken => {
-            let _ = child.start_kill();
-            let _ = reap(&mut child).await;
-            judge(finish, plan)
-        }
+        Ok(Ended::Failed(message)) => Err(classified(message)),
         Ok(Ended::Finished(finish)) => {
-            if reap(&mut child).await.is_some() {
-                group.disarm();
+            if !not_taken {
+                match cli.ended(REAP_WAIT).await {
+                    Some(_) => {
+                        cli.let_go();
+                        for left in super::left_running::left_after_exit(&mark, since, backgrounded).await {
+                            on_event(&Event::BackgroundGroup { pgid: left.pgid, command: left.command });
+                        }
+                    }
+                    None => drop(cli.stop_in_background()),
+                }
             }
             judge(finish, plan)
         }
-        Ok(Ended::Eof) => Err(classified(explain_eof(&mut child, stderr).await)),
+        Ok(Ended::Eof) => Err(classified(explain_eof(&mut cli, stderr).await)),
     };
+    cli.stop().await;
     result.map_err(|e| empty_after_denial(e, &denied_unasked))
 }
 

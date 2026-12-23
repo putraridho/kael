@@ -130,7 +130,8 @@ impl Engine {
         if let Some(prior) = &mut self.quality.prior {
             prior.reverted = true;
         }
-        self.undone = checkpoint.zip(redo).map(|(checkpoint, redo)| Undone { checkpoint, redo, reverted });
+        let plan = checkpoint.as_ref().map(|c| self.plan_before_turn(c.turn)).map(|before| self.put_plan_back(&before)).unwrap_or_default();
+        self.undone = checkpoint.zip(redo).map(|(checkpoint, redo)| Undone { checkpoint, redo, plan, reverted });
         self.sessions.record_undo();
         self.save_quietly();
         Ok(report)

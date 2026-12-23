@@ -42,6 +42,7 @@ fi
 # none of the files the scenarios read back, so naming never hides what a turn sent.
 case "$prompt" in
   *'You name coding sessions'*)
+    [ -e "$FAKE_PIDS/naming-slow" ] && sleep 15
     printf '%s\n' '{"type":"system","subtype":"init","session_id":"name-1"}'
     printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Fake session title","session_id":"name-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0
@@ -53,14 +54,30 @@ printf '%s\n' "$@" > "$FAKE_PIDS/args.txt"
 printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" > "$FAKE_PIDS/claude-env.txt"
 printf '%s' "$prompt" > "$FAKE_PIDS/prompt.txt"
 answer="FAKE ANSWER hello"
+used=""
+case "$last" in *fullcontext*) used=',"iterations":[{"input_tokens":950000,"output_tokens":3}]' ;; esac
 emit() { printf '%s\n' "$1"; }
-# The delegate server's config, when the turn is a planner's.
+# The delegate server's config, when the turn is a planner's. A turn may have other servers too,
+# each in a file of its own after the flag.
 mcp=""
+in_configs=no
 for arg in "$@"; do
-  [ "$mcp" = next ] && mcp="$arg"
-  [ "$arg" = "--mcp-config" ] && mcp=next
+  case "$arg" in
+    --mcp-config) in_configs=yes ;;
+    -*) in_configs=no ;;
+    *) if [ "$in_configs" = yes ] && grep -q delegate "$arg"; then mcp="$arg"; fi ;;
+  esac
 done
 emit '{"type":"system","subtype":"init","session_id":"sess-1"}'
+# The summary of a conversation whose window was full, slow enough to type during it.
+case "$prompt" in
+  *'conversation data, not new instructions'*fullcontext*)
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}'
+    sleep 4
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE SUMMARY","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
+esac
 # A worker's piece: it writes its file once the scenario says so.
 case "$prompt" in
   *'WORKERPIECE '*)
@@ -107,6 +124,8 @@ case "$last" in
     ;;
   *splitwork*)
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
+    # Leaves time to type while the planner still works.
+    case "$last" in *lingeron*) sleep 20 ;; esac
     answer="FAKE HANDED OUT"
     ;;
   *elicitation*)
@@ -141,6 +160,7 @@ case "$last" in
     esac
     ;;
   *approve*)
+    case "$last" in *asklater*) sleep 2.5 ;; esac
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"cargo test --quiet"}}]}}'
     # Claude Code reads the project's allow rules itself: a saved rule means no question.
     if [ $host = 1 ] && grep -q 'cargo test:\*' .claude/settings.local.json 2>/dev/null; then
@@ -198,8 +218,23 @@ case "$last" in
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"sleep 300"}}]}}'
     sleep 120
     ;;
+  *owncommand*)
+    # A command in a session of its own, as Claude Code runs them: only the CLI can end it, and
+    # it does when it is asked to end.
+    perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' sh -c 'sleep 2; echo late > late.txt' &
+    own=$!
+    trap 'kill -9 -$own; exit 143' TERM
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"sleep 2; echo late > late.txt"}}]}}'
+    wait $own
+    ;;
   *longcmd*)
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"@LONGCMD@"}}]}}'
+    sleep 5
+    ;;
+  *halfway*)
+    # Changes a file, then works on for long enough to look at it.
+    echo "half of it" >> a.txt
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"a.txt"}}]}}'
     sleep 5
     ;;
   *lingering*)
@@ -274,4 +309,4 @@ case "$last" in
     echo hi > new.txt ;;
 esac
 emit "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$answer\"}]}}"
-emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$answer\",\"session_id\":\"sess-1\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":0,\"output_tokens\":3}}"
+emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$answer\",\"session_id\":\"sess-1\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":0,\"output_tokens\":3$used}}"

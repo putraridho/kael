@@ -20,8 +20,45 @@ use apply::Direction;
 use inside::checked_inside;
 use runner::git;
 
-/// Real worktrees: `git worktree add --detach <root>/<id> HEAD`. Detached, so no branch
-/// is created and nothing is left behind once the worktree is removed.
+/// A commit of the main tree as it is now, for a worker to start from: `HEAD` plus every
+/// uncommitted edit and every untracked file git does not ignore, so an editing worker sees the
+/// work in progress. It is written with a throwaway index and is on no branch, so the person's
+/// index, branches and stash are untouched. `HEAD` itself when nothing is uncommitted. A
+/// worker's diff is taken against this commit, so it holds only the worker's own changes and
+/// applies on top of the same uncommitted edits in the main tree.
+fn working_tree_commit(repo: &Path) -> Result<String> {
+    if git(repo, &["status", "--porcelain", "--untracked-files=normal"], None)?.trim().is_empty() {
+        return Ok("HEAD".to_string());
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let index = std::env::temp_dir().join(format!("kael-worker-index-{}-{stamp}", std::process::id()));
+    let index_text = index.to_string_lossy().into_owned();
+    let envs = [
+        ("GIT_INDEX_FILE", index_text.as_str()),
+        ("GIT_AUTHOR_NAME", "kael"),
+        ("GIT_AUTHOR_EMAIL", "kael@localhost"),
+        ("GIT_COMMITTER_NAME", "kael"),
+        ("GIT_COMMITTER_EMAIL", "kael@localhost"),
+    ];
+    let made = (|| {
+        runner::git_env(repo, &["read-tree", "HEAD"], None, &envs)?;
+        runner::git_env(repo, &["add", "-A"], None, &envs)?;
+        let tree = runner::git_env(repo, &["write-tree"], None, &envs)?;
+        let commit = runner::git_env(
+            repo,
+            &["commit-tree", tree.trim(), "-p", "HEAD", "-m", "kael: uncommitted work, for a worker to start from"],
+            None,
+            &envs,
+        )?;
+        Ok(commit.trim().to_string())
+    })();
+    let _ = std::fs::remove_file(&index);
+    made
+}
+
+/// Real worktrees: `git worktree add --detach <root>/<id> <commit>`, the commit being the main
+/// tree with its uncommitted work ([`working_tree_commit`]). Detached, so no branch is created
+/// and nothing is left behind once the worktree is removed.
 pub struct GitWorktrees {
     /// The top level of the repository: workers start there, and merges apply there.
     repo: PathBuf,
@@ -60,7 +97,8 @@ impl Worktrees for GitWorktrees {
         std::fs
             ::create_dir_all(&self.root)
             .with_context(|| format!("create {}", self.root.display()))?;
-        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), "HEAD"], None)?;
+        let base = working_tree_commit(&self.repo).unwrap_or_else(|_| "HEAD".to_string());
+        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), &base], None)?;
         let dependency_note = dependencies::setup(&self.repo, &path);
         Ok(Created { path, dependency_note })
     }
@@ -95,8 +133,11 @@ impl Worktrees for GitWorktrees {
     /// repository, or git's record of it is gone) the directory itself. The path comes from
     /// a saved record, so it is trusted only after [`checked_inside`] proves it is a real
     /// entry strictly inside `root`; nothing else is ever deleted or handed to git.
+    /// A worker that was just stopped may still be ending the command it ran there, which would
+    /// write the folder back, so that is waited for.
     fn remove(&self, path: &Path) -> Result<()> {
         let inside = checked_inside(&self.root, path)?;
+        kael_backend::wait_until_stops_ended();
         match git(&self.repo, &["worktree", "remove", "--force", &path.to_string_lossy()], None) {
             Ok(_) => Ok(()),
             Err(_) if !inside.exists() => Ok(()),
