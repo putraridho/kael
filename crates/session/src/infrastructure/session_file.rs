@@ -428,14 +428,14 @@ mod tests {
         store(&state.0, &project.0, &empty);
         assert_eq!(first(None), Some(NOW + 4));
         assert_eq!(first(Some(&keys[3])), Some(NOW + 3), "not the one that is running");
-        let mark = |key: &Path, change: fn(&mut crate::domain::session_meta::Meta)| {
-            let mut marks = super::super::session_meta::load(&state.0);
-            marks.update(key, change);
-            super::super::session_meta::save(&state.0, &marks).unwrap();
+        let mark = |key: &Path, pinned: bool, archived: bool| {
+            let db = session_db::open(&state.0).unwrap();
+            let key = crate::domain::session_meta::key_of(key);
+            db.execute("INSERT INTO marks (key, tags, pinned, archived) VALUES (?1, '[]', ?2, ?3)", rusqlite::params![key, pinned, archived]).unwrap();
         };
-        mark(&keys[3], |m| m.archived = true);
+        mark(&keys[3], false, true);
         assert_eq!(first(None), Some(NOW + 3), "nor an archived one");
-        mark(&keys[0], |m| m.pinned = true);
+        mark(&keys[0], true, false);
         assert_eq!(first(None), Some(NOW + 1), "a pinned one leads the list");
     }
 
