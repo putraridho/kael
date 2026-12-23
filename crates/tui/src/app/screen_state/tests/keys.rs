@@ -49,6 +49,7 @@ fn ctrl_c_stops_a_turn_and_drops_the_queue_and_twice_on_an_empty_box_exits() {
     assert!(matches!(out.as_slice(), [Action::Unsteer(text), Action::Print(_), Action::Stop] if text == "queued"));
     assert!(a.queue.is_empty());
     a.on_front(FrontMsg::TurnEnded);
+    a.ending = false;
 
     typed(&mut a, "draft");
     assert!(a.on_key(ctrl_c, Instant::now()).is_empty());
@@ -230,4 +231,18 @@ fn esc_without_a_turn_offers_to_stop_the_workers_that_go_on() {
     assert!(matches!(inline.on_key(key(KeyCode::Esc), now).as_slice(), [Action::StopWorkers]));
     inline.on_key(key(KeyCode::Esc), now);
     assert!(inline.on_key(key(KeyCode::Esc), now + Duration::from_secs(60)).is_empty(), "a later esc asks again");
+}
+
+#[test]
+fn quitting_as_a_turn_ends_waits_until_it_is_noted_and_a_second_press_does_not() {
+    let ctrl_d = with(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let mut a = app();
+    a.on_front(FrontMsg::TurnStarted);
+    a.on_front(FrontMsg::TurnEnded);
+    assert!(a.on_key(ctrl_d, Instant::now()).is_empty(), "the turn is not noted yet");
+    assert!(a.quit_after_turn, "Kael quits once it is");
+    assert!(matches!(a.on_key(ctrl_d, Instant::now()).as_slice(), [Action::Quit]));
+
+    let mut a = app();
+    assert!(matches!(a.on_key(ctrl_d, Instant::now()).as_slice(), [Action::Quit]));
 }
