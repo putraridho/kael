@@ -3,6 +3,8 @@
 use kael_approval::domain::mode::Mode;
 use std::path::Path;
 
+use kael_session::application::ports::SavedAt;
+use kael_session::domain::session::Sessions;
 use kael_session::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use kael_routing::domain::decide::RoutingState;
 use kael_routing::domain::sticky::Sticky;
@@ -114,6 +116,31 @@ impl Engine {
         self.session_rev = Some(at.rev);
         self.saved_mode = saved.mode;
         Ok(())
+    }
+
+    /// Saves the conversation a copy is made of. One that another program saved since keeps what
+    /// that has: all of this one's turns are in it, and saving them again would only list them
+    /// twice.
+    pub(super) fn save_before_fork(&mut self) -> std::io::Result<()> {
+        let theirs = self.session_file.as_deref().and_then(|file| self.session_store.revision(file));
+        if !theirs.zip(self.session_rev).is_some_and(|(theirs, mine)| theirs > mine) {
+            return self.save_now();
+        }
+        if self.saves_mode && !self.only_opened && self.saved_mode != Some(self.persons_mode()) {
+            self.save_mode();
+        }
+        Ok(())
+    }
+
+    /// Saves `copy` as a new session of this folder, in the mode of this one; `None` when nothing
+    /// is kept, or there is no turn in it yet.
+    pub(super) fn save_copy(&self, copy: &Sessions) -> std::io::Result<Option<(SavedAt, Option<Mode>)>> {
+        let Some(state) = self.persist.as_ref().filter(|_| copy.turns() > 0) else { return Ok(None) };
+        let saved_ms = (self.now)();
+        let mode = if self.saves_mode { Some(self.persons_mode()) } else { self.saved_mode };
+        let saved = SavedSession { project: self.session_store.project_key(&self.dir), saved_ms, sessions: copy.clone(), current: None, mode };
+        let path = self.session_store.new_session_file(state, &self.dir, saved_ms);
+        Ok(Some((self.session_store.save_session(state, &path, &saved, None)?, mode)))
     }
 
     /// A failed save never fails a turn.

@@ -75,6 +75,13 @@ pub fn save(state_dir: &Path, key: &Path, saved: &SavedSession, base: Option<u64
     Ok(SavedAt { key: written.key, rev: written.rev })
 }
 
+/// Has the database in `state_dir` take no new session, as one on a full disk would.
+#[cfg(any(test, feature = "testing"))]
+pub fn refuse_new_sessions(state_dir: &Path) {
+    let db = session_db::open(state_dir).expect("the database of a test");
+    db.execute_batch("CREATE TRIGGER refuse_new BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'full'); END;").expect("a trigger on it");
+}
+
 /// The revision the session under `key` is at, if it is stored.
 pub fn revision(key: &Path) -> Option<u64> {
     let state = session_db::state_of_key(key)?;

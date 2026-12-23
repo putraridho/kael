@@ -199,15 +199,22 @@ impl Engine {
     }
 
     /// Saves this conversation, then carries on in `forked` as a new session named `name`, with
-    /// `plan` beside it.
-    fn fork_into(&mut self, forked: Sessions, name: Option<&str>, plan: PlanFromThere) -> Result<(), RewindRefused> {
-        self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
+    /// `plan` beside it. The copy is saved first: when it can't be, this conversation goes on.
+    fn fork_into(&mut self, mut forked: Sessions, name: Option<&str>, plan: PlanFromThere) -> Result<(), RewindRefused> {
+        let not_saved = |e: std::io::Error| RewindRefused::Save(e.to_string());
+        self.save_before_fork().map_err(not_saved)?;
+        forked.set_name(name);
+        let copy = self.save_copy(&forked).map_err(not_saved)?;
         self.new_session();
         self.sessions = forked;
-        self.sessions.set_name(name);
         self.previous = self.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string()));
         self.forget_checkpoints();
-        self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
+        if let Some((at, mode)) = copy {
+            self.so_far.saved(Some(&at.key));
+            self.session_file = Some(at.key);
+            self.session_rev = Some(at.rev);
+            self.saved_mode = mode;
+        }
         self.adopt_plan(plan);
         Ok(())
     }

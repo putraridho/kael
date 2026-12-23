@@ -427,3 +427,33 @@ async fn a_mode_picked_in_one_window_does_not_split_the_chat_another_runs_a_turn
     let saved = session_file::load_path(&repo.0, &key).unwrap();
     assert_eq!((saved.sessions.turns(), saved.mode), (2, Some(Mode::Ask)), "the turn from there is kept");
 }
+
+#[tokio::test]
+async fn a_copy_that_cannot_be_saved_leaves_the_conversation_open() {
+    let (repo, state) = (Repo::new("fork-unsaved", false), StateDir::new("fork-unsaved"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    for prompt in ["first", "second"] {
+        r.turn(prompt, want(TaskType::Feature)).await;
+    }
+    let key = r.engine.session_path().map(std::path::Path::to_path_buf);
+    session_file::refuse_new_sessions(&state.0);
+    assert!(matches!(r.engine.fork(Some(1), Some("copy")), Err(crate::application::rewind::RewindRefused::Save(_))));
+    assert_eq!((r.engine.sessions.turns(), r.engine.session_path().map(std::path::Path::to_path_buf)), (2, key));
+}
+
+#[tokio::test]
+async fn forking_a_conversation_that_went_on_elsewhere_lists_it_once() {
+    let (repo, state) = (Repo::new("fork-elsewhere", false), StateDir::new("fork-elsewhere"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.turn("first", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    let mut there = persisting(&repo, &state, &[Claude]);
+    there.engine.resume().unwrap();
+    there.turn("second", want(TaskType::Feature)).await;
+
+    here.engine.fork(None, Some("copy")).unwrap();
+    let files = session_file::session_files(&state.0, &repo.0);
+    assert_eq!(files.len(), 2, "the conversation and its copy");
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().sessions.turns(), 2, "with what was added there");
+    assert_eq!(here.engine.sessions.turns(), 1);
+}
