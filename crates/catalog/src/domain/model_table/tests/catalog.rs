@@ -177,8 +177,9 @@ fn claude_5_6_is_routed_beside_5_5_and_ranks_by_its_own_evidence() {
     let docs = default_chain(TaskType::Docs, false);
     assert_eq!(docs[0].id, "claude-sonnet-5-6", "its Intelligence Index of 59 leads the everyday models");
     assert!(find(Claude, "claude-opus-5-5").is_some_and(|m| m.routed) && find(Claude, "claude-sonnet-5-5").is_some_and(|m| m.routed));
-    let first_opus = models().iter().position(|m| m.provider == Claude && m.id.starts_with("claude-opus-")).unwrap();
-    assert_eq!(models()[first_opus].id, MODEL_STRONG, "a bare \"opus\" keeps naming the model kael-claude switches to");
+    assert_eq!((MODEL_MID, MODEL_STRONG), (sonnet.id, opus.id), "kael-claude switches between the 5.6 models");
+    let first = |tier: Tier| models().iter().find(|m| m.provider == Claude && m.tier == tier).unwrap().id;
+    assert_eq!((first(Tier::Everyday), first(Tier::Top)), ("claude-sonnet-5-5", "claude-opus-5-5"), "automatic picks by tier stay on 5.5 until its evidence is beaten");
 }
 
 #[test]

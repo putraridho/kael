@@ -4,9 +4,9 @@ use kael_shared::ProviderId;
 /// Cheap model for confidently-simple turns.
 pub const MODEL_CHEAP: &str = "claude-haiku-5-5";
 /// Mid model for everyday coding, and for anything simple-but-uncertain or unclear.
-pub const MODEL_MID: &str = "claude-sonnet-5-5";
+pub const MODEL_MID: &str = "claude-sonnet-5-6";
 /// Strong model for planning, tradeoffs, hard debugging, and security-sensitive work.
-pub const MODEL_STRONG: &str = "claude-opus-5-5";
+pub const MODEL_STRONG: &str = "claude-opus-5-6";
 /// Top model for the hardest turns, used by the gateway only (`Router::with_top_threshold`).
 pub const MODEL_TOP: &str = "claude-fable-5-2";
 
@@ -60,9 +60,10 @@ use Tier::{Everyday, Light, Top};
 /// left out because only verified organizations can use it.
 /// Claude Opus 5.6 and Sonnet 5.6 (Anthropic, 2026-12-21) keep 5.5's prices ($4/$20 and
 /// $2/$10 per million tokens) and always think: a request that turns thinking off is refused.
-/// Opus and Sonnet 5.5 stay routed beside them for now, and the evidence decides the order.
-/// They are listed after 5.5 so a bare "opus" or "sonnet" in a message still names the 5.5
-/// model `kael-claude` switches between; "opus 5.6" names the new one.
+/// Opus and Sonnet 5.5 stay routed beside them, and the evidence decides the order.
+/// 5.5 is listed first because automatic picks that take the first model of a tier (moving up
+/// after a failed check, a worker's stand-in) follow this order. A bare "opus" or "sonnet" does
+/// not: it names [`MODEL_STRONG`] or [`MODEL_MID`], the models `kael-claude` switches between.
 /// Gemini 4 Argon and Gemini 3.8 Flash left Antigravity's consumer plans around 2026-11-30 and
 /// remain on Enterprise (Antigravity's model docs; FourWeekMBA,
 /// https://fourweekmba.com/ai-google-antigravitys-free-tier-drops-from-5-models-to-1/): they

@@ -10,7 +10,7 @@ fn model_pins() {
     assert_eq!(parse("/model codex"), Command::SetPin(Pin::Provider(ProviderId::Codex)));
     assert_eq!(
         parse("/model sonnet"),
-        Command::SetPin(Pin::Model(ProviderId::Claude, "claude-sonnet-5-5".into()))
+        Command::SetPin(Pin::Model(ProviderId::Claude, "claude-sonnet-5-6".into()))
     );
     assert_eq!(
         parse("/model codex:gpt-6.1-sol"),

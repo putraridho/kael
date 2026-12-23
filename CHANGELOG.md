@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **`kael-claude` now switches between Sonnet 5.6 and Opus 5.6.** It had stayed on the 5.5 models because 5.6 had few coding figures at launch. Artificial Analysis has since measured both in Claude Code, a little ahead of 5.5 on its Coding Agent Index (60 against 58 for Opus, 57 against 56 for Sonnet). The planner for `/orchestrate on` is Opus 5.6 too, unless you set `ORCH_PLANNER`. In `kael`, "use opus", "use sonnet", `/model opus` and `/model sonnet` now mean 5.6, while automatic routing still ranks every model by its own figures. For the older models, say "use opus 5.5" in `kael`, or run `/model claude-opus-5-5` in `kael-claude`.
+- **`kael-claude` starts at medium effort.** Claude Code didn't recognize the Kael model, so it ran every turn at high effort with a 32K output limit. It now treats Kael like Opus 5.6: medium effort, as Claude Code itself uses for Opus and Sonnet, and up to 128K of output. An effort you set yourself (`/effort`, `--effort` or your settings) still wins. If you start it with your own `--settings`, or your Claude Code settings have a `modelPicker`, Kael runs as it did before.
 - **Kael keeps every chat.** Each folder kept only its newest 200, and every save deleted the older ones for good without saying so. Now a chat goes only when you delete it or run `/sessions clean`. `/sessions disk` shows how much space they take. Chats deleted before this can't be brought back. The start of the terminal no longer reads a folder's whole history to name its last chat, so it stays as fast with thousands of them.
 
 ## 1.68.0

@@ -492,9 +492,9 @@ fn model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one(w: &Worl
         fail!("choosing codex again should run the next turn on it, codex got {got:?}:\n{}", p.tail());
     }
     p.send("/model sonnet\r")?;
-    p.expect("model: claude:claude-sonnet-5-5", 10, "/model sonnet confirms")?;
+    p.expect("model: claude:claude-sonnet-5-6", 10, "/model sonnet confirms")?;
     let got = turn_on(&mut p, w, "explain fourth", "args.txt", ANSWER)?;
-    if got.as_deref() != Some("claude-sonnet-5-5") {
+    if got.as_deref() != Some("claude-sonnet-5-6") {
         fail!("/model sonnet should reach claude, it got {got:?}");
     }
     quit_with_ctrl_d(&mut p)?;
@@ -502,7 +502,7 @@ fn model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one(w: &Worl
     let mut q = Pty::start(w, &[&w.repo], "model-picker", Some(w.env(&[("JEV_INLINE", None)])), 130, 34)?;
     q.expect("ask anything", 15, "the input")?;
     q.send("/model\r")?;
-    q.expect("now claude:claude-sonnet-5-5", 10, "the picker marks the kept choice")?;
+    q.expect("now claude:claude-sonnet-5-6", 10, "the picker marks the kept choice")?;
     q.send("opus")?;
     q.settle(0.4)?;
     q.send("\r")?;

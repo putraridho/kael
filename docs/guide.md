@@ -91,6 +91,7 @@ cd your-project && kael-claude
 `kael-claude` starts `kael-gateway` (loopback-only on `127.0.0.1:18780`; refuses non-loopback `Host` or web `Origin` headers), attaches `kael-delegate-mcp` as the `kael` MCP server (`KAEL_DELEGATE=off` disables it), and launches stock `claude` with the **Kael** model selected:
 
 - **Per-turn decision:** The gateway reads `x-claude-code-prompt-id` once per user prompt so every API call in a turn shares one model—Sonnet by default, Opus for confident reasoning, security work, or auth edits. Downgrades wait up to 4 easier turns so prompt caches pay for themselves.
+- **Effort:** Turns start at medium effort, Claude Code's own default for Opus and Sonnet; `/effort`, `--effort`, or your settings change it.
 - **Auxiliary & subagent calls:** Small background requests (titles, summaries) route to Haiku with incompatible parameters stripped; background forks, compaction, and subagents stay on the turn's model or Sonnet unless explicitly pinned.
 - **Inline asks & fallback:** Naming `"use opus"` or `"don't use opus"` in a message overrides that turn; picking Sonnet or Opus in `/model` bypasses routing for the session. Transient connection failures and 429/5xx errors retry once between Sonnet and Opus (or Haiku to Sonnet on one-shot auxiliary calls).
 
