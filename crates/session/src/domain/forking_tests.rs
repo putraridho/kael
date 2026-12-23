@@ -38,8 +38,11 @@ fn the_attempts_of_one_message_count_once() {
         turn("two", "b", 20),
         failed("old", "(no answer: limit)", 0),
         turn("old", "c", 0),
+        failed("stopped", &moved, 30),
+        turn("another", "d", 40),
     ];
-    assert_eq!(asked(log), [("one".to_string(), 2), ("two".to_string(), 4), ("old".to_string(), 6)]);
+    let ends = [("one", 2), ("two", 4), ("old", 6), ("stopped", 7), ("another", 8)];
+    assert_eq!(asked(log), ends.map(|(text, end)| (text.to_string(), end)));
 }
 
 #[test]

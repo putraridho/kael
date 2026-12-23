@@ -33,10 +33,11 @@ pub fn typed(prompt: &str) -> &str {
 }
 
 /// Whether `next`, logged right after `record`, is the same message on another model or under
-/// another setting.
+/// another setting. One saved before times were kept goes by its words.
 fn goes_on(record: &TurnRecord, next: &TurnRecord) -> bool {
-    let same = if record.shown.asked_ms > 0 { record.shown.asked_ms == next.shown.asked_ms } else { next.shown.asked_ms == 0 && record.prompt == next.prompt };
-    record.moved().is_some() || (!record.ok && !record.is_note() && same)
+    let timed = record.shown.asked_ms > 0 && next.shown.asked_ms > 0;
+    let same = if timed { record.shown.asked_ms == next.shown.asked_ms } else { record.shown.asked_ms == next.shown.asked_ms && record.prompt == next.prompt };
+    same && !record.ok && !record.is_note()
 }
 
 impl Sessions {
