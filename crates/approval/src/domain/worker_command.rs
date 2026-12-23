@@ -161,9 +161,9 @@ fn is_js_check_script(script: &str) -> bool {
 
 /// One simple command that runs a JavaScript/TypeScript project's tests, typechecker, linter
 /// or build inside the worker's throwaway worktree: `npx vitest run ...`, `npx tsc --noEmit`,
-/// `npx eslint ...`, `npm run ts-check`, `pnpm run lint`, `./node_modules/.bin/vitest ...`.
-/// Never allows `npx -y`/`--package`/`-c` (which could fetch or run arbitrary packages) or
-/// unrelated package scripts like `npm run deploy`.
+/// `npx eslint ...`, `npm run ts-check`, `pnpm run lint`, `pnpm lint`, `yarn typecheck`,
+/// `./node_modules/.bin/vitest ...`. Never allows `npx -y`/`--package`/`-c` (which could fetch
+/// or run arbitrary packages) or unrelated package scripts like `npm run deploy` or `pnpm deploy`.
 fn runs_js_checks(segment: &[Word]) -> bool {
     let Some((program, args)) = segment.split_first() else { return false };
     if program.quoted {
@@ -184,6 +184,7 @@ fn runs_js_checks(segment: &[Word]) -> bool {
         }
         ("pnpm", ["exec", tool, ..]) | ("yarn", [tool, ..]) if JS_CHECK_TOOLS.contains(tool) => true,
         ("npm" | "pnpm" | "yarn" | "bun", ["run", script, ..]) => is_js_check_script(script),
+        ("pnpm" | "yarn" | "bun", [script, ..]) => is_js_check_script(script),
         _ => false,
     }
 }

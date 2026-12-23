@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Workers keep their edits after a denied tool call and can run `pnpm`/`yarn`/`bun` check shorthands.** When a worker's CLI stops without an answer after a denied tool call (as Antigravity does on a rejected Bash command), Kael now gives it one follow-up pass in the same worktree to finish and report its edits instead of discarding the work. Worker rules also allow direct `pnpm`/`yarn`/`bun` check shorthands (`pnpm lint`, `pnpm ts-check`, `pnpm format:check`, etc.), and worktrees whose mirrored `node_modules/.bin` is empty now tell the worker up front so it skips local JS checks.
+
 ## 1.69.0
 
 The chat stays free while workers run, `kael-claude` moves to Claude 5.6, and Kael keeps every chat.
