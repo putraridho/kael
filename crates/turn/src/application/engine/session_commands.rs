@@ -121,6 +121,16 @@ impl Engine {
         let _ = self.save_now();
     }
 
+    /// Save the person's mode with the conversation and nothing else of it: another program may
+    /// have added turns, or run one right now, and those are its to save.
+    pub(super) fn save_mode(&mut self) {
+        let (Some(state), Some(key)) = (&self.persist, &self.session_file) else { return };
+        let mode = self.persons_mode();
+        if !self.copied && self.session_store.leave_in(state, key, mode).unwrap_or(false) {
+            self.saved_mode = Some(mode);
+        }
+    }
+
     /// Load the most recent saved session of this folder other than the one running: the
     /// conversation, each provider's CLI session, and where routing stood. Replaces the
     /// current conversation, and from then on saves into the file it came from. Asking
@@ -172,8 +182,8 @@ impl Engine {
     }
 
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
-        if self.saves_mode && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
-            self.save_quietly();
+        if self.saves_mode && !self.only_opened && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
+            self.save_mode();
         }
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());

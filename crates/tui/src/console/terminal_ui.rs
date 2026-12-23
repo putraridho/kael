@@ -150,8 +150,10 @@ struct Inner {
     /// committed answer still comes from `pending_text` / the final `Text`.
     live_answer: String,
     /// With a front: the tools called whose results have not come back, oldest first, so a
-    /// result is worded for its tool.
-    tools_waiting: std::collections::VecDeque<String>,
+    /// result is worded for its tool; each with its provider's id of the call, when it has one.
+    tools_waiting: std::collections::VecDeque<(Option<String>, String)>,
+    /// The call the next tool event is of ([`Event::Call`]).
+    next_call: Option<String>,
     /// With a front: the tool calls of the run in progress, held back until it ends so the run
     /// prints as one summary row (see [`Inner::flush_run`]).
     run: Vec<HeldCall>,

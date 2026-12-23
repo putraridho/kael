@@ -1,5 +1,6 @@
 //! Kael's own quiet tools, and Codex's own plan.
 
+use crate::domain::event::without_calls;
 use super::*;
 use crate::{Todo, TodoState};
 use kael_approval::domain::mode::Mode;
@@ -30,9 +31,9 @@ fn a_quiet_server_needs_no_approval_in_any_mode() {
 fn a_quiet_call_shows_no_row_and_says_when_it_returned() {
     let b = with_plan();
     open_thread(&b, &req(None));
-    assert_eq!(b.parse_line(&item("item/started", "kaelplan")), []);
-    assert_eq!(b.parse_line(&item("item/completed", "kaelplan")), [Event::Quiet { server: "kaelplan".into() }]);
-    assert!(matches!(&b.parse_line(&item("item/started", "linear"))[..], [Event::Tool(_)]));
+    assert_eq!(without_calls(b.parse_line(&item("item/started", "kaelplan"))), []);
+    assert_eq!(without_calls(b.parse_line(&item("item/completed", "kaelplan"))), [Event::Quiet { server: "kaelplan".into() }]);
+    assert!(matches!(&without_calls(b.parse_line(&item("item/started", "linear")))[..], [Event::Tool(_)]));
 }
 
 #[test]

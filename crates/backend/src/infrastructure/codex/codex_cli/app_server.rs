@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use super::command::approval_policy;
 use super::stream_events::{started_events, usage_of};
 use super::CodexBackend;
+use crate::domain::event::of_call;
 use crate::{Event, Finish, TurnRequest, Usage};
 
 pub(super) mod approvals;
@@ -188,12 +189,12 @@ impl CodexBackend {
             "turn/plan/updated" => vec![Event::Todos(items::todos(&params["plan"]))],
             "item/started" => {
                 self.remember_item(&params["item"]);
-                started_events(&self.exec_item(&params["item"]))
+                of_call(params["item"]["id"].as_str(), started_events(&self.exec_item(&params["item"])))
             }
             "item/completed" => {
                 self.remember_item(&params["item"]);
                 let item = self.exec_item(&params["item"]);
-                self.completed_events(&item)
+                of_call(params["item"]["id"].as_str(), self.completed_events(&item))
             }
             "thread/tokenUsage/updated" => {
                 self.state().token_usage = params["tokenUsage"].clone();
@@ -250,7 +251,7 @@ impl CodexBackend {
         usage_of(&usage, last_request, window)
     }
 
-    /// Keep what a later question or row needs and this item alone does not carry: the files a
+    /// Keep what a later question or row needs and this item alone does not carry: what a
     /// patch changes (for its approval question), and a lookup sent for a sub-agent's nickname
     /// the first time its id is seen (started or completed: `spawnAgent`'s own id appears only
     /// once it completes, while `wait`/`closeAgent` already carry it when they start).
@@ -258,8 +259,8 @@ impl CodexBackend {
         match item["type"].as_str() {
             Some("fileChange") => {
                 let Some(id) = item["id"].as_str() else { return };
-                let paths = item["changes"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).map(String::from).collect();
-                self.state().file_changes.insert(id.to_string(), paths);
+                let changes = item["changes"].as_array().into_iter().flatten().filter(|c| c["path"].is_string()).map(approvals::file_change).collect();
+                self.state().file_changes.insert(id.to_string(), changes);
             }
             Some("collabAgentToolCall") => {
                 if let Some(agent_id) = item["receiverThreadIds"][0].as_str() {

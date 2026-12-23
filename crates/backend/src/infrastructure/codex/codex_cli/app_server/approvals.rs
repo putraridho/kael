@@ -144,16 +144,28 @@ impl CodexBackend {
         permission(id, "Bash", input, outside.map(String::from))
     }
 
-    /// A patch: one file is an `Edit` of it, judged by the edit rules; several are one
-    /// question naming them all. The files come from the patch's `item/started`.
+    /// A patch: one file is an `Edit` of it, judged by the edit rules; several, or one that moves,
+    /// are one question naming every place. The changes come from the patch's `item/started`.
     fn file_change_request(&self, id: String, params: &Value) -> PermissionRequest {
-        let paths = params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default();
+        let changes = params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default();
+        let paths: Vec<Value> = changes.iter().flat_map(|c| [&c["path"], &c["move_path"]]).filter(|p| p.is_string()).cloned().collect();
         let blocked = params["grantRoot"].as_str().map(String::from);
         match paths.as_slice() {
-            [path] => permission(id, "Edit", json!({"file_path": path}), blocked),
-            _ => permission(id, "codex_apply_patch", json!({"paths": paths, "reason": params["reason"]}), blocked),
+            [path] => permission(id, "Edit", json!({"file_path": path, "changes": changes}), blocked),
+            _ => permission(id, "codex_apply_patch", json!({"paths": paths, "reason": params["reason"], "changes": changes}), blocked),
         }
     }
+}
+
+/// One file of a patch as its question carries it: the path, what is done to it (`add`, `delete`
+/// or `update`), the diff, and where it moves.
+pub(super) fn file_change(change: &Value) -> Value {
+    let kind = &change["kind"];
+    let mut flat = json!({"path": change["path"], "kind": kind["type"].as_str().or(kind.as_str()), "diff": change["diff"]});
+    if let Some(to) = kind["move_path"].as_str() {
+        flat["move_path"] = to.into();
+    }
+    flat
 }
 
 /// The answer line (without the newline: the runner adds it).

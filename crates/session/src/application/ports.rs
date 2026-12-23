@@ -32,6 +32,9 @@ pub trait SessionStore: Send + Sync {
     /// Save `saved` under `key`; `base` is the revision it was read at (`None` when new).
     /// A session saved by someone else since goes under a fresh key: never overwritten.
     fn save_session(&self, state_dir: &Path, key: &Path, saved: &SavedSession, base: Option<u64>) -> std::io::Result<SavedAt>;
+    /// Keep `mode` as the one the session under `key` was left in, and nothing else: whoever has
+    /// it open saves over it as before. False when there is no such session.
+    fn leave_in(&self, state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool>;
     /// The revision of the session stored under `key`.
     fn revision(&self, key: &Path) -> Option<u64>;
     /// The most recent session of the project other than `current`.

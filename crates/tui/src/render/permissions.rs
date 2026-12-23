@@ -20,7 +20,7 @@ const PEEK_ROWS: usize = 6;
 
 /// Tools whose input lines are `- old` / `+ new` pairs, drawn as a diff.
 fn is_edit(tool: &str) -> bool {
-    matches!(tool, "Edit" | "MultiEdit" | "NotebookEdit")
+    matches!(tool, "Edit" | "MultiEdit" | "NotebookEdit" | "codex_apply_patch")
 }
 
 /// What to ask. `lines` is everything the answer approves, already safe to print and with

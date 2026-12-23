@@ -178,8 +178,8 @@ impl Engine {
     pub(super) fn mode_changed(&mut self) {
         self.only_opened = false;
         self.tell_workers(false);
-        if self.saves_mode && self.session_file.is_some() && self.saved_mode != Some(self.persons_mode()) {
-            self.save_quietly();
+        if self.saves_mode {
+            self.save_mode();
         }
     }
 
