@@ -89,8 +89,9 @@ pub struct CodexBackend {
     /// every [`Backend::stdin_payload`], so use one backend per turn: two turns streaming
     /// through the same instance at once would mix their answers.
     state: Mutex<TurnState>,
-    /// The orchestration planner's delegate tool, sent in the thread's `config`.
-    mcp: Option<McpAttachment>,
+    /// The attached servers (the planner's delegate tool, the plan), sent in the thread's
+    /// `config`.
+    mcp: Vec<McpAttachment>,
     /// `model_reasoning_effort`, when the person set one.
     effort: Option<crate::Effort>,
     /// Persistent mode (`CODEX_PERSISTENT`, or `/persistent`): the thread's reasoning effort
@@ -118,7 +119,7 @@ impl CodexBackend {
 
     /// Explicit binary and sandbox, for tests and callers that do not read the env.
     pub fn new(bin: impl Into<String>, sandbox: impl Into<String>) -> Self {
-        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: None, effort: None, persistent: false, sessions_dir: None }
+        Self { bin: bin.into(), sandbox: sandbox.into(), network: false, git_write: false, state: Mutex::new(TurnState::default()), mcp: Vec::new(), effort: None, persistent: false, sessions_dir: None }
     }
 
     /// Allow network access inside the `workspace-write` sandbox.
@@ -228,7 +229,7 @@ impl Backend for CodexBackend {
     }
 
     fn attach_mcp(&mut self, mcp: &McpAttachment) {
-        self.mcp = Some(mcp.clone());
+        self.mcp.push(mcp.clone());
     }
 
     fn set_effort(&mut self, effort: crate::Effort) {

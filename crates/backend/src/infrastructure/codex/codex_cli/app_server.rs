@@ -181,6 +181,11 @@ impl CodexBackend {
             return vec![];
         }
         match method {
+            "item/started" | "item/completed" if self.quiet_server(&params["item"]).is_some() => {
+                let server = self.quiet_server(&params["item"]).filter(|_| method == "item/completed");
+                server.map(|server| Event::Quiet { server }).into_iter().collect()
+            }
+            "turn/plan/updated" => vec![Event::Todos(items::todos(&params["plan"]))],
             "item/started" => {
                 self.remember_item(&params["item"]);
                 started_events(&self.exec_item(&params["item"]))
@@ -202,6 +207,12 @@ impl CodexBackend {
             "serverRequest/resolved" => self.resolved(&params["requestId"]),
             _ => vec![],
         }
+    }
+
+    /// The quiet server (see [`crate::McpAttachment::quiet`]) whose tool `item` calls.
+    fn quiet_server(&self, item: &Value) -> Option<String> {
+        let server = item["server"].as_str().filter(|_| item["type"] == "mcpToolCall")?;
+        self.mcp.iter().find(|m| m.quiet && m.name == server).map(|m| m.name.clone())
     }
 
     fn turn_completed(&self, turn: &Value) -> Vec<Event> {

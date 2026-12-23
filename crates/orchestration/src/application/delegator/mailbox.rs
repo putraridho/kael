@@ -182,6 +182,7 @@ impl Delegator {
             command: mcp.bin.clone(),
             args: vec!["--dir".into(), self.worktrees.repo().to_string_lossy().into_owned(), "--conversation".into(), conversation.clone(), "--worker".into(), id.into()],
             config_path: mcp.config_dir.join(format!("mcp-mail-{id}.json")),
+            quiet: false,
         };
         let (write, shown) = (writer.clone(), attachment.clone());
         let written = Self::off_thread(move || write(&shown)).await;

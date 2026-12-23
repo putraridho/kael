@@ -13,6 +13,9 @@
 
 #[tokio::main]
 async fn main() {
+    if kael::session::interface::plan_mcp::serve_if_asked(std::env::args().skip(1)) {
+        return;
+    }
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
     let code = kael::tui::app::code::entry::run().await;

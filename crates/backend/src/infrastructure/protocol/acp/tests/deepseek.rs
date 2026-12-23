@@ -141,6 +141,7 @@ fn delegate() -> crate::McpAttachment {
         command: "/usr/local/bin/delegate".into(),
         args: vec!["--dir".into(), "/repo".into()],
         config_path: "/tmp/x.json".into(),
+        quiet: false,
     }
 }
 

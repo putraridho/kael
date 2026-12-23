@@ -13,4 +13,7 @@ pub struct McpAttachment {
     pub args: Vec<String>,
     /// The JSON config file Claude Code is pointed at; the caller writes it before the turn.
     pub config_path: PathBuf,
+    /// A tool of Kael's own that shows what it does by itself (the plan beside the chat):
+    /// allowed in every mode, and its calls get no tool row, only [`crate::Event::Quiet`].
+    pub quiet: bool,
 }

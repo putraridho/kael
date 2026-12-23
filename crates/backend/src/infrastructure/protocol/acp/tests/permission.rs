@@ -117,6 +117,7 @@ fn antigravitys_call_mcp_tool_for_an_attached_server_uses_its_canonical_name() {
         command: std::path::PathBuf::from("/bin/kael-delegate-mcp"),
         args: vec![],
         config_path: std::path::PathBuf::new(),
+        quiet: false,
     });
     setup(&mut acp, Mode::Auto, None);
     let mut ev = permission();

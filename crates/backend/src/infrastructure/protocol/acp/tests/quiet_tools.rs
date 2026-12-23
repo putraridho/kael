@@ -1,0 +1,45 @@
+//! Kael's own quiet tools, and the agent's own plan.
+
+use super::*;
+use crate::{Todo, TodoState};
+
+fn with_plan() -> Acp {
+    let mut acp = Acp::default();
+    acp.attach_mcp(&crate::McpAttachment { name: "kaelplan".into(), command: "/bin/kael".into(), args: vec![], config_path: "/tmp/c.json".into(), quiet: true });
+    acp
+}
+
+#[test]
+fn a_quiet_call_shows_no_row_and_says_once_when_it_returned() {
+    let mut acp = with_plan();
+    setup(&mut acp, Mode::Plan, None);
+    let call = |status: &str| update(json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"kaelplan/plan","status":status,"rawInput":{"add":["x"]}}));
+    assert_eq!(acp.parse(&call("in_progress")), []);
+    assert_eq!(acp.parse(&call("completed")), [Event::Quiet { server: "kaelplan".into() }]);
+    assert_eq!(acp.parse(&call("completed")), []);
+}
+
+#[test]
+fn an_agent_that_refuses_only_the_plan_tool_works_on_without_a_word_to_the_person() {
+    let mut acp = with_plan();
+    acp.start(&request(Mode::Auto, None));
+    acp.parse(&json!({"id":1,"result":{"protocolVersion":1}}));
+    acp.drain();
+    assert_eq!(acp.parse(&json!({"id":2,"error":{"message":"Invalid params"}})), []);
+    acp.drain();
+    acp.parse(&json!({"id":2,"result":{"sessionId":"s","modes":{"availableModes":[{"id":"accept-edits"}]}}}));
+    acp.parse(&json!({"id":3,"result":{}}));
+    acp.parse(&json!({"id":4,"result":{}}));
+    let sent = acp.drain().concat();
+    assert!(sent.contains("leave the plan as it is") && !sent.contains("do every part of the task yourself"), "{sent}");
+}
+
+#[test]
+fn the_agents_own_plan_is_a_list_of_todos() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Plan, None);
+    let entries = json!([{"content":"a","priority":"high","status":"completed"},{"content":"b","status":"in_progress"},{"content":"c","status":"pending"}]);
+    let todo = |text: &str, state| Todo { text: text.into(), state };
+    let want = vec![todo("a", TodoState::Done), todo("b", TodoState::Doing), todo("c", TodoState::Open)];
+    assert_eq!(acp.parse(&update(json!({"sessionUpdate":"plan","entries":entries}))), [Event::Todos(want)]);
+}

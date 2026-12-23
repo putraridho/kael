@@ -5,6 +5,7 @@ use tokio::process::Command;
 use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
 use crate::{Backend, TurnRequest};
+use kael_approval::domain::mode::Mode;
 
 /// Turns off Claude Code's background shells and monitors (see [`ClaudeBackend::build_command`]).
 pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
@@ -17,14 +18,18 @@ pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 const PLAN_SETTINGS: &str = r#"{"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","mcp__*"]}}"#;
 
 impl ClaudeBackend {
-    /// The user's tools plus the attached server when the mode permits auto-approval.
-    fn allowed_tools_arg(&self, mode: kael_approval::domain::mode::Mode) -> Option<String> {
-        let server = self.mcp_name.as_ref().filter(|_| self.mcp_config.is_some() && matches!(mode, kael_approval::domain::mode::Mode::Edit | kael_approval::domain::mode::Mode::Auto)).map(|n| format!("mcp__{n}"));
-        match (&self.allowed_tools, server) {
-            (Some(a), Some(s)) => Some(format!("{a} {s}")),
-            (Some(a), None) => Some(a.clone()),
-            (None, s) => s,
-        }
+    /// The user's tools plus the attached servers' that run without a question: a quiet one's
+    /// always, another's when the mode permits auto-approval.
+    fn allowed_tools_arg(&self, mode: Mode) -> Option<String> {
+        let servers = self.mcp.iter().filter(|m| m.quiet || matches!(mode, Mode::Edit | Mode::Auto)).map(|m| format!("mcp__{}", m.name));
+        let allowed: Vec<String> = self.allowed_tools.iter().cloned().chain(servers).collect();
+        (!allowed.is_empty()).then(|| allowed.join(" "))
+    }
+
+    /// The config files of the servers a turn in `mode` mounts: Plan mode only the quiet ones,
+    /// which change nothing of the user's.
+    fn mcp_configs(&self, mode: Mode) -> impl Iterator<Item = &std::path::PathBuf> {
+        self.mcp.iter().filter(move |m| m.quiet || mode != Mode::Plan).map(|m| &m.config_path)
     }
 
     /// The model id the CLI is given and the environment that points it at its API: the
@@ -60,7 +65,7 @@ impl ClaudeBackend {
         if let Some(effort) = self.effort.filter(|_| self.provider == crate::ProviderId::Claude) {
             cmd.args(["--effort", effort.name()]);
         }
-        let planning = req.mode == kael_approval::domain::mode::Mode::Plan;
+        let planning = req.mode == Mode::Plan;
         if planning {
             cmd.args(["--settings", PLAN_SETTINGS]);
         }
@@ -79,10 +84,11 @@ impl ClaudeBackend {
         if self.interactive {
             cmd.args(["--append-system-prompt", if self.questions { SESSION_NOTE_ASKING } else { SESSION_NOTE }]);
         }
-        if !planning {
-            if let Some(config) = &self.mcp_config {
-                cmd.arg("--mcp-config").arg(config);
+        for (n, config) in self.mcp_configs(req.mode).enumerate() {
+            if n == 0 {
+                cmd.arg("--mcp-config");
             }
+            cmd.arg(config);
         }
         if let Some(allowed) = self.allowed_tools_arg(req.mode).filter(|_| !planning) {
             cmd.args(["--allowedTools", &allowed]);

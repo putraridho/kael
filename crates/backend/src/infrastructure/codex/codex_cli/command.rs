@@ -131,22 +131,25 @@ impl CodexBackend {
         }
     }
 
-    /// `mcp_servers.<name>`: the attached server's command, args and a one-hour tool timeout.
+    /// `mcp_servers.<name>`: each attached server's command, args and a one-hour tool timeout.
     /// In edit and auto mode `default_tools_approval_mode="approve"` lets jev's own delegate
     /// tool run without a question each call (VERIFIED against codex 0.169.0 on 2026-11-17:
     /// the tool then runs); in ask mode it is asked about like any other MCP tool. It applies
-    /// to this one server.
+    /// to this one server, and in every mode for a quiet one, which has nothing to ask about.
     pub(super) fn mcp_config(&self, mode: Mode) -> Option<Value> {
-        let m = self.mcp.as_ref()?;
-        let mut server = json!({
-            "command": m.command.to_string_lossy(),
-            "args": m.args,
-            "tool_timeout_sec": MCP_TOOL_TIMEOUT_SECS,
+        let servers = self.mcp.iter().map(|m| {
+            let mut server = json!({
+                "command": m.command.to_string_lossy(),
+                "args": m.args,
+                "tool_timeout_sec": MCP_TOOL_TIMEOUT_SECS,
+            });
+            if m.quiet || matches!(mode, Mode::Edit | Mode::Auto) {
+                server["default_tools_approval_mode"] = json!("approve");
+            }
+            (m.name.clone(), server)
         });
-        if matches!(mode, Mode::Edit | Mode::Auto) {
-            server["default_tools_approval_mode"] = json!("approve");
-        }
-        Some(json!({ m.name.clone(): server }))
+        let servers: Map<String, Value> = servers.collect();
+        (!servers.is_empty()).then_some(Value::Object(servers))
     }
 }
 
