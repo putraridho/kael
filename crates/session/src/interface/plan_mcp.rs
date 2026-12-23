@@ -194,6 +194,18 @@ mod tests {
             edit(&mut plan);
             Ok(plan.clone())
         }
+
+        fn note_turn(&self, _conversation: &str, _asked_ms: u64) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn at_turn(&self, _conversation: &str, _asked_ms: u64) -> std::io::Result<Option<WorkPlan>> {
+            Ok(None)
+        }
+
+        fn copy_turns(&self, _conversation: &str, _copy: &str, _until_ms: Option<u64>) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     fn ask(plans: &OnePlan, method: &str, params: Value) -> Value {

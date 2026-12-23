@@ -139,8 +139,10 @@ fn desk_with(name: &str, providers: &[ProviderId]) -> Desk {
         store: Arc::new(plans.clone()),
         server: Arc::new(move |conversation| McpAttachment { name: "kaelplan".into(), command: "kael".into(), args: vec![conversation.into()], config_path: config.clone(), quiet: Some("plan".into()) }),
     };
+    let clock = std::sync::atomic::AtomicU64::new(NOW);
     let engine = rig_in(repo.0.clone(), &states_for(providers), OK)
         .engine
+        .with_clock(Box::new(move || clock.fetch_add(1, Ordering::SeqCst)))
         .with_track_changes(true)
         .with_persistence(Some(state))
         .with_plans(Some(tool))
@@ -435,6 +437,48 @@ async fn a_fork_goes_on_with_the_plan_as_it_was_there() {
         assert_eq!(plan.steps.iter().map(|s| s.state).collect::<Vec<_>>(), states, "{from:?}");
         assert_ne!(d.engine.conversation_key(), of);
     }
+}
+
+#[tokio::test]
+async fn a_fork_after_a_reopen_goes_on_with_the_plan_as_it_was_there() {
+    use StepState::{Done, Todo};
+    for turns_since in [false, true] {
+        for (from, states) in [(0, vec![]), (1, vec![]), (2, vec![Todo, Todo]), (3, vec![Done, Todo])] {
+            let mut d = desk(&format!("reopen-{turns_since}-{from}"), Claude);
+            d.say("hi", "echo FIN:hi").await;
+            d.say("plan it", TWO_STEPS).await;
+            d.say("go", "echo SET:1 done; echo FIN:ok").await;
+            let path = d.engine.session_path().unwrap().to_path_buf();
+            d.engine.new_session();
+            d.engine.resume_from(&path).unwrap();
+            if turns_since {
+                d.say("more", "echo ADD:test it; echo SET:2 done; echo FIN:ok").await;
+            }
+            d.engine.fork(Some(from), None).unwrap();
+            assert_eq!(d.states(), states, "{from}, turns since: {turns_since}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_fork_of_a_fork_and_one_after_compacting_know_the_earlier_plans() {
+    let mut d = desk("fork-fork", Claude);
+    d.say("plan it", TWO_STEPS).await;
+    d.say("go", "echo SET:1 done; echo FIN:ok").await;
+    d.say("go on", "echo SET:2 done; echo FIN:ok").await;
+    d.engine.fork(Some(2), None).unwrap();
+    assert_eq!(d.states(), [StepState::Done, StepState::Todo]);
+    d.engine.fork(Some(1), None).unwrap();
+    assert_eq!(d.states(), [StepState::Todo, StepState::Todo]);
+    d.say("go", "echo SET:1 done; echo FIN:ok").await;
+    d.engine.continue_session();
+    d.say("next", "echo SET:2 done; echo ADD:three; echo FIN:ok").await;
+    d.say("last", "echo SET:3 done; echo FIN:ok").await;
+    let path = d.engine.session_path().unwrap().to_path_buf();
+    d.engine.new_session();
+    d.engine.resume_from(&path).unwrap();
+    d.engine.fork(Some(1), None).unwrap();
+    assert_eq!(d.states(), [StepState::Done, StepState::Done, StepState::Todo]);
 }
 
 #[tokio::test]

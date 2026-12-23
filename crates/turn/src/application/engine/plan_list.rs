@@ -66,6 +66,9 @@ impl Engine {
             ui.plan(PlanNews::Begins(&plan.clone().unwrap_or_default()));
         }
         self.plan_starts.push((self.sessions.turns(), plan));
+        if let (Some(plans), Some(conversation), Some(asked_ms)) = (&self.plans, self.conversation_key(), self.turn_asked_ms) {
+            let _ = plans.store.note_turn(&conversation, asked_ms);
+        }
     }
 
     /// A turn that ended without an answer leaves no step being done: nobody is at it.
@@ -82,15 +85,26 @@ impl Engine {
     }
 
     /// The plan as it was before logged turn `turn`, for a conversation that goes on from there.
-    pub(super) fn plan_at(&self, turn: usize) -> Option<WorkPlan> {
-        let start = self.plan_starts.iter().find(|(t, _)| *t >= turn);
-        start.map_or_else(|| self.plan(), |(_, before)| before.clone()).map(WorkPlan::for_another_conversation)
+    /// How a turn from before the conversation was opened here found it is in the store.
+    pub(super) fn plan_at(&self, turn: usize) -> PlanFromThere {
+        let conversation = self.conversation_key();
+        let until_ms = self.sessions.log().get(turn..).and_then(|rest| rest.iter().map(|r| r.shown.asked_ms).find(|ms| *ms > 0));
+        let known = self.plan_starts.first().is_some_and(|(first, _)| *first <= turn);
+        let plan = match until_ms.filter(|_| !known) {
+            Some(ms) => self.plans.as_ref().zip(conversation.as_ref()).and_then(|(plans, c)| plans.store.at_turn(c, ms).ok()?),
+            None => self.plan_starts.iter().find(|(t, _)| *t >= turn).map_or_else(|| self.plan(), |(_, before)| before.clone()),
+        };
+        PlanFromThere { plan: plan.map(WorkPlan::for_another_conversation), conversation, until_ms }
     }
 
-    /// This conversation, just begun as a copy, goes on with `plan`.
-    pub(super) fn adopt_plan(&self, plan: Option<WorkPlan>) {
-        if let (Some(plan), Some(plans), Some(conversation)) = (plan, &self.plans, self.conversation_key()) {
-            let _ = plans.store.change(&conversation, &mut |new| new.clone_from(&plan));
+    /// This conversation, just begun as a copy, goes on with `from`.
+    pub(super) fn adopt_plan(&self, from: PlanFromThere) {
+        let (Some(plans), Some(copy)) = (&self.plans, self.conversation_key()) else { return };
+        if let Some(plan) = from.plan {
+            let _ = plans.store.change(&copy, &mut |new| new.clone_from(&plan));
+        }
+        if let Some(conversation) = from.conversation {
+            let _ = plans.store.copy_turns(&conversation, &copy, from.until_ms);
         }
     }
 
@@ -169,6 +183,15 @@ impl Engine {
     pub(super) fn plan_text(&self) -> String {
         self.plan().filter(|_| self.lent.is_empty() && !self.copied).map(|plan| plan_words(&plan)).unwrap_or_default()
     }
+}
+
+/// The plan a copy of a conversation begins with.
+pub(super) struct PlanFromThere {
+    pub(super) plan: Option<WorkPlan>,
+    /// The conversation it is a copy of.
+    pub(super) conversation: Option<String>,
+    /// When the first turn that the copy leaves out was asked.
+    pub(super) until_ms: Option<u64>,
 }
 
 /// What a rewind changed in the plan.

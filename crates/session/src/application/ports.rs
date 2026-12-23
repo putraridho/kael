@@ -63,4 +63,12 @@ pub trait PlanStore: Send + Sync {
     /// Change the plan with `edit`, which sees every change made before it and which no other
     /// program's change cuts through. Returns the plan as it is then.
     fn change(&self, conversation: &str, edit: &mut dyn FnMut(&mut WorkPlan)) -> std::io::Result<WorkPlan>;
+    /// A turn asked at `asked_ms` begins: remember the plan as it is now.
+    fn note_turn(&self, conversation: &str, asked_ms: u64) -> std::io::Result<()>;
+    /// The plan as the turn asked at `asked_ms` found it; `None` when there was none, or when that
+    /// turn is older than what is remembered.
+    fn at_turn(&self, conversation: &str, asked_ms: u64) -> std::io::Result<Option<WorkPlan>>;
+    /// `copy` goes on from `conversation`: it remembers the same of the turns asked before
+    /// `until_ms`, or of all.
+    fn copy_turns(&self, conversation: &str, copy: &str, until_ms: Option<u64>) -> std::io::Result<()>;
 }
