@@ -28,8 +28,9 @@ pub enum CallBackBlocked {
     /// `kael-delegate-mcp` is not installed beside Kael.
     NoTool,
     /// No model that could plan can take a turn now: `why` the one that handed the work out
-    /// cannot, and what the person `asked` not to use.
-    NoPlanner { why: Option<String>, asked: Option<String> },
+    /// cannot, what the person `asked` not to use, and whether another could but for the `/model`
+    /// pin.
+    NoPlanner { why: Option<String>, asked: Option<String>, pinned: bool },
 }
 
 impl Engine {
@@ -259,8 +260,11 @@ impl Engine {
         self.calling_back = Some(planner.to_string());
     }
 
-    /// The next turn goes on with work of a message that `asked` not to use some models.
+    /// The next turn has a planner collect finished work of a message that `asked` not to use some
+    /// models. The one the person names for it now is theirs to use.
     pub fn go_on_with(&mut self, asked: &[String]) {
+        self.swarm_asked = Some(true);
+        self.lift(&self.asked.overrules(asked));
         self.asked = self.going_on_with(asked);
     }
 
@@ -273,9 +277,11 @@ impl Engine {
         asked.iter().filter(|word| !self.lifted.contains(word)).cloned().collect()
     }
 
-    /// The person takes back what an earlier message `asked` for work that is still open.
+    /// The person takes back what an earlier message `asked` for work that is still open, but for
+    /// what the message read last rules out itself.
     pub fn lift(&mut self, asked: &[String]) {
-        self.lifted.extend(self.still_asked(asked));
+        let anew = self.asked.turn_avoids();
+        self.lifted.extend(self.still_asked(asked).into_iter().filter(|word| !anew.contains(word)));
     }
 
     /// Why no model can collect the workers' results now, though the host could call one back:
@@ -292,9 +298,10 @@ impl Engine {
         if models().iter().any(serves) {
             return None;
         }
+        let pinned = !matches!(pin, Pin::Auto) && models().iter().any(|m| planners.contains(&m.provider) && usable.contains(m) && m.tier == Tier::Top);
         let provider: Option<ProviderId> = planner.split_once(':').and_then(|(p, _)| p.parse().ok());
         let why = provider.and_then(|p| Some(format!("{p}: {}", self.runtime.pin_exclusion(p, now)?)));
-        Some(CallBackBlocked::NoPlanner { why, asked: intent.avoid_summary() })
+        Some(CallBackBlocked::NoPlanner { why, asked: intent.avoid_summary(), pinned })
     }
 
     /// Whether the turn collects the workers' results.

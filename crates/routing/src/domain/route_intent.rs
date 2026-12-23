@@ -103,6 +103,13 @@ impl RouteIntent {
         self.turn.avoid.iter().map(Avoided::word).collect()
     }
 
+    /// Which of an earlier message's `words` ([`RouteIntent::turn_avoids`]) the target asked for now
+    /// goes against: the later word wins.
+    pub fn overrules(&self, words: &[String]) -> Vec<String> {
+        let Some((want, _)) = self.want() else { return Vec::new() };
+        words.iter().filter(|w| Avoided::from_word(w).is_some_and(|a| a.covers_pin(want))).cloned().collect()
+    }
+
     /// The same, and what an earlier message ruled out for the work this turn goes on with
     /// ([`RouteIntent::turn_avoids`]).
     pub fn avoiding_too(mut self, words: &[String]) -> Self {

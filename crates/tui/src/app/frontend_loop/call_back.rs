@@ -62,6 +62,12 @@ pub(super) fn blocked(engine: &Engine, app: &App) -> Option<CallBackBlocked> {
     engine.call_back_blocked().or_else(|| engine.no_planner_for(&open.planner, &open.asked))
 }
 
+/// How many finished pieces wait to be merged: none when the turn that collected them had merged
+/// them all before it was cut short.
+fn left(state: &Path, conversation: &str, open: &OpenTasks) -> usize {
+    if open.cut_off { tasks::unmerged(state, conversation) } else { open.ended }
+}
+
 /// Whether this is the first time `what` is said about these pieces.
 fn first_said(app: &mut App, what: &'static str) -> bool {
     app.held_said.replace(what) != Some(what)
@@ -88,7 +94,7 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
         return Next::Nothing;
     }
     if let Some(why) = blocked.filter(|_| !tasks::given_up(state, &conversation, &open)) {
-        return if first_said(app, name(&why)) { Next::Held { ended: open.ended, why } } else { Next::Nothing };
+        return if first_said(app, name(&why)) { Next::Held { ended: left(state, &conversation, &open), why } } else { Next::Nothing };
     }
     match tasks::take_call_back(state, &conversation, &open) {
         Taken::Yes => Next::CallBack(open),
@@ -117,10 +123,10 @@ impl Ended {
     }
 }
 
-/// The turn that was to collect the pieces failed: when it had their results and left some
-/// unmerged, they are open again, so Kael goes on with them.
+/// The turn that was to collect the pieces failed: when it had their results already, they are
+/// open again, so Kael goes on with what it did not get to.
 pub(super) fn failed(app: &mut App, state_dir: Option<&Path>) {
-    if let Some((state, conversation)) = state_dir.zip(app.conversation.as_deref()).filter(|(state, conversation)| tasks::unmerged(state, conversation) > 0) {
+    if let Some((state, conversation)) = state_dir.zip(app.conversation.as_deref()) {
         tasks::call_back_failed(state, conversation);
         read(app, state_dir);
     }
@@ -146,7 +152,8 @@ pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, how: Ended, bl
     if let Some(why @ CallBackBlocked::NoPlanner { .. }) = blocked {
         tasks::allow_again(state, &conversation);
         app.held_said = Some(name(&why));
-        return Some(held(ended, &why));
+        let left = app.open_tasks.as_ref().map_or(ended, |open| left(state, &conversation, open));
+        return Some(held(left, &why));
     }
     if cut_off && tasks::unmerged(state, &conversation) == 0 {
         return Some("Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on after your next message is answered.".into());
@@ -292,25 +299,35 @@ fn name(why: &CallBackBlocked) -> &'static str {
     }
 }
 
-/// What they read when the pieces have ended but cannot be collected yet.
+/// What they read when the pieces have ended but cannot be collected yet (`ended` of them, none
+/// when all are merged and only the check is left).
 pub(super) fn held(ended: usize, why: &CallBackBlocked) -> String {
     let when = match why {
-        CallBackBlocked::NoPlanner { why, asked } => {
-            let mut text = format!("{} finished work is kept, but no model can collect it now.", whose(ended));
+        CallBackBlocked::NoPlanner { why, asked, pinned } => {
+            let mut text = match ended {
+                0 => "Your workers' work is merged, but no model can check it to the end now.".to_string(),
+                _ => format!("{} finished work is kept, but no model can collect it now.", whose(ended)),
+            };
             if let Some(why) = why {
                 text.push_str(&format!(" {why}."));
             }
             if let Some(asked) = asked {
                 text.push_str(&format!(" {}{} (/model asks clear drops that).", asked[..1].to_uppercase(), &asked[1..]));
             }
-            return format!("{text} Kael collects it by itself once a model can.");
+            if *pinned {
+                text.push_str(" Your /model pin keeps the others from it (/model auto drops that).");
+            }
+            return format!("{text} Kael goes on by itself once a model can.");
         }
         CallBackBlocked::PlanMode => "Nothing merges in plan mode: Kael collects the work once you leave it (shift-tab).",
         CallBackBlocked::RoutingOff => "Kael collects the work once routing is on again (/provider auto).",
         CallBackBlocked::Uncensored => "Kael collects the work once your messages no longer go to an uncensored model.",
         CallBackBlocked::NoTool => "Kael cannot collect the work: kael-delegate-mcp is missing beside it. Reinstall Kael, then it does.",
     };
-    format!("{} finished. {when}", pieces(ended))
+    match ended {
+        0 => format!("Your workers' work is merged, but not checked to the end. {when}"),
+        _ => format!("{} finished. {when}", pieces(ended)),
+    }
 }
 
 /// What they read when the server that ran the workers is gone.
@@ -405,10 +422,10 @@ mod tests {
     #[test]
     fn work_no_model_can_take_now_is_said_once_and_collected_when_one_can() {
         let (mut app, state) = at("no-planner", 0, 2, ProcLiveness.me());
-        let none = |why: &str| Some(CallBackBlocked::NoPlanner { why: Some(why.into()), asked: Some("you asked not to use codex".into()) });
+        let none = |why: &str| Some(CallBackBlocked::NoPlanner { why: Some(why.into()), asked: Some("you asked not to use codex".into()), pinned: false });
         assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
         let said = call_ended(&mut app, Some(&state), Ended::Stopped, none("claude: hit its usage limit (cooling down for 23h)")).unwrap();
-        assert_eq!(said, "2 workers' finished work is kept, but no model can collect it now. claude: hit its usage limit (cooling down for 23h). You asked not to use codex (/model asks clear drops that). Kael collects it by itself once a model can.");
+        assert_eq!(said, "2 workers' finished work is kept, but no model can collect it now. claude: hit its usage limit (cooling down for 23h). You asked not to use codex (/model asks clear drops that). Kael goes on by itself once a model can.");
         for _ in 0..5 {
             assert_eq!(next(&mut app, Some(&state), none("22h")), Next::Nothing, "it was said, and waiting costs no try");
             person_was_answered(&app, Some(&state));

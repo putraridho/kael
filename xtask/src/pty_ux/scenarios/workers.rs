@@ -19,6 +19,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_model_ruled_out_in_the_request_stays_out_when_the_work_is_collected),
     scenario!(a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit),
     scenario!(a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand),
+    scenario!(the_model_named_to_collect_the_work_wins_over_an_earlier_ask),
     scenario!(a_limit_hit_halfway_through_collecting_leaves_nothing_behind),
     scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
@@ -570,6 +571,8 @@ fn a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit(w: &World) -> R {
     p.expect("asks dropped", 10, "the ask taken back")?;
     p.expect("Kael collects the work now", 10, "the work collected at once")?;
     p.expect("collects their", 20, "by a model that was ruled out before")?;
+    p.expect("not merged yet", 30, "the end of that turn")?;
+    wait_prompt(&mut p, 15, "the prompt")?;
     quit_with_ctrl_d(&mut p)
 }
 
@@ -596,6 +599,31 @@ fn a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand(w: &World) -> 
     quit_with_ctrl_d(&mut p)
 }
 
+fn the_model_named_to_collect_the_work_wins_over_an_earlier_ask(w: &World) -> R {
+    w.add_planner()?;
+    w.add_codex()?;
+    std::fs::write(path_in(&w.pids, "planner-limit"), "")?;
+    let mut p = Pty::new(w, &[&w.repo], "workers-named")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("Don't use codex. swarm splitwork please\r")?;
+    p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
+    w.let_worker_finish("one")?;
+    w.let_worker_finish("two")?;
+    p.expect("You asked not to use codex", 40, "why the work waits")?;
+    wait_prompt(&mut p, 15, "the prompt")?;
+    p.send("ok, use codex to collect the finished work\r")?;
+    p.expect("FAKE CODEX", 30, "the turn, by codex")?;
+    if p.printed().matches("leaves no model for this turn").count() > 1 {
+        fail!("the newest word wins:\n{}", p.screen_tail());
+    }
+    p.expect("not merged yet", 30, "that this codex merged nothing")?;
+    if !p.printed().contains("codex gpt-6.1-sol · ") && !p.printed().contains("planner  codex") {
+        fail!("codex has the tool that collects:\n{}", p.screen_tail());
+    }
+    wait_prompt(&mut p, 15, "the prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
 fn a_limit_hit_halfway_through_collecting_leaves_nothing_behind(w: &World) -> R {
     w.add_planner()?;
     w.add_codex()?;
@@ -613,6 +641,7 @@ fn a_limit_hit_halfway_through_collecting_leaves_nothing_behind(w: &World) -> R 
     p.send("/model asks clear\r")?;
     p.expect("cut short while it collected your workers' work. It goes on with that now", 15, "the rest collected at once")?;
     p.expect("FAKE CODEX", 30, "by another planner")?;
+    wait_prompt(&mut p, 15, "the prompt")?;
     quit_with_ctrl_d(&mut p)
 }
 

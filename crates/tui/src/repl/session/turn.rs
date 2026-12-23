@@ -137,7 +137,7 @@ impl Repl {
         let asked = self.work_asks();
         if back {
             self.engine.lift(&asked);
-        } else if typed.to_lowercase().contains("collect the finished work") {
+        } else if typed.to_lowercase().contains("collect the finished work") && self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) {
             self.engine.go_on_with(&asked);
         }
     }

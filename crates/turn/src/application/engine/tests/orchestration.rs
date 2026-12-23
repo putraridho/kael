@@ -237,9 +237,23 @@ async fn work_no_model_may_collect_is_left_until_the_ask_is_taken_back() {
         assert_eq!(r.started()[0].provider, Codex);
         r.engine.read_prompt_route("don't use codex, hello");
         assert!(r.engine.no_planner_for("claude:claude-opus-5-5", &ask).is_some(), "the same one does");
+        r.engine.read_prompt_route("hello");
         r.engine.set_pin(kael_routing::domain::decide::Pin::Provider(Claude));
-        assert!(r.engine.no_planner_for("claude:claude-opus-5-5", &[]).is_some(), "nor does a pin let another provider plan");
+        assert!(matches!(r.engine.no_planner_for("claude:claude-opus-5-5", &[]), Some(NoPlanner { pinned: true, .. })), "a pin keeps the others from it");
     }
+}
+
+#[test]
+fn the_model_named_for_the_work_now_wins_over_what_an_earlier_message_ruled_out() {
+    let ask = ["codex".to_string(), "grok".to_string()];
+    let mut r = orchestrating(rig(&[Claude, Codex]));
+    r.engine.read_prompt_route("use codex to collect the finished work");
+    r.engine.go_on_with(&ask);
+    assert_eq!(r.engine.still_asked(&ask), ["grok"], "the rest holds");
+    let mut r = orchestrating(rig(&[Claude, Codex]));
+    r.engine.read_prompt_route("back to auto, but don't use codex for this");
+    r.engine.lift(&ask);
+    assert_eq!(r.engine.still_asked(&ask), ["codex"], "a message lifts nothing that it asks itself");
 }
 
 #[tokio::test]

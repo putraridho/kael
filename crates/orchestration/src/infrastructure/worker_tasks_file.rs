@@ -191,7 +191,8 @@ fn call_cut_off(state_dir: &Path, conversation: &str, over: impl Fn(&Claim) -> b
         let Some(c) = claim.filter(|c| c.calling && over(c)) else { return (None, ()) };
         if !file(&workers, conversation, "json").exists() {
             let server = super::process_liveness::ProcLiveness.me();
-            note(&workers, conversation, &OpenTasks { running: 0, ended: c.ended, planner: c.planner.clone(), noted_ms: c.noted_ms, server, asked: c.asked.clone(), cut_off: true });
+            let left = unmerged(state_dir, conversation);
+            note(&workers, conversation, &OpenTasks { running: 0, ended: if left > 0 { left } else { c.ended }, planner: c.planner.clone(), noted_ms: c.noted_ms, server, asked: c.asked.clone(), cut_off: true });
         }
         (Some(Claim { calling: false, ..c }), ())
     });
@@ -219,9 +220,10 @@ fn unmerged_by_owner(state_dir: &Path, conversation: &str) -> Vec<Option<Owner>>
 /// What the messages that `conversation`'s open pieces and unmerged work are for asked not to use,
 /// in routing's words: it holds until the work is merged or discarded.
 pub fn asked(state_dir: &Path, conversation: &str) -> Vec<String> {
+    use super::process_liveness::ProcLiveness;
     use crate::application::ports::Records as _;
     let saved = Store { dir: state_dir.join("workers") }.load();
-    let kept = saved.into_iter().filter(|s| s.conversation.as_deref() == Some(conversation)).flat_map(|s| s.part.asked);
+    let kept = saved.into_iter().filter(|s| s.conversation.as_deref() == Some(conversation) && (!s.running || s.owner.as_ref().is_some_and(|o| ProcLiveness.alive(o)))).flat_map(|s| s.part.asked);
     let all: std::collections::BTreeSet<String> = open_tasks(state_dir, conversation).map(|open| open.asked).unwrap_or_default().into_iter().chain(kept).collect();
     all.into_iter().collect()
 }
