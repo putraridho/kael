@@ -13,8 +13,13 @@ use crate::application::ports::PlanStore;
 use crate::domain::work_plan::{Dropped, PlanStep, StepState, StepWorker, WorkPlan};
 use crate::infrastructure::session_db;
 
-/// Not part of the database's layout number: an older program ignores the table.
-pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS plans (conversation TEXT PRIMARY KEY, body TEXT NOT NULL);";
+/// Not part of the database's layout number: an older program ignores the tables. `plan_turns` has
+/// the plan as a turn found it, by when that was asked, where it was another than the turn before
+/// had found.
+pub(super) const TABLE: &str = "
+CREATE TABLE IF NOT EXISTS plans (conversation TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS plan_turns (conversation TEXT NOT NULL, asked_ms INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (conversation, asked_ms));
+";
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -124,8 +129,29 @@ pub(super) fn delete_unless_used(conn: &Connection, conversation: &str) -> std::
          AND NOT EXISTS (SELECT 1 FROM sessions WHERE key LIKE ?2 OR instr(body, ?3) > 0)",
         params![conversation, own, carried],
     )
+    .and_then(|_| {
+        conn.execute(
+            "DELETE FROM plan_turns WHERE conversation = ?1 AND NOT EXISTS (SELECT 1 FROM plans WHERE conversation = ?1)",
+            params![conversation],
+        )
+    })
     .map(|_| ())
     .map_err(std::io::Error::other)
+}
+
+/// How the last turn asked at `until_ms` or before found the plan.
+fn found(conn: &Connection, conversation: &str, until_ms: i64) -> std::io::Result<Option<String>> {
+    conn.query_row(
+        "SELECT body FROM plan_turns WHERE conversation = ?1 AND asked_ms <= ?2 ORDER BY asked_ms DESC LIMIT 1",
+        params![conversation, until_ms],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(std::io::Error::other)
+}
+
+fn at(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
 /// The plans kept in the session database of one state folder.
@@ -159,6 +185,41 @@ impl PlanStore for DbPlans {
             tx.commit().map_err(std::io::Error::other)?;
         }
         Ok(plan)
+    }
+
+    fn note_turn(&self, conversation: &str, asked_ms: u64) -> std::io::Result<()> {
+        if !self.state_dir.join(session_db::DB_FILE).exists() {
+            return Ok(());
+        }
+        let mut conn = session_db::open(&self.state_dir)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(std::io::Error::other)?;
+        let Some(now) = get(&tx, conversation)? else { return Ok(()) };
+        let before = found(&tx, conversation, i64::MAX)?;
+        let body = render(&now)?;
+        if before.as_ref() == Some(&body) || (before.is_none() && now.is_empty()) {
+            return Ok(());
+        }
+        tx.execute("INSERT OR REPLACE INTO plan_turns (conversation, asked_ms, body) VALUES (?1, ?2, ?3)", params![conversation, at(asked_ms), body])
+            .map_err(std::io::Error::other)?;
+        tx.commit().map_err(std::io::Error::other)
+    }
+
+    fn at_turn(&self, conversation: &str, asked_ms: u64) -> std::io::Result<Option<WorkPlan>> {
+        if !self.state_dir.join(session_db::DB_FILE).exists() {
+            return Ok(None);
+        }
+        found(&session_db::open(&self.state_dir)?, conversation, at(asked_ms))?.as_deref().map(parse).transpose()
+    }
+
+    fn copy_turns(&self, conversation: &str, copy: &str, until_ms: Option<u64>) -> std::io::Result<()> {
+        session_db::open(&self.state_dir)?
+            .execute(
+                "INSERT OR REPLACE INTO plan_turns (conversation, asked_ms, body)
+                 SELECT ?2, asked_ms, body FROM plan_turns WHERE conversation = ?1 AND asked_ms < ?3",
+                params![conversation, copy, until_ms.map_or(i64::MAX, at)],
+            )
+            .map(|_| ())
+            .map_err(std::io::Error::other)
     }
 }
 
@@ -213,6 +274,7 @@ mod tests {
         let conversation = key.file_stem().unwrap().to_string_lossy().into_owned();
         let plans = DbPlans::new(state.clone());
         plans.change(&conversation, &mut |p| drop(p.change_by_agent(&add(&["one"])))).unwrap();
+        plans.note_turn(&conversation, 5).unwrap();
         let mut db = session_db::open(&state).unwrap();
         let mut carried = session_db::get(&db, &key).unwrap().unwrap().saved;
         carried.sessions.carry_on(conversation.clone());
@@ -222,5 +284,22 @@ mod tests {
         assert!(plans.load(&conversation).unwrap().is_some(), "the compacted session still works by it");
         session_db::delete(&mut db, &later).unwrap();
         assert_eq!(plans.load(&conversation).unwrap(), None);
+        assert_eq!(plans.at_turn(&conversation, 9).unwrap(), None);
+    }
+
+    #[test]
+    fn each_turn_finds_the_plan_that_was_there() {
+        let plans = DbPlans::new(temp("plan-turns"));
+        plans.note_turn("c", 1).unwrap();
+        plans.change("c", &mut |p| drop(p.change_by_agent(&add(&["one"])))).unwrap();
+        plans.note_turn("c", 10).unwrap();
+        plans.note_turn("c", 20).unwrap();
+        plans.change("c", &mut WorkPlan::end).unwrap();
+        plans.note_turn("c", 30).unwrap();
+        let steps = |c: &str, ms| plans.at_turn(c, ms).unwrap().map(|p| p.steps.len());
+        assert_eq!([1, 9, 10, 25, 30, 99].map(|ms| steps("c", ms)), [None, None, Some(1), Some(1), Some(0), Some(0)]);
+        plans.copy_turns("c", "copy", Some(30)).unwrap();
+        plans.copy_turns("c", "all", None).unwrap();
+        assert_eq!((steps("copy", 99), steps("all", 99), steps("other", 99)), (Some(1), Some(0), None));
     }
 }

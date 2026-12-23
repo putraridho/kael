@@ -14,6 +14,18 @@ impl kael_session::application::ports::PlanStore for Nowhere {
         edit(&mut plan);
         Ok(plan)
     }
+
+    fn note_turn(&self, _: &str, _: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn at_turn(&self, _: &str, _: u64) -> std::io::Result<Option<WorkPlan>> {
+        Ok(None)
+    }
+
+    fn copy_turns(&self, _: &str, _: &str, _: Option<u64>) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) fn plan_of(texts: &[&str]) -> WorkPlan {
