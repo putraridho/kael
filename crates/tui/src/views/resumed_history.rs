@@ -24,10 +24,14 @@ pub fn history_block(turns: &[TurnRecord], style: Style, width: usize) -> String
         out.extend(gutter("", &[lk.faint(&format!("… {skipped} earlier turns not shown"))], width, &lk));
         out.push(String::new());
     }
-    for t in turns.iter().skip(skipped) {
+    for (i, t) in turns.iter().enumerate().skip(skipped) {
         if t.is_call_back() {
             out.extend(gutter("", &[lk.faint("workers finished, Kael went to collect their work")], width, &lk));
             out.push(String::new());
+            out.extend(answer_of(t, style, body, width, &lk));
+            continue;
+        }
+        if i > skipped && turns[i - 1].moved().is_some() {
             out.extend(answer_of(t, style, body, width, &lk));
             continue;
         }
@@ -50,13 +54,15 @@ fn answer_of(t: &TurnRecord, style: Style, body: usize, width: usize, lk: &Look)
     if t.tools.len() > TOOL_ROWS {
         said.push(lk.faint(&format!("  and {} more tool calls", t.tools.len() - TOOL_ROWS)));
     }
-    let reply = t.reply.trim();
+    let reply = t.moved().unwrap_or(t.reply.trim());
     if !reply.is_empty() {
         let laid_out = answer_text(reply, style, body);
         let lines = if style.enabled { laid_out.split('\n').map(str::to_string).collect() } else { wrapped(&laid_out, body) };
         said.extend(lines);
     }
-    if !t.ok {
+    if t.moved().is_some() {
+        said.push(lk.faint("→ you changed a setting, and the answer went on from here"));
+    } else if !t.ok {
         said.push(lk.alert("✗ did not finish"));
     }
     let mut out = gutter(&crate::render::roles::prose::speaker_name(&t.provider.to_string(), &t.model), &said, width, lk);

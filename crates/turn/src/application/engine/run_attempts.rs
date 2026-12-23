@@ -5,8 +5,11 @@
 
 use std::collections::HashSet;
 
+use kael_approval::domain::mode::Mode;
 use kael_backend::{BlockedBy, ErrorKind, Event, ProviderId};
 use kael_shared::{Measurement, Usage};
+use kael_routing::domain::prompt_route::runs;
+use super::scout::Asked;
 use kael_session::domain::turn_status::TurnStatus;
 use kael_changes::domain::snapshot::Snapshot;
 use kael_routing::domain::decide::NoRoute;
@@ -42,8 +45,18 @@ impl Engine {
         let mut steered: Vec<String> = Vec::new();
         let mut next: Option<super::attempt::Chosen> = None;
         let mut kept: Option<Attempt> = None;
+        let mut left: Option<(super::attempt::Chosen, Mode)> = None;
+        let mut moves = 0;
         loop {
-            if cancel.is_cancelled() {
+            pin_released &= !self.take_news();
+            if let Some((from, _)) = &left {
+                let (pin, _) = self.effective_pin();
+                if (pin_released || runs(&pin, from.spec.provider, from.spec.id)) && self.may_send_again(from.spec.provider, prompt).is_ok() {
+                    next = Some(super::attempt::Chosen { mcp: from.mcp.clone().filter(|_| self.mode != Mode::Plan), ..from.clone() });
+                }
+            }
+            self.held_by_plan = self.calling_back.is_some() && self.mode == Mode::Plan && !cancel.is_cancelled();
+            if cancel.is_cancelled() || self.held_by_plan {
                 let report = self.cancelled_report(prompt, last_failure.as_ref(), attempts, ui);
                 return TurnReport { tool_calls, ..report };
             }
@@ -55,7 +68,7 @@ impl Engine {
                 prompt,
                 base: &base,
                 excluded: &excluded,
-                attempts,
+                attempts: attempts - moves,
                 pin_released,
                 failed: failed.as_deref(),
                 now,
@@ -64,9 +77,14 @@ impl Engine {
                 Some(chosen) => Ok(chosen),
                 None => self.choose(input).or_else(|e| self.below_the_band(input, e, tried.is_empty())),
             };
-            let chosen = match routed {
-                Ok(c) => c,
-                Err(e) => {
+            let went_on = left.take();
+            let chosen = match (routed, went_on) {
+                (Ok(c), None) => c,
+                (Ok(c), Some((from, ran_in))) => {
+                    ui.moved(&self.moved_line(&from, ran_in, &c));
+                    c
+                }
+                (Err(e), _) => {
                     if let Some(blocked) = kept.take().or_else(|| last_failure.take_if(|a| a.kept_answer.is_some())) {
                         return TurnReport { tool_calls, ..self.keep_blocked_answer(&with_steered(prompt, &steered), blocked, attempts, ui) };
                     }
@@ -84,11 +102,13 @@ impl Engine {
                 }
             };
             attempts += 1;
+            let tries = attempts - moves;
             self.attempt_started_ms = (self.now)();
             self.conversation_ms.get_or_insert(self.attempt_started_ms);
             self.runtime.begin_attempt(chosen.spec.provider,self.attempt_started_ms);
             if attempts == 1 {
                 *before = self.snapshot_tree(cancel, true).await;
+                self.so_far.begin(before.clone(), self.turn_started_ms);
             }
             if let Some(notice) = &chosen.notice {
                 ui.note(notice);
@@ -101,10 +121,11 @@ impl Engine {
                 ui.note(&format!("not passed on to {provider} (your privacy rules), so this model does not have what you added during the turn: {shown}"));
             }
             let retry_floor = self.quality.retry_floor;
-            let may_escalate = self.quality_retry(&chosen, &judged, signals.as_ref(), prompt, &excluded, attempts).is_some();
+            let may_escalate = self.quality_retry(&chosen, &judged, signals.as_ref(), prompt, &excluded, tries).is_some();
             self.quality.retry_floor = retry_floor;
             self.quality.answer_checked = false;
-            let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), ui, cancel, may_escalate).await;
+            let asked = Asked { judged: &judged, signals: signals.as_ref(), prompt, base: &base, excluded: &excluded, attempts: tries - 1 };
+            let mut attempt = self.run_attempt(chosen, &with_steered(prompt, &allowed), asked, ui, cancel, may_escalate).await;
             if let (Some(by), false) = (attempt.blocked, attempt.cancelled) {
                 let reroute = self.reroute_target(ChooseInput {
                     judged: &judged,
@@ -112,7 +133,7 @@ impl Engine {
                     prompt,
                     base: &base,
                     excluded: &excluded,
-                    attempts,
+                    attempts: tries,
                     pin_released,
                     failed: None,
                     now: (self.now)(),
@@ -144,7 +165,7 @@ impl Engine {
             self.guards.record_spend(attempt.chosen.spec.provider, attempt.chosen.spec.id, &usage);
             self.quality.add_spend(attempt.chosen.spec.provider, attempt.chosen.spec.id, &usage);
             self.quality.task = attempt.chosen.facts.task.clone();
-            if !attempt.cancelled {
+            if !attempt.cancelled && !attempt.moved {
                 match &attempt.result {
                     Ok(_) => {
                         self.guards.scoreboard.record_answer(attempt.chosen.spec.provider, attempt.wall_ms);
@@ -158,8 +179,18 @@ impl Engine {
                 let report = self.cancelled_report(&with_steered(prompt, &steered), Some(&attempt), attempts, ui);
                 return TurnReport { tool_calls, ..report };
             }
+            let ran_in = self.mode;
+            pin_released &= !self.take_news();
+            pin_released |= self.so_far.keeps_model();
+            if attempt.moved {
+                moves += 1;
+                let (tools, partial) = self.so_far.attempt();
+                self.record_moved(&with_steered(prompt, &steered), &attempt.chosen, &tools, attempt.seen, &partial);
+                left = Some((attempt.chosen, ran_in));
+                continue;
+            }
             if attempt.thrashing {
-                if let Some(chosen) = self.quality_retry(&attempt.chosen, &judged, signals.as_ref(), prompt, &excluded, attempts) {
+                if let Some(chosen) = self.quality_retry(&attempt.chosen, &judged, signals.as_ref(), prompt, &excluded, tries) {
                     let error = attempt.result.as_ref().unwrap_err();
                     self.record_failed(prompt, &attempt, error);
                     self.quality.told = Some(format!("[quality retry] Continue the original request from the partial working tree. The preceding model repeatedly failed. Inspect the changes and avoid repeating its failed approach.\n{}", error.message));
@@ -171,8 +202,9 @@ impl Engine {
             let err = match attempt.result.clone() {
                 Ok(out) => {
                     let checked = self.check_answer(&attempt, before, ui, cancel).await;
+                    pin_released &= !self.take_news();
                     if matches!(checked.verification, Some(crate::domain::verification::Verification::Failed { .. })) && !cancel.is_cancelled() && !attempt.tool_denied {
-                        if let Some(chosen) = self.quality_retry(&attempt.chosen, &judged, signals.as_ref(), prompt, &excluded, attempts) {
+                        if let Some(chosen) = self.quality_retry(&attempt.chosen, &judged, signals.as_ref(), prompt, &excluded, tries) {
                             let failure = self.quality.pending_failure.take().unwrap_or_default();
                             self.quality.told = Some(failure.clone());
                             ui.note(&format!("[verify] retrying once on {} {} after the failed check", chosen.spec.provider, chosen.spec.id));
@@ -217,7 +249,7 @@ impl Engine {
                 self.runtime.react(spec.provider, spec.id, &err, &mut excluded, failed_at)
             };
             match retry_note {
-                Some(note) if self.guards.failover.allows_another(attempts) => {
+                Some(note) if self.guards.failover.allows_another(tries) => {
                     let note = if attempt.discarded {
                         format!("{note} (output of the failed attempt discarded)")
                     } else {

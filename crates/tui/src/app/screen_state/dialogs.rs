@@ -3,8 +3,11 @@
 use super::*;
 
 impl App {
-    pub(super) fn confirm_key(&mut self, k: KeyEvent) -> Vec<Action> {
+    pub(super) fn confirm_key(&mut self, k: KeyEvent, now: Instant) -> Vec<Action> {
         let Some(c) = self.confirm.as_mut() else { return Vec::new() };
+        if now.saturating_duration_since(c.shown_at) < CARD_GRACE && !ctrl(&k) {
+            return Vec::new();
+        }
         let answer = match k.code {
             KeyCode::Char('y' | 'Y') => Some(true),
             KeyCode::Char('n' | 'N') | KeyCode::Esc => Some(false),
@@ -21,6 +24,68 @@ impl App {
             self.confirm = None;
         }
         Vec::new()
+    }
+
+    /// Whether a question of the turn waits: a permission, a form, or the model's own.
+    pub fn question_up(&self) -> bool {
+        self.approval.is_some() || self.elicitation.is_some() || self.asking.is_some()
+    }
+
+    /// Whether a question's card has the box's place, and a `/` typed there means nothing to it.
+    fn card_without_text(&self) -> bool {
+        self.approval.is_some() || self.asking.as_ref().is_some_and(|a| !a.typing) || self.elicitation.as_ref().is_some_and(|e| !e.editing())
+    }
+
+    /// `/` over a question's card starts a command in the box, with what was in it put aside; Esc
+    /// drops the command. `true` when `k` did one of the two.
+    pub(super) fn starts_or_drops_a_command(&mut self, k: &KeyEvent) -> bool {
+        if !self.card_without_text() {
+            return false;
+        }
+        if self.command_over_card && k.code == KeyCode::Esc {
+            self.editor.take();
+            self.menu = None;
+            return true;
+        }
+        if self.command_over_card || k.code != KeyCode::Char('/') || ctrl(k) {
+            return false;
+        }
+        self.box_over_card();
+        self.editor.insert_str("/");
+        self.edited();
+        true
+    }
+
+    /// Put an empty box in the place of a question's card, when it has no use for text.
+    pub(super) fn box_over_card(&mut self) -> bool {
+        if !self.card_without_text() {
+            return false;
+        }
+        self.draft = Some(self.editor.take()).filter(|text| !text.is_empty());
+        self.command_over_card = true;
+        if let Some(vim) = self.vim.as_mut() {
+            vim.type_on();
+        }
+        true
+    }
+
+    /// The card is back once the command typed over it was sent or taken away, and so is the draft.
+    pub(super) fn command_is_gone(&mut self, now: Instant) {
+        if !self.command_over_card || !self.editor.is_empty() {
+            return;
+        }
+        self.command_over_card = false;
+        if let Some(draft) = self.draft.take() {
+            self.editor.set(&draft);
+        }
+        let shown = [self.approval.as_mut().map(|a| &mut a.shown_at), self.asking.as_mut().map(|a| &mut a.shown_at), self.elicitation.as_mut().map(|e| &mut e.shown_at)];
+        shown.into_iter().flatten().for_each(|at| *at = now);
+    }
+
+    /// A question came: it waits behind a command that is being typed.
+    pub(super) fn question_came(&mut self) {
+        self.sheet = None;
+        self.command_over_card |= self.editor.text().starts_with('/');
     }
 
     pub(super) fn approval_key(&mut self, k: KeyEvent, now: Instant) -> Vec<Action> {

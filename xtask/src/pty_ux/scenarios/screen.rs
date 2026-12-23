@@ -19,7 +19,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_sheet_opens_with_its_rule_drawn_a_few_cells_at_a_time),
     scenario!(the_header_draws_in_and_the_panel_folds_as_the_terminal_narrows),
     scenario!(a_picker_opens_over_the_full_screen_and_enter_applies_the_choice),
-    scenario!(a_picker_opened_during_a_turn_sets_the_model_from_the_next_turn_and_quit_stops_first),
+    scenario!(a_picker_opened_during_a_turn_sets_the_model_at_once_and_quit_stops_first),
     scenario!(diff_opens_a_full_screen_viewer_that_esc_closes),
     scenario!(enter_on_a_removed_command_says_so_instead_of_taking_the_menus_first_row),
     scenario!(the_side_panel_names_each_workers_part_and_the_worker_view_switches_with_arrows),
@@ -557,24 +557,20 @@ fn inline_mode_sheet(w: &World) -> R {
     quit_with_ctrl_d(&mut inline)
 }
 
-fn a_picker_opened_during_a_turn_sets_the_model_from_the_next_turn_and_quit_stops_first(w: &World) -> R {
+fn a_picker_opened_during_a_turn_sets_the_model_at_once_and_quit_stops_first(w: &World) -> R {
     let mut p = full_screen(w, "picker-during", 120, 40)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("lingering work please\r")?;
     p.expect("reading a.txt", 15, "the long turn at work")?;
     p.send("/model\r")?;
     p.expect("type to filter", 5, "the model picker, at once while the turn works")?;
-    p.expect("as it was when this turn started", 5, "the footer saying when the picker was laid out")?;
     p.settle(CARD_GRACE)?;
     p.send("\x1b[B")?;
     p.settle(0.4)?;
     p.send("\r")?;
-    p.expect("· from the next turn", 5, "the chosen model, confirmed at once")?;
-    if p.printed().contains("model: claude:") {
-        fail!("the model must not change under the running turn:\n{}", p.tail());
-    }
+    p.expect("model: claude:", 5, "the chosen model pinned at once")?;
+    p.settle(1.0)?;
     p.send("/quit\r")?;
-    p.expect("model: claude:", 15, "the model pinned once the turn stopped")?;
     let code = p.wait_exit(15)?;
     if code != 0 {
         fail!("/quit during a turn should stop it and exit with 0, got {code}:\n{}", p.tail());

@@ -27,7 +27,7 @@ const SHOWN: usize = 15;
 
 /// What `/sessions` remembers between commands: the files of the last listing, so that
 /// `/sessions pin 2` means the second one shown.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LibraryState {
     listing: Vec<PathBuf>,
 }

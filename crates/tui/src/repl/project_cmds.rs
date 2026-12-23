@@ -4,6 +4,7 @@
 //! [`kael_session::domain::context_intelligence`]; this maps them onto the screen.
 
 use crate::repl::session::{Flow, Io, Repl};
+use crate::repl::session_cmds::Compacted;
 use kael_session::domain::context_intelligence as ctxintel;
 use kael_session::domain::context_intelligence::AutoCompact;
 use kael_shared::infrastructure::env_file as envfile;
@@ -136,6 +137,9 @@ impl Repl {
         let (lk, _) = self.card_look();
         self.check_card(check, command, fix).iter().for_each(|r| self.console.out(r));
         for round in 1..=FIX_ROUNDS {
+            if self.console.is_beside() {
+                self.console.out(&format!("  {}", lk.faint("it runs beside the answer; ctrl-c stops both, esc the answer alone")));
+            }
             self.console.out(&format!("  {}  {}", lk.faint("→ run"), lk.secondary(&format!("{}{}", crate::render::clean(command), if round > 1 { format!("   attempt {round} of {FIX_ROUNDS}") } else { String::new() }))));
             let run = self.run_stoppable(command, move |line| format!("    {}", lk.faint(&crate::render::clean(line))), io).await;
             if run.failed.is_none() && run.code == Some(0) {
@@ -149,6 +153,10 @@ impl Repl {
                 return Flow::Continue;
             }
             self.carry.push(host::shell::shell_note(&run));
+            if run.stopped {
+                self.console.out(&format!("{} {}", lk.alert("■"), lk.ink(&format!("{check} stopped"))));
+                return Flow::Continue;
+            }
             if !fix {
                 self.console.out(&format!("{} {} {}", lk.alert("✗"), lk.ink(&format!("{check} failed")), lk.faint("· the output goes with your next message; /project check fix repairs and reruns")));
                 return Flow::Continue;
@@ -220,9 +228,13 @@ impl Repl {
         let (lk, width) = self.card_look();
         let card = Sheet { title: "compact", right: "auto".into(), about: Some(format!("context is {}% full: compacting before this message", self.context_percent().unwrap_or(100))), ..Sheet::default() };
         sheet::sheet(&card, width, &lk).iter().for_each(|r| self.console.out(r));
-        match self.compact(None, io).await {
-            Flow::Aborted => Some(Flow::Aborted),
-            _ => None,
+        match self.compact_session(None, io).await {
+            Compacted::Aborted => Some(Flow::Aborted),
+            Compacted::Stopped => {
+                self.console.out(&format!("  {}", lk.faint("your message was not sent; ↑ brings it back")));
+                Some(Flow::Continue)
+            }
+            Compacted::Ended => None,
         }
     }
 

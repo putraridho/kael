@@ -46,7 +46,7 @@ pub enum Collects {
     Nobody,
 }
 
-/// The pieces of an earlier request that workers have, for the model that takes a message
+/// The pieces that workers have, for the model that takes a message
 /// meanwhile, so it neither does their work again nor waits for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWork {
@@ -68,7 +68,7 @@ impl OpenWork {
             ),
             (false, Collects::Nobody) => format!("Kael could not collect them and has stopped trying. Do not do them again. If the user asks about them, say that the work is kept, and that {later}"),
         };
-        format!("[workers] Workers have these pieces of an earlier request, in worktrees of their own:\n{}\n{then}", parts.join("\n"))
+        format!("[workers] Workers already have these pieces, in worktrees of their own:\n{}\n{then}", parts.join("\n"))
     }
 }
 

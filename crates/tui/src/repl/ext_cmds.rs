@@ -354,14 +354,19 @@ impl Repl {
     /// send the next one on top of nothing; for the same reason only the last one may leave its
     /// workers running when it ends, and only in the session's own mode, which collects them.
     async fn run_invocation(&mut self, inv: Invocation, io: &mut Io<'_>) -> Flow {
+        if self.hands_over(&inv.label) {
+            return Flow::Continue;
+        }
         let lk = Look::new(self.out_style());
         let before = self.engine.mode();
+        let mut own_mode = false;
         if let Some(asked) = inv.mode {
             let allowed = self.within_team_limit(asked);
             if Profile::of_mode(allowed) > Profile::of_mode(before) {
                 self.warn(&format!("{} asks for {allowed} mode; staying in {before} mode (use Shift-Tab or /mode to widen it)", inv.label));
             } else {
-                self.engine.set_mode(allowed);
+                self.engine.lend_mode(allowed);
+                own_mode = true;
             }
         }
         let total = inv.prompts.len();
@@ -375,7 +380,7 @@ impl Repl {
             };
             self.engine.read_command_prompt(prompt);
             let sent = self.with_carry(prompt);
-            self.engine.set_waits_for_workers(i + 1 < total || self.engine.mode() != before);
+            self.engine.set_waits_for_workers(i + 1 < total || self.engine.mode() != self.engine.persons_mode());
             flow = self.run_recorded(&sent, &label, io).await;
             self.engine.set_waits_for_workers(false);
             if flow != Flow::Continue {
@@ -388,7 +393,9 @@ impl Repl {
                 break;
             }
         }
-        self.engine.set_mode(before);
+        if own_mode {
+            self.engine.take_back_mode();
+        }
         flow
     }
 }

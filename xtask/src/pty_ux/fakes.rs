@@ -247,6 +247,15 @@ impl World {
             .collect()
     }
 
+    /// Have `tool`, one of [`TOOLS`], start only after `seconds`. Its link goes first: writing to
+    /// it would change the program it points to.
+    pub fn slow_tool(&self, tool: &str, seconds: f32) -> R<()> {
+        let link = Path::new(&self.bin).join(tool);
+        let program = std::fs::read_link(&link)?;
+        std::fs::remove_file(&link)?;
+        write_executable(&link, &format!("#!/bin/sh\nsleep {seconds}\nexec '{}' \"$@\"\n", program.display()))
+    }
+
     fn git(&self, args: &[&str]) -> R<()> {
         let status = Command::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t"])

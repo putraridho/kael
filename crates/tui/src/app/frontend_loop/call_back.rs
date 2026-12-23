@@ -42,12 +42,21 @@ pub(super) fn read(app: &mut App, state_dir: Option<&Path>) {
 
 /// The session moved on to `conversation` (`/new`, `/resume`): what to tell the person about
 /// pieces of the one it left, which go on and are collected when it is open again.
-pub(super) fn left_behind(app: &mut App, conversation: Option<&str>) -> Option<String> {
+pub(super) fn left_behind(app: &mut App, state_dir: Option<&Path>, conversation: Option<&str>) -> Option<String> {
     if app.conversation.as_deref() == conversation {
         return None;
     }
     (app.team, app.running_said, app.held_said) = (None, 0, None);
     let open = app.open_tasks.take()?;
+    if let Some((state, left)) = state_dir.zip(app.conversation.as_deref()).filter(|_| open.running == 0) {
+        if tasks::given_up(state, left, &open) {
+            return Some(format!("{} To merge it, /resume the conversation you left and send: {COLLECT_BY_HAND}", not_merged(open.ended)));
+        }
+        tasks::allow_again(state, left);
+        if self::left(state, left, &open) == 0 {
+            return Some("Your workers' work is merged, but not checked to the end. Kael goes on when you /resume the conversation you left.".into());
+        }
+    }
     let (n, state) = match (open.running, open.ended) {
         (0, ended) => (ended, "finished work for"),
         (1, _) => (1, "is still at work on"),
@@ -108,22 +117,35 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ended {
     Answered,
+    /// Plan mode stopped it, for nothing merges there.
+    Held,
     /// The person stopped it.
     Stopped,
     Failed,
 }
 
 impl Ended {
-    pub(super) fn of(answered: bool, stopped: bool) -> Self {
+    pub(super) fn of(answered: bool, stopped: bool, held: bool) -> Self {
         match (answered, stopped) {
             (true, _) => Self::Answered,
+            (_, true) if held => Self::Held,
             (_, true) => Self::Stopped,
             _ => Self::Failed,
         }
     }
 }
 
-/// The turn that was to collect the pieces failed: when it had their results already, they are
+/// Whether a collecting turn that ended this way is to go on later from what it did, and by itself:
+/// it failed, plan mode stopped it, or the person left the conversation meanwhile.
+pub(super) fn goes_on_later(app: &App, how: Ended) -> bool {
+    match how {
+        Ended::Answered => false,
+        Ended::Failed | Ended::Held => true,
+        Ended::Stopped => app.leaves_conversation(),
+    }
+}
+
+/// The turn that was to collect the pieces was cut short: when it had their results already, they are
 /// open again, so Kael goes on with what it did not get to.
 pub(super) fn failed(app: &mut App, state_dir: Option<&Path>) {
     if let Some((state, conversation)) = state_dir.zip(app.conversation.as_deref()) {
@@ -134,7 +156,8 @@ pub(super) fn failed(app: &mut App, state_dir: Option<&Path>) {
 
 /// The turn that was to collect the pieces is over: what to tell the person when they are
 /// still not in (a limit, Esc, a planner that did not collect them). `app` has read them again.
-/// When no model can collect them now (`blocked`), Kael goes on once one can.
+/// When they cannot be collected now (`blocked`), Kael goes on once they can. What becomes of them
+/// when the person leaves the conversation, [`left_behind`] says.
 pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, how: Ended, blocked: Option<CallBackBlocked>) -> Option<String> {
     let (state, conversation) = (state_dir?, app.conversation.clone()?);
     let made = tasks::call_back_ended(state, &conversation);
@@ -149,11 +172,18 @@ pub(super) fn call_ended(app: &mut App, state_dir: Option<&Path>, how: Ended, bl
         app.held_said = Some(GIVEN_UP);
         return Some(give_up(app, state, &conversation, ended, cut_off));
     }
-    if let Some(why @ CallBackBlocked::NoPlanner { .. }) = blocked {
+    if app.leaves_conversation() {
+        return None;
+    }
+    if let Some(why) = blocked {
         tasks::allow_again(state, &conversation);
         app.held_said = Some(name(&why));
         let left = app.open_tasks.as_ref().map_or(ended, |open| left(state, &conversation, open));
         return Some(held(left, &why));
+    }
+    if how == Ended::Held {
+        tasks::allow_again(state, &conversation);
+        return None;
     }
     if cut_off && tasks::unmerged(state, &conversation) == 0 {
         return Some("Nothing is left to merge, but Kael has not finished checking your workers' work. It goes on after your next message is answered.".into());
@@ -537,10 +567,45 @@ mod tests {
     #[test]
     fn leaving_a_conversation_says_what_becomes_of_its_workers() {
         let (mut app, state) = at("left", 2, 0, ProcLiveness.me());
-        assert_eq!(left_behind(&mut app, Some("c")), None, "still the same conversation");
-        assert_eq!(left_behind(&mut app, None).as_deref(), Some("2 workers are still at work on the conversation you left. Kael collects the work when you /resume it."));
+        let at_work = Some(&*state);
+        assert_eq!(left_behind(&mut app, at_work, Some("c")), None, "still the same conversation");
+        assert_eq!(left_behind(&mut app, at_work, None).as_deref(), Some("2 workers are still at work on the conversation you left. Kael collects the work when you /resume it."));
         app.conversation = None;
-        assert_eq!(left_behind(&mut app, Some("d")), None, "said once, and nothing is open there");
+        assert_eq!(left_behind(&mut app, at_work, Some("d")), None, "said once, and nothing is open there");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_collecting_turn_that_plan_mode_stopped_goes_on_once_the_person_leaves_it() {
+        let (mut app, state) = at("plan-meanwhile", 0, 2, ProcLiveness.me());
+        let plan = Some(CallBackBlocked::PlanMode);
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
+        assert!(goes_on_later(&app, Ended::Held) && !goes_on_later(&app, Ended::Stopped), "Esc is the person's word");
+        let said = call_ended(&mut app, Some(&state), Ended::Held, plan.clone());
+        assert_eq!(said.as_deref(), Some("2 workers finished. Nothing merges in plan mode: Kael collects the work once you leave it (shift-tab)."));
+        assert_eq!(next(&mut app, Some(&state), plan), Next::Nothing, "it was said");
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
+        assert_eq!(call_ended(&mut app, Some(&state), Ended::Held, None), None, "they had left plan mode before the turn stopped");
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 2), "so it goes on at once");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_conversation_left_while_kael_collects_goes_on_when_it_is_open_again() {
+        let (mut app, state) = at("left-meanwhile", 0, 2, ProcLiveness.me());
+        for _ in 1..tasks::CALL_BACK_TRIES {
+            assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
+            app.after_stop.push_back("/new".into());
+            assert!(goes_on_later(&app, Ended::Stopped));
+            assert_eq!(call_ended(&mut app, Some(&state), Ended::Stopped, None), None, "the line about the conversation they left says it");
+            app.after_stop.clear();
+            assert_eq!(left_behind(&mut app, Some(&state), None).as_deref(), Some("2 workers finished work for the conversation you left. Kael collects the work when you /resume it."));
+            read(&mut app, Some(&state));
+        }
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 2));
+        call_ended(&mut app, Some(&state), Ended::Stopped, None);
+        let said = left_behind(&mut app, Some(&state), None).unwrap();
+        assert_eq!(said, "2 workers' finished work is kept, not merged. To merge it, /resume the conversation you left and send: swarm, collect the finished work");
         let _ = std::fs::remove_dir_all(&state);
     }
 }

@@ -8,7 +8,7 @@ fn multi(task: TaskType) -> ProviderWant {
     ProviderWant { orchestration: kael_judgment::domain::orchestration::Orchestration::new(0.9, 0.1), continues_p: 0.1, ..want(task) }
 }
 
-fn orchestrating(mut r: Rig) -> Rig {
+pub(super) fn orchestrating(mut r: Rig) -> Rig {
     let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup));
     r
@@ -294,7 +294,8 @@ async fn a_model_is_told_what_workers_have_and_neither_jev_nor_the_saved_turn_ho
     let mut r = orchestrating(rig(&[Codex]));
     r.engine.set_calls_back(true);
     let work = kael_orchestration::domain::open_tasks::OpenWork { parts: vec![("swarm gate tests".into(), true)], collects: kael_orchestration::domain::open_tasks::Collects::Here };
-    r.engine.set_open_work(Some(work.clone()));
+    let now = work.clone();
+    r.engine.set_open_work(Some(std::sync::Arc::new(move || Some(now.clone()))));
     r.turn("hello there", want(TaskType::Feature)).await;
     let sent = r.started()[0].prompt.clone();
     assert!(sent.starts_with(&work.note(false)) && sent.contains("hello there"), "{sent}");

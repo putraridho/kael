@@ -69,8 +69,11 @@ pub enum Action {
     Stop,
     /// Stop this conversation's workers.
     StopWorkers,
-    /// Show at once what this command shows while the session works: help, a usage line,
-    /// or the view the session laid out when the turn started.
+    /// Stop each `/project check` that runs beside the turn.
+    StopChecks,
+    /// Show help, a usage line or a typo's note: it needs no session.
+    Explain(String),
+    /// Run this command at once, though the session works, on a copy of it.
     RunNow(String),
     /// End the program.
     Quit,
@@ -332,20 +335,39 @@ pub struct App {
     menu_closed_for: Option<String>,
     pub working: Option<Working>,
     pub approval: Option<Approval>,
+    /// The person types a command while a question waits: the box is back in its card's place until
+    /// the command is sent or gone, so no letter of it answers the question.
+    pub command_over_card: bool,
+    /// What was in the box before that command.
+    draft: Option<String>,
     pub confirm: Option<Confirm>,
     pub elicitation: Option<Elicitation>,
     /// The model's questions (`AskUserQuestion`) waiting for answers.
     pub asking: Option<Asking>,
     /// Messages typed during a turn, run after it in order.
     pub queue: VecDeque<String>,
-    /// Setting commands typed during a turn (`/model codex`): said at once, applied before
-    /// the next turn and before the queue.
-    pub after_turn: VecDeque<String>,
+    /// Commands the turn was stopped for (`/new`, `/undo`): they run before the queue.
+    pub after_stop: VecDeque<String>,
+    /// Output that arrived while the terminal belonged to a command, shown once it is back.
+    pub held_back: Vec<String>,
+    /// Whether a `/project check` runs beside the session: Ctrl-C stops it.
+    pub checking: bool,
+    /// The turn is over on the screen, and the session comes back in a moment: what is typed now
+    /// waits for it.
+    pub ending: bool,
+    /// What runs was told to stop and has not ended yet. Only a second Ctrl-C tells it again: that
+    /// gives up on waiting for it, and Kael exits.
+    stopping: bool,
+    /// The person asked for something that comes after all that runs now: each part of it that
+    /// still starts is stopped.
+    pub stopping_all: bool,
     /// `/quit` was typed during a turn: the turn was stopped, and the program ends once it has.
     pub quit_after_turn: bool,
     /// The last answer, for `/copy` while a turn works.
     pub last_answer: Option<String>,
     pub mode: Mode,
+    /// When Shift-Tab last picked `mode`, until that reached the session.
+    pub mode_picked: Option<Instant>,
     /// The pin or routing state, shown in the footer: `auto`, `codex`, `by tier`.
     pub route: String,
     pub ctx: CompleteCtx,
@@ -607,14 +629,22 @@ impl App {
             menu_closed_for: None,
             working: None,
             approval: None,
+            command_over_card: false,
+            draft: None,
             confirm: None,
             elicitation: None,
             asking: None,
             queue: VecDeque::new(),
-            after_turn: VecDeque::new(),
+            after_stop: VecDeque::new(),
+            held_back: Vec::new(),
+            checking: false,
+            ending: false,
+            stopping_all: false,
+            stopping: false,
             quit_after_turn: false,
             last_answer: None,
             mode,
+            mode_picked: None,
             route,
             ctx: CompleteCtx::default(),
             project,

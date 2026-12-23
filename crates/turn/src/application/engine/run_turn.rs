@@ -143,6 +143,7 @@ impl Engine {
             }
             self.save_quietly();
         }
+        self.so_far.end();
         self.end_trial_turn(self.turn_trial, &report);
         self.settle_asks();
         self.turn_asked_ms = None;

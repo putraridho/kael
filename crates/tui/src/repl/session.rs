@@ -49,6 +49,14 @@ pub struct Io<'a> {
     pub confirm: Option<&'a mut dyn Confirm>,
 }
 
+/// What was set when a copy ([`Repl::beside`]) was made.
+pub struct Before {
+    pub settings: kael_turn::application::engine::Settings,
+    library: crate::repl::library_cmds::LibraryState,
+    panel: crate::app::panel_mod::PanelPick,
+    name: Option<String>,
+}
+
 pub struct Repl {
     pub engine: Engine,
     pub console: Console,
@@ -69,11 +77,78 @@ pub struct Repl {
     pub plan_before: Vec<(kael_backend::ProviderId, f64)>,
     /// The side panel picked with `/panel` (kept in the state folder).
     pub panel: crate::app::panel_mod::PanelPick,
+    naming_due: bool,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default() }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), naming_due: false }
+    }
+
+    /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
+    /// what the session holds, changes settings, and sends no prompt itself.
+    pub fn beside(&self) -> Self {
+        Self {
+            engine: self.engine.beside(),
+            console: self.console.beside(),
+            home: self.home.clone(),
+            paging: self.paging,
+            last_summary: self.last_summary.clone(),
+            log: self.log.clone(),
+            carry: Vec::new(),
+            state_dir: self.state_dir.clone(),
+            library: self.library.clone(),
+            plan_before: Vec::new(),
+            panel: self.panel.clone(),
+            naming_due: false,
+        }
+    }
+
+    /// Take in what the person set on a copy ([`Repl::beside`]) that began with `before`.
+    /// What the session itself set meanwhile (`/panel team`, run while a copy stood by) stays.
+    pub fn take_in(&mut self, before: &Before, copy: Self) {
+        let renamed = copy.engine.sessions.name() != before.name.as_deref();
+        self.engine.take_settings(&before.settings, copy.engine.settings());
+        if renamed {
+            let saved = self.engine.save_now();
+            self.said_if_failed(saved, "the name");
+        }
+        self.engine.runtime.take_probe(&copy.engine.runtime);
+        self.carry.extend(copy.carry);
+        if copy.library != before.library {
+            self.library = copy.library;
+        }
+        if copy.panel != before.panel {
+            self.panel = copy.panel;
+        }
+    }
+
+    /// What is set now, for [`Repl::take_in`].
+    pub fn before(&self) -> Before {
+        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from) }
+    }
+
+    /// Take in what a command that only shows something found out on a copy: the providers it
+    /// asked, and what goes with the next message.
+    pub fn take_shown(&mut self, copy: Self) {
+        self.engine.runtime.take_probe(&copy.engine.runtime);
+        self.carry.extend(copy.carry);
+    }
+
+    /// Drop what goes with the next message: it belongs to another conversation.
+    pub fn forget_notes(&mut self) {
+        self.carry.clear();
+    }
+
+    /// Hand `line` to the session, for a copy sends no prompt: `true` when this is one.
+    pub(in crate::repl) fn hands_over(&self, line: &str) -> bool {
+        if !self.console.is_beside() {
+            return false;
+        }
+        if let Some(front) = self.console.front() {
+            front.send(crate::console::front::FrontMsg::Submit(line.to_string()));
+        }
+        true
     }
 
     /// Keep the mode the person just chose for the next session. Only their choices come
@@ -183,7 +258,7 @@ impl Repl {
     }
 
     pub fn page_out(&self, text: &str) {
-        for shown in crate::console::terminal_ui::turn_views::Shown::page(text) {
+        for shown in crate::console::terminal_ui::shown::Shown::page(text) {
             self.console.show(shown);
         }
     }

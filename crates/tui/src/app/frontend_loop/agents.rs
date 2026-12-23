@@ -42,7 +42,7 @@ fn saved_rows(state: &Path) -> Vec<Row> {
         .take(SAVED_ROWS)
         .map(|e| {
             let place = e.saved.project.rsplit('/').next().unwrap_or_default().to_string();
-            Row::saved(&e.path.to_string_lossy(), &e.title(), now.saturating_sub(e.saved.saved_ms), e.meta.pinned, &place, e.saved.sessions.turns())
+            Row::saved(&e.path.to_string_lossy(), &e.title(), now.saturating_sub(e.saved.saved_ms), e.meta.pinned, &place, e.saved.sessions.turns_shown())
         })
         .collect()
 }

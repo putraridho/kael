@@ -5,6 +5,7 @@ mod blocked;
 mod cancel;
 mod cache_facts;
 mod changes;
+mod settings;
 mod failover;
 mod handoff;
 mod orchestration;
@@ -111,6 +112,7 @@ fn fake_cli(
                 prompt: req.prompt.clone(),
                 session: req.session_id.clone(),
                 extra_dirs: req.extra_dirs.clone(),
+                mode: req.mode,
             });
         })
         .on_fail(move || {
@@ -125,6 +127,7 @@ struct Started {
     prompt: String,
     session: Option<String>,
     extra_dirs: Vec<PathBuf>,
+    mode: Mode,
 }
 
 #[derive(Default)]
@@ -138,6 +141,10 @@ struct Recorder {
     cancel_on_tool: Option<Cancel>,
     /// Cancel as soon as a note is shown: the failover note, which falls between two attempts.
     cancel_on_note: Option<Cancel>,
+    /// Send these settings the first time a tool call is shown, as a command typed then does.
+    set_on_tool: Option<(tokio::sync::watch::Sender<super::Settings>, super::Settings)>,
+    /// Kept so the running turn's channel stays open.
+    sender: Option<tokio::sync::watch::Sender<super::Settings>>,
 }
 
 impl Ui for Recorder {
@@ -155,6 +162,10 @@ impl Ui for Recorder {
                 self.seen.push(format!("tool:{t}"));
                 if let Some(c) = &self.cancel_on_tool {
                     c.cancel();
+                }
+                if let Some((to, settings)) = self.set_on_tool.take() {
+                    to.send_replace(settings);
+                    self.sender = Some(to);
                 }
             }
             Event::Hint(h) => self.seen.push(format!("hint:{h}")),
@@ -179,6 +190,8 @@ struct Rig {
     clock: Arc<AtomicU64>,
     /// How long (ms on `clock`) a fake attempt runs before it reports a failure.
     attempt_ms: Arc<AtomicU64>,
+    /// The effort each attempt was started with, when it was given one.
+    efforts: Arc<Mutex<Vec<backend::Effort>>>,
     /// What each fake attempt reports as its usage (read when the attempt starts).
     usage: Arc<Mutex<Usage>>,
     ui: Recorder,
@@ -211,6 +224,8 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
     let usage = Arc::new(
         Mutex::new(Usage { output_tokens: 7, context_tokens: Some(1000), ..Usage::default() })
     );
+    let efforts = Arc::new(Mutex::new(Vec::new()));
+    let ef = efforts.clone();
     let (s, st, fc, ck, at, fk, am, us) = (
         scripts.clone(),
         started.clone(),
@@ -228,15 +243,15 @@ fn rig_serving(dir: PathBuf, avail: Vec<Availability>, script: &'static str) -> 
         .with_backend_factory(Box::new(move |p| {
             fc.lock().unwrap().push(p);
             let script = s.lock().unwrap()[&p];
-            Box::new(fake_cli(p, script, &st, &at, &fk, &am, *us.lock().unwrap()))
+            Box::new(fake_cli(p, script, &st, &at, &fk, &am, *us.lock().unwrap()).recording_effort(ef.clone()))
         }))
         .with_git_status(Box::new(|_| " M src/a.rs\n".to_string()))
         .with_clock(Box::new(move || ck.load(Ordering::SeqCst)))
         .with_idle_timeout(Duration::from_millis(300))
         .with_turn_log(None);
     let mut engine = engine;
-    engine.mcp_discovery = Box::new(|_| Vec::new());
-    Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms,
+    engine.mcp_discovery = Arc::new(Box::new(|_| Vec::new()));
+    Rig { engine, scripts, started, attached, factory_calls, clock, attempt_ms, efforts,
         usage, ui: Recorder::default() }
 }
 

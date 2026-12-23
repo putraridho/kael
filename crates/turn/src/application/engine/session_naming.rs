@@ -96,6 +96,40 @@ impl Engine {
         Naming::Failed(failures.join("; "))
     }
 
+    /// Take the name a copy of this engine asked a model for ([`Engine::name_session`] on
+    /// [`Engine::beside`]) meanwhile, with what the request used, and save it: `None` when there is
+    /// none or the person named the session. Once another conversation is open, the one that was
+    /// left gets it, and `None` is the answer too.
+    pub fn take_name(&mut self, copy: &Self) -> Option<&str> {
+        for (spec, usage) in &copy.naming_spend {
+            self.guards.record_spend(spec.provider, spec.id, usage);
+        }
+        if copy.sessions.wants_generated_name() {
+            return None;
+        }
+        let name = copy.sessions.name()?;
+        if self.conversation_key() != copy.conversation_key() {
+            self.name_left_session(copy.session_file.as_deref()?, name);
+            return None;
+        }
+        if !self.sessions.offer_name(name, NameSource::Generated) {
+            return None;
+        }
+        self.save_quietly();
+        self.sessions.name()
+    }
+
+    /// Name the saved session at `path`, which is not open here. Nobody is told of a failure: the
+    /// name it has stays.
+    fn name_left_session(&self, path: &std::path::Path, name: &str) {
+        let Some(state) = &self.persist else { return };
+        let Ok(mut saved) = self.session_store.load_path(&self.dir, path) else { return };
+        let revision = self.session_store.revision(path);
+        if saved.sessions.offer_name(name, NameSource::Generated) {
+            let _ = self.session_store.save_session(state, path, &saved, revision);
+        }
+    }
+
     /// The models that may be asked: usable now, and admitted by the privacy policy for this
     /// exact text.
     fn naming_candidates(&self, request: &str) -> Vec<&'static ModelSpec> {
@@ -138,6 +172,7 @@ impl Engine {
             Err(e) => e.usage.unwrap_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }),
         };
         self.guards.record_spend(spec.provider, spec.id, &usage);
+        self.naming_spend.push((spec, usage));
         let now = (self.now)();
         match result {
             Ok(out) => {

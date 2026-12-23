@@ -50,13 +50,17 @@ mod run_turn;
 mod quality;
 mod quality_retry;
 mod route_note;
+mod scout;
 mod session_commands;
 mod session_naming;
+mod beside;
+mod settings;
 mod trial;
 mod uncensored;
 pub use accessors::CallBackBlocked;
 pub use uncensored::uncensored_blocker;
 pub use session_naming::Naming;
+pub use settings::Settings;
 pub use trial::{fresh_draw, Coin};
 #[cfg(test)]
 mod tests;
@@ -66,8 +70,13 @@ const CATCH_UP_TOKENS: usize = 10_000;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 
+/// A function the engine was built with, shared with its copies ([`Engine::beside`]).
+type Shared<F> = Arc<F>;
+/// Reads what workers of the conversation have now, if anything.
+pub type OpenWorkReader = Arc<dyn Fn() -> Option<kael_orchestration::domain::open_tasks::OpenWork> + Send + Sync>;
+
 pub struct Engine {
-    mcp_discovery: crate::application::ports::McpDiscovery,
+    mcp_discovery: Shared<crate::application::ports::McpDiscovery>,
     /// The MCP servers the turn in progress names (a refusal naming one fails over).
     named_mcp: Vec<String>,
     pub runtime: Runtime,
@@ -82,11 +91,16 @@ pub struct Engine {
     asked: kael_routing::domain::route_intent::RouteIntent,
     /// What the person asked for the rest of the session ("never use claude"); in memory only.
     session_asks: kael_routing::domain::route_intent::SessionAsks,
+    asks_dropped: u32,
+    lent: Vec<settings::Lent>,
+    picks: u32,
+    /// What a copy used for naming the session, for the engine that takes the name.
+    naming_spend: Vec<(&'static kael_catalog::domain::model_table::ModelSpec, kael_shared::Usage)>,
     dir: PathBuf,
     enabled: bool,
-    backend_factory: BackendFactory,
-    git_status: GitStatus,
-    now: Clock,
+    backend_factory: Shared<BackendFactory>,
+    git_status: Shared<GitStatus>,
+    now: Shared<Clock>,
     /// Settings, the state directory and private file writes.
     host: Arc<dyn Host>,
     /// What grant checks ask about the disk.
@@ -104,7 +118,7 @@ pub struct Engine {
     stream_text: bool,
     turn_log: Option<String>,
     turn_log_writer: Arc<dyn TurnLog>,
-    write_mcp: McpWriter,
+    write_mcp: Shared<McpWriter>,
     /// The last (prompt, reply), for Jev's correction question.
     previous: Option<(String, String)>,
     /// Context size the last answering CLI reported.
@@ -132,6 +146,8 @@ pub struct Engine {
     orch_setup: Option<Setup>,
     /// The planner the running turn is given back to, to collect its workers' results.
     calling_back: Option<String>,
+    /// Plan mode stopped the last turn that collected workers' results.
+    held_by_plan: bool,
     /// What earlier messages asked not to use for work that is still open, in routing's words, and
     /// the person took back ([`Engine::lift`]). A message that asks for it anew drops it here.
     lifted: Vec<String>,
@@ -140,8 +156,8 @@ pub struct Engine {
     /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):
     /// the notes that go in front of them (a `/compact` summary) ask for none.
     swarm_asked: Option<bool>,
-    /// The pieces of an earlier request that workers still have, for the next turn's model.
-    open_work: Option<kael_orchestration::domain::open_tasks::OpenWork>,
+    /// Reads the pieces that workers still have, for the model that takes the turn or takes it over.
+    open_work: Option<OpenWorkReader>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).
     track_changes: bool,
     /// The working tree those snapshots and diffs read; `None` tracks nothing. Set with [`Engine::with_working_tree`].
@@ -202,13 +218,19 @@ pub struct Engine {
     /// The routing trial (`JEV_TRIAL`), if one is running (see [`trial`]).
     trial: crate::domain::trial::TrialState,
     /// Where the trial's draws come from.
-    trial_coin: trial::Coin,
+    trial_coin: Shared<trial::Coin>,
     /// The trial facts of the turn in progress, as it started.
     turn_trial: kael_shared::domain::trial::TrialFacts,
     /// Why this turn's latest started attempt went to its model; the report carries it.
     turn_route: Option<kael_shared::domain::route_note::RouteNote>,
     /// The front end running this engine, for the turn log.
     surface: kael_shared::domain::audit::Surface,
+    /// Where a running turn hears of settings the person changed meanwhile.
+    feed: Option<settings::Feed>,
+    /// What the running turn did so far, shared with the copies that answer commands meanwhile.
+    so_far: beside::SoFar,
+    /// This engine is such a copy: it runs no turn and never saves the conversation.
+    copied: bool,
 }
 
 pub struct SummaryContext<'a> {
@@ -221,7 +243,6 @@ pub struct SummaryContext<'a> {
     last_changes: Option<ChangeSummary>,
     images: Vec<PathBuf>,
     persist: Option<PathBuf>,
-    mode: Mode,
     track_changes: bool,
 }
 
@@ -235,7 +256,7 @@ impl Drop for SummaryContext<'_> {
         self.engine.last_changes = self.last_changes.take();
         self.engine.images = std::mem::take(&mut self.images);
         self.engine.persist = self.persist.take();
-        self.engine.mode = self.mode;
+        self.engine.take_back_mode();
         self.engine.track_changes = self.track_changes;
     }
 }
@@ -244,6 +265,7 @@ impl Engine {
     /// Borrow a fresh, read-only CLI context without changing the saved conversation,
     /// even if the summary fails or its future is dropped. Usage is still metered.
     pub fn summary_context(&mut self) -> SummaryContext<'_> {
+        self.lend_mode(Mode::Plan);
         SummaryContext {
             sessions: std::mem::take(&mut self.sessions),
             routing: std::mem::take(&mut self.routing),
@@ -253,7 +275,6 @@ impl Engine {
             last_changes: self.last_changes.take(),
             images: std::mem::take(&mut self.images),
             persist: self.persist.take(),
-            mode: std::mem::replace(&mut self.mode, Mode::Plan),
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
         }

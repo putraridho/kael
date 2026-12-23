@@ -1,38 +1,90 @@
 //! A line sent while the session works: a message, skill or prompt command waits in the queue;
-//! a built-in command never does (see [`crate::command::while_working`]).
+//! any other command never does (see [`crate::command::while_working`]).
 
 use super::*;
 use crate::command::while_working::{while_working, WhileWorking};
 use crate::command::Command;
+
+/// Whether `cmd` goes on in another conversation.
+fn leaves(cmd: &Command) -> bool {
+    matches!(cmd, Command::New | Command::Clear | Command::Resume(_))
+}
 
 impl App {
     /// `text`, sent while the session works (a turn, or a command that takes a while).
     pub fn while_working(&mut self, text: String) -> Vec<Action> {
         let cmd = crate::command::parse(&text);
         match while_working(&cmd) {
-            WhileWorking::Queue if self.no_such_command(&cmd) => vec![Action::RunNow(text)],
+            WhileWorking::Queue if self.no_such_command(&cmd) => vec![Action::Explain(text)],
             WhileWorking::Queue => {
                 self.queue.push_back(text.clone());
                 vec![Action::Steer(text)]
             }
             WhileWorking::Screen => self.screen_command(cmd, text),
-            WhileWorking::View => vec![Action::RunNow(text)],
-            WhileWorking::Setting => {
-                let said = format!("  {} · from the next turn", text.trim());
-                self.after_turn.push_back(text);
-                vec![Action::Print(said)]
-            }
-            WhileWorking::Refused(why) => {
-                let head = text.split_whitespace().next().unwrap_or_default().to_string();
-                if self.editor.is_empty() {
-                    self.editor.set(&text);
-                    self.menu_closed_for = Some(text.clone());
-                    self.edited();
-                }
-                self.notice = Some((format!("{head} can't run while a turn works: {why}. It's back in the box"), Instant::now()));
-                Vec::new()
-            }
+            WhileWorking::Now => vec![Action::RunNow(text)],
+            WhileWorking::StopFirst => self.stop_first(&cmd, text),
         }
+    }
+
+    /// `text`, which a copy of the session handed over: it needs the session itself.
+    pub(super) fn handed_over(&mut self, text: String) -> Vec<Action> {
+        let cmd = crate::command::parse(&text);
+        match while_working(&cmd) {
+            WhileWorking::Queue => self.while_working(text),
+            _ => self.stop_first(&cmd, text),
+        }
+    }
+
+    /// Stop the turn, then run `text`. What waits in the queue was meant for this conversation, so
+    /// it does not go on in another one.
+    fn stop_first(&mut self, cmd: &Command, text: String) -> Vec<Action> {
+        let mut out = Vec::new();
+        if leaves(cmd) {
+            out = self.drop_queue("they were for this conversation; ↑ brings them back");
+        }
+        self.notice = Some((format!("stopping, then {}", text.split_whitespace().next().unwrap_or_default()), Instant::now()));
+        self.after_stop.push_back(text);
+        self.stopping_all = true;
+        out.extend(self.stop_once());
+        out
+    }
+
+    /// Stop what runs, unless it is stopping already.
+    pub(super) fn stop_once(&mut self) -> Option<Action> {
+        (!std::mem::replace(&mut self.stopping, true)).then_some(Action::Stop)
+    }
+
+    /// Another part of a command starts (a recipe's next step, the message after a compaction).
+    /// It is stopped too once the person asked for something that comes after the whole command;
+    /// what they typed in the moment between two parts counts as typed during it.
+    pub(super) fn next_part_started(&mut self) -> Vec<Action> {
+        if self.stopping_all {
+            return self.stop_once().into_iter().collect();
+        }
+        let typed: Vec<String> = self.after_stop.drain(..).collect();
+        typed.into_iter().flat_map(|line| self.while_working(line)).collect()
+    }
+
+    /// Whether what runs was stopped to go to another conversation.
+    pub fn leaves_conversation(&self) -> bool {
+        self.after_stop.front().is_some_and(|line| leaves(&crate::command::parse(line)))
+    }
+
+    /// `text`, typed in the moment between a turn's end on the screen and the session's return.
+    pub fn typed_while_ending(&mut self, text: String) {
+        self.stopping_all |= while_working(&crate::command::parse(&text)) == WhileWorking::StopFirst;
+        self.after_stop.push_back(text);
+    }
+
+    /// Take every waiting message out of the queue, and say so with `why`.
+    pub(super) fn drop_queue(&mut self, why: &str) -> Vec<Action> {
+        let dropped = self.queue.len();
+        let mut out: Vec<_> = self.queue.drain(..).map(Action::Unsteer).collect();
+        if dropped > 0 {
+            let noun = if dropped == 1 { "message" } else { "messages" };
+            out.push(Action::Print(format!("  dropped {dropped} queued {noun} ({why})")));
+        }
+        out
     }
 
     /// ↑ took `text` out of the queue, but the turn had already written it to the CLI, which
@@ -63,8 +115,9 @@ impl App {
             Command::Empty => Vec::new(),
             Command::Quit => {
                 self.quit_after_turn = true;
+                self.stopping_all = true;
                 self.notice = Some(("stopping the turn, then quitting".to_string(), Instant::now()));
-                vec![Action::Stop]
+                self.stop_once().into_iter().collect()
             }
             Command::Copy => match self.last_answer.clone() {
                 Some(answer) => vec![Action::Copy(answer.trim_end().to_string())],
@@ -73,7 +126,7 @@ impl App {
                     Vec::new()
                 }
             },
-            _ => vec![Action::RunNow(text)],
+            _ => vec![Action::Explain(text)],
         }
     }
 }

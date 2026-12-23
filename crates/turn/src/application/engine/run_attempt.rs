@@ -7,7 +7,7 @@ use kael_backend::{
     self as backend, ErrorKind, Event, ProviderId, TurnError,
     TurnRequest,
 };
-use kael_approval::domain::mode::Mode;
+use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
 use kael_routing::domain::warm_cache as cache;
 use kael_approval::application::extension_hooks as hooks;
@@ -18,6 +18,7 @@ use crate::application::ports::Ui;
 use crate::domain::answer_segments;
 use crate::domain::turn_check::ToolStep;
 use super::attempt::{Attempt, Chosen};
+use super::scout::Asked;
 use super::{Engine, CATCH_UP_TOKENS};
 
 /// The failed tool outputs kept per attempt, and the characters of each, to tell an answer its
@@ -75,12 +76,12 @@ impl Engine {
         Some(format!("{folder}/{HANDOFF_DIR}/{name}"))
     }
 
-    pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
+    pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, asked: Asked<'_>, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
         self.turn_route = Some(chosen.route.clone());
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);
-        let sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()) {
+        let sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()).and_then(|read| read()) {
             Some(work) => format!("{}{}{sent}", work.note(chosen.mcp.is_some()), kael_session::domain::turn_record::NOTES_END),
             None => sent,
         };
@@ -148,12 +149,15 @@ impl Engine {
         let stream = self.stream_text;
         let started = Instant::now();
         let places = self.places();
+        let mode = SharedMode::new(self.mode);
+        let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
+        let mut moved = false;
         let runtime = &mut self.runtime;
         let (saved_rule, said_no);
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
-            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: self.mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, saved_rule: Default::default(), said_no: Default::default() };
-            let hooks = &self.hooks;
+            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, saved_rule: Default::default(), said_no: Default::default() };
+            let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {
                 if steer_wanted.as_ref().is_some_and(|wanted| !wanted(text)) {
@@ -163,13 +167,15 @@ impl Engine {
             };
             let steering = steer_rx.map(|rx| backend::Steering { rx, prepare: &prepare });
             let mut on_event = |e: &Event| match e {
-                Event::Text(_) => {
+                Event::Text(text) => {
                     if stream {
                         lock_ui(&shared_ui).event(e);
                     }
+                    so_far.said(text);
                     held.push(e.clone());
                 }
-                Event::TextDelta(_) => {
+                Event::TextDelta(bit) => {
+                    so_far.saying(bit);
                     if stream {
                         lock_ui(&shared_ui).event(e);
                         streamed_any = true;
@@ -202,6 +208,7 @@ impl Engine {
                     match other {
                         Event::Tool(summary) => {
                             tools.push(summary.clone());
+                            so_far.tool(summary);
                             let name = summary.split_whitespace().next();
                             hooks::runner::fire(hooks, hooks::Event::PostTool, name, Some(summary));
                         }
@@ -222,6 +229,15 @@ impl Engine {
             let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
+                () = Box::pin(async {
+                    match scout {
+                        Some(scout) => scout.left_behind(&mode, |text| lock_ui(&shared_ui).note(text)).await,
+                        None => std::future::pending().await,
+                    }
+                }) => {
+                    moved = true;
+                    Some(Err(TurnError::new(ErrorKind::Other, "the person changed the settings; another attempt goes on from here")))
+                }
                 _ = thrash_signal.notified() => Some(Err(TurnError::new(ErrorKind::Other, "repeated failed edits or project checks; handing the partial work to a stronger model"))),
                 r = backend::run_turn_steered(&*backend, &req, idle, &mut on_event, &approver, steering) => Some(r),
             }
@@ -272,6 +288,6 @@ impl Engine {
             }
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
-        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
+        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
     }
 }

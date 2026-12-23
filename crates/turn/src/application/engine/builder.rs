@@ -36,7 +36,7 @@ impl Engine {
         let allowed_tools = permission_rule::split_rules(&host.env("CODE_ALLOWED_TOOLS").unwrap_or_default());
         let trial = crate::domain::trial::TrialState::from_setting(host.env(crate::domain::trial::SETTING).as_deref());
         Self {
-            mcp_discovery: adapters.mcp_discovery,
+            mcp_discovery: Arc::new(adapters.mcp_discovery),
             named_mcp: Vec::new(),
             runtime,
             sessions: Sessions::new(),
@@ -47,12 +47,16 @@ impl Engine {
             pin_origin: PinOrigin::User,
             asked: Default::default(),
             session_asks: Default::default(),
+            asks_dropped: 0,
+            lent: Vec::new(),
+            picks: 0,
+            naming_spend: Vec::new(),
             hooks: Arc::new(Hooks::none(&dir)),
             dir,
             enabled: true,
-            backend_factory: adapters.backend_factory,
-            git_status: adapters.git_status,
-            now: Box::new(move || clock.now_ms()),
+            backend_factory: Arc::new(adapters.backend_factory),
+            git_status: Arc::new(adapters.git_status),
+            now: Arc::new(Box::new(move || clock.now_ms())),
             host,
             path_facts: adapters.path_facts,
             remembered_rules: adapters.remembered_rules,
@@ -62,7 +66,7 @@ impl Engine {
             stream_text: false,
             turn_log,
             turn_log_writer: adapters.turn_log,
-            write_mcp: adapters.write_mcp,
+            write_mcp: Arc::new(adapters.write_mcp),
             previous: None,
             last_context_tokens: 0,
             cache_book: Default::default(),
@@ -75,6 +79,7 @@ impl Engine {
             uncensored_model: None,
             orch_setup: None,
             calling_back: None,
+            held_by_plan: false,
             waits_for_workers: false,
             lifted: Vec::new(),
             swarm_asked: None,
@@ -102,10 +107,13 @@ impl Engine {
             allowed_tools,
             quality: super::quality::QualityState::default(),
             trial,
-            trial_coin: Box::new(super::trial::fresh_draw),
+            trial_coin: Arc::new(Box::new(super::trial::fresh_draw)),
             turn_trial: Default::default(),
             turn_route: None,
             surface: Default::default(),
+            feed: None,
+            so_far: Default::default(),
+            copied: false,
         }
     }
 
@@ -206,17 +214,17 @@ impl Engine {
     }
 
     pub fn with_backend_factory(mut self, f: BackendFactory) -> Self {
-        self.backend_factory = f;
+        self.backend_factory = Arc::new(f);
         self
     }
 
     pub fn with_git_status(mut self, f: GitStatus) -> Self {
-        self.git_status = f;
+        self.git_status = Arc::new(f);
         self
     }
 
     pub fn with_clock(mut self, f: Clock) -> Self {
-        self.now = f;
+        self.now = Arc::new(f);
         self
     }
 

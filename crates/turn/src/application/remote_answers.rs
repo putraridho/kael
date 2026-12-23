@@ -129,6 +129,9 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
     fn failover(&mut self, f: &Failover) {
         self.with(|u| u.failover(f));
     }
+    fn moved(&mut self, text: &str) {
+        self.with(|u| u.moved(text));
+    }
     fn no_route(&mut self, info: &NoRouteInfo, text: &str) {
         self.with(|u| u.no_route(info, text));
     }
@@ -181,6 +184,10 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
     /// The board's copy was already taken down when the engine dropped the answer.
     fn permission_withdrawn(&mut self, req: &PermissionRequest) {
         self.with(|u| u.permission_withdrawn(req));
+    }
+
+    fn permission_allowed_by_mode(&mut self, req: &PermissionRequest) {
+        self.with(|u| u.permission_allowed_by_mode(req));
     }
 
     fn elicit(&mut self, req: &backend::ElicitationRequest) -> ElicitationReply {

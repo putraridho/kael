@@ -131,6 +131,10 @@ pub(super) fn draw(screen: &mut Screen<std::io::Stdout>, app: &mut App, style: S
 /// the text column is broken between words here, so neither the terminal (inline) nor the
 /// chat pane (full screen) cuts it mid-word.
 pub(super) fn show(screen: &mut Screen<std::io::Stdout>, app: &mut App, text: &str, style: Style) {
+    if app.suspended && !app.fullscreen {
+        app.held_back.push(text.to_string());
+        return;
+    }
     let width = text_width(app);
     let text = &text.split('\n').flat_map(|line| crate::render::wrap_styled(line, width)).collect::<Vec<_>>().join("\n");
     if app.fullscreen {
