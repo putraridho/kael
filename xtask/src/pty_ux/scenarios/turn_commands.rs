@@ -273,6 +273,11 @@ fn commands_run_at_once_while_workers_run_and_a_moved_planner_knows_them(w: &Wor
     p.settle(1.0)?;
     w.let_worker_finish("one")?;
     w.let_worker_finish("two")?;
+    p.expect("TEAM DONE", 40, "the workers' pieces, collected after all these commands")?;
+    if !exists(&path_in(&w.repo, "one.txt")) || !exists(&path_in(&w.repo, "two.txt")) {
+        fail!("both pieces should be merged:\n{}", p.screen_tail());
+    }
+    wait_prompt(&mut p, 10, "the prompt")?;
     quit_with_ctrl_d(&mut p)
 }
 
