@@ -182,7 +182,7 @@ fn patch_lines(input: &ToolInput, project: Option<&Path>) -> Vec<String> {
         return all_fields(input);
     }
     let mut lines: Vec<String> = input.str_field("reason").map(|reason| key_value_lines("reason", reason)).unwrap_or_default();
-    lines.push(format!("{} files", changes.len()));
+    lines.push(format!("{} file{}", changes.len(), if changes.len() == 1 { "" } else { "s" }));
     for change in changes {
         lines.extend([String::new(), visible(&shorten_path(change.str_field("path").unwrap_or("?"), project))]);
         lines.extend(patched_lines(change, project));

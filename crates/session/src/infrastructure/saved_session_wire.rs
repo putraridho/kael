@@ -328,10 +328,10 @@ mod tests {
         let mut shown = TurnShown { asked_ms: 1_765_400_000_000, took_ms: 2_300, route: "task: explain (0.90) → codex gpt".into(), ..TurnShown::default() };
         shown.think("checking the tests");
         shown.call();
-        shown.edit("src/a.js", &["old".into()], &["new".into()]);
-        shown.result(true, "ok");
+        shown.edit(None, "src/a.js", &["old".into()], &["new".into()]);
+        shown.result(None, true, "ok");
         shown.call();
-        shown.result(false, "denied");
+        shown.result(None, false, "denied");
         s.record(TurnRecord { shown: shown.clone(), ..rec(ProviderId::Codex, "one", "r1", &[], true) });
         s.record(rec(ProviderId::Codex, "two", "r2", &[], true));
         let json = sessions_to_json(&s, Some(SAVED_REPLY_CHARS));

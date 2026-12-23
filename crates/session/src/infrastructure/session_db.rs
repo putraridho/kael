@@ -295,19 +295,30 @@ fn to_u64(n: i64) -> u64 {
 
 /// Saves `saved` under `key`. `base` is the revision the caller read (`None` for a new
 /// session). When the stored session has moved on since (another program saved it), the
-/// save goes to `fork_key()` instead, so neither side's turns are lost.
+/// save goes to `fork_key()` instead, so neither side's turns are lost. The mode the stored
+/// session was left in stays: only [`leave_in`] changes it, for a program that has the session
+/// open too may not have heard of it.
 pub fn save(conn: &mut Connection, key: &Path, saved: &SavedSession, base: Option<u64>, fork_key: impl Fn(&Connection) -> PathBuf) -> std::io::Result<Written> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
     let stored: Option<i64> = tx
         .query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0))
         .optional()
         .map_err(io)?;
+    let kept: Option<Mode> = tx
+        .query_row("SELECT json_extract(body, '$.mode') FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get::<_, Option<String>>(0))
+        .optional()
+        .map_err(io)?
+        .flatten()
+        .and_then(|mode| mode.parse().ok());
     let written = match (stored.map(to_u64), base) {
         (None, _) => Written { key: key.to_path_buf(), rev: 1 },
         (Some(now), Some(read)) if now == read => Written { key: key.to_path_buf(), rev: now + 1 },
         _ => Written { key: fork_key(&tx), rev: 1 },
     };
-    insert(&tx, &written.key, saved, written.rev)?;
+    match kept.filter(|mode| written.key == key && saved.mode != Some(*mode)) {
+        Some(mode) => insert(&tx, &written.key, &SavedSession { mode: Some(mode), ..saved.clone() }, written.rev)?,
+        None => insert(&tx, &written.key, saved, written.rev)?,
+    }
     tx.commit().map_err(io)?;
     Ok(written)
 }
@@ -709,7 +720,10 @@ mod tests {
         let row = get(&db, &key).unwrap().unwrap();
         assert_eq!((row.saved.mode, row.saved.saved_ms, row.rev), (Some(Mode::Plan), 5, 1));
         let next = save(&mut db, &key, &saved("/p", "fix the parser", "done", 9), Some(1), |_| unreachable!()).unwrap();
-        assert_eq!((next.key, next.rev), (key, 2));
+        assert_eq!((next.key.as_path(), next.rev), (key.as_path(), 2));
+        let there = SavedSession { mode: Some(Mode::Auto), ..saved("/p", "fix the parser", "done", 9) };
+        save(&mut db, &key, &there, Some(2), |_| unreachable!()).unwrap();
+        assert_eq!(get(&db, &key).unwrap().unwrap().saved.mode, Some(Mode::Plan), "nobody picked auto since");
         assert!(!leave_in(&mut db, &dir.join("sessions/a/none.json"), Mode::Ask).unwrap());
     }
 

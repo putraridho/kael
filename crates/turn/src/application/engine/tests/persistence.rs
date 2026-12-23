@@ -411,6 +411,7 @@ async fn a_mode_picked_in_one_window_does_not_split_the_chat_another_runs_a_turn
     here.engine.set_mode(Mode::Plan);
     there.turn("two", want(TaskType::Feature)).await;
     assert_eq!(there.engine.session_path(), Some(key.as_path()));
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "nor does it undo the pick");
     here.engine.set_mode(Mode::Ask);
     let saved = session_file::load_path(&repo.0, &key).unwrap();
     assert_eq!((saved.sessions.turns(), saved.mode), (2, Some(Mode::Ask)), "the turn from there is kept");

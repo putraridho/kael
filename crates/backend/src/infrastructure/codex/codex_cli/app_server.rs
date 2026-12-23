@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use super::command::approval_policy;
 use super::stream_events::{started_events, usage_of};
 use super::CodexBackend;
+use crate::domain::event::of_call;
 use crate::{Event, Finish, TurnRequest, Usage};
 
 pub(super) mod approvals;
@@ -188,12 +189,12 @@ impl CodexBackend {
             "turn/plan/updated" => vec![Event::Todos(items::todos(&params["plan"]))],
             "item/started" => {
                 self.remember_item(&params["item"]);
-                started_events(&self.exec_item(&params["item"]))
+                of_call(params["item"]["id"].as_str(), started_events(&self.exec_item(&params["item"])))
             }
             "item/completed" => {
                 self.remember_item(&params["item"]);
                 let item = self.exec_item(&params["item"]);
-                self.completed_events(&item)
+                of_call(params["item"]["id"].as_str(), self.completed_events(&item))
             }
             "thread/tokenUsage/updated" => {
                 self.state().token_usage = params["tokenUsage"].clone();

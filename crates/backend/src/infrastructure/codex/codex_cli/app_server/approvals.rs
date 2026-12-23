@@ -144,11 +144,11 @@ impl CodexBackend {
         permission(id, "Bash", input, outside.map(String::from))
     }
 
-    /// A patch: one file is an `Edit` of it, judged by the edit rules; several are one
-    /// question naming them all. The changes come from the patch's `item/started`.
+    /// A patch: one file is an `Edit` of it, judged by the edit rules; several, or one that moves,
+    /// are one question naming every place. The changes come from the patch's `item/started`.
     fn file_change_request(&self, id: String, params: &Value) -> PermissionRequest {
         let changes = params["itemId"].as_str().and_then(|item| self.state().file_changes.get(item).cloned()).unwrap_or_default();
-        let paths: Vec<Value> = changes.iter().map(|c| c["path"].clone()).collect();
+        let paths: Vec<Value> = changes.iter().flat_map(|c| [&c["path"], &c["move_path"]]).filter(|p| p.is_string()).cloned().collect();
         let blocked = params["grantRoot"].as_str().map(String::from);
         match paths.as_slice() {
             [path] => permission(id, "Edit", json!({"file_path": path, "changes": changes}), blocked),

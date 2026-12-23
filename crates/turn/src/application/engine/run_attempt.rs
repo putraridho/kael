@@ -31,6 +31,26 @@ const KEPT_FAILED_CHARS: usize = 500;
 /// Where the missed turns in full go, under the project's folder.
 const HANDOFF_DIR: &str = "handoff";
 
+/// Which step each of the provider's calls is, for calls that run at once ([`Event::Call`]).
+#[derive(Default)]
+struct CallsById {
+    steps: std::collections::HashMap<String, usize>,
+    next: Option<String>,
+}
+
+impl CallsById {
+    fn started(&mut self, step: usize) {
+        if let Some(id) = self.next.take() {
+            self.steps.insert(id, step);
+        }
+    }
+
+    /// The step of the call that was just named.
+    fn named(&mut self) -> Option<usize> {
+        self.steps.get(&self.next.take()?).copied()
+    }
+}
+
 impl Engine {
     /// The prompt for `provider`: with the catch-up in front when its own session
     /// missed turns that ran elsewhere. This does not mark anything as delivered: the
@@ -135,6 +155,7 @@ impl Engine {
         };
         let mut tools: Vec<String> = Vec::new();
         let mut seen = kael_session::domain::turn_record::TurnShown::default();
+        let mut calls = CallsById::default();
         let mut steps: Vec<ToolStep> = Vec::new();
         let mut tool_errors = 0u32;
         let mut thrashing = crate::domain::thrashing::Thrashing::default();
@@ -193,9 +214,13 @@ impl Engine {
                     lock_ui(&shared_ui).event(other);
                     match other {
                         Event::Thinking(chunk) => seen.think(chunk),
-                        Event::Tool(_) => seen.call(),
-                        Event::ToolResult { ok, text, .. } => seen.result(*ok, text),
-                        Event::Edit { path, removed, added } => seen.edit(path, removed, added),
+                        Event::Call(id) => calls.next = Some(id.clone()),
+                        Event::Tool(_) => {
+                            calls.started(seen.steps.len());
+                            seen.call();
+                        }
+                        Event::ToolResult { ok, text, .. } => seen.result(calls.named(), *ok, text),
+                        Event::Edit { path, removed, added } => seen.edit(calls.named(), path, removed, added),
                         _ => {}
                     }
                     match other {
@@ -315,5 +340,24 @@ impl Engine {
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
         Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CallsById;
+
+    #[test]
+    fn a_result_finds_its_call_past_a_sub_agents_unnamed_ones() {
+        let mut calls = CallsById { next: Some("agent".into()), ..CallsById::default() };
+        calls.started(0);
+        calls.started(1);
+        calls.next = Some("edit".into());
+        calls.started(2);
+        calls.next = Some("edit".into());
+        assert_eq!((calls.named(), calls.named()), (Some(2), None));
+        calls.started(3);
+        calls.next = Some("agent".into());
+        assert_eq!(calls.named(), Some(0));
     }
 }

@@ -1,5 +1,6 @@
 //! Codex event parsing, fed by recorded fixtures.
 
+use crate::domain::event::without_calls;
 use super::*;
 use super::super::stream_events::{shell_script, started_events};
 use crate::{SubAgentKind, SubAgentStep};
@@ -32,7 +33,7 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
 
     #[test]
     fn first_turn_parses_to_tools_text_and_finish() {
-        let all = parse_all(&backend(), TURN1);
+        let all = without_calls(parse_all(&backend(), TURN1));
         assert!(all.contains(&Event::ToolResult { ok: true, text: "hello\n".into(), exit: Some(0) }), "a command's output is reported: {all:?}");
         let events: Vec<Event> = all.into_iter().filter(|e| !matches!(e, Event::ToolResult { .. })).collect();
         assert_eq!(events.len(), 5, "{events:?}");
@@ -133,9 +134,9 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         open_thread(&b, &req(None));
         let done = |status: &str| note("item/completed", json!({"item": {"type": "fileChange", "id": "p", "status": status, "changes": [{"path": "/p/a.rs", "kind": "update", "diff": ""}, {"path": "/p/b.rs", "kind": "add", "diff": ""}]}}));
         let over = || Event::ToolResult { ok: true, text: String::new(), exit: None };
-        assert_eq!(b.parse_line(&done("completed")), vec![Event::Tool("edit /p/a.rs".into()), over(), Event::Tool("edit /p/b.rs".into()), over()]);
-        assert!(b.parse_line(&done("failed")).is_empty());
-        assert!(b.parse_line(&done("declined")).is_empty());
+        assert_eq!(without_calls(b.parse_line(&done("completed"))), vec![Event::Tool("edit /p/a.rs".into()), over(), Event::Tool("edit /p/b.rs".into()), over()]);
+        assert!(without_calls(b.parse_line(&done("failed"))).is_empty());
+        assert!(without_calls(b.parse_line(&done("declined"))).is_empty());
     }
 
     #[test]
@@ -165,7 +166,7 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
     fn tool_calls_web_searches_and_subagents_are_announced_and_completed() {
         let b = backend();
         open_thread(&b, &req(None));
-        let item = |method: &str, item: serde_json::Value| b.parse_line(&note(method, json!({"item": item})));
+        let item = |method: &str, item: serde_json::Value| without_calls(b.parse_line(&note(method, json!({"item": item}))));
         let mcp = json!({"type": "mcpToolCall", "id": "m", "server": "kael", "tool": "delegate", "arguments": {"brief": "write parser"}, "status": "inProgress"});
         assert_eq!(item("item/started", mcp), vec![Event::Tool("delegate write parser".into())]);
         let mcp_done = json!({"type": "mcpToolCall", "id": "m", "server": "kael", "tool": "delegate", "status": "completed", "result": {"content": [{"type": "text", "text": "worker w1: done"}]}});
@@ -223,10 +224,10 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         let hints = |events: &[Event]| events.iter().filter(|e| matches!(e, Event::Hint(_))).count();
 
         let closed = opened(backend());
-        let first = closed.parse_line(&blocked);
+        let first = without_calls(closed.parse_line(&blocked));
         assert!(matches!(first[0], Event::ToolResult { ok: false, exit: Some(1), .. }), "the exit code is carried: {first:?}");
         assert_eq!(hints(&first), 1, "{first:?}");
-        assert_eq!(hints(&closed.parse_line(&blocked)), 0, "said once per turn");
+        assert_eq!(hints(&without_calls(closed.parse_line(&blocked))), 0, "said once per turn");
         assert_eq!(hints(&opened(backend()).parse_line(&line("chmod: x: Operation not permitted"))), 0, "no network word");
         assert_eq!(hints(&opened(backend()).parse_line(&line("assertion failed"))), 0);
         assert_eq!(hints(&opened(backend().with_network(true)).parse_line(&blocked)), 0, "network is open, so not the sandbox");

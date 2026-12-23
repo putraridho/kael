@@ -114,17 +114,24 @@ impl TurnShown {
         self.steps.push(ShownStep::default());
     }
 
-    /// A tool call returned: the oldest one still waiting, since several can run at once.
-    pub fn result(&mut self, ok: bool, text: &str) {
-        if let Some(step) = self.steps.iter_mut().find(|s| s.ok.is_none()) {
+    /// The tool call at `of` returned, or the oldest one still waiting when its provider names none.
+    pub fn result(&mut self, of: Option<usize>, ok: bool, text: &str) {
+        if let Some(step) = self.at(of) {
             step.ok = Some(ok);
             step.preview = text.chars().take(SHOWN_PREVIEW_CHARS).collect();
         }
     }
 
-    /// The last tool call's edit.
-    pub fn edit(&mut self, path: &str, removed: &[String], added: &[String]) {
-        if let Some(step) = self.steps.last_mut() {
+    fn at(&mut self, of: Option<usize>) -> Option<&mut ShownStep> {
+        match of {
+            Some(at) => self.steps.get_mut(at),
+            None => self.steps.iter_mut().find(|s| s.ok.is_none()),
+        }
+    }
+
+    /// The edit of a tool call, which is `of` as for [`TurnShown::result`].
+    pub fn edit(&mut self, of: Option<usize>, path: &str, removed: &[String], added: &[String]) {
+        if let Some(step) = self.at(of) {
             let count = |lines: &[String]| u32::try_from(lines.len()).unwrap_or(u32::MAX);
             let cut = |lines: &[String]| lines.iter().take(SHOWN_EDIT_LINES).cloned().collect();
             step.edit = Some(ShownEdit { path: path.to_owned(), removed: cut(removed), added: cut(added), counts: (count(removed), count(added)) });
@@ -158,26 +165,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn results_of_calls_that_run_at_once_go_to_the_oldest_first() {
-        let mut shown = TurnShown::default();
-        for path in ["refused.rs", "written.rs"] {
-            shown.call();
-            shown.edit(path, &[], &["x".into()]);
-        }
-        shown.result(false, "the user said no");
-        shown.result(true, "");
-        assert_eq!(shown.steps.iter().map(|s| s.ok).collect::<Vec<_>>(), [Some(false), Some(true)]);
-    }
-
-    #[test]
     fn a_turn_keeps_its_thinking_results_and_edits_to_show_again() {
         let mut shown = TurnShown::default();
         shown.think("Looking at ");
         shown.think("the tests.");
-        shown.result(true, "ignored: no call yet");
+        shown.result(None, true, "ignored: no call yet");
         shown.call();
-        shown.edit("src/a.js", &["old".into()], &["new".into(), "more".into()]);
-        shown.result(false, "The user denied this edit.");
+        shown.edit(None, "src/a.js", &["old".into()], &["new".into(), "more".into()]);
+        shown.result(None, false, "The user denied this edit.");
         assert_eq!(shown.thinking, "Looking at the tests.");
         let step = &shown.steps[0];
         assert_eq!((step.ok, step.preview.as_str()), (Some(false), "The user denied this edit."));
@@ -193,7 +188,7 @@ mod tests {
         assert_eq!(shown.thinking.chars().count(), SHOWN_THINKING_CHARS);
         shown.call();
         let many: Vec<String> = (0..SHOWN_EDIT_LINES + 10).map(|i| i.to_string()).collect();
-        shown.edit("big", &[], &many);
+        shown.edit(None, "big", &[], &many);
         let edit = shown.steps[0].edit.as_ref().unwrap();
         assert_eq!((edit.added.len(), edit.counts.1 as usize), (SHOWN_EDIT_LINES, SHOWN_EDIT_LINES + 10));
     }

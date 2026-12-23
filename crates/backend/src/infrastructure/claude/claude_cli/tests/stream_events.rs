@@ -1,5 +1,6 @@
 //! Stream parsing: recorded turns, deltas, tool results, thinking, errors.
 
+use crate::domain::event::without_calls;
 use super::*;
 use crate::infrastructure::claude::claude_cli::tool_summary::tool_summary;
 use crate::Usage;
@@ -22,7 +23,7 @@ fn consumption_requires_numeric_input_and_output_but_zero_is_reported() {
 
 #[test]
 fn recorded_turn_parses_to_tool_plan_text_finish() {
-    let all = parse_all(&backend());
+    let all = without_calls(parse_all(&backend()));
     assert!(all.contains(&Event::ToolResult { ok: true, text: "1\thello\n2\t\n3\tworld\n4\t".into(), exit: None }), "{all:?}");
     let events: Vec<Event> = all.into_iter().filter(|e| !matches!(e, Event::ToolResult { .. })).collect();
     assert_eq!(events.len(), 4, "{events:?}");
@@ -142,22 +143,22 @@ fn junk_and_init_lines_are_ignored() {
 fn tool_results_and_edits_of_the_main_conversation_are_reported() {
     let b = backend();
     let ok = json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"line one\nline two"}]}});
-    assert_eq!(b.parse_line(&ok.to_string()), vec![Event::ToolResult { ok: true, text: "line one\nline two".into(), exit: None }]);
+    assert_eq!(without_calls(b.parse_line(&ok.to_string())), vec![Event::ToolResult { ok: true, text: "line one\nline two".into(), exit: None }]);
     let failed = json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":[{"type":"text","text":"no such file"}]}]}});
-    assert_eq!(b.parse_line(&failed.to_string()), vec![Event::ToolResult { ok: false, text: "no such file".into(), exit: None }]);
+    assert_eq!(without_calls(b.parse_line(&failed.to_string())), vec![Event::ToolResult { ok: false, text: "no such file".into(), exit: None }]);
     let exited = json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"Exit code 101\ntest watch ... FAILED"}]}});
-    assert_eq!(b.parse_line(&exited.to_string()), vec![Event::ToolResult { ok: false, text: "Exit code 101\ntest watch ... FAILED".into(), exit: Some(101) }], "a failing command's exit code");
+    assert_eq!(without_calls(b.parse_line(&exited.to_string())), vec![Event::ToolResult { ok: false, text: "Exit code 101\ntest watch ... FAILED".into(), exit: Some(101) }], "a failing command's exit code");
     let wrapped = json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"<tool_use_error>Error: No such tool available: Grep</tool_use_error>"}]}});
     assert_eq!(user_events(&wrapped), vec![Event::ToolResult { ok: false, text: "Error: No such tool available: Grep".into(), exit: None }]);
     let nested = json!({"type":"user","parent_tool_use_id":"agent","message":{"content":[{"type":"tool_result","content":"x"}]}});
-    assert!(b.parse_line(&nested.to_string()).is_empty(), "a sub-agent's results stay inside it");
+    assert!(without_calls(b.parse_line(&nested.to_string())).is_empty(), "a sub-agent's results stay inside it");
     let edit = json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/a.rs","old_string":"let a = 1;","new_string":"let a = 2;\nlet b = 3;"}}]}});
     assert_eq!(
-        b.parse_line(&edit.to_string()),
+        without_calls(b.parse_line(&edit.to_string())),
         vec![Event::Tool("Edit src/a.rs".into()), Event::Edit { path: "src/a.rs".into(), removed: vec!["let a = 1;".into()], added: vec!["let a = 2;".into(), "let b = 3;".into()] }]
     );
     let write = json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"n.txt","content":"hi\n"}}]}});
-    assert!(matches!(&b.parse_line(&write.to_string())[1], Event::Edit { removed, added, .. } if removed.is_empty() && added == &vec!["hi".to_string()]));
+    assert!(matches!(&without_calls(b.parse_line(&write.to_string()))[1], Event::Edit { removed, added, .. } if removed.is_empty() && added == &vec!["hi".to_string()]));
 }
 
 #[test]
@@ -246,4 +247,16 @@ fn a_stream_event_reads_the_same_from_a_line_as_from_its_value() {
         let from_value = serde_json::from_str::<Value>(line).ok().filter(|ev| ev["type"] == "stream_event").map(|ev| super::stream_events::stream_delta(&ev)).unwrap_or_default();
         assert_eq!(b.parse_line(line), from_value, "{line}");
     }
+}
+
+#[test]
+fn calls_and_their_results_carry_their_id_but_a_sub_agents_do_not() {
+    let b = backend();
+    let calls = |parent: Option<&str>| b.parse_line(&json!({"type":"assistant","parent_tool_use_id":parent,"message":{"content":[
+        {"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"a.rs","content":"x"}}]}}).to_string());
+    let id = Event::Call("t1".into());
+    assert!(matches!(&calls(None)[..], [a, Event::Tool(_), b, Event::Edit { .. }] if *a == id && *b == id), "{:?}", calls(None));
+    assert!(matches!(&calls(Some("agent"))[..], [Event::Tool(_)]), "its result never comes");
+    let result = json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}});
+    assert!(matches!(&b.parse_line(&result.to_string())[..], [a, Event::ToolResult { .. }] if *a == id));
 }

@@ -7,13 +7,17 @@ impl Inner {
     /// keeps its row, in full.
     pub(super) fn front_event(&mut self, e: &Event) {
         let (style, width) = (self.cfg.err_style, self.width());
+        if matches!(e, Event::Edit { .. }) {
+            self.next_call = None;
+        }
         match e {
+            Event::Call(id) => self.next_call = Some(id.clone()),
             Event::Tool(summary) => {
                 self.flush_text(true);
                 let activity = uifmt::relativize_paths(&uifmt::strip_ansi(summary), &self.cfg.project);
                 self.set_activity(&activity);
                 let name = uifmt::tool_name(summary).to_string();
-                self.tools_waiting.push_back(name.clone());
+                self.tools_waiting.push_back((self.next_call.take(), name.clone()));
                 let row = uifmt::tool_row(summary, &self.cfg.project, style, width);
                 self.fresh_turn = false;
                 if !group_tool_runs() || stands_alone(&name) {
@@ -55,7 +59,9 @@ impl Inner {
             }
             Event::ToolResult { ok, text, exit } => {
                 self.discard_preview();
-                let tool = self.tools_waiting.pop_front().unwrap_or_default();
+                let call = self.next_call.take();
+                let at = self.tools_waiting.iter().position(|(id, _)| call.is_some() && *id == call).unwrap_or(0);
+                let tool = self.tools_waiting.remove(at).unwrap_or_default().1;
                 let said = text.contains(kael_approval::domain::plan_mode::REFUSED);
                 let rows: Vec<String> = [uifmt::tool_result_row(&tool, *ok, text, style, width), uifmt::tool_output_fold(&tool, *ok, text, style, width)].into_iter().flatten().filter(|_| !said).collect();
                 let ok = *ok && exit.is_none_or(|c| c == 0);

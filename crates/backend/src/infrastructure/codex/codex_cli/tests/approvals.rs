@@ -109,6 +109,7 @@ fn a_patch_approval_shows_what_the_patch_does_to_each_file() {
     assert_eq!(asks(json!([new])), ["new.rs", "+ one", "+ -- two"]);
     let moved = json!({"path": "/p/a.rs", "kind": {"type": "update", "move_path": "/p/b.rs"}, "diff": "@@ -1,2 +1,2 @@\n same\n-old\n+n\u{1b}[2Kew\n"});
     let gone = json!({"path": "/p/gone.rs", "kind": {"type": "delete"}, "diff": "last\n"});
+    assert_eq!(asks(json!([moved.clone()]))[..3], ["1 file", "", "a.rs"], "a move is no edit of one place, for the rules of the folder it leaves");
     assert_eq!(asks(json!([moved, gone])), ["2 files", "", "a.rs", "moves to b.rs", "@@ -1,2 +1,2 @@", "  same", "- old", "+ n␛[2Kew", "", "gone.rs", "deletes this file", "- last"]);
 }
 

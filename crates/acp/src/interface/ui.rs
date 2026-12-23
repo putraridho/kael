@@ -31,6 +31,8 @@ struct Asked {
 /// A tool call waiting for its result. Results carry no id, so they close the oldest.
 struct OpenTool {
     id: String,
+    /// The provider's id of the call ([`Event::Call`]).
+    call: Option<String>,
     delegates: bool,
     /// The file an edit tool writes; it counts as changed only once the tool succeeds.
     writes: Option<String>,
@@ -41,6 +43,8 @@ pub struct AcpUi {
     session_id: String,
     dir: PathBuf,
     open: VecDeque<OpenTool>,
+    /// The call the next tool event is of.
+    next_call: Option<String>,
     asked: HashMap<String, Asked>,
     /// Files the current attempt's edit tools wrote, named if it fails over.
     changed: Vec<String>,
@@ -56,7 +60,7 @@ pub struct AcpUi {
 
 impl AcpUi {
     pub fn new(peer: Peer, session_id: String, dir: PathBuf, mode: Mode) -> Self {
-        Self { peer, session_id, dir, open: VecDeque::new(), asked: HashMap::new(), changed: Vec::new(), tools: 0, answered: false, broke: false, streamed: false, told_why: false, mode, warned_ungated: false }
+        Self { peer, session_id, dir, open: VecDeque::new(), next_call: None, asked: HashMap::new(), changed: Vec::new(), tools: 0, answered: false, broke: false, streamed: false, told_why: false, mode, warned_ungated: false }
     }
 
     fn update(&self, update: Update) {
@@ -93,8 +97,9 @@ impl AcpUi {
         let delegates = matches!(name, "Task" | "Agent");
         let nested = !delegates && self.open.iter().any(|t| t.delegates);
         let id = self.new_tool_id();
+        let call = self.next_call.take();
         if !nested {
-            self.open.push_back(OpenTool { id: id.clone(), delegates, writes: None });
+            self.open.push_back(OpenTool { id: id.clone(), call, delegates, writes: None });
         }
         self.broke = self.answered;
         self.update(Update::ToolCall(ToolCall {
@@ -111,7 +116,9 @@ impl AcpUi {
     }
 
     fn end_tool(&mut self, ok: bool, text: &str) {
-        let Some(OpenTool { id, writes, .. }) = self.open.pop_front() else { return };
+        let call = self.next_call.take();
+        let at = self.open.iter().position(|t| call.is_some() && t.call == call).unwrap_or(0);
+        let Some(OpenTool { id, writes, .. }) = self.open.remove(at) else { return };
         if let (true, Some(path)) = (ok, writes) {
             self.wrote(path);
         }
@@ -280,9 +287,13 @@ impl Ui for AcpUi {
                 self.broke = self.answered;
             }
             Event::Thinking(text) | Event::Hint(text) => self.aside(text),
+            Event::Call(id) => self.next_call = Some(id.clone()),
             Event::Tool(summary) => self.start_tool(summary),
             Event::ToolResult { ok, text, .. } => self.end_tool(*ok, text),
-            Event::Edit { path, removed, added } => self.show_edit(path, removed, added),
+            Event::Edit { path, removed, added } => {
+                self.next_call = None;
+                self.show_edit(path, removed, added);
+            }
             Event::Failed { message } => self.aside(message),
             Event::SubAgent(step) => self.aside(&sub_agent_note(step)),
             Event::Finished(_)

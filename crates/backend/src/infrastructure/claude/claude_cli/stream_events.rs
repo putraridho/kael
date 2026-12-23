@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::tool_summary::tool_summary;
+use crate::domain::event::of_call;
 use crate::infrastructure::json_object::Object;
 use crate::infrastructure::usage_measurement::measurement_of;
 use crate::{Event, Finish, PlanUsage, PlanWindow, Usage};
@@ -55,9 +56,12 @@ pub(super) fn assistant_events(ev: &Value) -> Vec<Event> {
         match b["type"].as_str() {
             Some("tool_use") => {
                 let name = b["name"].as_str().unwrap_or("?");
-                out.push(Event::Tool(tool_summary(name, &b["input"])));
-                if !nested {
-                    out.extend(edit_event(name, &b["input"]));
+                let row = Event::Tool(tool_summary(name, &b["input"]));
+                if nested {
+                    out.push(row);
+                } else {
+                    let edit = edit_event(name, &b["input"]);
+                    out.extend(of_call(b["id"].as_str(), std::iter::once(row).chain(edit).collect()));
                 }
             }
             Some("text") if !nested => {
@@ -193,11 +197,11 @@ pub(super) fn user_events(ev: &Value) -> Vec<Event> {
     let blocks = ev["message"]["content"].as_array().into_iter().flatten();
     blocks
         .filter(|b| b["type"] == "tool_result")
-        .map(|b| {
+        .flat_map(|b| {
             let text = without_error_markup(result_text(&b["content"]));
             let ok = b["is_error"].as_bool() != Some(true);
             let exit = if ok { None } else { exit_code_line(&text) };
-            Event::ToolResult { ok, text, exit }
+            of_call(b["tool_use_id"].as_str(), vec![Event::ToolResult { ok, text, exit }])
         })
         .collect()
 }
