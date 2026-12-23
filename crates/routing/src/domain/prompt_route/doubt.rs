@@ -3,7 +3,7 @@
 //! let's not" all hold the words of a request: the clause around them, on both sides, says what
 //! they come to.
 
-use super::team::{JOB_VERBS, LEADS, VERBS};
+use super::team::{names_a_way, JOB_VERBS, LEADS, VERBS, VERBS_OR_NAMES};
 
 /// What the clause around a request makes of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,11 +96,25 @@ fn instead_of_another(rest: &[&str]) -> bool {
     matches!(rest, ["instead", "of", other, ..] if !other.ends_with("ing") && !["one", "a", "an", "just", "the", "you", "orchestration", "grilling", "workers", "agents"].contains(other))
 }
 
+/// Whether what follows an "and" is a clause of its own: "skip the docs and do it with a swarm",
+/// "… and a swarm is overkill". "Don't go and start a swarm" is one, and so is what somebody
+/// doesn't think or want.
+fn starts_anew(before: &[&str], after: &[&str]) -> bool {
+    let one = matches!(before, [.., "go" | "try"]) || before.iter().any(|w| ["think", "want", "need"].contains(w));
+    let anew = match after {
+        ["a" | "the", way] | [way] => names_a_way(way),
+        [verb, ..] => ["do", "run", "have", "get", "turn", "start", "try"].contains(verb) || VERBS.contains(verb) || JOB_VERBS.contains(verb) || VERBS_OR_NAMES.contains(verb),
+        [] => false,
+    };
+    anew && !one
+}
+
 /// Whether the word at `at`, one of these ways to work, is turned down by its clause, whatever the
 /// words of a request would be: "there's no need to grill this", "I don't think this needs a
 /// swarm", "this shouldn't be grilled", "never mind the swarm", "a swarm is overkill here".
 pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
     let from = words[..at].iter().rposition(|w| [",", "but", "then", "so"].contains(w)).map_or(0, |cut| cut + 1);
+    let from = words[from..at].iter().rposition(|w| *w == "and").filter(|and| starts_anew(&words[from..from + and], &words[from + and + 1..=at])).map_or(from, |and| from + and + 1);
     let to = words[at..].iter().position(|w| [",", "but"].contains(w)).map_or(words.len(), |cut| at + cut);
     let soft = |w: &&str| LEADS.contains(w) || ["probably", "really", "definitely", "honestly", "i", "think", "believe", "guess", "a", "an", "using", "swarming"].contains(w);
     let clause = &words[from..at];

@@ -61,7 +61,7 @@ const FOOD: [&str; 35] = ["halloumi", "corn", "slice", "cheese", "tofu", "shrimp
 const NOT: [&str; 18] = ["neither", "mustn't", "disable", "shouldn't", "doesn't", "doesnt", "don't", "dont", "never", "not", "wouldn't", "avoid", "skip", "stop", "off", "jangan", "tidak", "gak"];
 /// What may stand between a "no" and what it refuses ("don't [start a] swarm", "no [need to]
 /// grill this", "no swarm [or] grilling").
-const BRIDGES: [&str; 66] = ["either", "into", "turn", "kick", "fire", "must", "ever", "want", "need", "you", "us", "me", "we", "i", "to", "a", "an", "the", "any", "use", "using", "start", "starting", "run", "running", "do", "doing", "have", "having", "make", "launch", "spawn", "spin", "spinning", "up", "hand",
+const BRIDGES: [&str; 67] = ["both", "either", "into", "turn", "kick", "fire", "must", "ever", "want", "need", "you", "us", "me", "we", "i", "to", "a", "an", "the", "any", "use", "using", "start", "starting", "run", "running", "do", "doing", "have", "having", "make", "launch", "spawn", "spin", "spinning", "up", "hand",
     "bother", "with", "for", "or", "nor", "it", "this", "think", "really", "just", "be", "another", "pakai", "pake", "usah", "perlu", "even", "that",
     "two", "multiple", "several", "many", "other", "extra", "separate", "more", "additional", "sub", "parallel", "being",
 ];
@@ -85,7 +85,7 @@ pub(super) const VERBS: [&str; 46] = ["scan", "explore", "analyze", "solve", "ha
 ];
 /// The same, which are names too: they need an object ("swarm test every crate", not "swarm
 /// test results").
-const VERBS_OR_NAMES: [&str; 14] = ["test", "review", "run", "build", "check", "change", "search", "format", "update", "document", "audit", "research", "lint", "do"];
+pub(super) const VERBS_OR_NAMES: [&str; 14] = ["test", "review", "run", "build", "check", "change", "search", "format", "update", "document", "audit", "research", "lint", "do"];
 /// How a commit or a note names its kind; what follows its colon is a title, not an instruction.
 const KINDS: [&str; 12] = ["fix", "feat", "feature", "docs", "bug", "chore", "refactor", "test", "tests", "perf", "todo", "issue"];
 /// How many agents, or which one, make a message ask for more than the one that reads it.
@@ -136,7 +136,7 @@ impl TeamAsk {
         let spoken = |w: &&String| w.contains(|c: char| c.is_ascii()) || w.contains(char::is_alphanumeric);
         let mut words = paused(&sentence.words.iter().filter(spoken).flat_map(|w| apart(w)).collect::<Vec<_>>());
         suggested(&mut words);
-        turned_off(&mut words);
+        turned(&mut words);
         plain_names(&mut words);
         if words.first() == Some(&"steps") || words.iter().any(|w| ["reproduce", "repro"].contains(w)) {
             return;
@@ -322,6 +322,8 @@ fn opens_a_clause(rest: &[&str], said: &[&str]) -> bool {
         ["i" | "i'm" | "im" | "i've" | "i'd" | "i'll" | "it" | "it's" | "its" | "we" | "we're" | "we've" | "we'll" | "you" | "you're" | "they're" | "there's" | "there" | "nothing", ..] => true,
         ["due" | "considering" | "cos" | "coz" | "b/c" | "seeing" | "anyway", ..] | ["in", "order", ..] => true,
         ["as", why, ..] => ["it", "it's", "its", "i", "i'm", "we", "we're", "you", "this", "that", "there's", "my", "our", "nothing", "they're"].contains(why),
+        ["not", way, ..] if names_a_way(way) => true,
+        ["not", "a" | "the", way, ..] => names_a_way(way),
         ["just", next, ..] => !["before", "after", "like", "as", "in", "for", "a", "the", "to"].contains(next),
         ["to", "keep", ..] => true,
         ["do" | "fix" | "ship", "it" | "this" | "that" | "the" | "them", ..] => no,
@@ -362,39 +364,74 @@ fn suggested(words: &mut Vec<&str>) {
     }
 }
 
-/// "Turn grilling off" and "keep the swarm off", said as "turn off grilling".
-fn turned_off(words: &mut [&str]) {
-    for from in 0..words.len() {
-        let off = words[from..].iter().take(7).take_while(|w| **w != ",").position(|w| *w == "off").filter(|_| ["turn", "switch", "keep", "leave"].contains(&words[from]));
-        if let Some(off) = off.filter(|off| *off > 1 && words[from + 1..from + off].iter().any(|w| TEAM.contains(w))) {
-            words[from + 1..=from + off].rotate_right(1);
+/// Whether `word` names a way to work as a thing: "the swarm", "grilling", "subagents".
+pub(super) fn names_a_way(word: &str) -> bool {
+    ["swarm", "swarming", "grilling", "orchestration", "orchestrating"].contains(&word) || AGENTS.nouns.contains(&word)
+}
+
+/// What may be said after the name of a way to work and still mean it: "swarm mode", "the grilling
+/// round".
+const STAGES: [&str; 10] = ["mode", "step", "steps", "round", "rounds", "part", "phase", "stage", "pass", "bit"];
+
+/// "Turn grilling off" and "turn swarm mode on", said as "turn off grilling" and "turn on swarm
+/// mode". The word goes with the nearest verb, and with nothing but names between them: "keep the
+/// swarm but turn off grilling" keeps both.
+fn turned(words: &mut [&str]) {
+    for at in 2..words.len() {
+        if !["on", "off"].contains(&words[at]) {
+            continue;
+        }
+        let named = |n: usize| names_a_way(words[n]) || STAGES.contains(&words[n]) || ["the", "a", "both"].contains(&words[n]) || (words[n] == "and" && n > 0 && (names_a_way(words[n - 1]) || STAGES.contains(&words[n - 1])));
+        let names = words[..at].iter().enumerate().rev().take_while(|(n, _)| named(*n)).count();
+        let verb = (at - names).checked_sub(1).filter(|_| names > 0);
+        if verb.is_some_and(|verb| ["turn", "switch", "keep", "leave"].contains(&words[verb])) {
+            words[at - names..=at].rotate_right(1);
         }
     }
 }
 
-/// A refusal by its plain name: "turn off swarm mode" and "skip the grilling round" refuse the swarm
-/// and the grilling, and "skip the swarm and the grilling" and "no swarm/grilling" refuse both.
+/// A refusal by its plain names: "turn off swarm mode" and "skip the grilling round" refuse the
+/// swarm and the grilling, "skip the swarm and the grilling" and "no swarm/grilling" refuse both.
+/// "Skip the grilling and swarm this" refuses one and asks for the other.
 fn plain_names(words: &mut Vec<&str>) {
-    let way = |w: &str| ["swarm", "swarming", "grilling", "orchestration", "orchestrating"].contains(&w) || AGENTS.nouns.contains(&w);
     let mut at = 1;
     while at < words.len() {
-        let no = words[..at].iter().rposition(|w| !["the", "a", "any", "use", "using"].contains(w)).map(|no| words[no]);
+        let no = words[..at].iter().rposition(|w| !["the", "a", "any", "use", "using", "both"].contains(w)).map(|no| words[no]);
         let refused = no.is_some_and(|no| ["no", "or"].contains(&no) || NOT.contains(&no) || no == "without");
-        if !way(words[at]) || !refused {
+        if !names_a_way(words[at]) || !refused {
             at += 1;
             continue;
         }
         let ends = |next: Option<&&str>| next.is_none_or(|w| [",", "or", "nor"].contains(w) || STANDS_ALONE.contains(w) || onward(w));
-        if words.get(at + 1).is_some_and(|w| ["mode", "step", "steps", "round", "rounds", "part", "phase", "stage", "pass", "bit"].contains(w)) && ends(words.get(at + 2)) {
+        if words.get(at + 1).is_some_and(|w| STAGES.contains(w)) && ends(words.get(at + 2)) {
             words.remove(at + 1);
         }
-        let the = usize::from(words.get(at + 2).is_some_and(|w| ["the", "a"].contains(w)));
-        let both = words.get(at + 1) == Some(&"+") || (words.get(at + 1) == Some(&"and") && no != Some("no"));
-        if both && words.get(at + 2 + the).is_some_and(|w| way(w)) {
-            words[at + 1] = "or";
-            words.drain(at + 2..at + 2 + the);
+        let list = named_together(&words[at + 1..]);
+        let joined = |with: &str| words[at + 1..at + 1 + list].contains(&with);
+        if joined("+") || joined("or") || joined("nor") || (joined("and") && (no != Some("no") || joined(","))) {
+            let names: Vec<&str> = words[at + 1..at + 1 + list].iter().copied().filter(|w| names_a_way(w)).collect();
+            words.splice(at + 1..at + 1 + list, names.into_iter().flat_map(|name| ["or", name]));
         }
         at += 1;
+    }
+}
+
+/// How many words of `rest` go on with more ways to work, as names: ", grilling and the swarm". A
+/// "swarm" with something to swarm, or with a word said of it ("a swarm is overkill"), is no name.
+fn named_together(rest: &[&str]) -> usize {
+    let mut taken = 0;
+    loop {
+        let more = &rest[taken..];
+        let joins = more.iter().take_while(|w| [",", "and", "or", "nor", "+", "the", "a"].contains(w)).count();
+        let ordered = more.get(joins) == Some(&"swarm") && joins > 0 && !["the", "a"].contains(&more[joins - 1]) && more.get(joins + 1).is_some_and(|w| OF_THE_WORK.contains(w) || WORK.contains(w) || VERBS.contains(w) || JOB_VERBS.contains(w));
+        let told = more.get(joins + 1).is_some_and(|w| ["is", "isn't", "are", "would", "can", "seems"].contains(w));
+        if joins == 0 || ordered || told || !more.get(joins).is_some_and(|w| names_a_way(w)) {
+            return taken;
+        }
+        taken += joins + 1;
+        if rest.get(taken).is_some_and(|w| STAGES.contains(w)) {
+            taken += 1;
+        }
     }
 }
 
@@ -407,7 +444,7 @@ fn on_the_work(rest: &[&str]) -> bool {
         Some(&"with" | &"using" | &"in") => rest.get(n + 1).is_some_and(|w| HOW.contains(w) || *w == "no" || w.contains('/') || TEAM.contains(w) || WHO.contains(w) || w.chars().all(|c| c.is_ascii_digit())),
         Some(&"for") => !rest.get(n + 1).is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit())),
         Some(&"this") => rest.get(n + 1) == Some(&"time"),
-        Some(&"you" | &"we" | &"i" | &"you've" | &"we've" | &"i've") => true,
+        Some(&"no" | &"you" | &"we" | &"i" | &"you've" | &"we've" | &"i've") => true,
         Some(next) => onward(next),
     }
 }
@@ -699,7 +736,7 @@ fn wants_swarm(words: &[&str], at: usize) -> bool {
         Some(&"in") => words.get(at + 2).is_some_and(|w| ["parallel", "chunks", "pieces", "small"].contains(w)),
         Some(&"as") => words.get(at + 2).is_some_and(|w| ["well", "soon"].contains(w)),
         Some(&"this") => words.get(at + 2) == Some(&"time"),
-        Some(&"mode") => words.get(at + 2).is_none_or(|w| [",", "for", "on", "please", "pls", "here", "now", "and"].contains(w)),
+        Some(&"mode") => words.get(at + 2).is_none_or(|w| [",", "for", "on", "please", "pls", "here", "now", "and", "but"].contains(w)),
         Some(&"to") => (words[at - 1] != "the" || (at > 1 && words[at - 2] == "use")) && (article || words.get(at + 2).is_some_and(|verb| VERBS.contains(verb))),
         Some(&"do") => article && names_the_work(&words[at + 2..]).is_some(),
         Some(next) => onward(next) || *next == "+" || (*next == "on" && words.get(at + 2).is_none_or(|w| OF_THE_WORK.contains(w) || *w == "it")) || (article && *next == "of"),
@@ -958,7 +995,7 @@ fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
     if !verb && !noun {
         return false;
     }
-    let off = matches!(&words[at + 1..], ["off"] | ["off", "," | "please" | "for", ..]) && starts(words, at);
+    let off = matches!(&words[at + 1..], ["off"] | ["off", "," | "please" | "for", ..]) && (starts(words, at) || (at > 1 && words[at - 1] == "with" && (ends_on_the_work(&words[..at - 1]) || whole_job(&words[..at], at - 1))));
     if (noun && (off || needless(&words[at + 1..]))) || declined(words, at, said_of_the_job(words, at)) {
         return true;
     }
@@ -1039,6 +1076,8 @@ fn names_a_thing(rest: &[&str], takes_it: bool) -> bool {
         [verb, object, ..] if VERBS.contains(verb) || JOB_VERBS.contains(verb) => ["is", "are", "was"].contains(object),
         [verb, "the" | "it" | "this" | "that" | "my", ..] if VERBS_OR_NAMES.contains(verb) => false,
         rest if names_the_work(rest).is_some() => false,
+        [who, "is" | "can" | "will", ..] if WHO.contains(who) => false,
+        rest if rest.iter().take_while(|w| **w != ",").take(4).any(|w| ["only", "tweak", "tweaks", "change", "fix", "typo", "rename", "edit"].contains(w)) && !takes_it => false,
         [next, ..] if takes_it => !alone(next),
         [_, "is" | "are" | "will", good, ..] if ["enough", "fine", "ok", "okay", "good", "plenty", "expensive", "slow", "do"].contains(good) => false,
         [next, then @ ..] => !(alone(next) || WHO.contains(next)) && (A_PART.contains(next) || SAYS_ABOUT.contains(next) || HAPPENS.contains(next) || then.iter().take(2).any(|w| SAYS_ABOUT.contains(w) || HAPPENS.contains(w))),
@@ -1055,7 +1094,7 @@ const A_PART: [&str; 74] = [
 const HAPPENS: [&str; 16] = ["ran", "happened", "exists", "exist", "appears", "appear", "arrives", "arrive", "survives", "survive", "start", "saved", "listed", "shown", "happens", "runs"];
 
 /// Words that never make one name with the word before them, so a "no swarm" ends there.
-const STANDS_ALONE: [&str; 66] = ["anything", "whatever", "regardless", "again", 
+const STANDS_ALONE: [&str; 74] = ["quick", "small", "tiny", "trivial", "simple", "easy", "minor", "little", "anything", "whatever", "regardless", "again", 
     "i", "i'm", "im", "i've", "i'd", "i'll", "it", "it's", "its", "we", "we're", "we've", "you", "you're", "they", "they're", "he", "she", "there", "there's", "this", "that", "that's", "these", "those", "the", "a", "my", "our", "your", "one", "only", "nothing", "everything", "because", "cause", "cos", "coz",
     "b/c", "due", "considering", "given", "or", "nor", "no", "not", "don't", "dont", "do", "either", "anymore", "ever", "whatsoever", "allowed", "needed", "necessary", "required", "here", "today", "yet", "under", "too",
 ];
@@ -1801,6 +1840,75 @@ mod tests {
         for (yes, read) in [("no swarm and grill it", WAYS[0].2), ("don't swarm it and grill it", WAYS[0].2), ("turn on the swarm", WAYS[1].2), ("turn on swarm mode", WAYS[1].2), ("enable swarm mode", WAYS[1].2), ("orchestrate these three tasks: a, b, c", WAYS[2].2)] {
             assert_eq!(read(&TeamAsk::read(yes)), Some(true), "{yes:?}");
         }
+    }
+
+    #[test]
+    fn a_refusal_and_a_request_in_one_message_are_each_read() {
+        let refuses = |name: &str| ["no {}", "skip the {}", "turn off {}", "turn the {} off", "disable {}", "avoid {}", "don't use {}", "stop using {}", "skip {} mode", "turn {} mode off"].map(|frame| frame.replace("{}", name));
+        let asks: [(&str, &[&str], Read); 3] = [
+            ("grilling", &["grill this", "grill it", "turn on grilling", "turn grilling on", "use grilling", "keep the grilling"], |a| a.grill),
+            ("swarm", &["swarm this", "swarm it", "swarm the failing tests", "swarm all the handlers", "use a swarm", "turn on the swarm", "turn swarm mode on", "keep the swarm"], |a| a.swarm),
+            ("orchestration", &["orchestrate this", "orchestrate the migration", "use orchestration", "turn on orchestration", "keep orchestration"], |a| a.orchestrate),
+        ];
+        let mut wrong = Vec::new();
+        for (no, _, refused) in asks {
+            for (_, requests, asked) in asks.into_iter().filter(|(name, ..)| *name != no) {
+                for refusal in refuses(no) {
+                    for request in requests {
+                        let kept = request.starts_with("keep");
+                        for join in [" and ", " but ", ", ", ". "] {
+                            for message in [format!("{refusal}{join}{request}"), format!("{request}{join}{refusal}"), format!("Port the handlers. {refusal}{join}{request}")] {
+                                let ask = TeamAsk::read(&message);
+                                let heard = if kept { asked(&ask) != Some(false) } else { asked(&ask) == Some(true) };
+                                if refused(&ask) != Some(false) || !heard {
+                                    wrong.push(message);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} misread:\n{}", wrong.len(), wrong.join("\n"));
+        for (message, orchestrate, swarm, grill) in [
+            ("turn grilling on and swarm off", None, Some(false), Some(true)), ("switch to a swarm and turn off grilling", None, None, Some(false)), ("skip the swarm, grilling and orchestration", Some(false), Some(false), Some(false)), ("turn off both the swarm and grilling", None, Some(false), Some(false)),
+            ("swarm this with grilling off", None, Some(true), Some(false)), ("orchestrate this no swarm no grilling", Some(true), Some(false), Some(false)), ("use orchestration not a swarm", Some(true), Some(false), None), ("skip the grilling and just swarm it", None, Some(true), Some(false)),
+        ] {
+            let ask = TeamAsk::read(message);
+            assert_eq!((ask.orchestrate, ask.swarm, ask.grill), (orchestrate, swarm, grill), "{message:?}");
+        }
+    }
+
+    /// What a message says in pieces, and what each asks: orchestration, a swarm, grilling, agents.
+    const PIECES: [(&str, [i8; 4]); 40] = [
+        ("grill this", [0, 0, 1, 0]), ("grill the changes", [0, 0, 1, 0]), ("use grilling", [0, 0, 1, 0]), ("have it grilled", [0, 0, 1, 0]), ("swarm this", [0, 1, 0, 0]), ("swarm it", [0, 1, 0, 0]), ("use a swarm", [0, 1, 0, 0]), ("do it with a swarm", [0, 1, 0, 0]), ("run it as a swarm", [0, 1, 0, 0]),
+        ("orchestrate this", [1, 0, 0, 0]), ("use orchestration", [1, 0, 0, 0]), ("use 2 agents", [0, 0, 0, 1]), ("use subagents", [0, 0, 0, 1]), ("have another agent review it", [0, 0, 0, 1]), ("no grilling", [0, 0, -1, 0]), ("don't grill it", [0, 0, -1, 0]), ("skip grilling it", [0, 0, -1, 0]), ("skip the grilling", [0, 0, -1, 0]),
+        ("turn off grilling", [0, 0, -1, 0]), ("turn grilling off", [0, 0, -1, 0]), ("no swarm", [0, -1, 0, 0]), ("don't swarm it", [0, -1, 0, 0]), ("don't use a swarm", [0, -1, 0, 0]), ("do it without a swarm", [0, -1, 0, 0]), ("turn off swarm mode", [0, -1, 0, 0]), ("a swarm is overkill", [0, -1, 0, 0]),
+        ("no orchestration", [-1, 0, 0, 0]), ("don't orchestrate this", [-1, 0, 0, 0]), ("no workers", [0, 0, 0, -1]), ("don't use workers", [0, 0, 0, -1]), ("no subagents", [0, 0, 0, -1]), ("run the tests", [0; 4]), ("keep it simple", [0; 4]), ("don't touch the docs", [0; 4]), ("it's urgent", [0; 4]), ("rename usr to user", [0; 4]),
+        ("don't ask me anything", [0; 4]), ("I'm in a hurry", [0; 4]), ("skip the docs", [0; 4]), ("no new dependencies", [0; 4]),
+    ];
+
+    #[test]
+    fn every_piece_of_a_message_is_read_whatever_stands_beside_it() {
+        let read = |message: &str| {
+            let ask = TeamAsk::read(message);
+            [ask.orchestrate, ask.swarm, ask.grill, ask.agents].map(|asked| asked.map_or(0, |yes| if yes { 1 } else { -1 }))
+        };
+        let mut wrong = Vec::new();
+        for (one, first) in PIECES {
+            for (other, second) in PIECES.into_iter().filter(|(_, second)| (0..4).all(|n| first[n] * second[n] == 0)) {
+                let both: [i8; 4] = std::array::from_fn(|n| first[n] + second[n]);
+                for join in [", ", ". ", " and ", " but ", ", and ", ", then "] {
+                    for start in ["", "Port the handlers to axum. "] {
+                        let message = format!("{start}{one}{join}{other}");
+                        if read(&message) != both {
+                            wrong.push(message);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} misread:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     #[test]
