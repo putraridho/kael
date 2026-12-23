@@ -152,6 +152,23 @@ impl Ui for Console {
         }
     }
 
+    /// With a front its panel shows the plan; without one the plan is printed once, when the
+    /// turn is over.
+    fn plan(&mut self, news: PlanNews<'_>) {
+        let mut g = self.lock();
+        let msg = match news {
+            PlanNews::Begins(plan) => FrontMsg::PlanBegins(Box::new(plan.clone())),
+            PlanNews::Is(plan) => {
+                g.plan_to_print = Some(plan.clone()).filter(|p| !p.is_empty());
+                FrontMsg::Plan(Box::new(plan.clone()))
+            }
+        };
+        if let Some(front) = &g.front {
+            front.send(msg);
+            g.plan_to_print = None;
+        }
+    }
+
     /// The `■ stopped` summary says it; no extra line.
     fn cancelled(&mut self, _text: &str) {
         self.lock().discard_preview();

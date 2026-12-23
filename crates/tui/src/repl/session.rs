@@ -77,12 +77,14 @@ pub struct Repl {
     pub plan_before: Vec<(kael_backend::ProviderId, f64)>,
     /// The side panel picked with `/panel` (kept in the state folder).
     pub panel: crate::app::panel_mod::PanelPick,
+    /// The mode before Plan mode, which building the plan goes back to.
+    pub(super) before_plan: Option<kael_approval::domain::mode::Mode>,
     naming_due: bool,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), naming_due: false }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false }
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -100,6 +102,7 @@ impl Repl {
             library: self.library.clone(),
             plan_before: Vec::new(),
             panel: self.panel.clone(),
+            before_plan: self.before_plan,
             naming_due: false,
         }
     }

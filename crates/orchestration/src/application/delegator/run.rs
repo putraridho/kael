@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use kael_judgment::domain::want::ProviderWant;
+use crate::application::ports::StepEnd;
 use crate::application::delegator::outcome::{AttemptOutcome, Finished};
 use crate::domain::brief_signals::BriefSignals;
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
@@ -58,7 +59,12 @@ impl Delegator {
                     }
                     return finished.with_retries(retries, part.took_over.clone());
                 }
-                Err(AttemptOutcome::Stop(message)) => return Finished::done(DelegateResult::failed(message, retries)),
+                Err(AttemptOutcome::Stop(message)) => {
+                    if let Some(before) = &part.took_over {
+                        self.step_ended(&before.worker_id, StepEnd::Failed(message.clone())).await;
+                    }
+                    return Finished::done(DelegateResult::failed(message, retries));
+                }
                 Err(AttemptOutcome::Failed(f)) => {
                     let react = lock(&self.runtime).react(f.spec.provider, f.spec.id, &f.err, &mut excluded, (self.now)());
                     if f.err.kind.unavailable() {

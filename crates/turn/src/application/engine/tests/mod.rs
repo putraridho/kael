@@ -11,6 +11,7 @@ mod handoff;
 mod orchestration;
 mod naming;
 mod persistence;
+mod plan_list;
 mod quality;
 mod reporting;
 mod routing;

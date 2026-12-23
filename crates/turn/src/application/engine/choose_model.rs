@@ -330,8 +330,9 @@ impl Engine {
             .collect()
     }
 
-    /// What each usable provider that is behind would be caught up with (the same text
-    /// prompt_for sends, git status included), for the privacy check; only worth building
+    /// What each usable provider would get with the prompt: the plan beside the chat, and when it
+    /// is behind what it would be caught up with (the same text prompt_for sends, git status
+    /// included), for the privacy check; only worth building
     /// when a rule could match it. The git status it read is kept, so what was checked is
     /// what is sent.
     fn privacy_catch_ups(&mut self, usable: &catalog::Usable) -> Vec<(ProviderId, String)> {
@@ -344,12 +345,15 @@ impl Engine {
         if self.guards.privacy.rule_count() == 0 {
             return Vec::new();
         }
+        let providers: Vec<ProviderId> = providers.into_iter().collect();
+        let plan = self.plan_text();
+        let mut catch_ups: Vec<(ProviderId, String)> = providers.iter().filter(|_| !plan.is_empty()).map(|p| (*p, plan.clone())).collect();
         let behind: Vec<ProviderId> = providers.into_iter().filter(|p| self.sessions.missed_turns(*p) > 0).collect();
         if behind.is_empty() {
-            return Vec::new();
+            return catch_ups;
         }
         let git = (self.git_status)(&self.dir);
-        let catch_ups = behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))).collect();
+        catch_ups.extend(behind.into_iter().filter_map(|p| self.sessions.catch_up(p, &git, CATCH_UP_TOKENS).map(|t| (p, t))));
         self.git_snapshot = Some(git);
         catch_ups
     }

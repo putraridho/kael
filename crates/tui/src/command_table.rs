@@ -38,7 +38,7 @@ pub struct Cmd {
     pub hint: &'static str,
 }
 
-pub const COMMANDS: [Cmd; 63] = [
+pub const COMMANDS: [Cmd; 64] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
     Cmd { name: "/orchestrate", args: "[on|off]", group: Group::Model, about: "Let a planner split a big task across cheaper workers", short: "Orchestration: planner and workers", example: "/orchestrate on", hint: "on|off" },
@@ -59,6 +59,7 @@ pub const COMMANDS: [Cmd; 63] = [
     Cmd { name: "/undo", args: "", group: Group::Session, about: "Undo the file changes of the last turn", short: "Undo the last turn's file changes", example: "", hint: "" },
     Cmd { name: "/rewind", args: "[turn]", group: Group::Session, about: "Put the files back to before an earlier turn (no number: list the turns)", short: "Go back to before an earlier turn", example: "/rewind 2", hint: "[turn]" },
     Cmd { name: "/mode", args: "[ask|edit|plan|auto]", group: Group::Session, about: "Set how much the agent may do without asking (Shift-Tab cycles it)", short: "How much the agent may do unasked", example: "/mode auto", hint: "ask|edit|plan|auto" },
+    Cmd { name: "/plan", args: "[build|add|edit|remove|done|skip|todo|clear]", group: Group::Session, about: "Go to the plan beside the chat, change it by hand, or start building it (Ctrl-O, Ctrl-G)", short: "The plan beside the chat", example: "/plan add write the docs", hint: "build|add|edit|remove|clear" },
     Cmd { name: "/panel", args: "[name|default]", group: Group::Session, about: "List your side panels, or pick one (`default` is the built-in); kept for the next session", short: "Pick the side panel", example: "/panel team", hint: "[name|default]" },
     Cmd { name: "/permissions", args: "[allow|remove|dir <x>]", group: Group::Session, about: "Show or change which tool calls are allowed without asking", short: "Tool calls allowed without asking", example: "/permissions allow Bash(cargo test:*)", hint: "allow|remove|dir" },
     Cmd { name: "/quit", args: "", group: Group::Session, about: "Exit (also /exit, or Ctrl-D)", short: "Quit", example: "", hint: "" },
@@ -104,7 +105,7 @@ pub const COMMANDS: [Cmd; 63] = [
     Cmd { name: "/terminal-setup", args: "[install]", group: Group::Info, about: "Make Shift-Enter insert a new line in your terminal", short: "Make Shift-Enter add a new line", example: "/terminal-setup install", hint: "[install]" },
 ];
 
-pub const KEYS: [(&str, &str); 21] = [
+pub const KEYS: [(&str, &str); 23] = [
     ("Enter", "send; while a turn runs, a message waits for it and a command runs at once"),
     ("Shift-Enter", "new line inside your message (also Alt-Enter, Ctrl-J, or \\ then Enter)"),
     ("/", "open the command menu: ↑↓ choose, Tab complete, Enter run, Esc close"),
@@ -112,6 +113,8 @@ pub const KEYS: [(&str, &str); 21] = [
     ("Ctrl-N", "start a new session (as /new does)"),
     ("←", "full screen, on an empty box: go to the list of workers; ↑↓ choose, Enter open, Esc back"),
     ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
+    ("Ctrl-O", "go to the plan beside the chat: ↑↓ choose, e edit, a add, d remove, Space done, s skip, J/K move, Esc back"),
+    ("Ctrl-G", "start building the plan: leaves Plan mode for the mode you were in before"),
     ("@", "pick a file or folder to point the agent at"),
     ("Esc", "stop the running turn; what you typed is sent right after (queue kept); on an empty box, stop your workers"),
     ("Ctrl-C", "stop the running turn and drop the queue; on the box, clear it; twice on an empty box to exit"),

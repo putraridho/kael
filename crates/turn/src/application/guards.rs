@@ -207,6 +207,11 @@ impl Guards {
         self.check(root, text, &[]).permits(provider)
     }
 
+    /// Whether the policy has a rule that could keep some text from a provider.
+    pub fn may_refuse_text(&self) -> bool {
+        self.privacy.rule_count() > 0
+    }
+
     /// Note in the audit log that the policy kept the prompt from providers.
     pub fn audit_blocked(&self, blocked: &[(ProviderId, String)], now_ms: u64) {
         if let Some(log) = &self.audit {

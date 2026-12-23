@@ -14,6 +14,7 @@ impl Console {
             deferred: Vec::new(),
             pending: None,
             no_route_task: None,
+            plan_to_print: None,
             held: None,
             last_route: None,
             draft: String::new(),

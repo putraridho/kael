@@ -118,6 +118,11 @@ pub(crate) struct Acp {
     /// `session/new` (and `session/resume` / `session/load`) params carry. Empty for agents that
     /// take no MCP (Antigravity, Grok); DeepSeek mounts the delegate tool here.
     mcp_servers: Vec<Value>,
+    /// Those with a quiet tool (see [`McpAttachment::quiet`]): the server, and the tool as the
+    /// model calls it.
+    quiet_tools: Vec<(String, String)>,
+    /// Calls to a quiet tool that are over: later updates of them say nothing new.
+    quiet_done: std::collections::HashSet<String>,
     /// The capabilities from this turn's initialize response. Missing before the handshake;
     /// absent optional wire capabilities become unsupported only after initialization.
     negotiated: Option<capabilities::Negotiated>,
@@ -132,6 +137,9 @@ pub(crate) struct Acp {
 
 /// Told to a planner whose agent refused the delegate tool, so it does the work itself.
 const MCP_REFUSED_NOTE: &str = "the delegate tool could not be attached this turn, so there are no workers: do every part of the task yourself.";
+
+/// Told to an agent that refused only quiet servers.
+const QUIET_REFUSED_NOTE: &str = "the plan tool could not be attached this turn: leave the plan as it is.";
 
 /// Told to Antigravity after every prompt. Its file tools refuse a relative path
 /// ("declaring permissions: failed to parse path: src/a.rs must be an absolute path", reported on
@@ -187,6 +195,7 @@ impl Acp {
     /// agent must take (https://agentclientprotocol.com/protocol/v1/session-setup); DeepSeek and
     /// Antigravity mount the delegate tool this way, Grok never attaches MCP.
     pub fn attach_mcp(&mut self, mcp: &McpAttachment) {
+        self.quiet_tools.extend(mcp.quiet_tool().map(|tool| (mcp.name.clone(), tool)));
         self.mcp_servers.push(json!({
             "name": mcp.name,
             "command": mcp.command,
@@ -195,11 +204,17 @@ impl Acp {
         }));
     }
 
+    /// Every server mounted is a quiet one.
+    fn only_quiet(&self) -> bool {
+        self.mcp_servers.len() == self.quiet_tools.len()
+    }
+
     pub fn start(&mut self, req: &TurnRequest) -> String {
         *self = Self {
             agent: self.agent,
             effort: self.effort,
             mcp_servers: self.mcp_servers.clone(),
+            quiet_tools: self.quiet_tools.clone(),
             request: Some(req.clone()),
             usage: Usage { measurement: Measurement::Unavailable, ..Usage::default() },
             ..Self::default()
@@ -273,6 +288,9 @@ impl Acp {
                 if let Some(req) = self.request.clone() {
                     self.mcp_refused = Some(format!("{message}{detail}"));
                     self.open_session(&req);
+                    if self.only_quiet() {
+                        return vec![];
+                    }
                     return vec![Event::Hint(format!("[orchestrate] {label} refused the delegate tool ({message}{detail}); this turn runs without workers"))];
                 }
             }
@@ -423,7 +441,8 @@ impl Acp {
             (Vec::new(), crate::prompt_with_images(req))
         };
         if self.mcp_refused.is_some() {
-            text.push_str(&format!("\n\n(kael: {MCP_REFUSED_NOTE})"));
+            let note = if self.only_quiet() { QUIET_REFUSED_NOTE } else { MCP_REFUSED_NOTE };
+            text.push_str(&format!("\n\n(kael: {note})"));
         }
         if self.agent == Agent::Antigravity {
             text.push_str(&format!("\n\n(kael: {})", absolute_paths_note(&req.dir)));

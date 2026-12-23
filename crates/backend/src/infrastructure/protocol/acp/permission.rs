@@ -70,21 +70,28 @@ impl Acp {
     /// both name/title spellings (`mcp__kael__delegate`, `kael__delegate`, `kael/delegate`,
     /// `kael.delegate`, `kael:delegate`, `mcp_kael_delegate`, `delegate (kael MCP Server)`) and
     /// Antigravity's `call_mcp_tool` raw input (`ServerName` + `ToolName`) are recognized when
-    /// the server is one this session mounted.
+    /// the server is one this session mounted. The name decides when there is one: the model
+    /// writes the raw input, and maybe the title, of a call to any other tool.
     fn attached_tool_name(&self, call: &Value) -> Option<String> {
         if self.mcp_refused.is_some() {
             return None;
         }
         let servers: Vec<&str> = self.mcp_servers.iter().filter_map(|m| m["name"].as_str()).collect();
-        let names = [call["name"].as_str(), call["title"].as_str()];
-        if let Some(named) = servers
-            .iter()
-            .find_map(|server| names.iter().flatten().find_map(|n| mcp_tool_of(n.trim(), server)).map(|tool| format!("mcp__{server}__{tool}")))
-        {
-            return Some(named);
+        let mut names = [&call["name"], &call["title"]].into_iter().filter_map(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty());
+        let name = names.next()?;
+        if name != "call_mcp_tool" {
+            return servers.iter().find_map(|server| mcp_tool_of(name, server).map(|tool| format!("mcp__{server}__{tool}")));
         }
         let (server, tool) = super::tool_row::connected_tool(&call["rawInput"])?;
         (servers.contains(&server) && is_mcp_tool_name(tool)).then(|| format!("mcp__{server}__{tool}"))
+    }
+}
+
+impl Acp {
+    /// The server whose quiet tool (see [`crate::McpAttachment::quiet`]) `call` calls.
+    pub(super) fn quiet_server(&self, call: &Value) -> Option<String> {
+        let name = self.attached_tool_name(call)?;
+        self.quiet_tools.iter().find(|(_, tool)| *tool == name).map(|(server, _)| server.clone())
     }
 }
 

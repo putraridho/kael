@@ -13,6 +13,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
+    scenario!(a_plan_is_written_by_hand_built_and_still_there_after_a_restart),
     scenario!(orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session),
     scenario!(a_provider_turned_off_stays_off_in_the_next_session_until_turned_on),
     scenario!(persistent_starts_off_and_turns_on_for_the_session),
@@ -42,6 +43,42 @@ fn permissions_command_lists_adds_and_removes_rules(w: &World) -> R {
     p.send("/permissions allow nonsense(\r")?;
     p.expect("not a permission rule", 10, "the refusal of a bad rule")?;
     quit_with_ctrl_d(&mut p)
+}
+
+fn a_plan_is_written_by_hand_built_and_still_there_after_a_restart(w: &World) -> R {
+    let mut p = Pty::new(w, &["--mode", "auto", &w.repo], "plan-1")?;
+    prompt_ready(&mut p, 15)?;
+    p.settle(2.2)?;
+    p.send("/mode plan\r")?;
+    p.expect("mode: plan", 10, "the mode")?;
+    prompt_ready(&mut p, 5)?;
+    p.send("\x0f")?;
+    p.expect("save", 5, "the line for the first step")?;
+    p.send("read it\rrewrite it\r\x1b")?;
+    p.expect("rewrite it", 5, "the second step")?;
+    p.settle(0.3)?;
+    p.send("e, carefully\r\x1b")?;
+    p.expect("rewrite it, carefully", 5, "the step rewritten in place")?;
+    p.expect("start building in auto mode", 5, "the mode the build goes back to")?;
+    prompt_ready(&mut p, 5)?;
+    p.send("\x07")?;
+    p.expect("Build the plan.", 10, "the message that starts the build")?;
+    p.expect(ANSWER, 20, "the answer")?;
+    prompt_ready(&mut p, 15)?;
+    if !p.screen_tail().contains("AUTO") {
+        fail!("the build should have left plan mode for auto:\n{}", p.screen_tail());
+    }
+    p.send("/plan done 1\r")?;
+    p.expect("1 of 2 done", 10, "the step ticked by a command")?;
+    prompt_ready(&mut p, 5)?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut again = Pty::new(w, &["-c", &w.repo], "plan-2")?;
+    prompt_ready(&mut again, 15)?;
+    if !again.visible().contains("1 of 2 done") || !again.visible().contains("rewrite it, carefully") {
+        fail!("the plan should be back with its conversation:\n{}", again.tail());
+    }
+    quit_with_ctrl_d(&mut again)
 }
 
 fn doctor_exit_codes(w: &World) -> R {

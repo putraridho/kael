@@ -192,6 +192,8 @@ impl Engine {
             feed: None,
             so_far: self.so_far.clone(),
             copied: true,
+            plans: self.plans.clone(),
+            plan_starts: Vec::new(),
         }
     }
 

@@ -14,8 +14,6 @@
 //! where the CLI itself denies what is not allowed.
 
 
-use std::path::PathBuf;
-
 use serde_json::{json, Value};
 use tokio::process::Command;
 
@@ -26,6 +24,7 @@ use crate::{
 pub mod builtin_tools;
 mod command;
 mod elicitation_wire;
+mod hidden_tools;
 pub mod mcp_config;
 mod permission_wire;
 mod question_wire;
@@ -80,10 +79,11 @@ pub struct ClaudeBackend {
     pub allowed_tools: Option<String>,
     /// The built-in tools offered to the model (`--tools`), from `CODE_CLAUDE_TOOLS`.
     pub builtin_tools: builtin_tools::BuiltinTools,
-    /// MCP config file passed with `--mcp-config` (the orchestration planner's delegate tool).
-    pub mcp_config: Option<PathBuf>,
-    /// The attached server's name, to allow its tools without a prompt.
-    mcp_name: Option<String>,
+    /// The attached servers (the orchestration planner's delegate tool, the plan): their config
+    /// files go to `--mcp-config`, their names say which tools need no prompt.
+    mcp: Vec<McpAttachment>,
+    /// The calls of the turn whose rows and results are not shown.
+    hidden: hidden_tools::HiddenCalls,
     /// Run as a `kael` session: tool approvals are asked to the host and the model is
     /// told where it runs.
     interactive: bool,
@@ -117,8 +117,8 @@ impl ClaudeBackend {
             route: None,
             allowed_tools: kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS"),
             builtin_tools: builtin_tools::BuiltinTools::from_setting(kael_shared::infrastructure::env_file::lookup(builtin_tools::SETTING).as_deref()),
-            mcp_config: None,
-            mcp_name: None,
+            mcp: Vec::new(),
+            hidden: Default::default(),
             interactive: false,
             steering: false,
             questions: false,
@@ -234,8 +234,7 @@ impl Backend for ClaudeBackend {
     }
 
     fn attach_mcp(&mut self, mcp: &McpAttachment) {
-        self.mcp_config = Some(mcp.config_path.clone());
-        self.mcp_name = Some(mcp.name.clone());
+        self.mcp.push(mcp.clone());
     }
 
     /// Claude Code takes `--effort <level>` (checked against its `--help`); the providers that
@@ -256,8 +255,9 @@ impl Backend for ClaudeBackend {
         if let Some(events) = stream_delta_line(line) {
             return events;
         }
-        let Ok(ev) = serde_json::from_str::<Value>(line) else { return vec![] };
-        match ev["type"].as_str() {
+        let Ok(mut ev) = serde_json::from_str::<Value>(line) else { return vec![] };
+        let from_hidden = self.hidden.take_out(&mut ev, &self.mcp);
+        let mut events = match ev["type"].as_str() {
             Some("assistant") => assistant_events(&ev),
             Some("stream_event") => stream_delta(&ev),
             Some("user") => user_events(&ev),
@@ -273,7 +273,9 @@ impl Backend for ClaudeBackend {
             Some("control_cancel_request") => withdrawn_request(&ev).into_iter().collect(),
             Some("rate_limit_event") => plan_of(&ev).map(Event::Plan).into_iter().collect(),
             _ => vec![],
-        }
+        };
+        events.extend(from_hidden);
+        events
     }
 
     fn classify_error(&self, message: &str) -> ErrorKind {

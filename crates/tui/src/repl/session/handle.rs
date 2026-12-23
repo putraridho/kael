@@ -71,6 +71,7 @@ impl Repl {
                 self.console.out(&format!("  mode: {}", views::prompt::mode_line(mode)));
             }
             Command::ShowMode => self.show_mode(),
+            Command::Plan(cmd) => return self.plan(&cmd, io).await,
             Command::New => {
                 self.fresh_session();
                 self.console.out(&format!("{} new session", Notice::Done.paint(style)));

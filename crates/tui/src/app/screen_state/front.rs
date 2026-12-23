@@ -105,6 +105,8 @@ impl App {
             }
             FrontMsg::Submit(line) if self.working.is_some() => return self.handed_over(line),
             FrontMsg::Submit(line) => return vec![Action::Submit(line)],
+            FrontMsg::PlanBegins(plan) => self.plan_panel.begins(*plan),
+            FrontMsg::Plan(plan) => self.plan_panel.is_now(*plan),
             FrontMsg::SessionTitle(title) => return vec![Action::SetTitle(title)],
         }
         Vec::new()
@@ -121,6 +123,8 @@ impl App {
             if e.editing() { e.editor.insert_str(text); }
         } else if let Some(a) = self.asking.as_mut() {
             if a.typing { a.editor.insert_str(text); }
+        } else if let Some(typing) = self.plan_panel.typing_mut().filter(|_| self.approval.is_none() && self.confirm.is_none()) {
+            typing.editor.insert_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
         } else if self.approval.is_none() && self.confirm.is_none() {
             self.editor.insert_str(text);
             self.edited();

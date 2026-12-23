@@ -287,6 +287,8 @@ impl Ui for AcpUi {
             Event::SubAgent(step) => self.aside(&sub_agent_note(step)),
             Event::Finished(_)
             | Event::Plan(_)
+            | Event::Quiet { .. }
+            | Event::Todos(_)
             | Event::ModelSwap(_)
             | Event::Steered(_)
             | Event::PermissionRequest(_)

@@ -330,6 +330,7 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
   JEV_VERIFY_REUSE           on reuses a check the turn already passed after its last change (experimental); default off
   JEV_LEARNED_ROUTING        off stops accepted outcomes from reordering equal-tier models; default on
   JEV_DELEGATE_BIN           the delegate tool (default: kael-delegate-mcp or delegate_mcp next to kael)
+  JEV_PLAN_LIST              off keeps no plan beside the chat, and gives no model the tool for it; default on
   JEV_DELEGATE_LOG           orchestration log (default <state dir>/orchestration.jsonl)
   JEV_DELEGATE_DAEMON        off runs workers inside the planner's own delegate tool, so they stop
                              with it; default on: a background process keeps them going

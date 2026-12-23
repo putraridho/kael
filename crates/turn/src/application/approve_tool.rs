@@ -15,6 +15,7 @@ use kael_approval::domain::project_rename;
 use kael_approval::domain::permission_rule;
 use kael_approval::domain::grantable::Places;
 use crate::application::cancel::Cancel;
+use crate::application::plan_watch::PlanWatch;
 use crate::application::ports::{settle, settled_decision, Ui};
 
 /// The UI as the event callback and the approver share it; they never run at once.
@@ -45,6 +46,9 @@ pub(super) struct EngineApprover<'a> {
     pub(super) places: Places,
     /// Where Claude Code writes a plan before it shows it: the one thing Plan mode lets it write.
     pub(super) plans: Option<std::path::PathBuf>,
+    /// The plan beside the chat: its own tool is never asked about, and a plan Claude hands over
+    /// goes there instead of on a question.
+    pub(super) plan: Option<&'a PlanWatch>,
     /// Set once an "always" answer saved its rule: the settings file is then Kael's own
     /// write, not the turn's change.
     pub(super) saved_rule: std::sync::atomic::AtomicBool,
@@ -64,7 +68,20 @@ impl EngineApprover<'_> {
         }
     }
 
+    /// The answer to a call that only has to do with the plan beside the chat.
+    fn about_the_plan(&self, req: &PermissionRequest) -> Option<Decision> {
+        let plan = self.plan?;
+        if plan.owns(&req.tool) {
+            return Some(Decision::Allow);
+        }
+        let hands_over = req.tool == plan_mode::SHOWS_THE_PLAN && self.mode.get() == Mode::Plan;
+        hands_over.then(|| Decision::Deny { reason: plan.handed_over(req.input.str_field("plan"), self.ui) })
+    }
+
     async fn answer(&self, req: &PermissionRequest) -> Decision {
+        if let Some(settled) = self.about_the_plan(req) {
+            return settled;
+        }
         if let Some(outcome) = hooks::runner::refusal_for(self.hooks, &req.tool, &req.summary).await {
             for warning in &outcome.warnings {
                 lock_ui(self.ui).event(&Event::Hint(warning.clone()));

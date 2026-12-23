@@ -6,9 +6,11 @@ use kael_changes::application::undo_turn::{undo, undo_keeping};
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::undo_report::{UndoError, UndoReport};
 use kael_session::domain::session::Sessions;
+use kael_session::domain::work_plan::{StepStates, WorkPlan};
 
 use crate::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 use crate::domain::checkpoints::Checkpoint;
+use super::plan_list::PlanWayBack;
 use super::Engine;
 
 /// A checkpoint a rewind undid, and what puts its files back as the turn left them.
@@ -23,6 +25,7 @@ pub(super) struct Rewound {
     previous: Option<(String, String)>,
     /// Newest first, as they were undone.
     taken: Vec<Taken>,
+    plan: PlanWayBack,
     /// Every turn's files can be put back: some turns' could not be kept when undone.
     restorable: bool,
 }
@@ -31,6 +34,8 @@ pub(super) struct Rewound {
 pub(super) struct Undone {
     pub(super) checkpoint: Checkpoint,
     pub(super) redo: ChangeSummary,
+    /// Where the plan's steps stood before the undo.
+    pub(super) plan: StepStates,
     /// Whether the turn before counted as reverted before the undo said so.
     pub(super) reverted: Option<bool>,
 }
@@ -40,6 +45,7 @@ impl Engine {
     /// none that are known.
     pub(super) fn forget_checkpoints(&mut self) {
         self.checkpoints.start_over(self.sessions.turns());
+        self.plan_starts.clear();
         self.rewound = None;
         self.undone = None;
     }
@@ -86,13 +92,14 @@ impl Engine {
             }
         }
         self.claim_summaries(taken.iter().map(|t| &t.checkpoint.changes));
+        let plan = self.rewind_plan(turn);
         let sessions = self.sessions.clone();
         self.sessions.rewind_to(turn);
         let previous = std::mem::replace(&mut self.previous, self.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string())));
         self.last_changes = self.checkpoints.last().cloned();
         self.routing.warm = None;
         self.undone = None;
-        self.rewound = Some(Rewound { sessions, previous, taken, restorable });
+        self.rewound = Some(Rewound { sessions, previous, taken, plan, restorable });
         self.save_quietly();
         Ok(RewindReport { turns: preview.turns, files: preview.files, restorable })
     }
@@ -108,19 +115,20 @@ impl Engine {
         if !self.can_restore() {
             return Err(RewindRefused::Nothing);
         }
-        let Rewound { sessions, previous, taken, restorable } = self.rewound.take().ok_or(RewindRefused::Nothing)?;
+        let Rewound { sessions, previous, taken, plan, restorable } = self.rewound.take().ok_or(RewindRefused::Nothing)?;
         let mut redone: Vec<&Taken> = Vec::new();
         for one in taken.iter().rev() {
             if let Err(e) = self.tree().and_then(|tree| undo(tree, &self.dir, &one.redo)) {
                 for back in redone.into_iter().rev() {
                     let _ = self.tree().and_then(|tree| undo(tree, &self.dir, &back.checkpoint.changes));
                 }
-                self.rewound = Some(Rewound { sessions, previous, taken, restorable });
+                self.rewound = Some(Rewound { sessions, previous, taken, plan, restorable });
                 return Err(RewindRefused::Files(e));
             }
             redone.push(one);
         }
         self.claim_summaries(taken.iter().map(|t| &t.redo));
+        self.restore_plan(plan);
         let count = taken.len();
         for one in taken.into_iter().rev() {
             self.checkpoints.push(one.checkpoint);
@@ -154,6 +162,7 @@ impl Engine {
                 if let (Some(prior), Some(reverted)) = (&mut self.quality.prior, undone.reverted) {
                     prior.reverted = reverted;
                 }
+                self.put_plan_back(&undone.plan);
                 self.checkpoints.push(undone.checkpoint);
                 self.restamp(1);
                 self.last_changes = self.checkpoints.last().cloned();
@@ -173,7 +182,7 @@ impl Engine {
             return Err(RewindRefused::NoSuchTurn);
         }
         let forked = self.sessions.forked(keep);
-        self.fork_into(forked, name)
+        self.fork_into(forked, name, self.plan_at(keep))
     }
 
     /// Starts a new conversation holding the turns the last rewind took out, named `name`, as
@@ -181,18 +190,25 @@ impl Engine {
     pub fn fork_rewound(&mut self, name: Option<&str>) -> Result<(), RewindRefused> {
         let rewound = self.rewound.as_ref().ok_or(RewindRefused::Nothing)?;
         let forked = rewound.sessions.forked(rewound.sessions.turns());
-        self.fork_into(forked, name)
+        let plan = self.plan().map(|mut plan| {
+            rewound.plan.redo(&mut plan);
+            plan.for_another_conversation()
+        });
+        self.fork_into(forked, name, plan)
     }
 
-    /// Saves this conversation, then carries on in `forked` as a new session named `name`.
-    fn fork_into(&mut self, forked: Sessions, name: Option<&str>) -> Result<(), RewindRefused> {
+    /// Saves this conversation, then carries on in `forked` as a new session named `name`, with
+    /// `plan` beside it.
+    fn fork_into(&mut self, forked: Sessions, name: Option<&str>, plan: Option<WorkPlan>) -> Result<(), RewindRefused> {
         self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
         self.new_session();
         self.sessions = forked;
         self.sessions.set_name(name);
         self.previous = self.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string()));
         self.forget_checkpoints();
-        self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))
+        self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
+        self.adopt_plan(plan);
+        Ok(())
     }
 
     fn tree(&self) -> Result<&dyn WorkingTree, UndoError> {

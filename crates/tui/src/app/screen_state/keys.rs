@@ -55,6 +55,9 @@ impl App {
             if let Some(actions) = self.team_key(&k) {
                 return actions;
             }
+            if let Some(actions) = self.plan_key(&k) {
+                return actions;
+            }
         }
         if self.menu.is_some() {
             if let Some(actions) = self.menu_key(&k) {
@@ -90,6 +93,10 @@ impl App {
             self.history.remember(&text);
             return actions;
         }
+        if let Some(actions) = self.plan_command(text.trim()) {
+            self.history.remember(&text);
+            return actions;
+        }
         if let Some(actions) = self.pilot_command(text.trim()) {
             self.history.remember(&text);
             return actions;
@@ -120,7 +127,7 @@ impl App {
                     self.mode = self.mode.next();
                     vec![Action::Mode(self.mode)]
                 }
-                UserAction::Quit => vec![Action::Quit],
+                UserAction::Quit => self.quit(),
             };
         }
         if let Some(vim) = self.vim.as_mut() {
@@ -156,7 +163,7 @@ impl App {
             KeyCode::Esc => {}
             KeyCode::Char('d') if ctrl(&k) => {
                 if self.editor.is_empty() && !busy {
-                    return vec![Action::Quit];
+                    return self.quit();
                 }
                 self.editor.delete();
                 self.edited();
@@ -165,6 +172,8 @@ impl App {
                 self.mode = self.mode.next();
                 return vec![Action::Mode(self.mode)];
             }
+            KeyCode::Char('o') if ctrl(&k) => self.enter_plan(now),
+            KeyCode::Char('g') if ctrl(&k) => return self.build_plan(now),
             KeyCode::Char('l') if ctrl(&k) => return vec![Action::ClearScreen],
             KeyCode::Char('r') if ctrl(&k) => {
                 let needle = self.editor.text().to_string();
@@ -276,10 +285,20 @@ impl App {
             return Vec::new();
         }
         if self.last_ctrl_c.is_some_and(|t| now.duration_since(t) < INTERRUPT_WINDOW) {
-            return vec![Action::Quit];
+            return self.quit();
         }
         self.last_ctrl_c = Some(now);
         self.notice = Some(("Press Ctrl-C again to exit".into(), now));
         Vec::new()
+    }
+
+    /// Quit. A turn that has just ended is noted first, or the next start would take it for one cut
+    /// short and run it again; asked twice, quit at once.
+    fn quit(&mut self) -> Vec<Action> {
+        if self.ending && !self.quit_after_turn {
+            self.quit_after_turn = true;
+            return Vec::new();
+        }
+        vec![Action::Quit]
     }
 }

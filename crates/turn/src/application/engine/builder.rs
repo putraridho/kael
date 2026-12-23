@@ -115,6 +115,8 @@ impl Engine {
             feed: None,
             so_far: Default::default(),
             copied: false,
+            plans: None,
+            plan_starts: Vec::new(),
         }
     }
 

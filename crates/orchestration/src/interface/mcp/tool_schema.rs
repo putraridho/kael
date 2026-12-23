@@ -150,6 +150,7 @@ fn delegate_tools() -> Vec<Value> {
                     "read_only": { "type": "boolean", "description": "True when the piece only reads and reports (no files change). It then runs in your folder in plan mode." },
                     "review": { "type": "boolean", "description": "True to review the diff yourself even if the tests pass (for risky changes). Default: auto-merge when tests pass." },
                     "part": { "type": "string", "description": "Optional: a short name for this piece, 2 to 5 words (\"tests for the empty case\"). The person sees it beside the worker." },
+                    "step": { "type": "string", "description": "The id of the plan step this piece carries out (s4), when there is a plan beside the chat. One piece per step: Kael shows the worker on it and ticks it once the work is merged, so leave its state alone." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high"], "description": "Optional: reasoning effort for harnesses that support it." },
                     "messaging": { "type": "boolean", "description": "Optional: true to let this worker message you and its peers (send_message, read_messages, peers); pass false to disable for isolated tasks. Default: true." }
                 },

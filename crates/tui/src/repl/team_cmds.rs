@@ -276,6 +276,9 @@ impl Repl {
     /// preference, and the mode that applies is returned.
     pub fn adopt_mode(&mut self, mode: Mode) -> Mode {
         let (held, readable) = self.held_to_limit(mode);
+        if held == Mode::Plan && self.engine.mode() != Mode::Plan {
+            self.before_plan = Some(self.engine.mode());
+        }
         self.engine.set_mode(held);
         if readable || held == mode {
             self.remember_mode();

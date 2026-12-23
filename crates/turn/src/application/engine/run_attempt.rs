@@ -82,12 +82,13 @@ impl Engine {
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);
-        let sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()).and_then(|read| read()) {
+        let mut sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()).and_then(|read| read()) {
             Some(work) => format!("{}{}{sent}", work.note(chosen.mcp.is_some()), kael_session::domain::turn_record::NOTES_END),
             None => sent,
         };
-        let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
         let mut backend = (self.backend_factory)(provider);
+        let watch = self.mount_plan(provider, &mut *backend, &mut sent);
+        let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
         if let (Some(warm), Some(est)) = (self.routing.warm.as_ref(), cache::switch_estimate(self.routing.warm.as_ref(), provider,
                     chosen.spec.id, (self.now)())) {
             ui.switch_cost(&cache::switch_note(&est, warm, &format!("{provider} {}", chosen.spec.id)));
@@ -159,7 +160,7 @@ impl Engine {
         let (saved_rule, said_no);
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
-            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, saved_rule: Default::default(), said_no: Default::default() };
+            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {
@@ -169,7 +170,7 @@ impl Engine {
                 guards.steer_text(dir, text, provider, model, now())
             };
             let steering = steer_rx.map(|rx| backend::Steering { rx, prepare: &prepare });
-            let mut on_event = |e: &Event| match e {
+            let mut pass_on = |e: &Event| match e {
                 Event::Text(text) => {
                     if stream {
                         lock_ui(&shared_ui).event(e);
@@ -230,7 +231,11 @@ impl Engine {
                     }
                 }
             };
-            let result = tokio::select! {
+            let mut on_event = |e: &Event| match &watch {
+                Some(watch) => watch.hear(e, &shared_ui, &mut pass_on),
+                None => pass_on(e),
+            };
+            let mut result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
                 () = Box::pin(async {
@@ -246,6 +251,10 @@ impl Engine {
                 r = backend::run_turn_steered(&*backend, &req, idle, &mut on_event, &approver, steering) => Some(r),
             }
             .filter(|_| !cancel.is_cancelled());
+            if let Some(watch) = &watch {
+                let answer = result.as_mut().and_then(|r| r.as_mut().ok()).map(|out| &mut out.text);
+                watch.close(answer, &shared_ui, &mut pass_on);
+            }
             saved_rule = approver.saved_rule.load(std::sync::atomic::Ordering::SeqCst);
             said_no = approver.said_no.load(std::sync::atomic::Ordering::SeqCst);
             result
@@ -288,6 +297,9 @@ impl Engine {
             if missing {
                 unshown.push(Event::Text(answer.to_string()));
             }
+        }
+        if let Some(watch) = watch.as_ref().filter(|_| blocked.is_none() && result.is_ok()) {
+            watch.heard();
         }
         if blocked.is_none() {
             for e in unshown.drain(..) {

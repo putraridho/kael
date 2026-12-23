@@ -107,6 +107,27 @@ pub trait Pilot: Send + Sync {
     fn finish(&self, id: &str);
 }
 
+/// Where the work on a step of the plan beside the chat ended up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepEnd {
+    /// It is in the working tree, or reported when there was nothing to change.
+    Done,
+    /// It is finished, and waits for the planner's review.
+    ToMerge,
+    Failed(String),
+    /// Nothing of it stays: discarded, undone, or no change was made.
+    Open,
+}
+
+/// The plan beside the chat of one conversation, as far as workers carry out its steps.
+/// Every method blocks.
+pub trait StepBoard: Send + Sync {
+    /// Worker `worker` starts on step `step`.
+    fn given(&self, step: &str, worker: &str);
+    /// What became of `worker`'s work, when it has a step.
+    fn ended(&self, worker: &str, end: &StepEnd);
+}
+
 /// The messages between the planner and the workers of one conversation. The delegate
 /// server holds one per state directory; [`crate::infrastructure::worker_mailbox_file`]
 /// keeps it in files. Every message sent is kept in a log the planner can read.

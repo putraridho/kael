@@ -4,6 +4,7 @@ use crate::domain::file_patch::{char_page, join_diffs, FileDiff, MAX_DIFF_CHARS,
 use crate::domain::worker::Worker;
 
 use super::{lock, Delegator};
+use crate::application::ports::StepEnd;
 
 impl Delegator {
     /// A finished worker, and its diff split per file (files already merged left out).
@@ -80,6 +81,7 @@ impl Delegator {
         }
         if parts.is_empty() {
             self.forget(id).await?;
+            self.step_ended(id, StepEnd::Done).await;
             return Ok(format!("worker {id} has nothing left to merge; its worktree is removed"));
         }
         let chosen: Vec<&FileDiff> = match &only {
@@ -128,12 +130,15 @@ impl Delegator {
                 left.join(", ")
             ));
         }
+        self.step_ended(id, StepEnd::Done).await;
         let note = self.forget(id).await.err().map(|e| format!(" ({e})")).unwrap_or_default();
         Ok(format!("merged worker {id}: {}. Changes are in your working tree.{note}", done.join(", ")))
     }
 
     pub async fn discard(&self, id: &str) -> Result<String, String> {
-        self.forget(id).await.map(|()| format!("discarded worker {id}"))
+        self.forget(id).await?;
+        self.step_ended(id, StepEnd::Open).await;
+        Ok(format!("discarded worker {id}"))
     }
 
     /// Take an auto-merged worker's changes back out of the main tree, if those files have
@@ -147,6 +152,7 @@ impl Delegator {
         self.blocking(move |w| w.unapply(&patch)).await.map_err(|e| format!("could not undo worker {id}: {e:#}"))?;
         self.claim(&applied.files);
         lock(&self.merged).remove(id);
+        self.step_ended(id, StepEnd::Open).await;
         Ok(format!("undid worker {id}: {} are back to how they were before it merged", applied.files.join(", ")))
     }
 }

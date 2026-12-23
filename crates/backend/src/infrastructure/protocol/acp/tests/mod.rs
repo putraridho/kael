@@ -14,6 +14,7 @@ mod grok;
 mod inputs;
 mod paths;
 mod permission;
+mod quiet_tools;
 mod runner;
 mod session;
 mod tool_rows;

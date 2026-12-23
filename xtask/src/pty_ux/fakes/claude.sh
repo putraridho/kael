@@ -55,11 +55,16 @@ answer="FAKE ANSWER hello"
 used=""
 case "$last" in *fullcontext*) used=',"iterations":[{"input_tokens":950000,"output_tokens":3}]' ;; esac
 emit() { printf '%s\n' "$1"; }
-# The delegate server's config, when the turn is a planner's.
+# The delegate server's config, when the turn is a planner's. A turn may have other servers too,
+# each in a file of its own after the flag.
 mcp=""
+in_configs=no
 for arg in "$@"; do
-  [ "$mcp" = next ] && mcp="$arg"
-  [ "$arg" = "--mcp-config" ] && mcp=next
+  case "$arg" in
+    --mcp-config) in_configs=yes ;;
+    -*) in_configs=no ;;
+    *) if [ "$in_configs" = yes ] && grep -q delegate "$arg"; then mcp="$arg"; fi ;;
+  esac
 done
 emit '{"type":"system","subtype":"init","session_id":"sess-1"}'
 # The summary of a conversation whose window was full, slow enough to type during it.
