@@ -196,24 +196,26 @@ fn git_command(args: &[Word]) -> Option<(&str, &[Word])> {
     (!command.glob).then_some((command.text.as_str(), rest))
 }
 
+/// What a git command reads. Beyond its flags ([`flags::GIT`]): `%G?` in a format runs the program
+/// that checks signatures; `:/` and `:(top)` start at the repository's top, which can be above the
+/// project; `stash`, `worktree` and `submodule` need their reading command first (`git stash -m
+/// list` stashes); `branch` and `tag` create what they are given unless they are told to list;
+/// `config` reads a setting named alone and sets one named with a value (`edit` has no dot); and
+/// another address for `ls-remote` may name a program to run (`ext::`, a repository on this disk).
 fn git_reads(args: &[Word]) -> Reads {
     let Some((command, rest)) = git_command(args) else { return Reads::Not };
     let Some((_, known)) = flags::GIT.iter().find(|(name, _)| *name == command) else { return Reads::Not };
     let Some(parsed) = known.parse(rest) else { return Reads::Not };
     let operands = parsed.texts();
     let here = |yes: bool| if yes { Reads::Here } else { Reads::Not };
-    // Printing a commit's signature runs the program that checks it.
     if rest.iter().any(|word| word.text.contains("%G") || word.text.contains("%(signature")) {
         return Reads::Not;
     }
-    // A repository can be larger than the project: these start at its top.
     if operands.iter().any(|path| path.starts_with(":/") || path.starts_with(":(")) {
         return Reads::Elsewhere;
     }
-    // The command has to come first: `git stash -m list` stashes.
     let first = rest.first().map(|word| word.text.as_str());
     match command {
-        // Without one of these an operand is the name of a new branch or tag.
         "branch" | "tag" => here(operands.is_empty() || parsed.has(&["list", "l", "merged", "no-merged", "contains", "no-contains", "points-at"])),
         "reflog" => here(!matches!(operands.first(), Some(&("delete" | "expire" | "drop" | "write")))),
         "stash" => here(matches!(first, Some("list" | "show"))),
@@ -225,10 +227,8 @@ fn git_reads(args: &[Word]) -> Reads {
             ["show", ..] => Reads::Elsewhere,
             _ => Reads::Not,
         },
-        // A setting's name alone is read, with a value it is set; `edit` and the like have no dot.
         "config" if operands.len() == 1 && operands[0].contains('.') || parsed.has(&["get", "get-all", "get-regexp", "get-urlmatch", "list", "l"]) || matches!(operands.first(), Some(&("get" | "list"))) => Reads::Elsewhere,
         "config" => Reads::Not,
-        // Another address may name a program to run (`ext::`, a repository on this disk).
         "ls-remote" if operands.iter().all(|remote| !remote.contains("::") && !remote.starts_with(['.', '/'])) => Reads::Elsewhere,
         "ls-remote" => Reads::Not,
         _ => Reads::Here,
@@ -342,13 +342,13 @@ fn sed_reads(args: &[Word]) -> (Option<&Word>, Reads) {
     (operand, if all.iter().all(|script| scripts::sed_prints(script)) { Reads::Here } else { Reads::Not })
 }
 
-/// A command that asks a registry, a service or this machine for something.
+/// A command that asks a registry, a service or this machine for something. npm also takes the
+/// address of a package, which it fetches with git, and `a/b` is one on GitHub.
 fn service_reads(name: &str, args: &[Word]) -> Reads {
     let first = args.first().map(|word| word.text.as_str());
     let asks = flags::SERVICES.iter().filter(|(program, ..)| *program == name).any(|(_, commands, known)| {
         let words = |command: &str| command.split(' ').count();
         let command = commands.iter().find(|command| args.len() >= words(command) && command.split(' ').zip(args).all(|(word, arg)| word == arg.text));
-        // A package can also be named by an address, which npm fetches with git: `a/b` is on GitHub.
         let registered = |package: &str| !package.contains(':') && !package.strip_prefix('@').and_then(|scoped| scoped.split_once('/')).map_or(package, |(_, name)| name).contains('/');
         let plain = |parsed: Parsed| name != "npm" || !parsed.operands.is_empty() && parsed.texts().iter().all(|package| registered(package)) || parsed.operands.is_empty() && first != Some("view");
         command.is_some_and(|command| known.parse(&args[words(command)..]).is_some_and(plain))

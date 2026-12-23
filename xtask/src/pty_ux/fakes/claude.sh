@@ -216,7 +216,7 @@ case "$last" in
     # it does when it is asked to end.
     perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' sh -c 'sleep 2; echo late > late.txt' &
     own=$!
-    trap 'kill -9 -- -$own; exit 143' TERM
+    trap 'kill -9 -$own; exit 143' TERM
     emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"sleep 2; echo late > late.txt"}}]}}'
     wait $own
     ;;

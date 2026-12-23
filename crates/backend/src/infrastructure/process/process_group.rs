@@ -121,7 +121,8 @@ impl RunningCli {
     }
 
     /// Stop the CLI on a thread of its own, since a drop cannot wait. The request to end goes
-    /// out before this returns; the receiver resolves when the CLI has ended.
+    /// out before this returns; the receiver resolves when the CLI has ended. A turn that has its
+    /// answer does not wait for it.
     pub(super) fn stop_in_background(&mut self) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let (mut child, pid) = (self.child.take()?, self.pid?);
         self.forget();

@@ -148,7 +148,6 @@ async fn run_child(
             if !not_taken {
                 match cli.ended(REAP_WAIT).await {
                     Some(_) => cli.let_go(),
-                    // The answer is here: it does not wait for a CLI that will not go.
                     None => drop(cli.stop_in_background()),
                 }
             }

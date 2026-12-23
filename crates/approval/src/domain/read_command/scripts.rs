@@ -53,12 +53,12 @@ const AWK_NAMES: &[&str] = &["NR", "NF", "FNR", "FS", "OFS", "ORS", "RS", "BEGIN
 /// What an `awk` program does. It can only write or run something with `>`, `|`, `getline` or a
 /// call, so all four are looked for, in strings and patterns too when the two cannot be told apart.
 /// Comments, and backslashes that could stand before a quote, would hide where a string ends.
+/// Without a `/` there is no pattern a quote could stand in, so there strings are left out.
 pub(super) fn awk_reads(program: &str) -> Reads {
     let escapes = program.split('\\').skip(1).all(|after| after.starts_with(['n', 't', '.']));
     if program.contains(['#', '\n', '\r']) || !escapes {
         return Reads::Not;
     }
-    // Without a `/` there is no pattern a quote could stand in, so strings are strings.
     let code = if program.contains('/') { program.to_string() } else { without_strings(program) };
     if program.contains("ENVIRON") && !program.contains("getline") && redirects(&code) == Some(false) {
         return if names_allowed(&code, &["ENVIRON"]) { Reads::Elsewhere } else { Reads::Not };

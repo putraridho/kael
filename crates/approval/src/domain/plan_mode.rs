@@ -79,7 +79,7 @@ substitutions or output files. Then answer with the plan. The user leaves plan m
 /// [`REFUSED`] for a read-only worker, which has no person to send it on.
 pub const REFUSED_WORKER: &str = "This piece of work is read-only: nothing may be changed. Only read: use Read, Grep and Glob, or plain read-only shell commands without scripts, substitutions or output files. Then reply with your report.";
 
-/// The dim line the person sees for it, under the call it is about.
+/// The dim line the person sees for it, under the call it is about, in place of [`REFUSED`].
 pub const REFUSED_NOTE: &str = "\u{2717} not run: plan mode changes nothing";
 
 /// The same when it only needed a yes (a file outside the project, the web) and nobody could be
