@@ -1,5 +1,6 @@
 //! `/new`, saving, `/resume` and `/providers`.
 
+use kael_approval::domain::mode::Mode;
 use std::path::Path;
 
 use kael_session::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
@@ -20,6 +21,7 @@ impl Engine {
         self.forget_checkpoints();
         self.runtime.forget_unusable_here();
         self.session_file = None;
+        self.only_opened = false;
         self.so_far.saved(None);
         self.session_rev = None;
         self.conversation_ms = None;
@@ -100,6 +102,7 @@ impl Engine {
             saved_ms,
             sessions: self.sessions.clone(),
             current: self.routing.current.clone(),
+            mode: if self.saves_mode && !self.only_opened { Some(self.persons_mode()) } else { self.saved_mode },
         };
         let conversation = self.session_file.is_some().then(|| self.conversation_key()).flatten();
         let at = self.session_store.save_session(&state, &path, &saved, self.session_rev)?;
@@ -109,6 +112,7 @@ impl Engine {
         self.so_far.saved(Some(&at.key));
         self.session_file = Some(at.key);
         self.session_rev = Some(at.rev);
+        self.saved_mode = saved.mode;
         Ok(())
     }
 
@@ -156,12 +160,28 @@ impl Engine {
         Ok(self.adopt(path.to_path_buf(), saved))
     }
 
+    /// The mode the conversation was saved in, for whoever resumed it to go back to.
+    pub fn chat_mode(&self) -> Option<Mode> {
+        self.saved_mode
+    }
+
+    /// The conversation just resumed is opened in another mode (`--mode`): its own stays saved
+    /// until a turn runs in it or the person picks one.
+    pub fn leave_saved_mode(&mut self) {
+        self.only_opened = true;
+    }
+
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
+        if self.saves_mode && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
+            self.save_quietly();
+        }
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
         self.so_far.saved(Some(&path));
         self.session_file = Some(path);
         let info = saved.info();
+        self.only_opened = false;
+        self.saved_mode = saved.mode;
         self.previous = saved.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string()));
         self.sessions = saved.sessions;
         self.routing = RoutingState::default();
@@ -169,6 +189,9 @@ impl Engine {
         self.last_context_tokens = 0;
         self.last_changes = None;
         self.forget_checkpoints();
+        if self.saves_mode {
+            self.tell_workers(false);
+        }
         info
     }
 

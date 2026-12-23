@@ -84,7 +84,8 @@ impl Delegator {
                 kept.drain(..32);
             }
         };
-        let rules = self.policy.approver(dir, read_only);
+        let leave = self.leave_now();
+        let rules = self.policy.approver(dir, read_only, &self.worktrees.repo(), leave.clone());
         let rules: Arc<dyn Approver> = if mail.is_some() { Arc::new(MailApprover { rules }) } else { rules };
         let answers = Answers::default();
         let approver: Arc<dyn Approver> = match &self.pilot {
@@ -102,7 +103,7 @@ impl Delegator {
         let unsteered: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let mut recovered_denial = false;
         let ran = loop {
-            let req = self.policy.request(dir, spec.id, prompt.clone(), read_only);
+            let req = self.policy.request(dir, spec.id, prompt.clone(), read_only, leave());
             let (tx, rx) = mpsc::unbounded_channel();
             let steering = steerable.then_some(Steering { rx, prepare: &prepare });
             let mut on_event = |e: &Event| match e {

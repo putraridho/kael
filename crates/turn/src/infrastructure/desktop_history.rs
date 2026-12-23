@@ -199,7 +199,7 @@ mod tests {
             ok: true,
             shown: Default::default(),
         });
-        let saved = SavedSession { project: project_key(project), saved_ms, sessions, current: None };
+        let saved = SavedSession { project: project_key(project), saved_ms, sessions, current: None, mode: None };
         let path = new_session_file(state, project, saved_ms);
         save_session(state, &path, &saved, None).unwrap().key
     }

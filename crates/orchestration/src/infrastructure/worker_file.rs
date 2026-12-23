@@ -3,6 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::application::ports::Worktrees;
+use crate::domain::file_patch::{split_patch, FileDiff};
+use crate::infrastructure::git_worktrees::GitWorktrees;
+use crate::domain::leave::{conversation_file_name, mode_file, Leave};
 use crate::application::ports::{Liveness, Records};
 use crate::domain::recovery::{Found, Scan};
 use crate::domain::worker::Saved;
@@ -190,6 +194,11 @@ impl Records for Store {
         super::worker_tasks_file::take_stop(&self.dir, conversation)
     }
 
+    fn leave(&self, conversation: &str) -> Leave {
+        let written = self.dir.parent().and_then(|state| std::fs::read_to_string(mode_file(state, conversation)).ok());
+        written.map_or(Leave::Asks, |mode| Leave::of_mode(&mode))
+    }
+
     fn load(&self) -> Vec<Saved> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return vec![] };
         let mut out: Vec<Saved> = entries
@@ -210,12 +219,6 @@ const NUMBERS_KEPT_MS: u64 = 90 * 24 * 3_600_000;
 /// The number at the end of a worker id (`w<tag>-<n>`).
 fn worker_number(id: &str) -> Option<u64> {
     id.rsplit_once('-').and_then(|(_, n)| n.parse().ok())
-}
-
-/// A file name for a conversation's key that names it alone: letters, digits, `-` and `_`
-/// kept, anything else spelled out, so no key reaches outside the folder.
-pub(crate) fn conversation_file_name(conversation: &str) -> String {
-    conversation.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_string() } else { format!("%{:x}", c as u32) }).collect()
 }
 
 /// True when `state` holds worker records or worktrees a previous run left, so a server
@@ -286,6 +289,20 @@ pub fn open_workers(state_dir: &Path, repo: &Path, conversation: &str) -> Vec<Op
 pub fn open_workers_with(state_dir: &Path, repo: &Path, conversation: &str, liveness: &dyn Liveness) -> Vec<OpenWorker> {
     let key = handoff_key(repo);
     open_workers_where(state_dir, liveness, &|s| handoff_key(&s.repo) == key && s.conversation.as_deref() == Some(conversation))
+}
+
+/// What a yes to `merge` would put in the person's files: the worker's title and the changes of
+/// each file that is not merged yet, or only of those in `only` when it names some and all of them
+/// are there. `None` when the worker is not on record or its worktree cannot be read.
+pub fn work_to_merge(state_dir: &Path, worker_id: &str, only: &[&str]) -> Option<(String, Vec<FileDiff>)> {
+    let worker = Store { dir: state_dir.join("workers") }.load().into_iter().find(|s| s.worker_id == worker_id)?;
+    let patch = GitWorktrees::new(&worker.repo, state_dir.join("worktrees")).ok()?.diff(&worker.path).ok()?;
+    let mut files = split_patch(&patch);
+    files.retain(|f| !worker.merged.contains(&f.path));
+    if only.iter().all(|name| files.iter().any(|f| f.path == *name)) {
+        files.retain(|f| only.is_empty() || only.contains(&f.path.as_str()));
+    }
+    Some((worker.part.title, files))
 }
 
 /// Every open worker on record, of any project and conversation, oldest first: what
@@ -432,5 +449,40 @@ mod step_log_tests {
         assert_eq!(every[4], ("w2-0".to_string(), WorkerState::Stopped), "its server, pid 8, is gone");
         assert!(every_open_worker_with(&dir, &OnlyPid(7)).iter().all(|w| w.repo == repo));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_merge_would_change_is_read_from_the_worktree_without_the_files_already_merged() {
+        let state = std::env::temp_dir().join(format!("jev-to-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let repo = state.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        kael_testkit::git_repo::init_with_commit(&repo, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        let path = GitWorktrees::new(&repo, state.join("worktrees")).unwrap().create("w1").unwrap().path;
+        for file in ["a.txt", "b.txt", "new.txt"] {
+            std::fs::write(path.join(file), "by the worker\n").unwrap();
+        }
+        let store = Store { dir: state.join("workers") };
+        store.save(&Saved {
+            worker_id: "w1".into(),
+            path,
+            repo,
+            provider: "codex".into(),
+            model: "m".into(),
+            created_ms: 1,
+            running: false,
+            shown: Default::default(),
+            covered: Default::default(),
+            merged: ["b.txt".to_string()].into(),
+            owner: None,
+            conversation: None,
+            part: Part::first(Some("tests"), ""),
+        });
+        let files = |only: &[&str]| work_to_merge(&state, "w1", only).unwrap().1.into_iter().map(|f| f.path).collect::<Vec<_>>();
+        assert_eq!(files(&[]), ["a.txt", "new.txt"]);
+        assert_eq!(files(&["new.txt"]), ["new.txt"]);
+        assert_eq!(files(&["new.txt", "b.txt"]), ["a.txt", "new.txt"], "a name that is not there hides nothing");
+        assert_eq!(work_to_merge(&state, "w2", &[]).map(|_| ()), None);
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

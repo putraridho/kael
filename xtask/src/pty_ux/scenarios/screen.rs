@@ -594,7 +594,7 @@ fn a_picker_opens_over_the_full_screen_and_enter_applies_the_choice(w: &World) -
     p.settle(0.4)?;
     let mark = p.raw.len();
     p.send("/mode\r")?;
-    p.expect("shift-tab cycles", 10, "the mode picker")?;
+    p.expect("shift-tab: ask", 10, "the mode picker")?;
     if !wait_until(&mut p, |p| re(r"esc\]? +keep").is_match(&p.printed_since(mark)), 5)? {
         fail!("the mode picker should offer esc keep:\n{}", p.tail());
     }

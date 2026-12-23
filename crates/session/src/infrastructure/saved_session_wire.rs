@@ -105,6 +105,8 @@ struct CurrentWire<'a> {
 #[derive(Serialize)]
 struct SavedWire<'a> {
     current: Option<CurrentWire<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'static str>,
     project: &'a str,
     saved_ms: u64,
     sessions: SessionsWire<'a>,
@@ -194,6 +196,7 @@ fn saved_wire(saved: &SavedSession, reply_cap: Option<usize>) -> SavedWire<'_> {
         project: &saved.project,
         saved_ms: saved.saved_ms,
         current: saved.current.as_ref().map(|(p, m)| CurrentWire { provider: p.as_str(), model: m }),
+        mode: saved.mode.map(kael_backend::Mode::name),
         sessions: sessions_wire(&saved.sessions, reply_cap),
     }
 }
@@ -211,7 +214,8 @@ fn from_json(v: &Value) -> Result<SavedSession, String> {
         Some((provider, c.get("model")?.as_str()?.to_string()))
     });
     let sessions = sessions_from_json(v.get("sessions").unwrap_or(&Value::Null));
-    Ok(SavedSession { project, saved_ms, sessions, current })
+    let mode = v.get("mode").and_then(Value::as_str).and_then(|m| m.parse().ok());
+    Ok(SavedSession { project, saved_ms, sessions, current, mode })
 }
 
 /// Read the text of a session file.
@@ -269,7 +273,7 @@ mod tests {
     #[test]
     fn the_typed_wire_writes_the_same_bytes_as_before() {
         let mut s = Sessions::new();
-        let empty = SavedSession { project: "/p".into(), saved_ms: 0, sessions: s.clone(), current: None };
+        let empty = SavedSession { project: "/p".into(), saved_ms: 0, sessions: s.clone(), current: None, mode: None };
         assert_eq!(render_full(&empty), render_through_value(&empty, None));
         s.set_session_id(ProviderId::Codex, "x\"y".into());
         s.set_session_id(ProviderId::Claude, "abc".into());
@@ -279,7 +283,7 @@ mod tests {
         s.record(rec(ProviderId::Grok, "", "", &[], true));
         s.set_name(Some("a name / with \\ slashes"));
         for current in [None, Some((ProviderId::Codex, "gpt \"5\"".to_string()))] {
-            let saved = SavedSession { project: "/work/ä\\b".into(), saved_ms: u64::MAX, sessions: s.clone(), current };
+            let saved = SavedSession { project: "/work/ä\\b".into(), saved_ms: u64::MAX, sessions: s.clone(), current, mode: None };
             assert_eq!(render_full(&saved), render_through_value(&saved, None));
             assert_eq!(render(&saved), render_through_value(&saved, Some(SAVED_REPLY_CHARS)));
         }

@@ -56,7 +56,7 @@ impl Profile {
         match self {
             Profile::Locked => "reads and plans, changes nothing",
             Profile::Careful => "asks before every edit and command",
-            Profile::Standard => "accepts edits, asks before commands",
+            Profile::Standard => "changes files freely, asks before some commands",
             Profile::Trusted => "accepts everything without asking",
         }
     }

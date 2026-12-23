@@ -230,7 +230,7 @@ mod tests {
         let mut sessions = Sessions::new();
         sessions.record(TurnRecord { prompt: prompt.into(), provider: ProviderId::Codex, model: "m".into(), reply: reply.into(), tools: vec![], ok: true, shown: Default::default() });
         let now = kael_shared::infrastructure::jsonl_log::now_ms();
-        let saved = SavedSession { project: session_file::project_key(&r.project), saved_ms: now, sessions, current: None };
+        let saved = SavedSession { project: session_file::project_key(&r.project), saved_ms: now, sessions, current: None, mode: None };
         let path = session_file::new_session_file(&r.state, &r.project, now + prompt.len() as u64);
         session_file::save(&r.state, &path, &saved, None).unwrap();
     }

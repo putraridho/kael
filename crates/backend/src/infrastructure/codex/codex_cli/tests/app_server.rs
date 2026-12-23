@@ -39,7 +39,7 @@ fn a_saved_thread_is_resumed_with_the_same_policy() {
 fn each_mode_sends_its_sandbox_and_approval_policy_and_never_less_sandbox() {
     use kael_approval::domain::mode::Mode;
     for (mode, sandbox, policy) in [
-        (Mode::Ask, "read-only", "on-request"),
+        (Mode::Ask, "workspace-write", "untrusted"),
         (Mode::Edit, "workspace-write", "on-request"),
         (Mode::Auto, "workspace-write", "on-request"),
         (Mode::Plan, "read-only", "never"),

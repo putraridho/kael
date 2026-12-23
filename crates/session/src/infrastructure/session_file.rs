@@ -304,7 +304,7 @@ mod tests {
         let mut sessions = Sessions::new();
         sessions.set_session_id(ProviderId::Claude, "s1".into());
         sessions.record(rec(ProviderId::Claude, "hi", "hello", &[], true));
-        SavedSession { project: project_key(dir), saved_ms, sessions, current: Some((ProviderId::Claude, "m1".into())) }
+        SavedSession { project: project_key(dir), saved_ms, sessions, current: Some((ProviderId::Claude, "m1".into())), mode: None }
     }
 
     fn store(state: &Path, dir: &Path, saved: &SavedSession) -> PathBuf {
@@ -482,7 +482,7 @@ mod tests {
         let mut typical = Sessions::new();
         typical.set_session_id(ProviderId::Claude, "sess-1".into());
         typical.record(rec(ProviderId::Claude, "add a retry", "done", &["Edit src/a.rs", "Bash cargo test"], true));
-        let typical = SavedSession { project: "/work/app".into(), saved_ms: NOW, sessions: typical, current: Some((ProviderId::Claude, "m1".into())) };
+        let typical = SavedSession { project: "/work/app".into(), saved_ms: NOW, sessions: typical, current: Some((ProviderId::Claude, "m1".into())), mode: None };
 
         let mut odd = Sessions::new();
         odd.set_name(Some("  the \"big\"\n refactor  "));
@@ -490,9 +490,9 @@ mod tests {
         odd.record(rec(ProviderId::Codex, "ask é ✓\ttab", &"x".repeat(SAVED_REPLY_CHARS + 10), &[], true));
         odd.record_failed(rec(ProviderId::Gemini, "again", "(no answer: login)", &["Read b.rs"], false));
         odd.record_interrupted("stop it", ProviderId::Claude, "m2", vec![]);
-        let odd = SavedSession { project: "/work/app \\ \"x\"".into(), saved_ms: NOW + 1, sessions: odd, current: None };
+        let odd = SavedSession { project: "/work/app \\ \"x\"".into(), saved_ms: NOW + 1, sessions: odd, current: None, mode: None };
 
-        let empty = SavedSession { project: "/work/empty".into(), saved_ms: 0, sessions: Sessions::new(), current: None };
+        let empty = SavedSession { project: "/work/empty".into(), saved_ms: 0, sessions: Sessions::new(), current: None, mode: None };
         let actual = format!(
             "## typical: one answered turn\n{}\n## unusual: named, cut reply, failed and interrupted turns, escapes\n{}\n## unusual: nothing yet\n{}\n",
             written("a.json", &typical),

@@ -9,6 +9,7 @@ use kael_backend::{
 };
 use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_approval::domain::plan_mode::plans_folder;
+use kael_orchestration::domain::leave::Leave;
 use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
 use kael_routing::domain::warm_cache as cache;
 use kael_approval::application::extension_hooks as hooks;
@@ -156,11 +157,13 @@ impl Engine {
         let mode = SharedMode::new(self.mode);
         let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
         let mut moved = false;
+        let (told, host) = (self.workers_mode_file(), self.host.clone());
         let runtime = &mut self.runtime;
         let (saved_rule, said_no);
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
-            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
+            let workers_wait = || told.as_ref().and_then(|file| host.read_text(file).ok()).is_some_and(|mode| Leave::of_mode(&mode) == Leave::Asks);
+            let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {

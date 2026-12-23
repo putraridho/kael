@@ -60,3 +60,42 @@ async fn show_diff_pages_the_whole_diff_and_a_skipped_page_does_not_count_as_see
     assert!(r.d.show_diff(&id, None, 999_999).await.unwrap_err().contains("past the end"));
     assert!(r.d.show_diff("w0-0", None, 0).await.unwrap_err().contains("unknown worker id"));
 }
+
+/// The delegator of a conversation whose person picked `mode` (`None`: Kael wrote none down).
+fn in_mode(r: Rig, mode: Option<&str>, name: &str) -> (Rig, PathBuf) {
+    let state = temp_dir(name);
+    let file = crate::domain::leave::mode_file(&state, "conv");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    if let Some(mode) = mode {
+        std::fs::write(&file, mode).unwrap();
+    }
+    let records = Arc::new(Store { dir: state.join("workers") });
+    (Rig { d: r.d.with_records(records).with_session(Some("conv".into())), ..r }, file)
+}
+
+#[tokio::test]
+async fn in_ask_mode_tested_work_waits_for_the_planner_to_ask_the_person() {
+    for (mode, merges) in [(Some("ask"), false), (Some("plan"), false), (Some("edit"), true), (Some("auto"), true), (None, false)] {
+        let (r, _) = in_mode(tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed).0, mode, "ask-mode");
+        let res = r.d.delegate(brief("add a retry")).await;
+        assert!(res.ok, "{:?}", res.error);
+        assert_eq!(r.wt.applied.lock().unwrap().len(), usize::from(merges), "{mode:?}");
+        if !merges {
+            assert_eq!(res.landing, Landing::Review(ReviewReason::AskMode), "{mode:?}");
+            assert!(!res.diff.is_empty(), "the planner reads it first");
+            r.d.merge(&res.worker_id, None).await.unwrap();
+            assert_eq!(r.wt.applied.lock().unwrap().len(), 1, "a yes merges it");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_mode_counts_when_the_work_lands_and_not_when_it_was_handed_out() {
+    let (r, file) = in_mode(rig(&[Claude], TaskType::Feature), Some("auto"), "mode-change");
+    let leave = r.d.leave_now();
+    assert_eq!(leave(), Leave::All);
+    std::fs::write(&file, "ask").unwrap();
+    assert_eq!(leave(), Leave::Asks);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(leave(), Leave::Asks, "Kael writes it before a planner starts, so its lack means another folder");
+}

@@ -13,6 +13,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
+    scenario!(a_reopened_conversation_goes_on_in_the_mode_it_was_left_in),
     scenario!(a_plan_is_written_by_hand_built_and_still_there_after_a_restart),
     scenario!(orchestrate_starts_on_and_it_and_provider_carry_over_to_the_next_session),
     scenario!(a_provider_turned_off_stays_off_in_the_next_session_until_turned_on),
@@ -326,7 +327,7 @@ fn wait_hint(p: &mut Pty, want: &str, timeout: f64) -> R<Option<String>> {
 fn the_permission_mode_carries_over_to_the_next_session(w: &World) -> R {
     let mut p = start(w, &[], "mode-1")?;
     if mode_hint(&p).as_deref() != Some("edit") {
-        fail!("a first session starts in edit mode:\n{}", p.tail());
+        fail!("someone who used Kael before and never picked a mode is in edit mode:\n{}", p.tail());
     }
     p.send("/mode auto\r")?;
     p.expect("mode: auto", 10, "/mode confirms")?;
@@ -360,6 +361,43 @@ fn the_permission_mode_carries_over_to_the_next_session(w: &World) -> R {
         fail!("the kept mode should be a private file at {saved}");
     }
     Ok(())
+}
+
+fn a_reopened_conversation_goes_on_in_the_mode_it_was_left_in(w: &World) -> R {
+    let mut p = start(w, &["--mode", "plan"], "left-in-plan")?;
+    p.send("hello there\r")?;
+    wait_prompt(&mut p, 25, "the prompt after a turn")?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = start(w, &[], "another")?;
+    q.send("/mode auto\r")?;
+    q.expect("mode: auto", 10, "/mode confirms")?;
+    quit_with_ctrl_d(&mut q)?;
+    drop(q);
+    let mut r = start(w, &["-c"], "back")?;
+    r.expect("back in plan mode", 10, "the reopened conversation says which mode it is in")?;
+    if wait_hint(&mut r, "plan", 10.0)?.as_deref() != Some("plan") {
+        fail!("the conversation was left in plan mode:\n{}", r.tail());
+    }
+    r.send("/new\r")?;
+    r.expect("back in auto mode", 10, "a new conversation does not go on in the reopened one's mode")?;
+    quit_with_ctrl_d(&mut r)?;
+    drop(r);
+    let mut s = start(w, &["-c", "--mode", "ask"], "back-by-flag")?;
+    if wait_hint(&mut s, "ask", 10.0)?.as_deref() != Some("ask") {
+        fail!("--mode wins over the mode of the conversation:\n{}", s.tail());
+    }
+    quit_with_ctrl_d(&mut s)?;
+    drop(s);
+    let mut u = start(w, &["-c"], "back-again")?;
+    u.expect("back in plan mode", 10, "opening it with --mode and doing nothing does not change its own mode")?;
+    quit_with_ctrl_d(&mut u)?;
+    drop(u);
+    let mut t = start(w, &[], "new-one")?;
+    if mode_hint(&t).as_deref() != Some("auto") {
+        fail!("a new conversation starts in the mode picked last, not in the reopened one's:\n{}", t.tail());
+    }
+    quit_with_ctrl_d(&mut t)
 }
 
 fn banner_routing(p: &Pty) -> &'static str {

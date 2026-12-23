@@ -53,12 +53,13 @@ pub struct Prompt {
 }
 
 /// The title of an approval question, the same on the full screen and in the console:
-/// `allow this command?` for a shell command, `allow Edit?` for another tool, and
+/// `allow this command?` for a shell command, `merge these changes?` for a worker's, `allow Edit?` for another tool, and
 /// `w1 · codex asks` when a worker (`id`, `provider`) is the one asking.
 pub fn approval_title(tool: &str, asker: Option<(&str, &str)>) -> String {
     match asker {
         Some((id, provider)) => format!("{id} · {provider} asks"),
         None if tool == "Bash" => "allow this command?".to_string(),
+        None if tool == "mcp__kael__merge" => "merge these changes?".to_string(),
         None => format!("allow {tool}?"),
     }
 }
