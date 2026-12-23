@@ -36,7 +36,7 @@ pub use kael_turn::domain::route_facts::RouteFacts;
 pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, build_desktop_engine_asking, catalog_models, model_context_window, provider_readiness, DesktopEngine, ProviderReadiness,
 };
-pub use kael_turn::infrastructure::chat_fork::fork_chat;
+pub use kael_turn::infrastructure::chat_fork::{fork_chat, ForkEnd};
 pub use kael_turn::infrastructure::desktop_history::{
     archived_page, chat_page, delete_chats, follow_session, leave_chat_in, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
     said_in, saved_conversation, saved_turns, saved_turns_from, search_page, ChatPage, NewestTurns, OlderTurns, Reach, Said,

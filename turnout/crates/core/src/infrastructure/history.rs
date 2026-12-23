@@ -8,7 +8,7 @@ use kael_embed as engine;
 /// The words of a search, to mark them in a text by the rule the store finds them by.
 pub use kael_embed::Sought;
 
-use crate::application::{BackTo, HistoryPort, OlderRead, Opened};
+use crate::application::{BackTo, ForkEnd, HistoryPort, OlderRead, Opened};
 use crate::domain::elsewhere::Place;
 use crate::domain::session::{Conversation, SessionMark, SessionRow, Spent};
 use crate::domain::palette::find::{Hit, Said};
@@ -142,8 +142,9 @@ impl HistoryPort for SavedSessions {
         engine::rename_chat(&path, name)
     }
 
-    fn fork(&self, key: &str, until_ms: Option<u64>) -> Result<String, String> {
-        engine::fork_chat(Path::new(key), until_ms).map(|copy| copy.path.display().to_string())
+    fn fork(&self, key: &str, end: ForkEnd) -> Result<String, String> {
+        let end = engine::ForkEnd { until_ms: end.until_ms, one_runs: end.one_runs };
+        engine::fork_chat(Path::new(key), end).map(|copy| copy.path.display().to_string())
     }
 
     fn delete(&self, keys: &[String]) -> Result<usize, String> {

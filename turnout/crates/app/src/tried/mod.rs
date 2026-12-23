@@ -26,7 +26,7 @@ use gpui::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 use turnout_core::application::{
-    BackTo, Command, EnginePort, HistoryPort, OlderRead, Opened, Update,
+    BackTo, Command, EnginePort, ForkEnd, HistoryPort, OlderRead, Opened, Update,
 };
 use turnout_core::domain::motion::Motion;
 use turnout_core::domain::session::{Conversation, Mode, SessionMark, SessionRow, Spent};
@@ -147,11 +147,11 @@ impl HistoryPort for Saved {
     }
 
     /// Under the chat's key and " (fork)".
-    fn fork(&self, key: &str, until_ms: Option<u64>) -> Result<String, String> {
+    fn fork(&self, key: &str, end: ForkEnd) -> Result<String, String> {
         let mut chats = self.chats();
         let from = chats.iter().find(|c| c.row.key == key);
         let mut copy = from.cloned().ok_or("no saved session has that key")?;
-        copy.turns.retain(|t| until_ms.is_none_or(|until| t.asked_ms < until));
+        copy.turns.retain(|t| end.until_ms.is_none_or(|until| t.asked_ms < until));
         copy.row.key = format!("{key} (fork)");
         copy.row.title.clone_from(&copy.row.key);
         copy.row.turns = copy.turns.len();

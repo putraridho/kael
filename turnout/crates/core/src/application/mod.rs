@@ -252,6 +252,15 @@ pub enum BackTo {
     Last(usize),
 }
 
+/// How far a copy of a chat goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ForkEnd {
+    /// Up to the first turn asked then or later, in ms since the epoch; to the last with `None`.
+    pub until_ms: Option<u64>,
+    /// A model works on a turn of the chat now, which is no part of the copy.
+    pub one_runs: bool,
+}
+
 /// The saved sessions, as the sessions list sees them.
 pub trait HistoryPort {
     /// The newest sessions of every folder, pinned first.
@@ -278,13 +287,12 @@ pub trait HistoryPort {
     /// Why it couldn't be named, in words.
     fn rename(&self, key: &str, name: &str) -> Result<(), String>;
 
-    /// Copies the session saved under `key` up to the first turn asked at `until_ms` or later (all
-    /// of it with `None`), and gives back the copy's key. What holds or runs the session goes on
-    /// with it.
+    /// Copies the session saved under `key` up to `end`, and gives back the copy's key. What holds
+    /// or runs the session goes on with it.
     ///
     /// # Errors
     /// Why there is no copy, in words.
-    fn fork(&self, key: &str, until_ms: Option<u64>) -> Result<String, String>;
+    fn fork(&self, key: &str, end: ForkEnd) -> Result<String, String>;
 
     /// Deletes the sessions saved under `keys`, all of them or none; how many there were. None
     /// goes while a turn runs in one of them elsewhere: that would save it again.

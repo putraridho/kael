@@ -3,9 +3,10 @@
 //! stays as it is, with whatever runs in it, and no file is touched.
 
 use gpui::{Context, Task};
+use turnout_core::application::{ForkEnd, Steer};
+use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::Session;
-use turnout_core::domain::transcript::shell_command;
-use turnout_core::infrastructure::engine::now_ms;
+use turnout_core::domain::transcript::{shell_command, Turn};
 
 use crate::window::{Workspace, COMPACTS};
 
@@ -16,21 +17,42 @@ pub(crate) struct Forking {
     _made: Task<()>,
 }
 
-/// From when on the turns of the chat are left out of a copy that ends with turn `index`: when
-/// the next one was asked. `None` in it copies all of them; `None` when it can't be told.
-fn until(session: &Session, index: usize) -> Option<Option<u64>> {
-    match session.turns.get(index + 1) {
-        None => Some(None),
-        Some(next) => (next.asked_ms > 0).then_some(Some(next.asked_ms)),
-    }
+/// Where a copy of the chat ends.
+struct Cut {
+    end: ForkEnd,
+    /// An answered turn is left out.
+    leaves_out: bool,
+    /// So is what `!commands` printed right before that: it goes with the next message.
+    printed: bool,
 }
 
-/// The same for a copy of all that is answered: a turn that still runs is no part of it.
-fn until_now(session: &Session) -> Option<u64> {
-    let asks_ai = |prompt: &str| shell_command(prompt).is_none() && prompt != COMPACTS;
-    let last = session.turns.last().filter(|t| t.running() && asks_ai(&t.prompt));
-    let there = session.elsewhere.turn.is_some().then(now_ms);
-    last.map(|t| t.asked_ms).or(there)
+/// Whether a turn is one that a model gets, and the store keeps.
+fn asks_ai(turn: &Turn) -> bool {
+    shell_command(&turn.prompt).is_none() && turn.prompt != COMPACTS
+}
+
+/// The end of a copy whose last turn is `index`; `None` when it isn't known when the next was
+/// asked. One that still runs is no part of any copy.
+fn cut_after(session: &Session, index: usize) -> Option<Cut> {
+    let after = || session.turns.numbered().filter(|(n, _)| *n > index).map(|(_, t)| t);
+    let printed = after().take_while(|t| !asks_ai(t)).any(|t| shell_command(&t.prompt).is_some());
+    let next = after().find(|t| asks_ai(t));
+    if next.is_some_and(|t| t.asked_ms == 0) {
+        return None;
+    }
+    let works = |t: &Turn| t.running() && t.route.is_some();
+    let end = ForkEnd {
+        until_ms: next.map(|t| t.asked_ms),
+        one_runs: next.map_or(session.elsewhere.turn.is_some(), works),
+    };
+    Some(Cut { end, leaves_out: next.is_some_and(|t| !t.running()), printed })
+}
+
+/// What the copy says of itself as it opens: which chat it is, and what is not in it.
+fn says(from: &str, cut: &Cut) -> String {
+    let part = if cut.leaves_out { " up to that answer" } else { "" };
+    let printed = if cut.printed { " What your !commands printed after that isn\u{2019}t in the copy." } else { "" };
+    format!("You\u{2019}re in a copy of \u{201c}{from}\u{201d}{part}. That chat stays as it was, in the list, and your files stay as they are now.{printed}")
 }
 
 impl Workspace {
@@ -39,53 +61,77 @@ impl Workspace {
     pub(crate) fn can_fork_at(&self, index: usize) -> bool {
         let turn = self.session.turns.get(index);
         self.session.key.is_some()
-            && turn.is_some_and(|t| t.prompt != COMPACTS && !t.answer.trim().is_empty())
-            && until(&self.session, index).is_some()
+            && turn.is_some_and(|t| asks_ai(t) && !t.answer.trim().is_empty())
+            && cut_after(&self.session, index).is_some()
     }
 
     /// Goes on in a copy of the chat that ends with turn `index`.
     pub(crate) fn fork_at(&mut self, index: usize, cx: &mut Context<Self>) {
-        let whole = self.session.turns.last_number() == Some(index);
-        if let Some(until) = until(&self.session, index).filter(|_| self.can_fork_at(index)) {
-            self.fork_chat(until, if whole { "" } else { " up to that answer" }, cx);
+        if let Some(cut) = cut_after(&self.session, index).filter(|_| self.can_fork_at(index)) {
+            self.fork_chat(cut, cx);
         }
     }
 
-    /// Goes on in a copy of the whole chat.
+    /// Goes on in a copy of the whole chat, but for a turn that still runs.
     pub(crate) fn fork_here(&mut self, cx: &mut Context<Self>) {
-        self.fork_chat(until_now(&self.session), "", cx);
+        let last = self.session.turns.numbered().rfind(|(_, t)| asks_ai(t) && !t.running());
+        let whole = Cut { end: ForkEnd::default(), leaves_out: false, printed: false };
+        let cut = last.and_then(|(index, _)| cut_after(&self.session, index)).unwrap_or(whole);
+        self.fork_chat(cut, cx);
     }
 
     /// Has the store copy the chat, then opens the copy with the choices made in this one.
-    fn fork_chat(&mut self, until_ms: Option<u64>, part: &'static str, cx: &mut Context<Self>) {
-        let Some(key) = self.session.key.clone().filter(|_| !self.chats.forking.as_ref().is_some_and(|f| f.opens.is_none())) else {
+    fn fork_chat(&mut self, cut: Cut, cx: &mut Context<Self>) {
+        let on_its_way = |f: &Forking| f.opens.is_none() || self.opening_key() == f.opens.as_ref().map(|(key, _)| key.as_str());
+        let Some(key) = self.session.key.clone().filter(|_| !self.chats.forking.as_ref().is_some_and(on_its_way)) else {
             return;
         };
         let (history, folder, steer) = (self.history.clone(), self.session.folder.clone(), self.steer());
-        let from = self.session.title.clone();
-        let made = cx.background_executor().spawn(async move { history.fork(&key, until_ms) });
+        let (from, here) = (self.session.title.clone(), self.chat_here());
+        let made = cx.background_executor().spawn(async move { history.fork(&key, cut.end) });
         let task = cx.spawn(async move |this, cx| {
             let made = made.await;
             let _ = this.update(cx, |this, cx| {
-                match made {
-                    Ok(copy) => {
-                        this.chats.choices.set(&copy, steer);
-                        let says = format!("You\u{2019}re in a copy of \u{201c}{from}\u{201d}{part}. That chat stays as it was, in the list, and your files stay as they are now.");
-                        if let Some(forking) = &mut this.chats.forking {
-                            forking.opens = Some((copy.clone(), says));
-                        }
-                        this.open(folder, Some(copy), cx);
-                        this.reload_saved(cx);
-                    }
-                    Err(why) => {
-                        this.chats.forking = None;
-                        this.notice = Some(format!("Couldn\u{2019}t fork the chat: {why}."));
-                    }
-                }
+                this.forked(made, here, steer, folder, says(&from, &cut), cx);
                 cx.notify();
             });
         });
         self.chats.forking = Some(Forking { opens: None, _made: task });
+    }
+
+    /// The copy of chat `from` is made, or can't be. It opens unless the person went on to
+    /// another chat meanwhile: then it waits in the list, and the first chat says so.
+    fn forked(
+        &mut self,
+        made: Result<String, String>,
+        from: ChatId,
+        steer: Steer,
+        folder: String,
+        says: String,
+        cx: &mut Context<Self>,
+    ) {
+        let copy = match made {
+            Ok(copy) => copy,
+            Err(why) => {
+                self.chats.forking = None;
+                let why = format!("Couldn\u{2019}t fork the chat: {why}.");
+                self.with_chat(from, cx, |this, _| this.notice = Some(why));
+                return;
+            }
+        };
+        self.chats.choices.set(&copy, steer);
+        if self.chat_here() == from {
+            if let Some(forking) = &mut self.chats.forking {
+                forking.opens = Some((copy.clone(), says));
+            }
+            self.open(folder, Some(copy), cx);
+        } else {
+            self.chats.forking = None;
+            self.with_chat(from, cx, |this, _| {
+                this.notice = Some("The copy of this chat is in the list.".into());
+            });
+        }
+        self.reload_saved(cx);
     }
 
     /// The chat saved under `key` is on screen now: when it is the copy just made, says so.

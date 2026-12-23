@@ -85,6 +85,61 @@ fn a_running_turn_goes_on_in_its_chat_and_is_no_part_of_the_copy() -> Result<()>
 }
 
 #[test]
+fn a_command_run_since_is_no_turn_and_the_copy_says_what_it_lacks() -> Result<()> {
+    let mut with = turns(3, "done");
+    with[2].prompt = "!ls".into();
+    let w = Tried::with(vec![chat("Port it", "/w/repo", 5, with)])?;
+    w.click(w.row("Port it")?);
+    for at in [None, Some(1)] {
+        w.click(w.row("Port it")?);
+        w.look(|w, _, cx| match at {
+            Some(at) => w.fork_at(at, cx),
+            None => w.fork_here(cx),
+        })?;
+        w.pass(200);
+        let said = notice(&w)?;
+        assert!(said.contains("What your !commands printed") && !said.contains("up to that"), "{said}");
+        w.saved.chats().pop();
+    }
+    Ok(())
+}
+
+#[test]
+fn a_copy_asked_for_in_a_chat_the_person_left_waits_in_the_list() -> Result<()> {
+    let w = Tried::with(vec![one().remove(0), chat("Other", "/w/repo", 9, turns(1, "done"))])?;
+    for gone in [false, true] {
+        w.click(w.row("Port it")?);
+        if gone {
+            w.saved.chats().retain(|c| c.row.key != "Port it");
+        }
+        w.look(|w, _, cx| {
+            w.fork_here(cx);
+            w.open("/w/repo".into(), Some("Other".into()), cx);
+        })?;
+        w.pass(200);
+        assert_eq!((w.on_screen()?.as_str(), notice(&w)?.as_str()), ("Other", ""));
+        w.look(|w, _, cx| w.open("/w/repo".into(), Some("Port it".into()), cx))?;
+        w.settle();
+        let said = if gone { "Couldn\u{2019}t fork the chat: no saved session has that key." } else { "The copy of this chat is in the list." };
+        assert_eq!(notice(&w)?, said);
+    }
+    Ok(())
+}
+
+#[test]
+fn pressing_twice_makes_one_copy() -> Result<()> {
+    let w = Tried::with(one())?;
+    w.click(w.row("Port it")?);
+    w.look(|w, _, cx| {
+        w.fork_here(cx);
+        w.fork_here(cx);
+    })?;
+    w.pass(200);
+    assert_eq!(w.saved.chats().len(), 2);
+    Ok(())
+}
+
+#[test]
 fn what_cannot_be_copied_is_not_offered_or_says_why() -> Result<()> {
     let w = Tried::with(one())?;
     assert!(!w.look(|w, _, _| w.can_fork_at(0))?, "a new chat");

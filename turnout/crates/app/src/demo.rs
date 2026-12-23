@@ -66,7 +66,7 @@ impl HistoryPort for Saved {
         Ok(())
     }
 
-    fn fork(&self, _: &str, _: Option<u64>) -> Result<String, String> {
+    fn fork(&self, _: &str, _: turnout_core::application::ForkEnd) -> Result<String, String> {
         Err("the demo saves nothing".into())
     }
 

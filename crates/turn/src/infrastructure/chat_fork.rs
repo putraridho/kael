@@ -16,18 +16,26 @@ use kael_session::infrastructure::session_file;
 
 use super::desktop_history::{saved_chat_in, SavedChat};
 
-/// Copies the session saved under `key` in the default state folder, up to the first turn asked
-/// at `until_ms` or later (all of it with `None`). That turn may still run, and not be saved yet.
-/// Returned: the copy, a session of its own.
-pub fn fork_chat(key: &Path, until_ms: Option<u64>) -> Result<SavedChat, String> {
+/// How far a copy goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ForkEnd {
+    /// Up to the first turn asked then or later, in ms since the epoch; to the last with `None`.
+    pub until_ms: Option<u64>,
+    /// A model works on a turn that isn't saved yet: the plan may have changed in it.
+    pub one_runs: bool,
+}
+
+/// Copies the session saved under `key` in the default state folder up to `end`. Returned: the
+/// copy, a session of its own.
+pub fn fork_chat(key: &Path, end: ForkEnd) -> Result<SavedChat, String> {
     let state = kael_shared::infrastructure::jsonl_log::state_dir().ok_or("there is no state folder")?;
-    fork_chat_in(&state, key, until_ms)
+    fork_chat_in(&state, key, end)
 }
 
 /// [`fork_chat`] for `state_dir`.
-pub fn fork_chat_in(state_dir: &Path, key: &Path, until_ms: Option<u64>) -> Result<SavedChat, String> {
+pub fn fork_chat_in(state_dir: &Path, key: &Path, end: ForkEnd) -> Result<SavedChat, String> {
     let from = session_file::load_moved(key).map_err(|e| e.to_string())?;
-    let keep = turns_before(&from.sessions, until_ms);
+    let keep = turns_before(&from.sessions, end.until_ms);
     if keep == 0 {
         return Err("no turn of it is saved up to there".into());
     }
@@ -42,7 +50,7 @@ pub fn fork_chat_in(state_dir: &Path, key: &Path, until_ms: Option<u64>) -> Resu
     let at = session_file::save(state_dir, &session_file::new_session_file(state_dir, &project, now), &copy, None).map_err(|e| e.to_string())?;
     if let Some(plans) = super::plan_tool::saved_plans(state_dir) {
         let (from_key, copy_key) = (conversation(&from.sessions, key), conversation(&copy.sessions, &at.key));
-        if let Some(plan) = plan_there(&plans, &from_key, from.sessions.log().get(keep..).unwrap_or_default(), until_ms.is_some()) {
+        if let Some(plan) = plan_there(&plans, &from_key, from.sessions.log().get(keep..).unwrap_or_default(), end.one_runs) {
             let _ = plans.change(&copy_key, &mut |new| new.clone_from(&plan));
         }
         let last_ms = copy.sessions.log().iter().map(|r| r.shown.asked_ms).max().unwrap_or(0);
