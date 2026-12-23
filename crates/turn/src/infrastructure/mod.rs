@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod plan_steps;
+pub mod plan_tool;
 pub mod privacy_audit;
 pub mod git_status;
 pub mod inflight;
