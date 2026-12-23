@@ -102,7 +102,7 @@ fn enters_subfolder(segment: &[Word]) -> bool {
 
 /// One simple command that only filters what it is given: `sort` without a flag that names an
 /// output file, runs a program or picks a temporary folder, or `uniq` with at most one
-/// positional word (a second one is the file it writes).
+/// positional word (a second one is the file it writes, and a wildcard may stand for two).
 fn filters_only(segment: &[Word]) -> bool {
     let Some((program, args)) = segment.split_first() else { return false };
     if program.quoted {
@@ -111,7 +111,8 @@ fn filters_only(segment: &[Word]) -> bool {
     let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
     match program.text.as_str() {
         "sort" => !args.iter().any(|arg| sort_writes_or_runs(arg)),
-        "uniq" => args.iter().filter(|arg| !arg.starts_with('-')).count() <= 1,
+        "printf" => !args.iter().any(|arg| arg.contains(['$', '`'])) && !args.first().is_some_and(|arg| arg.starts_with('-')),
+        "uniq" => args.iter().filter(|arg| !arg.starts_with('-') || **arg == "-").count() <= 1 && !segment.iter().any(|word| !word.quoted && word.text.contains(['*', '?', '['])),
         _ => false,
     }
 }

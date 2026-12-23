@@ -2,7 +2,7 @@
 
 use super::ClaudeBackend;
 use crate::infrastructure::image_file::{inline_images, MediaType};
-use crate::{ProviderId, TurnRequest};
+use crate::{Backend, ProviderId, TurnRequest};
 
 /// One line of stream-json input: the user's message.
 #[derive(serde::Serialize)]
@@ -69,7 +69,7 @@ impl ClaudeBackend {
     /// Stream-json input is one JSON message per line, not the bare prompt.
     pub(super) fn stdin_message(&self, req: &TurnRequest) -> Option<String> {
         let blocks_wanted = sends_image_blocks(self.provider, req);
-        if !self.interactive && !self.steering && !blocks_wanted {
+        if !self.asks_host(req.mode) && !self.steering && !blocks_wanted {
             return Some(crate::prompt_with_images(req));
         }
         let (mut blocks, prompt) = if blocks_wanted { image_content(req) } else { (Vec::new(), crate::prompt_with_images(req)) };

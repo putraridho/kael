@@ -77,6 +77,45 @@ async fn dropping_the_turn_kills_the_cli_and_its_children() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Run `script` until it wrote its pid to the file it is given, then drop the turn.
+#[cfg(unix)]
+async fn drop_once_started(dir: &Path, script: impl Fn(&Path) -> String) -> i32 {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid_file = dir.join("cli.pid");
+    let (backend, request) = (Owned(script(&pid_file)), req());
+    let mut on_event = |_: &Event| {};
+    tokio::select! {
+        _ = run_turn(&backend, &request, Duration::from_secs(60), &mut on_event) => panic!("the turn cannot end by itself"),
+        pid = read_pid(&pid_file) => pid,
+    }
+}
+
+/// Claude Code runs a command in a session of its own, which only it can end: it has to be asked.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropped_turn_lets_the_cli_end_its_own_command_first() {
+    let dir = scratch_dir("group-asked");
+    let tidied = dir.join("tidied");
+    let cli = drop_once_started(&dir, |pid| {
+        format!("trap 'sleep 0.3; echo yes > {t}; exit 143' TERM; echo $$ > {p}; while :; do sleep 0.05; done", t = tidied.display(), p = pid.display())
+    }).await;
+    crate::stops_ended().await;
+    assert!(!alive(cli), "the wait lasts until the CLI has ended");
+    assert_eq!(std::fs::read_to_string(&tidied).unwrap_or_default().trim(), "yes", "it had the time to tidy up");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cli_that_ignores_the_request_to_end_is_killed() {
+    let dir = scratch_dir("group-ignores");
+    let cli = drop_once_started(&dir, |pid| format!("trap '' TERM; echo $$ > {}; while :; do sleep 0.05; done", pid.display())).await;
+    assert!(alive(cli), "it is asked first");
+    crate::stops_ended().await;
+    assert!(!alive(cli));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stalled_cli_takes_its_children_with_it() {

@@ -40,10 +40,11 @@ pub(super) const TOO_BROAD: &[&str] = &[
 /// the three things a rule must not allow: running another command, writing a file the
 /// command line names (`sort -o`, `tree -o`, `uniq in out`, `tee`), and sending data out.
 /// Left out for that reason: `sort -o`, `uniq in out`, `tree -o`, `file -C`, `date -s`,
-/// `hostname name`, `less` and `bat` (a pager runs commands), `cp`, `mv`, `ln`. `jq` is kept: it
-/// cannot write a file or run anything.
+/// `hostname name`, `less` and `bat` (a pager runs commands), `cp`, `mv`, `ln`. `printf` too:
+/// bash runs a `$(…)` in the variable name of `printf -v`. `jq` is kept: it cannot write a file or run
+/// anything.
 pub(super) const READ_ONLY: &[&str] = &[
-    "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "kael-grep", "jev-grep", "wc", "pwd", "echo", "printf", "stat", "du", "df", "which", "whoami", "id",
+    "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "kael-grep", "jev-grep", "wc", "pwd", "echo", "stat", "du", "df", "which", "whoami", "id",
     "uname", "basename", "dirname", "realpath", "readlink", "diff", "cmp", "cut", "tr", "nl", "md5sum", "sha1sum", "sha256sum",
     "sha512sum", "b3sum", "true", "false", "sleep", "jq",
     "mkdir", "touch",

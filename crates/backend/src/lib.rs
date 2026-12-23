@@ -28,6 +28,7 @@ pub use domain::turn_outcome::TurnOutcome;
 pub use domain::turn_request::*;
 pub use infrastructure::process::child::{run_turn, run_turn_steered, run_turn_with};
 pub use infrastructure::process::idle_watchdog::{idle_timeout, idle_timeout_from_env};
+pub use infrastructure::process::process_group::{end_all, stops_ended, wait_until_stops_ended};
 pub use infrastructure::process::prompt_files::{prompt_arg, prompt_arg_in, PromptFiles};
 #[cfg(all(any(test, feature = "testing"), unix))]
 pub use infrastructure::process::process_group::process_alive;

@@ -21,6 +21,8 @@ pub trait RememberedRules: Send + Sync {
     /// The extra folders the person added to this project (`/add-dir`), the one list every
     /// provider's turn is given.
     fn extra_directories(&self, project: &Path) -> Vec<std::path::PathBuf>;
+    /// Claude Code's `plansDirectory` setting, from the files it reads as the person's own.
+    fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String>;
 }
 
 /// What `/permissions` edits and lists in the project's local settings.

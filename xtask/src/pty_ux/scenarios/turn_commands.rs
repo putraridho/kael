@@ -6,6 +6,8 @@ use crate::pty_ux::Fail;
 pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(another_model_takes_the_running_answer_over_at_once),
     scenario!(plan_mode_reaches_the_running_answer_and_auto_answers_its_questions),
+    scenario!(a_stopped_turn_takes_its_command_with_it),
+    scenario!(plan_mode_refuses_a_change_without_asking),
     scenario!(the_diff_shows_what_the_running_turn_changed_so_far),
     scenario!(a_new_conversation_stops_the_turn_and_starts_at_once),
     scenario!(a_new_conversation_drops_the_message_a_compaction_ran_before),
@@ -81,6 +83,33 @@ fn plan_mode_reaches_the_running_answer_and_auto_answers_its_questions(w: &World
         fail!("claude should have been started in plan mode:\n{args}");
     }
     wait_prompt(&mut p, 10, "the prompt")?;
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_stopped_turn_takes_its_command_with_it(w: &World) -> R {
+    let mut p = Pty::new(w, &["--model", "claude", "--mode", "auto", &w.repo], "stop-command")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("owncommand please\r")?;
+    p.expect("late.txt", 15, "the command at work")?;
+    p.settle(0.5)?;
+    p.send("\x1b")?;
+    p.expect("Stopped after", 10, "the end of the turn")?;
+    p.settle(2.5)?;
+    if std::path::Path::new(&path_in(&w.repo, "late.txt")).exists() {
+        fail!("the command went on after the turn was stopped:\n{}", p.screen_tail());
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn plan_mode_refuses_a_change_without_asking(w: &World) -> R {
+    let mut p = Pty::new(w, &["--model", "claude", "--mode", "plan", &w.repo], "plan-refuses")?;
+    prompt_ready(&mut p, 15)?;
+    p.send("approve this please\r")?;
+    p.expect("not run: plan mode changes nothing", 15, "what became of the call")?;
+    p.expect("FAKE DENIED", 10, "the answer")?;
+    if p.printed().contains("ALLOW THIS COMMAND") {
+        fail!("plan mode should not ask:\n{}", p.screen_tail());
+    }
     quit_with_ctrl_d(&mut p)
 }
 

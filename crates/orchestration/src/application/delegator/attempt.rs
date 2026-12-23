@@ -182,6 +182,9 @@ impl Delegator {
                     }
                 }
             };
+            if matches!(leg, Leg::Stop | Leg::Restart(_)) {
+                backend::stops_ended().await;
+            }
             if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
                 pilot.clear_question(id);
             }

@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use kael_approval::application::extension_hooks::trust::project_settings_trusted;
 use kael_approval::domain::mode::Mode;
 use kael_approval::domain::permission_rule;
+use kael_approval::domain::plan_mode::{self, InPlan};
 use kael_approval::domain::worker_command::worker_may_run;
+use kael_approval::infrastructure::claude_settings_file;
 use kael_backend::{Approver, Decision, PermissionRequest, ProviderId, TurnRequest, NO_ONE_TO_ASK};
 use kael_orchestration::application::ports::{Screen, WorkerPolicy};
 use crate::application::guards::Guards;
@@ -58,32 +60,44 @@ impl WorkerPolicy for GuardedWorkers {
 
     fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn Approver> {
         let allowed_tools = permission_rule::split_rules(&kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
-        Arc::new(WorkerApprover { allowed_tools, read_only, dir: dir.to_path_buf() })
+        let home = std::env::var("HOME").ok();
+        let setting = claude_settings_file::plans_directory(&kael_shared::infrastructure::system_host::SystemHost, dir, home.as_deref().map(Path::new));
+        let plans = plan_mode::plans_folder(setting.as_deref(), dir, kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), home);
+        Arc::new(WorkerApprover { allowed_tools, read_only, dir: dir.to_path_buf(), plans })
     }
 }
 
 /// Answers a worker's tool calls with nobody to ask (a CLI that asks Kael: Gemini on
-/// Antigravity, Grok over ACP; Claude Code and Codex decide inside their own CLI). Allowed:
+/// Antigravity, Grok over ACP, and Claude Code for a read-only piece; Codex, and Claude Code for
+/// an editing one, decide inside their own CLI). Allowed:
 /// what `CODE_ALLOWED_TOOLS` allows, as Claude Code workers are told with `--allowedTools`
-/// (not in plan mode, as in the planner's own turns); a shell command [`worker_may_run`] judges
-/// safe in the worker's own folder; and for an editing worker an `Edit` of a file inside its
-/// folder (Grok has no accept-edits mode, so it asks about every edit). Everything else is
-/// denied as having nobody to ask, so the failure still names `CODE_ALLOWED_TOOLS`.
+/// (not in plan mode, as in the planner's own turns); for an editing worker a shell command
+/// [`worker_may_run`] judges safe in its own folder, for a read-only one what plan mode lets through; and for an editing worker an `Edit` of a file inside its
+/// folder (Grok has no accept-edits mode, so it asks about every edit). A read-only worker also
+/// writes the plan Claude Code keeps for itself, and is told that nothing may be changed when it
+/// tries to. Everything else is denied as having nobody to ask, so the failure still names
+/// `CODE_ALLOWED_TOOLS`.
 pub struct WorkerApprover {
     pub allowed_tools: Vec<String>,
     pub read_only: bool,
     /// The worker's own folder: its git worktree.
     pub dir: PathBuf,
+    /// Where Claude Code writes its plans.
+    pub plans: Option<PathBuf>,
 }
 
 impl WorkerApprover {
     pub fn decision(&self, req: &PermissionRequest) -> Decision {
         let command = req.input.str_field("command");
         let by_setting = !self.read_only && permission_rule::allowed_by(&self.allowed_tools, &req.tool, command);
-        let safe_here = req.tool == "Bash" && req.blocked_path.is_none() && command.is_some_and(worker_may_run);
+        let safe_here = !self.read_only && req.tool == "Bash" && req.blocked_path.is_none() && command.is_some_and(worker_may_run);
         let edit_here = !self.read_only && req.tool == "Edit" && req.input.str_field("file_path").is_some_and(|f| self.inside(f));
-        if by_setting || safe_here || edit_here {
+        let in_plan = self.read_only.then(|| plan_mode::in_plan(&req.tool, command, req.input.str_field("file_path"), &self.dir, self.plans.as_deref()));
+        let reads_here = in_plan == Some(InPlan::Allow) && req.blocked_path.as_ref().is_none_or(|p| Path::new(p).starts_with(&self.dir));
+        if by_setting || safe_here || edit_here || reads_here {
             Decision::Allow
+        } else if in_plan == Some(InPlan::Refuse) || (self.read_only && req.tool == plan_mode::SHOWS_THE_PLAN) {
+            Decision::Deny { reason: plan_mode::REFUSED_WORKER.to_string() }
         } else {
             Decision::Deny { reason: NO_ONE_TO_ASK.to_string() }
         }
@@ -147,7 +161,7 @@ mod tests {
     }
 
     fn worker(allowed: &[&str], read_only: bool) -> WorkerApprover {
-        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1") }
+        WorkerApprover { allowed_tools: allowed.iter().map(|s| s.to_string()).collect(), read_only, dir: PathBuf::from("/state/worktrees/w1"), plans: Some("/home/u/.claude/plans".into()) }
     }
 
     fn edit(file: &str) -> PermissionRequest {
@@ -185,9 +199,13 @@ mod tests {
         let w = worker(&[], true);
         assert_eq!(w.decision(&bash("git diff")), Decision::Allow);
         assert_eq!(w.decision(&bash("grep -rn foo src")), Decision::Allow);
-        for denied in ["rm -rf src", "cat ~/.ssh/id_rsa", "git commit -m x", "python3 x.py"] {
-            assert_eq!(w.decision(&bash(denied)), Decision::Deny { reason: NO_ONE_TO_ASK.into() }, "{denied}");
+        for changes in ["rm -rf src", "git commit -m x", "python3 x.py"] {
+            assert_eq!(w.decision(&bash(changes)), Decision::Deny { reason: plan_mode::REFUSED_WORKER.into() }, "{changes}");
+            assert_eq!(worker(&[], false).decision(&bash(changes)), Decision::Deny { reason: NO_ONE_TO_ASK.into() }, "{changes}");
         }
+        assert_eq!(w.decision(&bash("cat ~/.ssh/id_rsa")), Decision::Deny { reason: NO_ONE_TO_ASK.into() });
+        assert_eq!(w.decision(&bash("cat /state/worktrees/w1/a.rs")), Decision::Allow, "its own folder in full");
+        assert_eq!(w.decision(&edit("/home/u/.claude/plans/look.md")), Decision::Allow, "the plan the CLI keeps for itself");
     }
 
     #[test]

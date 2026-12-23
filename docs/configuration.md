@@ -151,6 +151,12 @@ A session starts in `edit` mode: edits go ahead and commands ask, so use Kael in
 repository. `/mode` or Shift-Tab changes it (`ask`, `edit`, `plan`, `auto`) and is kept; `--mode`
 sets it for one session.
 
+In `plan` mode nothing is changed. Reading the project goes ahead, reading outside it or on the web
+asks, and everything else is refused without asking: edits, shell commands that do more than read,
+and every tool of an MCP server, since Kael can't tell which of them only read. Rules you saved
+earlier, `CODE_ALLOWED_TOOLS` and your Claude Code `allow` rules don't change that. To have a plan
+carried out, leave the mode first.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `CODE_ALLOWED_TOOLS` | unset | Extra tools Claude may use without asking, for example `"Bash(cargo test) Bash(git status)"`. |

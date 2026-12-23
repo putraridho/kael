@@ -56,7 +56,8 @@ impl Inner {
             Event::ToolResult { ok, text, exit } => {
                 self.discard_preview();
                 let tool = self.tools_waiting.pop_front().unwrap_or_default();
-                let rows: Vec<String> = [uifmt::tool_result_row(&tool, *ok, text, style, width), uifmt::tool_output_fold(&tool, *ok, text, style, width)].into_iter().flatten().collect();
+                let said = text.contains(kael_approval::domain::plan_mode::REFUSED);
+                let rows: Vec<String> = [uifmt::tool_result_row(&tool, *ok, text, style, width), uifmt::tool_output_fold(&tool, *ok, text, style, width)].into_iter().flatten().filter(|_| !said).collect();
                 let ok = *ok && exit.is_none_or(|c| c == 0);
                 let project = self.cfg.project.clone();
                 match self.run.iter_mut().find(|h| !h.resolved && h.tool == tool) {

@@ -82,8 +82,8 @@ pub fn exit_code_for_signal(signal: i32) -> i32 {
 
 /// Put the terminal back and end the process when it is told to stop from outside: SIGTERM
 /// (`kill`, a closing tmux pane's cleanup), SIGHUP (the terminal window or ssh connection
-/// went away). Without this the default action ends the process at once and leaves raw mode,
-/// bracketed paste and a hidden cursor behind in the user's shell. Ctrl-C is not handled
+/// went away). Without this the default action ends the process at once, leaves raw mode,
+/// bracketed paste and a hidden cursor behind in the user's shell, and leaves the running CLI at work. Ctrl-C is not handled
 /// here: it belongs to the turn. Call once, inside the runtime.
 #[cfg(unix)]
 pub fn restore_on_termination() {
@@ -93,6 +93,7 @@ pub fn restore_on_termination() {
         tokio::spawn(async move {
             if stream.recv().await.is_some() {
                 restore();
+                kael_backend::end_all();
                 std::process::exit(exit_code_for_signal(number));
             }
         });
@@ -110,6 +111,7 @@ pub fn restore_on_termination() {
                 tokio::spawn(async move {
                     if stream.recv().await.is_some() {
                         restore();
+                        kael_backend::end_all();
                         std::process::exit(1);
                     }
                 });

@@ -10,6 +10,7 @@ use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_approval::domain::always_plan;
 use kael_approval::domain::permission_request;
+use kael_approval::domain::plan_mode::{self, InPlan};
 use kael_approval::domain::project_rename;
 use kael_approval::domain::permission_rule;
 use kael_approval::domain::grantable::Places;
@@ -42,6 +43,8 @@ pub(super) struct EngineApprover<'a> {
     pub(super) rules: &'a dyn kael_approval::application::ports::RememberedRules,
     /// The project, home and temp folders and the disk they are on, for judging grants.
     pub(super) places: Places,
+    /// Where Claude Code writes a plan before it shows it: the one thing Plan mode lets it write.
+    pub(super) plans: Option<std::path::PathBuf>,
     /// Set once an "always" answer saved its rule: the settings file is then Kael's own
     /// write, not the turn's change.
     pub(super) saved_rule: std::sync::atomic::AtomicBool,
@@ -73,6 +76,18 @@ impl EngineApprover<'_> {
             }
         }
         let places = &self.places;
+        if self.mode.get() == Mode::Plan {
+            let field = |name| req.input.str_field(name);
+            match plan_mode::in_plan(&req.tool, field("command"), field("file_path"), &places.project, self.plans.as_deref()) {
+                InPlan::Allow if req.blocked_path.as_ref().is_none_or(|p| Path::new(p).starts_with(&places.project)) || req.tool != "Bash" => return Decision::Allow,
+                InPlan::Allow | InPlan::Ask => {}
+                InPlan::Refuse => {
+                    self.said_no.store(true, std::sync::atomic::Ordering::SeqCst);
+                    lock_ui(self.ui).event(&Event::Hint(plan_mode::REFUSED_NOTE.to_string()));
+                    return Decision::Deny { reason: plan_mode::REFUSED.to_string() };
+                }
+            }
+        }
         if self.rules.remembered(&req.tool, &req.input, req.blocked_path.as_deref(), places).is_some() {
             lock_ui(self.ui).event(&Event::Hint(permission_request::remembered_allowed(&req.summary)));
             return Decision::Allow;
@@ -102,7 +117,8 @@ impl EngineApprover<'_> {
         };
         if let Some(Decision::Deny { reason }) = &asked {
             if reason == backend::NO_ONE_TO_ASK {
-                lock_ui(self.ui).event(&Event::Hint(permission_request::denied_without_asking(&req.tool)));
+                let hint = if self.mode.get() == Mode::Plan { plan_mode::DENIED_UNASKED.to_string() } else { permission_request::denied_without_asking(&req.tool) };
+                lock_ui(self.ui).event(&Event::Hint(hint));
                 return Decision::Deny { reason: reason.clone() };
             }
         }
