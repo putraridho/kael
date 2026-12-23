@@ -8,7 +8,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Manual runs (Actions → ci → Run workflow) also run the Windows unit tests.
+  # Manual runs (Actions → ci → Run workflow) also lint the macOS and Windows builds and run the
+  # Windows unit tests: use one for a branch that changes code only those platforms compile.
   workflow_dispatch:
 
 permissions:
@@ -78,6 +79,15 @@ jobs:
         run: scripts/check.sh
         env:
           JEV_CHECK_STEPS: scripts
+      - name: The PowerShell scripts parse
+        if: steps.scope.outputs.run == '1'
+        shell: pwsh
+        run: |
+          foreach ($f in 'scripts/kael-claude.ps1', 'scripts/install-release.ps1', 'scripts/package-msi.ps1') {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $errors | ForEach-Object { Write-Error "${f}: $_" }; exit 1 }
+          }
 
   # The gate (scripts/check.sh) spread over parallel jobs, one step each (JEV_CHECK_STEPS). On a
   # pull request each step still skips what the branch did not touch (JEV_CHECK_SCOPE=ci).
@@ -120,12 +130,13 @@ jobs:
       - run: scripts/check.sh
 
   macos:
-    # Cross-check Apple Silicon on the same Intel runner image as release.yml so this
-    # compile-only job doesn't depend on the Apple Silicon runner queue.
-    # Keep the check name used by the main branch ruleset.
+    # Manual runs only: a pull request or a push never waits for a macOS or Windows build. The
+    # release builds and lints both and publishes nothing if either fails (release.yml).
+    # Keep the check name while main's ruleset lists it: GitHub counts a skipped job as passed,
+    # and a job that is gone would leave every pull request waiting for it.
     name: build and check (macos-latest)
     needs: scope
-    if: needs.scope.outputs.full == '1'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -135,15 +146,14 @@ jobs:
           components: clippy
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
 
   windows:
-    # Releases ship 64-bit and 32-bit Windows builds; both must compile cleanly.
+    # Releases ship 64-bit and 32-bit Windows builds; both must compile cleanly. Manual runs only,
+    # like macos above.
     name: build and check (windows ${{ matrix.target }})
     needs: scope
-    if: needs.scope.outputs.full == '1'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -159,17 +169,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
-      - name: The PowerShell scripts parse
-        if: matrix.target == 'x86_64-pc-windows-msvc'
-        shell: pwsh
+
+  ready:
+    # One check that stands for every job a pull request runs, for main's ruleset to require. A
+    # matrix job that is skipped reports under its unexpanded name, so the ruleset cannot require
+    # the engine jobs by name. always(): without it a failure above would skip this job, and
+    # GitHub counts a skipped job as passed.
+    name: ready to merge
+    needs: [scope, engine, pty]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every job passed or had nothing to check
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          foreach ($f in 'scripts/kael-claude.ps1', 'scripts/install-release.ps1', 'scripts/package-msi.ps1') {
-            $errors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
-            if ($errors) { $errors | ForEach-Object { Write-Error "${f}: $_" }; exit 1 }
-          }
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          # Skipped is fine for the jobs scope decides on, never for scope itself.
+          test "$SCOPE" = success
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
 
   windows-tests:
     # Advisory: the unit tests were written on Unix and some still run `sh`. A failure here is

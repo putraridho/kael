@@ -31,6 +31,7 @@ not-yet-asserted proof).
 | `/clear` | Clear the screen, new session | `clear_starts_a_new_session_without_the_old_title` |
 | `/rename` | Name this session | `rename_names_the_session_in_the_header_and_in_resume` |
 | `/resume` | Resume a session | `continue_resumes_the_saved_session` |
+| `/fork` | Go on in a copy of this chat | `fork_goes_on_in_a_copy_and_resume_brings_the_first_chat_back` |
 | `/sessions` | Saved sessions of every project | `sessions_lists_the_saved_session_with_its_turns` |
 | `/project` | Project map, checks and notes | `project_reports_the_folder_it_has_no_checks_for_and_keeps_a_note` |
 | `/edit` | Write the message in your editor | `edit_sends_what_the_editor_wrote` |

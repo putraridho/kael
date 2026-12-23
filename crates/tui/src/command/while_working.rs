@@ -3,7 +3,7 @@
 //! does. Every other command runs at once: the session is busy with the turn, so a copy of it
 //! runs the command ([`crate::repl::session::Repl::beside`]), and what the command set reaches
 //! the turn. What would pull the conversation or the files from under the turn stops it first:
-//! `/new` and `/clear` at once, `/resume`, `/undo`, `/rewind` and `/diff --review` once the copy
+//! `/new` and `/clear` at once, `/resume`, `/fork`, `/undo`, `/rewind` and `/diff --review` once the copy
 //! found what they are to work on.
 
 use crate::command::Command;
@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn views_and_settings_run_at_once_and_only_settings_leave_a_mark() {
-        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/memory", "/mcp", "/update"] {
+        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/fork", "/fork 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/memory", "/mcp", "/update"] {
             assert_eq!(typed(line), WhileWorking::Now, "{line}");
         }
         for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
