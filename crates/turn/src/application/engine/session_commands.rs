@@ -123,7 +123,7 @@ impl Engine {
     /// twice.
     pub(super) fn save_before_fork(&mut self) -> std::io::Result<()> {
         let theirs = self.session_file.as_deref().and_then(|file| self.session_store.revision(file));
-        if !theirs.zip(self.session_rev).is_some_and(|(theirs, mine)| theirs > mine) {
+        if theirs.zip(self.session_rev).is_none_or(|(theirs, mine)| theirs <= mine) {
             return self.save_now();
         }
         if self.saves_mode && !self.only_opened && self.saved_mode != Some(self.persons_mode()) {
