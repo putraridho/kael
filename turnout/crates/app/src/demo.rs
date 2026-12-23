@@ -398,6 +398,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                     always: Some("cargo test".into()),
                     no_always: None,
                     shown_ms: shown,
+                    ..Approval::default()
                 }),
                 cx,
             );

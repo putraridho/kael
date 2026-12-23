@@ -92,6 +92,8 @@ pub struct State {
     pub archived: bool,
     /// The mode the next turn works in.
     pub mode: Mode,
+    /// The most its project allows, when it has a limit.
+    pub limit: Option<Mode>,
     /// How full it is is known.
     pub measured: bool,
     /// A turn was counted.
@@ -144,6 +146,7 @@ pub fn unavailable(action: Action, now: &State) -> Option<&'static str> {
         Action::Stop if now.runs_elsewhere => "Stop it where it runs.",
         Action::Stop if !now.busy => "No turn is running.",
         Action::Mode(mode) if now.mode == mode => "That mode is on.",
+        Action::Mode(mode) if now.limit.is_some_and(|most| mode.leave() > most.leave()) => "This project's team.json doesn't allow that mode.",
         Action::Archived if !now.any_archived => "No chat is archived.",
         Action::LargerText if now.largest => "The text is at its largest.",
         Action::SmallerText if now.smallest => "The text is at its smallest.",
@@ -179,20 +182,10 @@ pub fn offered(now: &State) -> Vec<Entry> {
     can.map(|e| Entry {
         label: e.label_now(now),
         hint: hint(e),
-        careful: e.careful || matches!(e.action, Action::Mode(m) if leave(m) > leave(now.mode)),
+        careful: e.careful || matches!(e.action, Action::Mode(m) if m.leave() > now.mode.leave()),
         ..*e
     })
     .collect()
-}
-
-/// How much `mode` lets the AI do without asking.
-const fn leave(mode: Mode) -> u8 {
-    match mode {
-        Mode::Plan => 0,
-        Mode::Ask => 1,
-        Mode::Edit => 2,
-        Mode::Auto => 3,
-    }
 }
 
 /// A group of entries, in the order the menu shows them.
@@ -278,7 +271,7 @@ impl Entry {
             Action::Delete => "asks you once before it goes",
             Action::Stop => "ends it now",
             Action::Mode(Mode::Ask) => "has the AI ask before every change",
-            Action::Mode(Mode::Edit) => "lets the AI edit files, and ask before commands",
+            Action::Mode(Mode::Edit) => "lets the AI change files, and ask before some commands",
             Action::Mode(Mode::Plan) => "has the AI plan only, and change nothing",
             Action::Mode(Mode::Auto) => "lets the AI run everything without asking",
             Action::Modes | Action::Model | Action::Effort => "shows the choices",

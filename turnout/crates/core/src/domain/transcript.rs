@@ -252,6 +252,9 @@ pub enum TurnEvent {
     Note(String),
     /// The model is thinking; its reasoning, one block.
     Thinking(String),
+    /// The provider's id of the call that the next step event is of: steps can run at once, and
+    /// one that started later can be over first.
+    Call(String),
     /// A tool step started.
     StepStarted(String),
     /// The running step printed more: everything it has printed so far, of which the last
@@ -259,6 +262,8 @@ pub enum TurnEvent {
     StepOutput(String),
     /// The running step finished.
     StepFinished { ok: bool, output: String },
+    /// The answer was stopped to go on under another setting: the step it was on didn't finish.
+    Moved,
     /// A step changed a file.
     Edited(Edit),
     /// Answer text, added as it streams.
@@ -459,6 +464,11 @@ pub struct Turn {
     /// How much of `answer` was there when the model now answering started: what a failed
     /// attempt wrote after it is dropped with the attempt.
     pub attempt_from: usize,
+    /// The steps whose result hasn't come yet, oldest first, each with its provider's id of the
+    /// call when it gives one.
+    pub waiting: Vec<(Option<String>, usize)>,
+    /// The call the next step event is of.
+    pub next_call: Option<String>,
     /// The tokens its provider reported, in and out; `None` when it reported none.
     pub tokens: Option<(u64, u64)>,
     /// The context it filled when it ended and the window, when its provider said.
@@ -498,6 +508,14 @@ const OUTPUT_LINES: usize = 12;
 
 /// The same for a step of a `!command`, whose output is what the person asked for.
 const SHELL_OUTPUT_LINES: usize = 60;
+
+impl Step {
+    /// What the step changed: nothing when it failed, was refused or was stopped.
+    pub fn changed(&self) -> Option<&Edit> {
+        let ended_badly = matches!(self.state, StepState::Failed | StepState::Stopped);
+        self.edit.as_ref().filter(|_| !ended_badly)
+    }
+}
 
 impl Turn {
     /// A new turn for `prompt`, sent at `asked_ms`.
@@ -559,6 +577,7 @@ impl Turn {
                         self.answer.truncate(from);
                     }
                 }
+                self.stop_running();
                 self.switches.push(switch);
             }
             TurnEvent::Note(note) if is_allowed_unasked(&note) => {}
@@ -577,14 +596,13 @@ impl Turn {
                     self.reasoning.push_str(text);
                 }
             }
+            TurnEvent::Call(id) => self.next_call = Some(id),
             TurnEvent::StepStarted(label) => {
                 self.thinking = false;
-                // What the AI says after a step is a new paragraph, as in the saved answer and
-                // the terminal, not glued onto the sentence before the step.
-                if !self.answer.is_empty() && !self.answer.ends_with('\n') {
-                    self.answer.push_str("\n\n");
-                }
-                self.finish_running(true, String::new());
+                self.next_paragraph();
+                let call = self.next_call.take();
+                self.finish_unnamed();
+                self.waiting.push((call, self.steps.len()));
                 self.steps.push(Step {
                     label,
                     state: StepState::Running,
@@ -598,7 +616,11 @@ impl Turn {
                     step.output = tail_lines(&output, limit);
                 }
             }
-            TurnEvent::StepFinished { ok, output } => self.finish_running(ok, output),
+            TurnEvent::StepFinished { ok, output } => self.finish_step(ok, &output),
+            TurnEvent::Moved => {
+                self.stop_running();
+                self.next_paragraph();
+            }
             TurnEvent::Edited(edit) => self.record_edit(edit),
             TurnEvent::Text(text) => {
                 self.thinking = false;
@@ -613,8 +635,11 @@ impl Turn {
                 if end == TurnEnd::Stopped {
                     self.stop_running();
                 } else {
-                    let ok = !matches!(end, TurnEnd::Failed(_));
-                    self.finish_running(ok, String::new());
+                    let state = if matches!(end, TurnEnd::Failed(_)) { StepState::Failed } else { StepState::Done };
+                    for step in self.steps.iter_mut().filter(|s| s.state == StepState::Running) {
+                        step.state = state;
+                    }
+                    self.waiting.clear();
                 }
                 self.took_ms = Some(now_ms.saturating_sub(self.asked_ms));
                 if end == TurnEnd::Stopped {
@@ -625,20 +650,30 @@ impl Turn {
         }
     }
 
-    fn finish_running(&mut self, ok: bool, output: String) {
+    /// Marks the newest step done, when it still runs and its provider gives calls no name: such
+    /// a one may never say how it went.
+    fn finish_unnamed(&mut self) {
+        let Some((None, at)) = self.waiting.last() else { return };
+        if let Some(step) = self.steps.get_mut(*at).filter(|s| s.state == StepState::Running) {
+            step.state = StepState::Done;
+        }
+    }
+
+    /// Where in `waiting` the call that was just named is; the oldest one when none was.
+    fn named(&mut self) -> Option<usize> {
+        match self.next_call.take() {
+            Some(call) => self.waiting.iter().position(|(id, _)| id.as_ref() == Some(&call)),
+            None => (!self.waiting.is_empty()).then_some(0),
+        }
+    }
+
+    /// A step's result came.
+    fn finish_step(&mut self, ok: bool, output: &str) {
         let limit = self.output_lines();
-        if let Some(step) = self
-            .steps
-            .iter_mut()
-            .rev()
-            .find(|s| s.state == StepState::Running)
-        {
-            step.state = if ok {
-                StepState::Done
-            } else {
-                StepState::Failed
-            };
-            step.output = tail_lines(&output, limit);
+        let at = self.named().map(|at| self.waiting.remove(at).1);
+        if let Some(step) = at.and_then(|at| self.steps.get_mut(at)) {
+            step.state = if ok { StepState::Done } else { StepState::Failed };
+            step.output = tail_lines(output, limit);
         }
     }
 
@@ -651,19 +686,31 @@ impl Turn {
         }
     }
 
-    /// Marks the steps still running as stopped: the person ended the turn before they finished.
-    fn stop_running(&mut self) {
-        for step in self
-            .steps
-            .iter_mut()
-            .filter(|s| s.state == StepState::Running)
-        {
-            step.state = StepState::Stopped;
+    /// What the AI says after a step is a new paragraph, as in the saved answer and the terminal,
+    /// not glued onto the sentence before the step.
+    fn next_paragraph(&mut self) {
+        if !self.answer.is_empty() && !self.answer.ends_with('\n') {
+            self.answer.push_str("\n\n");
         }
     }
 
+    /// Marks the steps still running as stopped: the person ended the turn before they finished.
+    /// An edit always says how it went, so one that didn't is among them.
+    fn stop_running(&mut self) {
+        for (_, at) in std::mem::take(&mut self.waiting) {
+            if let Some(step) = self.steps.get_mut(at).filter(|s| s.state == StepState::Running || s.edit.is_some()) {
+                step.state = StepState::Stopped;
+            }
+        }
+        self.next_call = None;
+    }
+
     fn record_edit(&mut self, edit: Edit) {
-        match self.steps.iter_mut().rev().find(|s| s.edit.is_none()) {
+        let own = if self.next_call.is_some() { self.named() } else { None };
+        let own = own.and_then(|at| self.waiting.get(at)).map(|(_, at)| *at);
+        let newest = || self.steps.iter().rposition(|s| s.edit.is_none());
+        let at = own.filter(|at| self.steps.get(*at).is_some_and(|s| s.edit.is_none())).or_else(newest);
+        match at.and_then(|at| self.steps.get_mut(at)) {
             Some(step) => step.edit = Some(edit),
             None => self.steps.push(Step {
                 label: format!("Edit {}", edit.path),
@@ -677,7 +724,7 @@ impl Turn {
     /// The files this turn changed, each once, with its lines added and removed summed.
     pub fn files(&self) -> Vec<Edit> {
         let mut files: Vec<Edit> = Vec::new();
-        for edit in self.steps.iter().filter_map(|s| s.edit.as_ref()) {
+        for edit in self.steps.iter().filter_map(Step::changed) {
             match files.iter_mut().find(|f| f.path == edit.path) {
                 Some(file) => {
                     file.added = file.added.saturating_add(edit.added);
@@ -1150,6 +1197,65 @@ mod tests {
         assert_eq!(step.output.lines().count(), OUTPUT_LINES);
         assert!(step.output.ends_with("line 29"));
         assert_eq!(turn.failed_steps(), 1);
+    }
+
+    #[test]
+    fn a_result_finds_its_step_when_several_run_at_once() {
+        let call = |turn: &mut Turn, id: &str| turn.apply(TurnEvent::Call(id.into()), 1);
+        let edit = |path: &str| Edit { path: path.into(), added: 1, removed: 0 };
+        let mut turn = Turn::new("go", vec![], 0);
+        call(&mut turn, "agent");
+        turn.apply(TurnEvent::StepStarted("Agent look".into()), 1);
+        // A sub-agent's own steps have no name, and no result comes for them.
+        turn.apply(TurnEvent::StepStarted("Read a.rs".into()), 1);
+        for path in ["no.rs", "yes.rs", "stopped.rs"] {
+            call(&mut turn, path);
+            turn.apply(TurnEvent::StepStarted(format!("Write {path}")), 1);
+            call(&mut turn, path);
+            turn.apply(TurnEvent::Edited(edit(path)), 1);
+        }
+        for (id, ok) in [("yes.rs", true), ("no.rs", false), ("agent", true)] {
+            call(&mut turn, id);
+            turn.apply(TurnEvent::StepFinished { ok, output: String::new() }, 2);
+        }
+        assert_eq!(turn.steps[4].state, StepState::Running);
+        turn.apply(TurnEvent::Ended(TurnEnd::Stopped), 3);
+        let states: Vec<_> = turn.steps.iter().map(|s| s.state).collect();
+        assert_eq!(states, [StepState::Done, StepState::Done, StepState::Failed, StepState::Done, StepState::Stopped]);
+        assert_eq!(turn.files(), [edit("yes.rs")]);
+    }
+
+    #[test]
+    fn an_answer_that_moves_on_stops_its_step_and_starts_a_new_paragraph() {
+        let mut turn = Turn::new("go", vec![], 0);
+        turn.apply(TurnEvent::Text("I run it".into()), 1);
+        turn.apply(TurnEvent::StepStarted("Bash sleep 5".into()), 2);
+        turn.apply(TurnEvent::Text("Mean".into()), 3);
+        turn.apply(TurnEvent::Moved, 4);
+        turn.apply(TurnEvent::Text("Again.".into()), 5);
+        assert_eq!(turn.steps[0].state, StepState::Stopped, "it didn't finish");
+        assert_eq!(turn.answer, "I run it\n\nMean\n\nAgain.");
+    }
+
+    #[test]
+    fn a_step_that_was_refused_or_stopped_changed_no_file() {
+        let edit = |path: &str| Edit { path: path.into(), added: 1, removed: 0 };
+        let mut turn = Turn::new("go", vec![], 0);
+        for (path, ok) in [("no.rs", false), ("yes.rs", true)] {
+            turn.apply(TurnEvent::StepStarted(format!("Write {path}")), 1);
+            turn.apply(TurnEvent::Edited(edit(path)), 1);
+            turn.apply(TurnEvent::StepFinished { ok, output: String::new() }, 2);
+        }
+        // Several at once: the results come in the order the steps started.
+        for path in ["also-no.rs", "also-yes.rs", "asked.rs", "waits.rs"] {
+            turn.apply(TurnEvent::StepStarted(format!("Write {path}")), 3);
+            turn.apply(TurnEvent::Edited(edit(path)), 3);
+        }
+        for ok in [false, true] {
+            turn.apply(TurnEvent::StepFinished { ok, output: String::new() }, 4);
+        }
+        turn.apply(TurnEvent::Ended(TurnEnd::Stopped), 5);
+        assert_eq!(turn.files(), [edit("yes.rs"), edit("also-yes.rs")]);
     }
 
     #[test]

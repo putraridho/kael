@@ -12,6 +12,33 @@ pub fn click_counts(shown_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(shown_ms) >= CLICK_GUARD_MS
 }
 
+/// Kael's own tool that puts a worker's changes in the person's files.
+pub const MERGES_WORK: &str = "mcp__kael__merge";
+
+/// How many lines of a request a card holds: more would make the window slow, and nobody reads
+/// them there. The card says how many it leaves out.
+pub const MOST_LINES: usize = 1000;
+
+/// All of what a yes allows, line by line: a file with everything that is written in it, the
+/// changes of an edit or of a worker, a whole command.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Request {
+    /// What isn't part of it but goes with it, like the folder a command runs in.
+    pub notes: Vec<String>,
+    pub lines: Vec<String>,
+    /// How many lines more there are than the card holds.
+    pub left_out: usize,
+}
+
+impl Request {
+    /// The request that `lines` are. A merge's are `cut` already, and say so.
+    pub fn whole(notes: Vec<String>, mut lines: Vec<String>, cut: bool) -> Self {
+        let left_out = if cut { 0 } else { lines.len().saturating_sub(MOST_LINES) };
+        lines.truncate(lines.len() - left_out);
+        Self { notes, lines, left_out }
+    }
+}
+
 /// A tool step waiting for the person's yes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Approval {
@@ -21,6 +48,8 @@ pub struct Approval {
     pub tool: String,
     /// What it would do, in the engine's words (the command, the file).
     pub summary: String,
+    /// All of it. Empty for a turn in another program, which says only the summary.
+    pub asked: Request,
     /// What "Always allow" would save, when jev-code allows it for this step.
     pub always: Option<String>,
     /// Why "Always allow" isn't offered, when it isn't.
@@ -435,14 +464,21 @@ mod tests {
     }
 
     #[test]
+    fn a_request_too_long_for_a_card_says_how_much_it_leaves_out() {
+        let lines = |n: usize| vec!["x".to_owned(); n];
+        let whole = Request::whole(Vec::new(), lines(MOST_LINES), false);
+        assert_eq!((whole.lines.len(), whole.left_out), (MOST_LINES, 0));
+        let cut = Request::whole(Vec::new(), lines(MOST_LINES + 3), false);
+        assert_eq!((cut.lines.len(), cut.left_out), (MOST_LINES, 3));
+    }
+
+    #[test]
     fn the_approval_title_is_one_line() {
         let mut a = Approval {
             id: 1,
             tool: "Task".into(),
             summary: "description=tidy up\nprompt=Read the code.\n  Then push.".into(),
-            always: None,
-            no_always: None,
-            shown_ms: 0,
+            ..Approval::default()
         };
         assert_eq!(a.headline(), "description=tidy up …");
         a.summary = "cargo test".into();

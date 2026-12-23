@@ -18,9 +18,9 @@ const CHOICES: [(Mode, &str, &str); 3] = [
         "Reads freely, asks before editing or running",
     ),
     (
-        Mode::Edit,
-        "Ask before commands",
-        "Edits files, asks before running anything",
+        Mode::Plan,
+        "Plan first",
+        "Reads and writes a plan, changes nothing",
     ),
     (
         Mode::Auto,
@@ -258,9 +258,7 @@ impl Workspace {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.mode = mode;
-                        this.keep_steer(cx);
-                        cx.notify();
+                        this.pick_mode(mode, cx);
                     })),
             );
         }
@@ -371,8 +369,8 @@ impl Workspace {
                 .child(step(
                     "3",
                     "When the AI wants to do something",
-                    Some(if self.session.mode == Mode::Plan {
-                        "Kael is in plan mode; pick one to change it".into()
+                    Some(if self.session.mode == Mode::Edit {
+                        "Kael is in edit mode; pick one to change it".into()
                     } else {
                         "Same choice as Kael's mode".into()
                     }),

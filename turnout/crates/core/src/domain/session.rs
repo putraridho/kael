@@ -3,6 +3,7 @@
 
 use super::asks::{Approval, Questions};
 use super::elsewhere::{Elsewhere, Place};
+use super::limit::Limit;
 use super::plan::Plan;
 use super::transcript::{Turn, TurnEnd, TurnEvent};
 use super::turns::{Older, Turns};
@@ -13,7 +14,8 @@ pub enum Mode {
     /// Asks before every change. Where Turnout starts when nothing is kept.
     #[default]
     Ask,
-    /// Edits files, asks before commands (jev-code's default).
+    /// Changes files, asks before some commands. Which ones is up to each provider's own CLI, so
+    /// it isn't offered first.
     Edit,
     /// Plans only, changes nothing.
     Plan,
@@ -35,11 +37,28 @@ impl Mode {
         }
     }
 
+    /// How much it lets the AI do without asking, the more the higher.
+    pub const fn leave(self) -> u8 {
+        match self {
+            Mode::Plan => 0,
+            Mode::Ask => 1,
+            Mode::Edit => 2,
+            Mode::Auto => 3,
+        }
+    }
+
+    /// The modes side by side to pick from while `on` is on. Edit asks for other things with each
+    /// provider, so it is there only when it is on; the commands have it always.
+    pub fn offered(on: Mode) -> Vec<Mode> {
+        let shows = |mode: &Mode| *mode != Mode::Edit || on == Mode::Edit;
+        Self::ALL.into_iter().filter(shows).collect()
+    }
+
     /// One line on what it means.
     pub fn meaning(self) -> &'static str {
         match self {
             Mode::Ask => "Asks before every change",
-            Mode::Edit => "Edits files, asks before commands",
+            Mode::Edit => "Edits files, asks before some commands",
             Mode::Plan => "Plans only, changes nothing",
             Mode::Auto => "Runs everything without asking",
         }
@@ -168,6 +187,9 @@ pub struct Conversation {
     pub logged: usize,
     /// The plan beside it.
     pub plan: Plan,
+    /// The mode it was left in, here or in the terminal; `None` for one saved before that was
+    /// kept.
+    pub mode: Option<Mode>,
 }
 
 /// A mode the person only passed on the way to another one stood shorter than this.
@@ -265,8 +287,12 @@ pub struct Session {
     pub approval: Option<Approval>,
     /// The questions the running turn waits on.
     pub questions: Option<Questions>,
-    /// Mode for the next turn.
+    /// The mode the chat is in, a running turn too. [`Session::set_mode`] changes it.
     pub mode: Mode,
+    /// The mode it was saved in when it was opened, here or in the terminal.
+    pub left_in: Option<Mode>,
+    /// The most its project allows, when it says.
+    pub limit: Option<Limit>,
     /// Model pick for the next turn.
     pub pick: Pick,
     /// Effort for the next turn.
@@ -348,6 +374,24 @@ impl Session {
         }
     }
 
+    /// Puts the chat in `mode`, or in the most its project allows. Whether that is `mode`.
+    pub fn set_mode(&mut self, mode: Mode) -> bool {
+        self.mode = self.held(mode);
+        self.mode == mode
+    }
+
+    /// `mode` as far as the project allows it.
+    pub fn held(&self, mode: Mode) -> Mode {
+        self.limit.as_ref().map_or(mode, |l| l.held(mode))
+    }
+
+    /// The project's limit is `limit` now. What to say when that takes the chat out of its mode.
+    pub fn limited(&mut self, limit: Option<Limit>) -> Option<String> {
+        self.limit = limit;
+        let kept = self.set_mode(self.mode);
+        self.limit.as_ref().filter(|_| !kept).map(Limit::told)
+    }
+
     /// The running turn.
     pub fn running(&self) -> Option<&Turn> {
         self.turns.last().filter(|t| t.running())
@@ -392,6 +436,7 @@ impl Session {
             turns: saved.turns,
             started_ms: saved.started_ms,
             plan: saved.plan,
+            left_in: saved.mode,
             ..Self::new("")
         }
     }
@@ -598,6 +643,28 @@ pub fn title_from(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_limit_holds_the_mode_and_says_so_once() {
+        let limit = |most| Some(Limit { most, file: ".kael/team.json".into(), broken: None });
+        let mut s = Session { mode: Mode::Auto, ..Session::new("/w") };
+        assert!(s.limited(limit(Mode::Ask)).is_some(), "it leaves Full auto");
+        assert_eq!(s.mode, Mode::Ask);
+        assert_eq!(s.limited(limit(Mode::Ask)), None, "nothing changes");
+        assert!(!s.set_mode(Mode::Edit));
+        assert_eq!(s.mode, Mode::Ask);
+        assert!(s.set_mode(Mode::Plan));
+        assert_eq!(s.limited(None), None);
+        assert!(s.set_mode(Mode::Auto));
+    }
+
+    #[test]
+    fn edit_is_offered_only_while_it_is_on() {
+        for on in [Mode::Ask, Mode::Plan, Mode::Auto] {
+            assert_eq!(Mode::offered(on), [Mode::Ask, Mode::Plan, Mode::Auto]);
+        }
+        assert_eq!(Mode::offered(Mode::Edit), Mode::ALL);
+    }
 
     #[test]
     fn a_build_goes_back_to_the_mode_the_person_stood_in_before_plan() {

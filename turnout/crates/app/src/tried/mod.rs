@@ -28,7 +28,7 @@ use turnout_core::application::{
     BackTo, Command, EnginePort, HistoryPort, OlderRead, Opened, Update,
 };
 use turnout_core::domain::motion::Motion;
-use turnout_core::domain::session::{Conversation, SessionMark, SessionRow, Spent};
+use turnout_core::domain::session::{Conversation, Mode, SessionMark, SessionRow, Spent};
 use turnout_core::domain::palette::find::{Hit, Said};
 use turnout_core::domain::palette::Row;
 use turnout_core::domain::transcript::{Turn, TurnEnd};
@@ -49,6 +49,7 @@ struct Chat {
     row: SessionRow,
     archived: bool,
     turns: Vec<Turn>,
+    mode: Option<Mode>,
 }
 
 /// A chat titled `title` in `folder`, saved `minutes` ago under its title.
@@ -67,6 +68,7 @@ fn chat(title: &str, folder: &str, minutes: u64, turns: Vec<Turn>) -> Chat {
         },
         archived: false,
         turns,
+        mode: None,
     }
 }
 
@@ -193,6 +195,7 @@ impl HistoryPort for Saved {
                 context: None,
                 logged: n,
                 plan: Default::default(),
+                mode: chat.mode,
             },
             older: (before > 0).then(|| -> Box<dyn FnOnce() -> OlderRead + Send> {
                 Box::new(move || OlderRead {

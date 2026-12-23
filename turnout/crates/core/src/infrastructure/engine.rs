@@ -24,13 +24,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kael_embed as engine;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
+use tokio::sync::{oneshot, watch, Mutex, OwnedMutexGuard};
 
 use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
-use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Retry};
+use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Request, Retry, MERGES_WORK, MOST_LINES};
 use crate::domain::diff::changed_lines;
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
+use crate::domain::limit::Limit;
 use crate::domain::plan::PlanChange;
+use crate::domain::session::Mode;
 use crate::domain::transcript::{
     one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
 };
@@ -147,6 +149,20 @@ impl Asked {
     }
 }
 
+/// The mode the person has the chat in, where a running turn and the next one find it.
+#[derive(Default)]
+struct Picked {
+    /// As the window last said it. The project may allow less.
+    mode: Mode,
+    /// Where the running turn hears of another one.
+    turn: Option<watch::Sender<engine::Settings>>,
+    folder: PathBuf,
+    /// The saved chat whose engine isn't there yet to keep the mode with it.
+    resuming: Option<PathBuf>,
+    /// The project's limit as the window last heard it.
+    limit: Option<Option<Limit>>,
+}
+
 /// A command that needs the engine, with what stops the turn it starts.
 struct Job {
     command: Command,
@@ -174,6 +190,7 @@ struct Host {
     /// The chat was archived or deleted: nothing more runs in it.
     gone: Arc<AtomicBool>,
     kept: Shared<Kept>,
+    picked: Shared<Picked>,
     plans: Plans,
     /// Changes by hand from before the chat's conversation was known, in order.
     plans_early: Shared<Vec<PlanChange>>,
@@ -221,6 +238,7 @@ impl Host {
             held: Arc::default(),
             gone: Arc::default(),
             kept,
+            picked: Arc::default(),
             plans: Plans::default(),
             plans_early: Arc::default(),
         }
@@ -292,6 +310,23 @@ impl Host {
                 }
                 Command::Plan(change) if self.change_plan_now(&change) => {}
                 command => {
+                    match &command {
+                        Command::Mode(mode) => self.pick(*mode),
+                        Command::Send { steer, .. } | Command::Canned { steer, .. } => {
+                            lock(&self.picked).mode = steer.mode;
+                        }
+                        Command::Open { folder, resume, mode, .. } => {
+                            let mut picked = lock(&self.picked);
+                            picked.mode = *mode;
+                            picked.folder = PathBuf::from(folder);
+                            picked.resuming = resume.as_deref().map(PathBuf::from);
+                            self.held(&mut picked);
+                        }
+                        _ => {}
+                    }
+                    if opening.is_some() && matches!(command, Command::Mode(_)) {
+                        continue;
+                    }
                     let asked = Asked::new();
                     if starts_a_turn(&command) {
                         *lock(&self.asked) = Some(asked.clone());
@@ -361,8 +396,13 @@ impl Host {
             }
             let cancel = asked.cancel;
             match command {
-                Command::Open { folder, resume, shown } => {
+                Command::Open { folder, resume, shown, .. } => {
                     self.open(&mut guard, folder, resume, shown).await;
+                }
+                Command::Mode(_) => {
+                    if let Some(eng) = guard.as_mut() {
+                        self.leave_in_picked(eng);
+                    }
                 }
                 Command::Send {
                     text,
@@ -407,6 +447,52 @@ impl Host {
                 | Command::Answer { .. } => {}
             }
         }
+    }
+
+    /// The person's mode as far as the project allows it. The limit is read each time, and the
+    /// window hears of it when it is news.
+    fn held(&self, picked: &mut Picked) -> engine::Mode {
+        let limit = prefs::limit(&picked.folder);
+        // As in the window, a limit that goes away later doesn't bring the mode before it back.
+        picked.mode = limit.as_ref().map_or(picked.mode, |l| l.held(picked.mode));
+        if picked.limit.as_ref() != Some(&limit) {
+            picked.limit = Some(limit.clone());
+            self.tell(Update::Limit(limit));
+        }
+        prefs::engine_mode(picked.mode)
+    }
+
+    /// The project's limit may have changed: a running turn goes by it from here too.
+    fn look_at_limit(&self) {
+        let mut picked = lock(&self.picked);
+        if picked.folder.as_os_str().is_empty() {
+            return;
+        }
+        let mode = self.held(&mut picked);
+        if let Some(turn) = &picked.turn {
+            turn.send_if_modified(|settings| std::mem::replace(&mut settings.mode, mode) != mode);
+        }
+    }
+
+    /// The person picked `mode`: a running turn goes on in it from here.
+    fn pick(&self, mode: Mode) {
+        let mut picked = lock(&self.picked);
+        picked.mode = mode;
+        let mode = self.held(&mut picked);
+        if let Some(turn) = &picked.turn {
+            turn.send_modify(|settings| settings.mode = mode);
+        }
+        if let Some(key) = &picked.resuming {
+            engine::leave_chat_in(key, mode);
+        }
+    }
+
+    /// Puts `eng`, which runs no turn, in the person's mode, and saves the chat in it.
+    fn leave_in_picked(&self, eng: &mut engine::Engine) {
+        // Turns the terminal saved since come first, or this save would split the session in two.
+        self.catch_up(eng, Place::Terminal);
+        let mode = self.held(&mut lock(&self.picked));
+        eng.set_mode(mode);
     }
 
     fn tell(&self, update: Update) {
@@ -462,13 +548,14 @@ impl Host {
         shown: usize,
     ) {
         let dir = PathBuf::from(&folder);
+        let mode = self.held(&mut lock(&self.picked));
         let built = {
             // One at a time: the first asks the providers' CLIs, the ones after it use what
             // it heard.
             let _alone = STARTING.lock().await;
             engine::build_desktop_engine_asking(
                 dir.clone(),
-                engine::Mode::Edit,
+                mode,
                 false,
                 engine::Pin::Auto,
                 true,
@@ -484,11 +571,17 @@ impl Host {
             } else {
                 eng.resume_moved(path)
             };
+            // The limit may have it in another mode than the one it was left in.
+            eng.leave_saved_mode();
             if let Err(error) = resumed {
                 self.tell(Update::Problem(format!(
                     "Couldn't go on with this chat: {error}. Your next message starts a new one."
                 )));
             }
+        }
+        lock(&self.picked).resuming = None;
+        if eng.mode() != self.held(&mut lock(&self.picked)) {
+            self.leave_in_picked(&mut eng);
         }
         self.follow_plan(&eng);
         self.show_plan();
@@ -552,6 +645,7 @@ impl Host {
                 waits,
                 answering: false,
                 plans: Plans::default(),
+                folder: eng.dir().to_path_buf(),
                 running: None,
             };
             let report = {
@@ -655,7 +749,7 @@ impl Host {
                 ))));
                 return;
             };
-            apply_steer(eng, &steer);
+            let before = host.begin_in_picked(eng, &steer);
             eng.runtime.absorb_late();
             // Watch the planner's workers while the turn runs.
             let watching = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -722,9 +816,11 @@ impl Host {
                 waits,
                 answering: false,
                 plans: host.plans.clone(),
+                folder: eng.dir().to_path_buf(),
                 running,
             };
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
+            host.end_in_picked(eng, &before);
             if let Some(running) = ui.running.take() {
                 running.end();
             }
@@ -758,6 +854,30 @@ impl Host {
             }
             let _ = updates.send(Update::Plans(plans(eng)));
         });
+    }
+
+    /// A turn steered by `steer` is about to start on `eng`: it starts in the mode the person has
+    /// the chat in by now, and hears of each other one they pick. What `eng` is set to.
+    fn begin_in_picked(&self, eng: &mut engine::Engine, steer: &Steer) -> engine::Settings {
+        let mut picked = lock(&self.picked);
+        apply_steer(eng, steer);
+        let mode = self.held(&mut picked);
+        if eng.mode() != mode {
+            eng.set_mode(mode);
+        }
+        let settings = eng.settings();
+        let (turn, news) = watch::channel(settings.clone());
+        eng.follow_settings(Some(news));
+        picked.turn = Some(turn);
+        settings
+    }
+
+    /// The turn that began with `before` is over: `eng` stays in the mode picked last.
+    fn end_in_picked(&self, eng: &mut engine::Engine, before: &engine::Settings) {
+        if let Some(turn) = lock(&self.picked).turn.take() {
+            let after = turn.borrow().clone();
+            eng.take_settings(before, after);
+        }
     }
 
     fn undo(&self, eng: Option<&mut engine::Engine>) {
@@ -981,6 +1101,7 @@ impl Host {
                 return;
             }
             self.show_plan();
+            self.look_at_limit();
             let shown = self.shown.load(Ordering::Relaxed);
             let Ok(mut guard) = self.engine.try_lock() else {
                 continue;
@@ -1134,6 +1255,7 @@ fn relay(
             let _ = updates.send(Update::Approval(Approval {
                 id,
                 tool,
+                asked: Request::default(),
                 summary,
                 always,
                 no_always: None,
@@ -1227,8 +1349,8 @@ fn lock<T>(shared: &Shared<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Sets `eng` to `steer`, all but its mode.
 fn apply_steer(eng: &mut engine::Engine, steer: &Steer) {
-    eng.set_mode(prefs::engine_mode(steer.mode));
     eng.set_pin(prefs::pin(&steer.pick));
     eng.set_effort(prefs::effort(steer.effort));
     eng.set_orchestrate(steer.orchestrate);
@@ -1412,10 +1534,15 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         .enumerate()
         .map(|(i, summary)| saved_step(summary, t.shown.steps.get(i)))
         .collect();
-    // The step a stopped turn was on never came back: it was stopped with it.
-    let on = t.tools.len().checked_sub(1).filter(|_| t.stopped);
-    if let Some(at) = on.filter(|i| t.shown.steps.get(*i).is_some_and(|s| s.ok.is_none())) {
-        steps[at].state = StepState::Stopped;
+    // The step a stopped turn was on never came back: it was stopped with it. So was the one an
+    // answer was on that went on under another setting.
+    // Several can run at once, and an edit always says how it went.
+    let last = steps.len().saturating_sub(1);
+    let cut_short = |i: usize, s: &engine::ShownStep| s.ok.is_none() && (i == last || s.edit.is_some());
+    for (i, (step, shown)) in steps.iter_mut().zip(&t.shown.steps).enumerate().filter(|_| t.stopped || t.moved) {
+        if cut_short(i, shown) {
+            step.state = StepState::Stopped;
+        }
     }
     let reason = (!t.stopped && !t.ok)
         .then(|| no_answer_reason(&t.reply))
@@ -1458,6 +1585,8 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
         typed_in: None,
         attempt_from: 0,
+        waiting: vec![],
+        next_call: None,
         tokens: tokens.map(|k| (k.input, k.output)),
         context: tokens.and_then(|k| k.context).zip(window),
     }
@@ -1583,6 +1712,8 @@ struct TurnoutUi {
     answering: bool,
     /// The plan beside the chat, which the turn may change.
     plans: Plans,
+    /// The project folder.
+    folder: PathBuf,
     /// The turn's marker, where each step is noted for a terminal with the session open.
     running: Option<engine::live::RunningTurn>,
 }
@@ -1664,6 +1795,7 @@ impl engine::Ui for TurnoutUi {
 
     fn event(&mut self, e: &engine::Event) {
         match e {
+            engine::Event::Call(id) => self.turn(TurnEvent::Call(id.clone())),
             engine::Event::Tool(summary) => {
                 if let Some(running) = &mut self.running {
                     running.doing(summary);
@@ -1711,6 +1843,12 @@ impl engine::Ui for TurnoutUi {
         self.turn(TurnEvent::Note(line.to_owned()));
     }
 
+    fn moved(&mut self, line: &str) {
+        self.answering = false;
+        self.turn(TurnEvent::Moved);
+        self.note(line);
+    }
+
     fn failover(&mut self, f: &engine::Failover) {
         // The next model's answer is new text: take its whole text too when it streams none.
         self.answering = false;
@@ -1744,15 +1882,23 @@ impl engine::Ui for TurnoutUi {
             Ok(always) => (Some(always.label()).filter(|l| !l.is_empty()), None),
             Err(refusal) => (None, Some(rules::asks_each_time(refusal.why()))),
         };
+        let (review, same) = engine::review::review_of(req, &self.folder, MOST_LINES);
+        let merges = req.tool == MERGES_WORK;
         let _ = self.updates.send(Update::Approval(Approval {
             id,
             tool: req.tool.clone(),
-            summary: req.summary.clone(),
+            summary: review.lines.first().filter(|_| merges).unwrap_or(&req.summary).clone(),
+            asked: Request::whole(review.notes.iter().map(|n| n.replacen('=', ": ", 1)).collect(), review.lines, merges),
             always,
             no_always,
             shown_ms: now_ms(),
         }));
-        Box::pin(async move { rx.await.ok().flatten() })
+        Box::pin(async move { same.or_refused(rx.await.ok().flatten()) })
+    }
+
+    /// The person picked Full auto while its card was up, which answers it.
+    fn permission_allowed_by_mode(&mut self, req: &engine::PermissionRequest) {
+        self.permission_withdrawn(req);
     }
 
     fn permission_withdrawn(&mut self, req: &engine::PermissionRequest) {
@@ -2010,6 +2156,7 @@ mod tests {
             waits: waits.clone(),
             answering: false,
             plans: Plans::default(),
+            folder: PathBuf::new(),
             running: None,
         };
         let reply = tokio::spawn(ui.elicit(&copies_form()));
@@ -2057,6 +2204,7 @@ mod tests {
             waits: Arc::default(),
             answering: false,
             plans: Plans::default(),
+            folder: PathBuf::new(),
             running: None,
         };
         let mut req = copies_form();
@@ -2097,6 +2245,7 @@ mod tests {
             waits: Arc::default(),
             answering: false,
             plans: Plans::default(),
+            folder: PathBuf::new(),
             running: None,
         };
         let req = copies_form();
@@ -2245,6 +2394,7 @@ mod tests {
             },
             note: false,
             stopped,
+            moved: false,
         }
     }
 
@@ -2361,7 +2511,14 @@ mod tests {
         };
         assert_eq!(states(None, true), [StepState::Done, StepState::Stopped]);
         assert_eq!(states(Some(true), true), [StepState::Done; 2], "it was over by then");
+        let edit = engine::ShownStep { edit: Some(engine::ShownEdit::default()), ..engine::ShownStep::default() };
+        let turn = saved_turn(saved(&["Edit a.rs", "Read b.rs"], vec![edit, step(Some(true))], false, true));
+        let states_of = turn.steps.iter().map(|s| s.state).collect::<Vec<_>>();
+        assert_eq!(states_of, [StepState::Stopped, StepState::Done], "an edit says how it went");
         assert_eq!(states(None, false), [StepState::Done; 2], "the provider didn't say");
+        let steps = vec![step(None), step(None)];
+        let moved = engine::SavedTurn { moved: true, ..saved(&["Read a.rs", "Bash sleep 9"], steps, false, false) };
+        assert_eq!(saved_turn(moved).steps.last().map(|s| s.state), Some(StepState::Stopped));
     }
 
     #[test]
@@ -2449,6 +2606,42 @@ mod tests {
         drop(turn);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(ended(&mut seen), 0, "and only once");
+    }
+
+    #[test]
+    fn a_picked_mode_is_held_to_the_projects_limit_as_it_is_now() {
+        let dir = std::env::temp_dir().join(format!("turnout-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(dir.join(".kael"));
+        let (updates, mut seen) = unbounded_channel();
+        let host = Host::new(updates, false, Arc::default());
+        lock(&host.picked).folder = dir.clone();
+        let runs_in = |host: &Host| host.held(&mut lock(&host.picked));
+        let mut told = || {
+            std::iter::from_fn(|| seen.try_recv().ok())
+                .filter_map(|u| match u {
+                    Update::Limit(limit) => Some(limit.map(|l| l.most)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        host.pick(Mode::Auto);
+        assert_eq!((runs_in(&host), told()), (engine::Mode::Auto, vec![None]));
+        // A pull or an edit brings a limit in while the chat is open.
+        let team = dir.join(".kael/team.json");
+        let _ = std::fs::write(&team, r#"{"max_profile":"careful"}"#);
+        assert_eq!((runs_in(&host), told()), (engine::Mode::Ask, vec![Some(Mode::Ask)]));
+        host.pick(Mode::Auto);
+        assert_eq!((runs_in(&host), told()), (engine::Mode::Ask, vec![]), "it is said once");
+        host.pick(Mode::Plan);
+        assert_eq!(runs_in(&host), engine::Mode::Plan, "less than the limit is fine");
+        host.pick(Mode::Ask);
+        let _ = std::fs::remove_file(&team);
+        host.look_at_limit();
+        assert_eq!((runs_in(&host), told()), (engine::Mode::Ask, vec![None]), "nobody picked more since");
+        host.pick(Mode::Auto);
+        assert_eq!((runs_in(&host), told()), (engine::Mode::Auto, vec![]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

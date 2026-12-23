@@ -18,7 +18,7 @@ use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, 
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
-use turnout_core::domain::session::Session;
+use turnout_core::domain::session::{Mode, Session};
 use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
@@ -204,6 +204,11 @@ impl Chats {
     /// drawn may change: see [`Workspace::take_for`].
     pub(crate) fn taking_in(&self) -> bool {
         self.taking_in
+    }
+
+    /// The mode a new chat starts in, once it is known.
+    pub(crate) fn usual_mode(&self) -> Option<Mode> {
+        self.kept.as_ref().map(|kept| kept.mode)
     }
 
     /// Notes the choice made here last, and says its number.
@@ -517,12 +522,14 @@ impl Workspace {
         let known = own.is_some() || self.chats.kept.is_some();
         let last = || self.chats.kept.clone().unwrap_or_else(|| self.steer());
         steer(&mut session, own.unwrap_or_else(last));
+        let mode = session.mode;
         let id = ChatId(self.chats.next());
         let (host, updates) = (self.chats.start)();
         host.send(Command::Open {
             folder: folder.clone(),
             resume: resume.clone(),
             shown,
+            mode,
         });
         if let Some(older) = older {
             let read = cx.background_executor().spawn(async move { older() });
@@ -848,9 +855,10 @@ impl Workspace {
     }
 }
 
-/// Gives `session` the choices `kept`.
+/// Gives `session` the choices `kept`, but for the mode it was left in: both programs save that
+/// with the chat, so it is the newest.
 fn steer(session: &mut Session, kept: Steer) {
-    session.mode = kept.mode;
+    session.set_mode(session.left_in.unwrap_or(kept.mode));
     session.pick = kept.pick;
     session.effort = kept.effort;
     session.orchestrate = kept.orchestrate;

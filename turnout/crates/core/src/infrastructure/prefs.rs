@@ -8,6 +8,7 @@ use engine::prefs::{Flag, Saved};
 use kael_embed as engine;
 
 use crate::application::Steer;
+use crate::domain::limit::Limit;
 use crate::domain::session::{Check, Effort, Mode, Pick};
 
 /// What the last session in either program left, as the window's controls. Where nothing was
@@ -54,12 +55,7 @@ pub fn verify(check: &Check) -> engine::prefs::VerifyMode {
 
 fn from_saved(saved: &Saved) -> Steer {
     Steer {
-        mode: match saved.mode {
-            Some(engine::Mode::Ask) | None => Mode::Ask,
-            Some(engine::Mode::Plan) => Mode::Plan,
-            Some(engine::Mode::Auto) => Mode::Auto,
-            Some(engine::Mode::Edit) => Mode::Edit,
-        },
+        mode: saved.mode.map_or(Mode::Ask, window_mode),
         pick: match &saved.pin {
             Some(engine::Pin::Provider(p)) => Pick::Provider(p.to_string()),
             Some(engine::Pin::Model(p, model)) => Pick::Model {
@@ -116,6 +112,28 @@ pub fn effort(effort: Effort) -> engine::EffortSetting {
     }
 }
 
+/// The window's mode for the engine's.
+pub fn window_mode(mode: engine::Mode) -> Mode {
+    match mode {
+        engine::Mode::Ask => Mode::Ask,
+        engine::Mode::Edit => Mode::Edit,
+        engine::Mode::Plan => Mode::Plan,
+        engine::Mode::Auto => Mode::Auto,
+    }
+}
+
+/// The most `project` allows, from the file its team shares; `None` when it sets no limit.
+pub fn limit(project: &Path) -> Option<Limit> {
+    let most = |profile: engine::limit::Profile| window_mode(profile.mode());
+    let (most, broken) = match engine::limit::Team::load_cap(project) {
+        Ok(cap) => (most(cap?), None),
+        Err(engine::limit::TeamError(why, _)) => (Mode::Plan, Some(why)),
+    };
+    let file = engine::limit::path_in(project);
+    let file = file.strip_prefix(project).unwrap_or(&file).display().to_string();
+    Some(Limit { most, file, broken })
+}
+
 /// The engine's mode for the window's.
 pub fn engine_mode(m: Mode) -> engine::Mode {
     mode(m)
@@ -130,6 +148,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::create_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn a_projects_limit_is_the_terminals_and_a_broken_file_lifts_nothing() {
+        let d = dir("limit");
+        assert_eq!(limit(&d), None);
+        let _ = std::fs::create_dir_all(d.join(".kael"));
+        let says = |text: &str| {
+            let _ = std::fs::write(d.join(".kael/team.json"), text);
+            limit(&d).map(|l| (l.most, l.broken.is_some()))
+        };
+        assert_eq!(says("{}"), None);
+        let most = [("locked", Mode::Plan), ("careful", Mode::Ask), ("standard", Mode::Edit), ("trusted", Mode::Auto)];
+        for (profile, mode) in most {
+            assert_eq!(says(&format!(r#"{{"max_profile":"{profile}"}}"#)), Some((mode, false)));
+        }
+        assert_eq!(says(r#"{"max_profile":"careful",}"#), Some((Mode::Plan, true)));
+        assert_eq!(limit(&d).map(|l| l.file), Some(".kael/team.json".replace('/', std::path::MAIN_SEPARATOR_STR)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

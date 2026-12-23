@@ -3,7 +3,7 @@
 //! (see [`crate::steer_menu`]), the context ring, and Stop beside Send.
 
 use gpui::{deferred, div, prelude::*, px, Context, Div, Focusable, Pixels, SharedString};
-use turnout_core::domain::asks::ApprovalAnswer;
+use turnout_core::domain::asks::{ApprovalAnswer, MERGES_WORK};
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::card_body::{More, Rows};
@@ -578,6 +578,7 @@ impl Workspace {
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => {
                 ("change".to_string(), "Allow")
             }
+            MERGES_WORK => ("merge".to_string(), "Merge"),
             other => (format!("use {other} for"), "Allow"),
         };
         (who, verb, yes)
@@ -604,6 +605,26 @@ impl Workspace {
                     .text_size(t.mono())
                     .child(a.headline()),
             );
+        let whole: Vec<&str> = match a.asked.lines.as_slice() {
+            [] => a.summary.lines().collect(),
+            lines => lines.iter().map(String::as_str).collect(),
+        };
+        let marked = yes != "Run";
+        let whole = whole.into_iter().map(|text| {
+            let color = match text.as_bytes().first() {
+                Some(b'+') if marked => Palette::added(),
+                Some(b'-') if marked => Palette::failed(),
+                _ => Palette::text(),
+            };
+            // An empty line is as tall as the others.
+            let text = if text.is_empty() { " " } else { text };
+            div().text_color(color).child(text.to_owned())
+        });
+        let left_out = (a.asked.left_out > 0).then(|| {
+            let n = a.asked.left_out;
+            format!("{n} more {} not shown here", if n == 1 { "line is" } else { "lines are" })
+        });
+        let small = 1 + a.asked.notes.len() + usize::from(left_out.is_some());
         let command = div()
             .flex()
             .flex_col()
@@ -625,8 +646,20 @@ impl Workspace {
                     } else {
                         "›"
                     }))
-                    .child(div().min_w_0().child(a.summary.clone())),
+                    .child(div().flex().flex_col().flex_1().min_w_0().children(whole)),
             )
+            .children(left_out.map(|left_out| {
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::needs())
+                    .child(left_out)
+            }))
+            .children(a.asked.notes.iter().map(|note| {
+                div()
+                    .text_size(t.small())
+                    .text_color(Palette::text2())
+                    .child(note.clone())
+            }))
             .child(
                 div()
                     .text_size(t.small())
@@ -636,12 +669,12 @@ impl Workspace {
                         crate::sessions::tilde(&self.session.folder)
                     )),
             );
-        // The line on the folder counts as one more.
+        // The small lines under it, the folder's the last, count as one more.
         let more = More {
             one: "line",
             pieces: vec![Rows {
                 each: line(t.mono()),
-                last: t.len(4.0) + line(t.small()),
+                last: (t.len(4.0) + line(t.small())) * small as f32,
                 under: t.len(8.0) + px(1.0),
             }],
         };

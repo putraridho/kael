@@ -13,7 +13,7 @@ use gpui::{
     Context, FocusHandle, Focusable, KeyDownEvent, Keystroke, Pixels, Point, Task,
     WeakFocusHandle, Window,
 };
-use turnout_core::domain::session::{Effort, Pick};
+use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::domain::steer_menu::{At, Key, Pressed, Roll, Spot, SteerMenu, Sub};
 use turnout_core::infrastructure::engine::now_ms;
 
@@ -261,7 +261,7 @@ impl Workspace {
         self.steer_view.moved = None;
         self.steer_view.rows_roll = Cell::default();
         self.steer_view.models.clone_from(&self.models);
-        self.menu = Some(Menu::Steer(at(SteerMenu::new(self.steer_rows()))));
+        self.menu = Some(Menu::Steer(at(SteerMenu::new(Mode::offered(self.session.mode), self.steer_rows()))));
         self.sub_opened();
         cx.notify();
     }
@@ -366,7 +366,7 @@ impl Workspace {
     /// set in one go; only attaching files shuts it.
     fn steer_pick(&mut self, at: &At, cx: &mut Context<Self>) {
         match at {
-            At::Main(Spot::Mode(mode)) => self.session.mode = *mode,
+            At::Main(Spot::Mode(mode)) => return self.pick_mode(*mode, cx),
             At::Main(Spot::AutoModel) => self.session.pick = Pick::Auto,
             At::Main(Spot::Helpers) => self.session.orchestrate = !self.session.orchestrate,
             At::Main(Spot::Attach) => {

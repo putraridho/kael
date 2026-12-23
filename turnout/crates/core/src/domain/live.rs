@@ -1,6 +1,7 @@
 //! A chat this window holds loaded, as the sessions list sees it: the one on screen and those
 //! still running, waiting or not yet looked at behind it.
 
+use super::asks::MERGES_WORK;
 use super::session::{Session, Status};
 use super::team::WorkerState;
 use super::transcript::{StepState, TurnEnd};
@@ -125,6 +126,7 @@ fn needs_line(session: &Session) -> &'static str {
         Some("Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch") => {
             "Wants to change a file"
         }
+        Some(MERGES_WORK) => "Wants to merge a worker's changes",
         Some(_) => "Wants your OK",
         None => "Needs you",
     }
