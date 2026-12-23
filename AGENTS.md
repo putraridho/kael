@@ -30,6 +30,7 @@ scripts/land.sh                    # push branch, wait for GitHub CI, fast-forwa
 ## Conventions
 
 - Reach `main` only via PR on a fresh branch from `origin/main` (`fix/...`, `feat/...`, `docs/...`, `release/X.Y.Z`); fill in `.github/PULL_REQUEST_TEMPLATE.md` (What, Why, Scope, Tests, Checklist) and set PR metadata (assignee, labels, projects, milestone, and development).
+- Review by size: a small PR gets one reviewer. A big PR gets several fresh reviewers at once from the first round, each on a different part; fix their findings together, then one more fresh reviewer accepts or rejects the whole PR.
 - Add a human-readable bullet under `## Unreleased` in `CHANGELOG.md` for every user-visible change (`docs/changelog-guide.md`).
 - CI lints and tests on Linux with `RUSTFLAGS=-D warnings`: fix every warning. macOS and Windows are built and linted only by the release workflow; for code only they compile, run `ci` by hand on the branch (Actions → ci → Run workflow).
 - Untested bins in `Cargo.toml` set `test = false`; every crate sets `doctest = false`.
