@@ -208,7 +208,7 @@ impl Records for Store {
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .filter_map(|p| serde_json::from_slice::<SavedWire>(&std::fs::read(p).ok()?).ok().map(Saved::from))
             .filter(|s| plain_id(&s.worker_id))
-            .map(|s| Saved { running: s.running && !(s.grilling && !s.owner.as_ref().is_some_and(|o| ProcLiveness.alive(o))), ..s })
+            .map(|s| Saved { running: s.running && (!s.grilling || s.owner.as_ref().is_some_and(|o| ProcLiveness.alive(o))), ..s })
             .collect();
         out.sort_by(|a, b| a.worker_id.cmp(&b.worker_id));
         out

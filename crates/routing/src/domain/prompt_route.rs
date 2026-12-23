@@ -11,6 +11,8 @@
 
 mod doubt;
 mod grammar;
+mod idioms;
+mod shape;
 mod target;
 mod team;
 #[cfg(test)]
