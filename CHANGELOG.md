@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Kael keeps every chat.** Each folder kept only its newest 200, and every save deleted the older ones for good without saying so. Now a chat goes only when you delete it or run `/sessions clean`. `/sessions disk` shows how much space they take. Chats deleted before this can't be brought back. The start of the terminal no longer reads a folder's whole history to name its last chat, so it stays as fast with thousands of them.
+
 ## 1.68.0
 
 Antigravity opens files by their full path, and `/commit`, `/pr` and the spending caps are removed.
