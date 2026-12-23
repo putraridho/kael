@@ -135,6 +135,7 @@ pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
         ["i" | "we" | "you", "shouldn't" | "needn't", ..] | ["not", "worth", ..] | ["it's" | "its", "not", "worth", ..] => true,
         ["i" | "we", "do", "not", "think" | "need" | "want" | "believe", ..] => true,
         ["i'd" | "we'd", "prefer" | "rather", "not", ..] | ["i'd", "prefer", "no", ..] | ["i" | "we", "would", "prefer" | "rather", "not", ..] => true,
+        ["this", "one", "shouldn't" | "doesn't", "be" | "need" | "require" | "have", ..] => true,
         ["this" | "it" | "that", "shouldn't" | "doesn't", "be" | "need" | "require" | "have", ..] | ["this" | "it" | "that", "should", "not", "be", ..] => true,
         _ => false,
     }
