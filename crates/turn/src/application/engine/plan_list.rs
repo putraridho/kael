@@ -25,6 +25,11 @@ impl Engine {
         plans.store.load(&self.conversation_key()?).ok().flatten().filter(|p| !p.is_empty())
     }
 
+    /// Where the plans are, for a front end that shows them while a turn runs.
+    pub fn plan_store(&self) -> Option<std::sync::Arc<dyn kael_session::application::ports::PlanStore>> {
+        self.plans.as_ref().filter(|_| self.persist.is_some()).map(|p| p.store.clone())
+    }
+
     /// Whether plans are kept in this session.
     pub fn keeps_plans(&self) -> bool {
         self.plans.is_some() && self.persist.is_some()

@@ -1,7 +1,7 @@
 //! A plan as text: how an agent is told where it stands, and how one without Kael's tool
 //! writes it back, as a fenced `plan` block at the end of its answer.
 
-use super::work_plan::{id_of, id_word, PlanRow, StepState, WorkPlan};
+use super::work_plan::{id_of, id_word, PlanRow, PlanStep, StepState, WorkPlan};
 
 const FENCE: &str = "```";
 /// The line that opens the block.
@@ -42,6 +42,21 @@ pub fn for_agent(plan: &WorkPlan) -> String {
         if step.text_by_person {
             out.push_str(" (the user's words)");
         }
+    }
+    out
+}
+
+/// A step in one line for the person: its text, why it failed or was skipped, and who has it.
+pub fn with_notes(step: &PlanStep) -> String {
+    let mut out = step.text.clone();
+    if matches!(step.state, StepState::Failed | StepState::Skipped) {
+        out.push_str(&format!(" · {}", step.state.word()));
+        if let Some(note) = &step.note {
+            out.push_str(&format!(": {note}"));
+        }
+    }
+    if let Some(worker) = &step.worker {
+        out.push_str(&format!(" · {}{}", worker.id, if worker.ended { ", not merged yet" } else { "" }));
     }
     out
 }

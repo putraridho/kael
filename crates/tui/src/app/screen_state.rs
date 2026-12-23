@@ -40,6 +40,8 @@ pub use sheet::OpenSheet;
 mod view;
 mod stop_menu;
 mod while_working;
+mod plan_panel;
+pub use plan_panel::{PlanPanel, Typing};
 mod moments;
 pub use moments::Moments;
 use crate::render::motion::Motion;
@@ -93,6 +95,10 @@ pub enum Action {
     Copy(String),
     /// Open this link in the browser.
     Open(String),
+    /// Change the plan beside the chat as the person asked.
+    Plan(kael_session::domain::work_plan::PersonChange),
+    /// Leave Plan mode for this one and have the agent build the plan.
+    BuildPlan(Mode),
     /// Send a running worker something from its view: a message, a stop, a restart or the
     /// answer to its question.
     Pilot { worker: String, message: kael_orchestration::domain::worker_pilot::PilotMessage },
@@ -487,6 +493,8 @@ pub struct App {
     /// `←` on an empty box puts the selection there. While a worker opened from the list is
     /// watched it stays set, so Esc comes back to the list.
     pub team_focus: Option<String>,
+    /// The plan beside the chat, and where the person is in it.
+    pub plan_panel: PlanPanel,
     /// The worker being watched, if any.
     pub worker_view: Option<WorkerView>,
     /// Agent View: the list of every agent and saved session, when open.
@@ -704,6 +712,7 @@ impl App {
             dragging: false,
             last_press: None,
             team_focus: None,
+            plan_panel: PlanPanel::default(),
             worker_view: None,
             agent_view: None,
             agent_saved: None,

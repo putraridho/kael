@@ -5,6 +5,7 @@
 pub mod entry;
 mod loops;
 mod oneshot;
+mod plans;
 mod session;
 mod setup;
 mod shell_commands;

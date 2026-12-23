@@ -98,6 +98,10 @@ pub enum FrontMsg {
     /// The session's name changed (a model named it after its first answer): show it in the
     /// tab and the header. The engine has already saved it with the session.
     SessionTitle(String),
+    /// A message of the person's starts a turn with this plan: what changes from here is new.
+    PlanBegins(Box<kael_session::domain::work_plan::WorkPlan>),
+    /// The plan beside the chat as it is now; one without steps is no plan.
+    Plan(Box<kael_session::domain::work_plan::WorkPlan>),
 }
 
 /// The full-screen layout is on (set once by the front before the session starts): commands

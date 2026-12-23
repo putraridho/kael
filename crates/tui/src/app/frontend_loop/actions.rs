@@ -129,6 +129,24 @@ pub(super) fn carry_out(
                     super::report_problem(screen, app, &format!("could not open {url}: {opener} is missing"), style);
                 }
             }
+            Action::Plan(change) => {
+                let done = match idle.as_mut().filter(|_| !beside.is_open()) {
+                    Some((repl, _)) => {
+                        let done = repl.engine.change_plan(&change);
+                        app.conversation = repl.engine.conversation_key();
+                        done
+                    }
+                    None => app.plan_panel.change(app.conversation.as_deref(), &change),
+                };
+                match done {
+                    Ok(plan) => app.plan_panel.changed(plan),
+                    Err(why) => app.notice = Some((why, std::time::Instant::now())),
+                }
+            }
+            Action::BuildPlan(mode) => {
+                app.mode = mode;
+                app.after_stop.push_back(kael_turn::domain::plan_notes::BUILD.to_string());
+            }
             Action::Pilot { worker, message } => {
                 let sent = state_dir.ok_or_else(|| std::io::Error::other("no state directory")).and_then(|state| {
                     kael_orchestration::infrastructure::worker_pilot_file::send(state, &worker, &message)

@@ -21,6 +21,7 @@ mod input_box;
 mod layout;
 mod menu;
 mod overlay;
+mod plan_panel;
 mod side_panel;
 mod squeeze;
 mod theme;
@@ -132,6 +133,9 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
     if place == Place::Inline {
         rows.extend(sub_agents_rows(app, w, style));
     }
+    let (plan, plan_cursor) = plan_panel::plan_rows(app, w, budget, &th);
+    let plan_cursor = plan_cursor.map(|(r, c)| (rows.len() + r, c));
+    rows.extend(plan);
     for (i, queued) in app.queue.iter().take(3).enumerate() {
         let first = queued.lines().next().unwrap_or_default();
         let more = if queued.lines().count() > 1 { " …" } else { "" };
@@ -166,7 +170,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         if let Some(m) = &app.menu {
             rows.extend(open(menu_rows(m, w, room.saturating_sub(box_rows.len() + 1), &th), Edge::Centre));
         }
-        cursor = Some((rows.len() + at.0, at.1));
+        cursor = plan_cursor.or(Some((rows.len() + at.0, at.1)));
         rows.extend(box_rows);
         rows.push(if app.question_up() { question_waits(w, style) } else { footer(app, w, now, &th) });
     }

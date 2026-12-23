@@ -11,6 +11,7 @@ mod menu;
 mod motion;
 mod mouse;
 mod picker;
+pub(crate) mod plan_panel;
 mod sheet;
 mod view;
 mod while_working;

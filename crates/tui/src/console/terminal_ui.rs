@@ -40,7 +40,7 @@ use kael_approval::domain::review::Review;
 use kael_approval::domain::{always_plan, review};
 use crate::tty::terminal_guard as terminal;
 use crate::tty::terminal_guard::{Screen, StdScreen};
-use kael_turn::application::ports::{Answer, SteerFilter, Ui};
+use kael_turn::application::ports::{Answer, PlanNews, SteerFilter, Ui};
 use kael_turn::domain::failover::{Failover, NoRouteInfo};
 use crate::render as uifmt;
 use crate::render::{FileChange, RouteFacts, Style, SummaryFacts};
@@ -126,6 +126,8 @@ struct Inner {
     /// Set when no model could take the turn: the task and the models tried before nothing
     /// was left. The caller prints the full message, which needs facts the console does not have.
     no_route_task: Option<(String, Vec<String>)>,
+    /// Without a front: the plan as the turn last changed it, printed when it is over.
+    plan_to_print: Option<kael_session::domain::work_plan::WorkPlan>,
     /// The pager owns the screen: everything printed meanwhile waits here (in order) and the
     /// status line stays away; `None` when no pager is open.
     held: Option<Vec<HeldLine>>,

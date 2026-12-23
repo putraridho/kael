@@ -40,7 +40,7 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     }
     let home = std::env::var("HOME").ok();
     let mut repl = timeline.time(Phase::Engine, || {
-        let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, Some(saved), past).with_persistence(state_dir.clone());
+        let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, Some(saved), past).with_persistence(state_dir.clone()).with_plans(state_dir.as_deref().and_then(super::plans::plan_tool));
         let engine = if front_rx.is_some() { engine.with_streaming() } else { engine };
         Repl::new(engine, console.clone(), home.clone(), term.stdout_tty).with_state_dir(state_dir.clone())
     });

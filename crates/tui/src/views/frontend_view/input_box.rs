@@ -86,6 +86,10 @@ pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> String {
         vec![("Enter", "run"), ("⌫", "on empty: back to chat")]
     } else if app.team_selected().is_some() {
         vec![("↑↓", "move"), ("Enter", "open"), ("Esc", "back")]
+    } else if app.plan_panel.selected().is_some() {
+        vec![("Esc", "back")]
+    } else if app.working.is_some() && !app.plan_panel.plan.is_empty() {
+        vec![("Enter", "queue"), ("Ctrl+O", "plan"), ("Shift+Tab", "mode")]
     } else if app.working.is_some() {
         vec![("Enter", "queue"), ("Shift+Tab", "mode")]
     } else {

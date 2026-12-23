@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::application::ports::PlanStore;
 use crate::domain::plan_text::for_agent;
 use crate::domain::work_plan::{id_of, AgentChange, NewStep, Outcome, SetStep, StepState};
+use crate::infrastructure::plan_configs;
 use crate::infrastructure::plan_db::DbPlans;
 
 /// The server's name: providers call the tool `mcp__kaelplan__plan` or `kaelplan/plan`.
@@ -24,6 +25,18 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The arguments that make this program serve the plan of `conversation`.
 pub fn arguments(state_dir: &std::path::Path, conversation: &str) -> Vec<String> {
     vec![FLAG.to_string(), state_dir.to_string_lossy().into_owned(), conversation.to_string()]
+}
+
+/// The tool for the plan of `conversation`, as a provider's CLI is given it: `program` started
+/// again, with its config file in `state_dir`.
+pub fn attachment(program: &std::path::Path, state_dir: &std::path::Path, conversation: &str) -> kael_backend::McpAttachment {
+    kael_backend::McpAttachment {
+        name: NAME.to_string(),
+        command: program.to_path_buf(),
+        args: arguments(state_dir, conversation),
+        config_path: plan_configs::path(state_dir, conversation),
+        quiet: true,
+    }
 }
 
 /// Serve the tool when `args` (without the program's name) ask for it, until stdin ends. False

@@ -5,6 +5,7 @@ pub mod command_table;
 pub mod console;
 pub mod input;
 pub mod permissions_command;
+pub mod plan_command;
 pub mod render;
 pub mod repl;
 pub mod tty;

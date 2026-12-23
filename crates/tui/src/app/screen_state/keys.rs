@@ -55,6 +55,9 @@ impl App {
             if let Some(actions) = self.team_key(&k) {
                 return actions;
             }
+            if let Some(actions) = self.plan_key(&k) {
+                return actions;
+            }
         }
         if self.menu.is_some() {
             if let Some(actions) = self.menu_key(&k) {
@@ -87,6 +90,10 @@ impl App {
             return actions;
         }
         if let Some(actions) = self.agent_view_command(text.trim()) {
+            self.history.remember(&text);
+            return actions;
+        }
+        if let Some(actions) = self.plan_command(text.trim()) {
             self.history.remember(&text);
             return actions;
         }
@@ -165,6 +172,8 @@ impl App {
                 self.mode = self.mode.next();
                 return vec![Action::Mode(self.mode)];
             }
+            KeyCode::Char('o') if ctrl(&k) => self.enter_plan(now),
+            KeyCode::Char('g') if ctrl(&k) => return self.build_plan(now),
             KeyCode::Char('l') if ctrl(&k) => return vec![Action::ClearScreen],
             KeyCode::Char('r') if ctrl(&k) => {
                 let needle = self.editor.text().to_string();

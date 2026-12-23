@@ -103,6 +103,8 @@ fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &st
     app.set_workers(workers, Instant::now());
     app.collected = collected;
     call_back::read(app, state_dir);
+    let conversation = app.conversation.clone();
+    app.plan_panel.read(conversation.as_deref());
     let running = app.worker_view.as_ref().is_some_and(|v| app.workers.iter().any(|w| w.id == v.id && w.running));
     if let (Some(view), Some(state)) = (app.worker_view.as_mut(), state_dir) {
         view.steps = kael_orchestration::infrastructure::worker_file::worker_steps(state, &view.id);
@@ -161,6 +163,8 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let (keymap, problems) = crate::input::keymap::load();
     app.keymap = keymap;
 
+    app.plan_panel.store = repl.engine.plan_store();
+
     let mut screen = Screen::new(std::io::stdout(), style.enabled);
     for problem in &problems {
         report_problem(&mut screen, &mut app, problem, style);
@@ -208,7 +212,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 let left = repl.engine.session_path().and_then(status::modified_ms);
                 app.take_up(&key, kael_shared::infrastructure::jsonl_log::now_ms(), left);
             }
-            if workers_read.is_none_or(|at| at.elapsed() >= WORKERS_IDLE_EVERY) {
+            if workers_read.is_none_or(|at| at.elapsed() >= WORKERS_IDLE_EVERY) || !app.plan_panel.is_of(app.conversation.as_deref()) {
                 workers_read = Some(Instant::now());
                 read_workers(&mut app, state_dir.as_deref(), &project);
             }
@@ -241,6 +245,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 }
             }
         }
+        app.plan_panel.note_mode(app.mode, Instant::now());
         app.checking = beside.checks();
         app.drop_withdrawn_cards();
         if !app.suspended {
