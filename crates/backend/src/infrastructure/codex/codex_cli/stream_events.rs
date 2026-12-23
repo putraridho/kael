@@ -130,14 +130,16 @@ pub(super) fn usage_of(u: &Value, last_request: Option<u64>, window: Option<u32>
     }
 }
 
-/// One `edit <path>` per changed file. A failed patch changed nothing, so it is not
-/// reported as an edit.
+/// One `edit <path>` per changed file, each with its result, which the screens give to the
+/// oldest call still waiting for one. A failed patch changed nothing, so it is not reported as
+/// an edit.
 pub(super) fn file_change_events(item: &Value) -> Vec<Event> {
     if item["status"] == "failed" {
         return vec![];
     }
     let changes = item["changes"].as_array().into_iter().flatten();
-    changes.filter_map(|c| c["path"].as_str()).map(|p| Event::Tool(tool_summary("edit", &json!({"path": p})))).collect()
+    let edit = |path: &str| [Event::Tool(tool_summary("edit", &json!({"path": path}))), Event::ToolResult { ok: true, text: String::new(), exit: None }];
+    changes.filter_map(|c| c["path"].as_str()).flat_map(edit).collect()
 }
 
 /// Commands are announced when they start, so the user sees what is running.

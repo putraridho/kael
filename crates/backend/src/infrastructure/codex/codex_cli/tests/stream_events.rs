@@ -132,7 +132,8 @@ fn a_turn_without_token_usage_finishes_with_consumption_unavailable() {
         let b = backend();
         open_thread(&b, &req(None));
         let done = |status: &str| note("item/completed", json!({"item": {"type": "fileChange", "id": "p", "status": status, "changes": [{"path": "/p/a.rs", "kind": "update", "diff": ""}, {"path": "/p/b.rs", "kind": "add", "diff": ""}]}}));
-        assert_eq!(b.parse_line(&done("completed")), vec![Event::Tool("edit /p/a.rs".into()), Event::Tool("edit /p/b.rs".into())]);
+        let over = || Event::ToolResult { ok: true, text: String::new(), exit: None };
+        assert_eq!(b.parse_line(&done("completed")), vec![Event::Tool("edit /p/a.rs".into()), over(), Event::Tool("edit /p/b.rs".into()), over()]);
         assert!(b.parse_line(&done("failed")).is_empty());
         assert!(b.parse_line(&done("declined")).is_empty());
     }

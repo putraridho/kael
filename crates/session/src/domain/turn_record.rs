@@ -114,9 +114,9 @@ impl TurnShown {
         self.steps.push(ShownStep::default());
     }
 
-    /// The last tool call returned.
+    /// A tool call returned: the oldest one still waiting, since several can run at once.
     pub fn result(&mut self, ok: bool, text: &str) {
-        if let Some(step) = self.steps.last_mut() {
+        if let Some(step) = self.steps.iter_mut().find(|s| s.ok.is_none()) {
             step.ok = Some(ok);
             step.preview = text.chars().take(SHOWN_PREVIEW_CHARS).collect();
         }
@@ -156,6 +156,18 @@ impl TurnRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_of_calls_that_run_at_once_go_to_the_oldest_first() {
+        let mut shown = TurnShown::default();
+        for path in ["refused.rs", "written.rs"] {
+            shown.call();
+            shown.edit(path, &[], &["x".into()]);
+        }
+        shown.result(false, "the user said no");
+        shown.result(true, "");
+        assert_eq!(shown.steps.iter().map(|s| s.ok).collect::<Vec<_>>(), [Some(false), Some(true)]);
+    }
 
     #[test]
     fn a_turn_keeps_its_thinking_results_and_edits_to_show_again() {
