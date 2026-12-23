@@ -49,6 +49,10 @@ const WORKERS_IDLE_EVERY: Duration = Duration::from_millis(500);
 /// How often the saved plan readings are read while a turn runs, so PLANS moves with the turn.
 const PLANS_LIVE_EVERY: Duration = Duration::from_millis(1000);
 
+/// How often an idle terminal looks at an open plan, which Turnout may change in the same
+/// conversation.
+const PLAN_IDLE_EVERY: Duration = Duration::from_secs(1);
+
 /// What the loop needs besides the session.
 pub struct Options {
     pub style: Style,
@@ -332,6 +336,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 Some(m) => app.on_front(m),
                 None => Vec::new(),
             },
+            () = tokio::time::sleep(PLAN_IDLE_EVERY), if app.plan_panel.is_open() && !app.needs_ticks() => Vec::new(),
             _ = next_tick(&mut tick, &mut slow_tick, app.animating(Instant::now())), if app.needs_ticks() => {
                 app.expire(Instant::now());
                 app.step_scroll();
