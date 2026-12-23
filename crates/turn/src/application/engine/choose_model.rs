@@ -415,7 +415,7 @@ fn asked_first(reason: &str, asked: &[String]) -> String {
 /// Why a pin cannot run, without the words for a `/model` pin: `pinned provider codex
 /// cannot be used: not logged in` becomes `not logged in`. One clause of the route line,
 /// so it holds no `; `.
-fn plain_reason(what: &str) -> String {
+pub(super) fn plain_reason(what: &str) -> String {
     let reason = what.split_once("cannot be used: ").map_or(what, |(_, why)| why);
     reason.strip_prefix("pinned ").unwrap_or(reason).replace("; ", ", ")
 }

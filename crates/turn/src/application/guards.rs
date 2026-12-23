@@ -50,7 +50,7 @@ pub struct Restricted {
     pub blocked: Vec<(ProviderId, String)>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Guards {
     pub home: Option<String>,
     pub privacy: Policy,

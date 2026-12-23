@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use crate::application::ports::ProviderHost;
 use crate::domain::reset_time::cooldowns::Cooldowns;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct DiskWatch {
     stamp: Option<(SystemTime, u64)>,
     disk: Cooldowns,

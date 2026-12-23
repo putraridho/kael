@@ -264,16 +264,22 @@ async fn model_asks_shows_and_drops_what_messages_asked_for_the_session() {
 }
 
 #[tokio::test]
-async fn every_view_for_a_turn_is_laid_out_at_once_and_nothing_is_printed() {
-    let mut r = rig("turn-views", ANSWER);
+async fn a_copy_beside_a_turn_sets_what_the_session_takes_in_and_sends_no_prompt() {
+    let mut r = rig("beside", ANSWER);
+    let before = r.repl.before();
+    let mut copy = r.repl.beside();
     let mut int = Presses { pending: vec![] };
     let mut io = Io { interrupt: &mut int, confirm: None };
-    r.repl.keep_turn_views(&mut io);
-    assert_eq!(r.out.text() + &r.err.text(), "", "nothing reached the terminal");
-    for cmd in crate::command::while_working::TURN_VIEWS {
-        let shown = r.repl.console.turn_view(&cmd).unwrap_or_else(|| panic!("{cmd:?} was not laid out"));
-        assert!(!shown.is_empty(), "{cmd:?} showed nothing: its view needs the session to wait");
+    for line in ["/model codex", "/effort high", "/mode auto", "/verify off", "/rename parser fix", "a prompt that must not run"] {
+        assert_eq!(copy.handle(crate::command::parse(line), &mut io).await, Flow::Continue, "{line}");
     }
-    r.repl.console.drop_turn_views();
-    assert!(r.repl.console.turn_view(&crate::command::Command::Status).is_none());
+    assert!(copy.log.turns().is_empty(), "a copy runs no turn");
+    assert_eq!(r.repl.engine.pin().to_string(), "auto", "the session itself is untouched meanwhile");
+    r.repl.panel.name = Some("team".into());
+    r.repl.take_in(&before, copy);
+    assert_eq!(r.repl.panel.name.as_deref(), Some("team"), "what the session's own command set stays");
+    let engine = &r.repl.engine;
+    assert_eq!((engine.pin().to_string().as_str(), engine.mode(), engine.sessions.name()), ("codex", kael_approval::domain::mode::Mode::Auto, Some("parser fix")));
+    assert_eq!(engine.effort().to_string(), "high");
+    assert_eq!(engine.verify_mode().label(), "off");
 }

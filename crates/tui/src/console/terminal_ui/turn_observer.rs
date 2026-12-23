@@ -118,6 +118,18 @@ impl Ui for Console {
         g.emit_err(&indented(&block));
     }
 
+    fn moved(&mut self, text: &str) {
+        let mut g = self.lock();
+        g.flush_run();
+        if g.pending_text.is_none() && !g.live_answer.trim().is_empty() {
+            g.pending_text = Some(g.live_answer.clone());
+        }
+        g.flush_text(false);
+        g.tools_waiting.clear();
+        let line = format!("  {}", g.cfg.err_style.dim(&format!("→ {text}")));
+        g.emit_err(&line);
+    }
+
     fn no_route(&mut self, info: &NoRouteInfo, _text: &str) {
         let mut g = self.lock();
         match info {
@@ -195,6 +207,10 @@ impl Ui for Console {
         let mut g = self.lock();
         let text = indented(&uifmt::questions_answered_elsewhere(answers, g.cfg.err_style));
         g.emit_err(&text);
+    }
+
+    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {
+        self.lock().close_question();
     }
 
     /// Erases the question's rows (when it is the last thing on a terminal that takes escape

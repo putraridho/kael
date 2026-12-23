@@ -5,7 +5,7 @@ use super::{ModelSpec, TaskType};
 use kael_shared::ProviderId;
 
 /// User-supplied chains that replace the defaults for the task types they list.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Overrides {
     chains: HashMap<TaskType, Vec<&'static ModelSpec>>,
     /// Things that were ignored (unknown task, provider or model id), for the caller to show.

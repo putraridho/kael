@@ -8,15 +8,13 @@ impl App {
         if k.kind == KeyEventKind::Release {
             return Vec::new();
         }
-        if self.approval.as_ref().is_some_and(Approval::withdrawn) {
-            self.approval = None;
-        }
-        if self.elicitation.as_ref().is_some_and(Elicitation::withdrawn) {
-            self.elicitation = None;
-        }
-        if self.asking.as_ref().is_some_and(Asking::withdrawn) {
-            self.asking = None;
-        }
+        let out = self.pressed(k, now);
+        self.command_is_gone(now);
+        out
+    }
+
+    fn pressed(&mut self, k: KeyEvent, now: Instant) -> Vec<Action> {
+        self.drop_withdrawn_cards();
         self.selection = None;
         if let Some(actions) = self.picker_key(&k) {
             return actions;
@@ -30,17 +28,22 @@ impl App {
         if let Some(actions) = self.stop_menu_key(&k) {
             return actions;
         }
-        if self.elicitation.is_some() {
-            return self.elicitation_key(k, now);
+        if self.confirm.is_some() && self.elicitation.is_none() && self.asking.is_none() {
+            return self.confirm_key(k, now);
         }
-        if self.asking.is_some() {
-            return self.asking_key(k, now);
+        if self.starts_or_drops_a_command(&k) {
+            return Vec::new();
         }
-        if self.confirm.is_some() {
-            return self.confirm_key(k);
-        }
-        if self.approval.is_some() {
-            return self.approval_key(k, now);
+        if !self.command_over_card {
+            if self.elicitation.is_some() {
+                return self.elicitation_key(k, now);
+            }
+            if self.asking.is_some() {
+                return self.asking_key(k, now);
+            }
+            if self.approval.is_some() && !self.cycles_mode(&k) {
+                return self.approval_key(k, now);
+            }
         }
         if self.menu.is_none() {
             if let Some(actions) = self.agent_view_key(&k) {
@@ -62,6 +65,13 @@ impl App {
             return actions;
         }
         self.edit_key(k, now)
+    }
+
+    /// Take away a card whose question nobody waits on any more: its attempt was left, or stopped.
+    pub fn drop_withdrawn_cards(&mut self) {
+        self.approval.take_if(|a| a.withdrawn());
+        self.elicitation.take_if(|e| e.withdrawn());
+        self.asking.take_if(|a| a.withdrawn());
     }
 
     /// Enter: send the text; while a turn runs, see [`App::while_working`].
@@ -95,6 +105,10 @@ impl App {
     fn newline(&mut self) {
         self.editor.insert_char('\n');
         self.edited();
+    }
+
+    fn cycles_mode(&self, k: &KeyEvent) -> bool {
+        k.code == KeyCode::BackTab || matches!(self.keymap.action(k), Some(UserAction::CycleMode))
     }
 
     fn edit_key(&mut self, k: KeyEvent, now: Instant) -> Vec<Action> {
@@ -137,6 +151,7 @@ impl App {
             KeyCode::Char('c') if ctrl(&k) => return self.ctrl_c(now),
             KeyCode::Esc if busy && self.fullscreen && self.workers.iter().any(|w| w.running) => self.stop_menu = Some(0),
             KeyCode::Esc if busy => return self.stop_now(),
+            KeyCode::Esc if self.checking => return vec![Action::StopChecks],
             KeyCode::Esc if self.editor.is_empty() && self.running_workers() > 0 => return self.esc_with_workers(now),
             KeyCode::Esc => {}
             KeyCode::Char('d') if ctrl(&k) => {
@@ -243,14 +258,16 @@ impl App {
     /// an empty box twice within the window, exit.
     fn ctrl_c(&mut self, now: Instant) -> Vec<Action> {
         if self.working.is_some() {
-            let dropped = self.queue.len();
-            let mut out: Vec<_> = self.queue.drain(..).map(Action::Unsteer).collect();
+            let mut out = self.drop_queue("Ctrl-C; Esc stops and keeps them");
+            self.stopping = true;
             out.push(Action::Stop);
-            if dropped > 0 {
-                let noun = if dropped == 1 { "message" } else { "messages" };
-                out.push(Action::Print(format!("  dropped {dropped} queued {noun} (Ctrl-C); Esc stops and keeps them")));
+            if self.checking {
+                out.push(Action::StopChecks);
             }
             return out;
+        }
+        if self.checking {
+            return vec![Action::StopChecks];
         }
         if !self.editor.is_empty() {
             self.editor.take();

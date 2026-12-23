@@ -13,7 +13,7 @@ pub struct Elicitation {
     pub selected: usize,
     pub error: Option<String>,
     pub scroll: usize,
-    shown_at: Instant,
+    pub(super) shown_at: Instant,
 }
 
 impl Elicitation {
@@ -153,6 +153,6 @@ impl App {
             e.answer(answer);
             self.elicitation = None;
         }
-        if stop { vec![Action::Stop] } else { Vec::new() }
+        if stop { self.stop_once().into_iter().collect() } else { Vec::new() }
     }
 }

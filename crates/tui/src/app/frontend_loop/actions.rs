@@ -5,9 +5,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::tty_io::{keys_off, keys_on, show};
+use super::beside::{typed, Beside};
 use super::turn::{start, Done, Stops};
 use crate::app::screen_state::{Action, App};
-use crate::console::terminal_ui::turn_views::Shown;
+use crate::command::while_working::{while_working, WhileWorking};
 use crate::render::Style;
 use crate::repl::session::Repl;
 use crate::tty::frontend_screen::Screen;
@@ -30,7 +31,7 @@ pub(super) fn carry_out(
     events: &mut Option<EventStream>,
     stop_tx: &mpsc::UnboundedSender<()>,
     idle: &mut Option<(Repl, Stops)>,
-    mode_picked_during_turn: &mut bool,
+    beside: &mut Beside,
     style: Style,
     console: &crate::console::terminal_ui::Console,
     state_dir: Option<&std::path::Path>,
@@ -51,22 +52,34 @@ pub(super) fn carry_out(
                 }
             }
             Action::Submit(line) => {
-                if let Some(started) = start(idle, &line, true, style, screen, app) {
+                if idle.is_some() && beside.is_open() {
+                    app.after_stop.push_back(line);
+                } else if let Some(started) = start(idle, beside, &line, style, screen, app) {
                     next.start = Some(started);
-                } else if app.working.is_none() {
+                } else if app.ending {
+                    app.typed_while_ending(line);
+                } else if app.working.is_none() && while_working(&typed(&line)) == WhileWorking::Queue {
                     app.queue.push_back(line);
                 } else {
                     todo.extend(app.while_working(line));
                 }
             }
-            Action::RunNow(line) => {
-                for shown in run_now(&line, app, console, style) {
+            Action::Explain(line) => {
+                for shown in crate::repl::session::sessionless(&typed(&line), style, console.width()).unwrap_or_default() {
                     todo.extend(app.on_front(shown.message()));
+                }
+            }
+            Action::RunNow(line) => {
+                if beside.is_open() {
+                    beside.run(typed(&line));
+                } else {
+                    app.after_stop.push_back(line);
                 }
             }
             Action::Stop => {
                 let _ = stop_tx.send(());
             }
+            Action::StopChecks => beside.stop_checks(),
             Action::StopWorkers => {
                 let (text, stopped) = super::call_back::stop(app, state_dir);
                 if stopped {
@@ -80,11 +93,7 @@ pub(super) fn carry_out(
                 return next;
             }
             Action::Print(text) => show(screen, app, &text, style),
-            Action::Mode(_) => {
-                if idle.is_none() {
-                    *mode_picked_during_turn = true;
-                }
-            }
+            Action::Mode(_) => app.mode_picked = Some(std::time::Instant::now()),
             Action::SetTitle(name) => app.session_name = Some(name),
             Action::ClearScreen => {
                 if app.fullscreen {
@@ -147,29 +156,9 @@ pub(super) fn carry_out(
                 }
                 screen.forget();
                 *events = Some(EventStream::new());
+                todo.extend(std::mem::take(&mut app.held_back).into_iter().map(Action::Print));
             }
         }
     }
     next
-}
-
-/// What `line`, sent while the session works, shows at once: help or a usage line laid out
-/// here, or the view the session laid out when the turn started. A view that was not laid
-/// out (the session is busy with a command, not a turn) is said in the footer instead.
-fn run_now(line: &str, app: &mut App, console: &crate::console::terminal_ui::Console, style: Style) -> Vec<Shown> {
-    let cmd = crate::command::parse(line);
-    if let Some(shown) = crate::repl::session::sessionless(&cmd, style, console.width()) {
-        return shown;
-    }
-    let head = line.split_whitespace().next().unwrap_or_default();
-    match console.turn_view(&cmd) {
-        Some(shown) => {
-            app.notice = Some((format!("{head}: as it was when this turn started"), std::time::Instant::now()));
-            shown
-        }
-        None => {
-            app.notice = Some((format!("{head} can show once the session is free"), std::time::Instant::now()));
-            Vec::new()
-        }
-    }
 }

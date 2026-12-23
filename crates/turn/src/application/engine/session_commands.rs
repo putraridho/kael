@@ -20,6 +20,7 @@ impl Engine {
         self.forget_checkpoints();
         self.runtime.forget_unusable_here();
         self.session_file = None;
+        self.so_far.saved(None);
         self.session_rev = None;
         self.conversation_ms = None;
         self.clear_session_asks();
@@ -86,7 +87,7 @@ impl Engine {
     /// Turns save themselves best-effort; the binary calls this once more on exit.
     pub fn save_now(&mut self) -> std::io::Result<()> {
         let Some(state) = self.persist.clone() else { return Ok(()) };
-        if self.sessions.turns() == 0 {
+        if self.copied || self.sessions.turns() == 0 {
             return Ok(());
         }
         let saved_ms = (self.now)();
@@ -105,6 +106,7 @@ impl Engine {
         if let Some(conversation) = conversation.filter(|_| at.key != path) {
             self.sessions.carry_on(conversation);
         }
+        self.so_far.saved(Some(&at.key));
         self.session_file = Some(at.key);
         self.session_rev = Some(at.rev);
         Ok(())
@@ -157,6 +159,7 @@ impl Engine {
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
+        self.so_far.saved(Some(&path));
         self.session_file = Some(path);
         let info = saved.info();
         self.previous = saved.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string()));

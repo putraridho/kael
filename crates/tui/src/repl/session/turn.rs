@@ -2,6 +2,7 @@
 //! what follows it (the summary, the bell, the changed files).
 
 use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
+use kael_turn::application::engine::OpenWorkReader;
 use kael_orchestration::domain::worker_part::WorkerState;
 use kael_orchestration::infrastructure::worker_tasks_file;
 use kael_session::domain::turn_record::CALL_BACK_LABEL;
@@ -18,6 +19,9 @@ use kael_session::domain::turn_status::TurnStatus;
 impl Repl {
     /// A message from the person: sent with the notes waiting for it, attachments said.
     pub async fn prompt(&mut self, text: &str, io: &mut Io<'_>) -> Flow {
+        if self.hands_over(text) {
+            return Flow::Continue;
+        }
         if let Some(flow) = self.auto_compact_first(io).await {
             return flow;
         }
@@ -31,22 +35,27 @@ impl Repl {
         if routed {
             self.engine.set_pin(before);
         }
-        self.name_session().await;
+        match self.console.front() {
+            Some(_) => self.naming_due = self.engine.wants_session_name(),
+            None => self.name_session().await,
+        }
         flow
     }
 
     /// Name the session with a model once it has an answer (see
-    /// [`kael_turn::application::engine::Engine::name_session`]); the front is told the new name.
+    /// [`kael_turn::application::engine::Engine::name_session`]). In the terminal a copy does it, so
+    /// the session is free at once.
     /// A failure is in the turn log and is tried again after the next turn.
     pub async fn name_session(&mut self) {
         if !self.engine.wants_session_name() {
             return;
         }
-        if let kael_turn::application::engine::Naming::Named(name) = self.engine.name_session().await {
-            if let Some(front) = self.console.front() {
-                front.send(crate::console::front::FrontMsg::SessionTitle(name));
-            }
-        }
+        self.engine.name_session().await;
+    }
+
+    /// Whether the session should be named now ([`Repl::name_session`] on a copy); asked once a turn.
+    pub fn take_naming_due(&mut self) -> bool {
+        std::mem::take(&mut self.naming_due)
     }
 
     /// Run `sent` as a turn and keep it in the session's log under `label`. The waiting
@@ -99,34 +108,12 @@ impl Repl {
         !self.log.turns().iter().any(|t| t.status == TurnStatus::Answered)
     }
 
-    /// Have the next turn's model told of [`Self::open_work`], as it is now.
+    /// Have the next turn's model told of [`open_work`], as it is when that model starts: one
+    /// that takes the turn over knows what the planner before it handed out.
     pub(in crate::repl) fn tell_open_work(&mut self) {
-        let work = self.open_work();
-        self.engine.set_open_work(work);
-    }
-
-    /// The pieces of an earlier request that workers still have, or have done and that are not
-    /// collected yet; `None` when there are none.
-    fn open_work(&self) -> Option<OpenWork> {
-        let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
-        worker_tasks_file::note_cut_off(&state, &conversation);
-        let tasks = worker_tasks_file::open_tasks(&state, &conversation)?;
-        let (open, _) = self.open_workers();
-        let parts: Vec<(String, bool)> = open
-            .iter()
-            .filter(|w| w.state.live() || (tasks.ended > 0 && w.state == WorkerState::Done))
-            .map(|w| (if w.part.title.is_empty() { w.model.clone() } else { w.part.title.clone() }, w.state.live()))
-            .collect();
-        (!parts.is_empty()).then(|| {
-            let collects = if worker_tasks_file::given_up(&state, &conversation, &tasks) {
-                Collects::Nobody
-            } else if self.engine.calls_back() {
-                Collects::Here
-            } else {
-                Collects::InTheTerminal
-            };
-            OpenWork { parts, collects }
-        })
+        let conversation = self.engine.conversation_key();
+        let (dir, calls_back) = (self.engine.dir().to_path_buf(), self.engine.calls_back());
+        self.engine.set_open_work(conversation.map(|c| -> OpenWorkReader { std::sync::Arc::new(move || open_work(&c, &dir, calls_back)) }));
     }
 
     /// Read what a message asks of routing, for this turn and for the work workers still have from
@@ -269,6 +256,30 @@ const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has end
 is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
 workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
 was done.";
+
+/// The pieces that workers of `conversation` still have, or have done and that are not collected
+/// yet; `None` when there are none.
+fn open_work(conversation: &str, dir: &std::path::Path, calls_back: bool) -> Option<OpenWork> {
+    let state = kael_shared::infrastructure::jsonl_log::state_dir()?;
+    worker_tasks_file::note_cut_off(&state, conversation);
+    let tasks = worker_tasks_file::open_tasks(&state, conversation)?;
+    let open = kael_orchestration::infrastructure::worker_file::open_workers(&state, dir, conversation);
+    let parts: Vec<(String, bool)> = open
+        .iter()
+        .filter(|w| w.state.live() || (tasks.ended > 0 && w.state == WorkerState::Done))
+        .map(|w| (if w.part.title.is_empty() { w.model.clone() } else { w.part.title.clone() }, w.state.live()))
+        .collect();
+    (!parts.is_empty()).then(|| {
+        let collects = if worker_tasks_file::given_up(&state, conversation, &tasks) {
+            Collects::Nobody
+        } else if calls_back {
+            Collects::Here
+        } else {
+            Collects::InTheTerminal
+        };
+        OpenWork { parts, collects }
+    })
+}
 
 #[cfg(test)]
 #[test]

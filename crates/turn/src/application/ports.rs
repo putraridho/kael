@@ -44,6 +44,12 @@ pub trait Ui: Send {
         self.note(f.text);
     }
 
+    /// The person changed a setting while the turn runs, and its answer goes on in another
+    /// attempt: `text` says where. What the attempt before had begun to write is dropped.
+    fn moved(&mut self, text: &str) {
+        self.note(text);
+    }
+
     /// No model can take the turn; nothing was started. `text` is the plain-words message.
     fn no_route(&mut self, _info: &NoRouteInfo, text: &str) {
         self.note(text);
@@ -94,6 +100,10 @@ pub trait Ui: Send {
     /// The question asked for `req` was dropped unanswered: take it off the screen. Called
     /// once per such question, never for one that was answered.
     fn permission_withdrawn(&mut self, _req: &PermissionRequest) {}
+
+    /// The person picked auto mode while the question was open, which allows it: a hint saying so
+    /// follows.
+    fn permission_allowed_by_mode(&mut self, _req: &PermissionRequest) {}
 
     /// A server asks for information. This is never settled by tool permission policy.
     fn elicit(&mut self, _req: &backend::ElicitationRequest) -> ElicitationReply {

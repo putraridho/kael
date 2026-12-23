@@ -34,7 +34,7 @@ impl Engine {
 
     /// Draw sides with `coin` instead of real randomness.
     pub fn with_trial_coin(mut self, coin: Coin) -> Self {
-        self.trial_coin = coin;
+        self.trial_coin = std::sync::Arc::new(coin);
         self
     }
 

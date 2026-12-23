@@ -8,6 +8,7 @@ use crate::domain::route_facts::RouteFacts;
 use crate::domain::turn_check::ToolStep;
 
 /// The model chosen for one attempt.
+#[derive(Clone)]
 pub(super) struct Chosen {
     pub(super) spec: &'static ModelSpec,
     pub(super) reason: String,
@@ -56,6 +57,9 @@ pub(super) struct Attempt {
     pub(super) discarded: bool,
     /// The user cancelled it; `result` then holds a placeholder error that is never acted on.
     pub(super) cancelled: bool,
+    /// The person set something this attempt could not follow, so another one goes on from
+    /// here. `result` holds a placeholder error then, too.
+    pub(super) moved: bool,
     /// Interrupted after repeated failed edits/checks, for one quality retry.
     pub(super) thrashing: bool,
     /// A person denied a tool; automatic quality retries must respect that decision.

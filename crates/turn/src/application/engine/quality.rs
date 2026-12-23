@@ -102,6 +102,19 @@ impl Default for QualityState {
 }
 
 impl QualityState {
+    /// The same for a copy of the engine that runs no turn: past outcomes stay with the
+    /// original, which may still be reading them.
+    pub(super) fn beside(&self) -> Self {
+        Self {
+            verify: self.verify.clone(),
+            checks: self.checks.clone(),
+            quick: self.quick.clone(),
+            learn: self.learn,
+            reuse_turn_check: self.reuse_turn_check,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn begin_turn(&mut self) {
         self.spent = 0;
         self.attempt_usage.clear();

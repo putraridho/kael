@@ -26,6 +26,7 @@ use crate::render::Style;
 
 mod actions;
 mod agents;
+mod beside;
 mod call_back;
 mod signal;
 mod status;
@@ -36,6 +37,7 @@ mod tests;
 
 use actions::carry_out;
 use agents::read_agent_view;
+use beside::Beside;
 use status::{provider_chips, refresh, route_label, team_done_text, worker_chips};
 use tty_io::{draw, fullscreen_wanted, keys_off, keys_on, term_env, width, KeyModes, FULLSCREEN};
 use turn::{start, Done, Stops};
@@ -166,7 +168,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let (stop_tx, stop_rx) = mpsc::unbounded_channel();
     let mut idle: Option<(Repl, Stops)> = Some((repl, Stops(stop_rx)));
     let mut task: Option<JoinHandle<Done>> = None;
-    let mut mode_picked_during_turn = false;
+    let mut beside = Beside::default();
     let mut calling_back = false;
     let mut cut_off = false;
     let mut late = Vec::new();
@@ -183,13 +185,21 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut hooks = idle.as_ref().map(|(r, _)| r.engine.hooks().clone());
     let mut was_working = false;
     let code = loop {
-        if let Some((repl, _)) = idle.as_mut() {
+        if beside.is_open() {
+            if let Some((repl, _)) = idle.as_mut() {
+                settle(&mut beside, &mut app, repl);
+            } else {
+                beside.settle_mode(&mut app, Instant::now());
+            }
+        }
+        if let Some((repl, _)) = idle.as_mut().filter(|_| !beside.is_open()) {
+            beside.take_name(&mut app, repl);
             repl.engine.runtime.absorb_late();
             repl.console.flush_notices();
             hooks = Some(repl.engine.hooks().clone());
             app.providers = provider_chips(repl);
             let conversation = repl.engine.conversation_key();
-            if let Some(text) = call_back::left_behind(&mut app, conversation.as_deref()) {
+            if let Some(text) = call_back::left_behind(&mut app, state_dir.as_deref(), conversation.as_deref()) {
                 say(&mut screen, &mut app, &text, style);
             }
             app.conversation = conversation;
@@ -201,6 +211,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 workers_read = Some(Instant::now());
                 read_workers(&mut app, state_dir.as_deref(), &project);
             }
+            app.mode_picked = None;
             if app.mode != repl.engine.mode() {
                 app.mode = repl.adopt_mode(app.mode);
             }
@@ -208,14 +219,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             plans_read = Some(Instant::now());
             status::live_plans(&mut app);
         }
-        if task.is_none() && !app.suspended {
-            let next = match app.after_turn.pop_front() {
-                Some(setting) => Some((setting, false)),
-                None if app.quit_after_turn => None,
-                None => app.queue.pop_front().map(|line| (line, true)),
-            };
-            if let Some((line, echo)) = next {
-                if let Some(started) = start(&mut idle, &line, echo, style, &mut screen, &mut app) {
+        if task.is_none() && !app.suspended && !beside.is_open() {
+            let next = if app.quit_after_turn { None } else { app.after_stop.pop_front().or_else(|| app.queue.pop_front()) };
+            if let Some(line) = next {
+                if let Some(started) = start(&mut idle, &mut beside, &line, style, &mut screen, &mut app) {
                     task = Some(started);
                 }
             } else if !app.quit_after_turn && app.waiting_since().is_none() && rx.is_empty() {
@@ -228,11 +235,13 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     call_back::Next::CallBack(open) => {
                         say(&mut screen, &mut app, &call_back::collecting(open.ended, open.cut_off), style);
                         calling_back = true;
-                        task = turn::start_call_back(&mut idle, open);
+                        task = turn::start_call_back(&mut idle, &mut beside, open);
                     }
                 }
             }
         }
+        app.checking = beside.checks();
+        app.drop_withdrawn_cards();
         if !app.suspended {
             let waits = signal::waits(&app);
             let news = seen_waits.news(&waits);
@@ -326,24 +335,30 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 }
                 Vec::new()
             }
+            ended = beside.ended() => {
+                beside.take(ended, &mut app, idle.as_mut().map(|(repl, _)| repl));
+                Vec::new()
+            }
             done = finished(&mut task) => {
                 let mut after = Vec::new();
                 while let Ok(msg) = rx.try_recv() {
                     after.extend(app.on_front(msg));
                 }
                 match done {
-                    Some((repl, stops, flow)) => {
+                    Some((mut repl, stops, flow)) => {
                         let flow_code = match flow {
                             Flow::Continue => None,
                             Flow::Quit => Some(0),
                             Flow::Aborted => Some(130),
                         };
-                        if mode_picked_during_turn {
-                            mode_picked_during_turn = false;
-                        } else {
-                            app.mode = repl.engine.mode();
+                        settle(&mut beside, &mut app, &mut repl);
+                        app.ending = false;
+                        if std::mem::take(&mut app.stopping_all) {
+                            app.notice = None;
                         }
-                        refresh(&mut app, &repl);
+                        if repl.take_naming_due() && !app.quit_after_turn && flow_code.is_none() {
+                            beside.name(&repl);
+                        }
                         workers_read = None;
                         read_workers(&mut app, state_dir.as_deref(), &project);
                         let since = app.turn_started_ms.take();
@@ -352,8 +367,8 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         cut_off = calling_back && quitting && !answered;
                         let collecting = std::mem::take(&mut calling_back);
                         if collecting && !cut_off {
-                            let how = call_back::Ended::of(answered, repl.last_turn_stopped());
-                            if how == call_back::Ended::Failed {
+                            let how = call_back::Ended::of(answered, repl.last_turn_stopped(), repl.engine.held_by_plan());
+                            if call_back::goes_on_later(&app, how) {
                                 call_back::failed(&mut app, state_dir.as_deref());
                             }
                             let blocked = call_back::blocked(&repl.engine, &app);
@@ -377,7 +392,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         }
                         app.last_answer.clone_from(&answer_seen);
                         idle = Some((repl, stops));
-                        let leave = flow_code.or((app.quit_after_turn && app.after_turn.is_empty()).then_some(0));
+                        let leave = flow_code.or(app.quit_after_turn.then_some(0));
                         if let Some(c) = leave {
                             late.extend(after.into_iter().filter_map(|action| if let Action::Print(text) = action { Some(text) } else { None }));
                             break c;
@@ -391,7 +406,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         while let Ok(msg) = rx.try_recv() {
             actions.extend(app.on_front(msg));
         }
-        let next = carry_out(actions, &mut app, &mut screen, &mut events, &stop_tx, &mut idle, &mut mode_picked_during_turn, style, &console, state_dir.as_deref());
+        let next = carry_out(actions, &mut app, &mut screen, &mut events, &stop_tx, &mut idle, &mut beside, style, &console, state_dir.as_deref());
         if let Some(started) = next.start {
             task = Some(started);
         }
@@ -400,6 +415,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     };
 
+    beside.end().await;
     if status.is_some() {
         screen.raw(&status_clear());
     }
@@ -433,6 +449,16 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     }
     code
+}
+
+/// The session is back: it takes in what the person set while it worked, and the screen shows it.
+fn settle(beside: &mut Beside, app: &mut App, repl: &mut Repl) {
+    if beside.close(repl) {
+        if app.mode_picked.is_none() {
+            app.mode = repl.engine.mode();
+        }
+        refresh(app, repl);
+    }
 }
 
 /// A line of Kael's own about the workers, as the chat shows it.
