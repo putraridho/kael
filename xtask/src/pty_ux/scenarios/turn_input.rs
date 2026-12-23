@@ -40,6 +40,7 @@ fn typing_during_a_turn_queues_a_message_that_runs_after_it(w: &World) -> R {
     p.expect("✓ claude", 20, "the end of the slow turn")?;
     p.expect("you    and then hello", 10, "the queued message run as the next one")?;
     p.expect(ANSWER, 20, "the answer to the queued message")?;
+    p.expect("✓ claude", 20, "the end of the queued message's turn")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     quit_with_ctrl_d(&mut p)
 }
