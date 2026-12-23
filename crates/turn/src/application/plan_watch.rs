@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kael_backend::{Event, McpAttachment, Todo, TodoState};
 use kael_session::application::ports::PlanStore;
 use kael_session::domain::plan_text::{steps_in, take_block, BlockFilter};
-use kael_session::domain::work_plan::{PlanRow, StepState, WorkPlan};
+use kael_session::domain::work_plan::{PlanRow, Shown, StepState, WorkPlan};
 
 use crate::application::ports::PlanNews;
 use super::approve_tool::{lock_ui, SharedUi};
@@ -31,13 +31,13 @@ pub(super) struct PlanWatch {
     tool: Option<(String, String)>,
     /// The agent was told how the plan stands and what the person changed.
     told: bool,
-    /// The steps the plan had when the attempt began: the ids the agent may know.
-    shown: Vec<u32>,
     inner: Mutex<Inner>,
 }
 
 #[derive(Default)]
 struct Inner {
+    /// What the agent knows of the plan: how it was when the attempt began, and what it wrote.
+    shown: Shown,
     /// The agent changed the plan with Kael's tool or block.
     touched: bool,
     /// The list of the CLI's own to-do tool makes the plan: there was none when it came first.
@@ -58,8 +58,8 @@ impl PlanWatch {
     pub(super) fn new(store: Arc<dyn PlanStore>, conversation: String, tool: Option<&McpAttachment>, told: bool) -> Self {
         let filter = (tool.is_none() && told).then(BlockFilter::default);
         let tool = tool.and_then(|t| Some((t.name.clone(), t.quiet_tool()?)));
-        let shown = store.load(&conversation).ok().flatten().unwrap_or_default().steps.iter().map(|s| s.id).collect();
-        Self { store, conversation, tool, told, shown, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
+        let shown = Shown::of(&store.load(&conversation).ok().flatten().unwrap_or_default());
+        Self { store, conversation, tool, told, inner: Mutex::new(Inner { shown, filter, ..Inner::default() }) }
     }
 
     /// Whether `tool` is the agent's tool for the plan, as approvals name it.
@@ -86,7 +86,7 @@ impl PlanWatch {
             }
             Event::Todos(list) if self.takes_own_list() => {
                 self.rewrite(&rows_of(list), ui);
-                self.inner().listed = true;
+                self.inner().listed |= !list.is_empty();
             }
             Event::Todos(_) => {}
             Event::TextDelta(bit) => match self.shown(bit) {
@@ -169,7 +169,9 @@ impl PlanWatch {
 
     fn rewrite(&self, rows: &[PlanRow], ui: &SharedUi<'_>) {
         if !rows.is_empty() {
-            self.change(ui, &mut |plan| plan.rewrite_as_shown(rows, &self.shown));
+            let mut shown = self.inner().shown.clone();
+            self.change(ui, &mut |plan| plan.rewrite_as_shown(rows, &mut shown));
+            self.inner().shown = shown;
         }
     }
 
