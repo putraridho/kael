@@ -11,7 +11,7 @@ mod tests;
 
 pub use agent::{AgentChange, NewStep, Outcome, SetStep};
 pub use person::PersonChange;
-pub use rewrite::PlanRow;
+pub use rewrite::{PlanRow, Shown};
 
 /// The most steps a plan holds.
 pub const MOST_STEPS: usize = 100;
@@ -260,16 +260,17 @@ impl WorkPlan {
     }
 
     /// What became of `worker`'s work: `state` is where that leaves its step, unless the person
-    /// has set it by hand meanwhile.
+    /// said by hand meanwhile that nothing is left to do on it.
     pub fn worker_ended(&mut self, worker: &str, state: StepState, note: Option<&str>) {
         for step in self.steps.iter_mut().filter(|s| s.worker.as_ref().is_some_and(|w| w.id == worker)) {
-            if step.state_by_person {
+            if step.state_by_person && step.state.settled() {
                 step.worker = None;
                 continue;
             }
             let keeps = matches!(state, StepState::Doing | StepState::Done);
             step.worker = keeps.then(|| StepWorker { id: worker.to_string(), ended: true });
             step.state = state;
+            step.state_by_person = false;
             step.note = note.and_then(|n| clean(n, NOTE_CHARS));
         }
     }

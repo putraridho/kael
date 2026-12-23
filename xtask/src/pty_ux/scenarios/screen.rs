@@ -372,12 +372,28 @@ fn a_slow_provider_probe_that_finishes_at_the_prompt_is_reported_at_the_next_inp
     quit_with_ctrl_d(&mut p)
 }
 
+/// Wait until a second goes by without the working row, which moves all the time during a turn:
+/// keys sent before that are the turn's.
+fn turn_over(p: &mut Pty) -> R<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let mark = p.raw.len();
+        p.settle(1.0)?;
+        if !STOP_KEY.is_match(&p.printed_since(mark)) {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            fail!("the turn should end:\n{}", p.tail());
+        }
+    }
+}
+
 fn mouse_wheel_scrolls_the_chat_and_an_arrow_still_recalls_history(w: &World) -> R {
     let mut p = full_screen(w, "wheel", 130, 34)?;
     p.expect("ask anything", 15, "the input")?;
     p.send("explain the code quick\r")?;
     p.expect(ANSWER, 20, "the answer in the chat pane")?;
-    p.settle(1.0)?;
+    turn_over(&mut p)?;
     let working = "reading a.txt";
     let turns = p.printed().matches(working).count();
     p.send("\x1b[<64;10;10M")?;
@@ -392,7 +408,7 @@ fn mouse_wheel_scrolls_the_chat_and_an_arrow_still_recalls_history(w: &World) ->
     p.send("\r")?;
     p.expect(working, 20, "the working row of the recalled message")?;
     p.expect(ANSWER, 20, "the answer to the recalled message")?;
-    p.settle(1.0)?;
+    turn_over(&mut p)?;
     p.send("\x04")?;
     let code = p.wait_exit(10)?;
     if code != 0 {

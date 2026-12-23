@@ -11,7 +11,7 @@ use kael_session::infrastructure::plan_db::DbPlans;
 
 /// A "CLI" that also changes the plan (`ADD:text`, `SET:id state`) through the tool it was given,
 /// hands a plan over (`HAND:text`, `|` for a new line) and reports its own list (`TODO:text`). The person takes the plan away meanwhile
-/// (`CLEAR:`).
+/// (`CLEAR:`) or rewords its first step (`EDIT:text`).
 struct Planner {
     provider: ProviderId,
     script: &'static str,
@@ -69,6 +69,11 @@ impl Backend for Planner {
                 vec![Event::PermissionRequest(PermissionRequest { id: "q".into(), tool: "ExitPlanMode".into(), summary: "plan".into(), input, blocked_path: None })]
             }
             Some(("TODO", t)) => vec![Event::Todos(vec![backend::Todo { text: t.into(), state: backend::TodoState::Doing }])],
+            Some(("NOTODO", _)) => vec![Event::Todos(Vec::new())],
+            Some(("EDIT", t)) => {
+                self.plans.change(&self.mcp[0].args[0], &mut |plan| plan.change_by_person(&PersonChange::Edit { id: 1, text: t.into() }).unwrap()).unwrap();
+                vec![]
+            }
             Some(("DELTA", t)) => vec![Event::TextDelta(t.replace('|', "\n"))],
             Some(("TEXT", t)) => vec![Event::Text(t.replace('|', "\n"))],
             Some(("FIN", t)) => vec![Event::Finished(backend::Finish { text: t.replace('|', "\n"), session_id: None, usage: Usage::default() })],
@@ -230,6 +235,14 @@ async fn an_agents_own_list_counts_until_it_uses_the_tool() {
     d.say("do it", "echo TODO:mine; echo ADD:theirs; echo TODO:ignored; echo FIN:ok").await;
     let plan = d.engine.plan().unwrap();
     assert_eq!(plan.steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["mine", "theirs"]);
+}
+
+#[tokio::test]
+async fn a_step_reworded_while_the_agent_works_stays_one_step() {
+    let mut d = desk("reworded", Codex);
+    d.say("do it", "echo NOTODO:; echo TODO:one; echo EDIT:uno; echo TODO:one; echo FIN:ok").await;
+    let plan = d.engine.plan().unwrap();
+    assert_eq!(plan.steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["uno"]);
 }
 
 #[tokio::test]

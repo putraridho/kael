@@ -293,10 +293,11 @@ impl App {
     }
 
     /// Quit. A turn that has just ended is noted first, or the next start would take it for one cut
-    /// short and run it again; asked twice, quit at once.
+    /// short and run it again; what else the command would run is stopped. Asked twice, quit at once.
     fn quit(&mut self) -> Vec<Action> {
         if self.ending && !self.quit_after_turn {
             self.quit_after_turn = true;
+            self.stopping_all = true;
             return Vec::new();
         }
         vec![Action::Quit]

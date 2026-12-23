@@ -192,7 +192,7 @@ fn rename_names_the_session_in_the_header_and_in_resume(w: &World) -> R {
     q.send("\r")?;
     q.expect("resumed 1 turn", 10, "the named session resumed")?;
     wait_prompt(&mut q, 5, "the prompt")?;
-    if !header_names_session(&q) {
+    if !wait_until(&mut q, header_names_session, 5)? {
         fail!("a resumed session keeps its name in the header row:\n{}", q.screen_tail());
     }
     quit_with_ctrl_d(&mut q)

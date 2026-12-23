@@ -124,8 +124,8 @@ fn call(arguments: &Value, plans: &dyn PlanStore, conversation: &str) -> Value {
     };
     let (mut outcome, mut untold) = (Outcome::default(), Vec::new());
     let plan = plans.change(conversation, &mut |plan| {
-        untold = plan.tell();
         outcome = plan.change_by_agent(&change);
+        untold = plan.tell();
     });
     match plan {
         Ok(plan) => {
@@ -250,5 +250,17 @@ mod tests {
         assert!(!serve_if_asked(args(&[])));
         assert!(!serve_if_asked(args(&["-p", FLAG])));
         assert_eq!(arguments(std::path::Path::new("/s"), "1-2"), [FLAG, "/s", "1-2"]);
+    }
+
+    #[test]
+    fn a_step_unticked_meanwhile_stays_until_the_agent_has_heard() {
+        let plans = OnePlan::default();
+        change(&plans, json!({ "start": "T", "add": ["one"] }));
+        let done = json!({ "set": [{ "id": "s1", "state": "done" }] });
+        change(&plans, done.clone());
+        plans.0.lock().unwrap().change_by_person(&PersonChange::Set { id: 1, state: StepState::Todo }).unwrap();
+        let (text, _) = change(&plans, done.clone());
+        assert!(text.contains("s1 [todo]") && text.contains("Not done: step s1 stays todo") && text.contains("By hand, the user set step s1 to todo"), "{text}");
+        assert!(change(&plans, done).0.contains("s1 [done]"), "now it has");
     }
 }
