@@ -7,14 +7,16 @@ installers for you.
 ## Before you release
 
 1. The commit is on `main`, merged through a pull request, and its ci run on `main` is green.
-   A pull request's run skips areas the branch did not touch, so it does not count.
+   A pull request's run skips areas the branch did not touch, so it does not count. Neither run
+   builds macOS or Windows: the release workflow does, and lints them, before it publishes.
 2. The version is bumped in `Cargo.toml` (`[package]` and `[workspace.package]`), with
    `Cargo.lock` committed with it, and `xtask/Cargo.lock` too: it pins the engine crates xtask
    uses, and `cargo xtask` runs `--locked`, so CI fails until it is refreshed with
    `cargo metadata --manifest-path xtask/Cargo.toml --format-version 1 > /dev/null`.
 3. `## Unreleased` in `CHANGELOG.md` is moved under the new version, per
    `docs/changelog-guide.md`. The release is its own pull request (`release/X.Y.Z`).
-4. Run the workflow with **dry run** ticked first, on `main`. Download the artifacts and install
+4. Run the workflow with **dry run** ticked first, on `main`: it is the first macOS and Windows
+   build of everything merged since the last release, so leave time for a fix. Download the artifacts and install
    one per platform you can reach: the macOS `.pkg`, the Linux `.deb` or `.rpm`, the Windows
    `.msi`. `kael --version` (and `jev-code --version`) must print the new version.
 5. Run the workflow again without dry run.
