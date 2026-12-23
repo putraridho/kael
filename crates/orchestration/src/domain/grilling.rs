@@ -181,7 +181,7 @@ pub struct Work<'a> {
 }
 
 const REVIEW_RULES: &str = "You are grilling another worker's finished work before it merges. Find what is really wrong with it: \
-do not be polite, and do not nitpick. The builder's tests already pass, so passing tests prove nothing here.\n\n\
+do not be polite, and do not nitpick. Tests the builder ran and passed prove nothing here.\n\n\
 You are in your own throwaway copy of the project with the worker's changes in it, not committed: `git diff HEAD` shows \
 them. Work only inside the current directory; do not use the network; do not commit. Try the code for real: run it, and \
 write small scratch tests or scripts for the cases the project's tests miss. Everything you change here is thrown away, so \

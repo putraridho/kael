@@ -1,6 +1,7 @@
 //! Whether a request found in a message really is one. "I don't think we should use a swarm", "do
 //! it yourself instead of using a swarm", "we can grill it later" and "we could grill this, but
-//! let's not" all hold the words of a request: the clause around them says what they come to.
+//! let's not" all hold the words of a request: the clause around them, on both sides, says what
+//! they come to.
 
 use super::team::{JOB_VERBS, LEADS, VERBS};
 
@@ -24,7 +25,7 @@ const SPEAKERS: [&str; 14] = ["i", "we", "you", "i'd", "we'd", "do", "to", "shou
 /// A clause that starts with one of these asks about it: "is it worth using a swarm?".
 const ASKS: [&str; 9] = ["is", "are", "does", "did", "was", "isn't", "doesn't", "aren't", "has"];
 /// A thought about it, which asks for nothing.
-const PONDERS: [&str; 12] = ["whether", "wonder", "wondering", "unsure", "thought", "considered", "considering", "tried", "tempted", "debating", "doubt", "might"];
+const PONDERS: [&str; 13] = ["about", "whether", "wonder", "wondering", "unsure", "thought", "considered", "considering", "tried", "tempted", "debating", "doubt", "might"];
 /// Another time than now.
 const LATER: [&str; 9] = ["later", "tomorrow", "afterwards", "afterward", "eventually", "someday", "sometime", "nanti", "besok"];
 /// What makes a request a suggestion, which a "but" takes back.
@@ -32,7 +33,7 @@ const SUGGESTS: [&str; 6] = ["can", "could", "should", "would", "may", "think"];
 
 /// What becomes of the request whose word stands at `at`.
 pub(super) fn weigh(words: &[&str], at: usize) -> Said {
-    let opinion = |clause: &[&str]| clause.contains(&"think") || clause.windows(2).any(|two| matches!(two, ["not", "sure" | "worth"] | ["no", "point"]));
+    let opinion = |clause: &[&str]| clause.contains(&"think") || matches!(clause, [.., "don't" | "dont" | "not", "go" | "try", _] | [.., "don't" | "dont" | "not", "go" | "try"]) || clause.windows(2).any(|two| matches!(two, ["not", "sure" | "worth"] | ["no", "point"]));
     let mut from = words[..at].iter().rposition(|w| [",", "but", "then", "so"].contains(w)).map_or(0, |cut| cut + 1);
     if let Some(and) = words[from..at].iter().rposition(|w| *w == "and").filter(|and| !opinion(&words[from..from + and])) {
         from += and + 1;
@@ -42,7 +43,8 @@ pub(super) fn weigh(words: &[&str], at: usize) -> Said {
     let job = words[..at].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
     let job = words[job..at].iter().find(|w| !LEADS.contains(w)).is_some_and(|verb| VERBS.contains(verb) || JOB_VERBS.contains(verb));
     match refusal(before, job) {
-        Said::Meant if put_off(words, before, at, to) || depends_on_the_job(words, from, at, to) || taken_back(words, before, to) || only_told(before) => Said::Open,
+        Said::Meant | Said::Open if too_much(&words[at + 1..to]) => Said::Refused,
+        Said::Meant if instead_of_another(&words[at + 1..to]) || put_off(words, before, at, to) || depends_on_the_job(words, from, at, to) || taken_back(words, before, to) || only_told(before) => Said::Open,
         said => said,
     }
 }
@@ -55,10 +57,13 @@ fn refusal(before: &[&str], of_a_job: bool) -> Said {
         return Said::Open;
     }
     let has = |a: &str, b: &str| before.windows(2).any(|two| two == [a, b]);
+    if before.windows(3).any(|three| matches!(three, ["if", "you", "could" | "can" | "would"])) {
+        return Said::Meant;
+    }
     if before.iter().any(|w| PONDERS.contains(w)) && !has("might", "as") || has("not", "sure") {
         return Said::Open;
     }
-    if has("instead", "of") || has("rather", "than") || has("no", "point") || has("no", "reason") || has("no", "need") || has("not", "worth") || has("isn't", "worth") || before.contains(&"without") {
+    if has("instead", "of") || has("rather", "than") || has("no", "point") || has("no", "reason") || has("no", "need") || has("not", "worth") || has("isn't", "worth") || has("never", "mind") || before.iter().any(|w| ["without", "against", "refrain", "nevermind"].contains(w)) {
         return Said::Refused;
     }
     let Some(no) = before.iter().rposition(|w| NO.contains(w)) else { return Said::Meant };
@@ -69,6 +74,49 @@ fn refusal(before: &[&str], of_a_job: bool) -> Said {
         return Said::Refused;
     }
     if of_a_job { Said::Meant } else { Said::Open }
+}
+
+/// The verdict after it: "using a swarm for this is overkill", "a swarm would be a waste".
+fn too_much(rest: &[&str]) -> bool {
+    rest.iter().any(|w| ["overkill", "waste", "wasteful", "unnecessary", "pointless", "excessive", "needless"].contains(w)) || rest.windows(2).any(|two| matches!(two, ["too", "much"] | ["bad", "idea"] | ["isn't" | "not", "worth" | "needed" | "necessary"]))
+}
+
+/// "Use orchestration instead of choreography" names what is built. "… instead of doing it
+/// yourself" and "… instead of one agent" say how to work.
+fn instead_of_another(rest: &[&str]) -> bool {
+    matches!(rest, ["instead", "of", other, ..] if !other.ends_with("ing") && !["one", "a", "an", "just", "the", "you"].contains(other))
+}
+
+/// Whether the word at `at`, one of these ways to work, is turned down by its clause, whatever the
+/// words of a request would be: "there's no need to grill this", "I don't think this needs a
+/// swarm", "this shouldn't be grilled", "never mind the swarm", "a swarm is overkill here".
+pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
+    let from = words[..at].iter().rposition(|w| [",", "but", "then", "so"].contains(w)).map_or(0, |cut| cut + 1);
+    let to = words[at..].iter().position(|w| [",", "but"].contains(w)).map_or(words.len(), |cut| at + cut);
+    let soft = |w: &&str| LEADS.contains(w) || ["probably", "really", "definitely", "honestly", "think", "guess", "a", "an", "using", "swarming"].contains(w);
+    let clause = &words[from..at];
+    if clause.iter().all(soft) && matches!(&words[at + 1..to], ["is" | "would" | "seems" | "feels" | "sounds" | "for" | "here" | "isn't" | "this" | "it" | "everything", ..]) {
+        return too_much(&words[at + 1..to]);
+    }
+    let on_the_job = on_the_job || matches!(&words[at + 1..to], ["is" | "would" | "are", ..] if words[at + 1..to].iter().any(|w| ["needed", "necessary", "required", "worth", "useful", "help"].contains(w)));
+    if !on_the_job || clause.iter().any(|w| ["until", "till", "before", "without", "unless", "forget"].contains(w) && clause.first() != Some(w)) {
+        return false;
+    }
+    let clause: Vec<&str> = clause.iter().copied().filter(|w| !["probably", "really", "definitely", "honestly", "actually", "just", "even"].contains(w)).collect();
+    let clause = &clause[clause.iter().take_while(|w| LEADS.contains(w)).count()..];
+    let no = |w: &str| ["don't", "dont", "not", "shouldn't", "needn't", "won't", "doesn't"].contains(&w);
+    match clause {
+        ["there's" | "theres" | "see", "no", "need" | "point" | "reason" | "use" | "time", ..] | ["there", "is", "no", "need" | "point" | "reason" | "use" | "time", ..] | ["no", "need" | "point" | "reason" | "time", ..] => true,
+        ["i" | "we", "see", "no", "need" | "point" | "reason", ..] => true,
+        ["don't" | "dont", "waste", ..] | ["i", "told" | "asked", "you", "not", ..] => true,
+        ["never", "mind", ..] | ["nevermind", ..] | ["forget" | "scrap" | "cancel" | "drop", ..] => clause.len() < 4,
+        ["i" | "we" | "you", refused, what, ..] if no(refused) && ["think", "need", "want", "use", "have", "believe"].contains(what) => true,
+        ["i" | "we" | "you", "shouldn't" | "needn't", ..] | ["not", "worth", ..] | ["it's" | "its", "not", "worth", ..] | ["it", "isn't", "worth", ..] => true,
+        ["i" | "we", "do", "not", "think" | "need" | "want" | "believe", ..] => true,
+        ["i'd" | "we'd", "prefer" | "rather", "not", ..] | ["i'd", "prefer", "no", ..] | ["i" | "we", "would", "prefer" | "rather", "not", ..] => true,
+        ["this" | "it" | "that", "shouldn't" | "doesn't", "be" | "need" | "require" | "have", ..] | ["this" | "it" | "that", "should", "not", "be", ..] => true,
+        _ => false,
+    }
 }
 
 /// "Grill it later", "we should grill this, not now", "merge it first, we can grill it after".
@@ -86,7 +134,9 @@ fn depends_on_the_job(words: &[&str], from: usize, at: usize, to: usize) -> bool
     let before = words[..from].strip_suffix(&[","]).unwrap_or_default();
     let before = &before[before.iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1)..];
     let after = words[at..to].iter().position(|w| *w == "if").map(|cut| &words[at + cut + 1..to]);
-    !words[at].starts_with("grill") && (after.is_some_and(of_the_job) || matches!(before, ["if", "this" | "it" | "it's" | "that" | "there" | "there's", ..]))
+    !words[at].starts_with("grill") && after.is_some_and(of_the_job)
+        || at - from < 4 && matches!(before, ["when" | "whenever" | "if", "the" | "a" | "an", "user" | "player" | "customer" | "visitor" | "admin", ..] | ["when" | "whenever" | "if", "users" | "someone" | "somebody" | "players", ..])
+        || !words[at].starts_with("grill") && matches!(before, ["if", "this" | "it" | "it's" | "that" | "there" | "there's", ..])
 }
 
 /// "We could grill this, but let's not", "we should swarm this but it's small". What to do beside
@@ -100,12 +150,16 @@ fn taken_back(words: &[&str], before: &[&str], to: usize) -> bool {
 /// "We ran it with a swarm", "I switched to using a swarm": what somebody did or does.
 fn only_told(before: &[&str]) -> bool {
     let clause = &before[before.iter().take_while(|w| LEADS.contains(w)).count()..];
+    if before.windows(3).any(|three| matches!(three, ["if", "you", "could" | "can" | "would"])) {
+        return false;
+    }
     let asks = ["want", "need", "like", "can", "could", "should", "would", "will", "must", "have", "do", "prefer", "love", "think", "also", "just", "really", "only", "still"];
     matches!(clause, ["i" | "we" | "you" | "they" | "he" | "she" | "i've" | "we've", next, ..] if !asks.contains(next))
 }
 
-/// A sentence that takes back what was just suggested: "Grill this? No.", "But let's not."
-pub(super) fn takes_it_back(words: &[&str]) -> bool {
+/// A sentence that takes back what was just said, or suggested as a question (`asked`): "Grill
+/// this? No.", "But let's not."
+pub(super) fn takes_it_back(words: &[&str], asked: bool) -> bool {
     let said = &words[words.iter().take_while(|w| ["but", "actually", "hmm", "well", "ok", "wait", "or", ","].contains(w)).count()..];
-    matches!(said, ["no" | "nah" | "nope"] | ["no" | "nah" | "nope", ",", ..] | ["let's" | "lets", "not"] | ["never", "mind"] | ["nevermind"] | ["not", "now" | "yet" | "really"])
+    (asked && matches!(said, ["no" | "nah" | "nope"] | ["no" | "nah" | "nope", ",", ..])) || matches!(said, ["please", "don't" | "dont"] | ["don't" | "dont"] | ["let's" | "lets", "not"] | ["never", "mind"] | ["nevermind"] | ["not", "now" | "yet" | "really"])
 }
