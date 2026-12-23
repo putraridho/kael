@@ -10,7 +10,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Meta {
     pub tags: Vec<String>,
-    /// Kept at the top of lists and never deleted by the keep-ten rule or `/sessions clean`.
+    /// Kept at the top of lists and never deleted by `/sessions clean`.
     pub pinned: bool,
     /// Left out of `/resume` and of the default listing; searchable with `archived`.
     pub archived: bool,
