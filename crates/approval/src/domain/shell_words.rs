@@ -10,6 +10,8 @@ pub(super) struct Word {
     pub(super) text: String,
     /// Some part of it was in quotes.
     pub(super) quoted: bool,
+    /// A wildcard in it is outside quotes: the shell puts file names in its place.
+    pub(super) glob: bool,
 }
 
 /// How the previous simple command of a chain ended.
@@ -45,19 +47,31 @@ pub(super) fn without_time_wrapper(words: &[String]) -> &[String] {
 /// anything else, `<`, heredocs, subshells, braces, any other `!`, a `#` comment, a background
 /// `&`, a redirection to a file) is refused: the rules would not describe what runs.
 pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
+    split(command, false)
+}
+
+/// [`split_chain`] for a command that is judged once and saves no rule. It also takes what is
+/// plain text to the shell although it looks like more: `#` comments, blank lines, braces that
+/// hold one word or none (`stash@{0}`, `{}`), and a `$` before the end of a word or of its quotes
+/// (`"foo$"`).
+pub(super) fn split_script(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
+    split(command, true)
+}
+
+fn split(command: &str, script: bool) -> Result<Vec<Vec<Word>>, Refusal> {
     const BAD: Refusal = Refusal::ShellSyntax;
     let chars: Vec<char> = command.chars().collect();
     let at = |i: usize| chars.get(i).copied();
     let ends_target = |c: char| c == ' ' || c == '\t' || matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\n');
     let mut segments: Vec<Vec<Word>> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
-    let mut word = Word { text: String::new(), quoted: false };
+    let mut word = Word { text: String::new(), quoted: false, glob: false };
     let mut in_word = false;
     let mut last = Joint::Sequence;
 
     fn end_word(word: &mut Word, in_word: &mut bool, words: &mut Vec<Word>) {
         if *in_word {
-            words.push(std::mem::replace(word, Word { text: String::new(), quoted: false }));
+            words.push(std::mem::replace(word, Word { text: String::new(), quoted: false, glob: false }));
             *in_word = false;
         }
     }
@@ -77,6 +91,24 @@ pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
     while let Some(c) = at(i) {
         match c {
             ' ' | '\t' => end_word(&mut word, &mut in_word, &mut words),
+            '\n' if script && !in_word && words.is_empty() => {}
+            '#' if script && !in_word => {
+                while let Some(n) = at(i + 1).filter(|n| *n != '\n') {
+                    if (n.is_control() && n != '\t') || is_invisible(n) {
+                        return Err(BAD);
+                    }
+                    i += 1;
+                }
+            }
+            '{' if script => {
+                let inner = chars[i + 1..].iter().take_while(|n| n.is_ascii_alphanumeric() || matches!(n, '-' | '_')).count();
+                if at(i + 1 + inner) != Some('}') {
+                    return Err(BAD);
+                }
+                word.text.extend(&chars[i..=i + 1 + inner]);
+                in_word = true;
+                i += 1 + inner;
+            }
             '\'' => {
                 in_word = true;
                 word.quoted = true;
@@ -99,6 +131,7 @@ pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
                     match at(i) {
                         None => return Err(BAD),
                         Some('"') => break,
+                        Some('$') if script && matches!(at(i + 1), Some('"' | ' ' | '|')) => word.text.push('$'),
                         Some('\\') if at(i + 1).is_some_and(|n| matches!(n, '$' | '`' | '"' | '\\')) => {
                             i += 1;
                             word.text.push(chars[i]);
@@ -180,12 +213,13 @@ pub(super) fn split_chain(command: &str) -> Result<Vec<Vec<Word>>, Refusal> {
                 _ => return Err(BAD),
             },
             '!' if !in_word && !words.is_empty() && at(i + 1).is_none_or(|n| matches!(n, ' ' | '\t')) => {
-                words.push(Word { text: "!".into(), quoted: true });
+                words.push(Word { text: "!".into(), quoted: true, glob: false });
             }
             '#' if !in_word => return Err(BAD),
             c if is_shell_syntax(c) => return Err(BAD),
             c => {
                 word.text.push(c);
+                word.glob |= matches!(c, '*' | '?' | '[');
                 in_word = true;
             }
         }
