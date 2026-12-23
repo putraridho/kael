@@ -159,6 +159,7 @@ impl Engine {
             lifted: self.lifted.clone(),
             waits_for_workers: self.waits_for_workers,
             swarm_asked: self.swarm_asked,
+            team_asked: self.team_asked,
             open_work: None,
             track_changes: self.track_changes,
             working_tree: self.working_tree.clone(),

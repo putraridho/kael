@@ -94,6 +94,8 @@ pub(super) async fn connect(state: &Path, hello: &Hello, start: impl FnOnce() ->
 /// running, with nothing on its standard streams.
 pub(super) fn start_daemon(state: &Path) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    // The daemon outlives the turn whose MCP proxy started it: it is not something that turn left running.
+    cmd.env_remove(kael_backend::TURN_MARK_VAR);
     cmd.arg("--daemon").current_dir(state).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);

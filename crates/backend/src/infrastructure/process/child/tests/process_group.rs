@@ -219,3 +219,37 @@ async fn a_dropped_turn_still_cleans_up_the_backends_files() {
     assert!(gone.is_err(), "the turn was still running when it was dropped");
     assert!(cleaned.load(Ordering::SeqCst));
 }
+
+/// Claude Code's shell moves each command into a session and process group of its own, so a job
+/// it backgrounds shares nothing with the CLI but the environment. The turn still reports it,
+/// by its own group and command, once the CLI has answered and exited; and a turn that leaves
+/// nothing reports nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_clean_finish_reports_a_job_left_running_in_a_group_of_its_own() {
+    let dir = scratch_dir("left-running");
+    std::fs::create_dir_all(&dir).unwrap();
+    let child_file = dir.join("child.pid");
+    let exe = std::env::current_exe().unwrap();
+    let script = format!(
+        "SLEEPER_OWN_GROUP=1 '{}' --exact infrastructure::process::left_running::tests::sleeper --ignored >/dev/null 2>&1 & echo $! > {}; sleep 0.5; echo FIN:ok",
+        exe.display(),
+        child_file.display()
+    );
+    let mut seen = Vec::new();
+    let r = run_turn(&Owned(script), &req(), Duration::from_secs(10), &mut |e| seen.push(e.clone())).await;
+    let child = read_pid(&child_file).await;
+    // SAFETY: tidying our own test process.
+    unsafe { libc::kill(child, libc::SIGKILL) };
+    assert_eq!(r.unwrap().text, "ok");
+    let left: Vec<_> = seen.iter().filter_map(|e| if let Event::BackgroundGroup { pgid, command } = e { Some((*pgid, command.clone())) } else { None }).collect();
+    assert_eq!(left.len(), 1, "{seen:?}");
+    assert_eq!(left[0].0, u32::try_from(child).unwrap(), "the job's own group, not the CLI's");
+    assert!(left[0].1.contains("sleeper"), "named by its command: {left:?}");
+
+    let mut seen = Vec::new();
+    let r = run_turn(&Owned("echo FIN:ok".into()), &req(), Duration::from_secs(10), &mut |e| seen.push(e.clone())).await;
+    assert_eq!(r.unwrap().text, "ok");
+    assert!(seen.iter().all(|e| !matches!(e, Event::BackgroundGroup { .. })), "{seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

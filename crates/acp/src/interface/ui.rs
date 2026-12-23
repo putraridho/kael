@@ -292,7 +292,8 @@ impl Ui for AcpUi {
             | Event::PermissionRequest(_)
             | Event::ElicitationRequest(_)
             | Event::QuestionRequest(_)
-            | Event::PermissionWithdrawn { .. } => {}
+            | Event::PermissionWithdrawn { .. }
+            | Event::BackgroundGroup { .. } => {}
         }
     }
 

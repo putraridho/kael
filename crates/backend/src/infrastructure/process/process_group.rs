@@ -188,6 +188,26 @@ impl Output {
     }
 }
 
+/// Whether any process in process group `pgid` is still alive: how a front end tells that a
+/// group a turn left running (see `left_running`) has finished.
+#[cfg(unix)]
+pub fn process_group_alive(pgid: u32) -> bool {
+    let Ok(pgid) = i32::try_from(pgid) else {
+        return false;
+    };
+    if pgid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 delivers nothing; negative pgid queries the process group.
+    unsafe { libc::kill(-pgid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+/// Non-Unix platforms do not track process groups here.
+#[cfg(not(unix))]
+pub fn process_group_alive(_pgid: u32) -> bool {
+    false
+}
+
 /// Alive means running: a killed process that nobody has reaped yet is a zombie, which
 /// `kill(pid, 0)` still reports as there. Unix only, like the process groups it tests.
 #[cfg(all(any(test, feature = "testing"), unix))]
@@ -237,5 +257,20 @@ mod tests {
         assert!(!alive(pid), "a zombie is not alive");
         child.wait().unwrap();
         assert!(!alive(pid), "a reaped process is gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_group_alive_reports_whether_any_process_remains() {
+        use std::os::unix::process::CommandExt;
+        assert!(!super::process_group_alive(0));
+        let mut child = std::process::Command::new("sleep");
+        child.arg("30").process_group(0);
+        let mut child = child.spawn().unwrap();
+        let pgid = child.id();
+        assert!(super::process_group_alive(pgid));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!super::process_group_alive(pgid));
     }
 }

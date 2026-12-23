@@ -327,6 +327,16 @@ pub struct TeamSpan {
     pub more_rounds: bool,
 }
 
+/// A process group a turn's CLI left running, shown until it exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundProc {
+    pub pgid: u32,
+    /// The command line of its oldest process, as the person would recognize it.
+    pub command: String,
+    /// When the turn that left it ended.
+    pub since: Instant,
+}
+
 pub struct App {
     pub editor: Editor,
     history: History,
@@ -430,6 +440,9 @@ pub struct App {
     /// (no worktree, merge or cost tracking; jev only shows what the CLI reports), so they are
     /// kept and shown apart from `workers`, never merged into it.
     pub sub_agents: Vec<SubAgentChip>,
+    /// Process groups left running in the background by turns in this session, pruned when
+    /// their processes exit.
+    pub background_pgids: Vec<BackgroundProc>,
     /// When each worker in `workers` became ready to review, so its mark blinks once, on the
     /// change, and not on every frame after. Kept by [`App::set_workers`].
     pub ready_since: HashMap<String, Instant>,
@@ -672,6 +685,7 @@ impl App {
             opened_ms: 0,
             away_seen: std::collections::HashSet::new(),
             sub_agents: Vec::new(),
+            background_pgids: Vec::new(),
             ready_since: HashMap::new(),
             vim: vim::enabled_from(std::env::var("JEV_VIM").ok().as_deref()).then(Vim::default),
             keymap: Keymap::default(),
@@ -769,6 +783,7 @@ impl App {
     pub fn needs_ticks(&self) -> bool {
         self.moments.busy()
             || self.working.is_some() || self.notice.is_some() || self.scroll_pending != 0 || self.workers.iter().any(|w| w.running) || self.open_tasks.is_some() || self.worker_view.is_some()
+            || !self.background_pgids.is_empty()
             || self.panel_mod.as_ref().is_some_and(crate::app::panel_mod::PanelMod::waiting)
     }
 

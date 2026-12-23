@@ -30,5 +30,7 @@ pub use infrastructure::process::child::{run_turn, run_turn_steered, run_turn_wi
 pub use infrastructure::process::idle_watchdog::{idle_timeout, idle_timeout_from_env};
 pub use infrastructure::process::process_group::{end_all, stops_ended, wait_until_stops_ended};
 pub use infrastructure::process::prompt_files::{prompt_arg, prompt_arg_in, PromptFiles};
+pub use infrastructure::process::left_running::MARK_VAR as TURN_MARK_VAR;
+pub use infrastructure::process::process_group::process_group_alive;
 #[cfg(all(any(test, feature = "testing"), unix))]
 pub use infrastructure::process::process_group::process_alive;

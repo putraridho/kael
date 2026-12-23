@@ -83,6 +83,7 @@ impl Engine {
             waits_for_workers: false,
             lifted: Vec::new(),
             swarm_asked: None,
+            team_asked: None,
             open_work: None,
             track_changes: true,
             working_tree: None,

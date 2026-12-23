@@ -252,12 +252,12 @@ impl Engine {
                 (decision, input, None)
             }
         };
-        let (outcome, swarm) = self.plan_orchestration(prompt, signals, &decision, &input, base);
+        let (outcome, asked) = self.plan_orchestration(prompt, signals, &decision, &input, base);
         if self.collects_work() && matches!(outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
             return Err(NoRoute::NothingUsable { task: decision.task });
         }
         let team = self.team_score(signals, &decision, &outcome);
-        let (spec, reason, mcp) = self.apply_orchestration(outcome, swarm, &decision, Some(&conversation));
+        let (spec, reason, mcp) = self.apply_orchestration(outcome, asked, &decision, Some(&conversation));
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
             let names = self.named_mcp.join(", ");
             if !matches!(input.pin, Pin::Auto) {
@@ -302,7 +302,7 @@ impl Engine {
             .chain(mcp.is_some().then_some("orchestrated"))
             .collect();
         let route = self.route_note(decision.rule.as_str(), &shaped_by, decision.task.as_str(), super::route_note::confidence_in(decision.task, signals), now);
-        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, swarm: swarm && mcp.is_some(), mcp, notice: set_aside.filter(|_| attempts == 0), effort, route })
+        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, asked: asked.filter(|_| mcp.is_some()), mcp, notice: set_aside.filter(|_| attempts == 0), effort, route })
     }
 
     /// Per usable provider, the tokens its request adds to the session's size `shared_tokens`
@@ -397,7 +397,7 @@ impl Engine {
             ..RouteFacts::default()
         };
         let route = self.route_note(super::route_note::LEGACY_RULE, &[], "", None, (self.now)());
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, swarm: false, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, asked: None, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
     }
 
 }

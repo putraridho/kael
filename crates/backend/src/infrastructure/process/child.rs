@@ -104,6 +104,8 @@ async fn run_child(
 ) -> Result<TurnOutcome, TurnError> {
     let idle_timeout = crate::longest_silence(idle_timeout, backend.persistent());
     let mut cmd = backend.command(req);
+    let (mark, since) = (super::left_running::new_mark(), std::time::SystemTime::now());
+    cmd.env(super::left_running::MARK_VAR, &mark);
     let failure_log = super::failure_record::path_for_command(&cmd);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
@@ -117,13 +119,20 @@ async fn run_child(
     let mut cli = RunningCli::new(child, &stdout);
 
     let mut plan = None;
+    let mut backgrounded = false;
+    let mut watch = |e: &Event| {
+        if let Event::Tool(summary) = e {
+            backgrounded |= kael_shared::domain::background::spawned(std::slice::from_ref(summary)) > 0;
+        }
+        on_event(e);
+    };
     let mut pump = Pump {
         failure_log,
         backend,
         reader: BufReader::with_capacity(STDOUT_BUFFER, stdout),
         raw: Vec::new(),
         idle: idle_timeout,
-        on_event,
+        on_event: &mut watch,
         plan: &mut plan,
         approver,
         feed: &mut feed,
@@ -147,7 +156,12 @@ async fn run_child(
         Ok(Ended::Finished(finish)) => {
             if !not_taken {
                 match cli.ended(REAP_WAIT).await {
-                    Some(_) => cli.let_go(),
+                    Some(_) => {
+                        cli.let_go();
+                        for left in super::left_running::left_after_exit(&mark, since, backgrounded).await {
+                            on_event(&Event::BackgroundGroup { pgid: left.pgid, command: left.command });
+                        }
+                    }
                     None => drop(cli.stop_in_background()),
                 }
             }

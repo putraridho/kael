@@ -117,13 +117,15 @@ impl Engine {
         let anew = self.asked.turn_avoids();
         self.lifted.retain(|word| !anew.contains(word));
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
+        self.team_asked = Some(kael_orchestration::domain::orchestration_gate::wants_team(typed));
         clears
     }
 
     /// The same for a command's own prompt (a skill, `/review`), which asks nothing else of
-    /// routing: only it can ask for a swarm, not the notes in front of it.
+    /// routing: only it can ask for a swarm or a team, not the notes in front of it.
     pub fn read_command_prompt(&mut self, prompt: &str) {
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(prompt));
+        self.team_asked = Some(kael_orchestration::domain::orchestration_gate::wants_team(prompt));
     }
 
     /// What the session asks of routing until it is handed back, for `/model asks`.
@@ -144,6 +146,7 @@ impl Engine {
     pub(super) fn settle_asks(&mut self) {
         self.asked = RouteIntent::standing(&self.session_asks);
         self.swarm_asked = None;
+        self.team_asked = None;
     }
 
     /// A pin that came from the repo's team file: the person's routing rules still apply.

@@ -4,7 +4,7 @@ use kael_backend::{McpAttachment, ProviderId};
 use kael_catalog::domain::model_table::{self as catalog, ModelSpec, Tier, Usable};
 use kael_approval::domain::mode::Mode;
 use kael_orchestration::domain::orchestration_gate as orchestrate;
-use kael_orchestration::domain::orchestration_gate::Outcome;
+use kael_orchestration::domain::orchestration_gate::{Asked, Outcome};
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{Pin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
 use super::Engine;
@@ -30,10 +30,12 @@ impl Engine {
     }
 
     /// Should this turn have a planner? Normal orchestration uses [`orchestrate::choose_planner`];
-    /// an explicit `swarm` prompt uses [`orchestrate::choose_swarm_planner`]. The planner is the
-    /// normal route's model when it is Top-tier and its CLI can take the tool, else the best Top
-    /// model among the providers that can (the same routing, with only those providers usable, so
-    /// a `/model` pin is still respected). Returns `(outcome, swarm)`.
+    /// a prompt that asks for a swarm or for more than one agent uses
+    /// [`orchestrate::choose_swarm_planner`], past the gate and its sequence veto (a team still
+    /// respects `/orchestrate off`). The planner is the normal route's model when it is Top-tier
+    /// and its CLI can take the tool, else the best Top model among the providers that can (the
+    /// same routing, with only those providers usable, so a `/model` pin is still respected).
+    /// Returns the outcome and what the person asked for.
     pub(super) fn plan_orchestration(
         &self,
         prompt: &str,
@@ -41,21 +43,26 @@ impl Engine {
         normal: &RouteDecision,
         input: &RouteInput,
         base: &RoutingState,
-    ) -> (Outcome, bool) {
+    ) -> (Outcome, Option<Asked>) {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
-        let swarm = self.swarm_asked.unwrap_or_else(|| orchestrate::wants_swarm(prompt));
         if let Some(planner) = &self.calling_back {
-            return (self.returning_planner(planner, normal, tool_ready, input, base), false);
+            return (self.returning_planner(planner, normal, tool_ready, input, base), None);
         }
-        let allowed = if swarm { self.may_swarm() } else { self.may_orchestrate() };
+        let asked = if self.swarm_asked.unwrap_or_else(|| orchestrate::wants_swarm(prompt)) {
+            Some(Asked::Swarm)
+        } else if self.team_asked.unwrap_or_else(|| orchestrate::wants_team(prompt)) {
+            Some(Asked::Team)
+        } else {
+            None
+        };
+        let allowed = if asked == Some(Asked::Swarm) { self.may_swarm() } else { self.may_orchestrate() };
         let mcp = if allowed { self.mcp_providers() } else { Vec::new() };
         let restricted = |keep: &[ProviderId]| top_route(keep, normal, input, base);
-        let outcome = if swarm {
-            orchestrate::choose_swarm_planner(allowed, normal.spec, tool_ready, &mcp, restricted)
-        } else {
-            orchestrate::choose_planner(allowed, signals.map(|s| &s.orchestration), self.gate(), normal.spec, tool_ready, &mcp, restricted)
+        let outcome = match asked {
+            Some(_) => orchestrate::choose_swarm_planner(allowed, normal.spec, tool_ready, &mcp, restricted),
+            None => orchestrate::choose_planner(allowed, signals.map(|s| &s.orchestration), self.gate(), normal.spec, tool_ready, &mcp, restricted),
         };
-        (outcome, swarm)
+        (outcome, asked)
     }
 
     /// Who collects the workers' results: the planner that started them while it can still take
@@ -79,14 +86,14 @@ impl Engine {
     pub(super) fn apply_orchestration(
         &self,
         outcome: Outcome,
-        swarm: bool,
+        asked: Option<Asked>,
         normal: &RouteDecision,
         conversation: Option<&str>,
     ) -> (&'static ModelSpec, String, Option<McpAttachment>) {
         match outcome {
             Outcome::Normal => (normal.spec, normal.reason.clone(), None),
             Outcome::Unavailable(why) => {
-                let kind = if swarm { "swarm" } else { "orchestration" };
+                let kind = asked.map_or("orchestration", Asked::word);
                 (normal.spec, format!("{}; {kind} skipped: {why}", normal.reason), None)
             }
             Outcome::Planner(spec) => {
@@ -104,7 +111,11 @@ impl Engine {
                 } else {
                     format!(" ({} cannot take the delegate tool)", normal.spec.provider)
                 };
-                let kind = if swarm { "swarming" } else { "orchestrating" };
+                let kind = match asked {
+                    Some(Asked::Swarm) => "swarming",
+                    Some(Asked::Team) => "a team, as asked",
+                    None => "orchestrating",
+                };
                 let reason = match self.calling_back {
                     Some(_) => format!("workers finished: {} {} collects their results", spec.provider, spec.id),
                     None => format!("{}; {kind}: {} {} plans{moved}, Jev picks the workers", normal.reason, spec.provider, spec.id),

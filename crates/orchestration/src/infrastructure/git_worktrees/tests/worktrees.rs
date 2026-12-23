@@ -163,8 +163,12 @@ fn nothing_is_made_outside_the_worktree_through_a_symlinked_folder_in_head() {
     std::fs::remove_file(repo.join("apps")).unwrap();
     std::fs::create_dir_all(repo.join("apps/web/node_modules/pkg")).unwrap();
     std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
-    let wt = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
-    let w = wt.create("wlinkedparent").unwrap().path;
+    // Workers now start from the working tree, where `apps` is a plain folder, so a checkout of
+    // `HEAD` (what a worker gets when the snapshot cannot be made) is built by hand here.
+    let w = temp_dir("wt-root").join("wlinkedparent");
+    std::fs::create_dir_all(w.parent().unwrap()).unwrap();
+    run_git(&repo, &["worktree", "add", "--detach", &w.to_string_lossy(), "HEAD"]);
+    super::super::dependencies::setup(&repo, &w);
     assert!(std::fs::symlink_metadata(w.join("apps")).unwrap().file_type().is_symlink());
     assert!(!outside.join("web/node_modules").exists(), "no folder is made in the link's target");
 }
