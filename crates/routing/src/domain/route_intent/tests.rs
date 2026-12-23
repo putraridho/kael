@@ -44,10 +44,10 @@ fn the_later_word_wins_within_the_session() {
     let (session, _) = after(&["never use codex", "from now on use codex"]);
     assert_eq!(session.describe().as_deref(), Some("use codex"));
     let (session, intent) = after(&["never use claude", "from now on use opus"]);
-    assert_eq!(session.describe().as_deref(), Some("use claude-opus-5-5 · avoid claude"));
-    assert!(!intent.rules_out(Claude, "claude-opus-5-5") && intent.rules_out(Claude, "claude-sonnet-5-5"));
+    assert_eq!(session.describe().as_deref(), Some("use claude-opus-5-6 · avoid claude"));
+    assert!(!intent.rules_out(Claude, "claude-opus-5-6") && intent.rules_out(Claude, "claude-sonnet-5-6"));
     let (session, _) = after(&["never use opus", "always use opus"]);
-    assert_eq!(session.describe().as_deref(), Some("use claude-opus-5-5"));
+    assert_eq!(session.describe().as_deref(), Some("use claude-opus-5-6"));
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn the_message_comes_before_the_session_and_the_session_before_the_pin() {
     assert_eq!(intent.replaces(&Pin::Provider(Codex)), Some(Pin::Auto));
 
     let (_, intent) = after(&["never use claude", "use opus"]);
-    assert!(!intent.rules_out(Claude, "claude-opus-5-5") && intent.rules_out(Claude, "claude-sonnet-5-5"));
+    assert!(!intent.rules_out(Claude, "claude-opus-5-6") && intent.rules_out(Claude, "claude-sonnet-5-6"));
 
     let (_, intent) = after(&["from now on use codex"]);
     assert_eq!(intent.replaces(&Pin::Provider(Claude)), Some(Pin::Provider(Codex)));
@@ -88,7 +88,7 @@ fn the_route_line_says_what_was_followed() {
     let (_, intent) = after(&["use codex"]);
     assert_eq!(intent.clauses(), ["using codex as you asked"]);
     let (_, intent) = after(&["never use claude", "use opus"]);
-    assert_eq!(intent.clauses(), ["using claude-opus-5-5 as you asked", "not using claude, as you asked (this session)"]);
+    assert_eq!(intent.clauses(), ["using claude-opus-5-6 as you asked", "not using claude, as you asked (this session)"]);
     let (_, intent) = after(&["from now on use codex", "don't use grok or opus"]);
     assert_eq!(intent.clauses(), ["using codex as you asked (this session)", "not using grok or opus, as you asked"]);
     assert_eq!(intent.avoid_summary().as_deref(), Some("you asked not to use grok or opus"));

@@ -29,6 +29,13 @@ export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1
 export ANTHROPIC_CUSTOM_MODEL_OPTION="kael[1m]"
 export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="Kael"
 export ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION="Routes each turn: Sonnet, or Opus for hard and security work"
+# Claude Code doesn't recognize the name `kael`, so by itself it would run the model at high effort
+# with a 32K output limit. This row makes it treat Kael as Opus 5.6: medium effort, which /effort
+# still changes, and 128K. It reads one modelPicker and one --settings only, so yours stays and wins.
+settings=()
+if ! grep -qs '"modelPicker"' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; then
+  settings=('--settings={"modelPicker":{"options":[{"model":"kael[1m]","label":"Kael","description":"Routes each turn: Sonnet, or Opus for hard and security work","behavesAs":"claude-opus-5-6"}]}}')
+fi
 # The delegate tool (MCP server `kael`): Claude Code can hand self-contained pieces to workers on
 # your other subscriptions (Codex, Antigravity ...), each in its own git worktree, and merge the
 # diffs it reviewed. Needs kael-delegate-mcp (installed beside kael); KAEL_DELEGATE=off (or JEV_DELEGATE=off) skips it.
@@ -61,4 +68,4 @@ for MOD in "$DATA/kael/mods/kael-orchestrate" "$SHARE/kael/mods/kael-orchestrate
   if [ -d "$MOD" ]; then plugin=(--plugin-dir "$MOD"); break; fi
 done
 clear_screen
-exec claude ${mcp[@]+"${mcp[@]}"} --model 'kael[1m]' ${plugin[@]+"${plugin[@]}"} "$@"
+exec claude ${mcp[@]+"${mcp[@]}"} --model 'kael[1m]' ${settings[@]+"${settings[@]}"} ${plugin[@]+"${plugin[@]}"} "$@"
