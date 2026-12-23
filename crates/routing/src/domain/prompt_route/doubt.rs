@@ -76,15 +76,21 @@ fn refusal(before: &[&str], of_a_job: bool) -> Said {
     if of_a_job { Said::Meant } else { Said::Open }
 }
 
-/// The verdict after it: "using a swarm for this is overkill", "a swarm would be a waste".
+/// The verdict said of it: "using a swarm for this is overkill", "a swarm would be a waste". In
+/// "use a swarm to remove unnecessary imports" and "grill this and say what isn't needed" the
+/// words are about the job.
 fn too_much(rest: &[&str]) -> bool {
-    rest.iter().any(|w| ["overkill", "waste", "wasteful", "unnecessary", "pointless", "excessive", "needless"].contains(w)) || rest.windows(2).any(|two| matches!(two, ["too", "much"] | ["bad", "idea"] | ["isn't" | "not", "worth" | "needed" | "necessary"]))
+    let said = rest.split(|w| ["to", "and", "so", "even", "that", "which", "because", "if", "unless", "until"].contains(w)).next().unwrap_or_default();
+    let Some(is) = said.iter().position(|w| ["is", "are", "would", "seems", "feels", "sounds", "isn't", "aren't", "wouldn't"].contains(w)) else { return false };
+    let verdict = &said[is..];
+    verdict.iter().any(|w| ["overkill", "waste", "wasteful", "unnecessary", "pointless", "excessive", "needless"].contains(w))
+        || verdict.windows(2).any(|two| matches!(two, ["too", "much"] | ["bad", "idea"] | ["isn't" | "aren't" | "not" | "be", "worth" | "needed" | "necessary"] if two != ["be", "needed"]))
 }
 
 /// "Use orchestration instead of choreography" names what is built. "… instead of doing it
 /// yourself" and "… instead of one agent" say how to work.
 fn instead_of_another(rest: &[&str]) -> bool {
-    matches!(rest, ["instead", "of", other, ..] if !other.ends_with("ing") && !["one", "a", "an", "just", "the", "you"].contains(other))
+    matches!(rest, ["instead", "of", other, ..] if !other.ends_with("ing") && !["one", "a", "an", "just", "the", "you", "orchestration", "grilling", "workers", "agents"].contains(other))
 }
 
 /// Whether the word at `at`, one of these ways to work, is turned down by its clause, whatever the
@@ -93,7 +99,7 @@ fn instead_of_another(rest: &[&str]) -> bool {
 pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
     let from = words[..at].iter().rposition(|w| [",", "but", "then", "so"].contains(w)).map_or(0, |cut| cut + 1);
     let to = words[at..].iter().position(|w| [",", "but"].contains(w)).map_or(words.len(), |cut| at + cut);
-    let soft = |w: &&str| LEADS.contains(w) || ["probably", "really", "definitely", "honestly", "think", "guess", "a", "an", "using", "swarming"].contains(w);
+    let soft = |w: &&str| LEADS.contains(w) || ["probably", "really", "definitely", "honestly", "i", "think", "believe", "guess", "a", "an", "using", "swarming"].contains(w);
     let clause = &words[from..at];
     if clause.iter().all(soft) && matches!(&words[at + 1..to], ["is" | "would" | "seems" | "feels" | "sounds" | "for" | "here" | "isn't" | "this" | "it" | "everything", ..]) {
         return too_much(&words[at + 1..to]);
@@ -102,16 +108,22 @@ pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
     if !on_the_job || clause.iter().any(|w| ["until", "till", "before", "without", "unless", "forget"].contains(w) && clause.first() != Some(w)) {
         return false;
     }
+    let used = clause.iter().rfind(|w| !["a", "an", "any", "another", "the"].contains(w)).is_some_and(|w| ["using", "with", "in", "as", "via"].contains(w));
+    if used && refusal(clause, false) == Said::Refused {
+        return true;
+    }
     let clause: Vec<&str> = clause.iter().copied().filter(|w| !["probably", "really", "definitely", "honestly", "actually", "just", "even"].contains(w)).collect();
     let clause = &clause[clause.iter().take_while(|w| LEADS.contains(w)).count()..];
     let no = |w: &str| ["don't", "dont", "not", "shouldn't", "needn't", "won't", "doesn't"].contains(&w);
     match clause {
         ["there's" | "theres" | "see", "no", "need" | "point" | "reason" | "use" | "time", ..] | ["there", "is", "no", "need" | "point" | "reason" | "use" | "time", ..] | ["no", "need" | "point" | "reason" | "time", ..] => true,
         ["i" | "we", "see", "no", "need" | "point" | "reason", ..] => true,
+        ["this" | "it" | "that", "is" | "isn't", ..] => matches!(clause, [.., "too", _, "for"] | [.., "too", _, "for", "a"] | [.., "overkill", "for"] | [.., "overkill", "for", "a"] | [_, "isn't", "worth", ..] | [_, "is", "not", "worth", ..]),
+        ["hold", "off", ..] | ["i'd", "rather", "you", "didn't" | "don't", ..] => true,
         ["don't" | "dont", "waste", ..] | ["i", "told" | "asked", "you", "not", ..] => true,
         ["never", "mind", ..] | ["nevermind", ..] | ["forget" | "scrap" | "cancel" | "drop", ..] => clause.len() < 4,
         ["i" | "we" | "you", refused, what, ..] if no(refused) && ["think", "need", "want", "use", "have", "believe"].contains(what) => true,
-        ["i" | "we" | "you", "shouldn't" | "needn't", ..] | ["not", "worth", ..] | ["it's" | "its", "not", "worth", ..] | ["it", "isn't", "worth", ..] => true,
+        ["i" | "we" | "you", "shouldn't" | "needn't", ..] | ["not", "worth", ..] | ["it's" | "its", "not", "worth", ..] => true,
         ["i" | "we", "do", "not", "think" | "need" | "want" | "believe", ..] => true,
         ["i'd" | "we'd", "prefer" | "rather", "not", ..] | ["i'd", "prefer", "no", ..] | ["i" | "we", "would", "prefer" | "rather", "not", ..] => true,
         ["this" | "it" | "that", "shouldn't" | "doesn't", "be" | "need" | "require" | "have", ..] | ["this" | "it" | "that", "should", "not", "be", ..] => true,
@@ -133,7 +145,8 @@ fn depends_on_the_job(words: &[&str], from: usize, at: usize, to: usize) -> bool
     let of_the_job = |rest: &[&str]| !rest.first().is_some_and(|w| ["possible", "needed", "necessary", "you", "you're"].contains(w));
     let before = words[..from].strip_suffix(&[","]).unwrap_or_default();
     let before = &before[before.iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1)..];
-    let after = words[at..to].iter().position(|w| *w == "if").map(|cut| &words[at + cut + 1..to]);
+    let clause = words[at..to].split(|w| ["and", "even"].contains(w)).next().unwrap_or_default();
+    let after = clause.iter().position(|w| *w == "if").map(|cut| &words[at + cut + 1..to]);
     !words[at].starts_with("grill") && after.is_some_and(of_the_job)
         || at - from < 4 && matches!(before, ["when" | "whenever" | "if", "the" | "a" | "an", "user" | "player" | "customer" | "visitor" | "admin", ..] | ["when" | "whenever" | "if", "users" | "someone" | "somebody" | "players", ..])
         || !words[at].starts_with("grill") && matches!(before, ["if", "this" | "it" | "it's" | "that" | "there" | "there's", ..])

@@ -328,6 +328,9 @@ fn starts(words: &[&str], at: usize) -> bool {
     if words[before] == "," {
         return !before.checked_sub(1).is_some_and(|b| INTRODUCES.contains(&words[b]));
     }
+    if ["always", "only", "still"].contains(&words[before]) {
+        return starts(words, before);
+    }
     if LEADS.contains(&words[before]) {
         return words[before] != "and" || !(told_of_another(&words[..before]) || told_of_a_purpose(&words[..before]));
     }
@@ -403,7 +406,7 @@ fn ends(words: &[&str], at: usize) -> bool {
         "as" => next(2) == "well",
         "this" => next(2) == "time",
         "with" | "without" => next(2) == "no" || TEAM.contains(&next(2)),
-        "to" => VERBS.contains(&next(2)),
+        "to" => VERBS.contains(&next(2)) || ["drop", "stop", "catch", "speed", "cut"].contains(&next(2)),
         "in" | "using" | "by" => false,
         word => onward(word),
     }
@@ -411,7 +414,13 @@ fn ends(words: &[&str], at: usize) -> bool {
 
 /// "`verb` this" as an instruction at `at`; "grill the login code" names a part of the work.
 fn wants(words: &[&str], at: usize, topic: &Topic) -> bool {
-    let part = topic.verb == "grill" && matches!(&words[at + 1..], [the, which, code, ..] if OF_THE_WORK.contains(the) && !SAYS_ABOUT.contains(which) && (["code", "part", "parts", "logic"].contains(code) || CODE.contains(code)));
+    let code = |w: &str| CODE.contains(&w);
+    let part = match &words[at + 1..] {
+        [the, which, ..] if topic.verb != "grill" || !OF_THE_WORK.contains(the) || SAYS_ABOUT.contains(which) => false,
+        [_, _, w, ..] if code(w) || ["part", "parts", "logic"].contains(w) => true,
+        [_, _, _, w, ..] => code(w),
+        _ => false,
+    };
     let joins = matches!(&words[at + 1..], ["and" | "+", other, ..] if TEAM.contains(other));
     words[at] == topic.verb && starts(words, at) && (part || joins || on_the_work(&words[at + 1..]))
 }
@@ -438,7 +447,7 @@ fn by_way_of(words: &[&str], at: usize, topic: &Topic) -> bool {
             let for_other_work = words.get(at + 1) == Some(&"for") && names_the_work(&words[at + 2..]).is_none() && !["now", "today"].contains(&words.get(at + 2).copied().unwrap_or_default());
             !for_other_work && (starts(words, at - 1) || instructed_by_me(words, at - 1))
         }
-        "with" | "using" => is_the_way(words, at - 1, at) || one_job_with(words, at - 1, at),
+        "with" | "using" => !told_or_built(words, at - 1) && (is_the_way(words, at - 1, at) || one_job_with(words, at - 1, at)),
         "enable" | "run" => starts(words, at - 1),
         "turn" => words.get(at + 1) == Some(&"on") && starts(words, at - 1),
         "on" => at > 1 && words[at - 2] == "turn" && starts(words, at - 2),
@@ -456,8 +465,8 @@ fn one_job_with(words: &[&str], from: usize, at: usize) -> bool {
         [next, ..] => ["please", "pls", "this", "then", "now", "here"].contains(next),
     };
     let first = words[..from].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
-    let told = words[first..from].iter().find(|w| !LEADS.contains(w)).is_none_or(|w| ["the", "a", "an", "there", "why", "how", "what", "when", "is", "does", "it"].contains(w));
-    let of_a_thing = from.checked_sub(1).is_some_and(|b| ["case", "cases", "design", "state", "page", "view", "mode", "screen", "row", "list", "pool", "queue", "server", "config", "run", "runs", "test", "start", "help", "problem", "bug", "wrong", "crash", "crashes", "hangs", "happens", "works", "breaks", "fails", "flicker"].contains(&words[b]));
+    let told = words[first..from].iter().find(|w| !LEADS.contains(w)).is_none_or(|w| ["the", "a", "an", "there", "why", "how", "what", "when", "is", "does", "it", "explain", "list", "tell", "give", "describe", "summarize", "document", "compare", "this", "that", "these"].contains(w));
+    let of_a_thing = from.checked_sub(1).is_some_and(|b| ["case", "cases", "design", "state", "page", "view", "mode", "screen", "row", "list", "pool", "queue", "server", "config", "run", "runs", "test", "start", "help", "problem", "bug", "wrong", "crash", "crashes", "hangs", "happens", "works", "breaks", "fails", "flicker"].contains(&words[b]) || HANGS_ON.contains(&words[b])) || words[first..from].iter().any(|w| ["when", "while"].contains(w));
     let things = from > 1 && words[from - 1].ends_with('s') && !words[from - 1].ends_with("ss");
     let for_things = things && (words[first..from].contains(&"for") || words[at].ends_with("workers") || words[at] == "agents");
     let holds_them = ["dashboard", "scheduler", "panel", "chart", "table", "runner", "cluster", "team", "project", "host", "office", "node", "site"].contains(&words[from.saturating_sub(1)]);
@@ -466,6 +475,46 @@ fn one_job_with(words: &[&str], from: usize, at: usize) -> bool {
     let makes = words[first..from].iter().any(|w| ["add", "build", "create", "write", "make", "implement", "design"].contains(w));
     let built = words[at].starts_with("orchestrat") && (deploys || makes && words[first..from].iter().any(|w| ["operator", "dag", "dags", "airflow", "dagster", "pipeline", "pipelines", "service", "platform", "engine", "scheduler"].contains(w)));
     ends_there && !told && !of_a_thing && !for_things && !runs_it && !built && !pairs_with(&words[first..from])
+}
+
+/// Right before "with", "using", "in" or "as", these take it for their own: "the advantages of using
+/// a swarm", "the bug that happens with a swarm", "the tests that were written with a swarm".
+const HANGS_ON: [&str; 38] = [
+    "of", "on", "about", "for", "from", "by", "than", "like", "happens", "happen", "running", "runs", "written", "made", "built", "created", "generated", "done", "ran", "used", "broken", "broke", "fail", "failed", "hang", "crash", "lost", "empty", "stuck",
+    "slow", "slower", "works", "worked", "working", "behaves", "missing", "shown", "tested",
+];
+
+/// Whether "with", "using", "in" or "as", at `from` before a swarm at `at`, tells how to do the
+/// work: it goes with an instruction ("port the handlers with a swarm", "run this as a swarm"), not
+/// with what is told, asked or built ("kael hangs with a swarm", "make the bees move as a swarm").
+fn how_to_do_it(words: &[&str], from: usize, at: usize) -> bool {
+    let first = words[..from].iter().rposition(|w| [",", "but", "so", "then"].contains(w)).map_or(0, |cut| cut + 1);
+    let first = words[first..from].iter().rposition(|w| *w == "and").filter(|and| starts(words, first + and + 1)).map_or(first, |and| first + and + 1);
+    let clause = &words[first..from];
+    let mut clause = &clause[clause.iter().take_while(|w| LEADS.contains(w)).count()..];
+    for asks in [&["can", "you"][..], &["could", "you"], &["can", "we"], &["could", "we"], &["would", "you"], &["i", "want", "you", "to"], &["i'd", "like", "you", "to"], &["i", "need", "you", "to"], &["you", "can"], &["we", "should"], &["you", "should"], &["i", "want", "to"]] {
+        clause = clause.strip_prefix(asks).unwrap_or(clause);
+    }
+    let clause = &clause[clause.iter().take_while(|w| LEADS.contains(w)).count()..];
+    let Some((verb, object)) = clause.split_first() else { return is_the_way(words, from, at) };
+    if object.last().is_some_and(|w| HANGS_ON.contains(w)) || told_or_built(words, from) {
+        return false;
+    }
+    let runs = ["do", "run", "handle", "tackle", "process", "execute", "go", "work", "solve", "treat"].contains(verb);
+    let on_it = runs && (object.is_empty() || names_the_work(object).is_some() || object.first().is_some_and(|w| ["the", "all", "every", "each", "on"].contains(w)));
+    let one_job = JOB_VERBS.contains(verb) || (words[from] != "as" && (VERBS.contains(verb) || VERBS_OR_NAMES.contains(verb)) && *verb != "make");
+    let built = words[from] == "as" && ["add", "implement", "update", "move", "change"].contains(verb);
+    on_it || (one_job && !built)
+}
+
+/// Whether the clause before `from` tells of running something, or builds what runs it: "what happens
+/// when I run this with …", "add a flag to run the job with …".
+fn told_or_built(words: &[&str], from: usize) -> bool {
+    let first = words[..from].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
+    let clause = &words[first..from];
+    let runs = clause.windows(2).any(|two| matches!(two, ["to" | "that", "run" | "runs" | "start" | "starts" | "use" | "always"]));
+    let builds = clause.iter().any(|w| ["add", "write", "create", "build", "make", "implement"].contains(w));
+    clause.iter().any(|w| ["when", "while", "what", "how", "whether"].contains(w)) || (runs && builds)
 }
 
 /// Verbs that change the code as one job; the first eleven change all of what they name.
@@ -555,9 +604,9 @@ fn wants_swarm(words: &[&str], at: usize) -> bool {
         return false;
     }
     match words[head] {
-        "in" => as_the_way && (is_the_way(words, head, at) || (article && one_job_with(words, head, at)) || (next == Some(&"mode") && whole_job(words, at + 1))),
-        "with" => as_the_way && !pairs_with(&words[..head]) && (head > 0 || is_the_way(words, head, at)) && words[at - 1] != "the" && !head.checked_sub(1).is_some_and(|b| ["help", "problem", "problems", "issue", "issues", "wrong", "bug", "bugs"].contains(&words[b])),
-        "as" | "using" | "via" => as_the_way && (head > 0 || is_the_way(words, head, at)),
+        "in" => as_the_way && ((article && how_to_do_it(words, head, at)) || (!article && is_the_way(words, head, at) && how_to_do_it(words, head, at)) || (next == Some(&"mode") && whole_job(words, at + 1))),
+        "with" => as_the_way && words[at - 1] != "the" && !pairs_with(&words[..head]) && how_to_do_it(words, head, at),
+        "as" | "using" | "via" => as_the_way && how_to_do_it(words, head, at),
         "use" | "start" | "run" | "launch" | "spawn" | "want" | "need" | "do" | "like" | "pakai" | "pake" => as_the_way && (starts(words, head) || instructed_by_me(words, head)),
         "up" | "off" => as_the_way && head > 0 && ["spin", "fire", "kick", "set", "start", "bring"].contains(&words[head - 1]) && starts(words, head - 1),
         "create" | "have" | "let" | "get" => {
@@ -592,7 +641,7 @@ fn heads_an_instruction(rest: &[&str]) -> bool {
     let object = |at: usize| match clause.get(at) {
         Some(&"all" | &"every" | &"each") => true,
         Some(w) if OF_THE_WORK.contains(w) && clause.get(at + 1).is_some_and(|how| ["remaining", "other", "failing", "open", "new", "last"].contains(how)) => clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')),
-        Some(w) if OF_THE_WORK.contains(w) => clause.get(at + 1).is_some_and(|thing| (thing.ends_with('s') && !SAYS_ABOUT.contains(thing)) || (thing.parse::<u32>().is_ok() && clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')))),
+        Some(w) if OF_THE_WORK.contains(w) => clause.get(at + 1).is_some_and(|thing| (thing.ends_with('s') && !SAYS_ABOUT.contains(thing)) || (thing.parse::<u32>().is_ok() && clause[at + 2..].iter().take(2).any(|thing| thing.ends_with('s')))),
         _ => false,
     };
     match clause.as_slice() {
@@ -677,6 +726,16 @@ fn goes_on(words: &[&str], at: usize) -> bool {
     words.get(at + 1).is_none_or(|next| onward(next) || ["or", "nor", "on"].contains(next)) || on_the_work(&words[at + 1..])
 }
 
+/// Whether what follows the word at `at` leaves it about this job: nothing, how, or for it.
+fn said_of_the_job(words: &[&str], at: usize) -> bool {
+    match &words[at + 1..] {
+        ["when" | "if" | "unless" | "while" | "in" | "during", rest @ ..] => about_the_job(rest),
+        ["for", ..] => true,
+        ["mode", rest @ ..] => rest.first().is_none_or(|w| [",", "please", "for", "here"].contains(w)),
+        _ => goes_on(words, at),
+    }
+}
+
 /// "Use 2 agents", "split this across several agents", "a reviewer agent checks it": more than the
 /// agent that reads the message, put to this work. Agents that are part of what is built or told
 /// about ("build a coding agent", "show 2 agents per row", "rename subagent") are none.
@@ -699,8 +758,8 @@ fn wants_agents(words: &[&str], at: usize) -> bool {
         "use" => (several || words[at] == "agents") && to_work && told(),
         "spawn" | "launch" | "run" | "start" | "get" | "have" | "let" | "want" | "need" | "ask" | "like" => several && to_work && told(),
         "up" | "off" => several && to_work && head > 0 && ["spin", "fire", "kick", "set", "start", "bring"].contains(&words[head - 1]) && starts(words, head - 1),
-        "using" | "spawning" | "launching" | "starting" | "running" => several && (weigh(words, at) == Said::Refused || (words[head] == "using" && (is_the_way(words, head, at) || one_job_with(words, head, at)))),
-        "with" => several && (is_the_way(words, head, at) || one_job_with(words, head, at) || (to_work && (ends_on_the_work(&words[..head]) || matches!(words[..head], [.., "do" | "run", "the", "loop"])))),
+        "using" | "spawning" | "launching" | "starting" | "running" => several && (weigh(words, at) == Said::Refused || (words[head] == "using" && !told_or_built(words, head) && (is_the_way(words, head, at) || one_job_with(words, head, at)))),
+        "with" => several && !told_or_built(words, head) && (is_the_way(words, head, at) || one_job_with(words, head, at) || (to_work && (ends_on_the_work(&words[..head]) || matches!(words[..head], [.., "do" | "run", "the", "loop"])))),
         "until" | "till" => several && words.get(at + 1).is_some_and(|w| DOES_ITS_PART.contains(w)),
         "across" | "between" | "among" | "over" | "by" | "to" => {
             let shared = words[..head].iter().rposition(|w| *w == ",").map_or(&words[..head], |cut| &words[cut + 1..head]);
@@ -787,7 +846,7 @@ fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
     if !verb && !noun {
         return false;
     }
-    if (noun && needless(&words[at + 1..])) || declined(words, at, goes_on(words, at) || words.get(at + 1) == Some(&"for")) {
+    if (noun && needless(&words[at + 1..])) || declined(words, at, said_of_the_job(words, at)) {
         return true;
     }
     let Some(no) = no_before(words, at, topic) else { return false };
@@ -911,8 +970,8 @@ const CONDITIONS: [&str; 20] = ["if", "when", "whenever", "while", "once", "unle
 const OF_THE_JOB: [&str; 12] = ["you", "you're", "possible", "needed", "necessary", "general", "short", "addition", "case", "thought", "reasons", "interest"];
 
 /// Before a "no", these make it part of what is told ("when there is no grilling").
-const TELLS: [&str; 30] = [
-    "starts", "spawns", "gets", "is", "are", "was", "were", "has", "have", "had", "there", "there's", "with", "of", "say", "says", "show", "shows", "when", "if", "that", "see", "sees", "mention", "mentions", "mean", "means", "handle", "for", "got",
+const TELLS: [&str; 32] = [
+    "ignores", "ignored", "starts", "spawns", "gets", "is", "are", "was", "were", "has", "have", "had", "there", "there's", "with", "of", "say", "says", "show", "shows", "when", "if", "that", "see", "sees", "mention", "mentions", "mean", "means", "handle", "for", "got",
 ];
 
 #[cfg(test)]
@@ -1485,6 +1544,50 @@ mod tests {
             None,
         );
         assert!(wrong.is_empty(), "{} read as asked or refused:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_request_holds_whatever_its_job_says() {
+        let wrong = framed(
+            &[
+                "use {it} to remove unnecessary imports", "use {it} to clean up needless clones across all crates", "use {it} to find code that isn't needed", "use {it} so we don't waste time", "use {it} to fix the tests that don't pass", "use {it} to drop what is not used",
+                "use {it} to stop the crash", "use {it} to delete the endpoints nobody calls", "{do} and flag unnecessary abstractions", "{do} and tell me what isn't needed", "{do} and tell me if it is a bad idea", "{do}, and drop what is not needed", "{do} so it doesn't take too much time",
+                "{do} even if it is overkill", "{do}. Skip the docs.", "{do}, no new dependencies", "{do} without touching the docs", "{do} and never mind the docs", "please {do} and don't ask me anything", "{do}, it isn't worth waiting",
+            ],
+            Some(true),
+        );
+        assert!(wrong.is_empty(), "{} not heard:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn what_is_told_asked_or_built_with_one_is_no_request() {
+        let wrong = framed(
+            &[
+                "give me the pros and cons of using {it} here", "list the pros and cons of using {it} for a migration", "Explain the advantages of using {it}", "Add a section to the README on using {it}", "what are the risks of using {it}?", "write the docs for using {it}", "tell me what happens when I run this with {it}",
+                "kael hangs with {it}, find out why", "The side panel is empty with {it}, fix it", "Fix the bug that happens with {it}", "Fix the token count when running with {it}", "Messages get lost with {it}, fix it", "the tests pass with one model and fail with {it}", "it crashes with {it}",
+                "this code was written with {it}, review it", "Port the tests that were written with {it}", "add a setting to always use {it}", "Add a flag to run the job with {it}", "we did the last migration using {it}", "the last run used {it}",
+            ],
+            None,
+        );
+        assert!(wrong.is_empty(), "{} read as asked or refused:\n{}", wrong.len(), wrong.join("\n"));
+        for other in [
+            "tell me what happens when I run this as a swarm", "Messages get lost in a swarm, fix it", "Add a flag to run the job as a swarm", "Write a test that runs a job as a swarm", "make the bees move as a swarm", "animate the particles as a swarm", "Make the enemies attack as a swarm",
+            "kael hangs in swarm mode, find out why", "Add a flag to run in swarm mode",
+        ] {
+            assert_eq!(swarm(other), None, "{other:?}");
+        }
+        for no in ["I think a swarm is overkill here", "I believe a swarm is overkill for this", "this is too small for a swarm", "this is overkill for a swarm"] {
+            assert_eq!(swarm(no), Some(false), "{no:?}");
+        }
+        for no in ["this isn't worth grilling", "hold off on grilling this", "I'd rather you didn't grill this"] {
+            assert_eq!(grill(no), Some(false), "{no:?}");
+        }
+        for yes in ["grill the login page changes", "grill the last 3 commits"] {
+            assert_eq!(grill(yes), Some(true), "{yes:?}");
+        }
+        for yes in ["use a swarm instead of orchestration", "swarm the 40 test files", "Can you port the handlers with a swarm?", "handle this with a swarm", "I want you to do this as a swarm", "split it up and run it as a swarm", "Fix the login and do it with a swarm"] {
+            assert_eq!(swarm(yes), Some(true), "{yes:?}");
+        }
     }
 
     #[test]
