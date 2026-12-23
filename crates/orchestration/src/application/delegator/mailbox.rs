@@ -124,7 +124,7 @@ impl Delegator {
 
     async fn send_message(&self, me: String, to: String, text: String) -> Result<String, String> {
         let known: Vec<String> = lock(&self.live).keys().cloned().collect();
-        let message = Envelope { from: me, to: to.clone(), text, sent_ms: (self.now)() };
+        let message = Envelope { from: me, to: to.clone(), text, sent_ms: (self.now)(), grilling: false };
         self.with_mail(move |mail| mail.send(&message, &known)).await?.map_err(|refused| refused.reason())?;
         let reminder = if to == PLANNER { "" } else { " A change to a shared interface, a name or the scope of a piece must also go to `planner`." };
         Ok(format!("sent to {to}; it reads the message when it next looks, so do not wait for an answer.{reminder}"))

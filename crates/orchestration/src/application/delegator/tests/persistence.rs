@@ -88,7 +88,7 @@ async fn startup_removes_abandoned_checkouts_and_prunes() {
     std::fs::write(state.join("workers").join("other.txt"), "ignored").unwrap();
     let running = wt.base.join("w1-running");
     std::fs::create_dir_all(&running).unwrap();
-    let live = Saved { worker_id: "w1-running".into(), path: running.clone(), repo: wt.repo(), provider: "claude".into(), model: "m".into(), created_ms: system_now_ms(), running: true, shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: None, conversation: None, part: Default::default() };
+    let live = Saved { grilling: false, worker_id: "w1-running".into(), path: running.clone(), repo: wt.repo(), provider: "claude".into(), model: "m".into(), created_ms: system_now_ms(), running: true, shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: None, conversation: None, part: Default::default() };
     std::fs::write(state.join("workers").join("w1-running.json"), serde_json::to_string(&crate::infrastructure::worker_wire::SavedWire::from(&live)).unwrap()).unwrap();
     std::mem::drop(first);
 
@@ -238,7 +238,7 @@ async fn a_server_adopts_only_its_own_conversations_workers() {
 
 #[test]
 fn what_recovery_does_with_a_record() {
-    let saved = |running: bool, age_ms: u64| Saved {
+    let saved = |running: bool, age_ms: u64| Saved { grilling: false,
         worker_id: "w1".into(),
         path: PathBuf::from("/x/w1"),
         repo: PathBuf::from("/x"),

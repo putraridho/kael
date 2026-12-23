@@ -8,6 +8,9 @@ async fn ended(d: &Delegator, id: &str) {
     let _ = rx.wait_for(|done| *done).await;
 }
 
+/// An idle limit that no `wait` of these tests comes near.
+const PATIENT: Duration = Duration::from_secs(30);
+
 #[tokio::test]
 async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
     let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
@@ -29,7 +32,7 @@ async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
 #[tokio::test]
 async fn parallel_tasks_fan_out_and_one_wait_collects_them_all() {
     let r = rig_on(FakeWorktrees::slow(Duration::from_millis(100)), &[Claude, Codex], TaskType::Feature);
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (a, b) = (d.start(brief("one")), d.start(brief("two")));
     assert_ne!(a, b);
     let text = d.wait(None, None, false).await.unwrap();
@@ -42,7 +45,7 @@ async fn parallel_tasks_fan_out_and_one_wait_collects_them_all() {
 async fn a_timed_wait_reports_what_ended_and_lists_the_rest() {
     let r = rig(&[Claude, Codex], TaskType::Feature);
     r.scripts.lock().unwrap().insert(Codex, SLOW);
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
     ended(&d, &fast).await;
     let text = d.wait(None, Some(Duration::ZERO), false).await.unwrap();
@@ -56,7 +59,7 @@ async fn a_timed_wait_reports_what_ended_and_lists_the_rest() {
 async fn wait_any_returns_as_soon_as_the_first_task_finishes() {
     let r = rig(&[Claude, Codex], TaskType::Feature);
     r.scripts.lock().unwrap().insert(Codex, SLOW);
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
     let begun = Instant::now();
     let text = d.wait(None, None, true).await.unwrap();
@@ -83,7 +86,7 @@ async fn wait_names_unknown_tasks_and_refuses_an_empty_list() {
 async fn a_task_that_dies_is_reported_as_failed() {
     let d = Arc::new(rig(&[Claude], TaskType::Feature).d);
     let (tx, done) = tokio::sync::watch::channel(false);
-    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle(), asked: Vec::new() });
+    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle(), grill: Default::default(), asked: Vec::new() });
     drop(tx);
     let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t7: ") && text.contains("(no worker): FAILED") && text.contains("stopped unexpectedly"), "{text}");
@@ -145,7 +148,7 @@ async fn parallel_workers_run_their_tests_one_at_a_time() {
     let ran = Arc::new(AtomicUsize::new(0));
     let mut r = rig(&[Claude, Codex, Gemini], TaskType::Feature);
     r.d = r.d.with_checks(Box::new(SlowChecks { delay: Duration::from_millis(120), in_flight: in_flight.clone(), ran: ran.clone() }));
-    let d = Arc::new(r.d);
+    let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let _ = (d.start(brief("one")), d.start(brief("two")), d.start(brief("three")));
     let text = d.wait(None, None, false).await.unwrap();
     assert_eq!(ran.load(Ordering::SeqCst), 3, "every worker's tests ran");
@@ -274,9 +277,9 @@ async fn a_piece_keeps_to_what_its_own_request_ruled_out() {
     let noted = Arc::new(Noted::default());
     let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
     let ruled_out = |p| kael_catalog::domain::model_table::every_model_of(p).collect();
-    d.replan("claude:claude-opus-5-5".into(), ruled_out(Codex), vec!["codex".into()]);
+    d.replan("claude:claude-opus-5-5".into(), ruled_out(Codex), vec!["codex".into()], Default::default());
     let one = d.start(brief("one"));
-    d.replan("claude:claude-opus-5-5".into(), Default::default(), Vec::new());
+    d.replan("claude:claude-opus-5-5".into(), Default::default(), Vec::new(), Default::default());
     ended(&d, &one).await;
     while !noted.0.lock().unwrap().last().unwrap().1.ready() {
         tokio::time::sleep(Duration::from_millis(5)).await;

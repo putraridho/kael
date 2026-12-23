@@ -5,6 +5,9 @@ use kael_catalog::domain::model_table::ModelSpec;
 use kael_routing::domain::decide::RoutingState;
 use crate::domain::effort::EffortFacts;
 use crate::domain::route_facts::RouteFacts;
+use kael_session::domain::tool_trail::files_touched;
+
+use crate::domain::team_choice::{self, GrillPick, Made};
 use crate::domain::turn_check::ToolStep;
 
 /// The model chosen for one attempt.
@@ -20,8 +23,10 @@ pub(super) struct Chosen {
     pub(super) legacy_tier: Option<usize>,
     /// Orchestration: the delegate tool to attach, when this model is the planner.
     pub(super) mcp: Option<McpAttachment>,
-    /// What the person asked of the agents when it got the delegate tool: a swarm or a team.
-    pub(super) asked: Option<kael_orchestration::domain::orchestration_gate::Asked>,
+    /// What the planner is told about its workers, in front of the prompt.
+    pub(super) planner_note: Option<String>,
+    /// Whether its workers' work is grilled, for what is said when it handed nothing out.
+    pub(super) grill: GrillPick,
     /// What the person should be told before it starts: the model they asked for cannot
     /// take the turn.
     pub(super) notice: Option<String>,
@@ -92,6 +97,17 @@ impl Attempt {
     pub(super) fn failure(&self) -> Option<String> {
         let err = self.result.as_ref().err()?;
         Some(crate::domain::failover::failed_words(self.chosen.spec.provider, &err.kind))
+    }
+
+    /// What the person is told when this attempt did itself what was to be grilled. `changed`:
+    /// files are different after the turn; `collects`: it merges what workers made.
+    pub(super) fn ungrilled(&self, changed: bool, collects: bool) -> Option<&'static str> {
+        let delegated = self.tools.iter().any(|row| team_choice::hands_out(row));
+        let edited = (0..self.tools.len()).any(|at| {
+            let step = self.seen.steps.get(at);
+            step.is_none_or(|step| step.ok != Some(false)) && (step.is_some_and(|step| step.edit.is_some()) || !files_touched(&self.tools[at..=at]).is_empty())
+        });
+        team_choice::ungrilled(self.chosen.grill, Made { with_workers: delegated || collects, edited, changed })
     }
 
     /// A blocked answer becomes the failure it is, and is kept in case nothing else can do the

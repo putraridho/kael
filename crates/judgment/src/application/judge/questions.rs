@@ -100,6 +100,29 @@ pub(super) fn sequential_question() -> Value {
     )
 }
 
+/// How wide a team should work; read only for a request that is orchestrated anyway.
+pub(super) fn swarm_question() -> Value {
+    noul_question(
+        "Is this request made of MANY (about five or more) small, similar pieces that could all be worked on at the same time without waiting for each other?",
+        json!({
+            "true": "the same kind of change repeated over many files, modules, pages, endpoints or tickets: port every handler, translate all the pages, add tests to each of the 12 packages, fix these nine unrelated issues",
+            "false": "one feature that touches a few layers, two to four separate parts, a redesign or migration whose pieces share one design decision, work where the pieces edit the same files, or steps that depend on each other"
+        }),
+    )
+}
+
+/// Whether a mistake in the work would be costly; read only for a request that is orchestrated
+/// anyway, to ask the person whether another worker should grill it.
+pub(super) fn risky_question() -> Value {
+    noul_question(
+        "Would a mistake in this change be costly even if the project's tests pass?",
+        json!({
+            "true": "login, permissions, payments or billing, deleting, migrating or rewriting stored data, encryption or secrets, concurrency, a public API others depend on, release or deployment scripts, or one change across a great many files at once",
+            "false": "new screens or pages, styling, copy, docs, tests, internal tools, a self-contained new feature, prototypes, or anything a quick look would catch and that is easy to undo"
+        }),
+    )
+}
+
 pub(super) fn is_correction_question() -> Value {
     noul_question(
         "Is this new message a reaction to the previous answer being wrong, incomplete, or not what the user wanted?",
@@ -191,4 +214,6 @@ pub(super) const Q_HARD: &str = "very_hard";
 pub(super) const Q_CORRECTION: &str = "is_correction";
 pub(super) const Q_MULTI_PART: &str = "multi_part";
 pub(super) const Q_SEQUENTIAL: &str = "sequential";
+pub(super) const Q_SWARM: &str = "swarm";
+pub(super) const Q_RISKY: &str = "risky_change";
 pub(super) const Q_UNCENSORED: &str = "uncensored";

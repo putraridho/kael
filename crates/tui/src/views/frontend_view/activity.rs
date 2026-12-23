@@ -201,7 +201,7 @@ fn step_words(activity: &str) -> String {
 /// columns up. A review mark blinks as it appears (`ready`).
 fn worker_rows(wk: &WorkerChip, mark: WorkerMark, cols: (usize, usize), ready: Option<Duration>, w: usize, motion: Motion, lk: &Look) -> Vec<String> {
     let (who_w, what_w) = cols;
-    let who = format!("{} {}", wk.id, wk.provider);
+    let who = format!("{} {}", wk.short_id(), wk.provider);
     let what = wk.role();
     let pad = |s: &str, n: usize| format!("{s}{}", " ".repeat(n.saturating_sub(display_width(s))));
     let body = mark.body_role();
@@ -244,7 +244,7 @@ pub(super) fn workers_rows(app: &App, w: usize, now: Instant, style: Style) -> V
     let watch = if watch.is_empty() { String::new() } else { format!("  {}", lk.faint(watch)) };
     let mut rows = vec![truncate_to_width(&format!("  {title}{watch}"), w)];
     let shown = &app.workers[..app.workers.len().min(WORKER_ROWS)];
-    let who_w = shown.iter().map(|c| display_width(&c.id) + 1 + display_width(&c.provider)).max().unwrap_or(0);
+    let who_w = shown.iter().map(|c| display_width(&c.short_id()) + 1 + display_width(&c.provider)).max().unwrap_or(0);
     let what_w = shown.iter().map(|c| display_width(c.role())).max().unwrap_or(0);
     for wk in shown {
         let ready = app.ready_since.get(&wk.id).filter(|_| !motion.is_still()).map(|t| now.saturating_duration_since(*t));

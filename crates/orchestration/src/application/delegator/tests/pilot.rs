@@ -12,10 +12,12 @@ use crate::application::delegator::piloted::{Answers, PilotedApprover};
 use crate::application::ports::Pilot;
 use crate::domain::worker_pilot::{PilotMessage, PilotQuestion};
 
-/// Hands out what a test queued, once, from the first look on.
+/// Hands out what a test queued, once, to the first worker that looks (the builder), and to no
+/// other.
 #[derive(Default)]
-struct FakePilot {
-    queued: Mutex<VecDeque<PilotMessage>>,
+pub(super) struct FakePilot {
+    to: Mutex<Option<String>>,
+    pub(super) queued: Mutex<VecDeque<PilotMessage>>,
     watched: AtomicBool,
     asked: Mutex<Vec<PilotQuestion>>,
     cleared: AtomicUsize,
@@ -23,7 +25,10 @@ struct FakePilot {
 }
 
 impl Pilot for FakePilot {
-    fn take(&self, _id: &str) -> Vec<PilotMessage> {
+    fn take(&self, id: &str) -> Vec<PilotMessage> {
+        if self.to.lock().unwrap().get_or_insert_with(|| id.to_string()) != id {
+            return Vec::new();
+        }
         self.queued.lock().unwrap().drain(..).collect()
     }
     fn watched(&self, _id: &str) -> bool {

@@ -172,3 +172,30 @@ fn nothing_is_made_outside_the_worktree_through_a_symlinked_folder_in_head() {
     assert!(std::fs::symlink_metadata(w.join("apps")).unwrap().file_type().is_symlink());
     assert!(!outside.join("web/node_modules").exists(), "no folder is made in the link's target");
 }
+
+#[test]
+fn a_copy_holds_the_workers_changes_and_nothing_done_in_it_reaches_the_worker() {
+    let repo = temp_repo();
+    let w = GitWorktrees::new(&repo, temp_dir("trees")).unwrap();
+    let built = w.create("w1").unwrap().path;
+    std::fs::write(built.join("f.txt"), "a\nB\nc\nd\ne\n").unwrap();
+    std::fs::write(built.join("new.bin"), [0u8, 159, 146, 150]).unwrap();
+    std::fs::write(repo.join("f.txt"), "the person's own edit\n").unwrap();
+    let made = w.diff(&built).unwrap();
+
+    let copy = w.copy("w2", &built).unwrap().path;
+    assert_eq!(std::fs::read_to_string(copy.join("f.txt")).unwrap(), "a\nB\nc\nd\ne\n");
+    assert_eq!(std::fs::read(copy.join("new.bin")).unwrap(), [0u8, 159, 146, 150]);
+    assert_eq!(w.diff(&copy).unwrap(), made, "the reviewer sees exactly what would merge");
+
+    std::fs::write(copy.join("f.txt"), "broken on purpose\n").unwrap();
+    std::fs::remove_file(copy.join("new.bin")).unwrap();
+    assert_eq!(w.diff(&built).unwrap(), made);
+    w.remove(&copy).unwrap();
+    assert!(!copy.exists() && built.is_dir());
+    assert_eq!(std::fs::read_to_string(repo.join("f.txt")).unwrap(), "the person's own edit\n");
+
+    let empty = w.create("w3").unwrap().path;
+    let copy = w.copy("w4", &empty).unwrap().path;
+    assert!(w.diff(&copy).unwrap().trim().is_empty(), "nothing changed, nothing to carry over");
+}

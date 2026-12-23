@@ -15,6 +15,7 @@ use kael_routing::domain::decide::Pin;
 use kael_shared::domain::wording::human_count;
 use kael_shared::ProviderId;
 use kael_turn::domain::effort::EffortSetting;
+use kael_turn::domain::team_choice::Grilling;
 
 pub(in crate::repl) use crate::render::picker::{Choice, Picker};
 pub(in crate::repl) use crate::render::sheet::{sheet_width, Group, Sheet, SheetRow as Row, Tone};
@@ -225,6 +226,31 @@ pub(in crate::repl) fn orchestrate_sheet(f: &OrchestrateFacts, width: usize, lk:
 }
 
 
+/// What each choice of `/settings grilling` does, as a sentence.
+pub(in crate::repl) fn grilling_about(g: Grilling) -> &'static str {
+    match g {
+        Grilling::Ask => "Kael asks you when workers get a risky job.",
+        Grilling::Always => "Kael has risky work grilled without asking.",
+        Grilling::Never => "Risky work merges once its tests pass.",
+    }
+}
+
+/// `/settings grilling`: what happens to risky work before it merges.
+pub(in crate::repl) fn grilling_picker(now: Grilling, lk: &Look) -> Picker {
+    let choices = Grilling::ALL.into_iter().map(|g| Choice::new(g.as_str(), grilling_about(g), g == now).runs(format!("/settings grilling {}", g.as_str()))).collect();
+    Picker {
+        title: "grilling".into(),
+        right: "/settings grilling".into(),
+        choices,
+        note: vec!["Grilling: another worker looks for what is wrong with a".into(), "worker's code, and that is fixed before it merges.".into()],
+        detail: vec![lk.faint("Kept for the next session."), lk.faint("\"grill this\" or \"no grilling\" in a message wins for that message.")],
+        enter: "use".into(),
+        esc: "keep".into(),
+        printed_keys: keys(&[("/settings grilling ask", "ask me"), ("/settings grilling always", "always"), ("/settings grilling never", "never")]),
+        ..Picker::default()
+    }
+}
+
 /// `/thinking`: whether the model's whole reasoning is printed.
 pub(in crate::repl) fn thinking_picker(on: bool, lk: &Look) -> Picker {
     Picker {
@@ -292,6 +318,11 @@ impl Repl {
         let planners = catalog::models().iter().filter(|m| m.tier == Tier::Top && usable.contains(m)).map(|m| m.id).collect();
         let facts = OrchestrateFacts { on: self.engine.orchestrate(), gate, planners };
         self.offer(orchestrate_picker(&facts, self.console.width(), &self.sheet_look()));
+    }
+
+    /// `/settings grilling` with no argument.
+    pub(in crate::repl) fn show_grilling(&self) {
+        self.offer(grilling_picker(self.engine.grilling(), &self.sheet_look()));
     }
 
     /// `/thinking` with no argument.

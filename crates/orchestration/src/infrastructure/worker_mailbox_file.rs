@@ -1,6 +1,7 @@
-//! The [`Mailbox`] kept in files under `<state dir>/workers/mailbox`, so Kael and the
-//! delegate servers (separate processes, on any platform) need nothing but the state
-//! directory:
+//! The [`Mailbox`] kept in files under `<state dir>/workers/mailbox/<conversation>`, so Kael and
+//! the delegate servers (separate processes, on any platform) need nothing but the state
+//! directory. Each conversation has its own folder: its planner reads only its own workers'
+//! messages, and another conversation's messages never count toward its caps.
 //!
 //! - `log.jsonl`: every [`Envelope`] sent, one JSON line each, appended and never rewritten.
 //! - `<name>.cursor`: how many bytes of the log `<name>` has taken, so a read returns only
@@ -9,12 +10,13 @@
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::application::ports::Mailbox;
 use crate::domain::worker_mailbox::{check, Envelope, Refused};
-use crate::infrastructure::worker_file::plain_id;
+use crate::infrastructure::worker_file::{conversation_folder, plain_id};
 
 /// The most of the log read at one look. A line longer than this (the domain caps a message
 /// far below it) is skipped, so what was sent after it still arrives.
@@ -23,21 +25,39 @@ const READ_AT_MOST: u64 = 256 * 1024;
 /// The most of the log [`Mailbox::log`] and a sender's count read.
 const LOG_AT_MOST: u64 = 16 * 1024 * 1024;
 
-/// Where the mailbox files of the workers under `state_dir` live.
+/// How long a conversation's messages are kept after its last one: 30 days.
+const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// Where the mailboxes of the conversations under `state_dir` live.
 #[must_use]
 pub fn mailbox_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("workers").join("mailbox")
 }
 
-/// The mailbox of one conversation's state directory.
+/// Remove from `root` what was last written longer ago than `kept`: the folders of old
+/// conversations, and the files from before each conversation had its own.
+pub(crate) fn prune_old(root: &Path, kept: Duration) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    let old = |path: &Path| {
+        let written = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let newest = fs::read_dir(path).into_iter().flatten().flatten().filter_map(|e| written(&e.path())).chain(written(path)).max();
+        newest.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > kept)
+    };
+    for path in entries.flatten().map(|e| e.path()).filter(|p| old(p)) {
+        let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+    }
+}
+
+/// The mailbox of one conversation.
 pub struct MailboxFiles {
     pub dir: PathBuf,
 }
 
 impl MailboxFiles {
+    /// The mailbox of `conversation` (its saved session's key) under `state_dir`.
     #[must_use]
-    pub fn new(state_dir: &Path) -> Self {
-        Self { dir: mailbox_dir(state_dir) }
+    pub fn new(state_dir: &Path, conversation: Option<&str>) -> Self {
+        Self { dir: mailbox_dir(state_dir).join(conversation_folder(conversation)) }
     }
 
     fn log_file(&self) -> PathBuf {
@@ -62,6 +82,11 @@ impl MailboxFiles {
     }
 
     fn append(&self, message: &Envelope) {
+        if !self.dir.is_dir() {
+            if let Some(root) = self.dir.parent() {
+                prune_old(root, KEPT);
+            }
+        }
         if fs::create_dir_all(&self.dir).is_err() {
             return;
         }
@@ -85,7 +110,11 @@ fn ends_a_line(f: &mut fs::File) -> bool {
 /// One line of the log (without the newline).
 #[must_use]
 pub fn encode(message: &Envelope) -> String {
-    json!({ "from": message.from, "to": message.to, "text": message.text, "sent_ms": message.sent_ms }).to_string()
+    let mut line = json!({ "from": message.from, "to": message.to, "text": message.text, "sent_ms": message.sent_ms });
+    if message.grilling {
+        line["grilling"] = json!(true);
+    }
+    line.to_string()
 }
 
 /// A line of the log; `None` for a line that is not a message (torn, or from a later
@@ -94,7 +123,7 @@ pub fn encode(message: &Envelope) -> String {
 pub fn decode(line: &str) -> Option<Envelope> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
-    Some(Envelope { from: text("from")?, to: text("to")?, text: text("text")?, sent_ms: v.get("sent_ms")?.as_u64()? })
+    Some(Envelope { from: text("from")?, to: text("to")?, text: text("text")?, sent_ms: v.get("sent_ms")?.as_u64()?, grilling: v.get("grilling").and_then(Value::as_bool).unwrap_or(false) })
 }
 
 fn read_from(path: &Path, from: u64, at_most: u64) -> Option<(u64, Vec<u8>)> {
@@ -113,7 +142,7 @@ fn decode_all(bytes: &[u8]) -> Vec<Envelope> {
 
 impl Mailbox for MailboxFiles {
     fn send(&self, message: &Envelope, known: &[String]) -> Result<(), Refused> {
-        let log = self.log();
+        let log: Vec<Envelope> = self.log().into_iter().filter(|sent| !sent.grilling).collect();
         let sent = log.iter().filter(|sent| sent.from == message.from).count();
         check(&message.from, &message.to, &message.text, sent, log.len(), known)?;
         if !plain_id(&message.to) {
@@ -121,6 +150,10 @@ impl Mailbox for MailboxFiles {
         }
         self.append(message);
         Ok(())
+    }
+
+    fn post(&self, message: &Envelope) {
+        self.append(message);
     }
 
     fn take(&self, to: &str) -> Vec<Envelope> {
@@ -153,7 +186,7 @@ mod tests {
 
     fn mailbox(name: &str) -> (MailboxFiles, PathBuf) {
         let state = unique_scratch_dir("mailbox", name);
-        (MailboxFiles::new(&state), state)
+        (MailboxFiles::new(&state, Some("conv-a")), state)
     }
 
     fn known() -> Vec<String> {
@@ -161,7 +194,7 @@ mod tests {
     }
 
     fn envelope(from: &str, to: &str, text: &str, sent_ms: u64) -> Envelope {
-        Envelope { from: from.into(), to: to.into(), text: text.into(), sent_ms }
+        Envelope { from: from.into(), to: to.into(), text: text.into(), sent_ms, grilling: false }
     }
 
     #[test]
@@ -195,9 +228,54 @@ mod tests {
     fn a_second_handle_on_the_same_directory_shares_the_cursors() {
         let (mail, state) = mailbox("shared");
         mail.send(&envelope("w1", PLANNER, "done early", 1), &known()).unwrap();
-        let other = MailboxFiles::new(&state);
+        let other = MailboxFiles::new(&state, Some("conv-a"));
         assert_eq!(other.take(PLANNER).len(), 1);
         assert!(mail.take(PLANNER).is_empty(), "the other process already took it");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn each_conversation_has_its_own_messages_and_its_own_caps() {
+        let (mail, state) = mailbox("conversations");
+        let other = MailboxFiles::new(&state, Some("conv-b"));
+        mail.send(&envelope("w1", PLANNER, "a's news", 1), &known()).unwrap();
+        assert!(other.take(PLANNER).is_empty(), "another conversation's planner does not read it");
+        for n in 0..MAX_SENT_IN_TOTAL {
+            let from = format!("w{}", n % 4 + 1);
+            other.send(&envelope(&from, PLANNER, "ping", n as u64), &known()).unwrap();
+        }
+        assert_eq!(other.send(&envelope("w5", PLANNER, "ping", 99), &known()), Err(Refused::TeamCapReached));
+        assert_eq!(mail.send(&envelope("w1", PLANNER, "still fine", 100), &known()), Ok(()), "b's messages do not use up a's");
+        assert_eq!(mail.take(PLANNER).len(), 2);
+        let odd = MailboxFiles::new(&state, Some("../../x"));
+        assert!(odd.dir.starts_with(mailbox_dir(&state)) && odd.dir.parent() == Some(mailbox_dir(&state).as_path()), "{}", odd.dir.display());
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_grillings_messages_are_kept_and_never_use_up_the_caps() {
+        let (mail, state) = mailbox("grilling");
+        for n in 0..MAX_SENT_IN_TOTAL {
+            mail.post(&Envelope { grilling: true, ..envelope("w2", "w1", "page 0 crashes", n as u64) });
+        }
+        assert_eq!(mail.send(&envelope("w2", "w1", "a question", 99), &known()), Ok(()));
+        let got = mail.take("w1");
+        assert_eq!(got.len(), MAX_SENT_IN_TOTAL + 1);
+        assert!(got[0].grilling && !got[MAX_SENT_IN_TOTAL].grilling);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn only_what_is_older_than_it_is_kept_goes() {
+        let (mail, state) = mailbox("prune");
+        mail.send(&envelope("w1", "w2", "hi", 1), &known()).unwrap();
+        let root = mailbox_dir(&state);
+        fs::write(root.join("log.jsonl"), "from before folders").unwrap();
+        prune_old(&root, Duration::from_secs(3600));
+        assert!(root.join("log.jsonl").exists() && mail.dir.exists());
+        std::thread::sleep(Duration::from_millis(20));
+        prune_old(&root, Duration::from_millis(1));
+        assert!(!root.join("log.jsonl").exists() && !mail.dir.exists());
         let _ = fs::remove_dir_all(&state);
     }
 

@@ -12,7 +12,9 @@ use kael_shared::ProviderId;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::Mode;
 use kael_routing::domain::decide::{Pin, PinOrigin};
+use kael_orchestration::domain::grilling::GrillMode;
 use crate::domain::outcomes::Outcomes;
+use crate::domain::team_choice::{Grilling, TeamWords};
 use crate::domain::verify_mode::VerifyMode;
 use super::Engine;
 
@@ -116,16 +118,14 @@ impl Engine {
         self.so_far.asks(&self.session_asks);
         let anew = self.asked.turn_avoids();
         self.lifted.retain(|word| !anew.contains(word));
-        self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
-        self.team_asked = Some(kael_orchestration::domain::orchestration_gate::wants_team(typed));
+        self.team_words = Some(TeamWords::read(typed));
         clears
     }
 
     /// The same for a command's own prompt (a skill, `/review`), which asks nothing else of
-    /// routing: only it can ask for a swarm or a team, not the notes in front of it.
+    /// routing: only it can ask for workers, not the notes in front of it.
     pub fn read_command_prompt(&mut self, prompt: &str) {
-        self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(prompt));
-        self.team_asked = Some(kael_orchestration::domain::orchestration_gate::wants_team(prompt));
+        self.team_words = Some(TeamWords::read(prompt));
     }
 
     /// What the session asks of routing until it is handed back, for `/model asks`.
@@ -145,8 +145,8 @@ impl Engine {
     /// After a turn: the next one obeys the session's asks until its message is read.
     pub(super) fn settle_asks(&mut self) {
         self.asked = RouteIntent::standing(&self.session_asks);
-        self.swarm_asked = None;
-        self.team_asked = None;
+        self.team_words = None;
+        self.work_grill = None;
     }
 
     /// A pin that came from the repo's team file: the person's routing rules still apply.
@@ -294,10 +294,12 @@ impl Engine {
     /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
     /// started them, when that can still serve, else to another planner, and Jev is not asked.
     /// It keeps to what the message the work is for `asked` not to use, unless that was taken
-    /// back. Holds until [`Engine::planner_called`].
-    pub fn call_planner_back(&mut self, planner: &str, asked: &[String]) {
+    /// back, and what it hands out again is grilled as that work was (`grill`). Holds until
+    /// [`Engine::planner_called`].
+    pub fn call_planner_back(&mut self, planner: &str, asked: &[String], grill: GrillMode) {
         self.asked = self.going_on_with(asked);
         self.calling_back = Some(planner.to_string());
+        self.work_grill = Some(grill);
         self.held_by_plan = false;
     }
 
@@ -308,9 +310,11 @@ impl Engine {
     }
 
     /// The next turn has a planner collect finished work of a message that `asked` not to use some
-    /// models. The one the person names for it now is theirs to use.
-    pub fn go_on_with(&mut self, asked: &[String]) {
-        self.swarm_asked = Some(true);
+    /// models. The one the person names for it now is theirs to use. What it hands out again is
+    /// grilled as that work was (`grill`).
+    pub fn go_on_with(&mut self, asked: &[String], grill: GrillMode) {
+        self.team_words = Some(self.team_words.unwrap_or_default().collecting());
+        self.work_grill = Some(grill);
         self.lift(&self.asked.overrules(asked, false));
         self.asked = self.going_on_with(asked);
     }
@@ -364,6 +368,15 @@ impl Engine {
 
     pub fn set_orchestrate(&mut self, on: bool) {
         self.orchestrate = on;
+    }
+
+    /// What is done with work Jev finds risky (`/settings grilling`).
+    pub fn grilling(&self) -> Grilling {
+        self.grilling
+    }
+
+    pub fn set_grilling(&mut self, grilling: Grilling) {
+        self.grilling = grilling;
     }
 
     pub fn verify_mode(&self) -> &VerifyMode {

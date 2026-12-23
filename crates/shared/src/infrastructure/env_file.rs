@@ -23,6 +23,10 @@ const KAEL_ENV_OVERRIDE: &str = "KAEL_ENV";
 const RENAMED: [(&str, &str); 2] = [(JEV_ENV_OVERRIDE, KAEL_ENV_OVERRIDE), ("JEV_CODE_CONFIG_DIR", "KAEL_CONFIG_DIR")];
 /// TypeSafe's own key: it names the Jev models' provider, not this product, so no Kael twin.
 const TYPESAFE_KEY: &str = "JEV_API_KEY";
+/// The mark every turn's CLI and what it starts carry, new for each turn. It is no setting, so it
+/// has no twin: a process that sheds it would get it back from the twin, and what compares
+/// settings (the workers' background process) would see new ones at every turn.
+pub const TURN_MARK: &str = "KAEL_TURN";
 
 /// The Kael name for a `JEV_` setting: `JEV_THEME` is `KAEL_THEME`, `JEV_ROUTER_ENV` is
 /// `KAEL_ENV`. `None` for `JEV_API_KEY` and for names outside the `JEV_` family.
@@ -43,7 +47,7 @@ pub fn jev_twin(kael_name: &str) -> Option<String> {
     if let Some((jev, _)) = RENAMED.iter().find(|(_, kael)| *kael == kael_name) {
         return Some((*jev).to_string());
     }
-    let rest = kael_name.strip_prefix(KAEL_PREFIX).filter(|r| !r.is_empty())?;
+    let rest = kael_name.strip_prefix(KAEL_PREFIX).filter(|r| !r.is_empty() && kael_name != TURN_MARK)?;
     let jev = format!("{JEV_PREFIX}{rest}");
     (jev != TYPESAFE_KEY && !RENAMED.iter().any(|(old, _)| *old == jev)).then_some(jev)
 }
@@ -479,6 +483,8 @@ mod tests {
         assert_eq!(jev_twin("KAEL_API_KEY"), None);
         assert_eq!(jev_twin("KAEL_ROUTER_ENV"), None, "the override's Kael name is KAEL_ENV");
         assert_eq!(jev_twin("KAEL_"), None);
+        assert_eq!(jev_twin(TURN_MARK), None, "a turn's mark is no setting");
+        assert_eq!(kael_aliases([(TURN_MARK.to_string(), "7-1".to_string())]), []);
         assert_eq!(jev_twin("JEV_THEME"), None);
         assert_eq!(jev_twin("PATH"), None);
     }

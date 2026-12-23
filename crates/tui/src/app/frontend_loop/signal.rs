@@ -44,6 +44,9 @@ pub(super) fn waits(app: &App) -> Vec<Wait> {
     } else if let Some(e) = &app.elicitation {
         out.push(Wait { key: format!("form\n{}", e.request.id), tool: None, summary: format!("{} asks you to fill in a form", first_line(&e.request.server)), kind: Blocked::Question });
     }
+    if let Some((key, summary)) = app.desk_summary() {
+        out.push(Wait { key: format!("desk\n{key}"), tool: None, summary, kind: Blocked::Question });
+    }
     for w in app.workers.iter().filter(|w| w.running) {
         if let Some(q) = &w.asks {
             let what = first_line(&format!("{} {}", q.tool, q.detail));

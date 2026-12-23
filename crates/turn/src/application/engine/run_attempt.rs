@@ -127,8 +127,8 @@ impl Engine {
             match (self.write_mcp)(mcp) {
                 Ok(()) => {
                     backend.attach_mcp(mcp);
-                    if let Some(asked) = chosen.asked {
-                        sent = format!("{}\n\n{sent}", asked.note());
+                    if let Some(note) = &chosen.planner_note {
+                        sent = format!("{note}\n\n{sent}");
                     }
                 }
                 Err(e) => ui.note(&format!("[orchestrate] could not write {}: {e}; running without workers", mcp.config_path.display())),

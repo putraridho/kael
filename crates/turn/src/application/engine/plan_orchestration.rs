@@ -4,9 +4,11 @@ use kael_backend::{McpAttachment, ProviderId};
 use kael_catalog::domain::model_table::{self as catalog, ModelSpec, Tier, Usable};
 use kael_approval::domain::mode::Mode;
 use kael_orchestration::domain::orchestration_gate as orchestrate;
-use kael_orchestration::domain::orchestration_gate::{Asked, Outcome};
+use kael_orchestration::domain::grilling::GrillMode;
+use kael_orchestration::domain::orchestration_gate::{Outcome, Wish};
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::{Pin, RouteDecision, RouteInput, RoutingState, SignalSource, Signals};
+use crate::domain::team_choice::{self, GrillPick, GrillQuestion, TeamWords, Width};
 use super::Engine;
 
 impl Engine {
@@ -23,19 +25,28 @@ impl Engine {
         self.orchestrate && self.may_swarm()
     }
 
-    /// Whether an explicit `swarm` prompt may have a planner: bypasses `/orchestrate off`,
+    /// Whether a message that asks for workers may have a planner: bypasses `/orchestrate off`,
     /// while still respecting Plan mode (no working-tree edits) and uncensored routes.
     pub(super) fn may_swarm(&self) -> bool {
         self.mode != Mode::Plan && !self.uncensored_asked()
     }
 
-    /// Should this turn have a planner? Normal orchestration uses [`orchestrate::choose_planner`];
-    /// a prompt that asks for a swarm or for more than one agent uses
-    /// [`orchestrate::choose_swarm_planner`], past the gate and its sequence veto (a team still
-    /// respects `/orchestrate off`). The planner is the normal route's model when it is Top-tier
-    /// and its CLI can take the tool, else the best Top model among the providers that can (the
-    /// same routing, with only those providers usable, so a `/model` pin is still respected).
-    /// Returns the outcome and what the person asked for.
+    /// What the person's own words ask about workers.
+    fn words(&self, prompt: &str) -> TeamWords {
+        self.team_words.unwrap_or_else(|| TeamWords::read(prompt))
+    }
+
+    /// Whether Jev is asked what only matters to a team: it may start one, or the message does.
+    pub(super) fn asks_about_teams(&self, prompt: &str) -> bool {
+        self.orchestrate || self.words(prompt).wants_team(false)
+    }
+
+    /// Should this turn have a planner, how wide does it work, and is its workers' work grilled?
+    /// Jev's pick uses [`orchestrate::choose_planner`]; a message that asks for workers
+    /// [`orchestrate::choose_swarm_planner`], past the gate and its sequence veto. The planner is the
+    /// normal route's model when it is Top-tier and its CLI can take the tool, else the best Top
+    /// model among the providers that can (the same routing, with only those providers usable, so
+    /// a `/model` pin is still respected).
     pub(super) fn plan_orchestration(
         &self,
         prompt: &str,
@@ -43,26 +54,48 @@ impl Engine {
         normal: &RouteDecision,
         input: &RouteInput,
         base: &RoutingState,
-    ) -> (Outcome, Option<Asked>) {
+    ) -> TeamPlan {
         let tool_ready = self.orch_setup.as_ref().is_some_and(|s| s.bin.is_some());
+        let words = self.words(prompt);
+        let mut plan = TeamPlan { wish: Wish::Unsaid, width: Width::Parts, spared: false, plans_low: false, grill: GrillPick::Off, words, outcome: Outcome::Normal };
         if let Some(planner) = &self.calling_back {
-            return (self.returning_planner(planner, normal, tool_ready, input, base), None);
+            plan.outcome = self.returning_planner(planner, normal, tool_ready, input, base);
+            return plan;
         }
-        let asked = if self.swarm_asked.unwrap_or_else(|| orchestrate::wants_swarm(prompt)) {
-            Some(Asked::Swarm)
-        } else if self.team_asked.unwrap_or_else(|| orchestrate::wants_team(prompt)) {
-            Some(Asked::Team)
+        let judged = signals.map(|s| &s.orchestration);
+        plan.wish = if words.wants_team(self.orchestrate) {
+            Wish::Team
+        } else if words.refuses_team() {
+            Wish::OneModel
         } else {
-            None
+            Wish::Unsaid
         };
-        let allowed = if asked == Some(Asked::Swarm) { self.may_swarm() } else { self.may_orchestrate() };
+        if self.may_swarm() {
+            plan.plans_low = self.plans_low(input);
+            let picks = judged.filter(|_| self.orchestrate);
+            plan.width = team_choice::width(&words, picks, plan.plans_low);
+            plan.spared = plan.width != team_choice::width(&words, picks, false);
+            plan.grill = team_choice::grill(&words, judged, self.grilling, self.calls_back());
+        }
+        let allowed = match plan.wish {
+            Wish::Team => self.may_swarm(),
+            Wish::OneModel => false,
+            Wish::Unsaid => self.may_orchestrate(),
+        };
         let mcp = if allowed { self.mcp_providers() } else { Vec::new() };
         let restricted = |keep: &[ProviderId]| top_route(keep, normal, input, base);
-        let outcome = match asked {
-            Some(_) => orchestrate::choose_swarm_planner(allowed, normal.spec, tool_ready, &mcp, restricted),
-            None => orchestrate::choose_planner(allowed, signals.map(|s| &s.orchestration), self.gate(), normal.spec, tool_ready, &mcp, restricted),
+        plan.outcome = if plan.wish == Wish::Team {
+            orchestrate::choose_swarm_planner(allowed, normal.spec, tool_ready, &mcp, restricted)
+        } else {
+            orchestrate::choose_planner(allowed, judged, self.gate(), normal.spec, tool_ready, &mcp, restricted)
         };
-        (outcome, asked)
+        plan
+    }
+
+    /// Whether every provider the turn could use has nearly used up its plan.
+    fn plans_low(&self, input: &RouteInput) -> bool {
+        let mut usable = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| catalog::models().iter().any(|m| m.provider == *p && input.usable.contains(m))).peekable();
+        usable.peek().is_some() && usable.all(|p| self.runtime.plan_used_to(p, PLANS_LOW_AT))
     }
 
     /// Who collects the workers' results: the planner that started them while it can still take
@@ -75,56 +108,117 @@ impl Engine {
     }
 
     /// How the gate scored this turn, for `/why`.
-    pub(super) fn team_score(&self, signals: Option<&Signals>, normal: &RouteDecision, outcome: &Outcome) -> Option<orchestrate::TeamScore> {
+    pub(super) fn team_score(&self, signals: Option<&Signals>, normal: &RouteDecision, plan: &TeamPlan) -> Option<orchestrate::TeamScore> {
         let enabled = self.may_orchestrate();
         let judged = signals.filter(|s| s.source == SignalSource::Jev);
-        orchestrate::team_score(enabled, judged.map(|s| &s.orchestration), self.gate(), normal.spec, outcome)
+        let score = orchestrate::team_score(enabled, plan.wish, judged.map(|s| &s.orchestration), self.gate(), normal.spec, &plan.outcome)?;
+        Some(orchestrate::TeamScore { swarm: plan.swarms(), ..score })
     }
 
-    /// The model, the `[route]` line and the tool to attach once orchestration has had its
-    /// say. A planner's workers carry `conversation`, the conversation's key.
-    pub(super) fn apply_orchestration(
-        &self,
-        outcome: Outcome,
-        asked: Option<Asked>,
-        normal: &RouteDecision,
-        conversation: Option<&str>,
-    ) -> (&'static ModelSpec, String, Option<McpAttachment>) {
-        match outcome {
-            Outcome::Normal => (normal.spec, normal.reason.clone(), None),
-            Outcome::Unavailable(why) => {
-                let kind = asked.map_or("orchestration", Asked::word);
-                (normal.spec, format!("{}; {kind} skipped: {why}", normal.reason), None)
-            }
-            Outcome::Planner(spec) => {
-                let mut avoid = self.asked.ruled_out_models();
-                for (p, m) in self.runtime.unusable_pairs() {
-                    let pair = format!("{p}:{m}");
-                    if !avoid.contains(&pair) {
-                        avoid.push(pair);
-                    }
-                }
-                let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup { call_back: (s.call_back && !self.waits_for_workers) || self.calling_back.is_some(), asked: self.asked.turn_avoids(), ..s.clone() });
-                let mcp = setup.and_then(|s| s.attachment(&self.dir, spec, &avoid, conversation, self.host.process_id()));
-                self.tell_workers(true);
-                let moved = if spec == normal.spec || (self.backend_factory)(normal.spec.provider).capabilities().mcp.is_supported() {
-                    String::new()
-                } else {
-                    format!(" ({} cannot take the delegate tool)", normal.spec.provider)
-                };
-                let kind = match asked {
-                    Some(Asked::Swarm) => "swarming",
-                    Some(Asked::Team) => "a team, as asked",
-                    None => "orchestrating",
-                };
-                let reason = match self.calling_back {
-                    Some(_) => format!("workers finished: {} {} collects their results", spec.provider, spec.id),
-                    None => format!("{}; {kind}: {} {} plans{moved}, Jev picks the workers", normal.reason, spec.provider, spec.id),
-                };
-                (spec, reason, mcp)
+    /// The model, the `[route]` line, the tool to attach and what goes with it once orchestration
+    /// has had its say. A planner's workers carry `conversation`, the conversation's key.
+    pub(super) fn apply_orchestration(&self, plan: TeamPlan, normal: &RouteDecision, conversation: &str) -> Applied {
+        let alone = |reason: String| Applied { spec: normal.spec, reason, mcp: None, planner_note: None, grill: GrillPick::Off };
+        let spec = match &plan.outcome {
+            Outcome::Normal => return alone(normal.reason.clone()),
+            Outcome::Unavailable(why) => return alone(format!("{}; {} skipped: {why}", normal.reason, if plan.width == Width::Swarm { "swarm" } else if plan.asked_for_agents() { "team" } else { "orchestration" })),
+            Outcome::Planner(spec) => *spec,
+        };
+        let mut avoid = self.asked.ruled_out_models();
+        for (p, m) in self.runtime.unusable_pairs() {
+            let pair = format!("{p}:{m}");
+            if !avoid.contains(&pair) {
+                avoid.push(pair);
             }
         }
+        let key = GrillQuestion::key_of(self.turn_asked_ms.unwrap_or(self.turn_started_ms), plan.plans_low);
+        let said = plan.words.ask.grill.map(|yes| if yes { GrillMode::On } else { GrillMode::Off });
+        let wanted = plan.grill.mode(&key);
+        let grill = said.unwrap_or_else(|| self.work_grill.clone().map_or(wanted.clone(), |earlier| earlier.stricter(wanted.clone())));
+        let pick = if grill == wanted { plan.grill } else { GrillPick::of(&grill) };
+        let setup = self.orch_setup.as_ref().map(|s| orchestrate::Setup {
+            call_back: (s.call_back && !self.waits_for_workers) || self.calling_back.is_some(),
+            asked: self.asked.turn_avoids(),
+            grill,
+            ..s.clone()
+        });
+        let mcp = setup.and_then(|s| s.attachment(&self.dir, spec, &avoid, Some(conversation), self.host.process_id()));
+        self.tell_workers(true);
+        let moved = if spec == normal.spec || (self.backend_factory)(normal.spec.provider).capabilities().mcp.is_supported() {
+            String::new()
+        } else {
+            format!(" ({} cannot take the delegate tool)", normal.spec.provider)
+        };
+        let kind = if plan.swarms() { "swarming" } else if plan.asked_for_agents() { "a team, as asked" } else { "orchestrating" };
+        let reason = match self.calling_back {
+            Some(_) => format!("workers finished: {} {} collects their results", spec.provider, spec.id),
+            None => format!("{}; {kind}: {} {} plans{moved}, Jev picks the workers", normal.reason, spec.provider, spec.id),
+        };
+        let planner_note = self.calling_back.is_none().then(|| plan.planner_note()).flatten();
+        let grill = if mcp.is_some() { pick } else { GrillPick::Off };
+        Applied { spec, reason, grill, planner_note: planner_note.filter(|_| mcp.is_some()), mcp }
     }
+}
+
+/// How much of a plan's window is used when it counts as nearly used up.
+const PLANS_LOW_AT: f64 = 0.80;
+
+/// What orchestration makes of a turn.
+pub(super) struct TeamPlan {
+    pub(super) outcome: Outcome,
+    /// What the message says about having workers.
+    wish: Wish,
+    width: Width,
+    /// Jev would have picked a swarm, had the plans more left.
+    spared: bool,
+    /// Every plan the turn could use is nearly used up.
+    plans_low: bool,
+    grill: GrillPick,
+    words: TeamWords,
+}
+
+impl TeamPlan {
+    fn swarms(&self) -> bool {
+        self.width == Width::Swarm && matches!(self.outcome, Outcome::Planner(_))
+    }
+
+    /// Whether the person asked for more than one agent, and not for a swarm of them.
+    fn asked_for_agents(&self) -> bool {
+        self.wish == Wish::Team && self.width == Width::Parts && self.words.agents()
+    }
+
+    fn planner_note(&self) -> Option<String> {
+        team_choice::planner_note(self.width, &self.words, self.grill)
+    }
+
+    /// What the person is told before the turn starts: what they asked for that cannot be, and
+    /// what Kael settled without asking them.
+    pub(super) fn notice(&self) -> Option<String> {
+        let team = matches!(self.outcome, Outcome::Planner(_));
+        let mut said: Vec<String> = Vec::new();
+        if self.wish == Wish::Team && self.outcome == Outcome::Normal {
+            said.push("No workers start in plan mode or for an uncensored request, so one model answers.".into());
+        }
+        if self.words.ask.grill == Some(true) && self.wish == Wish::OneModel {
+            said.push("This is not grilled: that takes workers, and you asked for none.".into());
+        }
+        if team && self.spared {
+            said.push("Your plans are nearly used up, so Kael starts a few workers instead of a swarm. Say \"swarm this\" for a swarm.".into());
+        }
+        if team && self.grill == GrillPick::Always {
+            said.push(team_choice::GRILLED_WITHOUT_ASKING.into());
+        }
+        (!said.is_empty()).then(|| said.iter().map(|line| format!("[team] {line}")).collect::<Vec<_>>().join("\n"))
+    }
+}
+
+/// The turn as orchestration has it start.
+pub(super) struct Applied {
+    pub(super) spec: &'static ModelSpec,
+    pub(super) reason: String,
+    pub(super) mcp: Option<McpAttachment>,
+    pub(super) planner_note: Option<String>,
+    pub(super) grill: GrillPick,
 }
 
 /// The top model the turn would go to if only the providers in `keep` could take it.

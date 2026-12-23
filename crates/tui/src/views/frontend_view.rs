@@ -111,6 +111,23 @@ fn question_waits(w: usize, style: Style) -> String {
     truncate_to_width(&crate::render::notice(Notice::NeedsYou, "Kael waits for an answer from you: esc closes this and shows it", style), w)
 }
 
+/// The footer while a question of Kael's own waits behind a message that is being written.
+fn desk_waits(app: &App, w: usize, style: Style) -> String {
+    let how = if app.in_a_list() { "Kael has a question: leave this list to see it" } else { "Kael has a question: send or clear your message to see it" };
+    let waits = crate::render::notice(Notice::NeedsYou, how, style);
+    truncate_to_width(&format!("{}   {}", Theme::new(style).mode(app.mode), waits.trim_start()), w)
+}
+
+/// The last row of Kael's own card. It may stand there for long while everything else goes on,
+/// so the mode stays in view, and what a key did over the card is said.
+fn desk_footer(app: &App, card: &crate::app::screen_state::Asking, w: usize, now: Instant, th: &Theme) -> String {
+    let mode = th.mode(app.mode);
+    let room = w.saturating_sub(crate::render::display_width(&mode) + 3);
+    let said = app.notice.as_ref().filter(|(_, at)| now.duration_since(*at) < crate::app::screen_state::NOTICE_FOR);
+    let rest = said.map_or_else(|| asking::desk_keys(card, room, &th.look()), |(text, _)| truncate_to_width(&th.warning(text), room));
+    truncate_to_width(&format!("{mode}   {rest}"), w)
+}
+
 /// The live area for `width` columns in at most `budget` rows (as far as squeezing goes).
 fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, place: Place) -> Frame {
     let th = Theme::new(style);
@@ -165,6 +182,10 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         rows.extend(open(confirm_rows(&c.question, c.selected, app.mode, w, room, &th), Edge::Left));
     } else if let Some(a) = app.approval.as_ref().filter(|_| up) {
         rows.extend(open(approval_card(a, app.mode, w, room, &th), Edge::Left));
+    } else if let Some(a) = app.desk_card().filter(|_| up) {
+        let mut card = asking::card(a, w, room.saturating_sub(1).max(1), &th).0;
+        card.push(desk_footer(app, a, w, now, &th));
+        rows.extend(open(card, Edge::Left));
     } else {
         let (box_rows, at) = input_box(app, w, now, &th);
         if let Some(m) = &app.menu {
@@ -172,7 +193,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         }
         cursor = plan_cursor.or(Some((rows.len() + at.0, at.1)));
         rows.extend(box_rows);
-        rows.push(if app.question_up() { question_waits(w, style) } else { footer(app, w, now, &th) });
+        rows.push(if app.question_up() || app.desk_card().is_some() { question_waits(w, style) } else if app.desk_waits() { desk_waits(app, w, style) } else { footer(app, w, now, &th) });
     }
     Frame { rows, cursor, panes: Vec::new() }
 }

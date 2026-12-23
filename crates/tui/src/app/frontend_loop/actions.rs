@@ -88,6 +88,13 @@ pub(super) fn carry_out(
                     super::report_problem(screen, app, &text, style);
                 }
             }
+            Action::Desk(answer) => {
+                let (text, command) = super::desk::leave(&answer, state_dir, app.conversation.as_deref());
+                super::say(screen, app, &text, style);
+                if let Some(command) = command {
+                    todo.push_back(Action::Submit(command));
+                }
+            }
             Action::Quit => {
                 next.exit = Some(0);
                 return next;

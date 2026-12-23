@@ -14,6 +14,7 @@ use kael_routing::domain::decide::Pin;
 use crate::domain::effort::EffortSetting;
 use crate::domain::failover_policy::FailoverPolicy;
 use crate::domain::privacy::Policy;
+use crate::domain::team_choice::Grilling;
 use crate::domain::verify_mode::VerifyMode;
 use super::Engine;
 
@@ -30,6 +31,7 @@ pub struct Settings {
     lifted: Vec<String>,
     enabled: bool,
     orchestrate: bool,
+    grilling: Grilling,
     persistent: Option<bool>,
     uncensored_model: Option<&'static ModelSpec>,
     verify: VerifyMode,
@@ -67,6 +69,7 @@ impl Engine {
             lifted: self.lifted.clone(),
             enabled: self.enabled,
             orchestrate: self.orchestrate,
+            grilling: self.grilling,
             persistent: self.persistent,
             uncensored_model: self.uncensored_model,
             verify: self.quality.verify.clone(),
@@ -186,6 +189,9 @@ impl Engine {
         }
         if after.orchestrate != before.orchestrate {
             self.orchestrate = after.orchestrate;
+        }
+        if after.grilling != before.grilling {
+            self.grilling = after.grilling;
         }
         if after.persistent != before.persistent {
             self.persistent = after.persistent;

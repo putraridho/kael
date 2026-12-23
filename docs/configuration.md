@@ -3,7 +3,7 @@
 Every setting Kael and its tools read, grouped by what it changes. You need none of them to
 start: [`.kael.env.example`](../.kael.env.example) has the keys, and `kael doctor`
 says what is ready and what is missing. Everyday choices are not settings: change them inside
-Kael with `/provider`, `/orchestrate`, `/verify` and `/mode` (or Shift-Tab), and each is kept
+Kael with `/provider`, `/orchestrate`, `/settings grilling`, `/verify` and `/mode` (or Shift-Tab), and each is kept
 for the next session.
 
 ## Where settings live

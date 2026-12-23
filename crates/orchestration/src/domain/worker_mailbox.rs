@@ -27,6 +27,8 @@ pub struct Envelope {
     pub to: String,
     pub text: String,
     pub sent_ms: u64,
+    /// A message of a grilling, which its rounds bound: the caps do not count it.
+    pub grilling: bool,
 }
 
 /// Why a message was not sent.
@@ -130,7 +132,7 @@ mod tests {
 
     #[test]
     fn a_read_frames_each_message_as_another_agents_words() {
-        let e = Envelope { from: "w2".into(), to: "w1".into(), text: " use the id field ".into(), sent_ms: 1 };
+        let e = Envelope { from: "w2".into(), to: "w1".into(), text: " use the id field ".into(), sent_ms: 1, grilling: false };
         assert!(framed(&e).starts_with("[message from w2: another agent's words"));
         assert!(framed(&e).ends_with("use the id field"));
         assert_eq!(inbox_text(&[]), "no new messages");

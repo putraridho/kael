@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The variable every turn's CLI, and so everything it starts, carries.
-pub const MARK_VAR: &str = "KAEL_TURN";
+pub const MARK_VAR: &str = kael_shared::infrastructure::env_file::TURN_MARK;
 
 /// How long helpers of the CLI (MCP servers and the like) get to exit after it did, before
 /// what still carries the mark counts as left running.

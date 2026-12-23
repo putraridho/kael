@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::outcome::Finished;
 use super::{lock, Delegator};
 use crate::domain::delegation::{DelegateRequest, DelegateResult};
+use crate::domain::grilling::GrillMode;
 use crate::domain::open_tasks::OpenTasks;
 use crate::domain::worker::Saved;
 
@@ -31,6 +32,24 @@ once every task has ended, and you collect the results then.";
 
 /// How often a running task looks whether the person stopped it.
 const STOP_LOOK: Duration = Duration::from_millis(300);
+/// How much of the idle timeout a `wait` without a limit lasts.
+const WAIT_SHARE: f64 = 2.0 / 3.0;
+
+/// Resolves when all of `tasks` ended, or one of them when `any`. A task whose sender is gone
+/// has ended too.
+async fn ended(tasks: Vec<tokio::sync::watch::Receiver<bool>>, any: bool) {
+    let mut waiting = tokio::task::JoinSet::new();
+    for mut rx in tasks {
+        waiting.spawn(async move {
+            let _ = rx.wait_for(|done| *done).await;
+        });
+    }
+    while waiting.join_next().await.is_some() {
+        if any {
+            return;
+        }
+    }
+}
 
 /// A delegation running in the background ([`Delegator::start`]).
 pub(super) struct Task {
@@ -42,6 +61,8 @@ pub(super) struct Task {
     pub(super) run: tokio::task::AbortHandle,
     /// What the message it is for asked not to use ([`OpenTasks::asked`]).
     pub(super) asked: Vec<String>,
+    /// Whether it is grilled ([`OpenTasks::grill`]).
+    pub(super) grill: GrillMode,
 }
 
 impl Task {
@@ -91,6 +112,8 @@ impl Delegator {
         let (tx, done) = tokio::sync::watch::channel(false);
         let outcome = Arc::new(Mutex::new(None));
         let me = Arc::clone(self);
+        let req = self.planned(req);
+        let grill = req.grill.clone();
         let left = outcome.clone();
         let mut tasks = lock(&self.tasks);
         let run = tokio::spawn(async move {
@@ -102,7 +125,7 @@ impl Delegator {
             let _ = tx.send(true);
             me.note_tasks();
         });
-        tasks.insert(n, Task { started_ms: (self.now)(), done, outcome, run: run.abort_handle(), asked });
+        tasks.insert(n, Task { started_ms: (self.now)(), done, outcome, run: run.abort_handle(), asked, grill });
         drop(tasks);
         self.note_tasks();
         task_id(n)
@@ -147,11 +170,13 @@ impl Delegator {
         let _one_at_a_time = lock(&self.noting);
         let TaskCounts { running, uncollected } = self.task_counts();
         let asked: BTreeSet<String> = lock(&self.tasks).values().flat_map(|t| t.asked.iter().cloned()).collect();
+        let grill = lock(&self.tasks).values().fold(GrillMode::Off, |all, t| all.stricter(t.grill.clone()));
         let tasks = OpenTasks {
             running,
             ended: uncollected,
             planner: lock(&self.planner).clone(),
             asked: asked.into_iter().collect(),
+            grill,
             noted_ms: (self.now)(),
             server: self.owner.clone(),
             cut_off: false,
@@ -234,7 +259,10 @@ impl Delegator {
         let kept: Vec<String> = lock(&self.live)
             .iter()
             .filter(|(id, w)| !w.running && w.path.is_some() && !named.contains(id.as_str()))
-            .map(|(id, w)| if w.part.title.is_empty() { format!("- {id}") } else { format!("- {id}: {}", w.part.title) })
+            .map(|(id, w)| {
+                let title = if w.part.title.is_empty() { String::new() } else { format!(": {}", w.part.title) };
+                format!("- {id}{title}{}", if w.grilling { " (its grilling did not finish)" } else { "" })
+            })
             .collect();
         (!kept.is_empty()).then(|| {
             format!(
@@ -246,7 +274,9 @@ impl Delegator {
     }
 
     /// Wait as [`Self::wait`] says and take nothing: the tasks to collect, or `None` when
-    /// every task has been collected already.
+    /// every task has been collected already. A silent call longer than the idle timeout would end
+    /// the planner's turn, and building, grilling and the person's answer can each take that long,
+    /// so without a limit it answers in time to say what still runs.
     async fn wait_for(&self, ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> Result<Option<Vec<u64>>, String> {
         let wanted = self.wanted_tasks(ids)?;
         if wanted.is_empty() {
@@ -256,42 +286,11 @@ impl Delegator {
             let tasks = lock(&self.tasks);
             wanted.iter().filter_map(|n| tasks.get(n)).map(|t| t.done.clone()).collect()
         };
-        let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-        if any {
-            let already_done = receivers.iter().any(|rx| *rx.borrow() || rx.has_changed().is_err());
-            if !already_done && !receivers.is_empty() {
-                let mut set = tokio::task::JoinSet::new();
-                for mut rx in receivers {
-                    set.spawn(async move {
-                        let _ = rx.wait_for(|done| *done).await;
-                    });
-                }
-                match deadline {
-                    Some(at) => {
-                        let _ = tokio::time::timeout_at(at, set.join_next()).await;
-                    }
-                    None => {
-                        let _ = set.join_next().await;
-                    }
-                }
-            }
-        } else {
-            for mut rx in receivers {
-                let ended = async move {
-                    let _ = rx.wait_for(|done| *done).await;
-                };
-                let in_time = match deadline {
-                    Some(at) => tokio::time::timeout_at(at, ended).await.is_ok(),
-                    None => {
-                        ended.await;
-                        true
-                    }
-                };
-                if !in_time {
-                    break;
-                }
-            }
+        if receivers.is_empty() {
+            return Ok(Some(wanted));
         }
+        let ended = ended(receivers, any);
+        let _ = tokio::time::timeout(timeout.unwrap_or_else(|| self.idle_timeout.mul_f64(WAIT_SHARE)), ended).await;
         Ok(Some(wanted))
     }
 
@@ -323,7 +322,11 @@ impl Delegator {
         }
         if !running.is_empty() {
             let waited = timeout.map_or(String::new(), |t| format!(" after {}", kael_shared::domain::wording::human_duration(t.as_millis() as u64)));
-            blocks.push(format!("Still running{waited}: {}. {meanwhile}", running.join(", ")));
+            let held = match self.waits_for_person() {
+                0 => "",
+                _ => " Finished work waits for the person's answer to a question Kael put to them, so this can take long.",
+            };
+            blocks.push(format!("Still running{waited}: {}.{held} {meanwhile}", running.join(", ")));
         }
         self.note_tasks();
         if let Some(notice) = self.mail_notice().await {

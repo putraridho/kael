@@ -24,6 +24,7 @@ use crate::input::vim;
 use crate::input::vim::{Outcome, Vim};
 
 mod dialogs;
+pub mod desk;
 mod asking;
 mod elicitation;
 pub use asking::Asking;
@@ -83,6 +84,8 @@ pub enum Action {
     Print(String),
     /// The person picked another mode (Shift-Tab).
     Mode(Mode),
+    /// The person answered a question about grilling.
+    Desk(desk::DeskAnswer),
     /// The session's new name, already saved with it (see `FrontMsg::SessionTitle`).
     SetTitle(String),
     ClearScreen,
@@ -418,6 +421,8 @@ pub struct App {
     pub workers: Vec<WorkerChip>,
     /// The pieces the conversation's planner handed out and has not collected yet, as last read.
     pub open_tasks: Option<kael_orchestration::domain::open_tasks::OpenTasks>,
+    /// Kael's questions about grilling the workers' work, and what grillings came to.
+    pub desk: desk::Desk,
     /// The person was told that finished work waits because nothing may merge now.
     pub held_said: Option<&'static str>,
     /// How many workers the person was last told keep running, so it is said once a batch.
@@ -581,6 +586,12 @@ impl App {
     /// When the card the turn waits on (an approval, a question, a yes/no) appeared; `None`
     /// when nothing waits for the person.
     pub fn waiting_since(&self) -> Option<Instant> {
+        self.turn_waits_since().or(self.desk_card().map(Asking::shown_at))
+    }
+
+    /// When the card that holds up the turn itself appeared. Kael's own questions hold up a
+    /// merge, not the turn.
+    pub fn turn_waits_since(&self) -> Option<Instant> {
         let approval = self.approval.as_ref().map(Approval::shown_at);
         let question = self.elicitation.as_ref().map(elicitation::Elicitation::shown_at);
         let asking = self.asking.as_ref().map(Asking::shown_at);
@@ -683,6 +694,7 @@ impl App {
             orchestrate: false,
             workers: Vec::new(),
             open_tasks: None,
+            desk: desk::Desk::default(),
             held_said: None,
             running_said: 0,
             workers_outlive_turns: true,

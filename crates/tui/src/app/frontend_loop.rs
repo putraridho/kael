@@ -28,6 +28,7 @@ mod actions;
 mod agents;
 mod beside;
 mod call_back;
+mod desk;
 mod signal;
 mod status;
 mod tty_io;
@@ -107,6 +108,7 @@ fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &st
     app.set_workers(workers, Instant::now());
     app.collected = collected;
     call_back::read(app, state_dir);
+    desk::read(app, state_dir);
     let conversation = app.conversation.clone();
     app.plan_panel.read(conversation.as_deref());
     let running = app.worker_view.as_ref().is_some_and(|v| app.workers.iter().any(|w| w.id == v.id && w.running));
@@ -228,6 +230,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             plans_read = Some(Instant::now());
             status::live_plans(&mut app);
         }
+        for news in std::mem::take(&mut app.desk.news) {
+            say(&mut screen, &mut app, &news, style);
+        }
         if task.is_none() && !app.suspended && !beside.is_open() {
             let next = if app.quit_after_turn { None } else { app.after_stop.pop_front().or_else(|| app.queue.pop_front()) };
             if let Some(line) = next {
@@ -240,7 +245,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                     call_back::Next::Nothing => {}
                     call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, &why), style),
                     call_back::Next::GivenUp(text) => say(&mut screen, &mut app, &text, style),
-                    call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
+                    call_back::Next::Lost { running, kept } => say(&mut screen, &mut app, &call_back::lost(running, kept), style),
                     call_back::Next::CallBack(open) => {
                         say(&mut screen, &mut app, &call_back::collecting(open.ended, open.cut_off), style);
                         calling_back = true;

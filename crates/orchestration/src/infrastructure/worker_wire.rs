@@ -76,6 +76,8 @@ pub struct SavedWire {
     created_ms: u64,
     #[serde(default)]
     running: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grilling: bool,
     #[serde(default)]
     shown: BTreeSet<String>,
     #[serde(default)]
@@ -100,6 +102,7 @@ impl From<&Saved> for SavedWire {
             model: value.model.clone(),
             created_ms: value.created_ms,
             running: value.running,
+            grilling: value.grilling,
             shown: value.shown.clone(),
             covered: value.covered.clone(),
             merged: value.merged.clone(),
@@ -120,6 +123,7 @@ impl From<SavedWire> for Saved {
             model: value.model,
             created_ms: value.created_ms,
             running: value.running,
+            grilling: value.grilling,
             shown: value.shown,
             covered: value.covered,
             merged: value.merged,

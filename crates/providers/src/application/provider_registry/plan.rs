@@ -326,6 +326,12 @@ impl Runtime {
         self.plan_usage(p).map(|u| u.utilization)
     }
 
+    /// Whether a window of `p`'s own plan is used up to `share` (0 to 1) or more. `false` for a
+    /// provider paid per use, and while no reading says so.
+    pub fn plan_used_to(&self, p: ProviderId, share: f64) -> bool {
+        self.fundings.of(p).is_native() && self.plan_usage(p).is_some_and(|plan| plan.utilization >= share || plan.other.as_ref().is_some_and(|o| o.utilization >= share))
+    }
+
     /// Unused allowance about to reset can buy more reasoning on a native subscription.
     /// Keys, custom endpoints and unknown funding never acquire a quota boost.
     pub fn expiring_headroom(&self, p: ProviderId) -> bool {

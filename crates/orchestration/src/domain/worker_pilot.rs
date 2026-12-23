@@ -92,7 +92,7 @@ pub fn tool_denied_recovery_prompt(brief_prompt: &str, steps: &[WorkerStep]) -> 
 }
 
 /// The brief, what happened to the run, and its last steps.
-fn recap_prompt(brief_prompt: &str, steps: &[WorkerStep], what_happened: &str, when: &str) -> String {
+pub(super) fn recap_prompt(brief_prompt: &str, steps: &[WorkerStep], what_happened: &str, when: &str) -> String {
     let recap: Vec<String> = steps
         .iter()
         .filter_map(|s| match s {

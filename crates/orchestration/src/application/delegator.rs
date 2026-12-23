@@ -54,6 +54,7 @@
 
 mod attempt;
 mod background;
+mod grill;
 pub use background::TaskCounts;
 mod land;
 mod mailbox;
@@ -79,12 +80,13 @@ use kael_backend::{BackendFactory, ProviderId};
 use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::BriefSignals;
 use crate::domain::delegation::DelegateRequest;
+use crate::domain::grilling::GrillMode;
 use crate::domain::worker::{Owner, Saved, Worker};
 use crate::domain::worker_part::Part;
 use crate::domain::worker_pick::{available_models, pick_worker, render_available_models, NoWorker, WorkerView};
 use kael_providers::application::provider_registry::Runtime;
 
-use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Mailbox, Pilot, Records, Scanner, StepBoard, WorkerPolicy, Worktrees};
+use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, GrillDesk, Judge, Liveness, Mailbox, Pilot, Records, Scanner, StepBoard, WorkerPolicy, Worktrees};
 use background::Task;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -122,6 +124,13 @@ pub struct Delegator {
     steps: Option<Arc<dyn StepBoard>>,
     /// The messages between the planner and the workers; `None` gives workers no messaging.
     mailbox: Option<Arc<dyn Mailbox>>,
+    /// Where the person is asked about grilling and told what it came to; without one nobody can
+    /// be asked, so the planner reviews what would wait for them.
+    desk: Option<Arc<dyn GrillDesk>>,
+    /// Whether the workers started from now on are grilled: the latest planner's turn says.
+    grill: Mutex<GrillMode>,
+    /// How many workers wait for the person's answer now.
+    held: std::sync::atomic::AtomicUsize,
     /// The server and config directory a worker's messaging tools are attached from.
     worker_mcp: Option<mailbox::WorkerMcp>,
     /// How the config file of that server is written.
@@ -203,6 +212,9 @@ impl Delegator {
             pilot_quiet: piloted::QUIET,
             steps: None,
             mailbox: None,
+            desk: None,
+            grill: Mutex::default(),
+            held: std::sync::atomic::AtomicUsize::new(0),
             worker_mcp: None,
             mcp_writer: None,
             planner_inbox: Mutex::new(Vec::new()),
@@ -302,10 +314,12 @@ impl Delegator {
     }
 
     /// A new planner of the same conversation took over (its next turn): log under its name
-    /// and keep its workers off the models it rules out. Workers already running keep theirs.
-    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>, asked: Vec<String>) {
+    /// and keep its workers off the models it rules out; `grill` says whether they are grilled.
+    /// Workers already running keep theirs.
+    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>, asked: Vec<String>, grill: GrillMode) {
         *lock(&self.planner) = planner;
         *lock(&self.asked) = asked;
+        *lock(&self.grill) = grill;
         *lock(&self.avoided) = avoided;
     }
 
@@ -330,6 +344,25 @@ impl Delegator {
         self.pilot = Some(pilot);
         self
     }
+
+    /// Ask the person about grilling, and tell them what each came to, through `desk`.
+    pub fn with_desk(mut self, desk: Arc<dyn GrillDesk>) -> Self {
+        self.desk = Some(desk);
+        self
+    }
+
+    /// Whether workers are grilled before their work merges ([`Delegator::replan`] changes it).
+    pub fn with_grill(self, grill: GrillMode) -> Self {
+        *lock(&self.grill) = grill;
+        self
+    }
+
+    /// `req` as this planner's turn runs it: whether it is grilled is Kael's say, fixed when it
+    /// is started.
+    fn planned(&self, req: DelegateRequest) -> DelegateRequest {
+        DelegateRequest { grill: lock(&self.grill).clone(), ..req }
+    }
+
     /// Who is running, for stamping records and for telling live servers from dead ones.
     #[cfg(test)]
     fn with_liveness(mut self, liveness: Arc<dyn Liveness>) -> Self {

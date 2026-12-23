@@ -18,6 +18,7 @@ mod routing;
 mod route_note;
 mod turn_log;
 mod bench_turn;
+mod team;
 mod trial;
 mod uncensored;
 

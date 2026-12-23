@@ -52,6 +52,12 @@ impl Repl {
             }
             Command::ShowOrchestrate => self.show_orchestrate(),
             Command::UncensoredModel(model) => self.uncensored_model(model).await,
+            Command::Grilling(None) => self.show_grilling(),
+            Command::Grilling(Some(grilling)) => {
+                self.engine.set_grilling(grilling);
+                self.remember_pref("grilling", |dir| crate::app::preferences::save_grilling(dir, grilling));
+                self.console.out(&format!("  grilling: {}. {}", grilling.as_str(), crate::repl::session_cmds::pickers::grilling_about(grilling)));
+            }
             Command::Verify(None) => self.console.out(&format!("  verify: {}", self.engine.verify_mode().label())),
             Command::Verify(Some(mode)) => {
                 self.engine.set_verify_mode(mode);

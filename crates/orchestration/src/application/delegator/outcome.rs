@@ -17,6 +17,8 @@ pub(super) struct AttemptFailure {
 pub(super) enum Verdict {
     /// The tests passed: it may merge on its own if it applies cleanly.
     Passed { command: String },
+    /// The person said to merge it as it is.
+    MergeAnyway,
     Review(ReviewReason),
 }
 
@@ -24,6 +26,7 @@ impl Verdict {
     pub(super) fn tag(&self) -> &'static str {
         match self {
             Self::Passed { .. } => "tests_passed",
+            Self::MergeAnyway => "merge_anyway",
             Self::Review(r) => r.tag(),
         }
     }

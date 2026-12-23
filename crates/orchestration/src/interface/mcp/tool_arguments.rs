@@ -9,6 +9,7 @@ use kael_backend::Effort;
 
 use super::json_rpc::{Role, Server};
 use crate::domain::delegation::DelegateRequest;
+use crate::domain::grilling::GrillMode;
 
 fn optional_str(args: &Value, key: &str) -> Result<Option<String>, String> {
     match args.get(key) {
@@ -55,7 +56,7 @@ pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let step = optional_str(args, "step")?;
     refuse_worker_choice(args)?;
     let effort = parse_effort(args)?;
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, step, effort, messaging, avoid: Default::default(), asked: Vec::new() })
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, step, effort, messaging, avoid: Default::default(), asked: Vec::new(), grill: GrillMode::Off })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.

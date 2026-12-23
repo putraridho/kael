@@ -58,3 +58,34 @@ async fn orchestration_p_keeps_the_raw_judgment_and_the_veto() {
     assert_eq!((j.multi_part_p, j.sequential_p, j.vetoed), (0.95, Some(0.9), true));
     assert_eq!(seen.lock().unwrap().len(), 1, "one request carries both questions");
 }
+
+#[tokio::test]
+async fn with_orchestration_on_one_request_also_asks_how_wide_and_how_risky() {
+    let (url, seen) = fake_jev(answer_all).await;
+    let w = router_at(&url, 2000).provider_want("port every handler", "", None, true).await.expect("answered");
+    assert_eq!((w.orchestration.swarm_p, w.orchestration.risky_p), (Some(0.97), Some(0.71)));
+    assert!(w.orchestration.wants_swarm() && w.orchestration.risky());
+    assert_eq!((w.signals.to_json()["swarm_p"].as_f64(), w.signals.to_json()["risky_p"].as_f64()), (Some(0.97), Some(0.71)), "both are logged");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "one request, however many questions");
+    assert!(["sequential", "swarm", "risky_change"].iter().all(|q| seen[0]["questions"].get(q).is_some()));
+}
+
+/// Every answer readable except the two team questions.
+fn unreadable_team(req: &Value) -> (u16, String) {
+    let (status, body) = answer_all(req);
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    for q in ["swarm", "risky_change"] {
+        body["answers"][q] = json!({ "noul": "not a number" });
+    }
+    (status, body.to_string())
+}
+
+#[tokio::test]
+async fn unreadable_team_answers_pick_no_swarm_and_ask_nothing() {
+    let (url, _) = fake_jev(unreadable_team).await;
+    let w = router_at(&url, 2000).provider_want("port every handler", "", None, true).await.expect("the rest still counts");
+    assert_eq!((w.orchestration.swarm_p, w.orchestration.risky_p), (None, None));
+    assert!(!w.orchestration.wants_swarm() && !w.orchestration.risky());
+    assert_eq!(w.orchestration.multi_part_p, 0.66);
+}

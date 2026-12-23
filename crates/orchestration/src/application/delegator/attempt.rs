@@ -15,14 +15,16 @@ use kael_backend::{self as backend, Approver, Effort, Event, ProviderId, Steerin
 use kael_catalog::domain::model_table::ModelSpec;
 use crate::domain::brief_signals::{worker_task, BriefSignals};
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
+use crate::domain::grilling::GrillMode;
 use crate::domain::file_patch::{split_patch, truncate_with_note, FileDiff, FileStat, MAX_SUMMARY_CHARS};
 use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt_with};
 use crate::domain::worker_part::Part;
 use crate::domain::worker_pilot::{continue_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
 
-use crate::application::ports::{AttemptLog, CheckRun};
+use crate::application::ports::{AttemptLog, CheckRun, StepEnd};
 use super::outcome::{AttemptFailure, AttemptOutcome, Finished, Pending, Verdict};
+use super::grill::{Built, Grilled};
 use super::mailbox::MailApprover;
 use super::piloted::{Answers, PilotedApprover, LOOK_EVERY};
 use super::reservation::{create_unless_cancelled, CreateSlot, Reservation};
@@ -36,6 +38,27 @@ pub(super) enum Ran {
     Stopped,
 }
 
+/// One run of a worker's CLI ([`Delegator::run_worker`]).
+pub(super) struct Run<'a> {
+    pub(super) id: &'a str,
+    pub(super) spec: &'static ModelSpec,
+    pub(super) dir: &'a Path,
+    /// The prompt as it may leave ([`crate::application::ports::WorkerPolicy::outgoing`]).
+    pub(super) prompt: String,
+    pub(super) read_only: bool,
+    pub(super) effort: Option<Effort>,
+    pub(super) messaging: bool,
+    /// How many tools the worker called in its runs before this one.
+    pub(super) tools_before: usize,
+}
+
+/// What a run came to: how it ended, the tools it called and its last steps.
+pub(super) struct RunEnd {
+    pub(super) ran: Ran,
+    pub(super) tools: Vec<String>,
+    pub(super) steps: Vec<WorkerStep>,
+}
+
 /// How one leg of a worker's run (one CLI turn) ended.
 pub(super) enum Leg {
     Ended(Result<TurnOutcome, TurnError>),
@@ -47,6 +70,11 @@ pub(super) enum Leg {
     Continue(String),
 }
 
+/// Resolves once the commands of the CLIs that were just stopped are gone.
+pub(super) async fn commands_ended() {
+    backend::stops_ended().await;
+}
+
 impl Delegator {
     /// Run the worker CLI in its worktree. Plan usage it reports feeds the spreading.
     ///
@@ -55,17 +83,8 @@ impl Delegator {
     /// elsewhere the turn is cut and run again from the brief with the message (the
     /// worktree keeps what it changed); a restart does the same without one, and a stop ends
     /// the run.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn run_worker(
-        &self,
-        id: &str,
-        spec: &'static ModelSpec,
-        dir: &Path,
-        prompt: String,
-        read_only: bool,
-        effort: Option<Effort>,
-        messaging: bool,
-    ) -> (Ran, Vec<String>) {
+    pub(super) async fn run_worker(&self, run: Run<'_>) -> RunEnd {
+        let Run { id, spec, dir, prompt, read_only, effort, messaging, tools_before } = run;
         let mut backend = (self.backend_factory)(spec.provider);
         if let Some(level) = effort {
             backend.set_effort(level);
@@ -110,7 +129,7 @@ impl Delegator {
                 Event::Tool(summary) => {
                     tools.push(summary.clone());
                     if let Some(records) = &self.records {
-                        records.note_activity(id, tools.len(), summary);
+                        records.note_activity(id, tools_before + tools.len(), summary);
                     }
                     step(WorkerStep::Tool(summary.clone()));
                 }
@@ -184,7 +203,7 @@ impl Delegator {
                 }
             };
             if matches!(leg, Leg::Stop | Leg::Restart(_)) {
-                backend::stops_ended().await;
+                commands_ended().await;
             }
             if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
                 pilot.clear_question(id);
@@ -213,14 +232,15 @@ impl Delegator {
                 }
             }
         };
-        (ran, tools)
+        let steps = std::mem::take(&mut *lock(&history));
+        RunEnd { ran, tools, steps }
     }
 
     /// What the person sent the worker since the last look, acted on: answers handed to the
     /// question that waits, messages screened and added to `held` (the run loop passes them
     /// into a steerable run, or restarts with them), and a stop or a restart returned. A stop
     /// wins over a restart sent with it.
-    fn steer(
+    pub(super) fn steer(
         &self,
         sent: Vec<PilotMessage>,
         repo: &Path,
@@ -280,7 +300,7 @@ impl Delegator {
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
         self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
-        let out = self.run_attempt(req, signals, jev, spec, id, &reservation, (attempt, part)).await;
+        let out = self.run_attempt(req, signals, jev, excluded, spec, id, &reservation, (attempt, part)).await;
         reservation.disarm();
         out
     }
@@ -291,6 +311,7 @@ impl Delegator {
         req: &DelegateRequest,
         signals: &BriefSignals,
         jev: &Value,
+        excluded: &HashSet<(ProviderId, String)>,
         spec: &'static ModelSpec,
         id: String,
         reservation: &Reservation<'_>,
@@ -302,7 +323,7 @@ impl Delegator {
         } else {
             let made = self.blocking({
                 let (id, slot) = (id.clone(), reservation.slot());
-                move |w| create_unless_cancelled(w, &id, &slot)
+                move |w| create_unless_cancelled(w, &slot, |w| w.create(&id))
             });
             match made.await {
                 Ok(created) => (created.path, created.dependency_note),
@@ -315,15 +336,14 @@ impl Delegator {
         if !in_place {
             self.update(&id, |w| w.path = Some(path.clone())).await;
         }
+        let _asked = self.ask_about(req, &id);
         let started = Instant::now();
         let started_ms = (self.now)();
         let messaging = req.messaging && self.can_message(spec.provider);
         let base = worker_prompt_with(&req.brief, &req.files, req.read_only, messaging);
-        let prompt = match dependency_note {
-            Some(note) => self.policy.outgoing(&format!("{note}\n\n{base}"), spec.provider, spec.id, (self.now)()),
-            None => self.policy.outgoing(&base, spec.provider, spec.id, (self.now)()),
-        };
-        let (ran, tools) = self.run_worker(&id, spec, &path, prompt, req.read_only, req.effort, messaging).await;
+        let base = dependency_note.map_or(base.clone(), |note| format!("{note}\n\n{base}"));
+        let prompt = self.policy.outgoing(&base, spec.provider, spec.id, (self.now)());
+        let RunEnd { ran, tools, steps } = self.run_worker(Run { id: &id, spec, dir: &path, prompt, read_only: req.read_only, effort: req.effort, messaging, tools_before: 0 }).await;
         let finish_pilot = || {
             if let Some(pilot) = &self.pilot {
                 pilot.finish(&id);
@@ -366,18 +386,19 @@ impl Delegator {
             Ok(out) => out,
         };
         let summary = truncate_with_note(out.text.trim(), MAX_SUMMARY_CHARS, "report");
-        let done = |landing: Landing, stats: Vec<FileStat>, diff: String, shown: Vec<String>| DelegateResult {
+        let done = |landing: Landing, stats: Vec<FileStat>| DelegateResult {
             worker_id: id.clone(),
             provider: Some(spec.provider),
             model: Some(spec.id.to_string()),
             summary: summary.clone(),
             stats,
-            diff,
-            shown,
+            diff: String::new(),
+            shown: vec![],
             ok: true,
             error: None,
             retries: vec![],
             took_over: None,
+            grilled: None,
             landing,
         };
         if in_place {
@@ -385,7 +406,7 @@ impl Delegator {
             self.take(&id).await;
             let landing = Landing::Report { discarded: vec![] };
             log(&Ok(out), &[], Some(landing.tag()));
-            return Ok(Finished::done(done(landing, vec![], String::new(), vec![])));
+            return Ok(Finished::done(done(landing, vec![])));
         }
         let read = self.blocking({
             let path = path.clone();
@@ -408,33 +429,58 @@ impl Delegator {
             let _ = self.forget(&id).await;
             let landing = if req.read_only { Landing::Report { discarded: files.clone() } } else { Landing::NoChanges };
             log(&Ok(out), &files, Some(landing.tag()));
-            return Ok(Finished::done(done(landing, vec![], String::new(), vec![])));
+            return Ok(Finished::done(done(landing, vec![])));
         }
-        let verdict = match self.verify(&id, &path, req.review, tools.len(), reservation.slot()).await {
-            Verified::Verdict(verdict) => verdict,
-            Verified::Stopped => {
+        let mut built = Built { id: id.clone(), spec, path: path.clone(), part: part.title.clone(), prompt: base, messaging, steps, tools: tools.clone(), summary: summary.clone(), patch: diff };
+        let ended = match req.grill {
+            GrillMode::Off => match self.verify(&id, &path, req.review, tools.len(), reservation.slot()).await {
+                Verified::Verdict(verdict) => Grilled::Verdict { verdict, report: None },
+                Verified::Stopped => Grilled::Stopped,
+            },
+            _ => {
+                self.update(&id, |w| w.grilling = true).await;
+                self.grill(req, signals, excluded, &mut built, reservation.slot()).await
+            }
+        };
+        let Built { patch, summary, .. } = built;
+        let stats: Vec<FileStat> = split_patch(&patch).iter().map(FileDiff::stat).collect();
+        let files: Vec<String> = stats.iter().map(|s| s.path.clone()).collect();
+        let (verdict, report) = match ended {
+            Grilled::Verdict { verdict, report } => (verdict, report),
+            Grilled::Stopped => {
                 finish_pilot();
                 let _ = self.forget(&id).await;
                 return Err(AttemptOutcome::Stop(stopped_error()));
             }
+            Grilled::Dropped(why) => {
+                finish_pilot();
+                let _ = self.forget(&id).await;
+                log(&Ok(out), &files, Some("dropped"));
+                self.step_ended(&id, StepEnd::Open).await;
+                return Err(AttemptOutcome::Stop(why));
+            }
+            Grilled::NothingLeft(report) => {
+                finish_pilot();
+                let _ = self.forget(&id).await;
+                log(&Ok(out), &[], Some(Landing::NoChanges.tag()));
+                return Ok(Finished::done(DelegateResult { summary, grilled: report, ..done(Landing::NoChanges, vec![]) }));
+            }
         };
-        self.update(&id, |w| w.running = false).await;
+        self.update(&id, |w| (w.running, w.grilling) = (false, false)).await;
         finish_pilot();
         log(&Ok(out), &files, Some(verdict.tag()));
-        Ok(Finished::Pending(Box::new(Pending { result: done(Landing::NoChanges, stats, String::new(), vec![]), patch: diff, verdict })))
+        Ok(Finished::Pending(Box::new(Pending { result: DelegateResult { summary, grilled: report, ..done(Landing::NoChanges, stats) }, patch, verdict })))
     }
 
-    /// Resolves when the person sends [`PilotMessage::Stop`] to worker `id`; never resolves
-    /// when there is no pilot.
-    async fn wait_for_pilot_stop(&self, id: &str) {
+    /// Resolves when `hear`, given what the person sent worker `id`, says that they stopped it;
+    /// never resolves when there is no pilot. What was sent is taken and heard in one go, since a
+    /// look given up halfway would lose what it took.
+    pub(super) async fn wait_for_pilot_stop(&self, id: &str, hear: Hear<'_>) {
         let Some(pilot) = self.pilot.clone() else {
             return std::future::pending().await;
         };
-        let id = id.to_string();
         loop {
-            let (inbox, worker) = (pilot.clone(), id.clone());
-            let messages = Self::off_thread(move || inbox.take(&worker)).await.unwrap_or_default();
-            if messages.iter().any(|m| matches!(m, PilotMessage::Stop)) {
+            if hear(pilot.take(id)) {
                 return;
             }
             tokio::time::sleep(LOOK_EVERY).await;
@@ -452,6 +498,12 @@ impl Delegator {
         if !self.auto_merge {
             return Verified::Verdict(Verdict::Review(ReviewReason::Off));
         }
+        self.test(id, worktree, tools, slot, &|sent| sent.contains(&PilotMessage::Stop)).await
+    }
+
+    /// Run the project's tests in `worktree`, as [`Delegator::verify`] says; `hear` gets what
+    /// the person sends the worker meanwhile and says whether they stopped it.
+    pub(super) async fn test(&self, id: &str, worktree: &Path, tools: usize, slot: Arc<Mutex<CreateSlot>>, hear: Hear<'_>) -> Verified {
         let (checks, dir) = (self.checks.clone(), worktree.to_path_buf());
         let command = match Self::off_thread(move || checks.test_command(&dir)).await {
             Ok(Some(command)) => command,
@@ -474,7 +526,7 @@ impl Delegator {
                         Ok(permit) => permit,
                         Err(_) => return Verified::Verdict(Verdict::Review(ReviewReason::TestsNotRun { command, error: "verification gate closed".into() })),
                     },
-                    () = self.wait_for_pilot_stop(id) => {
+                    () = self.wait_for_pilot_stop(id, hear) => {
                         if let Some(records) = &self.records {
                             records.note_step(id, &WorkerStep::Note("you stopped it".into()));
                         }
@@ -489,7 +541,7 @@ impl Delegator {
         let ran = Self::off_thread(move || checks.run(&dir, &cmd, &|| lock(&slot).cancelled || stopped_flag.load(Ordering::SeqCst)));
         let result = if self.pilot.is_some() {
             tokio::pin!(ran);
-            let stop = self.wait_for_pilot_stop(id);
+            let stop = self.wait_for_pilot_stop(id, hear);
             tokio::pin!(stop);
             let mut stop_seen = false;
             loop {
@@ -523,6 +575,9 @@ impl Delegator {
         }))
     }
 }
+
+/// Gets what the person sent a worker and says whether they stopped it.
+pub(super) type Hear<'a> = &'a (dyn Fn(Vec<PilotMessage>) -> bool + Sync);
 
 /// Outcome of running a finished editing worker's tests.
 pub(super) enum Verified {

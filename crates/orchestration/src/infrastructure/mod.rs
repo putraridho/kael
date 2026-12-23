@@ -1,6 +1,7 @@
 pub mod delegation_log;
 pub mod gate_settings;
 pub mod git_worktrees;
+pub mod grill_desk_file;
 pub mod process_liveness;
 pub mod project_kind;
 pub mod stale_configs;

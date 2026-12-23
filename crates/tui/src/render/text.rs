@@ -81,10 +81,7 @@ pub(super) fn capitalised(s: &str) -> String {
 /// `w7-2` → `w2`: the run tag is left out (every worker of one run shares it); any other
 /// id is kept whole.
 pub fn short_worker_id(id: &str) -> String {
-    match id.strip_prefix('w').and_then(|r| r.split_once('-')) {
-        Some((tag, n)) if !tag.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("w{n}"),
-        _ => id.to_string(),
-    }
+    kael_orchestration::domain::worker::short_name(id)
 }
 
 /// What to call each of these workers side by side: its short id, or its whole id where

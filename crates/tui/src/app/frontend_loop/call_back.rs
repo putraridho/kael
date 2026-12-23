@@ -23,7 +23,7 @@ pub(super) enum Next {
     /// Kael called their planner back often enough and it was never done: say this.
     GivenUp(String),
     /// Their server is gone, and with it the ones that still ran: say so.
-    Lost { running: usize },
+    Lost { running: usize, kept: usize },
 }
 
 /// Read the open pieces of the app's conversation again.
@@ -92,12 +92,12 @@ pub(super) fn next(app: &mut App, state_dir: Option<&Path>, blocked: Option<Call
         if tasks::server_alive(&open) {
             return Next::Nothing;
         }
-        tasks::server_gone(state, &conversation, &open);
+        let kept = tasks::server_gone(state, &conversation, &open);
         read(app, state_dir);
         if app.open_tasks.is_none() {
             app.team = None;
         }
-        return Next::Lost { running: open.running };
+        return Next::Lost { running: open.running - kept, kept };
     }
     if !open.ready() {
         return Next::Nothing;
@@ -361,9 +361,15 @@ pub(super) fn held(ended: usize, why: &CallBackBlocked) -> String {
     }
 }
 
-/// What they read when the server that ran the workers is gone.
-pub(super) fn lost(running: usize) -> String {
-    format!("The background process of your workers ended before {} finished, so that work is lost. Ask again for what is missing.", pieces(running))
+/// What they read when the server that ran the workers is gone: `running` had not finished, and
+/// `kept` had, but were still being grilled or waited for the person's answer.
+pub(super) fn lost(running: usize, kept: usize) -> String {
+    let not_grilled = format!("The finished work of {} is kept, but its grilling did not finish: Kael checks it itself.", pieces(kept));
+    match (running, kept) {
+        (0, _) => format!("The background process of your workers ended. {not_grilled}"),
+        (_, 0) => format!("The background process of your workers ended before {} finished, so that work is lost. Ask again for what is missing.", pieces(running)),
+        _ => format!("The background process of your workers ended before {} finished, so that work is lost. {not_grilled} Ask again for what is missing.", pieces(running)),
+    }
 }
 
 #[cfg(test)]
@@ -384,7 +390,7 @@ mod tests {
     }
 
     fn note(state: &Path, running: usize, ended: usize, noted_ms: u64, server: Owner) {
-        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, asked: Vec::new(), cut_off: false });
+        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, grill: Default::default(), asked: Vec::new(), cut_off: false });
     }
 
     fn call(app: &App, ended: usize) -> Next {
@@ -470,12 +476,30 @@ mod tests {
     fn a_dead_server_loses_what_ran_and_what_finished_is_still_collected() {
         let gone = Owner { pid: u32::MAX - 7, start: Some(1) };
         let (mut app, state) = at("lost", 2, 0, gone.clone());
-        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 2 });
+        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 2, kept: 0 });
         assert_eq!(next(&mut app, Some(&state), None), Next::Nothing);
         note(&state, 1, 1, 5, gone);
         read(&mut app, Some(&state));
-        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 1 });
+        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 1, kept: 0 });
         assert_eq!(next(&mut app, Some(&state), None), call(&app, 1));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn what_a_dead_server_was_still_grilling_is_kept_and_collected() {
+        let gone = Owner { pid: u32::MAX - 7, start: Some(1) };
+        let (mut app, state) = at("lost-grilling", 2, 0, gone.clone());
+        let saved = |id: &str, grilling: bool| kael_orchestration::domain::worker::Saved {
+            worker_id: id.into(), path: state.join(id), repo: state.clone(), provider: "claude".into(), model: "m".into(), created_ms: 1, running: true, grilling,
+            shown: Default::default(), covered: Default::default(), merged: Default::default(), owner: Some(gone.clone()), conversation: app.conversation.clone(), part: Default::default(),
+        };
+        let store = kael_orchestration::infrastructure::worker_file::Store { dir: state.join("workers") };
+        store.save(&saved("w1-1", true));
+        store.save(&saved("w1-2", false));
+        assert_eq!(next(&mut app, Some(&state), None), Next::Lost { running: 1, kept: 1 });
+        assert_eq!(next(&mut app, Some(&state), None), call(&app, 1), "collected like any finished piece");
+        assert!(lost(1, 1).contains("before 1 worker finished, so that work is lost. The finished work of 1 worker is kept"));
+        assert!(!lost(0, 2).contains("lost") && lost(0, 2).contains("2 workers is kept, but its grilling did not finish"));
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -483,7 +507,7 @@ mod tests {
     fn work_cut_off_for_the_last_time_is_let_go_of_with_what_is_true_of_it() {
         let (mut app, state) = at("cut-off", 0, 0, ProcLiveness.me());
         let cut_off = |app: &mut App| {
-            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), asked: Vec::new(), cut_off: true });
+            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), grill: Default::default(), asked: Vec::new(), cut_off: true });
             read(app, Some(&state));
         };
         cut_off(&mut app);
@@ -530,7 +554,7 @@ mod tests {
         assert_eq!(stop(&mut app, Some(&state)), ("Stopped 2 workers. Nothing of theirs was merged.".into(), true));
         read(&mut app, Some(&state));
         assert_eq!(app.open_tasks, None);
-        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), asked: Vec::new(), cut_off: false });
+        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), grill: Default::default(), asked: Vec::new(), cut_off: false });
         assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 worker's finished work is kept, not merged."));
         let _ = std::fs::remove_dir_all(&state);
     }

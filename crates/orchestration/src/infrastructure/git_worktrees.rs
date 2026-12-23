@@ -103,6 +103,24 @@ impl Worktrees for GitWorktrees {
         Ok(Created { path, dependency_note })
     }
 
+    /// Cut from the commit `of` was cut from, not from the main tree's `HEAD`, which the planner
+    /// may have moved since: the changes always go on.
+    fn copy(&self, id: &str, of: &Path) -> Result<Created> {
+        let patch = self.diff(of)?;
+        let base = git(of, &["rev-parse", "HEAD"], None)?;
+        let path = self.root.join(id);
+        std::fs::create_dir_all(&self.root).with_context(|| format!("create {}", self.root.display()))?;
+        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), base.trim()], None)?;
+        if !patch.trim().is_empty() {
+            if let Err(e) = git(&path, &["apply", "--index", "--whitespace=nowarn", "-"], Some(&patch)) {
+                let _ = self.remove(&path);
+                return Err(e.context("the worker's changes could not be copied"));
+            }
+        }
+        let dependency_note = dependencies::setup(&self.repo, &path);
+        Ok(Created { path, dependency_note })
+    }
+
     /// `git add -A` first so files the worker created show up, then the linked dependencies
     /// back to `HEAD` in the index (`reset`, which never stages a deletion); `--binary` so the
     /// patch applies for binary files too.

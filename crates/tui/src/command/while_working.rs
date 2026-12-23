@@ -52,6 +52,7 @@ pub fn leaves_a_mark(cmd: &Command) -> bool {
         | Command::SetRouting(_)
         | Command::SetOrchestrate(_)
         | Command::UncensoredModel(Some(_))
+        | Command::Grilling(Some(_))
         | Command::Verify(Some(_))
         | Command::SetThinking(_)
         | Command::Effort(Some(_))

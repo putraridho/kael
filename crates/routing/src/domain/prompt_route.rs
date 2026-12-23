@@ -9,8 +9,12 @@
 //! ends a sentence. Quoted text, code, pastes and `>` lines are never read, and a question
 //! counts only when it is a polite request ("can you use codex?").
 
+mod doubt;
 mod grammar;
+mod idioms;
+mod shape;
 mod target;
+mod team;
 #[cfg(test)]
 mod tests;
 mod vocabulary;
@@ -19,6 +23,7 @@ use kael_catalog::domain::model_table::models;
 use kael_shared::ProviderId;
 
 use crate::domain::decide::Pin;
+pub use team::TeamAsk;
 use grammar::{prose, read_sentence, sentences, Ask, Directive};
 
 /// A provider, model or model family the person ruled out.

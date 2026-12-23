@@ -18,6 +18,12 @@ pub(super) fn card(a: &Asking, width: usize, budget: usize, th: &Theme) -> (Vec<
     tightest(budget, CARD_INPUT_ROWS, |t| card_in(a, width, t, th, &lk), |(rows, _)| rows.len())
 }
 
+/// The keys of a card only Enter answers.
+pub(super) fn desk_keys(a: &Asking, width: usize, lk: &Look) -> String {
+    let numbers = format!("1-{} ↑↓", a.question().options.len());
+    keys(&[(&numbers, "move"), ("enter", "choose"), ("a-z", "write a message")], width, lk)
+}
+
 /// The text of one row: its number, the box of a multiple choice and the label.
 fn row_text(a: &Asking, i: usize, label: &str) -> String {
     let boxed = if a.question().multi_select { format!("[{}] ", if a.is_on(i) { "x" } else { " " }) } else { String::new() };
@@ -33,8 +39,15 @@ fn card_in(a: &Asking, width: usize, t: Tight, th: &Theme, lk: &Look) -> (Vec<St
     if t.spaced {
         rows.push(String::new());
     }
-    let body: Vec<String> = visible(&q.text).split('\n').flat_map(|l| wrap_to_width(l, inner)).collect();
-    rows.extend(body.iter().take(t.body.max(1)).map(|l| truncate_to_width(&lk.ink(l), width)));
+    let body: Vec<String> = q.text.lines().flat_map(|l| wrap_to_width(&visible(l), inner)).collect();
+    let shown = body.len().min(t.body.max(1));
+    rows.extend(body.iter().take(shown).enumerate().map(|(i, l)| {
+        let cut = match body.len() - shown {
+            left if left > 0 && i + 1 == shown => format!(" … +{left} line{}", if left == 1 { "" } else { "s" }),
+            _ => String::new(),
+        };
+        lk.ink(&format!("{}{cut}", truncate_to_width(l, inner.saturating_sub(cut.chars().count()))))
+    }));
     if t.spaced {
         rows.push(String::new());
     }
@@ -61,7 +74,7 @@ fn card_in(a: &Asking, width: usize, t: Tight, th: &Theme, lk: &Look) -> (Vec<St
         if t.keys {
             rows.push(keys(&[("enter", "use this text"), ("esc", "back")], width, lk));
         }
-    } else if t.keys {
+    } else if t.keys && !a.enter_only {
         let pairs: &[(&str, &str)] = if q.multi_select {
             &[("1-9", "toggle"), ("space", "toggle"), ("↑↓", "move"), ("enter", "send"), ("esc", "skip")]
         } else {

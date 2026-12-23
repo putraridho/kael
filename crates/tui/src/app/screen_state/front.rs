@@ -126,6 +126,7 @@ impl App {
         } else if let Some(typing) = self.plan_panel.typing_mut().filter(|_| self.approval.is_none() && self.confirm.is_none()) {
             typing.editor.insert_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
         } else if self.approval.is_none() && self.confirm.is_none() {
+            self.number_into_box();
             self.editor.insert_str(text);
             self.edited();
         }

@@ -24,14 +24,25 @@ pub struct Asking {
     /// Typing the "Other" text now.
     pub typing: bool,
     pub editor: Editor,
+    /// Only Enter picks: a number moves to its row, and any other text is a message.
+    pub enter_only: bool,
     pub(super) shown_at: Instant,
 }
 
 impl Asking {
     pub(super) fn new(request: QuestionRequest, reply: oneshot::Sender<Vec<Answer>>, now: Instant) -> Self {
-        let mut asking = Self { request, reply: Some(reply), at: 0, answers: Vec::new(), cursor: 0, picked: Vec::new(), other: String::new(), typing: false, editor: Editor::default(), shown_at: now };
+        let mut asking = Self { request, reply: Some(reply), at: 0, answers: Vec::new(), cursor: 0, picked: Vec::new(), other: String::new(), typing: false, editor: Editor::default(), enter_only: false, shown_at: now };
         asking.start_question();
         asking
+    }
+
+    pub(super) fn confirmed_with_enter(self) -> Self {
+        Self { enter_only: true, ..self }
+    }
+
+    /// Take a key that is meant for the list of choices. True when it ends the questions.
+    pub(super) fn settles(&mut self, key: &KeyEvent) -> bool {
+        self.list_key(key)
     }
 
     /// When the card first appeared.

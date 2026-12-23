@@ -77,6 +77,9 @@ pub(super) struct Hello {
     #[serde(default)]
     pub(super) asked: Vec<String>,
     pub(super) conversation: Option<String>,
+    /// Whether the planner's workers are grilled ([`crate::domain::grilling::GrillMode::as_arg`]).
+    #[serde(default)]
+    pub(super) grill: String,
     /// The worker this connection is the messaging tools of; none for the planner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) worker: Option<String>,
@@ -122,7 +125,8 @@ pub(super) trait Hosted: DelegateApi + MailboxApi {
     fn keeps_work(&self) -> bool {
         false
     }
-    /// The conversation's next planner connected: take its plan (planner, avoided models).
+    /// The conversation's next planner connected: take its plan (planner, avoided models,
+    /// whether to grill).
     fn renew(&self, _hello: &Hello) {}
     /// The conversation goes on at another server: leave it the finished work kept here.
     fn let_go(&self) -> BoxFut<'_, ()> {

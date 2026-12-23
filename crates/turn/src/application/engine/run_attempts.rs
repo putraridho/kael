@@ -221,6 +221,9 @@ impl Engine {
                             continue;
                         }
                     }
+                    if let Some(note) = attempt.ungrilled(checked.changes.as_ref().is_some_and(|c| !c.files.is_empty()), self.work_grill.is_some()) {
+                        ui.note(&format!("[team] {note}"));
+                    }
                     if !attempt.background_noticed {
                         let running = kael_shared::domain::background::spawned(&attempt.tools) + attempt.background_results;
                         if let Some(notice) = kael_shared::domain::background::notice(running, !attempt.chosen.mcp.as_ref().is_some_and(kael_orchestration::domain::orchestration_gate::calls_back) && kael_shared::domain::background::promises_update(&out.text)) {

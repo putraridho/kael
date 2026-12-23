@@ -3,6 +3,7 @@ use std::path::Path;
 
 mod agent_view;
 mod asking;
+mod desk;
 mod dialogs;
 mod elicitation;
 mod ghost;

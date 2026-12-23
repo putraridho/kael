@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::domain::effort::EffortSetting;
+use crate::domain::team_choice::{Grilling, TeamWords};
 use kael_changes::application::ports::WorkingTree;
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::turn_activity::TurnActivity;
@@ -24,6 +25,7 @@ use crate::application::guards::Guards;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_session::domain::session::Sessions;
 use kael_approval::domain::mode::Mode;
+use kael_orchestration::domain::grilling::GrillMode;
 use kael_orchestration::domain::orchestration_gate::Setup;
 use kael_providers::application::provider_registry::Runtime;
 use kael_judgment::application::judge::Router;
@@ -154,11 +156,13 @@ pub struct Engine {
     lifted: Vec<String>,
     /// The next turns' planners wait for their workers ([`Engine::set_waits_for_workers`]).
     waits_for_workers: bool,
-    /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):
-    /// the notes that go in front of them (a `/compact` summary) ask for none.
-    swarm_asked: Option<bool>,
-    /// The same for more than one agent ([`kael_orchestration::domain::orchestration_gate::wants_team`]).
-    team_asked: Option<bool>,
+    /// What the person's own words ask about workers, once read ([`Engine::read_prompt_route`]):
+    /// the notes that go in front of them (a `/compact` summary) ask for nothing.
+    team_words: Option<TeamWords>,
+    /// Whether the work the next turn collects is grilled: pieces it starts are too.
+    work_grill: Option<GrillMode>,
+    /// `/settings grilling`: what to do with work Jev finds risky.
+    grilling: Grilling,
     /// Reads the pieces that workers still have, for the model that takes the turn or takes it over.
     open_work: Option<OpenWorkReader>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).

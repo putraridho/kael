@@ -1,9 +1,12 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
+use kael_orchestration::application::ports::GrillDesk;
+use kael_orchestration::domain::grilling::GrillMode;
 use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
 use kael_turn::application::engine::OpenWorkReader;
 use kael_orchestration::domain::worker_part::WorkerState;
+use kael_orchestration::infrastructure::grill_desk_file::DeskFiles;
 use kael_orchestration::infrastructure::worker_tasks_file;
 use kael_session::domain::turn_record::CALL_BACK_LABEL;
 use crate::repl::session_cmds::COMPACT_NOTE;
@@ -94,7 +97,7 @@ impl Repl {
         let ask = format!("{COLLECT_PROMPT}{}", if open.cut_off { CUT_OFF } else { "" });
         let prompt = if fresh { self.with_carry(&ask) } else { ask };
         let waiting = std::mem::take(&mut self.carry);
-        self.engine.call_planner_back(&open.planner, &open.asked);
+        self.engine.call_planner_back(&open.planner, &open.asked, self.grill_answered(&open.grill));
         let flow = self.run_recorded(&prompt, CALL_BACK_LABEL, io).await;
         self.engine.planner_called();
         let told = fresh && !self.is_fresh();
@@ -124,7 +127,8 @@ impl Repl {
             self.engine.lift(&self.work_asks());
         }
         if self.asks_to_collect(typed) {
-            self.engine.go_on_with(&self.work_asks());
+            let grill = self.open_tasks().map(|open| self.grill_answered(&open.grill)).unwrap_or_default();
+            self.engine.go_on_with(&self.work_asks(), grill);
         } else {
             self.engine.meanwhile(&self.work_asks());
         }
@@ -134,8 +138,22 @@ impl Repl {
     fn asks_to_collect(&self, typed: &str) -> bool {
         let typed = typed.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
         let asks = typed.contains("collect the finished work") && !typed.contains("n't collect the") && !typed.contains("not collect the");
-        let open = || worker_tasks_file::open_tasks(&kael_shared::infrastructure::jsonl_log::state_dir()?, &self.engine.conversation_key()?);
-        asks && (self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) || open().is_some_and(|open| open.ended > 0))
+        asks && (self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) || self.open_tasks().is_some_and(|open| open.ended > 0))
+    }
+
+    /// Whether open work is grilled, with the person's answer when it hung on that.
+    fn grill_answered(&self, grill: &GrillMode) -> GrillMode {
+        let GrillMode::Ask(key) = grill else { return grill.clone() };
+        let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
+        match place.and_then(|(state, conversation)| DeskFiles::new(&state).decision(&conversation, key)) {
+            Some(true) => GrillMode::On,
+            Some(false) => GrillMode::Off,
+            None => grill.clone(),
+        }
+    }
+
+    fn open_tasks(&self) -> Option<OpenTasks> {
+        worker_tasks_file::open_tasks(&kael_shared::infrastructure::jsonl_log::state_dir()?, &self.engine.conversation_key()?)
     }
 
     /// What earlier messages asked not to use for the work that workers still have, or have done
@@ -236,10 +254,20 @@ impl Repl {
                     let text = uifmt::answer_text(report.deliverable().trim_end(), self.out_style(), self.console.width());
                     self.console.out(&text);
                 }
+                self.say_grillings();
                 self.finish(&report, elapsed);
                 self.name_saved_session().await;
                 views::turns::exit_code(report.status)
             }
+        }
+    }
+
+    /// Say on stderr what each grilling of a one-shot turn came to. In the terminal the front end
+    /// does, as each one ends.
+    pub(in crate::repl) fn say_grillings(&mut self) {
+        let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
+        for news in place.map_or_else(Vec::new, |(state, conversation)| DeskFiles::new(&state).take_news(&conversation)) {
+            self.console.err(&format!("  {}", self.console.err_style().dim(&crate::render::clean(&news))));
         }
     }
 

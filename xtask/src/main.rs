@@ -20,6 +20,7 @@ mod pty_fuzz;
 mod pty_ux;
 mod router_ab;
 mod task_type_accuracy;
+mod team_accuracy;
 mod local_classifier;
 
 /// A command: its name, a one-line summary, and its entry point (the exit code it ends with).
@@ -46,6 +47,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "baseline", about: "run a fixed task set on fixed providers and record it", run: baseline::main },
     Command { name: "orch-report", about: "does orchestrate mode save money", run: orch_report::main },
     Command { name: "task-type-accuracy", about: "does Jev's task_type judgment agree with the labels", run: task_type_accuracy::main },
+    Command { name: "team-accuracy", about: "how often Jev is right about swarms and risky work", run: team_accuracy::main },
     Command { name: "router-ab", about: "does the router beat a pinned model on real past commits", run: router_ab::main },
     Command { name: "provider-eval", about: "measure the provider routing table from data", run: provider_eval::main },
 ];
