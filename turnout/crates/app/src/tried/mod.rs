@@ -8,6 +8,7 @@ mod keyboard;
 mod looks;
 mod palette;
 mod panel;
+mod plan;
 mod platform;
 mod steer;
 
@@ -191,6 +192,7 @@ impl HistoryPort for Saved {
                 started_ms: 1_000,
                 context: None,
                 logged: n,
+                plan: Default::default(),
             },
             older: (before > 0).then(|| -> Box<dyn FnOnce() -> OlderRead + Send> {
                 Box::new(move || OlderRead {

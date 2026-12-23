@@ -40,6 +40,8 @@ pub use sheet::OpenSheet;
 mod view;
 mod stop_menu;
 mod while_working;
+mod plan_panel;
+pub use plan_panel::{PlanPanel, Typing};
 mod moments;
 pub use moments::Moments;
 use crate::render::motion::Motion;
@@ -69,8 +71,11 @@ pub enum Action {
     Stop,
     /// Stop this conversation's workers.
     StopWorkers,
-    /// Show at once what this command shows while the session works: help, a usage line,
-    /// or the view the session laid out when the turn started.
+    /// Stop each `/project check` that runs beside the turn.
+    StopChecks,
+    /// Show help, a usage line or a typo's note: it needs no session.
+    Explain(String),
+    /// Run this command at once, though the session works, on a copy of it.
     RunNow(String),
     /// End the program.
     Quit,
@@ -90,6 +95,10 @@ pub enum Action {
     Copy(String),
     /// Open this link in the browser.
     Open(String),
+    /// Change the plan beside the chat as the person asked.
+    Plan(kael_session::domain::work_plan::PersonChange),
+    /// Leave Plan mode for this one and have the agent build the plan.
+    BuildPlan(Mode),
     /// Send a running worker something from its view: a message, a stop, a restart or the
     /// answer to its question.
     Pilot { worker: String, message: kael_orchestration::domain::worker_pilot::PilotMessage },
@@ -324,6 +333,16 @@ pub struct TeamSpan {
     pub more_rounds: bool,
 }
 
+/// A process group a turn's CLI left running, shown until it exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundProc {
+    pub pgid: u32,
+    /// The command line of its oldest process, as the person would recognize it.
+    pub command: String,
+    /// When the turn that left it ended.
+    pub since: Instant,
+}
+
 pub struct App {
     pub editor: Editor,
     history: History,
@@ -332,20 +351,39 @@ pub struct App {
     menu_closed_for: Option<String>,
     pub working: Option<Working>,
     pub approval: Option<Approval>,
+    /// The person types a command while a question waits: the box is back in its card's place until
+    /// the command is sent or gone, so no letter of it answers the question.
+    pub command_over_card: bool,
+    /// What was in the box before that command.
+    draft: Option<String>,
     pub confirm: Option<Confirm>,
     pub elicitation: Option<Elicitation>,
     /// The model's questions (`AskUserQuestion`) waiting for answers.
     pub asking: Option<Asking>,
     /// Messages typed during a turn, run after it in order.
     pub queue: VecDeque<String>,
-    /// Setting commands typed during a turn (`/model codex`): said at once, applied before
-    /// the next turn and before the queue.
-    pub after_turn: VecDeque<String>,
+    /// Commands the turn was stopped for (`/new`, `/undo`): they run before the queue.
+    pub after_stop: VecDeque<String>,
+    /// Output that arrived while the terminal belonged to a command, shown once it is back.
+    pub held_back: Vec<String>,
+    /// Whether a `/project check` runs beside the session: Ctrl-C stops it.
+    pub checking: bool,
+    /// The turn is over on the screen, and the session comes back in a moment: what is typed now
+    /// waits for it.
+    pub ending: bool,
+    /// What runs was told to stop and has not ended yet. Only a second Ctrl-C tells it again: that
+    /// gives up on waiting for it, and Kael exits.
+    stopping: bool,
+    /// The person asked for something that comes after all that runs now: each part of it that
+    /// still starts is stopped.
+    pub stopping_all: bool,
     /// `/quit` was typed during a turn: the turn was stopped, and the program ends once it has.
     pub quit_after_turn: bool,
     /// The last answer, for `/copy` while a turn works.
     pub last_answer: Option<String>,
     pub mode: Mode,
+    /// When Shift-Tab last picked `mode`, until that reached the session.
+    pub mode_picked: Option<Instant>,
     /// The pin or routing state, shown in the footer: `auto`, `codex`, `by tier`.
     pub route: String,
     pub ctx: CompleteCtx,
@@ -408,6 +446,9 @@ pub struct App {
     /// (no worktree, merge or cost tracking; jev only shows what the CLI reports), so they are
     /// kept and shown apart from `workers`, never merged into it.
     pub sub_agents: Vec<SubAgentChip>,
+    /// Process groups left running in the background by turns in this session, pruned when
+    /// their processes exit.
+    pub background_pgids: Vec<BackgroundProc>,
     /// When each worker in `workers` became ready to review, so its mark blinks once, on the
     /// change, and not on every frame after. Kept by [`App::set_workers`].
     pub ready_since: HashMap<String, Instant>,
@@ -452,6 +493,8 @@ pub struct App {
     /// `←` on an empty box puts the selection there. While a worker opened from the list is
     /// watched it stays set, so Esc comes back to the list.
     pub team_focus: Option<String>,
+    /// The plan beside the chat, and where the person is in it.
+    pub plan_panel: PlanPanel,
     /// The worker being watched, if any.
     pub worker_view: Option<WorkerView>,
     /// Agent View: the list of every agent and saved session, when open.
@@ -607,14 +650,22 @@ impl App {
             menu_closed_for: None,
             working: None,
             approval: None,
+            command_over_card: false,
+            draft: None,
             confirm: None,
             elicitation: None,
             asking: None,
             queue: VecDeque::new(),
-            after_turn: VecDeque::new(),
+            after_stop: VecDeque::new(),
+            held_back: Vec::new(),
+            checking: false,
+            ending: false,
+            stopping_all: false,
+            stopping: false,
             quit_after_turn: false,
             last_answer: None,
             mode,
+            mode_picked: None,
             route,
             ctx: CompleteCtx::default(),
             project,
@@ -642,6 +693,7 @@ impl App {
             opened_ms: 0,
             away_seen: std::collections::HashSet::new(),
             sub_agents: Vec::new(),
+            background_pgids: Vec::new(),
             ready_since: HashMap::new(),
             vim: vim::enabled_from(std::env::var("JEV_VIM").ok().as_deref()).then(Vim::default),
             keymap: Keymap::default(),
@@ -660,6 +712,7 @@ impl App {
             dragging: false,
             last_press: None,
             team_focus: None,
+            plan_panel: PlanPanel::default(),
             worker_view: None,
             agent_view: None,
             agent_saved: None,
@@ -739,6 +792,7 @@ impl App {
     pub fn needs_ticks(&self) -> bool {
         self.moments.busy()
             || self.working.is_some() || self.notice.is_some() || self.scroll_pending != 0 || self.workers.iter().any(|w| w.running) || self.open_tasks.is_some() || self.worker_view.is_some()
+            || !self.background_pgids.is_empty()
             || self.panel_mod.as_ref().is_some_and(crate::app::panel_mod::PanelMod::waiting)
     }
 

@@ -116,7 +116,7 @@ pub fn named(pin: &Pin) -> String {
 pub fn runs(pin: &Pin, provider: ProviderId, id: &str) -> bool {
     match pin {
         Pin::Auto => true,
-        Pin::Provider(p) => *p == provider,
+        Pin::Provider(p) => provider.is_or_hosts(*p),
         Pin::Model(p, model) => *p == provider && model == id,
     }
 }

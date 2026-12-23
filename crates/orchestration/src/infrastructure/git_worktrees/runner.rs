@@ -9,7 +9,13 @@ use anyhow::{ bail, Context, Result };
 /// Run `git -C dir args`, optionally feeding `stdin`; stdout on success, a message with
 /// git's own words on failure.
 pub(super) fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
+    git_env(dir, args, stdin, &[])
+}
+
+/// [`git`] with extra environment variables (a throwaway `GIT_INDEX_FILE`, a committer).
+pub(super) fn git_env(dir: &Path, args: &[&str], stdin: Option<&str>, envs: &[(&str, &str)]) -> Result<String> {
     let mut child = Command::new("git")
+        .envs(envs.iter().copied())
         .arg("-C")
         .arg(dir)
         .args(kael_shared::infrastructure::git_guard::no_repo_programs(dir))

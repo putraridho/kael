@@ -7,6 +7,7 @@ use crate::domain::session::{
     Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
 };
 use crate::domain::palette::find::Hit;
+use crate::domain::plan::{Plan, PlanChange};
 use crate::domain::transcript::{Turn, TurnEvent};
 use crate::domain::turns::Older;
 
@@ -81,6 +82,8 @@ pub enum Command {
     Undo,
     /// Rename the session.
     Rename(String),
+    /// Change the plan beside the chat as the person did by hand, also while a turn runs.
+    Plan(PlanChange),
     /// The chat is on screen now, or isn't any more.
     Shown(bool),
     /// The chat, saved under `key`, was archived or deleted: stop what runs in it and let it
@@ -198,6 +201,8 @@ pub enum Update {
     Compacted { turns: usize },
     /// The workers the turn's planner started, as they are now.
     Workers(Vec<crate::domain::team::Worker>),
+    /// The plan beside the chat, as it is now.
+    Plan(Plan),
     /// Where else the session is open now, and what runs there.
     Elsewhere(crate::domain::elsewhere::Elsewhere),
     /// Turns another program saved into the session, typed there.

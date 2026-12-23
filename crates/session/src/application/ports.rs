@@ -1,7 +1,7 @@
 //! The door the use cases have to where sessions are kept: the saved sessions of every
 //! project and their marks.
 //!
-//! Owns the port ([`SessionStore`]). Use cases receive it through their constructor or as a
+//! Owns the ports ([`SessionStore`], [`PlanStore`]). Use cases receive it through their constructor or as a
 //! parameter; the composition roots pass the real adapter,
 //! [`crate::infrastructure::session_file::DbSessions`], and tests pass their own.
 
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry};
 use crate::domain::session_meta::{Meta, MetaStore};
+use crate::domain::work_plan::WorkPlan;
 
 /// Where a save went: the key the session is stored under (a fresh one when someone else
 /// had saved it since it was read) and its revision.
@@ -54,4 +55,13 @@ pub trait SessionStore: Send + Sync {
     /// Change the marks of `sessions` as they are now, all or none: what another program
     /// marks meanwhile, on these or on others, is kept.
     fn change_marks(&self, state_dir: &Path, sessions: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()>;
+}
+
+/// Where the plans of conversations are kept, each under its conversation's key.
+pub trait PlanStore: Send + Sync {
+    /// The plan of `conversation`; `None` when it never had one.
+    fn load(&self, conversation: &str) -> std::io::Result<Option<WorkPlan>>;
+    /// Change the plan with `edit`, which sees every change made before it and which no other
+    /// program's change cuts through. Returns the plan as it is then.
+    fn change(&self, conversation: &str, edit: &mut dyn FnMut(&mut WorkPlan)) -> std::io::Result<WorkPlan>;
 }

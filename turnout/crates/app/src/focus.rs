@@ -46,6 +46,8 @@ pub(crate) struct EscOpen {
     pub in_panel: bool,
     /// The title is being renamed.
     pub rename: bool,
+    /// A step of the plan is being written.
+    pub step: bool,
     /// A picture preview shows.
     pub preview: bool,
     /// A menu shows.
@@ -70,6 +72,8 @@ pub(crate) enum EscStep {
     KeepChats,
     StopPicking,
     EndRename,
+    /// Leaves the step of the plan as it was.
+    EndStep,
     ClosePreview,
     CloseMenu,
     /// Back to the conversation from Settings or Changes.
@@ -89,7 +93,8 @@ pub(crate) enum EscStep {
 ///    row, the question before a delete, picked chats.
 /// 3. With the keyboard in the panel's list: Archived, or else the keyboard goes back to the
 ///    message box.
-/// 4. What is open over the conversation or in its place: the title's rename, a preview, a menu,
+/// 4. What is open over the conversation or in its place: the title's rename, a step of the
+///    plan being written, a preview, a menu,
 ///    a page. One press closes Settings, whatever has the keyboard in it.
 /// 5. A button gives the keyboard back to the message box.
 /// 6. From the message box, Archived in the panel; and only with none of these does it stop the
@@ -106,6 +111,7 @@ pub(crate) fn esc_step(open: EscOpen) -> EscStep {
         (in_panel(open.archived), EscStep::LeaveArchived),
         (in_panel(true), EscStep::ToBox),
         (open.rename, EscStep::EndRename),
+        (open.step, EscStep::EndStep),
         (open.preview, EscStep::ClosePreview),
         (open.menu, EscStep::CloseMenu),
         (open.page, EscStep::ClosePage),
@@ -187,7 +193,8 @@ impl Workspace {
         let title = self.title_edit.as_ref().map(|(field, _)| field.read(cx).focus_handle(cx));
         // Gone back to with a click beside Cmd-K, a button keeps the keyboard as it had it.
         let by_hand = window.last_input_was_keyboard() || self.given_back.is_some();
-        let stays = |f: FocusHandle| f == composer || Some(&f) == title.as_ref() || by_hand && f != own;
+        let step = self.step_field(cx);
+        let stays = |f: FocusHandle| f == composer || Some(&f) == step.as_ref() || Some(&f) == title.as_ref() || by_hand && f != own;
         if !focused.is_some_and(stays) {
             window.focus(&composer, cx);
         }
@@ -268,6 +275,7 @@ impl Workspace {
         focused != self.composer.read(cx).focus_handle(cx)
             && focused != self.focus_handle(cx)
             && title.is_none_or(|(f, _)| f.read(cx).focus_handle(cx) != focused)
+            && self.step_field(cx).as_ref() != Some(&focused)
     }
 
     /// What is open now, for [`esc_step`].
@@ -275,6 +283,7 @@ impl Workspace {
         let open = EscOpen {
             selection: self.selection_menu.is_some() || self.selection.borrow().has_selection(),
             rename: self.title_edit.is_some(),
+            step: self.plan_edit.is_some(),
             preview: self.preview.is_some(),
             menu: self.menu.is_some(),
             page: self.centre != Centre::Conversation,
@@ -298,6 +307,7 @@ impl Workspace {
             EscStep::KeepChats => self.keep_chats(window, cx),
             EscStep::StopPicking => self.panel.picked.clear(),
             EscStep::EndRename => self.end_rename(window, cx),
+            EscStep::EndStep => self.end_step(false, true, window, cx),
             EscStep::ClosePreview => {
                 self.preview = None;
                 self.type_message(window, cx);
@@ -444,6 +454,7 @@ mod tests {
             selection: true,
             row_menu: true,
             row_rename: true,
+            step: true,
             delete: true,
             picked: true,
             in_panel: false,
@@ -465,6 +476,7 @@ mod tests {
                 EscStep::KeepChats => open.delete = false,
                 EscStep::StopPicking => open.picked = false,
                 EscStep::EndRename => open.rename = false,
+                EscStep::EndStep => open.step = false,
                 EscStep::ClosePreview => open.preview = false,
                 EscStep::CloseMenu => open.menu = false,
                 EscStep::ClosePage => open.page = false,
@@ -477,8 +489,8 @@ mod tests {
         }
         use EscStep::*;
         let order = [
-            CloseCommands, Unselect, CloseRowMenu, EndRowRename, KeepChats, StopPicking, EndRename, ClosePreview,
-            CloseMenu, ClosePage, ToBox, LeaveArchived, StopTurn,
+            CloseCommands, Unselect, CloseRowMenu, EndRowRename, KeepChats, StopPicking, EndRename, EndStep,
+            ClosePreview, CloseMenu, ClosePage, ToBox, LeaveArchived, StopTurn,
         ];
         assert_eq!(steps, order);
     }

@@ -28,7 +28,7 @@ fn ctrl_c_withdraws_each_waiting_message_before_stopping() {
     let actions = key_after_updates(&mut app, &mut rx, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), Instant::now());
 
     assert!(app.queue.is_empty());
-    assert!(matches!(actions.as_slice(), [Action::Unsteer(first), Action::Unsteer(second), Action::Stop, Action::Print(_)] if first == "waiting" && second == "waiting"));
+    assert!(matches!(actions.as_slice(), [Action::Unsteer(first), Action::Unsteer(second), Action::Print(_), Action::Stop] if first == "waiting" && second == "waiting"));
 }
 
 #[test]

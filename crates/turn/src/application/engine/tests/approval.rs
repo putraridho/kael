@@ -198,13 +198,46 @@ async fn auto_mode_allows_a_call_that_cannot_be_remembered() {
 
 #[tokio::test]
 async fn the_other_modes_still_ask_about_the_same_call() {
-    for mode in [Mode::Ask, Mode::Edit, Mode::Plan] {
+    for mode in [Mode::Ask, Mode::Edit] {
         let (engine, dir) = ask_engine(&format!("ask-{mode}"));
         let mut engine = engine.with_mode(mode);
         let mut ui = Asked { answers: [Some(Decision::Allow)].into(), ..Asked::default() };
         ask_turn(&mut engine, &mut ui).await;
         assert_eq!(ui.questions.len(), 1, "{mode}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The turn's answer, the questions it put and the hints it left, in plan mode with a saved rule
+/// that allows the call and a person who would say yes.
+async fn in_plan(name: &str, call: &'static str) -> (String, usize, Vec<String>) {
+    let script: &'static str = Box::leak(format!(r#"read p; echo "ASK:{call}"; read ans; case "$ans" in ALLOW) echo "FIN:ran";; *) echo "FIN:$ans";; esac"#).into_boxed_str());
+    let (engine, dir) = ask_engine_running(name, Box::new(move |_| Box::new(AskFake(script))));
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    std::fs::write(settings_document::local_settings_path(&dir), r#"{"permissions":{"allow":["Bash","Bash(cargo test:*)","Bash(git push)"]}}"#).unwrap();
+    let mut engine = engine.with_mode(Mode::Plan).with_allowed_tools("Bash");
+    let mut ui = Asked { answers: [Some(Decision::Allow)].into(), ..Asked::default() };
+    let report = ask_turn(&mut engine, &mut ui).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    (report.text, ui.questions.len(), ui.hints)
+}
+
+#[tokio::test]
+async fn plan_mode_refuses_a_change_without_asking_whatever_was_allowed_before() {
+    for (name, call) in [("plan-test", "Bash:cargo test --quiet"), ("plan-push", "Bash:git push"), ("plan-write", "Write:new.txt"), ("plan-mcp", "mcp__db__query:x")] {
+        let (text, questions, hints) = in_plan(name, call).await;
+        assert!(text.contains("plan mode") && questions == 0, "{call}: {text}, {questions} questions");
+        assert!(hints.iter().any(|h| h.contains("not run: plan mode changes nothing")), "{call}: {hints:?}");
+    }
+}
+
+#[tokio::test]
+async fn plan_mode_reads_the_project_freely_and_asks_about_the_rest() {
+    let (text, questions, _) = in_plan("plan-read", "Bash:git log --oneline -5").await;
+    assert_eq!((text.as_str(), questions), ("ran", 0));
+    for (name, call) in [("plan-far", "Bash:cat /etc/hosts"), ("plan-shown", "ExitPlanMode:the plan")] {
+        let (text, questions, _) = in_plan(name, call).await;
+        assert_eq!((text.as_str(), questions), ("ran", 1), "{call}");
     }
 }
 
@@ -396,7 +429,7 @@ async fn code_allowed_tools_answers_a_cli_that_asks_the_host_even_with_nobody_to
     let mut plan = engine.with_allowed_tools("Bash(cargo test:*)");
     plan.set_mode(Mode::Plan);
     let report = ask_turn(&mut plan, &mut Mute::default()).await;
-    assert!(report.text.starts_with("refused no one to ask"), "{}", report.text);
+    assert!(report.text.contains("plan mode"), "{}", report.text);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

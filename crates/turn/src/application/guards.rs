@@ -50,7 +50,7 @@ pub struct Restricted {
     pub blocked: Vec<(ProviderId, String)>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Guards {
     pub home: Option<String>,
     pub privacy: Policy,
@@ -205,6 +205,11 @@ impl Guards {
     /// Whether the privacy policy lets `text` go to `provider` (nothing is audited or changed).
     pub fn text_permitted(&self, root: &Path, text: &str, provider: ProviderId) -> bool {
         self.check(root, text, &[]).permits(provider)
+    }
+
+    /// Whether the policy has a rule that could keep some text from a provider.
+    pub fn may_refuse_text(&self) -> bool {
+        self.privacy.rule_count() > 0
     }
 
     /// Note in the audit log that the policy kept the prompt from providers.

@@ -149,6 +149,10 @@ impl Inner {
             let line = self.failover_line(&p, None);
             self.emit_err(&line);
         }
+        if let Some(plan) = self.plan_to_print.take() {
+            let text = crate::plan_command::text(&plan).lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+            self.emit_err(&text);
+        }
         if self.front.is_some() {
             self.flush_run();
             self.flush_text(false);

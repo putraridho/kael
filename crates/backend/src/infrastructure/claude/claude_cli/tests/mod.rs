@@ -8,6 +8,7 @@ use crate::{Decision, ErrorKind, Event, McpAttachment, PermissionRequest, Provid
 
 mod command;
 mod errors;
+mod hidden_tools;
 mod mcp_config;
 mod permission_wire;
 mod elicitation;
@@ -36,8 +37,8 @@ fn backend() -> ClaudeBackend {
         route: None,
         allowed_tools: None,
         builtin_tools: builtin_tools::BuiltinTools::All,
-        mcp_config: None,
-        mcp_name: None,
+        mcp: Vec::new(),
+        hidden: Default::default(),
         interactive: false,
         steering: false,
         questions: false,
@@ -65,6 +66,7 @@ fn attachment() -> McpAttachment {
         command: "/bin/delegate_mcp".into(),
         args: vec!["--dir".into(), "/repo".into()],
         config_path: "/state/mcp.json".into(),
+        quiet: None,
     }
 }
 

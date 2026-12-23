@@ -116,6 +116,19 @@ impl RouteIntent {
         words.iter().filter(|w| Avoided::from_word(w).is_some_and(|a| a.covers_pin(want))).cloned().collect()
     }
 
+    /// The person picked `pin` with `/model` while this message's turn runs: the later word wins
+    /// over what the message asked for that turn alone.
+    pub fn follow(&mut self, pin: &Pin) {
+        self.turn.want = None;
+        self.turn.avoid.retain(|a| !a.covers_pin(pin));
+        self.named = None;
+    }
+
+    /// The person dropped what the session asked (`/model asks clear`) while this turn runs.
+    pub fn forget_session(&mut self) {
+        self.session = Asks::default();
+    }
+
     /// These asks, and what an earlier message ruled out for the work this turn goes on with
     /// ([`RouteIntent::turn_avoids`]).
     pub fn avoiding_too(mut self, words: &[String]) -> Self {

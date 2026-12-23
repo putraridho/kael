@@ -61,6 +61,8 @@ pub enum FrontMsg {
     /// upserted by agent id into the sub-agents rows above the box, apart from jev's own tracked
     /// workers.
     SubAgent(crate::app::screen_state::SubAgentChip),
+    /// A turn's CLI left process group `pgid` running, started by `command`.
+    BackgroundGroup { pgid: u32, command: String },
     /// What the model is doing right now (the last tool call, "stopping...").
     Activity(String),
     /// A tool call waits for the person.
@@ -90,9 +92,16 @@ pub enum FrontMsg {
     /// An interactive view over the full screen (`/diff`, `/mcp add`, …); its answer goes back
     /// through the view itself. Inline the front drops it and the command hears nothing.
     View(crate::views::interactive::ViewBox),
+    /// A line that a command run beside the turn made for the session: the message written in
+    /// `/edit`, the session picked in `/resume`. It goes on as if the person had sent it.
+    Submit(String),
     /// The session's name changed (a model named it after its first answer): show it in the
     /// tab and the header. The engine has already saved it with the session.
     SessionTitle(String),
+    /// A message of the person's starts a turn with this plan: what changes from here is new.
+    PlanBegins(Box<kael_session::domain::work_plan::WorkPlan>),
+    /// The plan beside the chat as it is now; one without steps is no plan.
+    Plan(Box<kael_session::domain::work_plan::WorkPlan>),
 }
 
 /// The full-screen layout is on (set once by the front before the session starts): commands

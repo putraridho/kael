@@ -77,6 +77,45 @@ async fn dropping_the_turn_kills_the_cli_and_its_children() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Run `script` until it wrote its pid to the file it is given, then drop the turn.
+#[cfg(unix)]
+async fn drop_once_started(dir: &Path, script: impl Fn(&Path) -> String) -> i32 {
+    std::fs::create_dir_all(dir).unwrap();
+    let pid_file = dir.join("cli.pid");
+    let (backend, request) = (Owned(script(&pid_file)), req());
+    let mut on_event = |_: &Event| {};
+    tokio::select! {
+        _ = run_turn(&backend, &request, Duration::from_secs(60), &mut on_event) => panic!("the turn cannot end by itself"),
+        pid = read_pid(&pid_file) => pid,
+    }
+}
+
+/// Claude Code runs a command in a session of its own, which only it can end: it has to be asked.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropped_turn_lets_the_cli_end_its_own_command_first() {
+    let dir = scratch_dir("group-asked");
+    let tidied = dir.join("tidied");
+    let cli = drop_once_started(&dir, |pid| {
+        format!("trap 'sleep 0.3; echo yes > {t}; exit 143' TERM; echo $$ > {p}; while :; do sleep 0.05; done", t = tidied.display(), p = pid.display())
+    }).await;
+    crate::stops_ended().await;
+    assert!(!alive(cli), "the wait lasts until the CLI has ended");
+    assert_eq!(std::fs::read_to_string(&tidied).unwrap_or_default().trim(), "yes", "it had the time to tidy up");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cli_that_ignores_the_request_to_end_is_killed() {
+    let dir = scratch_dir("group-ignores");
+    let cli = drop_once_started(&dir, |pid| format!("trap '' TERM; echo $$ > {}; while :; do sleep 0.05; done", pid.display())).await;
+    assert!(alive(cli), "it is asked first");
+    crate::stops_ended().await;
+    assert!(!alive(cli));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stalled_cli_takes_its_children_with_it() {
@@ -179,4 +218,38 @@ async fn a_dropped_turn_still_cleans_up_the_backends_files() {
     let gone = tokio::time::timeout(Duration::from_millis(100), run_turn(&backend, &request, Duration::from_secs(60), &mut |_| {})).await;
     assert!(gone.is_err(), "the turn was still running when it was dropped");
     assert!(cleaned.load(Ordering::SeqCst));
+}
+
+/// Claude Code's shell moves each command into a session and process group of its own, so a job
+/// it backgrounds shares nothing with the CLI but the environment. The turn still reports it,
+/// by its own group and command, once the CLI has answered and exited; and a turn that leaves
+/// nothing reports nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_clean_finish_reports_a_job_left_running_in_a_group_of_its_own() {
+    let dir = scratch_dir("left-running");
+    std::fs::create_dir_all(&dir).unwrap();
+    let child_file = dir.join("child.pid");
+    let exe = std::env::current_exe().unwrap();
+    let script = format!(
+        "SLEEPER_OWN_GROUP=1 '{}' --exact infrastructure::process::left_running::tests::sleeper --ignored >/dev/null 2>&1 & echo $! > {}; sleep 0.5; echo FIN:ok",
+        exe.display(),
+        child_file.display()
+    );
+    let mut seen = Vec::new();
+    let r = run_turn(&Owned(script), &req(), Duration::from_secs(10), &mut |e| seen.push(e.clone())).await;
+    let child = read_pid(&child_file).await;
+    // SAFETY: tidying our own test process.
+    unsafe { libc::kill(child, libc::SIGKILL) };
+    assert_eq!(r.unwrap().text, "ok");
+    let left: Vec<_> = seen.iter().filter_map(|e| if let Event::BackgroundGroup { pgid, command } = e { Some((*pgid, command.clone())) } else { None }).collect();
+    assert_eq!(left.len(), 1, "{seen:?}");
+    assert_eq!(left[0].0, u32::try_from(child).unwrap(), "the job's own group, not the CLI's");
+    assert!(left[0].1.contains("sleeper"), "named by its command: {left:?}");
+
+    let mut seen = Vec::new();
+    let r = run_turn(&Owned("echo FIN:ok".into()), &req(), Duration::from_secs(10), &mut |e| seen.push(e.clone())).await;
+    assert_eq!(r.unwrap().text, "ok");
+    assert!(seen.iter().all(|e| !matches!(e, Event::BackgroundGroup { .. })), "{seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

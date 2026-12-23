@@ -35,7 +35,7 @@ const CLOCK_SLACK_MS: u64 = 60 * 1000;
 
 /// What a background quota fetch has found, when that answer came, and when a fetch was
 /// last started.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct PlanSlot {
     pub(super) reading: std::sync::Arc<std::sync::Mutex<Option<PlanUsage>>>,
     /// When the fetch that filled `reading` was asked (unix milliseconds; 0 when unknown):

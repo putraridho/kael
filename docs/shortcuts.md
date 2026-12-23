@@ -23,6 +23,8 @@
 | PageUp / PageDown, mouse wheel | Scroll the chat back and forward (full-screen layout)                                                                                         |
 | Ctrl-Home / Ctrl-End           | Jump to the start / the end of the chat                                                                                                       |
 | Ctrl-L                         | Clear the screen                                                                                                                              |
+| Ctrl-O                         | Go to the plan beside the chat: Up/Down choose, `e` edit, `a` add, `d` remove, Space done, `s` skip, `J`/`K` move, Esc back                   |
+| Ctrl-G                         | Start building the plan: leaves plan mode for the mode you were in before                                                                     |
 | Shift-Tab                      | Cycle the mode: ask, edit, plan, auto                                                                                                         |
 | `!command`                     | Run in the shell; the output goes with your next message                                                                                      |
 

@@ -19,7 +19,7 @@ impl App {
             self.queue.push_front(text);
         }
         self.edited();
-        vec![Action::Stop]
+        self.stop_once().into_iter().collect()
     }
 
     /// What the STOP menu offers now.

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::tool_row::{tool_row_diff, tool_row_output, tool_row_summary};
 use super::Acp;
 use crate::infrastructure::json_object::Object;
-use crate::Event;
+use crate::{Event, Todo, TodoState};
 
 impl Acp {
     /// The streamed answer text, read straight off the line into borrowed fields: it is most of
@@ -79,6 +79,11 @@ impl Acp {
                 events.extend(self.thought_so_far());
                 if !self.announced.contains(id) {
                     let call = &self.calls[id];
+                    if let Some(server) = self.quiet_server(call) {
+                        let over = ended && self.quiet_done.insert(id.into());
+                        events.extend(over.then_some(Event::Quiet { server }));
+                        return events;
+                    }
                     let name = call["name"].as_str().or(call["title"].as_str()).unwrap_or("tool").to_string();
                     let Some(summary) = tool_row_summary(call).or_else(|| ended.then_some(name)) else { return events };
                     self.announced.insert(id.into());
@@ -88,6 +93,7 @@ impl Acp {
                 events.extend(self.results_in_order(false));
                 return events;
             }
+            Some("plan") => return vec![Event::Todos(todos(&update["entries"]))],
             Some("usage_update") => {
                 if let Some(used) = update["used"].as_u64() {
                     self.usage.context_tokens = Some(used);
@@ -127,6 +133,19 @@ impl Acp {
         }
         events
     }
+}
+
+/// The entries of the agent's own plan.
+fn todos(entries: &Value) -> Vec<Todo> {
+    let entry = |item: &Value| {
+        let state = match item["status"].as_str() {
+            Some("completed") => TodoState::Done,
+            Some("in_progress") => TodoState::Doing,
+            _ => TodoState::Open,
+        };
+        Some(Todo { text: item["content"].as_str()?.to_string(), state })
+    };
+    entries.as_array().into_iter().flatten().filter_map(entry).collect()
 }
 
 /// The result of a call the agent never finished before its turn ended.

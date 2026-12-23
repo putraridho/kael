@@ -118,8 +118,14 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// [`Backend::interactive`] for a turn in `mode`: a CLI that otherwise decides alone may still
+    /// ask the host in Plan mode, where Kael refuses whatever would change something.
+    fn asks_host(&self, _mode: crate::Mode) -> bool {
+        self.interactive()
+    }
+
     /// The line (without the newline) that answers `req` on the CLI's stdin. Only called
-    /// when [`Backend::interactive`].
+    /// when [`Backend::asks_host`].
     fn permission_response(&self, _req: &PermissionRequest, _decision: &Decision) -> Option<String> {
         None
     }

@@ -54,3 +54,33 @@ fn an_overlapping_unstaged_edit_fails_cleanly_and_says_why() {
     assert!(!repo.join("new.txt").exists(), "no partial application");
     assert_eq!(run_git(&repo, &["status", "--porcelain"]), status);
 }
+
+#[test]
+fn an_editing_worker_starts_from_the_uncommitted_work_and_its_diff_holds_only_its_own_changes() {
+    let repo = numbered_repo();
+    replace_line(&repo.join("big.txt"), 5, "uncommitted");
+    std::fs::write(repo.join("draft.txt"), "not yet added\n").unwrap();
+    std::fs::write(repo.join("staged.txt"), "staged\n").unwrap();
+    run_git(&repo, &["add", "staged.txt"]);
+    let (status, head) = (run_git(&repo, &["status", "--porcelain"]), run_git(&repo, &["rev-parse", "HEAD"]));
+    let wt = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
+    let w = wt.create("w1").unwrap().path;
+    assert!(std::fs::read_to_string(w.join("big.txt")).unwrap().contains("uncommitted"), "the worker sees the unstaged edit");
+    assert!(w.join("draft.txt").exists() && w.join("staged.txt").exists(), "and the new files, staged or not");
+    assert_eq!(run_git(&repo, &["status", "--porcelain"]), status, "the person's index and files are untouched");
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]), head, "and their branch");
+    replace_line(&w.join("big.txt"), 20, "from-worker");
+    let patch = wt.diff(&w).unwrap();
+    assert!(!patch.contains("uncommitted") && !patch.contains("draft.txt"), "only the worker's change: {patch}");
+    wt.apply(&patch).unwrap();
+    let merged = std::fs::read_to_string(repo.join("big.txt")).unwrap();
+    assert!(merged.contains("uncommitted") && merged.contains("from-worker"), "{merged}");
+}
+
+#[test]
+fn a_clean_tree_still_gives_the_worker_head() {
+    let repo = numbered_repo();
+    let wt = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
+    let w = wt.create("w1").unwrap().path;
+    assert_eq!(run_git(&w, &["rev-parse", "HEAD"]), run_git(&repo, &["rev-parse", "HEAD"]));
+}

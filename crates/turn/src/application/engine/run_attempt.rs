@@ -7,7 +7,8 @@ use kael_backend::{
     self as backend, ErrorKind, Event, ProviderId, TurnError,
     TurnRequest,
 };
-use kael_approval::domain::mode::Mode;
+use kael_approval::domain::mode::{Mode, SharedMode};
+use kael_approval::domain::plan_mode::plans_folder;
 use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
 use kael_routing::domain::warm_cache as cache;
 use kael_approval::application::extension_hooks as hooks;
@@ -18,6 +19,7 @@ use crate::application::ports::Ui;
 use crate::domain::answer_segments;
 use crate::domain::turn_check::ToolStep;
 use super::attempt::{Attempt, Chosen};
+use super::scout::Asked;
 use super::{Engine, CATCH_UP_TOKENS};
 
 /// The failed tool outputs kept per attempt, and the characters of each, to tell an answer its
@@ -75,17 +77,18 @@ impl Engine {
         Some(format!("{folder}/{HANDOFF_DIR}/{name}"))
     }
 
-    pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
+    pub(super) async fn run_attempt(&mut self, chosen: Chosen, prompt: &str, asked: Asked<'_>, ui: &mut dyn Ui, cancel: &Cancel, may_escalate: bool) -> Attempt {
         self.turn_route = Some(chosen.route.clone());
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);
-        let sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()) {
+        let mut sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()).and_then(|read| read()) {
             Some(work) => format!("{}{}{sent}", work.note(chosen.mcp.is_some()), kael_session::domain::turn_record::NOTES_END),
             None => sent,
         };
-        let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
         let mut backend = (self.backend_factory)(provider);
+        let watch = self.mount_plan(provider, &mut *backend, &mut sent);
+        let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
         if let (Some(warm), Some(est)) = (self.routing.warm.as_ref(), cache::switch_estimate(self.routing.warm.as_ref(), provider,
                     chosen.spec.id, (self.now)())) {
             ui.switch_cost(&cache::switch_note(&est, warm, &format!("{provider} {}", chosen.spec.id)));
@@ -103,8 +106,8 @@ impl Engine {
             match (self.write_mcp)(mcp) {
                 Ok(()) => {
                     backend.attach_mcp(mcp);
-                    if chosen.swarm {
-                        sent = format!("{}\n\n{sent}", orchestrate::SWARM_PLANNER_NOTE);
+                    if let Some(asked) = chosen.asked {
+                        sent = format!("{}\n\n{sent}", asked.note());
                     }
                 }
                 Err(e) => ui.note(&format!("[orchestrate] could not write {}: {e}; running without workers", mcp.config_path.display())),
@@ -139,7 +142,7 @@ impl Engine {
         let mut failed_tools: Vec<String> = Vec::new();
         let mut steered: Vec<String> = Vec::new();
         let mut swap: Option<backend::ModelSwap> = None;
-        let (mut background_results, mut background_noticed) = (0usize, false);
+        let (mut background_results, mut background_noticed, mut background_groups) = (0usize, false, 0usize);
         let steer_rx = if backend.steerable() { ui.steering() } else { None };
         let steer_wanted = if steer_rx.is_some() { ui.steer_wanted() } else { None };
         let mut held: Vec<Event> = Vec::new();
@@ -148,12 +151,17 @@ impl Engine {
         let stream = self.stream_text;
         let started = Instant::now();
         let places = self.places();
+        let plans_setting = self.remembered_rules.plans_directory(&places.project, places.home.as_deref());
+        let plans = plans_folder(plans_setting.as_deref(), &places.project, self.host.env("CLAUDE_CONFIG_DIR"), self.host.home());
+        let mode = SharedMode::new(self.mode);
+        let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
+        let mut moved = false;
         let runtime = &mut self.runtime;
         let (saved_rule, said_no);
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
-            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: self.mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, saved_rule: Default::default(), said_no: Default::default() };
-            let hooks = &self.hooks;
+            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
+            let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {
                 if steer_wanted.as_ref().is_some_and(|wanted| !wanted(text)) {
@@ -162,14 +170,16 @@ impl Engine {
                 guards.steer_text(dir, text, provider, model, now())
             };
             let steering = steer_rx.map(|rx| backend::Steering { rx, prepare: &prepare });
-            let mut on_event = |e: &Event| match e {
-                Event::Text(_) => {
+            let mut pass_on = |e: &Event| match e {
+                Event::Text(text) => {
                     if stream {
                         lock_ui(&shared_ui).event(e);
                     }
+                    so_far.said(text);
                     held.push(e.clone());
                 }
-                Event::TextDelta(_) => {
+                Event::TextDelta(bit) => {
+                    so_far.saying(bit);
                     if stream {
                         lock_ui(&shared_ui).event(e);
                         streamed_any = true;
@@ -202,6 +212,7 @@ impl Engine {
                     match other {
                         Event::Tool(summary) => {
                             tools.push(summary.clone());
+                            so_far.tool(summary);
                             let name = summary.split_whitespace().next();
                             hooks::runner::fire(hooks, hooks::Event::PostTool, name, Some(summary));
                         }
@@ -215,21 +226,42 @@ impl Engine {
                         }
                         Event::ToolResult { text, .. } if kael_shared::domain::background::result_reports_background(text) => background_results += 1,
                         Event::Hint(t) if t.starts_with(kael_shared::domain::background::NOTICE_PREFIX) => background_noticed = true,
+                        Event::BackgroundGroup { .. } => background_groups += 1,
                         _ => {}
                     }
                 }
             };
-            let result = tokio::select! {
+            let mut on_event = |e: &Event| match &watch {
+                Some(watch) => watch.hear(e, &shared_ui, &mut pass_on),
+                None => pass_on(e),
+            };
+            let mut result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
+                () = Box::pin(async {
+                    match scout {
+                        Some(scout) => scout.left_behind(&mode, |text| lock_ui(&shared_ui).note(text)).await,
+                        None => std::future::pending().await,
+                    }
+                }) => {
+                    moved = true;
+                    Some(Err(TurnError::new(ErrorKind::Other, "the person changed the settings; another attempt goes on from here")))
+                }
                 _ = thrash_signal.notified() => Some(Err(TurnError::new(ErrorKind::Other, "repeated failed edits or project checks; handing the partial work to a stronger model"))),
                 r = backend::run_turn_steered(&*backend, &req, idle, &mut on_event, &approver, steering) => Some(r),
             }
             .filter(|_| !cancel.is_cancelled());
+            if let Some(watch) = &watch {
+                let answer = result.as_mut().and_then(|r| r.as_mut().ok()).map(|out| &mut out.text);
+                watch.close(answer, &shared_ui, &mut pass_on);
+            }
             saved_rule = approver.saved_rule.load(std::sync::atomic::Ordering::SeqCst);
             said_no = approver.said_no.load(std::sync::atomic::Ordering::SeqCst);
             result
         };
+        if !matches!(result, Some(Ok(_))) {
+            backend::stops_ended().await;
+        }
         let cancelled = result.is_none();
         runtime.after_turn(provider);
         let mut result = result.unwrap_or_else(|| Err(TurnError::new(ErrorKind::Other, "cancelled by the user")));
@@ -266,12 +298,19 @@ impl Engine {
                 unshown.push(Event::Text(answer.to_string()));
             }
         }
+        if let Some(watch) = watch.as_ref().filter(|_| blocked.is_none() && result.is_ok()) {
+            watch.heard();
+        }
         if blocked.is_none() {
             for e in unshown.drain(..) {
                 ui.event(&e);
             }
         }
+        let spawned = kael_shared::domain::background::spawned(&tools);
+        if background_groups > spawned + background_results {
+            background_results = background_groups - spawned;
+        }
         let shown_live = stream && (!held.is_empty() || streamed_any);
-        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
+        Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }
     }
 }

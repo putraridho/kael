@@ -64,17 +64,35 @@ pub(in crate::repl) const COMPACT_NOTE: &str = "Summary of our conversation so f
 fn compact_note(summary: &str) -> String {
     format!("{COMPACT_NOTE} (made by /compact; the earlier turns are not sent again):\n\n{}", summary.trim())
 }
+
+/// How a compaction ended.
+pub(in crate::repl) enum Compacted {
+    /// The session starts fresh from the summary, or is as it was.
+    Ended,
+    /// The person stopped it: the session is as it was.
+    Stopped,
+    /// The program should exit.
+    Aborted,
+}
+
 impl Repl {
     /// `/compact`: ask for a summary (read-only), then start fresh with it waiting for the
     /// next message.
     pub(in crate::repl) async fn compact(&mut self, focus: Option<&str>, io: &mut Io<'_>) -> Flow {
+        match self.compact_session(focus, io).await {
+            Compacted::Aborted => Flow::Aborted,
+            Compacted::Stopped | Compacted::Ended => Flow::Continue,
+        }
+    }
+
+    pub(in crate::repl) async fn compact_session(&mut self, focus: Option<&str>, io: &mut Io<'_>) -> Compacted {
         let style = self.out_style();
         if self.log.is_empty() {
             self.console.out(&format!("  {}", style.dim("Nothing to compact yet: no turns in this session.")));
-            return Flow::Continue;
+            return Compacted::Ended;
         }
         if !self.catch_up(io).await {
-            return Flow::Continue;
+            return Compacted::Stopped;
         }
         let prompt = compact_prompt(focus, &self.engine.sessions);
         self.tell_open_work();
@@ -83,11 +101,11 @@ impl Repl {
             run_turn(context.engine, &self.console, &prompt, io.interrupt).await
         };
         self.engine.set_open_work(None);
-        let TurnEnd::Done(report, elapsed) = end else { return Flow::Aborted };
+        let TurnEnd::Done(report, elapsed) = end else { return Compacted::Aborted };
         self.finish(&report, elapsed);
         if report.status != TurnStatus::Answered || report.text.trim().is_empty() {
             self.console.out(&format!("{} Not compacted: no summary came back, so the session is as it was.", Notice::Failed.paint(style)));
-            return Flow::Continue;
+            return if report.status == TurnStatus::Cancelled { Compacted::Stopped } else { Compacted::Ended };
         }
         let turns = self.log.turns().len();
         let waiting = std::mem::take(&mut self.carry);
@@ -96,7 +114,7 @@ impl Repl {
         self.carry.extend(waiting);
         let noun = if turns == 1 { "turn" } else { "turns" };
         self.console.out(&format!("{} compacted {turns} {noun}: your next message starts a fresh session from the summary above", Notice::Done.paint(style)));
-        Flow::Continue
+        Compacted::Ended
     }
 
     /// How full the last model's context window is, in percent, when known.

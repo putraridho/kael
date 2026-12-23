@@ -11,6 +11,7 @@ pub mod loops;
 pub mod motion;
 pub mod palette;
 pub mod paths;
+pub mod plan;
 pub mod reveal;
 pub mod session;
 pub mod shorten;

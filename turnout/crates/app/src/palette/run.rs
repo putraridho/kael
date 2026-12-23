@@ -41,6 +41,7 @@ impl Workspace {
         let open = self.palette.take();
         self.preview = None;
         self.keep_title(cx);
+        self.keep_step(true, cx);
         self.end_row_rename(true, window, cx);
         self.type_message(window, cx);
         open.map(|open| open.finder.text().to_owned()).unwrap_or_default()

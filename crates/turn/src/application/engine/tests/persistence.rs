@@ -19,10 +19,10 @@ async fn new_session_forgets_the_conversation_but_not_the_pin_or_cooldowns() {
 }
 
 
-struct StateDir(PathBuf);
+pub(super) struct StateDir(PathBuf);
 
 impl StateDir {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let p = std::env::temp_dir().join(format!("jev-turn-state-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         Self(p)
@@ -35,7 +35,7 @@ impl Drop for StateDir {
     }
 }
 
-fn persisting(repo: &Repo, state: &StateDir, ready: &[ProviderId]) -> Rig {
+pub(super) fn persisting(repo: &Repo, state: &StateDir, ready: &[ProviderId]) -> Rig {
     let mut r = rig_in(repo.0.clone(), &states_for(ready), OK);
     r.engine = r.engine.with_persistence(Some(state.0.clone()));
     r
@@ -85,7 +85,7 @@ async fn a_conversation_keeps_one_key_for_its_workers_across_saving_and_resuming
     assert_eq!(again.engine.conversation_key().as_deref(), Some(key.as_str()), "a resumed conversation still lists its workers");
     again.engine.new_session();
     assert_eq!(again.engine.conversation_key(), None, "/new starts a conversation with no workers");
-    again.engine.now = Box::new(|| NOW + 1);
+    again.engine.now = Arc::new(Box::new(|| NOW + 1));
     assert_ne!(again.engine.start_conversation(), key, "the next conversation has its own key");
 }
 
@@ -97,13 +97,13 @@ async fn a_compacted_conversation_keeps_its_workers_also_once_resumed() {
     let (key, first) = (r.engine.conversation_key().unwrap(), r.engine.session_path().unwrap().to_path_buf());
     r.engine.continue_session();
     assert_eq!(r.engine.sessions.turns(), 0, "a fresh session");
-    r.engine.now = Box::new(|| NOW + 60_000);
+    r.engine.now = Arc::new(Box::new(|| NOW + 60_000));
     r.turn("second request", want(TaskType::Feature)).await;
     assert_ne!(r.engine.session_path().unwrap(), first, "the full conversation stays saved as it was");
     assert_eq!(r.engine.conversation_key().as_deref(), Some(key.as_str()));
 
     let mut again = persisting(&repo, &state, &[Claude]);
-    again.engine.now = Box::new(|| NOW + 120_000);
+    again.engine.now = Arc::new(Box::new(|| NOW + 120_000));
     again.engine.resume().unwrap();
     assert_eq!(again.engine.conversation_key().as_deref(), Some(key.as_str()));
     again.engine.new_session();

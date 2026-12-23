@@ -21,6 +21,7 @@ mod input_box;
 mod layout;
 mod menu;
 mod overlay;
+mod plan_panel;
 mod side_panel;
 mod squeeze;
 mod theme;
@@ -33,7 +34,7 @@ use std::time::Instant;
 use crate::app::screen_state::App;
 use crate::render::look::Look;
 use crate::render::motion::Edge;
-use crate::render::{truncate_to_width, Style};
+use crate::render::{truncate_to_width, Notice, Style};
 use approval::{approval_card, confirm_rows};
 use chat::chat_rows;
 use header::header_row;
@@ -105,6 +106,11 @@ fn keep_bottom(frame: &mut Frame, height: usize) {
     }
 }
 
+/// The last row while something else stands where a question would.
+fn question_waits(w: usize, style: Style) -> String {
+    truncate_to_width(&crate::render::notice(Notice::NeedsYou, "Kael waits for an answer from you: esc closes this and shows it", style), w)
+}
+
 /// The live area for `width` columns in at most `budget` rows (as far as squeezing goes).
 fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, place: Place) -> Frame {
     let th = Theme::new(style);
@@ -118,7 +124,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
     if place == Place::Inline && app.working.is_some() {
         rows.extend(app.run_rows.iter().map(|r| truncate_to_width(r, w)));
     }
-    if let Some(work) = app.working.as_ref().filter(|_| app.approval.is_none() && app.elicitation.is_none() && app.asking.is_none()) {
+    if let Some(work) = app.working.as_ref().filter(|_| app.command_over_card || !app.question_up()) {
         rows.push(working_row(work, now.duration_since(work.started), app.worker_view.is_some(), w, style));
     }
     if place == Place::Inline {
@@ -127,6 +133,9 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
     if place == Place::Inline {
         rows.extend(sub_agents_rows(app, w, style));
     }
+    let (plan, plan_cursor) = plan_panel::plan_rows(app, w, budget, &th);
+    let plan_cursor = plan_cursor.map(|(r, c)| (rows.len() + r, c));
+    rows.extend(plan);
     for (i, queued) in app.queue.iter().take(3).enumerate() {
         let first = queued.lines().next().unwrap_or_default();
         let more = if queued.lines().count() > 1 { " …" } else { "" };
@@ -143,26 +152,27 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         opening.rows(&mut card, w, edge, &lk);
         card
     };
-    if let Some(e) = &app.elicitation {
+    let up = !app.command_over_card;
+    if let Some(e) = app.elicitation.as_ref().filter(|_| up) {
         let (card, at) = elicitation::card(e, w, room, &th);
         cursor = at.map(|(r, c)| (rows.len() + r, c));
         rows.extend(open(card, Edge::Left));
-    } else if let Some(a) = &app.asking {
+    } else if let Some(a) = app.asking.as_ref().filter(|_| up) {
         let (card, at) = asking::card(a, w, room, &th);
         cursor = at.map(|(r, c)| (rows.len() + r, c));
         rows.extend(open(card, Edge::Left));
     } else if let Some(c) = &app.confirm {
         rows.extend(open(confirm_rows(&c.question, c.selected, w, room, &th), Edge::Left));
-    } else if let Some(a) = &app.approval {
+    } else if let Some(a) = app.approval.as_ref().filter(|_| up) {
         rows.extend(open(approval_card(a, w, room, &th), Edge::Left));
     } else {
         let (box_rows, at) = input_box(app, w, now, &th);
         if let Some(m) = &app.menu {
             rows.extend(open(menu_rows(m, w, room.saturating_sub(box_rows.len() + 1), &th), Edge::Centre));
         }
-        cursor = Some((rows.len() + at.0, at.1));
+        cursor = plan_cursor.or(Some((rows.len() + at.0, at.1)));
         rows.extend(box_rows);
-        rows.push(footer(app, w, now, &th));
+        rows.push(if app.question_up() { question_waits(w, style) } else { footer(app, w, now, &th) });
     }
     Frame { rows, cursor, panes: Vec::new() }
 }
@@ -244,6 +254,11 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
         let body = picker.rows(crate::render::sheet::sheet_width(w.saturating_sub(2)), overlay::picker_room(height), &lk);
         overlay::draw_rows(&mut rows, &body, w, &opening, &lk);
         cursor = None;
+    }
+    if (app.view.is_some() || app.picker.is_some()) && app.waiting_since().is_some() {
+        if let Some(last) = rows.last_mut() {
+            *last = question_waits(w, style);
+        }
     }
     if app.sheet.is_some() || app.stop_menu.is_some() || app.view.is_some() || app.picker.is_some() {
         panes.clear();

@@ -91,9 +91,11 @@ pub(super) async fn connect(state: &Path, hello: &Hello, start: impl FnOnce() ->
 
 /// Start the daemon from this same program, cut loose from the planner and the terminal: its
 /// own process group (Unix) or a detached process (Windows), so closing either leaves it
-/// running, with nothing on its standard streams.
+/// running, with nothing on its standard streams. It outlives the turn whose MCP proxy started
+/// it, so it does not carry that turn's mark: it is not something the turn left running.
 pub(super) fn start_daemon(state: &Path) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.env_remove(kael_backend::TURN_MARK_VAR);
     cmd.arg("--daemon").current_dir(state).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);

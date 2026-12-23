@@ -9,6 +9,12 @@
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
 pub use kael_embed::serve_question_tool_if_asked;
 
+/// Call first thing in `main` too: an agent may start the program as its plan tool's server.
+pub use kael_embed::plan::serve_if_asked as serve_plan_tool_if_asked;
+
+/// The message that starts the build of the plan.
+pub use kael_embed::plan::BUILD as BUILD_PLAN;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,10 +30,12 @@ use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provi
 use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Retry};
 use crate::domain::diff::changed_lines;
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
+use crate::domain::plan::PlanChange;
 use crate::domain::transcript::{
     one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
 };
 use crate::infrastructure::history::place_of;
+use crate::infrastructure::plan::Plans;
 use crate::infrastructure::{forms, prefs, rules};
 
 /// Milliseconds since the epoch.
@@ -166,6 +174,9 @@ struct Host {
     /// The chat was archived or deleted: nothing more runs in it.
     gone: Arc<AtomicBool>,
     kept: Shared<Kept>,
+    plans: Plans,
+    /// Changes by hand from before the chat's conversation was known, in order.
+    plans_early: Shared<Vec<PlanChange>>,
 }
 
 /// The mode, model, effort and helpers kept for the next session, as last read or written here.
@@ -210,6 +221,8 @@ impl Host {
             held: Arc::default(),
             gone: Arc::default(),
             kept,
+            plans: Plans::default(),
+            plans_early: Arc::default(),
         }
     }
 
@@ -277,6 +290,7 @@ impl Host {
                         let _ = sender.send(replies.into_iter().map(answer).collect());
                     }
                 }
+                Command::Plan(change) if self.change_plan_now(&change) => {}
                 command => {
                     let asked = Asked::new();
                     if starts_a_turn(&command) {
@@ -371,6 +385,19 @@ impl Host {
                         engine::name_session(eng, Some(&name));
                     }
                 }
+                // The chat had no conversation yet when it was asked for, and may have now.
+                Command::Plan(_) => match guard.as_mut() {
+                    _ if lock(&self.plans_early).is_empty() => {}
+                    Some(eng) => {
+                        eng.start_conversation();
+                        self.follow_plan(eng);
+                    }
+                    None => {
+                        lock(&self.plans_early).clear();
+                        let why = "The plan stayed as it was: this chat could not be opened.";
+                        self.tell(Update::Problem(why.into()));
+                    }
+                },
                 // Handled in `run`, without the engine.
                 Command::Keep { .. }
                 | Command::Shown(_)
@@ -384,6 +411,47 @@ impl Host {
 
     fn tell(&self, update: Update) {
         let _ = self.updates.send(update);
+    }
+
+    /// Does `change` at once, or keeps it until the conversation is known; false then.
+    fn change_plan_now(&self, change: &PlanChange) -> bool {
+        let mut early = lock(&self.plans_early);
+        if early.is_empty() && self.change_plan(change) {
+            return true;
+        }
+        early.push(change.clone());
+        false
+    }
+
+    /// The chat's plan is the one of `eng`'s conversation, which may have just become known:
+    /// what the person changed before that is done now.
+    fn follow_plan(&self, eng: &engine::Engine) {
+        self.plans.follow(eng);
+        self.do_early_changes();
+    }
+
+    fn do_early_changes(&self) {
+        lock(&self.plans_early).retain(|change| !self.change_plan(change));
+    }
+
+    /// Changes the plan in the store, where the AI's tool changes it too, and shows what came of
+    /// it. False when the chat's conversation isn't known yet.
+    fn change_plan(&self, change: &PlanChange) -> bool {
+        let Some(done) = self.plans.change(change) else {
+            return false;
+        };
+        if let Err(why) = done {
+            self.tell(Update::Problem(format!("The plan stayed as it was: {why}.")));
+        }
+        self.show_plan();
+        true
+    }
+
+    /// Tells the window of the plan when it changed, whoever changed it.
+    fn show_plan(&self) {
+        if let Some(plan) = self.plans.look() {
+            self.tell(Update::Plan(plan));
+        }
     }
 
     async fn open(
@@ -422,6 +490,8 @@ impl Host {
                 )));
             }
         }
+        self.follow_plan(&eng);
+        self.show_plan();
         self.tell(Update::Providers(providers(&eng)));
         self.await_a_model(&mut eng).await;
         let newest = eng.sessions.turns().saturating_sub(shown);
@@ -481,6 +551,7 @@ impl Host {
                 updates: updates.clone(),
                 waits,
                 answering: false,
+                plans: Plans::default(),
                 running: None,
             };
             let report = {
@@ -621,6 +692,8 @@ impl Host {
                 });
             }
             host.catch_up(eng, Place::Terminal);
+            eng.start_conversation();
+            host.follow_plan(eng);
             host.hold(eng.session_path());
             let running = eng.state_dir().map(|state| {
                 engine::live::RunningTurn::begin(
@@ -648,6 +721,7 @@ impl Host {
                 updates: updates.clone(),
                 waits,
                 answering: false,
+                plans: host.plans.clone(),
                 running,
             };
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
@@ -665,6 +739,7 @@ impl Host {
                 }
             }
             let _ = updates.send(Update::Turn(TurnEvent::Spent(spent(&report))));
+            host.show_plan();
             watching.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some((state, project, conversation, since)) = team {
                 let workers = crate::infrastructure::team::read(
@@ -710,6 +785,7 @@ impl Host {
                 format!("No files were put back: {why}.")
             }
         };
+        self.show_plan();
         self.tell(Update::Undone(line));
         self.tell(Update::Undoable(eng.last_changes().is_some()));
     }
@@ -904,11 +980,13 @@ impl Host {
             if self.updates.is_closed() {
                 return;
             }
+            self.show_plan();
             let shown = self.shown.load(Ordering::Relaxed);
             let Ok(mut guard) = self.engine.try_lock() else {
                 continue;
             };
             let Some(eng) = guard.as_mut() else { continue };
+            self.follow_plan(eng);
             if eng.runtime.absorb_late() {
                 self.tell(Update::Providers(providers(eng)));
             }
@@ -1503,6 +1581,8 @@ struct TurnoutUi {
     waits: Shared<Waits>,
     /// Whether answer text has started (the whole text arrives again at the end).
     answering: bool,
+    /// The plan beside the chat, which the turn may change.
+    plans: Plans,
     /// The turn's marker, where each step is noted for a terminal with the session open.
     running: Option<engine::live::RunningTurn>,
 }
@@ -1570,6 +1650,16 @@ impl engine::Ui for TurnoutUi {
             reason: facts.reason.clone(),
             switched: facts.switched_provider,
         }));
+    }
+
+    fn plan(&mut self, news: engine::plan::PlanNews<'_>) {
+        let now = match news {
+            engine::plan::PlanNews::Begins(plan) => self.plans.begins(plan),
+            engine::plan::PlanNews::Is(_) => self.plans.look(),
+        };
+        if let Some(plan) = now {
+            let _ = self.updates.send(Update::Plan(plan));
+        }
     }
 
     fn event(&mut self, e: &engine::Event) {
@@ -1783,6 +1873,38 @@ mod tests {
     use super::*;
     use crate::domain::session::{Mode, Pick};
 
+    #[test]
+    fn changes_from_before_the_conversation_was_known_come_first() {
+        #[derive(Default)]
+        struct Kept(StdMutex<kael_embed::plan::WorkPlan>);
+        impl kael_embed::plan::PlanStore for Kept {
+            fn load(&self, _: &str) -> std::io::Result<Option<kael_embed::plan::WorkPlan>> {
+                Ok(self.0.lock().ok().map(|p| p.clone()))
+            }
+            fn change(
+                &self,
+                _: &str,
+                edit: &mut dyn FnMut(&mut kael_embed::plan::WorkPlan),
+            ) -> std::io::Result<kael_embed::plan::WorkPlan> {
+                let mut plan = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                edit(&mut plan);
+                Ok(plan.clone())
+            }
+        }
+        let (updates, _seen) = unbounded_channel();
+        let host = Host::new(updates, false, Arc::default());
+        let add = |text: &str| host.change_plan_now(&PlanChange::Add(text.into()));
+        assert_eq!([add("one"), add("two")], [false, false]);
+        let kept = Arc::new(Kept::default());
+        host.plans.sit(kept.clone(), "c1".into());
+        assert!(!add("three"), "the earlier ones aren't done yet");
+        host.do_early_changes();
+        assert!(add("four"));
+        let plan = kept.0.lock().map(|p| p.clone()).unwrap_or_default();
+        let texts: Vec<_> = plan.steps.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["one", "two", "three", "four"]);
+    }
+
     fn asked(id: &str, allow_other: bool) -> engine::Question {
         engine::Question {
             id: id.into(),
@@ -1887,6 +2009,7 @@ mod tests {
             updates,
             waits: waits.clone(),
             answering: false,
+            plans: Plans::default(),
             running: None,
         };
         let reply = tokio::spawn(ui.elicit(&copies_form()));
@@ -1933,6 +2056,7 @@ mod tests {
             updates,
             waits: Arc::default(),
             answering: false,
+            plans: Plans::default(),
             running: None,
         };
         let mut req = copies_form();
@@ -1972,6 +2096,7 @@ mod tests {
             updates,
             waits: Arc::default(),
             answering: false,
+            plans: Plans::default(),
             running: None,
         };
         let req = copies_form();

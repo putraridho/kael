@@ -42,7 +42,7 @@ decides whether it asks you before each tool call.
 | Tool | Input | What it does |
 | --- | --- | --- |
 | `list_models` | none | The models Kael can pick a worker from now (logged in, not cooling down, plan not spent, billing allowed), with each plan's usage and how many workers it runs. For information only: the planner cannot choose from it. |
-| `delegate` | `brief` (required), `files`, `read_only`, `review`, `part`, `effort` | Starts one worker on the brief and returns its task id at once; the worker runs in the background. |
+| `delegate` | `brief` (required), `files`, `read_only`, `review`, `part`, `step`, `effort` | Starts one worker on the brief and returns its task id at once; the worker runs in the background. |
 | `wait` | `task_ids`, `timeout_seconds`, `any` | Waits for workers to end (not with `--call-back`) and collects those that did, with each one's result. An editing worker's changes are merged here, never while the planner works. When no task is left, it names the finished workers of the conversation whose changes are still kept, to `show_diff` and then `merge` or `discard`. |
 | `show_diff` | `worker_id` (required), `file`, `offset` | Pages a worker's diff, about 20,000 characters a page, whole or one file. |
 | `merge` | `worker_id` (required), `files` | Applies a worker's diff to the working tree, only files whose diff was shown in full. |
@@ -55,12 +55,15 @@ decides whether it asks you before each tool call.
 `delegate`'s inputs:
 
 - `brief`: the whole task. The worker sees nothing else: not the planner's conversation, not
-  its uncommitted edits (an editing worker starts from the last commit).
+  its later edits (an editing worker starts from the working tree as it is when the piece is
+  delegated, uncommitted edits and new files included).
 - `files`: paths to look at first. Hints, not limits.
 - `read_only`: `true` for research and lookups. The worker runs in your folder in plan mode
   and changes nothing.
 - `review`: `true` to get the diff to read even when the tests pass.
 - `part`: a short name for the piece (`tests for the empty case`), shown beside the worker.
+- `step`: the id of the step of Kael's plan that the piece carries out (`s4`). The step then
+  shows the worker, and is ticked once its work is merged. Without a plan it does nothing.
 - `effort`: `low`, `medium` or `high`, for harnesses that support it.
 
 Kael always picks the worker's provider and model, by the same rules whichever client is

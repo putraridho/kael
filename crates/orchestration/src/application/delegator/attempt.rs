@@ -18,7 +18,7 @@ use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, Review
 use crate::domain::file_patch::{split_patch, truncate_with_note, FileDiff, FileStat, MAX_SUMMARY_CHARS};
 use crate::domain::worker_prompt::{plan_mode_enforced, worker_prompt_with};
 use crate::domain::worker_part::Part;
-use crate::domain::worker_pilot::{continue_prompt, restart_prompt, PilotMessage};
+use crate::domain::worker_pilot::{continue_prompt, restart_prompt, tool_denied_recovery_prompt, PilotMessage};
 use crate::domain::worker_step::WorkerStep;
 
 use crate::application::ports::{AttemptLog, CheckRun};
@@ -100,6 +100,7 @@ impl Delegator {
             pilot.open(id);
         }
         let unsteered: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+        let mut recovered_denial = false;
         let ran = loop {
             let req = self.policy.request(dir, spec.id, prompt.clone(), read_only);
             let (tx, rx) = mpsc::unbounded_channel();
@@ -181,10 +182,19 @@ impl Delegator {
                     }
                 }
             };
+            if matches!(leg, Leg::Stop | Leg::Restart(_)) {
+                backend::stops_ended().await;
+            }
             if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
                 pilot.clear_question(id);
             }
             match leg {
+                Leg::Ended(Err(err)) if err.kind == kael_backend::ErrorKind::ToolDenied && !recovered_denial => {
+                    recovered_denial = true;
+                    step(WorkerStep::Note("a tool call was denied and the CLI stopped without answering; asking it to finish without that call".into()));
+                    let recap = tool_denied_recovery_prompt(&brief_prompt, &lock(&history));
+                    prompt = self.policy.outgoing(&recap, spec.provider, spec.id, (self.now)());
+                }
                 Leg::Ended(result) => break Ran::Turn(Box::new(result)),
                 Leg::Stop => {
                     step(WorkerStep::Note("you stopped it".into()));
@@ -267,6 +277,7 @@ impl Delegator {
         let spec = self
             .reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
+        self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
         let out = self.run_attempt(req, signals, jev, spec, id, &reservation, (attempt, part)).await;
         reservation.disarm();

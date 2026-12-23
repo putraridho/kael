@@ -7,13 +7,15 @@ use kael_backend::{self as backend, Approver, Decision, Event, PermissionRequest
 use kael_approval::domain::question::{Answer, QuestionRequest};
 use kael_approval::application::extension_hooks as hooks;
 use kael_approval::application::extension_hooks::Hooks;
-use kael_approval::domain::mode::Mode;
+use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_approval::domain::always_plan;
 use kael_approval::domain::permission_request;
+use kael_approval::domain::plan_mode::{self, InPlan};
 use kael_approval::domain::project_rename;
 use kael_approval::domain::permission_rule;
 use kael_approval::domain::grantable::Places;
 use crate::application::cancel::Cancel;
+use crate::application::plan_watch::PlanWatch;
 use crate::application::ports::{settle, settled_decision, Ui};
 
 /// The UI as the event callback and the approver share it; they never run at once.
@@ -31,8 +33,9 @@ pub(super) struct EngineApprover<'a> {
     pub(super) cancel: &'a Cancel,
     /// The project folder, where "always" saves its rule.
     pub(super) dir: &'a Path,
-    /// The turn's mode: [`Mode::Auto`] allows tool requests without asking.
-    pub(super) mode: Mode,
+    /// The turn's mode, which the person may change while it runs: [`Mode::Auto`] allows tool
+    /// requests without asking.
+    pub(super) mode: &'a SharedMode,
     /// `pre_tool` hooks may refuse a call before anyone is asked.
     pub(super) hooks: &'a Arc<Hooks>,
     /// `CODE_ALLOWED_TOOLS`: calls these rules allow are not asked about.
@@ -41,6 +44,11 @@ pub(super) struct EngineApprover<'a> {
     pub(super) rules: &'a dyn kael_approval::application::ports::RememberedRules,
     /// The project, home and temp folders and the disk they are on, for judging grants.
     pub(super) places: Places,
+    /// Where Claude Code writes a plan before it shows it: the one thing Plan mode lets it write.
+    pub(super) plans: Option<std::path::PathBuf>,
+    /// The plan beside the chat: its own tool is never asked about, and a plan Claude hands over
+    /// goes there instead of on a question.
+    pub(super) plan: Option<&'a PlanWatch>,
     /// Set once an "always" answer saved its rule: the settings file is then Kael's own
     /// write, not the turn's change.
     pub(super) saved_rule: std::sync::atomic::AtomicBool,
@@ -49,8 +57,31 @@ pub(super) struct EngineApprover<'a> {
     pub(super) said_no: std::sync::atomic::AtomicBool,
 }
 
+/// How often an open question looks whether the person picked auto meanwhile.
+const MODE_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl EngineApprover<'_> {
+    /// Resolves once the mode is auto, which answers the question that is open too.
+    async fn until_auto(&self) {
+        while self.mode.get() != Mode::Auto {
+            tokio::time::sleep(MODE_LOOK).await;
+        }
+    }
+
+    /// The answer to a call that only has to do with the plan beside the chat.
+    fn about_the_plan(&self, req: &PermissionRequest) -> Option<Decision> {
+        let plan = self.plan?;
+        if plan.owns(&req.tool) {
+            return Some(Decision::Allow);
+        }
+        let hands_over = req.tool == plan_mode::SHOWS_THE_PLAN && self.mode.get() == Mode::Plan;
+        hands_over.then(|| Decision::Deny { reason: plan.handed_over(req.input.str_field("plan"), self.ui) })
+    }
+
     async fn answer(&self, req: &PermissionRequest) -> Decision {
+        if let Some(settled) = self.about_the_plan(req) {
+            return settled;
+        }
         if let Some(outcome) = hooks::runner::refusal_for(self.hooks, &req.tool, &req.summary).await {
             for warning in &outcome.warnings {
                 lock_ui(self.ui).event(&Event::Hint(warning.clone()));
@@ -62,28 +93,49 @@ impl EngineApprover<'_> {
             }
         }
         let places = &self.places;
+        if self.mode.get() == Mode::Plan {
+            let field = |name| req.input.str_field(name);
+            match plan_mode::in_plan(&req.tool, field("command"), field("file_path"), &places.project, self.plans.as_deref()) {
+                InPlan::Allow if req.blocked_path.as_ref().is_none_or(|p| Path::new(p).starts_with(&places.project)) || req.tool != "Bash" => return Decision::Allow,
+                InPlan::Allow | InPlan::Ask => {}
+                InPlan::Refuse => {
+                    self.said_no.store(true, std::sync::atomic::Ordering::SeqCst);
+                    lock_ui(self.ui).event(&Event::Hint(plan_mode::REFUSED_NOTE.to_string()));
+                    return Decision::Deny { reason: plan_mode::REFUSED.to_string() };
+                }
+            }
+        }
         if self.rules.remembered(&req.tool, &req.input, req.blocked_path.as_deref(), places).is_some() {
             lock_ui(self.ui).event(&Event::Hint(permission_request::remembered_allowed(&req.summary)));
             return Decision::Allow;
         }
-        if self.mode != Mode::Plan && permission_rule::allowed_by(self.allowed_tools, &req.tool, req.input.str_field("command")) {
+        if self.mode.get() != Mode::Plan && permission_rule::allowed_by(self.allowed_tools, &req.tool, req.input.str_field("command")) {
             lock_ui(self.ui).event(&Event::Hint(permission_request::allowed_by_setting(&req.summary)));
             return Decision::Allow;
         }
-        if self.mode == Mode::Edit && req.tool == "Bash" && req.input.str_field("command").is_some_and(|c| project_rename::is_project_rename(c, places)) {
+        if self.mode.get() == Mode::Edit && req.tool == "Bash" && req.input.str_field("command").is_some_and(|c| project_rename::is_project_rename(c, places)) {
             lock_ui(self.ui).event(&Event::Hint(permission_request::rename_allowed(&req.summary)));
             return Decision::Allow;
         }
-        if self.mode == Mode::Auto {
+        if self.mode.get() == Mode::Auto {
             lock_ui(self.ui).event(&Event::Hint(permission_request::auto_allowed(&req.summary)));
             return Decision::Allow;
         }
         let offer = always_plan::always_plan(&req.tool, &req.input, req.blocked_path.as_deref(), places);
         let question = lock_ui(self.ui).ask_permission(req, &offer);
-        let asked = question.await;
+        let asked = tokio::select! {
+            asked = question => asked,
+            () = self.until_auto() => {
+                let mut ui = lock_ui(self.ui);
+                ui.permission_allowed_by_mode(req);
+                ui.event(&Event::Hint(permission_request::auto_allowed(&req.summary)));
+                return Decision::Allow;
+            }
+        };
         if let Some(Decision::Deny { reason }) = &asked {
             if reason == backend::NO_ONE_TO_ASK {
-                lock_ui(self.ui).event(&Event::Hint(permission_request::denied_without_asking(&req.tool)));
+                let hint = if self.mode.get() == Mode::Plan { plan_mode::DENIED_UNASKED.to_string() } else { permission_request::denied_without_asking(&req.tool) };
+                lock_ui(self.ui).event(&Event::Hint(hint));
                 return Decision::Deny { reason: reason.clone() };
             }
         }

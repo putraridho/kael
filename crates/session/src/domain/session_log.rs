@@ -54,9 +54,10 @@ impl SessionLog {
         use crate::domain::turn_record::{INTERRUPTED_NOTE, UNDO_NOTE};
         let turns: Vec<TurnRecord> = records
             .iter()
-            .filter(|r| r.reply != UNDO_NOTE)
-            .map(|r| {
-                let status = match (r.ok, r.reply == INTERRUPTED_NOTE) {
+            .enumerate()
+            .filter(|(i, r)| r.reply != UNDO_NOTE && (r.moved().is_none() || i + 1 == records.len()))
+            .map(|(_, r)| {
+                let status = match (r.ok, r.reply == INTERRUPTED_NOTE || r.moved().is_some()) {
                     (true, _) => TurnStatus::Answered,
                     (false, true) => TurnStatus::Cancelled,
                     (false, false) => TurnStatus::Failed,

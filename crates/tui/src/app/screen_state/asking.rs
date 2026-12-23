@@ -24,7 +24,7 @@ pub struct Asking {
     /// Typing the "Other" text now.
     pub typing: bool,
     pub editor: Editor,
-    shown_at: Instant,
+    pub(super) shown_at: Instant,
 }
 
 impl Asking {
@@ -202,6 +202,6 @@ impl App {
         if over {
             self.asking = None;
         }
-        if stop { vec![Action::Stop] } else { Vec::new() }
+        if stop { self.stop_once().into_iter().collect() } else { Vec::new() }
     }
 }

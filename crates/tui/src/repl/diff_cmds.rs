@@ -23,8 +23,8 @@ impl Repl {
         self.console.out(&format!("  {}", Look::new(self.out_style()).faint(text)));
     }
 
-    /// `/diff [options] [file]`.
-    pub(super) fn diff(&mut self, rest: Option<&str>, io: &mut Io<'_>) {
+    /// `/diff [options] [file]`. `running`: the newest changes are those of the turn that runs now.
+    pub(super) fn diff(&mut self, rest: Option<&str>, running: bool, io: &mut Io<'_>) {
         let style = self.out_style();
         let args = match diff_args::parse_args(rest.unwrap_or("")) {
             Ok(a) => a,
@@ -53,6 +53,9 @@ impl Repl {
         }
         let opts = self.diff_opts(&args);
         if args.review {
+            if self.hands_over(&format!("/diff {}", rest.unwrap_or_default())) {
+                return;
+            }
             let turns = self.engine.change_history().len();
             let newest_only = match args.scope {
                 diffcmd::Scope::Last => true,
@@ -62,6 +65,7 @@ impl Repl {
             return self.review_hunks(&files, &opts, newest_only, io);
         }
         let scope = match args.scope {
+            diffcmd::Scope::Last if running => "this turn so far".to_string(),
             diffcmd::Scope::Last => "last turn".to_string(),
             diffcmd::Scope::Turn(n) => format!("turn {n}"),
             diffcmd::Scope::All => "this session".to_string(),
@@ -144,6 +148,9 @@ impl Repl {
         };
         if number > history.len() {
             return self.say_dim(&format!("There is no turn {number}: this session has {} turn(s) that changed files (see /rewind).", history.len()));
+        }
+        if self.hands_over(&format!("/rewind {number}")) {
+            return;
         }
         let files = rewound_files(history, number);
         let consequence = format!("Would undo {}", undoes(history, number));

@@ -4,6 +4,7 @@ pub mod diff;
 pub mod engine;
 pub mod forms;
 pub mod history;
+pub mod plan;
 pub mod prefs;
 pub mod rules;
 pub mod shell;

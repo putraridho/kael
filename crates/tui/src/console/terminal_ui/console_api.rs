@@ -14,12 +14,12 @@ impl Console {
             deferred: Vec::new(),
             pending: None,
             no_route_task: None,
+            plan_to_print: None,
             held: None,
             last_route: None,
             draft: String::new(),
             type_ahead: false,
             queued: std::collections::VecDeque::new(),
-            kept: Default::default(),
             front: None,
             pending_text: None,
             live_answer: String::new(),
@@ -41,7 +41,19 @@ impl Console {
             paging: Arc::new(tokio::sync::watch::Sender::new(false)),
             pager_turn: Arc::new(tokio::sync::Mutex::new(())),
             type_ahead: false,
+            beside: false,
         }
+    }
+
+    /// The same screen for a command that runs while a turn does: the working row and the keys
+    /// stay the turn's.
+    pub fn beside(&self) -> Self {
+        Self { type_ahead: false, beside: true, ..self.clone() }
+    }
+
+    /// Whether this is the console of a command that runs beside a turn ([`Console::beside`]).
+    pub fn is_beside(&self) -> bool {
+        self.beside
     }
 
     /// Let the person type during a turn: Enter queues a message, Esc stops the turn.
@@ -275,10 +287,6 @@ impl Console {
     /// Print text on stdout (command output), with a newline.
     pub fn out(&self, text: &str) {
         let mut g = self.lock();
-        if g.keeps() {
-            g.keep(turn_views::Shown::Print(text.strip_suffix('\n').unwrap_or(text).to_string()));
-            return;
-        }
         g.emit_out(text);
     }
 
@@ -287,10 +295,6 @@ impl Console {
     /// after it.
     pub fn sheet(&self, text: &str) {
         let mut g = self.lock();
-        if g.keeps() {
-            g.keep(turn_views::Shown::Sheet(text.strip_suffix('\n').unwrap_or(text).to_string()));
-            return;
-        }
         if let Some(front) = &g.front {
             front.send(FrontMsg::Sheet(text.strip_suffix('\n').unwrap_or(text).to_string()));
             return;
@@ -302,11 +306,7 @@ impl Console {
     /// Offer a picker to the front (it opens it on the full screen and prints `text` inline).
     /// `false` when no front is attached: the caller prints `text` itself.
     pub fn pick(&self, picker: crate::render::picker::Picker, text: &str) -> bool {
-        let mut g = self.lock();
-        if g.keeps() {
-            g.keep(turn_views::Shown::Pick(Box::new(picker), text.strip_suffix('\n').unwrap_or(text).to_string()));
-            return true;
-        }
+        let g = self.lock();
         let Some(front) = &g.front else { return false };
         front.send(FrontMsg::Pick { picker: Box::new(picker), text: text.strip_suffix('\n').unwrap_or(text).to_string() });
         true
@@ -315,21 +315,23 @@ impl Console {
     /// Print text on stderr (messages), with a newline.
     pub fn err(&self, text: &str) {
         let mut g = self.lock();
-        if g.keeps() {
-            g.keep(turn_views::Shown::Print(text.strip_suffix('\n').unwrap_or(text).to_string()));
-            return;
-        }
         g.emit_err(text);
     }
 
     /// A turn starts: the status line appears, saying the router is working.
     pub fn begin_turn(&self) {
+        if self.beside {
+            return;
+        }
         self.lock().begin();
     }
 
     /// The turn is over: erase the status line, show the cursor, and print a failure that
     /// never learned what came next.
     pub fn end_turn(&self) {
+        if self.beside {
+            return;
+        }
         self.lock().end();
     }
 
@@ -354,6 +356,9 @@ impl Console {
 
     /// Say what the status line shows besides the model: "stopping..." after Ctrl-C.
     pub fn set_activity(&self, text: &str) {
+        if self.beside {
+            return;
+        }
         let mut g = self.lock();
         g.set_activity(text);
         g.refresh();
@@ -361,6 +366,9 @@ impl Console {
 
     /// Name what the working row shows as running (`running cargo test`), in place of a model.
     pub fn set_label(&self, label: &str) {
+        if self.beside {
+            return;
+        }
         let mut g = self.lock();
         if let Some(front) = &g.front {
             front.send(FrontMsg::Label(label.to_string()));

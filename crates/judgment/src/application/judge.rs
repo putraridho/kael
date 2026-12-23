@@ -26,6 +26,7 @@ use crate::application::wire::{decode_choice, decode_noul, noul_question, Choice
 /// The key a single-question call files its question under.
 const SOLO: &str = "q";
 
+#[derive(Clone)]
 pub struct Router {
     pub ts: Arc<dyn JevTransport>,
     /// Route to the cheap model only when the task is `simple` AND confidence is

@@ -47,6 +47,18 @@ pub use kael_turn::infrastructure::desktop_history::{
 /// DeepSeek turns can ask the person questions.
 pub use kael_backend::infrastructure::ask_mcp::serve_if_asked as serve_question_tool_if_asked;
 
+/// The plan beside a conversation: what a front end shows of it and how the person changes it.
+pub mod plan {
+    pub use kael_session::application::ports::PlanStore;
+    pub use kael_session::domain::work_plan::{PersonChange, PlanDiff, PlanStep, StepState, StepWorker, WorkPlan};
+    pub use kael_turn::application::ports::PlanNews;
+    /// The message that starts the build of a plan.
+    pub use kael_turn::domain::plan_notes::BUILD;
+    /// Call first thing in `main`: started by an agent as the plan tool's server, the program
+    /// serves it and exits; otherwise it returns.
+    pub use kael_turn::infrastructure::plan_tool::serve_if_asked;
+}
+
 /// The prompts behind `/commit`, `/pr` and `/compact`, so Turnout's buttons ask the same.
 pub mod canned {
     pub use kael_turn::infrastructure::canned::{commit_prompt, compact_note, compact_prompt, current_branch, pr_prompt};

@@ -223,6 +223,15 @@ pub struct Workspace {
     pub(crate) preview: Option<(usize, usize)>,
     /// Whether the workers panel shows its rows.
     pub(crate) workers_open: bool,
+    /// Whether the plan shows its steps, and the step being written.
+    pub(crate) plan_folded: crate::plan_panel::Folded,
+    pub(crate) plan_edit: Option<crate::plan_panel::PlanEdit>,
+    pub(crate) plan_presses: crate::plan_panel::Presses,
+    pub(crate) plan_scroll: ScrollHandle,
+    /// The step at work that was brought into view.
+    pub(crate) plan_seen: Option<u32>,
+    /// How high the window is.
+    pub(crate) window_height: gpui::Pixels,
     pub(crate) open_steps: HashSet<usize>,
     /// Turns whose reasoning block the person opened or closed against the session's default.
     pub(crate) flipped_reasoning: HashSet<usize>,
@@ -461,6 +470,12 @@ impl Workspace {
             welcome: crate::settings::first_run(),
             preview: None,
             workers_open: true,
+            plan_folded: Default::default(),
+            plan_edit: None,
+            plan_presses: Default::default(),
+            plan_scroll: ScrollHandle::new(),
+            plan_seen: None,
+            window_height: gpui::px(0.0),
             menu: None,
             steer_view: crate::steer_menu::SteerView::default(),
             slash: crate::slash::Slash::default(),
@@ -667,6 +682,7 @@ impl Workspace {
                 ));
             }
             Update::Workers(w) => self.session.workers = w,
+            Update::Plan(plan) => self.take_plan(plan),
             Update::Elsewhere(now) => {
                 if let Some(next) = self.session.elsewhere_now(now, now_ms()) {
                     let command = self.start_command(next.text, next.attachments);
@@ -972,7 +988,7 @@ impl Workspace {
 
     /// What starts a turn for `text`: a `!command` runs in a shell, anything else is sent to the
     /// AI.
-    fn start_command(&self, text: String, attachments: Vec<String>) -> Command {
+    pub(crate) fn start_command(&self, text: String, attachments: Vec<String>) -> Command {
         match turnout_core::domain::transcript::shell_command(&text) {
             Some(command) => Command::Shell {
                 command: command.to_owned(),
@@ -1539,6 +1555,7 @@ impl Render for Workspace {
         let narrow = viewport_w < NARROW;
         self.narrow = narrow;
         self.keep_title_edit(window, cx);
+        self.keep_plan_edit(window, cx);
         self.panel_frame(window, cx);
         self.release_card_rows(window, cx);
         self.keep_typing_target(window, cx);
@@ -1550,6 +1567,9 @@ impl Render for Workspace {
                 WindowAppearance::Light | WindowAppearance::VibrantLight
             ),
         });
+        self.window_height = window.viewport_size().height;
+        self.session.modes.note(self.session.mode, now_ms());
+        self.follow_plan();
         self.fit_message_box(window.viewport_size().height, t, cx);
         self.slash.window = window.viewport_size().height;
         let left_open = self.sessions_shown();

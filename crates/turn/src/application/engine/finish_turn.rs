@@ -9,13 +9,14 @@ use kael_session::domain::turn_status::TurnStatus;
 use kael_catalog::domain::model_table as catalog;
 use kael_routing::domain::cache_facts::CacheKey;
 use kael_routing::domain::warm_cache::WarmCache;
-use kael_session::domain::turn_record::{ShownTokens, TurnRecord, TurnShown};
+use kael_session::domain::turn_record::{ShownTokens, TurnRecord, TurnShown, MOVED_NOTE};
 use kael_routing::domain::decide as routing;
 use kael_routing::domain::decide::NoRoute;
 use crate::application::ports::Ui;
 use crate::application::turn_report::TurnReport;
 use crate::domain::failover::{exhausted_message, Tried, PROVIDERS_HINT};
-use super::attempt::Attempt;
+use kael_approval::domain::mode::Mode;
+use super::attempt::{Attempt, Chosen};
 use super::Engine;
 use crate::application::ports::AttemptRow;
 
@@ -137,6 +138,43 @@ impl Engine {
         }
     }
 
+    /// Remember what an attempt did before the turn went on in another one, and have that one told
+    /// to go on from there. Nobody has lived through it: the CLI was stopped halfway.
+    pub(super) fn record_moved(&mut self, prompt: &str, chosen: &Chosen, tools: &[String], seen: TurnShown, partial: &str) {
+        let shown = self.shown(&chosen.facts.reason, seen);
+        let (provider, model) = (chosen.spec.provider, chosen.spec.id);
+        self.sessions.push_unseen(TurnRecord {
+            prompt: prompt.to_string(),
+            provider,
+            model: model.to_string(),
+            reply: format!("{partial}\n{MOVED_NOTE}").trim_start().to_string(),
+            tools: tools.to_vec(),
+            ok: false,
+            shown,
+        });
+        let told = format!("[continue] {provider} {model} was working on the request below when the person changed a setting, and you go on from there. \
+Its work so far is in the files: look at what changed before you change anything, keep what is right, and do only what is left.");
+        self.quality.told = Some(match self.quality.told.take().filter(|t| !t.starts_with("[continue]")) {
+            Some(before) => format!("{before}\n\n{told}"),
+            None => told,
+        });
+    }
+
+    /// Where a request goes on after [`Engine::record_moved`]: another model, or the same one
+    /// (`from`, which ran in mode `ran_in`) with what changed.
+    pub(super) fn moved_line(&self, from: &Chosen, ran_in: Mode, to: &Chosen) -> String {
+        let model = format!("{} {}", to.spec.provider, to.spec.id);
+        if (from.spec.provider, from.spec.id) != (to.spec.provider, to.spec.id) {
+            return format!("moved to {model}, which goes on from the work so far");
+        }
+        let effort = self.effort.resolve(&to.effort);
+        let effort = (effort != self.last_effort).then(|| format!("{} effort", effort.map_or("its own", |e| e.name())));
+        let mode = (self.mode != ran_in).then(|| format!("{} mode", self.mode));
+        let with: Vec<String> = effort.into_iter().chain(mode).collect();
+        let now = if with.is_empty() { String::new() } else { format!(", now in {}", with.join(" and ")) };
+        format!("{model} goes on from the work so far{now}")
+    }
+
     /// Remember a turn that got no answer, so a later catch-up says it was asked.
     pub(super) fn record_failed(&mut self, prompt: &str, attempt: &Attempt, err: &TurnError) {
         let tokens = err.usage.as_ref().and_then(ShownTokens::reported);
@@ -181,7 +219,7 @@ impl Engine {
             wall_ms: a.wall_ms,
             attempt,
             orchestrated: a.chosen.mcp.is_some(),
-            cancelled: a.cancelled,
+            cancelled: a.cancelled || a.moved,
             notes,
             surface: self.surface,
             trial: self.turn_trial,

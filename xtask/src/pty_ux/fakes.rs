@@ -29,7 +29,7 @@ const FAKE_CODEX: &str = include_str!("fakes/codex.sh");
 const LONG_COMMAND: &str = "ls -R | head -100 && echo --- && ls | wc -l && cat log --oneline --decorate --graph --all | head -50 && echo \\u001b[31mred\\u0007 \\u001b and then a good deal more text to push the line well past any narrow terminal";
 
 /// The tools the hermetic PATH holds besides the fakes.
-const TOOLS: &[&str] = &["git", "sh", "bash", "sleep", "cat", "tail", "head", "env", "printf", "echo", "mkdir", "rm", "uname", "id", "tr", "sed", "grep", "date"];
+const TOOLS: &[&str] = &["git", "sh", "bash", "sleep", "cat", "tail", "head", "env", "printf", "echo", "mkdir", "rm", "uname", "id", "tr", "sed", "grep", "date", "perl"];
 
 /// A 61-line command (JSON escapes, decoded by the program): taller than the 30-row test
 /// terminal, so its approval question goes through the pager.
@@ -245,6 +245,15 @@ impl World {
             .filter_map(|f| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(f.path()).ok()?).ok()?["pid"].as_u64())
             .filter_map(|pid| u32::try_from(pid).ok())
             .collect()
+    }
+
+    /// Have `tool`, one of [`TOOLS`], start only after `seconds`. Its link goes first: writing to
+    /// it would change the program it points to.
+    pub fn slow_tool(&self, tool: &str, seconds: f32) -> R<()> {
+        let link = Path::new(&self.bin).join(tool);
+        let program = std::fs::read_link(&link)?;
+        std::fs::remove_file(&link)?;
+        write_executable(&link, &format!("#!/bin/sh\nsleep {seconds}\nexec '{}' \"$@\"\n", program.display()))
     }
 
     fn git(&self, args: &[&str]) -> R<()> {

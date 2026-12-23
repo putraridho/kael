@@ -98,6 +98,7 @@ impl Engine {
         }
         self.trial.own_pin &= pin == self.pin && self.pin_origin == PinOrigin::User;
         self.pin = pin;
+        self.picks += 1;
         self.pin_origin = PinOrigin::User;
     }
 
@@ -112,16 +113,19 @@ impl Engine {
         let cleared = self.session_asks.take(&read);
         let clears = read.clears;
         self.asked = RouteIntent::new(read, &self.session_asks, cleared);
+        self.so_far.asks(&self.session_asks);
         let anew = self.asked.turn_avoids();
         self.lifted.retain(|word| !anew.contains(word));
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
+        self.team_asked = Some(kael_orchestration::domain::orchestration_gate::wants_team(typed));
         clears
     }
 
     /// The same for a command's own prompt (a skill, `/review`), which asks nothing else of
-    /// routing: only it can ask for a swarm, not the notes in front of it.
+    /// routing: only it can ask for a swarm or a team, not the notes in front of it.
     pub fn read_command_prompt(&mut self, prompt: &str) {
         self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(prompt));
+        self.team_asked = Some(kael_orchestration::domain::orchestration_gate::wants_team(prompt));
     }
 
     /// What the session asks of routing until it is handed back, for `/model asks`.
@@ -133,6 +137,7 @@ impl Engine {
     /// was something.
     pub fn clear_session_asks(&mut self) -> bool {
         let cleared = self.session_asks.clear();
+        self.asks_dropped += u32::from(cleared);
         self.settle_asks();
         cleared
     }
@@ -141,6 +146,7 @@ impl Engine {
     pub(super) fn settle_asks(&mut self) {
         self.asked = RouteIntent::standing(&self.session_asks);
         self.swarm_asked = None;
+        self.team_asked = None;
     }
 
     /// A pin that came from the repo's team file: the person's routing rules still apply.
@@ -160,7 +166,8 @@ impl Engine {
         self.mode
     }
 
-    /// Applies from the next turn on; a turn already running keeps the mode it started in.
+    /// Applies from the next turn on. A running turn hears of it through
+    /// [`Engine::follow_settings`].
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
     }
@@ -230,10 +237,10 @@ impl Engine {
         self.waits_for_workers = on;
     }
 
-    /// The pieces of an earlier request that workers have while the next turns run: their
-    /// models are told, and neither the saved conversation nor Jev holds it.
-    pub fn set_open_work(&mut self, work: Option<kael_orchestration::domain::open_tasks::OpenWork>) {
-        self.open_work = work;
+    /// Where to read the pieces that workers have while the next turns run: each model that
+    /// starts is told, and neither the saved conversation nor Jev holds it.
+    pub fn set_open_work(&mut self, read: Option<super::OpenWorkReader>) {
+        self.open_work = read;
     }
 
     /// Why no planner can be called back now; `None` when one can.
@@ -251,6 +258,12 @@ impl Engine {
         }
     }
 
+    /// Whether it was plan mode, not the person, that stopped the last collecting turn. They may
+    /// have left it since.
+    pub fn held_by_plan(&self) -> bool {
+        self.held_by_plan
+    }
+
     /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
     /// started them, when that can still serve, else to another planner, and Jev is not asked.
     /// It keeps to what the message the work is for `asked` not to use, unless that was taken
@@ -258,6 +271,7 @@ impl Engine {
     pub fn call_planner_back(&mut self, planner: &str, asked: &[String]) {
         self.asked = self.going_on_with(asked);
         self.calling_back = Some(planner.to_string());
+        self.held_by_plan = false;
     }
 
     /// A message about something else came while work of one that `asked` not to use some models is

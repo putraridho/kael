@@ -164,6 +164,6 @@ pub fn status_facts(engine: &Engine, last_turn: Option<&SummaryFacts>, home: Opt
         ready,
         cooldowns,
         last_turn: last_turn.cloned(),
-        turns: engine.sessions.turns(),
+        turns: engine.sessions.turns_shown(),
     }
 }

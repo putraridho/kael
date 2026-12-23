@@ -1,13 +1,12 @@
 //! What a line typed while a turn works does. A message, a skill, a recipe, a custom command
 //! or a built-in that asks the model (`/compact`, `/review`) waits for the turn, as a message
-//! does. A built-in command is not a message: it never waits in that queue. It runs at once,
-//! says at once what it changed and applies it before the next turn, or says why it cannot
-//! run while a turn works.
-//!
-//! The session is busy with the turn (the turn holds it until it ends), so what runs at once
-//! is either the screen's own doing or a view the session laid out when the turn started.
+//! does. Every other command runs at once: the session is busy with the turn, so a copy of it
+//! runs the command ([`crate::repl::session::Repl::beside`]), and what the command set reaches
+//! the turn. What would pull the conversation or the files from under the turn stops it first:
+//! `/new` and `/clear` at once, `/resume`, `/undo`, `/rewind` and `/diff --review` once the copy
+//! found what they are to work on.
 
-use crate::command::{Command, McpCmd};
+use crate::command::Command;
 use crate::permissions_command::PermissionsCmd;
 use crate::repl::extended_commands::ExtCmd as TeamCmd;
 use crate::repl::guard_commands::GuardCmd;
@@ -19,66 +18,34 @@ use kael_approval::application::extensions::ExtCmd;
 pub enum WhileWorking {
     /// The screen does it at once, without the session: help, quit, copy, a typo's note.
     Screen,
-    /// Shown at once, as the session laid it out when the turn started ([`TURN_VIEWS`]).
-    View,
-    /// Said at once and applied before the next turn: the running turn already has its
-    /// model, mode and settings.
-    Setting,
+    /// A copy of the session runs it at once.
+    Now,
+    /// It stops the turn, then runs.
+    StopFirst,
     /// For the model: it waits for the turn, in the queue, as a message does.
     Queue,
-    /// Cannot run while a turn works; why, in a few words.
-    Refused(&'static str),
 }
-
-/// The views the session lays out when a turn starts, so they show at once while it works.
-/// Each is cheap to lay out (what the session holds, or a small file) and changes nothing.
-pub const TURN_VIEWS: [Command; 23] = [
-    Command::Status,
-    Command::Cost,
-    Command::Context,
-    Command::Cache,
-    Command::Why,
-    Command::Config,
-    Command::ShowModel,
-    Command::ModelAsks { clear: false },
-    Command::Effort(None),
-    Command::ShowMode,
-    Command::ShowOrchestrate,
-    Command::ShowThinking,
-    Command::Verify(None),
-    Command::Persistent(None),
-    Command::Workflows,
-    Command::Orchestration,
-    Command::Agents,
-    Command::Worker(None),
-    Command::Rename(None),
-    Command::Permissions(PermissionsCmd::List),
-    Command::Guard(GuardCmd::FailoverShow),
-    Command::Guard(GuardCmd::Health),
-    Command::Ext(ExtCmd::Settings),
-];
-
-const NEW_CONVERSATION: &str = "it starts another conversation";
-const FILES_IN_USE: &str = "the turn is still changing files";
-const NEEDS_TERMINAL: &str = "it needs the terminal";
-/// Why the other reads wait: the ones in [`TURN_VIEWS`] are laid out when a turn starts, and
-/// these need the session itself.
-const SESSION_BUSY: &str = "the session is busy with the turn";
 
 /// What `cmd`, typed while a turn works, does. A custom command, skill or recipe is
 /// [`Command::Unknown`] until the session looks it up: it is for the model, so it queues; the
 /// screen tells a typo apart first ([`WhileWorking::Screen`] then says so at once).
 pub fn while_working(cmd: &Command) -> WhileWorking {
-    use WhileWorking::{Queue, Refused, Screen, Setting, View};
-    if TURN_VIEWS.contains(cmd) {
-        return View;
-    }
+    use WhileWorking::{Now, Queue, Screen, StopFirst};
     match cmd {
         Command::Empty | Command::Quit | Command::Help | Command::Learn(_) | Command::Invalid(_) | Command::Copy | Command::AgentView(_) => Screen,
         Command::Prompt(_) | Command::Shell(_) | Command::Note(_) | Command::Unknown { .. } => Queue,
         Command::Compact(_) | Command::Init | Command::Review(_) => Queue,
         Command::Ext(ExtCmd::RunRecipe { .. } | ExtCmd::RunSkill { .. }) => Queue,
         Command::Project(ProjectCmd::Check { fix: true, .. }) => Queue,
+        Command::New | Command::Clear => StopFirst,
+        _ => Now,
+    }
+}
+
+/// Whether `cmd` changes something the session keeps, so the next command and the session itself
+/// have to see it. The rest only show something, however long that takes.
+pub fn leaves_a_mark(cmd: &Command) -> bool {
+    match cmd {
         Command::SetPin(_)
         | Command::SwitchProvider { .. }
         | Command::ModelAsks { clear: true }
@@ -92,46 +59,13 @@ pub fn while_working(cmd: &Command) -> WhileWorking {
         | Command::SetMode(_)
         | Command::Rename(Some(_))
         | Command::Panel(Some(_))
-        | Command::Trust(TeamCmd::Profile(Some(_)))
-        | Command::Permissions(PermissionsCmd::Allow(_) | PermissionsCmd::Remove(_) | PermissionsCmd::Dir(_)) => Setting,
-        Command::Guard(GuardCmd::LocalOnly(_) | GuardCmd::FailoverSet { .. }) => Setting,
-        Command::New | Command::Clear | Command::Resume(_) => Refused(NEW_CONVERSATION),
-        Command::Undo | Command::Rewind(_) | Command::Diff(_) => Refused(FILES_IN_USE),
-        Command::Export(_) => Refused("the turn is not in the conversation yet"),
-        Command::Edit | Command::Memory | Command::TerminalSetup { .. } | Command::Mcp(McpCmd::Login(_) | McpCmd::Browse) => Refused(NEEDS_TERMINAL),
-        Command::Update | Command::Uninstall => Refused("it reinstalls Kael"),
-        Command::Ext(ExtCmd::TrustHooks) => Refused("the turn's hooks are already set"),
-        Command::ShowModel
-        | Command::ShowOrchestrate
-        | Command::UncensoredModel(None)
-        | Command::ShowThinking
-        | Command::ShowMode
-        | Command::Verify(None)
-        | Command::Persistent(None)
-        | Command::Effort(None)
-        | Command::ModelAsks { clear: false }
-        | Command::Rename(None)
-        | Command::Panel(None)
-        | Command::Status
-        | Command::Cost
-        | Command::Context
-        | Command::Cache
-        | Command::Why
-        | Command::Config
-        | Command::Workflows
-        | Command::Orchestration
-        | Command::Agents
-        | Command::Worker(_)
-        | Command::Providers { .. }
-        | Command::ProbeProviders
-        | Command::Mcp(_)
-        | Command::Doctor
         | Command::Sessions(_)
-        | Command::Project(_)
-        | Command::Permissions(_)
-        | Command::Guard(_)
-        | Command::Trust(_)
-        | Command::Ext(_) => Refused(SESSION_BUSY),
+        | Command::Trust(TeamCmd::Profile(Some(_)))
+        | Command::Permissions(PermissionsCmd::Allow(_) | PermissionsCmd::Remove(_) | PermissionsCmd::Dir(_))
+        | Command::Guard(GuardCmd::LocalOnly(_) | GuardCmd::FailoverSet { .. })
+        | Command::Ext(ExtCmd::TrustHooks) => true,
+        Command::Project(cmd) => !matches!(cmd, ProjectCmd::Overview | ProjectCmd::Notes | ProjectCmd::Check { .. }),
+        _ => false,
     }
 }
 
@@ -162,12 +96,16 @@ mod tests {
     }
 
     #[test]
-    fn views_show_at_once_and_their_arguments_change_a_setting() {
-        for line in ["/status", "/cost", "/usage", "/context", "/model", "/effort", "/mode", "/settings", "/workflows", "/agents", "/failover", "/permissions"] {
-            assert_eq!(typed(line), WhileWorking::View, "{line}");
+    fn views_and_settings_run_at_once_and_only_settings_leave_a_mark() {
+        for line in ["/status", "/usage", "/model", "/effort", "/mode", "/settings", "/doctor", "/sessions", "/diff", "/diff --all", "/diff --review", "/undo", "/rewind 2", "/resume 2", "/export", "/providers refresh", "/resume", "/rewind", "/edit", "/memory", "/mcp", "/update"] {
+            assert_eq!(typed(line), WhileWorking::Now, "{line}");
         }
-        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off"] {
-            assert_eq!(typed(line), WhileWorking::Setting, "{line}");
+        for line in ["/model codex", "/effort high", "/mode plan", "/thinking on", "/provider off", "/failover paid-fallback off", "/rename parser fix", "/permissions allow Bash(ls:*)", "/providers codex off", "/project map", "/hooks trust"] {
+            assert_eq!(typed(line), WhileWorking::Now, "{line}");
+            assert!(leaves_a_mark(&parse(line)), "{line}");
+        }
+        for line in ["/doctor", "/model", "/effort", "/diff", "/providers refresh", "/project check test"] {
+            assert!(!leaves_a_mark(&parse(line)), "{line}");
         }
     }
 
@@ -179,9 +117,9 @@ mod tests {
     }
 
     #[test]
-    fn what_would_pull_the_conversation_or_the_files_from_under_the_turn_is_refused() {
-        for line in ["/new", "/clear", "/resume", "/rewind 2", "/undo", "/diff", "/export", "/edit", "/update", "/doctor", "/sessions"] {
-            assert!(matches!(typed(line), WhileWorking::Refused(_)), "{line}");
+    fn a_new_conversation_stops_the_turn_first() {
+        for line in ["/new", "/clear"] {
+            assert_eq!(typed(line), WhileWorking::StopFirst, "{line}");
         }
     }
 }

@@ -3,6 +3,8 @@
 
 use serde_json::{json, Value};
 
+use crate::{Todo, TodoState};
+
 /// The exec-shaped item for a v2 `ThreadItem`, `Null` for kinds jev does not show (the
 /// person's own message, plans, compaction).
 pub(super) fn exec_item(item: &Value) -> Value {
@@ -67,6 +69,19 @@ fn collab_agent_item(item: &Value, status: &'static str) -> Value {
         "agent_status": state.and_then(|s| s["status"].as_str()),
         "agent_message": state.and_then(|s| s["message"].as_str()),
     })
+}
+
+/// The entries of Codex's own plan (`turn/plan/updated`, its `update_plan` tool).
+pub(super) fn todos(plan: &Value) -> Vec<Todo> {
+    let entry = |step: &Value| {
+        let state = match step["status"].as_str() {
+            Some("completed") => TodoState::Done,
+            Some("inProgress") => TodoState::Doing,
+            _ => TodoState::Open,
+        };
+        Some(Todo { text: step["step"].as_str()?.to_string(), state })
+    };
+    plan.as_array().into_iter().flatten().filter_map(entry).collect()
 }
 
 /// The exec spelling of an item's status. A declined command or patch did not run, so it is

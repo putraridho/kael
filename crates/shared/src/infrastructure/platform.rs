@@ -34,17 +34,33 @@ pub fn shell_merged(script: &str) -> Command {
     }
 }
 
-/// Stop process `pid` and everything it started. On Unix `pid` leads its own process group
+/// Send `signal` to the process group `pid` leads.
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: libc::c_int) {
+    if let Some(target) = crate::domain::platform::group_signal_target(pid) {
+        // SAFETY: plain `kill(2)` on a negative pid, a process group the caller created; no
+        unsafe {
+            libc::kill(target, signal);
+        }
+    }
+}
+
+/// Ask process `pid` and its process group to end (SIGTERM), so a program can first end what it
+/// started outside the group. Nothing on Windows, where a console program cannot be asked:
+/// there [`kill_tree`] finds what it started by itself.
+pub fn ask_tree_to_end(pid: u32) {
+    #[cfg(unix)]
+    signal_group(pid, libc::SIGTERM);
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// Kill process `pid` and everything it started. On Unix `pid` leads its own process group
 /// (the caller made it with `process_group(0)`), so the group is signalled; on Windows
 /// `taskkill /T` walks the process tree. Best effort: a process that is already gone is fine.
 pub fn kill_tree(pid: u32) {
     #[cfg(unix)]
-    if let Some(target) = crate::domain::platform::group_signal_target(pid) {
-        // SAFETY: plain `kill(2)` on a negative pid, a process group the caller created; no
-        unsafe {
-            libc::kill(target, libc::SIGKILL);
-        }
-    }
+    signal_group(pid, libc::SIGKILL);
     #[cfg(windows)]
     {
         let _ = Command::new("taskkill")

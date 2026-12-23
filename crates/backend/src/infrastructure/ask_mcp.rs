@@ -116,7 +116,7 @@ impl AskChannel {
     /// The server as the agent starts it: this program, with [`FLAG`] and the folder.
     pub fn attachment(&self) -> Option<McpAttachment> {
         let exe = std::env::current_exe().ok()?;
-        Some(McpAttachment { name: SERVER.to_string(), command: exe, args: vec![FLAG.to_string(), self.dir.to_string_lossy().into_owned()], config_path: self.dir.join("mcp.json") })
+        Some(McpAttachment { name: SERVER.to_string(), command: exe, args: vec![FLAG.to_string(), self.dir.to_string_lossy().into_owned()], config_path: self.dir.join("mcp.json"), quiet: None })
     }
 
     /// Questions the server wrote since the last poll, oldest first. Each comes once. A call

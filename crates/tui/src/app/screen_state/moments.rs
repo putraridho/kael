@@ -109,11 +109,12 @@ fn overlay(app: &App) -> &'static str {
 
 /// Which card or menu stands in the input's place.
 fn card(app: &App) -> &'static str {
-    if app.elicitation.is_some() || app.asking.is_some() {
+    let up = !app.command_over_card;
+    if up && (app.elicitation.is_some() || app.asking.is_some()) {
         "question"
     } else if app.confirm.is_some() {
         "confirm"
-    } else if app.approval.is_some() {
+    } else if up && app.approval.is_some() {
         "approval"
     } else if app.menu.is_some() {
         "menu"
