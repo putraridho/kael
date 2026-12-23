@@ -180,6 +180,7 @@ fn esc_while_a_team_works_asks_what_to_stop_first() {
     assert!(a.on_key(key(KeyCode::Esc), now).is_empty());
     assert_eq!(a.stop_menu, Some(0));
     a.on_key(key(KeyCode::Down), now);
+    a.on_key(key(KeyCode::Down), now);
     assert!(a.on_key(key(KeyCode::Enter), now).is_empty());
     assert_eq!(a.stop_menu, None);
     a.on_key(key(KeyCode::Esc), now);
@@ -193,4 +194,39 @@ fn esc_while_a_team_works_asks_what_to_stop_first() {
     a.on_front(FrontMsg::TurnStarted);
     a.workers[0].running = false;
     assert!(matches!(a.on_key(key(KeyCode::Esc), now).as_slice(), [Action::Stop]));
+}
+
+#[test]
+fn everything_stops_only_when_it_is_picked() {
+    let mut a = app();
+    a.fullscreen = true;
+    a.on_front(FrontMsg::TurnStarted);
+    a.workers = vec![WorkerChip { id: "w7-1".into(), provider: "codex".into(), running: true, ..Default::default() }];
+    let now = Instant::now();
+    a.on_key(key(KeyCode::Esc), now);
+    a.on_key(key(KeyCode::Down), now);
+    assert!(matches!(a.on_key(key(KeyCode::Enter), now).as_slice(), [Action::Stop, Action::StopWorkers]));
+}
+
+#[test]
+fn esc_without_a_turn_offers_to_stop_the_workers_that_go_on() {
+    let now = Instant::now();
+    let team = || vec![WorkerChip { id: "w7-1".into(), provider: "codex".into(), running: true, ..Default::default() }];
+    let mut a = app();
+    a.fullscreen = true;
+    assert!(a.on_key(key(KeyCode::Esc), now).is_empty() && a.stop_menu.is_none(), "nothing runs");
+    a.workers = team();
+    a.on_key(key(KeyCode::Esc), now);
+    assert_eq!(a.stop_menu, Some(0));
+    assert!(a.on_key(key(KeyCode::Esc), now).is_empty() && a.stop_menu.is_none(), "esc closes it");
+    a.on_key(key(KeyCode::Esc), now);
+    assert!(matches!(a.on_key(key(KeyCode::Enter), now).as_slice(), [Action::StopWorkers]));
+
+    let mut inline = app();
+    inline.workers = team();
+    assert!(inline.on_key(key(KeyCode::Esc), now).is_empty() && inline.stop_menu.is_none());
+    assert!(inline.notice.as_ref().unwrap().0.contains("esc again stops the worker"));
+    assert!(matches!(inline.on_key(key(KeyCode::Esc), now).as_slice(), [Action::StopWorkers]));
+    inline.on_key(key(KeyCode::Esc), now);
+    assert!(inline.on_key(key(KeyCode::Esc), now + Duration::from_secs(60)).is_empty(), "a later esc asks again");
 }

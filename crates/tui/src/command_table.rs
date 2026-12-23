@@ -113,7 +113,7 @@ pub const KEYS: [(&str, &str); 21] = [
     ("←", "full screen, on an empty box: go to the list of workers; ↑↓ choose, Enter open, Esc back"),
     ("Ctrl-T", "full screen: watch the worker that needs you, else the newest; again for the next that needs you, or back"),
     ("@", "pick a file or folder to point the agent at"),
-    ("Esc", "stop the running turn; what you typed is sent right after (queue kept)"),
+    ("Esc", "stop the running turn; what you typed is sent right after (queue kept); on an empty box, stop your workers"),
     ("Ctrl-C", "stop the running turn and drop the queue; on the box, clear it; twice on an empty box to exit"),
     ("Ctrl-D", "exit (on an empty box)"),
     ("Ctrl-V", "paste a copied image, file selection or text (Linux: wl-clipboard or xclip)"),

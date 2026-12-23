@@ -26,6 +26,7 @@ use crate::render::Style;
 
 mod actions;
 mod agents;
+mod call_back;
 mod signal;
 mod status;
 mod tty_io;
@@ -98,6 +99,7 @@ fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &st
     let (workers, collected) = worker_chips(state_dir, project, app.conversation.as_deref(), app.team_since_ms(), app.taken_up.as_ref());
     app.set_workers(workers, Instant::now());
     app.collected = collected;
+    call_back::read(app, state_dir);
     let running = app.worker_view.as_ref().is_some_and(|v| app.workers.iter().any(|w| w.id == v.id && w.running));
     if let (Some(view), Some(state)) = (app.worker_view.as_mut(), state_dir) {
         view.steps = kael_orchestration::infrastructure::worker_file::worker_steps(state, &view.id);
@@ -137,6 +139,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             return 1;
         }
     };
+    let mut repl = repl;
+    let workers_outlive_turns = kael_orchestration::interface::mcp::compose::daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
+    repl.engine.set_calls_back(workers_outlive_turns);
     let console = repl.console.clone();
     let project = repl.engine.dir().to_path_buf();
     let state_dir = repl.state_dir().map(std::path::Path::to_path_buf);
@@ -145,6 +150,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let tracked = lineedit::completion::tracked_files(&project);
     let mut app = App::new(project.clone(), History::load(opts.history.as_deref()), repl.engine.mode(), route_label(&repl), tracked);
     app.fullscreen = FULLSCREEN.load(std::sync::atomic::Ordering::SeqCst);
+    app.workers_outlive_turns = workers_outlive_turns;
     app.opened_ms = kael_shared::infrastructure::jsonl_log::now_ms();
     app.motion = crate::render::motion::Motion::for_style(style);
     refresh(&mut app, &repl);
@@ -161,6 +167,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
     let mut idle: Option<(Repl, Stops)> = Some((repl, Stops(stop_rx)));
     let mut task: Option<JoinHandle<Done>> = None;
     let mut mode_picked_during_turn = false;
+    let mut calling_back = false;
+    let mut cut_off = false;
+    let mut late = Vec::new();
     let mut tick = timer(term_env().tick(crate::render::motion::FRAME));
     let mut slow_tick = timer(SLOW_TICK);
     let mut last_width = width();
@@ -179,7 +188,11 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             repl.console.flush_notices();
             hooks = Some(repl.engine.hooks().clone());
             app.providers = provider_chips(repl);
-            app.conversation = repl.engine.conversation_key();
+            let conversation = repl.engine.conversation_key();
+            if let Some(text) = call_back::left_behind(&mut app, conversation.as_deref()) {
+                say(&mut screen, &mut app, &text, style);
+            }
+            app.conversation = conversation;
             if let Some(key) = app.conversation.clone().filter(|k| !app.has_taken_up(k)) {
                 let left = repl.engine.session_path().and_then(status::modified_ms);
                 app.take_up(&key, kael_shared::infrastructure::jsonl_log::now_ms(), left);
@@ -204,6 +217,19 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             if let Some((line, echo)) = next {
                 if let Some(started) = start(&mut idle, &line, echo, style, &mut screen, &mut app) {
                     task = Some(started);
+                }
+            } else if !app.quit_after_turn && app.waiting_since().is_none() && rx.is_empty() {
+                let blocked = idle.as_ref().and_then(|(r, _)| call_back::blocked(&r.engine, &app));
+                match call_back::next(&mut app, state_dir.as_deref(), blocked) {
+                    call_back::Next::Nothing => {}
+                    call_back::Next::Held { ended, why } => say(&mut screen, &mut app, &call_back::held(ended, &why), style),
+                    call_back::Next::GivenUp(text) => say(&mut screen, &mut app, &text, style),
+                    call_back::Next::Lost { running } => say(&mut screen, &mut app, &call_back::lost(running), style),
+                    call_back::Next::CallBack(open) => {
+                        say(&mut screen, &mut app, &call_back::collecting(open.ended, open.cut_off), style);
+                        calling_back = true;
+                        task = turn::start_call_back(&mut idle, open);
+                    }
                 }
             }
         }
@@ -302,6 +328,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
             done = finished(&mut task) => {
                 let mut after = Vec::new();
+                while let Ok(msg) = rx.try_recv() {
+                    after.extend(app.on_front(msg));
+                }
                 match done {
                     Some((repl, stops, flow)) => {
                         let flow_code = match flow {
@@ -316,10 +345,30 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         }
                         refresh(&mut app, &repl);
                         workers_read = None;
+                        read_workers(&mut app, state_dir.as_deref(), &project);
                         let since = app.turn_started_ms.take();
-                        if app.orchestrate {
+                        let (turn_ran, answered) = (since.is_some(), matches!(flow, Flow::Continue) && repl.last_turn_answered());
+                        let quitting = app.quit_after_turn || flow_code.is_some();
+                        cut_off = calling_back && quitting && !answered;
+                        let collecting = std::mem::take(&mut calling_back);
+                        if collecting && !cut_off {
+                            let how = call_back::Ended::of(answered, repl.last_turn_stopped());
+                            if how == call_back::Ended::Failed {
+                                call_back::failed(&mut app, state_dir.as_deref());
+                            }
+                            let blocked = call_back::blocked(&repl.engine, &app);
+                            let ended = call_back::call_ended(&mut app, state_dir.as_deref(), how, blocked).filter(|_| !quitting);
+                            after.extend(ended.map(|text| Action::Print(said(&text, style))));
+                        } else if !cut_off && turn_ran && answered {
+                            call_back::person_was_answered(&app, state_dir.as_deref());
+                        }
+                        if turn_ran && !quitting {
+                            after.extend(call_back::left_running(&mut app).map(|text| Action::Print(said(&text, style))));
+                        }
+                        let elapsed = app.last_turn.as_ref().map_or(0, |t| t.elapsed_ms);
+                        if let Some(team) = since.and_then(|began| call_back::team_done(&mut app, began, elapsed, answered, collecting)) {
                             let width = if app.fullscreen { crate::views::frontend_view::chat_width(width()) } else { width() };
-                            after.extend(team_done_text(&app, since, &project, width, style).map(Action::Print));
+                            after.extend(team_done_text(&app, team, &project, width, style).map(Action::Print));
                         }
                         let answer = repl.engine.last_answer();
                         if answer != answer_seen.as_deref() {
@@ -328,11 +377,10 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                         }
                         app.last_answer.clone_from(&answer_seen);
                         idle = Some((repl, stops));
-                        if let Some(c) = flow_code {
+                        let leave = flow_code.or((app.quit_after_turn && app.after_turn.is_empty()).then_some(0));
+                        if let Some(c) = leave {
+                            late.extend(after.into_iter().filter_map(|action| if let Action::Print(text) = action { Some(text) } else { None }));
                             break c;
-                        }
-                        if app.quit_after_turn && app.after_turn.is_empty() {
-                            break 0;
                         }
                     }
                     None => break 1,
@@ -356,7 +404,6 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         screen.raw(&status_clear());
     }
 
-    let mut late = Vec::new();
     while let Ok(FrontMsg::Print(text)) = rx.try_recv() {
         late.push(text);
     }
@@ -374,6 +421,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         drop(events);
         keys_off();
     }
+    if let Some(text) = call_back::on_quit(&app, state_dir.as_deref(), cut_off) {
+        eprintln!("  {text}");
+    }
     if let Some((mut repl, _)) = idle {
         if app.mode != repl.engine.mode() {
             app.mode = repl.adopt_mode(app.mode);
@@ -383,6 +433,16 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     }
     code
+}
+
+/// A line of Kael's own about the workers, as the chat shows it.
+fn said(text: &str, style: Style) -> String {
+    crate::render::notice::notice(crate::render::notice::Notice::NeedsYou, text, style)
+}
+
+/// [`said`], shown at once.
+fn say(screen: &mut Screen<std::io::Stdout>, app: &mut App, text: &str, style: Style) {
+    tty_io::show(screen, app, &said(text, style), style);
 }
 
 /// A problem the person must not miss (a keybinding line, the clipboard, a cut paste, a link

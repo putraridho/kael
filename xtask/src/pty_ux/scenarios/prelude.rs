@@ -1,6 +1,6 @@
 //! What every scenario file uses.
 
-pub(crate) use crate::pty_ux::fakes::{alive, wait_dead, World, ANSWER};
+pub(crate) use crate::pty_ux::fakes::{alive, kill, wait_dead, World, ANSWER};
 pub(crate) use crate::pty_ux::harness::*;
 pub(crate) use crate::pty_ux::terminal::*;
 pub(crate) use crate::pty_ux::{fail, scenario, Scenario, R};

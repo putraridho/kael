@@ -113,3 +113,17 @@ fn a_message_on_its_own_takes_its_lasting_asks_too() {
     let intent = RouteIntent::of_message(PromptRoute::read("from now on never use opus"));
     assert!(intent.rules_out(Claude, "claude-opus-5-5"));
 }
+
+#[test]
+fn work_that_goes_on_keeps_what_its_message_ruled_out_in_the_same_words() {
+    for message in ["fix it, don't use codex", "fix it, avoid gpt-6.1-sol", "fix it, don't use opus", "fix it, only use claude", "only use claude-opus-5-5 here"] {
+        let first = RouteIntent::of_message(PromptRoute::read(message));
+        assert!(first.avoids(), "{message}");
+        let later = RouteIntent::standing(&SessionAsks::default()).avoiding_too(&first.turn_avoids());
+        assert_eq!(later.ruled_out_models(), first.ruled_out_models(), "{message}");
+        assert_eq!((later.avoid_clauses(), later.avoid_summary()), (first.avoid_clauses(), first.avoid_summary()), "{message}");
+    }
+    let session = RouteIntent::of_message(PromptRoute::read("from now on don't use codex"));
+    assert!(session.avoids() && session.turn_avoids().is_empty(), "the session holds that one itself");
+    assert!(RouteIntent::default().avoiding_too(&["nonsense=".into(), "nobody".into()]).is_empty());
+}

@@ -21,7 +21,7 @@ fn shorten(text: &str, max: usize) -> String {
 /// One turn as lines of text.
 fn turn_lines(n: usize, total: usize, t: &TurnRecord) -> Vec<String> {
     let mut lines = vec![format!("── {n}/{total} ── {} · {}{}", t.provider, t.model, if t.ok { "" } else { "  (did not finish)" })];
-    lines.extend(redact(t.prompt.trim()).lines().map(|l| format!("  ❯ {l}")));
+    lines.extend(redact(t.asked()).lines().map(|l| format!("  ❯ {l}")));
     for tool in t.tools.iter().take(TOOLS_SHOWN) {
         lines.push(format!("    ⎿ {}", redact(tool)));
     }

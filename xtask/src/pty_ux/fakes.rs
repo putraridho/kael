@@ -18,6 +18,7 @@ pub(crate) const ANSWER: &str = "FAKE ANSWER hello";
 pub(crate) const SCENARIO_TIMEOUT: u64 = 90;
 
 const FAKE_CLAUDE: &str = include_str!("fakes/claude.sh");
+const FAKE_PLANNER: &str = include_str!("fakes/planner.sh");
 const FAKE_PAGER: &str = include_str!("fakes/pager.sh");
 const FAKE_SLOW_CODEX: &str = include_str!("fakes/slow_codex.sh");
 const FAKE_CODEX: &str = include_str!("fakes/codex.sh");
@@ -65,14 +66,18 @@ impl Drop for FakeJev {
 }
 
 /// The answers to a Jev request body: a choice for each `choice` question, `noul` for the rest.
+/// What `/project check fix` asks is a debugging job in several parts, anything else an
+/// explanation.
 fn jev_answers(request: &serde_json::Value) -> String {
+    let fix = request.to_string().contains("Fix the cause in the code");
+    let task = if fix { "hard_debug" } else { "explain" };
     let mut answers = serde_json::Map::new();
     if let Some(questions) = request.get("questions").and_then(|q| q.as_object()) {
         for (key, question) in questions {
             let answer = if question.get("type").and_then(|t| t.as_str()) == Some("choice") {
-                serde_json::json!({"choice": "explain", "confidence": 0.9, "probabilities": {"explain": 0.9}})
+                serde_json::json!({"choice": task, "confidence": 0.9, "probabilities": {task: 0.9}})
             } else {
-                serde_json::json!({"noul": 0.1})
+                serde_json::json!({"noul": if fix && key == "multi_part" { 0.9 } else { 0.1 }})
             };
             answers.insert(key.clone(), answer);
         }
@@ -217,6 +222,31 @@ impl World {
         write_executable(&Path::new(&self.bin).join("codex"), FAKE_CODEX)
     }
 
+    /// Make the fake claude a planner that hands two pieces to workers, in a project whose
+    /// tests pass, so a finished piece merges when it is collected.
+    pub(crate) fn add_planner(&self) -> R<()> {
+        write_executable(&Path::new(&self.bin).join("fake-planner"), FAKE_PLANNER)?;
+        write_executable(&Path::new(&self.bin).join("npm"), "#!/bin/sh\nexit 0\n")?;
+        std::fs::write(Path::new(&self.repo).join("package.json"), "{\"scripts\": {\"test\": \"true\"}}\n")?;
+        self.git(&["add", "."])?;
+        self.git(&["commit", "-qm", "tests"])
+    }
+
+    /// Let the worker of `piece` finish.
+    pub(crate) fn let_worker_finish(&self, piece: &str) -> R<()> {
+        Ok(std::fs::write(join(&self.pids, &format!("go-{piece}")), "")?)
+    }
+
+    /// The delegate daemons this world started, from their address files.
+    pub(crate) fn daemons(&self) -> Vec<u32> {
+        let Ok(files) = std::fs::read_dir(self.jev_state()) else { return Vec::new() };
+        let named = files.flatten().filter(|f| f.file_name().to_string_lossy().starts_with("delegate-daemon-"));
+        named
+            .filter_map(|f| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(f.path()).ok()?).ok()?["pid"].as_u64())
+            .filter_map(|pid| u32::try_from(pid).ok())
+            .collect()
+    }
+
     fn git(&self, args: &[&str]) -> R<()> {
         let status = Command::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t"])
@@ -310,6 +340,9 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        for pid in self.daemons() {
+            kill(pid);
+        }
         let _ = std::fs::remove_dir_all(&self.tmp);
     }
 }
@@ -330,6 +363,14 @@ pub(crate) fn alive(pid: u32) -> bool {
             !state.is_empty() && !state.starts_with('Z')
         }
         Err(_) => false,
+    }
+}
+
+/// End the process `pid` at once.
+pub(crate) fn kill(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: a plain signal to one process id.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
     }
 }
 

@@ -149,9 +149,11 @@ async fn the_next_planner_of_a_conversation_brings_its_own_planner_and_avoided_m
     talk(&state, Some("c1"), &[rpc(1, "ping", json!({}))]).await;
     let next = Hello { planner: "codex:gpt-6".into(), avoid: vec!["codex:gpt-6".into()], ..hello(Some("c1")) };
     talk_as(&state, &next, &[rpc(1, "ping", json!({}))]).await;
+    let mail_tools = Hello { planner: String::new(), avoid: vec![], worker: Some("w1".into()), ..hello(Some("c1")) };
+    talk_as(&state, &mail_tools, &[rpc(1, "ping", json!({}))]).await;
     let made = made.lock().unwrap();
     assert_eq!(made.len(), 1);
-    assert_eq!(*made[0].1.renewed.lock().unwrap(), vec!["codex:gpt-6".to_string()], "the first planner made it, the second renewed it");
+    assert_eq!(*made[0].1.renewed.lock().unwrap(), vec!["codex:gpt-6".to_string()], "the first planner made it, the second renewed it, and a worker's messaging tools changed nothing");
 }
 
 #[tokio::test]
@@ -315,4 +317,33 @@ async fn a_wait_cut_short_by_its_planner_leaving_is_dropped_but_other_calls_fini
         ids.push(serde_json::from_str::<Value>(&line).unwrap()["id"].as_u64());
     }
     assert_eq!(ids, vec![Some(2)], "the merge answered, the wait did not");
+}
+
+#[tokio::test]
+async fn a_conversation_whose_settings_changed_still_collects_its_work_but_starts_none() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("daemon", "holder");
+    let (_daemon, made) = start(&state, rule(never)).await;
+    talk(&state, Some("c1"), &[tool(1, "delegate", json!({ "brief": "first" }))]).await;
+    let other = Hello { env: "other-keys".into(), ..hello(Some("c1")) };
+    let nothing_to_start = || Err(std::io::Error::other("no daemon to start"));
+    assert!(proxy::connect(&state, &other, nothing_to_start).await.is_none(), "nothing says that this daemon holds its work");
+
+    let holds = |running| crate::domain::open_tasks::OpenTasks { running, ended: 1, planner: String::new(), noted_ms: 1, server: crate::domain::worker::Owner { pid: std::process::id(), start: None }, asked: Vec::new(), cut_off: false };
+    let store = crate::infrastructure::worker_file::Store { dir: state.join("workers") };
+    crate::application::ports::Records::note_tasks(&store, "c1", &holds(0));
+    crate::application::ports::Records::note_tasks(&store, "c2", &holds(0));
+    made.lock().unwrap()[0].1.counts.lock().unwrap().uncollected = 1;
+    let answers = talk_as(&state, &other, &[tool(1, "wait", json!({})), tool(2, "delegate", json!({ "brief": "more" }))]).await;
+    assert!(answers[0]["result"]["content"][0]["text"].as_str().is_some_and(|t| t.contains("t1")), "{answers:?}");
+    assert!(answers[1]["result"]["isError"] == true && answers[1].to_string().contains("no new worker can start"), "{answers:?}");
+    assert_eq!(made.lock().unwrap()[0].1.delegated.lock().unwrap().len(), 1);
+
+    let stranger = Hello { conversation: Some("c2".into()), ..other };
+    assert!(proxy::connect(&state, &stranger, nothing_to_start).await.is_none(), "a conversation it holds nothing of is turned away");
+
+    made.lock().unwrap()[0].1.counts.lock().unwrap().uncollected = 0;
+    made.lock().unwrap()[0].1 = Arc::default();
+    assert!(proxy::reach_holder(&state, &Hello { conversation: Some("c1".into()), ..stranger }, true).await.is_none(), "with every task collected it lets go, and their own server takes over");
+    talk(&state, Some("c1"), &[tool(1, "wait", json!({}))]).await;
+    assert_eq!(made.lock().unwrap().len(), 2, "it kept nothing of the conversation");
 }

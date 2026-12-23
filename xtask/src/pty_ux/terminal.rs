@@ -242,6 +242,12 @@ impl Pty {
         Err(Fail(format!("the process did not exit within {timeout}s, output:\n{}", self.tail())))
     }
 
+    /// End the program at once, as a closed window or a crash does.
+    pub(crate) fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     /// The program has not ended.
     pub(crate) fn still_running(&mut self) -> bool {
         self.poll().is_none()

@@ -191,7 +191,7 @@ impl Engine {
                     }
                     if !attempt.background_noticed {
                         let running = kael_shared::domain::background::spawned(&attempt.tools) + attempt.background_results;
-                        if let Some(notice) = kael_shared::domain::background::notice(running, kael_shared::domain::background::promises_update(&out.text)) {
+                        if let Some(notice) = kael_shared::domain::background::notice(running, !attempt.chosen.mcp.as_ref().is_some_and(kael_orchestration::domain::orchestration_gate::calls_back) && kael_shared::domain::background::promises_update(&out.text)) {
                             ui.event(&Event::Hint(notice));
                         }
                     }

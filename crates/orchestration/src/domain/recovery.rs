@@ -3,8 +3,11 @@
 
 use super::worker::Saved;
 
-/// A worker whose record is older than this is abandoned: its checkout is removed.
+/// A worker whose record is older than this is abandoned, its checkout removed: one that was
+/// still running when its server died, or that no conversation can come back for.
 pub const STALE_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long a conversation's finished work is kept for it when nobody opens the conversation.
+pub const FINISHED_KEPT_MS: u64 = 30 * STALE_AFTER_MS;
 /// A directory under the worktrees root that no record names is removed once it is this
 /// old; younger ones may belong to a server that is creating them right now.
 pub const ORPHAN_GRACE_MS: u64 = 10 * 60 * 1000;
@@ -46,14 +49,17 @@ impl Found {
     /// A record whose owner is alive is never touched, however old: it is in use. Of a
     /// dead owner's: a finished worker is adopted; one that was still running when its
     /// server died is not reloaded (no planner was ever told its id) and waits to age out;
-    /// and old or checkout-less ones are dropped. Only a worker of `conversation`, the key of the
+    /// and old or checkout-less ones are dropped, though finished work never by the server of
+    /// its own conversation, for the person was told that it is kept. Only a worker of `conversation`, the key of the
     /// conversation this server plans for, is adopted: another conversation's waits for
     /// that conversation's next server.
     pub fn fate(&self, now_ms: u64, conversation: Option<&str>) -> Fate {
         let s = &self.saved;
+        let own = !s.running && s.conversation.is_some() && s.conversation.as_deref() == conversation;
+        let kept_ms = if s.running || s.conversation.is_none() { STALE_AFTER_MS } else { FINISHED_KEPT_MS };
         if self.owner_alive {
             Fate::Keep
-        } else if now_ms.saturating_sub(s.created_ms) > STALE_AFTER_MS || (!s.running && !self.exists) {
+        } else if (!own && now_ms.saturating_sub(s.created_ms) > kept_ms) || (!s.running && !self.exists) {
             Fate::Drop
         } else if s.running || s.conversation.as_deref() != conversation {
             Fate::Keep

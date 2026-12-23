@@ -145,7 +145,7 @@ fn run_parallel(selected: &[&Scenario], jobs: usize) -> anyhow::Result<i32> {
 
 pub(super) fn main(args: &[String]) -> anyhow::Result<i32> {
     if !bin().exists() {
-        eprintln!("missing {}: run `cargo build --bin code` first", bin().display());
+        eprintln!("missing {}: run `cargo build --bin code --bin delegate_mcp` first", bin().display());
         return Ok(2);
     }
     let all = scenarios::all();

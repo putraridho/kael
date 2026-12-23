@@ -16,6 +16,37 @@ pub struct TurnRecord {
     pub shown: TurnShown,
 }
 
+/// How the message opens that Kael sends by itself to have its workers' results collected.
+pub const CALL_BACK_MARK: &str = "[workers] Every task";
+/// What that turn is called where a person's turns go by their message.
+pub const CALL_BACK_LABEL: &str = "workers finished";
+/// What separates the notes in front of a message from the message.
+pub const NOTES_END: &str = "\n\n---\n\n";
+
+impl TurnRecord {
+    /// Kael started this turn by itself to collect its workers' results: nobody typed its prompt.
+    pub fn is_call_back(&self) -> bool {
+        self.prompt.rsplit(NOTES_END).next().is_some_and(|message| message.starts_with(CALL_BACK_MARK))
+    }
+
+    /// The prompt as another model reads it later: Kael's own request as what it was, for only
+    /// the planner it was sent to has the tool it names. The notes in front of it stay.
+    pub fn asked_of_another(&self) -> String {
+        const COLLECTED: &str = "(nobody typed this: Kael had a planner collect what its workers finished. What this turn did not merge is kept: do not do it again, the user can send \
+\"swarm, collect the finished work\" to merge it)";
+        match self.prompt.rsplit_once(NOTES_END) {
+            _ if !self.is_call_back() => self.prompt.clone(),
+            Some((notes, _)) => format!("{notes}{NOTES_END}{COLLECTED}"),
+            None => COLLECTED.into(),
+        }
+    }
+
+    /// What was asked, as a person reads it back: Kael's own request by its label.
+    pub fn asked(&self) -> &str {
+        if self.is_call_back() { CALL_BACK_LABEL } else { self.prompt.trim() }
+    }
+}
+
 /// What a reopened session shows about a turn besides its words. Zero and empty where the
 /// turn was saved before these were kept, or was never timed (an imported session).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

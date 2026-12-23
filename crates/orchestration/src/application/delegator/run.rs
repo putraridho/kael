@@ -1,10 +1,7 @@
 //! A whole delegation: judge the brief, then run workers until one succeeds.
 
-use std::collections::HashSet;
-
 use serde_json::Value;
 
-use kael_backend::ProviderId;
 use kael_judgment::domain::want::ProviderWant;
 use crate::application::delegator::outcome::{AttemptOutcome, Finished};
 use crate::domain::brief_signals::BriefSignals;
@@ -36,7 +33,7 @@ impl Delegator {
         let repo = self.worktrees.repo();
         let outgoing = worker_prompt(&req.brief, &req.files, req.read_only);
         let screen = self.policy.screen(&repo, &outgoing, &req.brief);
-        let mut excluded: HashSet<(ProviderId, String)> = HashSet::new();
+        let mut excluded = req.avoid.clone();
         for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
             excluded.extend(kael_catalog::domain::model_table::every_model_of(p));
         }
@@ -50,7 +47,7 @@ impl Delegator {
         let signals = want.as_ref().map_or_else(BriefSignals::unjudged, |w| signals_of(w, req.read_only));
         let jev = want.map_or(Value::Null, |w| w.signals.to_json());
         let mut retries: Vec<String> = Vec::new();
-        let mut part = Part::first(req.part.as_deref(), &req.brief);
+        let mut part = Part { asked: req.asked.clone(), ..Part::first(req.part.as_deref(), &req.brief) };
         let mut counted = 0;
         for attempt in 1.. {
             counted += 1;

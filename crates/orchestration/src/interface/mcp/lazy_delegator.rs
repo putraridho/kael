@@ -31,6 +31,7 @@ pub type PolicyFor = Box<dyn Fn(&Path, &Path) -> Arc<dyn WorkerPolicy> + Send + 
 pub(super) struct Plan {
     pub(super) planner: String,
     pub(super) avoid: HashSet<(kael_shared::ProviderId, String)>,
+    pub(super) asked: Vec<String>,
     /// A later planner took over: look at the saved records again before its first call,
     /// so finished work of a daemon that has exited since (an older build's) is adopted.
     pub(super) look_again: bool,
@@ -76,13 +77,13 @@ impl Lazy {
     /// The delegator, built on first use, under the latest planner's plan.
     pub(super) async fn delegator(&self) -> Result<&Arc<Delegator>> {
         let d = self.cell.get_or_try_init(|| self.build()).await?;
-        let Plan { planner, avoid, look_again } = {
+        let Plan { planner, avoid, asked, look_again } = {
             let mut plan = self.plan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = plan.clone();
             plan.look_again = false;
             now
         };
-        d.replan(planner, avoid);
+        d.replan(planner, avoid, asked);
         if look_again {
             d.recover().await;
         }
@@ -118,6 +119,10 @@ impl DelegateApi for Lazy {
 
     fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move { Arc::clone(self.known().await?).wait_detached(task_ids, timeout, any).await })
+    }
+
+    fn collect(&self, task_ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { DelegateApi::collect(self.known().await?, task_ids).await })
     }
 
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

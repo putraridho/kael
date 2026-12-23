@@ -1,6 +1,6 @@
 //! The terminal UX suite: `kael` driven over a real pseudo-terminal, hermetically.
 //!
-//! Run (after `cargo build --bin code`): `cargo xtask pty [scenario-substring ...]`.
+//! Run (after `cargo build --bin code --bin delegate_mcp`): `cargo xtask pty [scenario-substring ...]`.
 //!
 //! Nothing real is touched and no quota is spent:
 //!   * the model CLI is a FAKE `claude` shell script speaking Claude's stream-json,

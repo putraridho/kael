@@ -157,7 +157,9 @@ impl Repl {
                 self.console.out(&format!("{} {} {}", lk.alert("✗"), lk.ink(&format!("{check} still fails after {FIX_ROUNDS} fix attempts")), lk.faint("· the output goes with your next message")));
                 return Flow::Continue;
             }
+            self.engine.set_waits_for_workers(true);
             let answered = self.prompt(&fix_prompt(check, command, round), io).await;
+            self.engine.set_waits_for_workers(false);
             if !matches!(answered, Flow::Continue) || self.carry_waiting() {
                 return answered;
             }

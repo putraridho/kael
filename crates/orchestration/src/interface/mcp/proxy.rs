@@ -9,7 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 
-use super::daemon::{read_address, Hello, Welcome, VERSION};
+use super::daemon::{address_of, read_address, Address, Hello, Welcome, VERSION};
+use crate::infrastructure::worker_tasks_file;
 
 /// How long a started daemon may take to answer.
 const START_WITHIN: Duration = Duration::from_secs(5);
@@ -25,7 +26,35 @@ pub(super) struct Linked {
 /// Reach the daemon that the address file for `hello`'s environment under `state` names,
 /// if it is this build's and it accepts `hello` (its token filled in from the file).
 async fn reach(state: &Path, hello: &Hello) -> Option<Linked> {
-    let address = read_address(state, &hello.env).filter(|a| a.version == VERSION)?;
+    knock(read_address(state, &hello.env).filter(|a| a.version == VERSION)?, hello).await
+}
+
+/// Reach the daemon that still holds the open work of `hello`'s conversation. It can be another
+/// than the one its environment names: the settings, the keys, the version or the client that
+/// starts this server changed since the workers did, or the daemon is off by now (not `on`). Such
+/// a daemon first is asked to let go of the work, which it does once every task is collected:
+/// `None` then, for the caller's own server takes the work over.
+pub(super) async fn reach_holder(state: &Path, hello: &Hello, on: bool) -> Option<Linked> {
+    let conversation = hello.conversation.as_deref()?;
+    let holders = match hello.worker {
+        None => worker_tasks_file::holders(state, conversation),
+        Some(_) => worker_tasks_file::open_tasks(state, conversation).map(|open| open.server.pid).into_iter().collect(),
+    };
+    for pid in holders {
+        let Some(address) = address_of(state, pid) else { continue };
+        let own = on && address.env == hello.env && address.version == VERSION;
+        if !own && hello.worker.is_none() && knock(address.clone(), &Hello { release: true, ..hello.clone() }).await.is_some() {
+            continue;
+        }
+        if let Some(linked) = knock(address, hello).await {
+            return Some(linked);
+        }
+    }
+    None
+}
+
+/// Connect to the daemon at `address` and say `hello` with its token.
+async fn knock(address: Address, hello: &Hello) -> Option<Linked> {
     let stream = tokio::time::timeout(TRY_WITHIN, TcpStream::connect(("127.0.0.1", address.port))).await.ok()?.ok()?;
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
@@ -39,9 +68,13 @@ async fn reach(state: &Path, hello: &Hello) -> Option<Linked> {
     welcome.ok.then_some(Linked { read, write })
 }
 
-/// The daemon for `state`, started with `start` when none of this build answers. `None`
-/// when it cannot be reached: the caller then runs the workers itself, as before.
+/// The daemon for `state`: first the one that holds the conversation's open work, then this
+/// build's, started with `start` when it does not answer. `None` when it cannot be reached: the
+/// caller then runs the workers itself, as before.
 pub(super) async fn connect(state: &Path, hello: &Hello, start: impl FnOnce() -> std::io::Result<()>) -> Option<Linked> {
+    if let Some(linked) = reach_holder(state, hello, true).await {
+        return Some(linked);
+    }
     if let Some(linked) = reach(state, hello).await {
         return Some(linked);
     }

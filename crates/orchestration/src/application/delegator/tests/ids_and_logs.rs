@@ -150,7 +150,7 @@ fn golden_worker_record() {
         merged: Default::default(),
         owner: Some(Owner { pid: 4242, start: Some(1_759_999_000_000) }),
         conversation: Some("1759999000000-4242".into()),
-        part: Part { title: "tests for the empty case".into(), attempt: 1, took_over: None },
+        part: Part { title: "tests for the empty case".into(), attempt: 1, took_over: None, asked: Vec::new() },
     };
     let odd = Saved {
         worker_id: "w-2_x".into(),
@@ -165,7 +165,7 @@ fn golden_worker_record() {
         merged: ["src/a.rs".to_string()].into_iter().collect(),
         owner: None,
         conversation: None,
-        part: Part { title: String::new(), attempt: 2, took_over: Some(TakeOver { worker_id: "w-1".into(), provider: "gemini".into(), limit: true }) },
+        part: Part { title: String::new(), attempt: 2, took_over: Some(TakeOver { worker_id: "w-1".into(), provider: "gemini".into(), limit: true }), asked: Vec::new() },
     };
     let mut actual = String::new();
     for (case, saved) in [("typical: a running worker with an owner and a conversation", &typical), ("unusual: finished, partly merged, no owner or conversation, odd path", &odd)] {

@@ -175,6 +175,16 @@ impl Repl {
     /// `/model asks [clear]`.
     fn model_asks(&mut self, clear: bool) {
         let style = self.out_style();
+        let work = self.work_asks();
+        if !clear {
+            if let Some(asked) = kael_routing::domain::route_intent::RouteIntent::default().avoiding_too(&work).avoid_summary() {
+                self.console.out(&format!("  workers' work: {asked}   {}", style.dim("(for what an earlier message handed out; /model asks clear drops it)")));
+            }
+        }
+        if clear && self.clear_work_asks() {
+            self.engine.clear_session_asks();
+            return self.console.out(&format!("{} asks dropped: Kael may use any model again, also for what its workers finished", Notice::Done.paint(style)));
+        }
         let text = match (clear, self.engine.session_asks().describe()) {
             (true, _) if self.engine.clear_session_asks() => format!("{} session asks dropped: routing follows /model and the router again", Notice::Done.paint(style)),
             (true, _) => "  session: no asks to drop".to_string(),

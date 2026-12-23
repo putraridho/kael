@@ -95,7 +95,7 @@ fi
 
 if [ "$pty" = 1 ]; then
     echo '==> Terminal UX tests'
-    cargo build --bin code
+    cargo build --bin code --bin delegate_mcp
     # The gate never trusts the pass cache: it does not see changes to the suite's own helpers.
     JEV_PTY_FRESH=1 cargo xtask pty
     echo '==> ACP agent test'

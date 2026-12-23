@@ -80,6 +80,10 @@ impl Engine {
         let provider = chosen.spec.provider;
         let named_mcp = self.named_mcp.clone();
         let sent = self.prompt_for(provider, chosen.spec.id, prompt);
+        let sent = match self.open_work.as_ref().filter(|_| self.calling_back.is_none()) {
+            Some(work) => format!("{}{}{sent}", work.note(chosen.mcp.is_some()), kael_session::domain::turn_record::NOTES_END),
+            None => sent,
+        };
         let mut sent = self.guards.outgoing(&sent, provider, chosen.spec.id, (self.now)()).prompt;
         let mut backend = (self.backend_factory)(provider);
         if let (Some(warm), Some(est)) = (self.routing.warm.as_ref(), cache::switch_estimate(self.routing.warm.as_ref(), provider,
@@ -106,8 +110,14 @@ impl Engine {
                 Err(e) => ui.note(&format!("[orchestrate] could not write {}: {e}; running without workers", mcp.config_path.display())),
             }
         }
+        let called_back = chosen.mcp.as_ref().is_some_and(orchestrate::calls_back);
         if !matches!(provider, ProviderId::Claude | ProviderId::DeepSeek) {
             sent = kael_shared::domain::background::with_note(&sent);
+            if called_back {
+                sent = format!("{sent}\n\n{}", orchestrate::CALL_BACK_NOTE);
+            }
+        } else if called_back {
+            sent = format!("{}\n\n{sent}", orchestrate::CALL_BACK_NOTE);
         }
         let req = TurnRequest {
             dir: self.dir.clone(),

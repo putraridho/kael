@@ -166,7 +166,7 @@ impl Records for Store {
         if conversation.is_empty() {
             return at_least;
         }
-        let file = self.dir.join("numbers").join(number_file_name(conversation));
+        let file = self.dir.join("numbers").join(conversation_file_name(conversation));
         let last = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
         let used = self.load().iter().filter(|s| s.conversation.as_deref() == Some(conversation)).filter_map(|s| worker_number(&s.worker_id)).max().unwrap_or(0);
         let n = at_least.max(last.saturating_add(1)).max(used.saturating_add(1));
@@ -180,6 +180,14 @@ impl Records for Store {
             }
         }
         n
+    }
+
+    fn note_tasks(&self, conversation: &str, tasks: &crate::domain::open_tasks::OpenTasks) {
+        super::worker_tasks_file::note(&self.dir, conversation, tasks);
+    }
+
+    fn take_stop(&self, conversation: &str) -> bool {
+        super::worker_tasks_file::take_stop(&self.dir, conversation)
     }
 
     fn load(&self) -> Vec<Saved> {
@@ -206,7 +214,7 @@ fn worker_number(id: &str) -> Option<u64> {
 
 /// A file name for a conversation's key that names it alone: letters, digits, `-` and `_`
 /// kept, anything else spelled out, so no key reaches outside the folder.
-fn number_file_name(conversation: &str) -> String {
+pub(crate) fn conversation_file_name(conversation: &str) -> String {
     conversation.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_string() } else { format!("%{:x}", c as u32) }).collect()
 }
 

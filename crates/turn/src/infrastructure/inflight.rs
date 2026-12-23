@@ -119,10 +119,13 @@ pub fn take_interrupted(state_dir: &Path, project: &Path, alive: &dyn Fn(&Marker
     found
 }
 
-/// The line shown at startup for the newest interrupted turn, when there is one.
+/// The line shown at startup for the newest interrupted turn, when there is one. A turn of
+/// Kael's own that collected its workers' results is not the person's to ask again: Kael goes on
+/// with it when the conversation is open.
 pub fn notice(markers: &[Marker]) -> Option<String> {
-    let newest = markers.first()?;
-    let more = if markers.len() > 1 { format!(" (and {} earlier)", markers.len() - 1) } else { String::new() };
+    let asked: Vec<&Marker> = markers.iter().filter(|m| m.prompt != kael_session::domain::turn_record::CALL_BACK_LABEL).collect();
+    let newest = asked.first()?;
+    let more = if asked.len() > 1 { format!(" (and {} earlier)", asked.len() - 1) } else { String::new() };
     Some(format!(
         "  The last session ended in the middle of a turn{more}: \"{}\" ({}). Nothing was lost but its answer; ask again, or /resume the session.",
         newest.prompt,

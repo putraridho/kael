@@ -56,8 +56,9 @@ impl Repl {
             return self.one_shot(prompt, interrupt).await;
         }
         let prompt = self.take_attachments(prompt);
-        self.engine.read_prompt_route(&prompt);
+        self.read_asks(&prompt);
         self.engine.name_from_first_message(&prompt);
+        self.tell_open_work();
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {

@@ -44,7 +44,7 @@ fn spec_of(provider: ProviderId) -> &'static kael_catalog::domain::model_table::
 
 /// `d` knows a worker `id` carrying `title`, running or not.
 fn with_worker(d: &Delegator, id: &str, title: &str, running: bool) {
-    let part = Part { title: title.into(), attempt: 1, took_over: None };
+    let part = Part { title: title.into(), attempt: 1, took_over: None, asked: Vec::new() };
     let mut worker = Worker::reserved(spec_of(Claude), d.worktrees.repo(), NOW, part);
     worker.running = running;
     lock(&d.live).insert(id.into(), worker);

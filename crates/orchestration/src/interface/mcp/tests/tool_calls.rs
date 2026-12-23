@@ -19,7 +19,7 @@ async fn delegate_starts_a_task_and_wait_returns_its_report() {
     assert!(started.starts_with("started task t1") && started.contains("call wait") && started.contains("Nothing lands"), "{started}");
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None, messaging: true }]
+        vec![DelegateRequest { brief: "add a retry".into(), files: vec!["src/net.rs".into()], read_only: false, review: true, part: None, effort: None, messaging: true, avoid: Default::default(), asked: Vec::new() }]
     );
     let r = send(&s, call(40, "wait", json!({}))).await;
     assert_eq!(r["result"]["isError"], false);
@@ -83,7 +83,7 @@ async fn delegate_takes_effort_but_never_the_worker_s_provider_or_model() {
     assert_eq!(r["result"]["isError"], false);
     assert_eq!(
         *api.delegated.lock().unwrap(),
-        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High), messaging: true }]
+        vec![DelegateRequest { brief: "do it".into(), files: vec![], read_only: true, review: false, part: None, effort: Some(Effort::High), messaging: true, avoid: Default::default(), asked: Vec::new() }]
     );
     for (key, value) in [("provider", json!("codex")), ("model", json!("gpt-6.1-sol"))] {
         let err = parse_delegate(&json!({ "brief": "x", key: value })).unwrap_err();

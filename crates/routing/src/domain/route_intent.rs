@@ -83,18 +83,48 @@ pub struct RouteIntent {
     session: Asks,
     unclear: Vec<Pin>,
     cleared: bool,
+    /// The target this very message names, and for how long.
+    named: Option<(Pin, Span)>,
 }
 
 impl RouteIntent {
     /// This message's asks over the session's (which already took in this message's own
     /// lasting asks). `cleared` says the message dropped what the session asked.
     pub fn new(read: PromptRoute, session: &SessionAsks, cleared: bool) -> Self {
-        Self { turn: read.turn, session: session.asks().clone(), unclear: read.unclear, cleared }
+        let lasting = read.lasting.want.clone().map(|pin| (pin, Span::Session));
+        let named = read.turn.want.clone().map(|pin| (pin, Span::Turn)).or(lasting);
+        Self { turn: read.turn, session: session.asks().clone(), unclear: read.unclear, cleared, named }
     }
 
     /// A turn without a message of its own: the session's asks alone.
     pub fn standing(session: &SessionAsks) -> Self {
         Self { session: session.asks().clone(), ..Self::default() }
+    }
+
+    /// What this message itself rules out, as words that [`RouteIntent::avoiding_too`] reads
+    /// back: for work it starts that goes on in a later turn.
+    pub fn turn_avoids(&self) -> Vec<String> {
+        self.turn.avoid.iter().map(Avoided::word).collect()
+    }
+
+    /// Which of an earlier message's `words` ([`RouteIntent::turn_avoids`]) the target that this
+    /// message names goes against, for the later word wins. Work that is not what the message is
+    /// about (`lasting_only`) follows only a target named for the turns to come.
+    pub fn overrules(&self, words: &[String], lasting_only: bool) -> Vec<String> {
+        let named = self.named.as_ref().filter(|(_, span)| !lasting_only || *span == Span::Session);
+        let Some((want, _)) = named else { return Vec::new() };
+        words.iter().filter(|w| Avoided::from_word(w).is_some_and(|a| a.covers_pin(want))).cloned().collect()
+    }
+
+    /// These asks, and what an earlier message ruled out for the work this turn goes on with
+    /// ([`RouteIntent::turn_avoids`]).
+    pub fn avoiding_too(mut self, words: &[String]) -> Self {
+        for avoid in words.iter().filter_map(|w| Avoided::from_word(w)) {
+            if !self.turn.avoid.contains(&avoid) {
+                self.turn.avoid.push(avoid);
+            }
+        }
+        self
     }
 
     /// A message read on its own, with no session around it (kael-claude's gateway): what it
