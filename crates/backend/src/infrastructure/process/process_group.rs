@@ -5,7 +5,8 @@
 //! its own, outside the group, and ends it when it is told to end itself. Killed at once, it
 //! leaves the command running to its end behind a turn that says it stopped.
 
-use std::sync::LazyLock;
+use std::collections::BTreeSet;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use kael_shared::infrastructure::platform;
@@ -31,6 +32,33 @@ static ENDING: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::Sender::
 pub async fn stops_ended() {
     let mut ending = ENDING.subscribe();
     let _ = tokio::time::timeout(GRACE + Duration::from_secs(1), ending.wait_for(|n| *n == 0)).await;
+}
+
+/// [`stops_ended`] for a thread that may block.
+pub fn wait_until_stops_ended() {
+    let started = Instant::now();
+    while *ENDING.borrow() > 0 && started.elapsed() < GRACE + Duration::from_secs(1) {
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// The CLIs this process runs, by process id.
+static RUNNING: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+fn running() -> MutexGuard<'static, BTreeSet<u32>> {
+    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Tell every running CLI to end, for a process that is ending itself and drops nothing: when
+/// its terminal window is closed, the turn must not go on changing files with nobody watching.
+pub fn end_all() {
+    for pid in running().iter() {
+        if cfg!(windows) {
+            platform::kill_tree(*pid);
+        } else {
+            platform::ask_tree_to_end(*pid);
+        }
+    }
 }
 
 /// One stopped CLI that has not ended yet, counted in [`ENDING`].
@@ -64,6 +92,7 @@ pub(super) struct RunningCli {
 
 impl RunningCli {
     pub(super) fn new(child: Child, stdout: &ChildStdout) -> Self {
+        running().extend(child.id());
         Self { pid: child.id(), child: Some(child), output: Output::of(stdout) }
     }
 
@@ -75,6 +104,13 @@ impl RunningCli {
     /// Leave what the CLI started running.
     pub(super) fn let_go(&mut self) {
         self.child = None;
+        self.forget();
+    }
+
+    fn forget(&self) {
+        if let Some(pid) = self.pid {
+            running().remove(&pid);
+        }
     }
 
     /// Stop the CLI and wait until it has ended.
@@ -86,8 +122,9 @@ impl RunningCli {
 
     /// Stop the CLI on a thread of its own, since a drop cannot wait. The request to end goes
     /// out before this returns; the receiver resolves when the CLI has ended.
-    fn stop_in_background(&mut self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    pub(super) fn stop_in_background(&mut self) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let (mut child, pid) = (self.child.take()?, self.pid?);
+        self.forget();
         let ending = Ending::begin();
         let mut output = std::mem::take(&mut self.output);
         let (ended, done) = tokio::sync::oneshot::channel::<()>();

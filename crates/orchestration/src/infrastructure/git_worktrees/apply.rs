@@ -41,7 +41,7 @@ fn explain_apply_failure(plain: &str, three_way: &str) -> String {
 impl GitWorktrees {
     /// Where the main tree's index lives. It never moves while the repository exists, so git
     /// is asked once (a failed ask is not kept, so the next apply asks again).
-    pub(super) fn index_path(&self) -> Option<PathBuf> {
+    fn index_path(&self) -> Option<PathBuf> {
         if let Some(known) = self.index.get() {
             return Some(known.clone());
         }

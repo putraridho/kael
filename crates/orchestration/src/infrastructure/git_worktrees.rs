@@ -13,7 +13,6 @@ mod dependencies;
 mod inside;
 mod runner;
 mod snapshot;
-mod uncommitted;
 #[cfg(test)]
 mod tests;
 
@@ -43,16 +42,6 @@ impl GitWorktrees {
         )?;
         Ok(Self { repo: PathBuf::from(top.trim()), root, index: std::sync::OnceLock::new() })
     }
-
-    /// A fresh checkout of `HEAD` under `root`, named `id`.
-    fn checkout(&self, id: &str) -> Result<PathBuf> {
-        let path = self.root.join(id);
-        std::fs
-            ::create_dir_all(&self.root)
-            .with_context(|| format!("create {}", self.root.display()))?;
-        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), "HEAD"], None)?;
-        Ok(path)
-    }
 }
 
 impl Worktrees for GitWorktrees {
@@ -67,22 +56,13 @@ impl Worktrees for GitWorktrees {
     /// The checkout, then the main tree's installed dependencies linked in (see
     /// [`dependencies::setup`]) so the worker can run the project's checks.
     fn create(&self, id: &str) -> Result<Created> {
-        let path = self.checkout(id)?;
+        let path = self.root.join(id);
+        std::fs
+            ::create_dir_all(&self.root)
+            .with_context(|| format!("create {}", self.root.display()))?;
+        git(&self.repo, &["worktree", "add", "--detach", &path.to_string_lossy(), "HEAD"], None)?;
         let dependency_note = dependencies::setup(&self.repo, &path);
         Ok(Created { path, dependency_note })
-    }
-
-    /// The checkout, then the main tree's uncommitted edits ([`uncommitted::bring`]) and its
-    /// installed packages. Nothing is installed: a reader runs no checks.
-    fn create_for_reading(&self, id: &str) -> Result<Created> {
-        let path = self.checkout(id)?;
-        let brought = self.index_path().context("could not find the index").and_then(|index| uncommitted::bring(&self.repo, &index, &path));
-        if let Err(e) = brought {
-            let _ = self.remove(&path);
-            return Err(e.context("could not copy your uncommitted edits"));
-        }
-        dependencies::link(&self.repo, &path);
-        Ok(Created { path, dependency_note: None })
     }
 
     /// `git add -A` first so files the worker created show up, then the linked dependencies
@@ -96,7 +76,7 @@ impl Worktrees for GitWorktrees {
             reset.extend(linked.iter().map(String::as_str));
             git(path, &reset, None)?;
         }
-        git(path, &["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", &uncommitted::given_tree(path)], None)
+        git(path, &["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"], None)
     }
 
     fn apply(&self, patch: &str) -> Result<()> {

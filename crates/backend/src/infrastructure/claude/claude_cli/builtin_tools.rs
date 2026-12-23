@@ -16,6 +16,11 @@ pub const SETTING: &str = "CODE_CLAUDE_TOOLS";
 /// What coding needs: a shell, the file tools and the web.
 const LEAN: [&str; 8] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch"];
 
+/// What plan mode offers from a longer list: [`LEAN`], since every one of those reaches Kael or only
+/// reads, and what plans and delegates reading. Others change something without asking anyone
+/// (`EnterWorktree` makes a branch, `CronCreate` a schedule).
+const PLANNING: [&str; 8] = ["Agent", "Task", "Skill", "ToolSearch", "TodoWrite", "NotebookRead", "LSP", EXIT_PLAN];
+
 /// Shown to a session with a screen for questions ([`super::ClaudeBackend::asking_questions`]).
 const ASK: &str = "AskUserQuestion";
 
@@ -46,10 +51,14 @@ impl BuiltinTools {
     /// `questions`: the session shows `AskUserQuestion`, so the tool is kept.
     pub fn arg(&self, mode: Mode, questions: bool) -> Option<String> {
         let mut tools: Vec<&str> = match self {
+            Self::All if mode == Mode::Plan => LEAN.iter().chain(&PLANNING[..3]).copied().collect(),
             Self::All => return None,
             Self::Lean => LEAN.to_vec(),
             Self::Listed(names) => names.iter().map(String::as_str).collect(),
         };
+        if mode == Mode::Plan {
+            tools.retain(|tool| LEAN.contains(tool) || PLANNING.contains(tool) || *tool == ASK);
+        }
         let wanted = [(questions, ASK), (mode == Mode::Plan, EXIT_PLAN)];
         for (on, tool) in wanted {
             if on && !tools.contains(&tool) {
@@ -76,7 +85,13 @@ mod tests {
         for v in ["all", "ALL", "default"] {
             assert_eq!(BuiltinTools::from_setting(Some(v)), BuiltinTools::All);
         }
-        assert_eq!(BuiltinTools::All.arg(Mode::Plan, true), None);
+        assert_eq!(BuiltinTools::All.arg(Mode::Auto, true), None);
+    }
+
+    #[test]
+    fn plan_mode_leaves_out_tools_that_change_something_without_asking() {
+        assert_eq!(BuiltinTools::All.arg(Mode::Plan, false).as_deref(), Some("Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,Agent,Task,Skill,ExitPlanMode"));
+        assert_eq!(BuiltinTools::from_setting(Some("Read,EnterWorktree,Skill")).arg(Mode::Plan, false).as_deref(), Some("Read,Skill,ExitPlanMode"));
     }
 
     #[test]

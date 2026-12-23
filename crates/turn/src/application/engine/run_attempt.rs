@@ -150,7 +150,8 @@ impl Engine {
         let stream = self.stream_text;
         let started = Instant::now();
         let places = self.places();
-        let plans = plans_folder(self.host.env("CLAUDE_CONFIG_DIR"), self.host.home());
+        let plans_setting = self.remembered_rules.plans_directory(&places.project, places.home.as_deref());
+        let plans = plans_folder(plans_setting.as_deref(), &places.project, self.host.env("CLAUDE_CONFIG_DIR"), self.host.home());
         let mode = SharedMode::new(self.mode);
         let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
         let mut moved = false;

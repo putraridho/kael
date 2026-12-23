@@ -299,8 +299,8 @@ impl Delegator {
             (self.worktrees.repo(), None)
         } else {
             let made = self.blocking({
-                let (id, read_only, slot) = (id.clone(), req.read_only, reservation.slot());
-                move |w| create_unless_cancelled(w, &id, read_only, &slot)
+                let (id, slot) = (id.clone(), reservation.slot());
+                move |w| create_unless_cancelled(w, &id, &slot)
             });
             match made.await {
                 Ok(created) => (created.path, created.dependency_note),

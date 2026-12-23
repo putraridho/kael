@@ -40,11 +40,6 @@ pub trait Worktrees: Send + Sync {
     /// A fresh isolated working copy at the main tree's `HEAD`, named `id`, with the project's
     /// dependencies set up for the worker.
     fn create(&self, id: &str) -> Result<Created>;
-    /// [`Worktrees::create`] for a worker that only reads: with the main tree's uncommitted edits,
-    /// which do not count as the worker's changes.
-    fn create_for_reading(&self, id: &str) -> Result<Created> {
-        self.create(id)
-    }
     /// Everything the worker changed in `path` (new files included) as one patch.
     fn diff(&self, path: &Path) -> Result<String>;
     /// Apply `patch` to the MAIN working tree. On failure the tree is left as it was.

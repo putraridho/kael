@@ -49,6 +49,11 @@ impl Settings {
         Ok(Self { doc })
     }
 
+    /// A setting at the top level that is text.
+    pub fn text(&self, name: &str) -> Option<String> {
+        self.doc[name].as_str().map(String::from)
+    }
+
     /// The entries of one list, in file order.
     pub fn list(&self, list: List) -> Vec<String> {
         self.doc["permissions"][key(list)]

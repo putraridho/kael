@@ -17,10 +17,12 @@
 async fn main() -> anyhow::Result<()> {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
-    kael::orchestration::interface::mcp::compose::run(Box::new(|state, dir| {
+    let served = kael::orchestration::interface::mcp::compose::run(Box::new(|state, dir| {
         let mut guards = kael::turn::application::guards::Guards::load(&kael::shared::infrastructure::system_host::SystemHost, std::sync::Arc::new(kael::turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(state), dir);
         guards.set_fundings(kael::providers::infrastructure::funding_probe::detect(&kael::providers::infrastructure::funding_probe::SystemAccountFacts));
         std::sync::Arc::new(kael::turn::infrastructure::worker_policy::GuardedWorkers::new(guards))
     }))
-    .await
+    .await;
+    kael::backend::stops_ended().await;
+    served
 }

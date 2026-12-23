@@ -3,7 +3,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::domain::worker_command::{reads, Reads};
+use crate::domain::read_command::{reads, Reads};
 
 /// What Plan mode says to one tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,11 +20,17 @@ pub enum InPlan {
 /// How Claude Code shows its plan and asks to go on from it.
 pub const SHOWS_THE_PLAN: &str = "ExitPlanMode";
 
-/// Tools that only look, by the names Claude Code and the agents over ACP give them.
+/// Tools that only look, in the names Claude Code and the agents over ACP give them, without case
+/// and `_`.
 const LOOKS: &[&str] = &[
-    "Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "read_file", "view_file", "read_many_files", "list_directory", "list_dir", "glob",
-    "grep", "grep_search", "search_file_content", "web_fetch", "web_search", "google_web_search",
+    "read", "glob", "grep", "ls", "notebookread", "webfetch", "websearch", "readfile", "viewfile", "readmanyfiles", "listdirectory", "listdir", "grepsearch",
+    "codebasesearch", "searchfilecontent", "googlewebsearch", "searchweb", "readurlcontent",
 ];
+
+fn looks(tool: &str) -> bool {
+    let name: String = tool.strip_prefix("acp_").unwrap_or(tool).chars().filter(|c| *c != '_').collect::<String>().to_ascii_lowercase();
+    LOOKS.contains(&name.as_str())
+}
 
 /// Judge a call of `tool` in the project `project`. `command` is a shell command's text and
 /// `file` the file a file tool names; `plans` is the folder Claude Code writes its plan to
@@ -37,13 +43,22 @@ pub fn in_plan(tool: &str, command: Option<&str>, file: Option<&str>, project: &
             Reads::Not => InPlan::Refuse,
         },
         ("Write" | "Edit", _) if file.zip(plans).is_some_and(|(file, plans)| is_plan_file(Path::new(file), plans)) => InPlan::Allow,
-        _ if LOOKS.contains(&tool) || tool == SHOWS_THE_PLAN => InPlan::Ask,
+        _ if looks(tool) || tool == SHOWS_THE_PLAN => InPlan::Ask,
         _ => InPlan::Refuse,
     }
 }
 
-/// The folder Claude Code writes plans to: in `config` (`CLAUDE_CONFIG_DIR`), else in `~/.claude`.
-pub fn plans_folder(config: Option<String>, home: Option<String>) -> Option<PathBuf> {
+/// The folder Claude Code writes plans to: its `plansDirectory` setting when that is inside the
+/// project, else `plans` in `config` (`CLAUDE_CONFIG_DIR`) or `~/.claude`.
+pub fn plans_folder(setting: Option<&str>, project: &Path, config: Option<String>, home: Option<String>) -> Option<PathBuf> {
+    let inside = |dir: &str| {
+        let parts = Path::new(dir).strip_prefix(project).unwrap_or(Path::new(dir)).components().filter(|c| *c != Component::CurDir);
+        let folder: PathBuf = parts.clone().collect();
+        parts.clone().all(|c| matches!(c, Component::Normal(_))).then(|| if folder.as_os_str().is_empty() { project.to_path_buf() } else { project.join(folder) })
+    };
+    if let Some(folder) = setting.and_then(inside) {
+        return Some(folder);
+    }
     let config = config.map(PathBuf::from).or_else(|| home.map(|home| Path::new(&home).join(".claude")))?;
     Some(config.join("plans"))
 }
@@ -71,93 +86,33 @@ pub const REFUSED_NOTE: &str = "\u{2717} not run: plan mode changes nothing";
 mod tests {
     use super::*;
 
-    fn bash(command: &str) -> InPlan {
-        in_plan("Bash", Some(command), None, Path::new("/home/u/app"), None)
-    }
-
     #[test]
-    fn a_command_that_only_reads_the_project_runs() {
-        for command in [
-            "ls -la",
-            "git log --oneline -5",
-            "git log --oneline | head -3",
-            "git diff HEAD~1 -- src/a.rs",
-            "git status --short && git branch -a",
-            "grep -rn 'fn main' src | head -20",
-            "rg --files | wc -l",
-            "find . -name '*.rs' -not -path './target/*' 2>/dev/null | head",
-            "sed -n '10,40p' src/a.rs",
-            "cat src/a.rs | sort | uniq -c",
-            "cd src && ls",
-            "cat /home/u/app/src/a.rs",
-            "cd /home/u/app && git log -3",
-            "cd /home/u/app/src && grep -n x a.rs",
-            "tree -L 2",
-            "node --version",
-        ] {
-            assert_eq!(bash(command), InPlan::Allow, "{command}");
-        }
-    }
-
-    #[test]
-    fn a_command_that_reads_elsewhere_is_asked_about() {
-        for command in ["cat /etc/hosts", "ls ~/.ssh", "cat ../secret.txt", "cat /home/u/app/../other/x", "cat /home/u/application/x", "docker ps", "npm view react"] {
-            assert_eq!(bash(command), InPlan::Ask, "{command}");
-        }
-    }
-
-    #[test]
-    fn a_command_that_changes_something_or_could_is_refused() {
-        for command in [
-            "echo hi > shell.txt",
-            "echo hi >> shell.txt",
-            "rm -rf victim",
-            "mkdir x",
-            "touch x",
-            "git commit -am x",
-            "git add .",
-            "git push --force",
-            "git branch -D old",
-            "git stash",
-            "git log --output=x",
-            "git diff --outp=x",
-            "python3 -c 'print(1)'",
-            "cargo test",
-            "cargo metadata",
-            "npm test",
-            "npx tsc --noEmit",
-            "make",
-            "curl https://example.com",
-            "sort -o a a",
-            "uniq a b",
-            "tree -o out",
-            "tree --output=out",
-            "find . -delete",
-            "find . -name x -exec rm {} +",
-            "sed -i s/a/b/ a",
-            "cat $(ls)",
-            "for f in *; do cat $f; done",
-            "ls; rm x",
-            "ls & rm x",
-            "ls | tee x",
-            "ls | xargs rm",
-            "./ls",
-            "/tmp/ls",
-            "PATH=. ls",
-            "",
-        ] {
-            assert_eq!(bash(command), InPlan::Refuse, "{command}");
+    fn a_command_is_judged_by_what_it_reads() {
+        for (command, expected) in [("git log -3", InPlan::Allow), ("cat /etc/hosts", InPlan::Ask), ("echo hi > shell.txt", InPlan::Refuse)] {
+            assert_eq!(in_plan("Bash", Some(command), None, Path::new("/home/u/app"), None), expected, "{command}");
         }
     }
 
     #[test]
     fn looking_is_the_persons_choice_and_any_other_tool_is_refused() {
         let judge = |tool: &str| in_plan(tool, None, Some("/home/u/app/a.rs"), Path::new("/home/u/app"), Some(Path::new("/home/u/.claude/plans")));
-        for tool in ["Read", "Grep", "WebFetch", "ExitPlanMode"] {
+        for tool in ["Read", "Grep", "WebFetch", "ExitPlanMode", "acp_ViewFile", "read_file"] {
             assert_eq!(judge(tool), InPlan::Ask, "{tool}");
         }
         for tool in ["Write", "Edit", "NotebookEdit", "mcp__db__query", "acp_Write", "Agent", "Bash"] {
             assert_eq!(judge(tool), InPlan::Refuse, "{tool}");
+        }
+    }
+
+    #[test]
+    fn plans_go_where_claude_code_puts_them() {
+        let folder = |setting: Option<&str>, config: Option<&str>| plans_folder(setting, Path::new("/home/u/app"), config.map(String::from), Some("/home/u".into())).unwrap().display().to_string();
+        assert_eq!(folder(None, None), "/home/u/.claude/plans");
+        assert_eq!(folder(None, Some("/c")), "/c/plans");
+        assert_eq!(folder(Some("./docs/plans"), Some("/c")), "/home/u/app/docs/plans");
+        assert_eq!(folder(Some("/home/u/app/docs"), None), "/home/u/app/docs");
+        for outside in ["../plans", "/etc", "a/../../b"] {
+            assert_eq!(folder(Some(outside), None), "/home/u/.claude/plans", "{outside}");
         }
     }
 

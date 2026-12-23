@@ -12,6 +12,7 @@ use kael_approval::domain::mode::Mode;
 use kael_approval::domain::permission_rule;
 use kael_approval::domain::plan_mode::{self, InPlan};
 use kael_approval::domain::worker_command::worker_may_run;
+use kael_approval::infrastructure::claude_settings_file;
 use kael_backend::{Approver, Decision, PermissionRequest, ProviderId, TurnRequest, NO_ONE_TO_ASK};
 use kael_orchestration::application::ports::{Screen, WorkerPolicy};
 use crate::application::guards::Guards;
@@ -59,7 +60,9 @@ impl WorkerPolicy for GuardedWorkers {
 
     fn approver(&self, dir: &Path, read_only: bool) -> Arc<dyn Approver> {
         let allowed_tools = permission_rule::split_rules(&kael_shared::infrastructure::env_file::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default());
-        let plans = plan_mode::plans_folder(kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), std::env::var("HOME").ok());
+        let home = std::env::var("HOME").ok();
+        let setting = claude_settings_file::plans_directory(&kael_shared::infrastructure::system_host::SystemHost, dir, home.as_deref().map(Path::new));
+        let plans = plan_mode::plans_folder(setting.as_deref(), dir, kael_shared::infrastructure::env_file::lookup("CLAUDE_CONFIG_DIR"), home);
         Arc::new(WorkerApprover { allowed_tools, read_only, dir: dir.to_path_buf(), plans })
     }
 }
@@ -68,8 +71,8 @@ impl WorkerPolicy for GuardedWorkers {
 /// Antigravity, Grok over ACP, and Claude Code for a read-only piece; Codex, and Claude Code for
 /// an editing one, decide inside their own CLI). Allowed:
 /// what `CODE_ALLOWED_TOOLS` allows, as Claude Code workers are told with `--allowedTools`
-/// (not in plan mode, as in the planner's own turns); a shell command [`worker_may_run`] judges
-/// safe in the worker's own folder; and for an editing worker an `Edit` of a file inside its
+/// (not in plan mode, as in the planner's own turns); for an editing worker a shell command
+/// [`worker_may_run`] judges safe in its own folder, for a read-only one what plan mode lets through; and for an editing worker an `Edit` of a file inside its
 /// folder (Grok has no accept-edits mode, so it asks about every edit). A read-only worker also
 /// writes the plan Claude Code keeps for itself, and is told that nothing may be changed when it
 /// tries to. Everything else is denied as having nobody to ask, so the failure still names
@@ -87,7 +90,7 @@ impl WorkerApprover {
     pub fn decision(&self, req: &PermissionRequest) -> Decision {
         let command = req.input.str_field("command");
         let by_setting = !self.read_only && permission_rule::allowed_by(&self.allowed_tools, &req.tool, command);
-        let safe_here = req.tool == "Bash" && req.blocked_path.is_none() && command.is_some_and(worker_may_run);
+        let safe_here = !self.read_only && req.tool == "Bash" && req.blocked_path.is_none() && command.is_some_and(worker_may_run);
         let edit_here = !self.read_only && req.tool == "Edit" && req.input.str_field("file_path").is_some_and(|f| self.inside(f));
         let in_plan = self.read_only.then(|| plan_mode::in_plan(&req.tool, command, req.input.str_field("file_path"), &self.dir, self.plans.as_deref()));
         let reads_here = in_plan == Some(InPlan::Allow) && req.blocked_path.as_ref().is_none_or(|p| Path::new(p).starts_with(&self.dir));

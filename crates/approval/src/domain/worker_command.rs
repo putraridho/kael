@@ -50,86 +50,6 @@ pub fn worker_may_run(command: &str) -> bool {
     }
 }
 
-/// What a shell command reads, for a mode that only reads ([`reads`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reads {
-    /// It only reads, and only inside the project.
-    Here,
-    /// It only reads, and names a place outside the project or asks a registry or a service.
-    Elsewhere,
-    /// It changes something, runs the project's code, or cannot be told.
-    Not,
-}
-
-/// Programs, and their subcommands, that only report on something outside the project's files.
-const ASKS_ELSEWHERE: &[(&str, &[&str])] = &[
-    ("npm", &["ls", "list", "ll", "outdated", "view", "why", "explain"]),
-    ("pnpm", &["ls", "list", "outdated", "why"]),
-    ("yarn", &["list", "outdated", "why", "info"]),
-    ("docker", &["ps", "images", "logs", "inspect", "version", "info"]),
-    ("podman", &["ps", "images", "logs", "inspect", "version", "info"]),
-    ("kubectl", &["get", "describe", "logs", "version", "top"]),
-    ("pip", &["list", "show", "freeze", "check"]),
-    ("brew", &["list", "info", "search", "outdated"]),
-    ("apt", &["list", "show", "search", "policy"]),
-    ("dnf", &["list", "info", "search"]),
-];
-
-/// Commands an "always" rule may be saved for that still change something or run the project's
-/// own code: not for a mode that only reads.
-const CHANGES_SOMETHING: &[(&str, &[&str])] = &[("git", &["add", "commit"]), ("mkdir", &[]), ("touch", &[]), ("cargo", &[]), ("go", &[]), ("npm", &["test", "t"]), ("pnpm", &["test", "t"]), ("yarn", &["test"])];
-
-/// What `command`, run in the folder `project`, reads. A chain is what the worst of its simple
-/// commands is. A path inside `project` may be written in full.
-pub fn reads(command: &str, project: &std::path::Path) -> Reads {
-    let Ok(segments) = split_chain(command) else { return Reads::Not };
-    let mut worst = Reads::Here;
-    for segment in &segments {
-        let segment = &from_project(segment, project);
-        let known = enters_subfolder(segment) || searches_only(segment) || filters_only(segment) || prints_only(segment);
-        let (reads, elsewhere) = match segment_text(segment).map(|text| bash_rules(&text)) {
-            _ if known => (true, false),
-            Some(Ok(rules)) => (!rules.iter().any(|rule| rule_names(rule, CHANGES_SOMETHING)), rules.iter().any(|rule| rule_names(rule, ASKS_ELSEWHERE))),
-            _ => (false, false),
-        };
-        if !reads {
-            return Reads::Not;
-        }
-        if elsewhere || !segment_stays_inside(segment) {
-            worst = Reads::Elsewhere;
-        }
-    }
-    worst
-}
-
-/// `segment` with each word that is a full path inside `project` written from there.
-fn from_project(segment: &[Word], project: &std::path::Path) -> Vec<Word> {
-    let short = |word: &Word| {
-        let path = std::path::Path::new(&word.text);
-        let plain = path.is_absolute() && path.components().all(|c| !matches!(c, std::path::Component::ParentDir));
-        let rest = path.strip_prefix(project).ok().filter(|_| plain && project.parent().is_some())?;
-        Some(if rest.as_os_str().is_empty() { ".".to_string() } else { rest.to_string_lossy().into_owned() })
-    };
-    segment.iter().enumerate().map(|(i, word)| Word { text: short(word).filter(|_| i > 0).unwrap_or_else(|| word.text.clone()), quoted: word.quoted }).collect()
-}
-
-/// One simple command that only prints, but has a form that writes, so no "always" rule covers it:
-/// `tree` without `-o`, `test`, `file` without `-C`, and `date` with at most a format.
-fn prints_only(segment: &[Word]) -> bool {
-    let Some((program, args)) = segment.split_first() else { return false };
-    if program.quoted {
-        return false;
-    }
-    let mut args = args.iter().map(|word| word.text.as_str());
-    match program.text.as_str() {
-        "tree" => !args.any(|arg| arg.starts_with("--o") || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['o', 'R']))),
-        "file" => !args.any(|arg| arg.starts_with("--c") || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('C'))),
-        "date" => args.all(|arg| arg == "-u" || arg.starts_with('+')),
-        "test" => true,
-        _ => false,
-    }
-}
-
 /// Safe environment variable assignments allowed before a worker's command.
 const SAFE_WORKER_ENVS: &[&str] = &[
     "RUSTFLAGS",
@@ -182,7 +102,7 @@ fn enters_subfolder(segment: &[Word]) -> bool {
 
 /// One simple command that only filters what it is given: `sort` without a flag that names an
 /// output file, runs a program or picks a temporary folder, or `uniq` with at most one
-/// positional word (a second one is the file it writes).
+/// positional word (a second one is the file it writes, and a wildcard may stand for two).
 fn filters_only(segment: &[Word]) -> bool {
     let Some((program, args)) = segment.split_first() else { return false };
     if program.quoted {
@@ -191,7 +111,7 @@ fn filters_only(segment: &[Word]) -> bool {
     let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
     match program.text.as_str() {
         "sort" => !args.iter().any(|arg| sort_writes_or_runs(arg)),
-        "uniq" => args.iter().filter(|arg| !arg.starts_with('-')).count() <= 1,
+        "uniq" => args.iter().filter(|arg| !arg.starts_with('-') || **arg == "-").count() <= 1 && !segment.iter().any(|word| !word.quoted && word.text.contains(['*', '?', '['])),
         _ => false,
     }
 }
@@ -282,7 +202,7 @@ fn sort_writes_or_runs(arg: &str) -> bool {
 
 /// Whether none of `rules` is for something workers never do.
 fn rules_allow(rules: &[String]) -> bool {
-    !rules.iter().any(|rule| rule_names(rule, NOT_FOR_WORKERS))
+    !rules.iter().any(|rule| not_for_workers(rule))
 }
 
 /// `find` flags that run a command, delete, or write a file.
@@ -322,15 +242,15 @@ fn segment_text(segment: &[Word]) -> Option<String> {
 }
 
 /// `Bash(git commit:*)` or `Bash(git log --oneline -5)`: whether its program and subcommand
-/// are in `list`, where no subcommand means the whole program.
-fn rule_names(rule: &str, list: &[(&str, &[&str])]) -> bool {
+/// are in [`NOT_FOR_WORKERS`].
+fn not_for_workers(rule: &str) -> bool {
     let inner = rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')).unwrap_or(rule);
     let inner = inner.strip_suffix(":*").unwrap_or(inner);
     let mut words = inner.split_whitespace();
     let program = words.next().unwrap_or_default();
     let program = program.rsplit('/').next().unwrap_or(program);
     let sub = words.next().unwrap_or_default();
-    list.iter().any(|(p, subs)| *p == program && (subs.is_empty() || subs.contains(&sub)))
+    NOT_FOR_WORKERS.iter().any(|(p, subs)| *p == program && (subs.is_empty() || subs.contains(&sub)))
 }
 
 /// Whether all path arguments in a segment stay inside the worktree. For `rg` (when not

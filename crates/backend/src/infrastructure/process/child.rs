@@ -145,8 +145,12 @@ async fn run_child(
         }
         Ok(Ended::Failed(message)) => Err(classified(message)),
         Ok(Ended::Finished(finish)) => {
-            if !not_taken && cli.ended(REAP_WAIT).await.is_some() {
-                cli.let_go();
+            if !not_taken {
+                match cli.ended(REAP_WAIT).await {
+                    Some(_) => cli.let_go(),
+                    // The answer is here: it does not wait for a CLI that will not go.
+                    None => drop(cli.stop_in_background()),
+                }
             }
             judge(finish, plan)
         }

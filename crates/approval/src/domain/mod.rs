@@ -11,6 +11,7 @@ pub mod plan_mode;
 pub mod profile;
 pub mod project_rename;
 pub mod question;
+pub mod read_command;
 pub mod refusal;
 pub mod review;
 pub mod rule_policy;
