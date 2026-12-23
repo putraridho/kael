@@ -9,6 +9,7 @@
 //! ends a sentence. Quoted text, code, pastes and `>` lines are never read, and a question
 //! counts only when it is a polite request ("can you use codex?").
 
+mod doubt;
 mod grammar;
 mod target;
 mod team;

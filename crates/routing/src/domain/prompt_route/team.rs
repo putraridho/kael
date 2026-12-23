@@ -6,8 +6,11 @@
 //! one counts only as an instruction: the verb where a clause starts, on the work itself
 //! ("this", "it", "the changes"), or a set phrase ("do this with orchestration"). A refusal
 //! reads more loosely than a request, because missing one does what the person said not to.
+//! What the clause around a request says of it ("I don't think we should", "later", "but let's
+//! not") is weighed in one place, [`super::doubt`].
 //! Quoted text, code and pastes are never read ([`super::grammar::prose`]).
 
+use super::doubt::{takes_it_back, weigh, Said};
 use super::grammar::{prose, sentences, Sentence};
 
 /// What a message asks about the team that works on it: `Some(true)` asks for it,
@@ -40,7 +43,7 @@ const ONWARD: [&str; 51] = [
     "so", "well", "once", "if", "thoroughly", "for", "at", "since", "dulu", "ya",
 ];
 /// The words an instruction may start with before its verb.
-const LEADS: [&str; 41] = [
+pub(super) const LEADS: [&str; 41] = [
     ",", "and", "then", "also", "please", "pls", "plz", "just", "now", "ok", "okay", "so", "but", "let's", "lets", "kael", "jev", "+", "actually", "still", "maybe", "yes", "tolong", "coba", "only", "always", "lastly", "finally", "done",
     "hey", "hmm", "btw", "honestly", "tbh", "wait", "yeah", "oh", "well", "right", "alright", "sure",
 ];
@@ -66,7 +69,8 @@ const BRIDGES: [&str; 59] = [
     "two", "multiple", "several", "many", "other", "extra", "separate", "more", "additional", "sub", "parallel", "being",
 ];
 /// These say what a thing is or does; an instruction has none of them.
-const SAYS_ABOUT: [&str; 22] = [
+const SAYS_ABOUT: [&str; 28] = [
+    "works", "starts", "stops", "hangs", "loses", "ignores",
     "is", "are", "was", "were", "isn't", "aren't", "has", "have", "does", "doesn't", "do", "don't", "should", "can", "can't", "could", "fails", "fail", "crashes", "breaks", "shows", "needs",
 ];
 /// After "with", "using" or "in", these say how a team works; anything else is the tool or the
@@ -79,7 +83,7 @@ const HOW: [&str; 26] = [
 /// Who may work on it ("grill it with codex").
 const WHO: [&str; 10] = ["claude", "codex", "gemini", "grok", "deepseek", "antigravity", "opus", "sonnet", "haiku", "gpt"];
 /// Verbs that leave "swarm" before them an instruction ("swarm rename usr to user").
-const VERBS: [&str; 37] = [
+pub(super) const VERBS: [&str; 37] = [
     "rebuild", "rework", "use", "rename", "port", "fix", "add", "migrate", "convert", "write", "rewrite", "refactor", "replace", "remove", "delete", "move", "translate", "implement", "clean", "upgrade", "split", "create",
     "generate", "find", "investigate", "apply", "make", "extract", "merge", "improve", "finish", "complete", "redesign", "bring", "go", "through", "across",
 ];
@@ -135,32 +139,45 @@ impl TeamAsk {
         suggested(&mut words);
         let asks = words.first().is_some_and(|w| ASKS_ABOUT.contains(w));
         let question = if words.first() == Some(&"why") || (sentence.asked && asks) { words.iter().position(|w| *w == ",").unwrap_or(words.len()) } else { 0 };
+        if takes_it_back(&words) {
+            for asked in [&mut self.orchestrate, &mut self.swarm, &mut self.grill, &mut self.agents] {
+                *asked = asked.filter(|asked| !asked);
+            }
+        }
+        let heard = |at: usize| match weigh(&words, at) {
+            Said::Meant => Some(true),
+            Said::Refused => Some(false),
+            Said::Open => None,
+        };
         let mut team = false;
         for at in question..words.len() {
             if refuses(&words, at, &ORCHESTRATE) {
                 self.orchestrate = Some(false);
-            } else if wants(&words, at, &ORCHESTRATE) || by_way_of(&words, at, &ORCHESTRATE) || demands(&words, at, &ORCHESTRATE) {
-                self.orchestrate = Some(true);
-                team = true;
+            } else if demands(&words, at, &ORCHESTRATE) {
+                (self.orchestrate, team) = (Some(true), true);
+            } else if let Some(said) = (wants(&words, at, &ORCHESTRATE) || by_way_of(&words, at, &ORCHESTRATE)).then(|| heard(at)).flatten() {
+                (self.orchestrate, team) = (Some(said), team || said);
             }
             if refuses(&words, at, &AGENTS) {
                 if self.agents != Some(true) || !only_limits(&words, at) {
                     self.agents = Some(false);
                 }
-            } else if wants_agents(&words, at) && no_before(&words, at, &AGENTS).is_none() {
-                self.agents = Some(true);
-                team = true;
+            } else if let Some(said) = (wants_agents(&words, at) && no_before(&words, at, &AGENTS).is_none()).then(|| heard(at)).flatten() {
+                (self.agents, team) = (Some(said), team || said);
             }
             if refuses(&words, at, &SWARM) {
                 self.swarm = Some(false);
-            } else if wants_swarm(&words, at) || demands(&words, at, &SWARM) {
-                self.swarm = Some(true);
-                team = true;
+            } else if demands(&words, at, &SWARM) {
+                (self.swarm, team) = (Some(true), true);
+            } else if let Some(said) = wants_swarm(&words, at).then(|| heard(at)).flatten() {
+                (self.swarm, team) = (Some(said), team || said);
             }
             if refuses(&words, at, &GRILL) {
                 self.grill = Some(false);
-            } else if wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (!food && waits_for_it(&words, at)) || (team && joined(&words, at)) {
+            } else if demands(&words, at, &GRILL) || (!food && waits_for_it(&words, at)) {
                 self.grill = Some(true);
+            } else if let Some(said) = (wants_grilling(&words, at, food) || (team && joined(&words, at))).then(|| heard(at)).flatten() {
+                self.grill = Some(said);
             }
         }
     }
@@ -322,8 +339,7 @@ fn starts(words: &[&str], at: usize) -> bool {
     if before > 0 && done_first.contains(&[words[before - 1], words[before]].join(" ").as_str()) {
         return true;
     }
-    let but = words[at..].windows(2).any(|two| two[0] == "but" && ["it's", "it", "that's", "there's", "not", "i", "we", "the", "this", "only"].contains(&two[1]));
-    if !but && ["should", "can", "could"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
+    if ["should", "can", "could"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
         return true;
     }
     if words[before] == "to" && before.checked_sub(1).is_some_and(|b| (["want", "like", "need", "love", "prefer"].contains(&words[b]) && instructed_by_me(words, b)) || (words[b] == "free" && b > 0 && words[b - 1] == "feel")) {
@@ -393,9 +409,15 @@ fn ends(words: &[&str], at: usize) -> bool {
 
 /// "`verb` this" as an instruction at `at`; "grill the login code" names a part of the work.
 fn wants(words: &[&str], at: usize, topic: &Topic) -> bool {
-    let part = topic.verb == "grill" && matches!(&words[at + 1..], [the, _, code, ..] if OF_THE_WORK.contains(the) && (["code", "part", "parts", "logic"].contains(code) || CODE.contains(code)));
+    let part = topic.verb == "grill" && matches!(&words[at + 1..], [the, which, code, ..] if OF_THE_WORK.contains(the) && !SAYS_ABOUT.contains(which) && (["code", "part", "parts", "logic"].contains(code) || CODE.contains(code)));
     let joins = matches!(&words[at + 1..], ["and" | "+", other, ..] if TEAM.contains(other));
     words[at] == topic.verb && starts(words, at) && (part || joins || on_the_work(&words[at + 1..]))
+}
+
+/// "Grill this", "with grilling", "have it grilled", and in a message about `food` only what can
+/// mean nothing else.
+fn wants_grilling(words: &[&str], at: usize, food: bool) -> bool {
+    (wants(words, at, &GRILL) && (!food || alone(words, at))) || (by_way_of(words, at, &GRILL) && !(food && words[at - 1] == "with")) || to_be_grilled(words, at)
 }
 
 /// Whether the instruction at `at` is a sentence of its own ("Grill it.").
@@ -445,7 +467,7 @@ fn one_job_with(words: &[&str], from: usize, at: usize) -> bool {
 }
 
 /// Verbs that change the code as one job; the first eleven change all of what they name.
-const JOB_VERBS: [&str; 19] = [
+pub(super) const JOB_VERBS: [&str; 19] = [
     "rename", "port", "migrate", "convert", "rewrite", "refactor", "replace", "translate", "upgrade", "redesign", "rebuild", "fix", "add", "implement", "update", "move", "clean", "change", "remove",
 ];
 
@@ -554,7 +576,7 @@ fn heads_an_instruction(rest: &[&str]) -> bool {
     let object = |at: usize| match clause.get(at) {
         Some(&"all" | &"every" | &"each") => true,
         Some(w) if OF_THE_WORK.contains(w) && clause.get(at + 1).is_some_and(|how| ["remaining", "other", "failing", "open", "new", "last"].contains(how)) => clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')),
-        Some(w) if OF_THE_WORK.contains(w) => clause.get(at + 1).is_some_and(|thing| thing.ends_with('s') || (thing.parse::<u32>().is_ok() && clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')))),
+        Some(w) if OF_THE_WORK.contains(w) => clause.get(at + 1).is_some_and(|thing| (thing.ends_with('s') && !SAYS_ABOUT.contains(thing)) || (thing.parse::<u32>().is_ok() && clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')))),
         _ => false,
     };
     match clause.as_slice() {
@@ -626,6 +648,11 @@ fn refused_without(words: &[&str], at: usize) -> Option<bool> {
     let clause = words[..at].iter().rposition(|w| [",", "and", "but", "then"].contains(w)).map_or(0, |cut| cut + 1);
     let no = (clause..at).rev().find(|n| NOT.contains(&words[*n]) || ["no", "nothing", "nobody", "cannot", "can't", "cant", "won't", "shouldn't", "mustn't"].contains(&words[*n]))?;
     let head = if words[no] == "not" && no > clause && words[no - 1] == "do" { no - 1 } else { no };
+    if let ["let" | "allow", whom, ..] = &words[no + 1..at] {
+        if !WORK.contains(whom) && *whom != "anything" {
+            return Some(false);
+        }
+    }
     Some(!["skip", "avoid", "stop"].contains(&words[no]) && (head == clause || starts(words, head)))
 }
 
@@ -634,24 +661,70 @@ fn goes_on(words: &[&str], at: usize) -> bool {
     words.get(at + 1).is_none_or(|next| onward(next) || ["or", "nor", "on"].contains(next)) || on_the_work(&words[at + 1..])
 }
 
-/// "2 agents", "a separate agent", "a reviewer agent", "subagents": more than the agent that
-/// reads the message. Words about an agent product ("agent team", "multi-agent"), and about
-/// agents that are there ("2 agents are listed"), ask for none.
+/// "Use 2 agents", "split this across several agents", "a reviewer agent checks it": more than the
+/// agent that reads the message, put to this work. Agents that are part of what is built or told
+/// about ("build a coding agent", "show 2 agents per row", "rename subagent") are none.
 fn wants_agents(words: &[&str], at: usize) -> bool {
-    let told = words.get(at + 1).is_some_and(|w| ["is", "are", "was", "were", "have", "has", "don't", "doesn't", "can't", "crash", "crashes", "fail", "fails", "show", "shows", "hang", "panel", "page", "view", "list"].contains(w));
-    if told || (at > 1 && words[at - 2] == "than") {
+    let sub = ["subagent", "subagents", "sub-agent", "sub-agents"].contains(&words[at]);
+    if !sub && !["agent", "agents"].contains(&words[at]) {
         return false;
     }
-    let before = at.checked_sub(1).map(|b| words[b]);
-    let one = |w: &str| ["separate", "another", "second", "independent", "other", "extra"].contains(&w);
-    match words[at] {
-        "subagent" | "subagents" | "sub-agent" | "sub-agents" => !before.is_some_and(|b| ["the", "of", "how"].contains(&b)),
-        "agents" if before == Some("sub") => true,
-        "agents" if before == Some("use") => ends(words, at) && starts(words, at - 1),
-        "agents" => before.is_some_and(|b| COUNTS.contains(&b) || ROLES.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1)),
-        "agent" => before.is_some_and(|b| one(b) || ROLES.contains(&b)),
-        _ => false,
+    let many = |w: &&str| COUNTS.contains(w) || ROLES.contains(w) || w.parse::<u8>().is_ok_and(|n| n > 1);
+    let around = ["a", "an", "sub", "your", "some", "more", "few", "new", "one", "1"];
+    let mut from = at;
+    while from > 0 && (many(&words[from - 1]) || around.contains(&words[from - 1])) {
+        from -= 1;
     }
+    let several = words[from..at].iter().any(|w| many(w) || *w == "sub") || sub || one_to_check(words, at);
+    let Some(head) = from.checked_sub(1) else { return several && works(words, at) };
+    let to_work = put_to_work(words, at);
+    let told = || starts(words, head) || instructed_by_me(words, head) || weigh(words, at) == Said::Refused;
+    match words[head] {
+        "use" => (several || words[at] == "agents") && to_work && told(),
+        "spawn" | "launch" | "run" | "start" | "get" | "have" | "let" | "want" | "need" | "ask" | "like" => several && to_work && told(),
+        "up" | "off" => several && to_work && head > 0 && ["spin", "fire", "kick", "set", "start", "bring"].contains(&words[head - 1]) && starts(words, head - 1),
+        "using" | "spawning" | "launching" | "starting" | "running" => several && (weigh(words, at) == Said::Refused || (words[head] == "using" && (is_the_way(words, head, at) || one_job_with(words, head, at)))),
+        "with" => several && (is_the_way(words, head, at) || one_job_with(words, head, at) || (to_work && (ends_on_the_work(&words[..head]) || matches!(words[..head], [.., "do" | "run", "the", "loop"])))),
+        "until" | "till" => several && words.get(at + 1).is_some_and(|w| DOES_ITS_PART.contains(w)),
+        "across" | "between" | "among" | "over" | "by" | "to" => {
+            let shared = words[..head].iter().rposition(|w| *w == ",").map_or(&words[..head], |cut| &words[cut + 1..head]);
+            let shares = shared.iter().position(|w| ["split", "divide", "delegate", "hand", "distribute", "spread", "farm", "give", "fan"].contains(w));
+            several && to_work && shares.is_some_and(|at| shared[at + 1..].iter().all(|w| ["out", "off", "up"].contains(w)) || names_the_work(&shared[at + 1..]).is_some())
+        }
+        "of" => several && head > 0 && ["work", "loop", "team"].contains(&words[head - 1]) && to_work,
+        "no" => several && to_work && starts(words, head),
+        _ => several && words[from] != "the" && works(words, at) && starts(words, from),
+    }
+}
+
+/// "1 agent to check the final product", "an agent review it": one agent, to look at the work of
+/// the one that reads the message.
+fn one_to_check(words: &[&str], at: usize) -> bool {
+    let rest = words[at + 1..].strip_prefix(&["to"]).unwrap_or(&words[at + 1..]);
+    let counted = at > 0 && ["1", "one"].contains(&words[at - 1]);
+    matches!(rest, [check, what @ ..] if ["check", "review", "verify", "test", "audit", "grill"].contains(check) && (counted || names_the_work(what).is_some()))
+}
+
+/// Whether what follows the agents at `at` has them work on the job: nothing, or how, on what and
+/// what they do. "Use 2 agents per row" and "3 agents in the seed data" are about something else.
+fn put_to_work(words: &[&str], at: usize) -> bool {
+    match &words[at + 1..] {
+        [] => true,
+        ["in", next, ..] => ["parallel", "turn", "turns"].contains(next) || TEAM.contains(next),
+        ["at", next, ..] => ["once", "most", "least"].contains(next),
+        ["to" | "that" | "who", verb, ..] => VERBS.contains(verb) || VERBS_OR_NAMES.contains(verb) || JOB_VERBS.contains(verb) || DOES_ITS_PART.contains(verb),
+        [next, ..] => ["for", "on", "of", "each", "one"].contains(next) || onward(next) || DOES_ITS_PART.contains(next) || VERBS.contains(next) || VERBS_OR_NAMES.contains(next) || names_the_work(&words[at + 1..]).is_some(),
+    }
+}
+
+/// What an agent put to this work does ("a QA agent verifies the screenshots").
+const DOES_ITS_PART: [&str; 27] = [
+    "accept", "approves", "should", "must", "checks", "checking", "verify", "verifies", "reviews", "reviewing", "audits", "writes", "looks", "look", "tests", "fixes", "grills", "grill", "works", "work", "touch", "watch", "watches", "validates", "validate", "accepts", "builds",
+];
+
+/// Whether the agents at `at`, which a clause starts with, are told what to do.
+fn works(words: &[&str], at: usize) -> bool {
+    words.get(at + 1).is_none_or(|next| [",", "please", "pls", "for", "on"].contains(next) || (DOES_ITS_PART.contains(next) && *next != "tests"))
 }
 
 /// Whether the refusal at `at` only limits agents that were asked for: "no other agents", "don't
@@ -821,8 +894,8 @@ const CONDITIONS: [&str; 20] = ["if", "when", "whenever", "while", "once", "unle
 const OF_THE_JOB: [&str; 12] = ["you", "you're", "possible", "needed", "necessary", "general", "short", "addition", "case", "thought", "reasons", "interest"];
 
 /// Before a "no", these make it part of what is told ("when there is no grilling").
-const TELLS: [&str; 27] = [
-    "is", "are", "was", "were", "has", "have", "had", "there", "there's", "with", "of", "say", "says", "show", "shows", "when", "if", "that", "see", "sees", "mention", "mentions", "mean", "means", "handle", "for", "got",
+const TELLS: [&str; 30] = [
+    "starts", "spawns", "gets", "is", "are", "was", "were", "has", "have", "had", "there", "there's", "with", "of", "say", "says", "show", "shows", "when", "if", "that", "see", "sees", "mention", "mentions", "mean", "means", "handle", "for", "got",
 ];
 
 #[cfg(test)]
@@ -1344,6 +1417,89 @@ mod tests {
         let few = |at: usize| if at.is_multiple_of(40) { endings } else { &endings[..3] };
         let every = openings.iter().enumerate().flat_map(|(at, start)| said.iter().flat_map(move |(words, read)| few(at).iter().map(move |end| (format!("{start}{words}{end}"), read))));
         every.filter(|(message, read)| read(&TeamAsk::read(message)) != Some(expected)).map(|(message, _)| message).collect()
+    }
+
+    /// The three ways to work and grilling, as an instruction, as what is used, and how each is read.
+    const WAYS: [(&str, &str, Read); 4] = [
+        ("grill this", "grilling", |a| a.grill),
+        ("swarm this", "a swarm", |a| a.swarm),
+        ("orchestrate this", "orchestration", |a| a.orchestrate),
+        ("use 2 agents", "subagents", |a| a.agents),
+    ];
+
+    /// What each of `frames` comes to around every way to work ("{do}" is the instruction, "{it}"
+    /// what is used), after some jobs, where that is not `expected`.
+    fn framed(frames: &[&str], expected: Option<bool>) -> Vec<String> {
+        let said = frames.iter().flat_map(|frame| WAYS.iter().map(move |(act, it, read)| (frame.replace("{do}", act).replace("{it}", it), *read)));
+        let after = ["", "Fix the login. ", "Rename usr to user in all the handlers, ", "Port the queue to rust. This is small: "];
+        said.flat_map(|(words, read)| after.iter().map(move |start| (format!("{start}{words}"), read))).filter(|(message, read)| read(&TeamAsk::read(message)) != expected).map(|(message, _)| message).collect()
+    }
+
+    #[test]
+    fn a_request_its_clause_says_no_to_is_a_refusal() {
+        let wrong = framed(
+            &[
+                "I don't think we should {do}", "I don't think you should {do}", "I do not think we should {do}", "I don't think we should use {it}", "I don't want you to {do}", "you don't have to use {it}", "please don't use {it}", "never use {it}", "quit using {it}", "stop using {it}", "avoid using {it}",
+                "do it yourself instead of using {it}", "just do it directly rather than using {it}", "there's no point using {it}", "it's not worth using {it}", "do it without using {it}", "don't do this using {it}", "don't do this with {it}",
+            ],
+            Some(false),
+        );
+        assert!(wrong.is_empty(), "{} not refused:\n{}", wrong.len(), wrong.join("\n"));
+        for (message, read) in [
+            ("don't do this as a swarm", WAYS[1].2), ("Please don't do this in a swarm", WAYS[1].2), ("don't do this in swarm mode", WAYS[1].2), ("don't port the handlers with a swarm", WAYS[1].2),
+            ("Rename usr to user without spawning subagents", WAYS[3].2), ("Don't delegate to subagents", WAYS[3].2), ("don't split this across multiple agents", WAYS[3].2), ("don't let subagents touch this", WAYS[3].2),
+            ("no reviewer agent", WAYS[3].2), ("I don't need a reviewer agent for this", WAYS[3].2),
+        ] {
+            assert_eq!(read(&TeamAsk::read(message)), Some(false), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_put_off_doubted_or_taken_back_asks_for_nothing() {
+        let wrong = framed(
+            &[
+                "I'm not sure we should {do}", "do you think we should {do}?", "I wonder whether we should {do}", "we can {do} later", "we should {do} tomorrow, not now", "we could {do} next time", "merge it first, we can {do} after",
+                "we could {do}, but let's not", "we could {do} but I'd rather ship now", "you could {do}, but let's keep it simple", "we should {do}, but one model is fine", "I thought about using {it}, but one model is fine",
+                "{do}? No, just ship it", "we could {do}. But let's not.", "we tried it with {it} and it was slow", "is it worth using {it} for this?", "would {it} help here?", "last time we used {it} and it broke",
+            ],
+            None,
+        );
+        assert!(wrong.is_empty(), "{} read as asked or refused:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_way_to_work_that_hangs_on_the_job_is_left_to_jev() {
+        for other in ["use a swarm if it's more than 20 files", "only use a swarm if it gets big", "if this gets big, use a swarm", "you could orchestrate this if it's worth it", "use 2 agents if the change is large"] {
+            assert_eq!(TeamAsk::read(other), TeamAsk::default(), "{other:?}");
+        }
+        for (yes, read) in [("use a swarm if possible", WAYS[1].2), ("if you can, use 2 agents", WAYS[3].2), ("grill it if risky", WAYS[0].2), ("grill this now and we can polish it later", WAYS[0].2)] {
+            assert_eq!(read(&TeamAsk::read(yes)), Some(true), "{yes:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_with_a_no_about_something_else_still_counts() {
+        let wrong = framed(
+            &["{do}, but keep it small", "it's not urgent, {do}", "don't touch the docs, and {do}", "don't forget to {do}", "I think we should {do}", "we should {do} but keep it cheap", "if you don't mind, {do}", "don't stop until it's done, and {do}"],
+            Some(true),
+        );
+        assert!(wrong.is_empty(), "{} lost:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn agents_that_are_built_or_told_about_ask_for_none() {
+        for other in [
+            "Build a coding agent with langchain", "Show 2 agents per row on the team page", "The reviewer agent in our app returns 500", "Support multiple agents per call queue", "Add 3 agents to the seed data", "Use 3 agents in the demo data",
+            "Update the pricing page: Pro includes 5 agents", "Rename subagent to worker", "Add support for subagents to the SDK wrapper", "Create two agents in the CRM fixture", "We need multiple agents per tenant", "Bug: swarm this starts no workers",
+        ] {
+            assert_eq!(TeamAsk::read(other), TeamAsk::default(), "{other:?}");
+        }
+        for (told, read) in [("grill this doesn't work", WAYS[0].2), ("make sure swarm this works in plan mode", WAYS[1].2), ("Don't let users merge without grilling", WAYS[0].2)] {
+            assert_eq!(read(&TeamAsk::read(told)), None, "{told:?}");
+        }
+        for yes in ["have 2 agents work on this", "split this between 3 agents", "Port the handlers and split the work across several agents", "use 3 subagents to port the handlers", "I want a reviewer agent to check it", "need 1 agent to check the final product quality. do the loop.", "do the loop with 2 agents, one checks the other", "loop until a separate agent accepts the final quality", "do it with 2 agents, one checks the other"] {
+            assert_eq!(TeamAsk::read(yes).agents, Some(true), "{yes:?}");
+        }
     }
 
     #[test]
