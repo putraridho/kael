@@ -139,7 +139,7 @@ pub(super) fn carry_out(
                     None => app.plan_panel.change(app.conversation.as_deref(), &change),
                 };
                 match done {
-                    Ok(plan) => app.plan_panel.changed(plan),
+                    Ok(plan) => app.plan_panel.changed(app.conversation.as_deref(), plan),
                     Err(why) => app.notice = Some((why, std::time::Instant::now())),
                 }
             }

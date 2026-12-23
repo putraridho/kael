@@ -95,8 +95,10 @@ impl PlanPanel {
         plan.map_err(|e| format!("the plan could not be saved: {e}"))
     }
 
-    /// The person's own change is done: a step they added is selected.
-    pub fn changed(&mut self, plan: WorkPlan) {
+    /// The person's own change to the plan of `conversation` is done: a step they added is
+    /// selected. A first step may have started the conversation.
+    pub fn changed(&mut self, conversation: Option<&str>, plan: WorkPlan) {
+        self.of = conversation.map(String::from);
         let added = plan.steps.iter().find(|s| self.plan.step(s.id).is_none()).map(|s| s.id);
         self.is_now(plan);
         if self.selected.is_some() {

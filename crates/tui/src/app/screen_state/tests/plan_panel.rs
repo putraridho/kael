@@ -7,7 +7,7 @@ struct Nowhere;
 
 impl kael_session::application::ports::PlanStore for Nowhere {
     fn load(&self, _conversation: &str) -> std::io::Result<Option<WorkPlan>> {
-        Ok(None)
+        Err(std::io::Error::other("busy"))
     }
     fn change(&self, _conversation: &str, edit: &mut dyn FnMut(&mut WorkPlan)) -> std::io::Result<WorkPlan> {
         let mut plan = WorkPlan::default();
@@ -44,7 +44,8 @@ fn done(a: &mut App, actions: &[Action]) -> Option<PersonChange> {
     let Some(Action::Plan(change)) = actions.first() else { return None };
     let mut plan = a.plan_panel.plan.clone();
     plan.change_by_person(change).unwrap();
-    a.plan_panel.changed(plan);
+    a.plan_panel.changed(Some("170-1"), plan);
+    a.plan_panel.read(Some("170-1"));
     Some(change.clone())
 }
 
