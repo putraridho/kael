@@ -120,6 +120,9 @@ const NARROW: f32 = 1100.0;
 /// would show too little of itself.
 pub const LEAST: (f32, f32) = (640.0, 600.0);
 
+/// What the turn that sums up the chat shows as its message.
+pub(crate) const COMPACTS: &str = "Compact the chat";
+
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
     "The file picker couldn't open. You can drag files onto the window or paste them instead.";
@@ -1064,7 +1067,7 @@ impl Workspace {
             self.notice = Some("Nothing to compact yet.".into());
             return;
         }
-        self.run_canned("Compact the chat", Command::Compact, cx);
+        self.run_canned(COMPACTS, Command::Compact, cx);
     }
 
     fn run_canned(&mut self, label: &str, command: Command, cx: &mut Context<Self>) {

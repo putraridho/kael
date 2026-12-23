@@ -174,6 +174,8 @@ pub(crate) struct Chats {
     /// Those of each saved chat.
     pub(crate) choices: Choices,
     opening: Option<Opening>,
+    /// The copy of a chat asked for last, until it is open.
+    pub(crate) forking: Option<crate::forks::Forking>,
     /// Counts up for each new chat and each time one leaves the screen.
     count: u64,
 }
@@ -191,6 +193,7 @@ impl Chats {
             keeps: 0,
             choices: Choices::usual(),
             opening: None,
+            forking: None,
             count: 0,
         }
     }
@@ -475,8 +478,9 @@ impl Workspace {
     ) {
         match found {
             Some((opened, choices)) => {
-                self.open_chat(folder, Some((key, opened, choices)), cx);
+                self.open_chat(folder, Some((key.clone(), opened, choices)), cx);
                 self.centre = Centre::Conversation;
+                self.fork_opened(&key);
                 if let Some(goal) = goal {
                     self.seek(goal, cx);
                 }

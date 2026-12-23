@@ -73,6 +73,7 @@ impl Workspace {
             Action::PullRequest => self.ask_canned(Canned::PullRequest, cx),
             Action::Copy => self.copy_last_answer(cx),
             Action::Export => self.export(cx),
+            Action::Fork => self.fork_here(cx),
             Action::Rename if arg.is_empty() => self.start_rename(window, cx),
             Action::Rename => self.rename(arg, cx),
             Action::New => {

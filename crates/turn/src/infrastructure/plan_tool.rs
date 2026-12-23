@@ -39,12 +39,14 @@ fn switched_off() -> bool {
     env_choice(envfile::lookup("JEV_PLAN_LIST").as_deref()) == Some(false)
 }
 
+/// The plans of the conversations saved in `state_dir`; `None` when `JEV_PLAN_LIST` is off.
+pub fn saved_plans(state_dir: &Path) -> Option<DbPlans> {
+    (!switched_off()).then(|| DbPlans::new(state_dir.to_path_buf()))
+}
+
 /// The plan of a saved `conversation`, when it has one with a step.
 pub fn saved_plan(state_dir: &Path, conversation: &str) -> Option<WorkPlan> {
-    if switched_off() {
-        return None;
-    }
-    let plan = DbPlans::new(state_dir.to_path_buf()).load(conversation).ok()??;
+    let plan = saved_plans(state_dir)?.load(conversation).ok()??;
     (!plan.is_empty()).then_some(plan)
 }
 

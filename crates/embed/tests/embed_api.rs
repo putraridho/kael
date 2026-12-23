@@ -28,6 +28,8 @@ fn the_session_marks_and_workspace_exports_keep_their_signatures() {
     let _: fn(&kael_embed::Sought, &str) -> Vec<std::ops::Range<usize>> = kael_embed::Sought::marks;
     let _: fn(&[PathBuf]) -> Result<usize, String> = kael_embed::delete_chats;
     let _: fn(&std::path::Path, &str) -> Result<(), String> = kael_embed::rename_chat;
+    let _: fn(&std::path::Path, kael_embed::ForkEnd) -> Result<kael_embed::SavedChat, String> = kael_embed::fork_chat;
+    let _ = kael_embed::ForkEnd { until_ms: Some(1), one_runs: false };
     let _: fn(&std::path::Path) -> Option<kael_embed::SavedConversation> = kael_embed::saved_conversation;
     let _ = |c: kael_embed::SavedConversation| -> (String, PathBuf, Vec<kael_embed::SavedTurn>, usize) { (c.title, c.project, c.turns, c.context_tokens) };
     let _: fn(&std::path::Path, kael_embed::Reach) -> Option<kael_embed::NewestTurns> = kael_embed::newest_turns;

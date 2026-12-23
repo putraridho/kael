@@ -1,4 +1,4 @@
-//! The session's own actions, behind the "…" beside its title: rename, pin, tag, compact,
+//! The session's own actions, behind the "…" beside its title: rename, pin, tag, fork, compact,
 //! reasoning, change checks, copy, save as Markdown, open in the terminal and archive. Pin, tag
 //! and archive are the same marks the terminal's `/sessions` sets; reasoning and checks are its
 //! `/thinking` and `/verify`.
@@ -163,7 +163,11 @@ impl Workspace {
         let mut tag = MenuRow::new("session-tag", "Add a tag")
             .lead(lead(Icon::Tag))
             .off(!saved);
+        let mut fork = MenuRow::new("session-fork", "Fork")
+            .lead(lead(Icon::Branch))
+            .off(!saved);
         if !saved {
+            fork = fork.hint("After the first turn");
             tag = tag.hint("After the first turn");
             pin = pin.hint("After the first turn");
             archive = archive.hint("After the first turn");
@@ -206,6 +210,17 @@ impl Workspace {
                     })),
             )
             .child(divider())
+            .child(
+                fork.render(t)
+                    .tooltip(crate::tooltip::text(
+                        "Goes on in a copy. This chat and your files stay as they are.",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.fork_here(cx);
+                        cx.notify();
+                    })),
+            )
             .child(self.compact_row(t, cx))
             .child(
                 MenuRow::new("session-reasoning", "Open the model's reasoning")
