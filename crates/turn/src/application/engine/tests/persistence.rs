@@ -214,17 +214,16 @@ async fn the_resume_list_leaves_out_other_folders_and_missing_files_fail_cleanly
 }
 
 #[tokio::test]
-async fn only_the_newest_sessions_of_a_project_are_kept() {
+async fn saving_never_deletes_an_older_session() {
     let (repo, state) = (Repo::new("persist-cap", false), StateDir::new("persist-cap"));
     let mut files = Vec::new();
-    for i in 0..(session_file::SAVED_KEEP as u64 + 2) {
+    for i in 0..203 {
         let r = session_of(&repo, &state, &["hello"], NOW + i * 1000).await;
         files.push(r.engine.session_path().unwrap().to_path_buf());
     }
     let kept = session_file::session_files(&state.0, &repo.0);
-    assert_eq!(kept.len(), session_file::SAVED_KEEP);
-    assert!(!kept.contains(&files[0]) && !kept.contains(&files[1]), "the oldest went");
-    assert!(files[2..].iter().all(|f| kept.contains(f)));
+    assert_eq!(kept.len(), files.len());
+    assert!(files.iter().all(|f| kept.contains(f)));
 }
 
 /// A session as an older version wrote it to disk, for `turns` prompts.

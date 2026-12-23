@@ -24,10 +24,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// How many saved sessions are kept per project; the oldest go on save. High enough that
-/// the history (the desktop's sessions list, `/sessions`) keeps everything in practice.
-pub const SAVED_KEEP: usize = 200;
-
 pub fn project_hash(project_dir: &Path) -> String {
     format!("{:016x}", fnv1a(project_key(project_dir).as_bytes()))
 }
@@ -131,6 +127,13 @@ pub fn list_sessions(state_dir: &Path, project_dir: &Path, _now_ms: u64, current
     found
 }
 
+/// The title of the session [`list_sessions`] would show first and when it was last saved,
+/// without reading any session.
+pub fn first_listed(state_dir: &Path, project_dir: &Path, current: Option<&Path>) -> Option<(String, u64)> {
+    let first = session_db::open(state_dir).and_then(|db| session_db::first_of_project(&db, &project_key(project_dir), current));
+    first.ok().flatten().map(|s| (s.title, s.saved_ms))
+}
+
 /// Load one session of the project, as chosen from [`list_sessions`]. One that is not for
 /// `project_dir` is [`ResumeError::NotFound`].
 pub fn load_path(project_dir: &Path, path: &Path) -> Result<SavedSession, ResumeError> {
@@ -192,20 +195,6 @@ pub fn summary(state_dir: &Path, key: &Path) -> Option<session_db::Summary> {
     session_db::open(state_dir).and_then(|db| session_db::summary(&db, key)).ok().flatten()
 }
 
-/// Keep at most [`SAVED_KEEP`] sessions of the project: delete the oldest, never `current`.
-pub fn prune(state_dir: &Path, project_dir: &Path, current: &Path) {
-    let marks = super::session_meta::load(state_dir);
-    let Ok(mut db) = session_db::open(state_dir) else { return };
-    let keys: Vec<PathBuf> = session_db::keys_of_project(&db, &project_key(project_dir))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|k| !marks.is_pinned(k))
-        .collect();
-    let surplus = keys.len().saturating_sub(SAVED_KEEP);
-    let oldest: Vec<PathBuf> = keys.into_iter().rev().filter(|k| k.as_path() != current).take(surplus).collect();
-    let _ = session_db::delete_many(&mut db, &oldest);
-}
-
 /// What there is to resume for `project_dir` in `state_dir` (its most recent session), if
 /// anything usable.
 pub fn saved_session_info_in(state_dir: &Path, project_dir: &Path, now_ms: u64) -> Option<SessionInfo> {
@@ -246,6 +235,9 @@ impl SessionStore for DbSessions {
     fn list_sessions(&self, state_dir: &Path, project_dir: &Path, now_ms: u64, current: Option<&Path>) -> Vec<SessionEntry> {
         list_sessions(state_dir, project_dir, now_ms, current)
     }
+    fn first_listed(&self, state_dir: &Path, project_dir: &Path, current: Option<&Path>) -> Option<(String, u64)> {
+        first_listed(state_dir, project_dir, current)
+    }
     fn load_path(&self, project_dir: &Path, path: &Path) -> Result<SavedSession, ResumeError> {
         load_path(project_dir, path)
     }
@@ -257,9 +249,6 @@ impl SessionStore for DbSessions {
     }
     fn delete_session(&self, state_dir: &Path, key: &Path) -> bool {
         delete(state_dir, key)
-    }
-    fn prune(&self, state_dir: &Path, project_dir: &Path, current: &Path) {
-        prune(state_dir, project_dir, current);
     }
     fn load_marks(&self, state_dir: &Path) -> MetaStore {
         super::session_meta::load(state_dir)
@@ -422,20 +411,32 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_sessions_are_kept_and_the_current_one_never_goes() {
-        let (state, project) = (TempState::new("prune-state"), TempState::new("prune-proj"));
-        let total = SAVED_KEEP + 3;
-        let keys: Vec<PathBuf> = (0..total).map(|i| store(&state.0, &project.0, &saved_for(&project.0, NOW - (total as u64 + 10 - i as u64) * 1000))).collect();
-        prune(&state.0, &project.0, &keys[total - 1]);
-        let left = session_files(&state.0, &project.0);
-        assert_eq!(left.len(), SAVED_KEEP);
-        assert!(keys[..3].iter().all(|k| !left.contains(k)), "the three oldest are gone");
-        let oldest = store(&state.0, &project.0, &saved_for(&project.0, NOW - 10_000_000));
-        prune(&state.0, &project.0, &oldest);
-        let left = session_files(&state.0, &project.0);
-        assert!(left.contains(&oldest));
-        assert_eq!(left.len(), SAVED_KEEP);
-        assert!(!left.contains(&keys[3]), "the next oldest went instead");
+    fn the_first_listed_session_is_the_first_of_the_list() {
+        let (state, project) = (TempState::new("first-state"), TempState::new("first-proj"));
+        let first = |current: Option<&Path>| {
+            let shown = first_listed(&state.0, &project.0, current);
+            let listed = list_sessions(&state.0, &project.0, NOW, current).into_iter().next();
+            assert_eq!(shown, listed.map(|e| (e.title, e.info.last_used_ms)));
+            shown.map(|(_, saved_ms)| saved_ms)
+        };
+        assert_eq!(first(None), None);
+        let keys: Vec<PathBuf> = (1..=4).map(|n| store(&state.0, &project.0, &saved_for(&project.0, NOW + n))).collect();
+        let other = TempState::new("first-other");
+        store(&state.0, &other.0, &saved_for(&other.0, NOW + 9));
+        let mut empty = saved_for(&project.0, NOW + 10);
+        empty.sessions = Sessions::new();
+        store(&state.0, &project.0, &empty);
+        assert_eq!(first(None), Some(NOW + 4));
+        assert_eq!(first(Some(&keys[3])), Some(NOW + 3), "not the one that is running");
+        let mark = |key: &Path, change: fn(&mut crate::domain::session_meta::Meta)| {
+            let mut marks = super::super::session_meta::load(&state.0);
+            marks.update(key, change);
+            super::super::session_meta::save(&state.0, &marks).unwrap();
+        };
+        mark(&keys[3], |m| m.archived = true);
+        assert_eq!(first(None), Some(NOW + 3), "nor an archived one");
+        mark(&keys[0], |m| m.pinned = true);
+        assert_eq!(first(None), Some(NOW + 1), "a pinned one leads the list");
     }
 
     #[test]
