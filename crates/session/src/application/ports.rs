@@ -57,11 +57,26 @@ pub trait SessionStore: Send + Sync {
     fn change_marks(&self, state_dir: &Path, sessions: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()>;
 }
 
-/// Where the plans of conversations are kept, each under its conversation's key.
+/// Where the plans of conversations are kept, each under its conversation's key. A store that does
+/// not remember how turns found the plan leaves the last three out.
 pub trait PlanStore: Send + Sync {
     /// The plan of `conversation`; `None` when it never had one.
     fn load(&self, conversation: &str) -> std::io::Result<Option<WorkPlan>>;
     /// Change the plan with `edit`, which sees every change made before it and which no other
     /// program's change cuts through. Returns the plan as it is then.
     fn change(&self, conversation: &str, edit: &mut dyn FnMut(&mut WorkPlan)) -> std::io::Result<WorkPlan>;
+    /// A turn asked at `asked_ms` begins: remember the plan as it is now.
+    fn note_turn(&self, _conversation: &str, _asked_ms: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// The plan as the turn asked at `asked_ms` found it; `None` when there was none, or when that
+    /// turn is older than what is remembered.
+    fn at_turn(&self, _conversation: &str, _asked_ms: u64) -> std::io::Result<Option<WorkPlan>> {
+        Ok(None)
+    }
+    /// `copy` goes on from `conversation`, whose turns it has up to the one asked at `last_ms`: it
+    /// remembers the same of those.
+    fn copy_turns(&self, _conversation: &str, _copy: &str, _last_ms: u64) -> std::io::Result<()> {
+        Ok(())
+    }
 }
