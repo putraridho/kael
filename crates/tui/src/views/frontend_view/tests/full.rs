@@ -827,3 +827,20 @@ fn context_says_when_the_conversation_compacts_itself() {
     assert_eq!(line(85, None, false), "/compact to make room", "with it off, /compact is the way");
     assert_eq!(line(60, None, false), "");
 }
+
+#[test]
+fn background_processes_show_in_the_panel_and_footer() {
+    let mut a = app();
+    let now = Instant::now();
+    a.on_front(crate::console::front::FrontMsg::BackgroundGroup { pgid: 4242, command: "bash /tmp/review-loop/loop.sh".into() });
+    a.on_front(crate::console::front::FrontMsg::BackgroundGroup { pgid: 4242, command: "sleep 30".into() });
+    let (frame, _) = render_full(&a, 140, 34, now, OFF);
+    let text = frame.rows.join("\n");
+    assert!(text.contains("BACKGROUND ─") && text.contains("● bash loop.sh"), "the panel names what is running: {text}");
+    assert!(!text.contains("sleep 30"), "a group is listed once: {text}");
+    assert!(text.contains("● 1 background job running"), "the footer counts it: {text}");
+    assert!(a.needs_ticks(), "the screen keeps ticking so the row goes when the job ends");
+    a.background_pgids.clear();
+    let text = render_full(&a, 140, 34, now, OFF).0.rows.join("\n");
+    assert!(!text.contains("BACKGROUND ─") && !text.contains("background job"), "nothing shows once it ended: {text}");
+}

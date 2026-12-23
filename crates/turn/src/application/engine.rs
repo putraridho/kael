@@ -156,6 +156,8 @@ pub struct Engine {
     /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):
     /// the notes that go in front of them (a `/compact` summary) ask for none.
     swarm_asked: Option<bool>,
+    /// The same for more than one agent ([`kael_orchestration::domain::orchestration_gate::wants_team`]).
+    team_asked: Option<bool>,
     /// Reads the pieces that workers still have, for the model that takes the turn or takes it over.
     open_work: Option<OpenWorkReader>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).

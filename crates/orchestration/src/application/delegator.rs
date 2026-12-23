@@ -14,9 +14,9 @@
 //! 3. maps Jev's judgment of the brief (its task type, via the catalog's chains) to the
 //!    first model that passes.
 //!
-//! A worktree starts from `HEAD`, so the planner's UNCOMMITTED edits are invisible to
-//! workers: the tool description tells the planner to commit what a worker needs or put
-//! it in the brief.
+//! A worktree starts from a commit of the main tree as it is when the piece is delegated
+//! (uncommitted edits and untracked files included), so a worker sees the work in progress,
+//! and its diff, taken against that commit, holds only its own changes.
 //!
 //! Layout: [`pick_worker`] and the text helpers are pure; [`Worktrees`] is the only git
 //! door ([`GitWorktrees`] real, tests fake it); [`Delegator`] sequences judge, pick,

@@ -44,6 +44,11 @@ impl App {
                     None => self.sub_agents.push(chip),
                 }
             }
+            FrontMsg::BackgroundGroup { pgid, command } => {
+                if !self.background_pgids.iter().any(|b| b.pgid == pgid) {
+                    self.background_pgids.push(BackgroundProc { pgid, command, since: Instant::now() });
+                }
+            }
             FrontMsg::Activity(text) => {
                 if let Some(w) = self.working.as_mut() {
                     w.activity = Some(text);

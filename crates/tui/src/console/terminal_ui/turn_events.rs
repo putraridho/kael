@@ -124,6 +124,11 @@ impl Inner {
                     front.send(FrontMsg::SubAgent(crate::app::screen_state::SubAgentChip::from_step(step)));
                 }
             }
+            Event::BackgroundGroup { pgid, command } => {
+                if let Some(front) = &self.front {
+                    front.send(FrontMsg::BackgroundGroup { pgid: *pgid, command: command.clone() });
+                }
+            }
             _ => {}
         }
     }

@@ -97,7 +97,13 @@ pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> String {
     let keys = keys.as_slice();
     let needing = super::side_panel::needing(app);
     let waiting = if needing > 0 && app.fullscreen { format!("   {}", lk.decide(&format!("⚑ {needing} need you"))) } else { String::new() };
-    let left = format!("{word}{waiting}   {}", lk.faint(&doing(app, w, shell)));
+    let bg = app.background_pgids.len();
+    let bg_note = match bg {
+        0 => String::new(),
+        1 => format!("   {}", lk.decide("● 1 background job running")),
+        n => format!("   {}", lk.decide(&format!("● {n} background jobs running"))),
+    };
+    let left = format!("{word}{waiting}{bg_note}   {}", lk.faint(&doing(app, w, shell)));
     let left_w = display_width(&left);
     let right = th.keys(keys, w.saturating_sub(left_w.min(display_width(&word) + 16) + 3));
     spread(&left, &right, w)

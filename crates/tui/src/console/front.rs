@@ -61,6 +61,8 @@ pub enum FrontMsg {
     /// upserted by agent id into the sub-agents rows above the box, apart from jev's own tracked
     /// workers.
     SubAgent(crate::app::screen_state::SubAgentChip),
+    /// A turn's CLI left process group `pgid` running, started by `command`.
+    BackgroundGroup { pgid: u32, command: String },
     /// What the model is doing right now (the last tool call, "stopping...").
     Activity(String),
     /// A tool call waits for the person.

@@ -131,6 +131,12 @@ fn mod_rows(app: &App, lines: &[crate::app::panel_mod::ink::InkLine], now: Insta
         rows.extend(needs);
         rows.push(String::new());
     }
+    let mut bg = background(app, now, pw, lk);
+    if !bg.is_empty() {
+        super::arrive::section(app, "background", &mut bg, pw, now, lk);
+        rows.extend(bg);
+        rows.push(String::new());
+    }
     rows.extend(lines.iter().map(|l| crate::app::panel_mod::ink::paint(l, pw, lk)));
     if rows.len() > height {
         rows.truncate(height.saturating_sub(1));
@@ -160,6 +166,12 @@ fn built_in_rows(app: &App, now: Instant, height: usize, pw: usize, lk: &Look) -
     if !needs.is_empty() {
         super::arrive::section(app, "needs you", &mut needs, pw, now, lk);
         rows.extend(needs);
+        rows.push(String::new());
+    }
+    let mut bg = background(app, now, pw, lk);
+    if !bg.is_empty() {
+        super::arrive::section(app, "background", &mut bg, pw, now, lk);
+        rows.extend(bg);
         rows.push(String::new());
     }
     let budget = height.saturating_sub(rows.len() + below.len());
@@ -222,6 +234,33 @@ fn needs_you(app: &App, pw: usize, budget: usize, lk: &Look) -> Vec<String> {
         }
     }
     last
+}
+
+/// BACKGROUND: what turns in this session left running, one row per process group with its
+/// command and how long ago its turn ended, until it exits.
+fn background(app: &App, now: Instant, pw: usize, lk: &Look) -> Vec<String> {
+    if app.background_pgids.is_empty() {
+        return Vec::new();
+    }
+    let count = app.background_pgids.len();
+    let mut rows = vec![titled(&lk.decide(&caps("background")), &lk.faint(&count.to_string()), Line::SECTION, pw, lk)];
+    for proc in app.background_pgids.iter().take(NEEDS_ROWS) {
+        let age = working_time(now.saturating_duration_since(proc.since));
+        let room = pw.saturating_sub(display_width(&age) + 3);
+        let command = if proc.command.is_empty() { format!("process group {}", proc.pgid) } else { short_command(&proc.command) };
+        let left = format!("{} {}", lk.decide("●"), lk.ink(&truncate_to_width(&command, room)));
+        rows.push(super::layout::spread(&left, &lk.faint(&age), pw));
+    }
+    if count > NEEDS_ROWS {
+        rows.push(lk.faint(&format!("… and {} more", count - NEEDS_ROWS)));
+    }
+    rows
+}
+
+/// `command` with each path cut to its last part, so the narrow panel shows what runs (`bash
+/// loop.sh`, `node vite --port 3000`) rather than where it lives.
+fn short_command(command: &str) -> String {
+    command.split(' ').map(|word| word.trim_end_matches('/').rsplit('/').next().filter(|last| !last.is_empty()).unwrap_or(word)).collect::<Vec<_>>().join(" ")
 }
 
 /// [`needs_you`] with `listed` needs, and with what each later question runs when `details`.
@@ -740,6 +779,15 @@ fn strip(parts: &[String], w: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_command_shows_what_runs_not_where_it_lives() {
+        assert_eq!(short_command("bash /tmp/review-loop/loop.sh"), "bash loop.sh");
+        assert_eq!(short_command("/usr/local/bin/node ./node_modules/.bin/vite --port 3000"), "node vite --port 3000");
+        assert_eq!(short_command("sleep 30"), "sleep 30");
+        assert_eq!(short_command("ls dist/"), "ls dist");
+        assert_eq!(short_command("cd / && x"), "cd / && x");
+    }
 
     #[test]
     fn a_long_reason_wraps_in_the_panel_up_to_three_rows() {

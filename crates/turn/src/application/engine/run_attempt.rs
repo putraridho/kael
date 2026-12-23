@@ -105,8 +105,8 @@ impl Engine {
             match (self.write_mcp)(mcp) {
                 Ok(()) => {
                     backend.attach_mcp(mcp);
-                    if chosen.swarm {
-                        sent = format!("{}\n\n{sent}", orchestrate::SWARM_PLANNER_NOTE);
+                    if let Some(asked) = chosen.asked {
+                        sent = format!("{}\n\n{sent}", asked.note());
                     }
                 }
                 Err(e) => ui.note(&format!("[orchestrate] could not write {}: {e}; running without workers", mcp.config_path.display())),
@@ -141,7 +141,7 @@ impl Engine {
         let mut failed_tools: Vec<String> = Vec::new();
         let mut steered: Vec<String> = Vec::new();
         let mut swap: Option<backend::ModelSwap> = None;
-        let (mut background_results, mut background_noticed) = (0usize, false);
+        let (mut background_results, mut background_noticed, mut background_groups) = (0usize, false, 0usize);
         let steer_rx = if backend.steerable() { ui.steering() } else { None };
         let steer_wanted = if steer_rx.is_some() { ui.steer_wanted() } else { None };
         let mut held: Vec<Event> = Vec::new();
@@ -225,6 +225,7 @@ impl Engine {
                         }
                         Event::ToolResult { text, .. } if kael_shared::domain::background::result_reports_background(text) => background_results += 1,
                         Event::Hint(t) if t.starts_with(kael_shared::domain::background::NOTICE_PREFIX) => background_noticed = true,
+                        Event::BackgroundGroup { .. } => background_groups += 1,
                         _ => {}
                     }
                 }
@@ -292,6 +293,10 @@ impl Engine {
             for e in unshown.drain(..) {
                 ui.event(&e);
             }
+        }
+        let spawned = kael_shared::domain::background::spawned(&tools);
+        if background_groups > spawned + background_results {
+            background_results = background_groups - spawned;
         }
         let shown_live = stream && (!held.is_empty() || streamed_any);
         Attempt { chosen, tools, seen, steps, tool_errors, steered, wall_ms: started.elapsed().as_millis() as u64, result, discarded, cancelled, moved, thrashing: thrashing && !said_no, tool_denied: said_no, background_results, background_noticed, saved_rule, swap, blocked, unshown, shown_live, kept_answer: None, last_piece }

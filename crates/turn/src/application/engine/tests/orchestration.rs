@@ -151,6 +151,27 @@ async fn a_swarm_prompt_orchestrates_wide_with_delegate_mcp_even_when_orchestrat
 }
 
 #[tokio::test]
+async fn asking_for_two_agents_gets_the_delegate_tool_past_the_gate_but_not_past_orchestrate_off() {
+    let prompt = "do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.";
+    let setup = || Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let mut r = rig(&[Claude, Codex]);
+    r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup()));
+    let report = r.turn(prompt, want(TaskType::Feature)).await;
+    assert_eq!(report.status, TurnStatus::Answered);
+    let started = r.started();
+    assert!(find(started[0].provider, &started[0].model).is_some_and(|m| m.tier == catalog::Tier::Top), "{}", started[0].model);
+    assert_eq!(r.attached.lock().unwrap().len(), 1, "no gate judgment, yet the tool is attached");
+    assert!(started[0].prompt.starts_with("[team]") && started[0].prompt.contains(prompt), "{}", started[0].prompt);
+    assert!(!started[0].prompt.contains("[swarm]"));
+    assert!(r.ui.routes[0].contains("a team, as asked"), "{:?}", r.ui.routes);
+
+    let mut off = rig(&[Claude, Codex]);
+    off.engine = off.engine.with_orchestrate(false).with_orch_setup(Some(setup()));
+    off.turn(prompt, want(TaskType::Feature)).await;
+    assert!(off.attached.lock().unwrap().is_empty(), "/orchestrate off is kept for a team");
+}
+
+#[tokio::test]
 async fn a_swarm_prompt_works_on_codex_without_claude() {
     let mut r = rig(&[Codex]);
     let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };

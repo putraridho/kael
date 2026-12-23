@@ -98,6 +98,7 @@ async fn finished(task: &mut Option<JoinHandle<Done>>) -> Option<Done> {
 /// person is watching it and what it asks them. Both the idle loop and the timer call this, so
 /// whichever reads the workers also reads the view.
 fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &std::path::Path) {
+    app.background_pgids.retain(|b| kael_backend::process_group_alive(b.pgid));
     let (workers, collected) = worker_chips(state_dir, project, app.conversation.as_deref(), app.team_since_ms(), app.taken_up.as_ref());
     app.set_workers(workers, Instant::now());
     app.collected = collected;

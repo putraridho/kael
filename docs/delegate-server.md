@@ -55,7 +55,8 @@ decides whether it asks you before each tool call.
 `delegate`'s inputs:
 
 - `brief`: the whole task. The worker sees nothing else: not the planner's conversation, not
-  its uncommitted edits (an editing worker starts from the last commit).
+  its later edits (an editing worker starts from the working tree as it is when the piece is
+  delegated, uncommitted edits and new files included).
 - `files`: paths to look at first. Hints, not limits.
 - `read_only`: `true` for research and lookups. The worker runs in your folder in plan mode
   and changes nothing.

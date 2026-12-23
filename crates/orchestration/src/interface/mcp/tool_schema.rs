@@ -14,8 +14,8 @@ picks the worker's provider and model for cost and load, the same for every plan
 `effort` for harnesses that support it.\n\
 READ-ONLY pieces (read_only: true; research, finding code, explaining) run in your folder in plan mode, see your uncommitted edits, \
 change nothing and return a report.\n\
-EDITING pieces run in their own private git worktree cut from the last commit, so they do NOT see your uncommitted edits: commit what \
-a worker needs first or put it in the brief. When the worker finishes, jev runs the project's tests in its worktree. When you call \
+EDITING pieces run in their own private git worktree that starts from your working tree as it is when you delegate, uncommitted \
+edits and new files included (not files git ignores); edits you make after that are not in it. When the worker finishes, jev runs the project's tests in its worktree. When you call \
 wait and they passed and the changes apply cleanly, they are AUTO-MERGED into your working tree and you get the report and the list \
 of EVERY file changed (with +/- counts); undo(worker_id) takes them back out. Otherwise (no test command, failing tests, a conflict, \
 or review: true) you get the reason and the diffs of as many files as fit: review the diff yourself and merge only what you verified. \
