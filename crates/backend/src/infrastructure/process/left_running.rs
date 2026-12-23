@@ -301,6 +301,7 @@ mod tests {
     #[test]
     #[ignore = "only run as the job of another test"]
     fn sleeper() {
+        #[cfg(unix)]
         if std::env::var_os("SLEEPER_OWN_GROUP").is_some() {
             // SAFETY: moving this test process into a group of its own, as a detached job is.
             unsafe { libc::setpgid(0, 0) };
