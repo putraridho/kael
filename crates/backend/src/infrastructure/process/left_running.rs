@@ -298,6 +298,7 @@ mod tests {
     }
 
     /// The job [`a_marked_process_in_its_own_group_is_found_until_it_exits`] runs.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "only run as the job of another test"]
     fn sleeper() {
