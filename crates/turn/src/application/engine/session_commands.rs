@@ -91,6 +91,13 @@ impl Engine {
         Ok(())
     }
 
+    /// [`Engine::save_now`] outside a turn: takes in what another program saved into the
+    /// session first, so closing one that was only open doesn't split it in two.
+    pub fn save_between_turns(&mut self) -> std::io::Result<()> {
+        let _ = self.follow();
+        self.save_now()
+    }
+
     /// Catch up with turns another jev-code or Turnout saved into the session this one
     /// holds, so the next save builds on them instead of splitting off under a new key.
     /// Call it between turns. Returns the turns that came in, oldest first; `None` when the

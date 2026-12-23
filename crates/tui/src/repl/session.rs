@@ -19,6 +19,7 @@ mod commands;
 mod handle;
 pub use handle::sessionless;
 mod saved_session;
+mod shared_session;
 mod turn;
 mod undo;
 pub mod pager;
@@ -105,6 +106,7 @@ impl Repl {
     /// Keep scratch files (the message `/edit` composes) in the state folder.
     pub fn with_state_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.panel.name = dir.as_deref().and_then(crate::app::preferences::load_panel);
+        self.console.note_steps_in(dir.clone());
         self.state_dir = dir;
         self
     }

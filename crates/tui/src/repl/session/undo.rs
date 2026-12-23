@@ -8,6 +8,7 @@ use crate::views::status_facts as views;
 
 impl Repl {
     pub(super) async fn undo(&mut self, io: &mut Io<'_>) {
+        self.take_in_followed();
         let style = self.out_style();
         let Some(summary) = self.engine.last_changes().cloned() else {
             self.console.out(&format!("  {}", style.dim("Nothing to undo: the last turn changed no files.")));

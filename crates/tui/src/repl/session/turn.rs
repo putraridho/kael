@@ -13,6 +13,9 @@ use kael_session::domain::turn_status::TurnStatus;
 impl Repl {
     /// A message from the person: sent with the notes waiting for it, attachments said.
     pub async fn prompt(&mut self, text: &str, io: &mut Io<'_>) -> Flow {
+        if !self.catch_up(io).await {
+            return Flow::Continue;
+        }
         if let Some(flow) = self.auto_compact_first(io).await {
             return flow;
         }
@@ -47,6 +50,9 @@ impl Repl {
     /// Run `sent` as a turn and keep it in the session's log under `label`. The waiting
     /// notes are dropped once a model was started (they went with it).
     pub async fn run_recorded(&mut self, sent: &str, label: &str, io: &mut Io<'_>) -> Flow {
+        if !self.catch_up(io).await {
+            return Flow::Continue;
+        }
         self.mark_turn_started(label);
         self.plan_before = views::turns::plan_readings(&self.engine.runtime);
         let started = Instant::now();

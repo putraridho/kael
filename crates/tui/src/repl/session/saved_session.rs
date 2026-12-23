@@ -19,6 +19,7 @@ impl Repl {
             };
             return self.console.out(&format!("  {}", style.dim(&text)));
         };
+        self.take_in_followed();
         self.engine.sessions.set_name(Some(name));
         let Some(set) = self.engine.sessions.name().map(String::from) else {
             return self.console.out(&format!("  {}", style.dim("A name needs at least one word.")));

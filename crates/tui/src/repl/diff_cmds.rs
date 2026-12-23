@@ -130,6 +130,7 @@ impl Repl {
 
     /// `/rewind [turn]`: list the turns, or undo every turn from `turn` on.
     pub(super) fn rewind(&mut self, turn: Option<usize>, io: &mut Io<'_>) {
+        self.take_in_followed();
         let style = self.out_style();
         let history = self.engine.change_history();
         let width = self.console.width();

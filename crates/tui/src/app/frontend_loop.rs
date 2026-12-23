@@ -177,6 +177,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         if let Some((repl, _)) = idle.as_mut() {
             repl.engine.runtime.absorb_late();
             repl.console.flush_notices();
+            repl.announce();
             hooks = Some(repl.engine.hooks().clone());
             app.providers = provider_chips(repl);
             app.conversation = repl.engine.conversation_key();
@@ -378,9 +379,12 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         if app.mode != repl.engine.mode() {
             app.mode = repl.adopt_mode(app.mode);
         }
-        if let Err(e) = repl.engine.save_now() {
+        if let Err(e) = repl.engine.save_between_turns() {
             eprintln!("  could not save the session: {e}");
         }
+    }
+    if let Some(dir) = &state_dir {
+        kael_turn::infrastructure::presence::leave(dir);
     }
     code
 }

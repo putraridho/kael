@@ -70,6 +70,9 @@ impl Repl {
             self.console.out(&format!("  {}", style.dim("Nothing to compact yet: no turns in this session.")));
             return Flow::Continue;
         }
+        if !self.catch_up(io).await {
+            return Flow::Continue;
+        }
         let prompt = compact_prompt(focus, &self.engine.sessions);
         let end = {
             let context = self.engine.summary_context();
