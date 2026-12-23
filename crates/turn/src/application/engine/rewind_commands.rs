@@ -6,11 +6,11 @@ use kael_changes::application::undo_turn::{undo, undo_keeping};
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::undo_report::{UndoError, UndoReport};
 use kael_session::domain::session::Sessions;
-use kael_session::domain::work_plan::{StepStates, WorkPlan};
+use kael_session::domain::work_plan::StepStates;
 
 use crate::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 use crate::domain::checkpoints::Checkpoint;
-use super::plan_list::PlanWayBack;
+use super::plan_list::{PlanFromThere, PlanWayBack};
 use super::Engine;
 
 /// A checkpoint a rewind undid, and what puts its files back as the turn left them.
@@ -194,12 +194,13 @@ impl Engine {
             rewound.plan.redo(&mut plan);
             plan.for_another_conversation()
         });
-        self.fork_into(forked, name, plan)
+        let conversation = self.conversation_key();
+        self.fork_into(forked, name, PlanFromThere { plan, conversation })
     }
 
     /// Saves this conversation, then carries on in `forked` as a new session named `name`, with
     /// `plan` beside it.
-    fn fork_into(&mut self, forked: Sessions, name: Option<&str>, plan: Option<WorkPlan>) -> Result<(), RewindRefused> {
+    fn fork_into(&mut self, forked: Sessions, name: Option<&str>, plan: PlanFromThere) -> Result<(), RewindRefused> {
         self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
         self.new_session();
         self.sessions = forked;

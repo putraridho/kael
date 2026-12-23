@@ -489,7 +489,7 @@ mod tests {
         odd.set_session_id(ProviderId::Codex, "sess-2".into());
         odd.record(rec(ProviderId::Codex, "ask é ✓\ttab", &"x".repeat(SAVED_REPLY_CHARS + 10), &[], true));
         odd.record_failed(rec(ProviderId::Gemini, "again", "(no answer: login)", &["Read b.rs"], false));
-        odd.record_interrupted("stop it", ProviderId::Claude, "m2", vec![]);
+        odd.record_interrupted("stop it", ProviderId::Claude, "m2", vec![], Default::default());
         let odd = SavedSession { project: "/work/app \\ \"x\"".into(), saved_ms: NOW + 1, sessions: odd, current: None, mode: None };
 
         let empty = SavedSession { project: "/work/empty".into(), saved_ms: 0, sessions: Sessions::new(), current: None, mode: None };

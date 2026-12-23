@@ -127,7 +127,8 @@ impl Engine {
         ui.cancelled(&message);
         let Some(attempt) = attempt else { return TurnReport::ended(TurnStatus::Cancelled, message, attempts) };
         let spec = attempt.chosen.spec;
-        self.sessions.record_interrupted(prompt, spec.provider, spec.id, attempt.tools.clone());
+        let shown = self.shown(&attempt.chosen.facts.reason, attempt.seen.clone());
+        self.sessions.record_interrupted(prompt, spec.provider, spec.id, attempt.tools.clone(), shown);
         TurnReport {
             last_piece: None,
             provider: Some(spec.provider),

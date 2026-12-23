@@ -3,7 +3,7 @@
 
 use kael_approval::domain::mode::Mode;
 use kael_backend::{Backend, ProviderId};
-use kael_session::domain::turn_record::NOTES_END;
+use kael_session::domain::turn_record::{TurnRecord, NOTES_END};
 use kael_session::domain::work_plan::{PersonChange, StepState, StepStates, WorkPlan};
 
 use crate::application::plan_watch::{PlanTool, PlanWatch};
@@ -66,6 +66,9 @@ impl Engine {
             ui.plan(PlanNews::Begins(&plan.clone().unwrap_or_default()));
         }
         self.plan_starts.push((self.sessions.turns(), plan));
+        if let (Some(plans), Some(conversation), Some(asked_ms)) = (&self.plans, self.conversation_key(), self.turn_asked_ms) {
+            let _ = plans.store.note_turn(&conversation, asked_ms);
+        }
     }
 
     /// A turn that ended without an answer leaves no step being done: nobody is at it.
@@ -81,23 +84,45 @@ impl Engine {
         }
     }
 
-    /// The plan as it was before logged turn `turn`, for a conversation that goes on from there.
-    pub(super) fn plan_at(&self, turn: usize) -> Option<WorkPlan> {
-        let start = self.plan_starts.iter().find(|(t, _)| *t >= turn);
-        start.map_or_else(|| self.plan(), |(_, before)| before.clone()).map(WorkPlan::for_another_conversation)
+    /// How the turn logged at `turn`, or the next one after notes there, found the plan. `Err`
+    /// when no turn follows; a turn from before the conversation was opened here is not known.
+    fn start_of(&self, turn: usize) -> Result<(&TurnRecord, Option<&Option<WorkPlan>>), NoTurn> {
+        let (at, record) = self.sessions.log().iter().enumerate().skip(turn).find(|(_, r)| !r.is_note()).ok_or(NoTurn)?;
+        Ok((record, self.plan_starts.iter().rev().find(|(t, _)| *t <= at).map(|(_, before)| before)))
     }
 
-    /// This conversation, just begun as a copy, goes on with `plan`.
-    pub(super) fn adopt_plan(&self, plan: Option<WorkPlan>) {
-        if let (Some(plan), Some(plans), Some(conversation)) = (plan, &self.plans, self.conversation_key()) {
-            let _ = plans.store.change(&conversation, &mut |new| new.clone_from(&plan));
+    /// The plan as it was before logged turn `turn`, for a conversation that goes on from there.
+    pub(super) fn plan_at(&self, turn: usize) -> PlanFromThere {
+        let conversation = self.conversation_key();
+        let stored = |asked_ms| self.plans.as_ref()?.store.at_turn(conversation.as_ref()?, asked_ms).ok()?;
+        let plan = match self.start_of(turn) {
+            Err(NoTurn) => self.plan(),
+            Ok((_, Some(before))) => before.clone(),
+            Ok((record, None)) => Some(record.shown.asked_ms).filter(|ms| *ms > 0).and_then(stored),
+        };
+        PlanFromThere { plan: plan.map(WorkPlan::for_another_conversation), conversation }
+    }
+
+    /// This conversation, just begun as a copy, goes on with `from`.
+    pub(super) fn adopt_plan(&mut self, from: PlanFromThere) {
+        let plan = from.plan.filter(|p| !p.is_empty());
+        let copy = if plan.is_some() { Some(self.start_conversation()) } else { self.conversation_key() };
+        let last_ms = self.sessions.log().iter().map(|r| r.shown.asked_ms).max().unwrap_or(0);
+        let (Some(plans), Some(copy)) = (&self.plans, copy) else { return };
+        if let Some(plan) = plan {
+            let _ = plans.store.change(&copy, &mut |new| new.clone_from(&plan));
+        }
+        if let Some(conversation) = from.conversation {
+            let _ = plans.store.copy_turns(&conversation, &copy, last_ms);
         }
     }
 
-    /// Where the steps the plan moved since logged turn `turn` began had stood then.
+    /// Where the steps the plan moved since logged turn `turn` began had stood then. Within a turn
+    /// of several attempts it is the next one's beginning: the work of this one stays.
     pub(super) fn plan_before_turn(&self, turn: usize) -> StepStates {
-        let start = self.plan_starts.iter().find(|(t, _)| *t >= turn);
-        start.zip(self.plan()).map(|((_, before), plan)| plan.states_moved_since(before.as_ref())).unwrap_or_default()
+        let from = self.plan_starts.iter().map(|(t, _)| *t).find(|t| *t >= turn);
+        let start = self.plan_starts.iter().rev().find(|(t, _)| Some(*t) == from).map(|(_, before)| before);
+        start.zip(self.plan()).map(|(before, plan)| plan.states_moved_since(before.as_ref())).unwrap_or_default()
     }
 
     /// The work behind `states` was undone or came back: so do the steps. Returns the way back.
@@ -170,6 +195,16 @@ impl Engine {
         self.plan().filter(|_| self.lent.is_empty() && !self.copied).map(|plan| plan_words(&plan)).unwrap_or_default()
     }
 }
+
+/// The plan a copy of a conversation begins with.
+pub(super) struct PlanFromThere {
+    pub(super) plan: Option<WorkPlan>,
+    /// The conversation it is a copy of.
+    pub(super) conversation: Option<String>,
+}
+
+/// No turn is logged there or after it.
+struct NoTurn;
 
 /// What a rewind changed in the plan.
 #[derive(Default)]
