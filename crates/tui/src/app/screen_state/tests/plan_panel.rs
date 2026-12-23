@@ -3,7 +3,7 @@
 use super::*;
 use kael_session::domain::work_plan::{AgentChange, NewStep, PersonChange, StepState, WorkPlan};
 
-struct Nowhere;
+pub(super) struct Nowhere;
 
 impl kael_session::application::ports::PlanStore for Nowhere {
     fn load(&self, _conversation: &str) -> std::io::Result<Option<WorkPlan>> {

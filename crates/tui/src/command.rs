@@ -59,6 +59,9 @@ pub enum Command {
     /// `/settings uncensored [<model>|auto]`: the model uncensored turns go to, or `auto`;
     /// without one, the list to pick from.
     UncensoredModel(Option<String>),
+    /// `/settings grilling [ask|always|never]`: whether another worker grills risky work;
+    /// without one, the choices to pick from.
+    Grilling(Option<kael_turn::domain::team_choice::Grilling>),
     /// `/verify [off|auto|<command>]`: check each turn's changes; `None` shows the setting.
     Verify(Option<kael_turn::domain::verify_mode::VerifyMode>),
     /// `/thinking on|off`: print the model's whole reasoning, for this and later sessions.
@@ -364,6 +367,11 @@ pub fn parse(line: &str) -> Command {
             Some("") | None => Command::UncensoredModel(None),
             Some(model) if !model.contains(char::is_whitespace) => Command::UncensoredModel(Some(model.to_string())),
             _ => invalid("usage: /settings uncensored [<host>/<model>]"),
+        },
+        "/settings" if arg == Some("grilling") => match line[head.len()..].split_whitespace().skip(1).collect::<Vec<_>>().as_slice() {
+            [] => Command::Grilling(None),
+            [word] => kael_turn::domain::team_choice::Grilling::parse(word).map_or_else(|| invalid("usage: /settings grilling [ask | always | never]"), |g| Command::Grilling(Some(g))),
+            _ => invalid("usage: /settings grilling [ask | always | never]"),
         },
         "/extensions" | "/recipe" | "/skill" | "/hooks" | "/settings" => {
             ext::parse_command(head, rest().as_deref()).map_or(Command::Empty, |r| r.map_or_else(Command::Invalid, Command::Ext))

@@ -24,6 +24,8 @@ use kael_catalog::domain::model_table::{ModelSpec, Tier};
 use kael_judgment::domain::orchestration::Orchestration;
 use kael_judgment::domain::thresholds::CODE_ORCH_TRIGGER_P;
 
+use crate::domain::grilling::GrillMode;
+
 /// The MCP server name; the tools reach the planner as `mcp__kael__delegate` etc.
 pub const MCP_NAME: &str = "kael";
 /// The binary that serves the delegate tool (`src/bin/delegate_mcp.rs`).
@@ -124,109 +126,6 @@ impl GateSettings {
     }
 }
 
-/// Whether a prompt asks for a swarm (`"swarm this"`, `"Swarm: add X"`).
-/// Matches the standalone word `swarm` (case-insensitive); `"docker swarm"`
-/// is the container tool, not a request.
-pub fn wants_swarm(prompt: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut prev_end = 0usize;
-    let mut prev_word: Option<&str> = None;
-    let mut start: Option<usize> = None;
-    for (i, c) in prompt.char_indices() {
-        if is_word(c) {
-            if start.is_none() {
-                start = Some(i);
-            }
-        } else if let Some(s) = start.take() {
-            let word = &prompt[s..i];
-            if word.eq_ignore_ascii_case("swarm") && !is_docker_before(prompt, prev_word, prev_end, s) {
-                return true;
-            }
-            prev_word = Some(word);
-            prev_end = i;
-        }
-    }
-    if let Some(s) = start {
-        let word = &prompt[s..];
-        if word.eq_ignore_ascii_case("swarm") && !is_docker_before(prompt, prev_word, prev_end, s) {
-            return true;
-        }
-    }
-    false
-}
-
-/// What the person's own words ask of the agents, beside the gate: a swarm, or a team.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Asked {
-    /// `swarm`: fan the work out as wide as it goes.
-    Swarm,
-    /// More than one agent, or a separate one to review or check: "do it with 2 agents",
-    /// "a quality agent checks the result", "use subagents".
-    Team,
-}
-
-impl Asked {
-    /// What a prompt asks for: a swarm wins over a team.
-    pub fn of(prompt: &str) -> Option<Self> {
-        if wants_swarm(prompt) {
-            Some(Self::Swarm)
-        } else if wants_team(prompt) {
-            Some(Self::Team)
-        } else {
-            None
-        }
-    }
-
-    /// What goes in front of the planner's prompt.
-    pub fn note(self) -> &'static str {
-        match self {
-            Self::Swarm => SWARM_PLANNER_NOTE,
-            Self::Team => TEAM_PLANNER_NOTE,
-        }
-    }
-
-    /// The word for the `[route]` line: `swarm` or `team`.
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Swarm => "swarm",
-            Self::Team => "team",
-        }
-    }
-}
-
-/// Whether a prompt asks for more than one agent: a count of agents ("2 agents", "two agents",
-/// "multiple agents"), subagents, another agent ("a second agent", "a separate agent"), or an
-/// agent with a reviewing or coding role ("a quality agent", "a reviewer agent", "coder
-/// agent"). A request for a sequence of steps is still a team request here: the person asked
-/// for the agents, so the sequence veto does not hold. Words about an agent product ("agent
-/// team", "multi-agent") are left alone: a prompt about the code of one is common.
-pub fn wants_team(prompt: &str) -> bool {
-    const COUNTS: [&str; 17] = [
-        "2", "3", "4", "5", "two", "three", "four", "five", "multiple", "several", "many", "parallel", "separate", "another",
-        "second", "independent", "other",
-    ];
-    const ROLES: [&str; 17] = [
-        "quality", "qa", "review", "reviewer", "reviewing", "audit", "auditor", "auditing", "checker", "checking", "verifier",
-        "verification", "critic", "coder", "coding", "fixer", "tester",
-    ];
-    let words: Vec<String> =
-        prompt.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
-    let agent = |w: &str| matches!(w, "agent" | "agents");
-    let plural = |w: &str| w == "agents";
-    words.iter().any(|w| matches!(w.as_str(), "subagent" | "subagents" | "sub-agent" | "sub-agents"))
-        || words.windows(2).any(|pair| {
-            let (before, next) = (pair[0].as_str(), pair[1].as_str());
-            let counted = COUNTS.contains(&before) && (plural(next) || (agent(next) && matches!(before, "separate" | "another" | "second" | "independent" | "other")));
-            counted || (ROLES.contains(&before) && agent(next))
-        })
-}
-
-fn is_docker_before(prompt: &str, prev_word: Option<&str>, prev_end: usize, start: usize) -> bool {
-    prev_word.is_some_and(|w| w.eq_ignore_ascii_case("docker"))
-        && !prompt[prev_end..start].is_empty()
-        && prompt[prev_end..start].chars().all(char::is_whitespace)
-}
-
 /// Decide the planner. `normal` is the model the turn would run on anyway;
 /// `mcp_providers` are the providers that can take the delegate tool;
 /// `restricted_route` re-runs the routing with only those providers usable and returns
@@ -301,6 +200,8 @@ pub struct TeamScore {
     /// The planner is not the model the turn would have gone to (a lighter route, or a CLI
     /// that cannot take the delegate tool).
     pub planner_moved: bool,
+    /// The team is a swarm.
+    pub swarm: bool,
 }
 
 /// Why a turn was or was not given a team.
@@ -314,15 +215,30 @@ pub enum TeamVerdict {
     SingleModelRoute,
     /// `/orchestrate off` (or plan mode).
     Off,
+    /// The message asks for workers, whatever the score.
+    Asked,
+    /// The message asks for one model.
+    Refused,
     /// It should have had a team but no planner could carry the delegate tool.
     NoPlanner,
 }
 
+/// What a message itself says about having workers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Wish {
+    #[default]
+    Unsaid,
+    Team,
+    OneModel,
+}
+
 /// The [`TeamScore`] of a turn [`choose_planner`] decided as `outcome`. `None` when Jev gave no
 /// judgment (nothing to score).
-pub fn team_score(enabled: bool, judgment: Option<&Orchestration>, gate: GateSettings, normal: &ModelSpec, outcome: &Outcome) -> Option<TeamScore> {
+pub fn team_score(enabled: bool, wish: Wish, judgment: Option<&Orchestration>, gate: GateSettings, normal: &ModelSpec, outcome: &Outcome) -> Option<TeamScore> {
     let j = judgment?;
     let verdict = match outcome {
+        Outcome::Planner(_) if wish == Wish::Team => TeamVerdict::Asked,
+        Outcome::Normal if wish == Wish::OneModel => TeamVerdict::Refused,
         Outcome::Planner(_) => TeamVerdict::Team,
         Outcome::Unavailable(_) => TeamVerdict::NoPlanner,
         Outcome::Normal if !enabled => TeamVerdict::Off,
@@ -333,7 +249,7 @@ pub fn team_score(enabled: bool, judgment: Option<&Orchestration>, gate: GateSet
         },
     };
     let planner_moved = matches!(outcome, Outcome::Planner(p) if p.provider != normal.provider || p.id != normal.id);
-    Some(TeamScore { multi_part: j.multi_part_p, cutoff: gate.cutoff, verdict, planner_moved })
+    Some(TeamScore { multi_part: j.multi_part_p, cutoff: gate.cutoff, verdict, planner_moved, swarm: false })
 }
 
 fn names(providers: &[ProviderId]) -> String {
@@ -371,6 +287,8 @@ pub struct Setup {
     /// What the message asks not to use, in routing's own words (`RouteIntent::turn_avoids`):
     /// noted with the pieces, for the turn that collects them to go by.
     pub asked: Vec<String>,
+    /// Whether another worker grills what the planner's workers change.
+    pub grill: GrillMode,
 }
 
 impl Setup {
@@ -384,7 +302,7 @@ impl Setup {
             Some(path) => Some(PathBuf::from(path)).filter(|p| is_file(p)),
             None => exe.and_then(|exe| beside(exe, is_file)),
         };
-        Some(Self { bin, config_dir, gate: GateSettings::default(), call_back: false, asked: Vec::new() })
+        Some(Self { bin, config_dir, gate: GateSettings::default(), call_back: false, asked: Vec::new(), grill: GrillMode::Off })
     }
 
     /// The same, orchestrating when `gate` says.
@@ -401,6 +319,9 @@ impl Setup {
         let mut attached = attachment(bin, project, planner, avoid, conversation, &self.config_dir, pid);
         if !self.asked.is_empty() {
             attached.args.extend(["--asked".to_string(), self.asked.join(",")]);
+        }
+        if self.grill != GrillMode::Off {
+            attached.args.extend(["--grill".to_string(), self.grill.as_arg()]);
         }
         if self.call_back && conversation.is_some_and(|c| !c.is_empty()) {
             attached.args.push(CALL_BACK_FLAG.into());
@@ -445,10 +366,9 @@ pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[Stri
     McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")), quiet: None }
 }
 
-/// Put in front of the prompt of a swarm turn so the planner fans out as wide as the work
-/// allows via `delegate` with the worker mailbox (`messaging: true`) enabled.
-pub const SWARM_PLANNER_NOTE: &str = "[swarm] The user asked for a swarm: fan this out as wide as the work allows. \
-You have a `delegate` tool (MCP server `kael`) that runs each piece in a cheaper worker model, plus `send_message`, \
+/// What a swarm's planner is told in front of the prompt, after who wants the swarm: to fan out
+/// as wide as the work allows via `delegate` with the worker mailbox (`messaging: true`) enabled.
+pub const SWARM_HOW: &str = "You have a `delegate` tool (MCP server `kael`) that runs each piece in a cheaper worker model, plus `send_message`, \
 `read_messages` and `peers` for worker-to-worker and worker-to-planner coordination. Cut the work into the smallest \
 self-contained pieces you can (pieces editing the same file stay one piece) and start every independent piece in parallel \
 with `delegate` and `messaging: true`, giving each a clear `part` title and a complete, self-contained brief (a worker does \
@@ -502,14 +422,14 @@ mod tests {
     fn the_team_score_says_what_the_gate_decided() {
         let opus = models().iter().find(|m| m.tier == Tier::Top && !m.very_hard_only).unwrap();
         let gate = GateSettings { cutoff: 0.6, require_top: false };
-        let score = |enabled: bool, j: Option<&Orchestration>, o: &Outcome| team_score(enabled, j, gate, opus, o).map(|s| s.verdict);
+        let score = |enabled: bool, j: Option<&Orchestration>, o: &Outcome| team_score(enabled, Wish::Unsaid, j, gate, opus, o).map(|s| s.verdict);
         assert_eq!(score(true, Some(&parallel(0.8)), &Outcome::Planner(opus)), Some(TeamVerdict::Team));
         assert_eq!(score(true, Some(&parallel(0.8)), &Outcome::Unavailable("x".into())), Some(TeamVerdict::NoPlanner));
         assert_eq!(score(true, Some(&parallel(0.4)), &Outcome::Normal), Some(TeamVerdict::BelowCutoff));
         assert_eq!(score(true, Some(&Orchestration::new(0.9, 0.9)), &Outcome::Normal), Some(TeamVerdict::Vetoed));
         assert_eq!(score(false, Some(&parallel(0.9)), &Outcome::Normal), Some(TeamVerdict::Off));
         assert_eq!(score(true, None, &Outcome::Normal), None, "no judgment, nothing to score");
-        let s = team_score(true, Some(&parallel(0.42)), gate, opus, &Outcome::Normal).unwrap();
+        let s = team_score(true, Wish::Unsaid, Some(&parallel(0.42)), gate, opus, &Outcome::Normal).unwrap();
         assert_eq!((s.multi_part, s.cutoff, s.planner_moved), (0.42, 0.6, false));
     }
 
@@ -649,7 +569,7 @@ mod tests {
         assert_eq!(a.args[4..], ["--avoid", "codex:gpt-6.2-sol,grok:grok-4.7", "--conversation", "1765500000000-4242"]);
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some(""), Path::new("/state"), 42);
         assert_eq!(a.args.len(), 4, "an empty key is left off");
-        let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default(), call_back: false, asked: Vec::new() };
+        let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
         assert!(setup.attachment(Path::new("/repo"), opus, &[], None, 42).is_none());
         let setup = Setup { bin: Some("/bin/delegate_mcp".into()), call_back: true, ..setup };
         let last = |conversation| setup.attachment(Path::new("/repo"), opus, &[], conversation, 42).unwrap().args.pop().unwrap();
@@ -674,56 +594,16 @@ mod tests {
 
     #[test]
     fn the_planner_note_does_not_let_the_planner_pick_models() {
-        assert!(SWARM_PLANNER_NOTE.contains("cannot choose the worker's model"));
-        assert!(SWARM_PLANNER_NOTE.contains("messaging: true"));
-        assert!(SWARM_PLANNER_NOTE.contains("delegate"));
+        assert!(SWARM_HOW.contains("cannot choose the worker's model"));
+        assert!(SWARM_HOW.contains("messaging: true"));
+        assert!(SWARM_HOW.contains("delegate"));
     }
 
     #[test]
-    fn wants_swarm_matches_standalone_word_and_skips_docker_swarm() {
-        for yes in ["swarm this", "Please SWARM the migration", "add swarm.", "swarm: rename everywhere", "mega swarm it", "docker swarm, then swarm this"] {
-            assert!(wants_swarm(yes), "expected true for {yes:?}");
+    fn the_team_note_asks_for_workers_and_a_separate_check() {
+        for part in ["[team]", "never start agents yourself", "read_only", "cannot choose the worker's model"] {
+            assert!(TEAM_PLANNER_NOTE.contains(part), "{part}");
         }
-        for no in ["swarming", "my_swarm", "deploy to docker swarm", "deploy to Docker  Swarm", "add audit logging", ""] {
-            assert!(!wants_swarm(no), "expected false for {no:?}");
-        }
-    }
-
-    #[test]
-    fn wants_team_hears_a_request_for_more_than_one_agent() {
-        for yes in [
-            "need an agent to do quality check of the final product. do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.",
-            "use two agents for this",
-            "Run multiple agents on the migration",
-            "have a reviewer agent look at it after",
-            "spin up subagents for each package",
-            "then a separate agent should audit it",
-            "a QA agent verifies the screenshots",
-            "coder agent writes it, auditor agent checks it",
-        ] {
-            assert!(wants_team(yes), "expected true for {yes:?}");
-        }
-        for no in [
-            "fix the agent-team-run dock",
-            "the multi-agent orchestration page crashes",
-            "set the user agent header",
-            "this agent keeps failing",
-            "rename AgentTeam to AgentGroup",
-            "agents list is empty",
-            "",
-        ] {
-            assert!(!wants_team(no), "expected false for {no:?}");
-        }
-    }
-
-    #[test]
-    fn a_swarm_wins_over_a_team_and_each_has_its_note() {
-        assert_eq!(Asked::of("swarm it with 3 agents"), Some(Asked::Swarm));
-        assert_eq!(Asked::of("do it with 2 agents"), Some(Asked::Team));
-        assert_eq!(Asked::of("add a retry"), None);
-        assert!(Asked::Team.note().starts_with("[team]") && Asked::Team.note().contains("never start agents yourself"));
-        assert!(TEAM_PLANNER_NOTE.contains("read_only") && TEAM_PLANNER_NOTE.contains("cannot choose the worker's model"));
-        assert_eq!(Asked::Swarm.note(), SWARM_PLANNER_NOTE);
     }
 
     #[test]

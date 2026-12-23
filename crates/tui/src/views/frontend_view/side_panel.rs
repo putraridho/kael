@@ -364,7 +364,7 @@ fn why_line(reason: &str) -> Option<String> {
 /// THIS TURN: the running turn, or where the last one went, why, and what it cost.
 fn this_turn(app: &App, now: Instant, pw: usize, lk: &Look) -> Vec<String> {
     let mut rows = vec![section("this turn", "", pw, lk)];
-    if let Some(since) = app.waiting_since() {
+    if let Some(since) = app.turn_waits_since() {
         if let Some(work) = app.working.as_ref().filter(|w| w.label != "thinking") {
             rows.push(lk.ink(&who(&work.label)));
             rows.push(String::new());
@@ -482,7 +482,7 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
         let left = format!("{name}{}", pad_to_width(&truncate_to_width(role, role_w - 1), role_w));
         format!("{mark} {}{}", paint(&left), lk.secondary(time))
     };
-    let waits = app.waiting_since();
+    let waits = app.turn_waits_since();
     let (mark, time) = match (&app.working, waits) {
         (Some(w), Some(_)) => (lk.alert("?"), clock(now.duration_since(w.started).as_millis() as u64)),
         (Some(w), None) => (lk.ink("●"), clock(now.duration_since(w.started).as_millis() as u64)),

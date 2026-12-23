@@ -55,7 +55,7 @@ Kael can still use a second account if the first hits its limit. Type `/help` in
 
 - **Never stuck on a limit.** When a plan runs out, the same turn continues on the next provider, with what the first one already read. You keep one conversation.
 - **The right model for each turn.** A quick lookup goes to a fast model; a hard bug or a review goes to your strongest. Kael reads your plan meters, so it spends what you have left.
-- **Big jobs in parallel.** `/orchestrate on` lets a planner hand independent pieces to workers, each in its own git worktree, then reviews and merges their work.
+- **Big jobs in parallel.** `/orchestrate on` lets a planner hand independent pieces to workers, each in its own git worktree, then reviews and merges their work. Risky work can be grilled by another worker before it merges.
 - **Your subscriptions, not a new bill.** It drives the CLIs you have signed in. Nothing to resell, nothing to top up.
 - **Private by default.** Zero telemetry. Routing runs on your machine unless you add an optional `kael key` (secrets are masked first). See [Security](SECURITY.md).
 

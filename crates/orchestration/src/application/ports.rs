@@ -41,6 +41,9 @@ pub trait Worktrees: Send + Sync {
     /// A fresh isolated working copy at the main tree's `HEAD`, named `id`, with the project's
     /// dependencies set up for the worker.
     fn create(&self, id: &str) -> Result<Created>;
+    /// A second working copy named `id`, holding what the worker in `of` has changed so far (not
+    /// committed, new files staged), for a worker that checks it: nothing done in it reaches `of`.
+    fn copy(&self, id: &str, of: &Path) -> Result<Created>;
     /// Everything the worker changed in `path` (new files included) as one patch.
     fn diff(&self, path: &Path) -> Result<String>;
     /// Apply `patch` to the MAIN working tree. On failure the tree is left as it was.
@@ -134,6 +137,45 @@ pub trait StepBoard: Send + Sync {
     fn ended(&self, worker: &str, end: &StepEnd);
 }
 
+/// What Kael and the delegate server tell each other about grilling, per conversation: whether
+/// the person wants it, the work that ran out of rounds and what to do with it, and what each
+/// grilling came to. Kael shows the questions, so it says it is there ([`GrillDesk::attend`]);
+/// the server waits for an answer only while it is. Real:
+/// [`crate::infrastructure::grill_desk_file::DeskFiles`]. Every method is a small file or two.
+pub trait GrillDesk: Send + Sync {
+    /// Kael is there to ask the person of `conversation`, now; `asking` are the keys of the
+    /// questions whether to grill that it is putting to them.
+    fn attend(&self, conversation: &str, asking: &[&str]);
+    /// Whether Kael said so in the last few seconds.
+    fn attended(&self, conversation: &str) -> bool;
+    /// Whether it did, and is putting the question under `key` to the person.
+    fn asking(&self, conversation: &str, key: &str) -> bool;
+    /// `worker` started on work whose merge waits for the answer under `key`.
+    fn ask(&self, conversation: &str, worker: &str, key: &str);
+    /// `worker` waits for no such answer any more.
+    fn unask(&self, conversation: &str, worker: &str);
+    /// The workers of `conversation` whose work waits for an answer nobody gave yet, each with
+    /// its key.
+    fn unanswered(&self, conversation: &str) -> Vec<(String, String)>;
+    /// The person's answer to the question under `key`: grill the work, or not.
+    fn decide(&self, conversation: &str, key: &str, grill: bool);
+    fn decision(&self, conversation: &str, key: &str) -> Option<bool>;
+    /// Put `stuck` to the person, in place of an earlier one of the same worker.
+    fn put(&self, conversation: &str, stuck: &crate::domain::grilling::Stuck);
+    /// The work waiting for the person, by worker.
+    fn waiting(&self, conversation: &str) -> Vec<crate::domain::grilling::Stuck>;
+    /// What the person does with `worker`'s work.
+    fn answer(&self, conversation: &str, worker: &str, answer: crate::domain::grilling::StuckAnswer);
+    /// The person's answer for `worker`, taken: the question goes with it.
+    fn take_answer(&self, conversation: &str, worker: &str) -> Option<crate::domain::grilling::StuckAnswer>;
+    /// Take `worker`'s question away unanswered.
+    fn withdraw(&self, conversation: &str, worker: &str);
+    /// What a grilling came to, for the person to read.
+    fn tell(&self, conversation: &str, news: &str);
+    /// What was told since the last call, oldest first.
+    fn take_news(&self, conversation: &str) -> Vec<String>;
+}
+
 /// The messages between the planner and the workers of one conversation. The delegate
 /// server holds one per state directory; [`crate::infrastructure::worker_mailbox_file`]
 /// keeps it in files. Every message sent is kept in a log the planner can read.
@@ -141,6 +183,9 @@ pub trait Mailbox: Send + Sync {
     /// Keep `message` for its recipient and in the log. Refuses what
     /// [`crate::domain::worker_mailbox::check`] refuses; `known` names the workers there are.
     fn send(&self, message: &crate::domain::worker_mailbox::Envelope, known: &[String]) -> Result<(), crate::domain::worker_mailbox::Refused>;
+    /// Keep a message of a grilling: what a reviewer sends back and what the builder answers.
+    /// The rounds bound them, so the caps on what agents send each other do not count them.
+    fn post(&self, message: &crate::domain::worker_mailbox::Envelope);
     /// What was sent `to` since the last call, oldest first.
     fn take(&self, to: &str) -> Vec<crate::domain::worker_mailbox::Envelope>;
     /// Every message sent so far, oldest first, whoever it was for.

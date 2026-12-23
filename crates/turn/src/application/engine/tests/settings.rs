@@ -287,7 +287,7 @@ async fn a_pick_during_the_collecting_turn_moves_it() {
     let repo = Repo::new("moved-collecting", true);
     let mut r = super::orchestration::orchestrating(ready_in(&repo.0, &[Claude, Codex]));
     r.script(Claude, HANGS_ONCE);
-    r.engine.call_planner_back("claude:claude-opus-5-5", &[]);
+    r.engine.call_planner_back("claude:claude-opus-5-5", &[], Default::default());
     let report = changed_meanwhile(&mut r, "[workers] collect them", |e| e.set_pin(Pin::Provider(Codex))).await;
     assert_eq!((report.status, report.provider), (TurnStatus::Answered, Some(Codex)), "{:?}", r.ui.notes);
 }
@@ -297,7 +297,7 @@ async fn plan_mode_ends_the_collecting_turn_for_nothing_may_merge() {
     let repo = Repo::new("plan-collecting", true);
     let mut r = super::orchestration::orchestrating(ready_in(&repo.0, &[Claude]));
     r.script(Claude, HANGS_ONCE);
-    r.engine.call_planner_back("claude:claude-opus-5-5", &[]);
+    r.engine.call_planner_back("claude:claude-opus-5-5", &[], Default::default());
     let report = changed_meanwhile(&mut r, "[workers] collect them", |e| e.set_mode(Mode::Plan)).await;
     assert_eq!((report.status, r.started().len()), (TurnStatus::Cancelled, 1), "no read-only model is asked to merge");
 }

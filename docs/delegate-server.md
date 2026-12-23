@@ -26,6 +26,7 @@ kael-delegate-mcp [--dir <project>] [--planner <provider:model>] [--avoid <provi
 | `--asked` | What the message itself asked not to use, in Kael's own words (`codex`, `only=claude`). The server only keeps it with the pieces, so that Kael's turn that collects them goes by it too. |
 | `--conversation` | The conversation the workers belong to: `/agents` and the side panel of that conversation list them, and no other does. |
 | `--call-back` | The client starts the planner's next turn itself once every worker has ended. `delegate` and `wait` then tell the planner to end its turn, and `wait` reports what ended without waiting. Only through the daemon (see [Settings](#settings)). With the daemon off, a planner with this option still reaches a daemon that holds finished work of its conversation; otherwise the option changes nothing. |
+| `--grill` | `on`: another worker looks for what is wrong with each editing worker's changes before they merge (see [Grilling](#grilling)). `ask:<key>`: only when the person says so to the question Kael asks under that key. `off` (the default): the tests alone decide. |
 
 The handshake is instant: providers are looked at on the first call that needs them. A client that takes the usual `mcpServers` entry can attach it like this:
 
@@ -121,6 +122,17 @@ that fit. Read a file it did not show with `show_diff`, `merge` what you checked
 run. In auto mode an editing worker's commands are not asked about, as long as they stay in its
 worktree: naming your own folder, editing outside the worktree and git commands that change the
 repository are still refused.
+
+## Grilling
+
+With `--grill on`, work whose tests passed does not merge yet. A second worker gets a throwaway
+copy of it and looks for what is wrong; it runs on another provider when one can serve, never on
+one that the brief, the privacy policy or the message rules out. What it finds goes back to the
+builder as a message, the builder fixes it or says why the code is right, the tests run again and
+the reviewer looks again, three times at most. Accepted work merges as usual, and `wait` reports
+what the grilling found. Work that is not accepted, or that nobody could grill, comes back to the
+planner with the reasons; in Kael's terminal the person is asked first. The messages of a grilling
+do not count toward the caps above.
 
 ## Settings
 

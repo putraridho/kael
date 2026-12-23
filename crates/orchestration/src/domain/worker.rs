@@ -8,6 +8,15 @@ use kael_catalog::domain::model_table::ModelSpec;
 
 use super::worker_part::Part;
 
+/// What a person calls a worker: `w3f2a_1b_0-2` is `w2` (every worker of one run shares the tag
+/// between them, so it is left out). Any other id is kept whole.
+pub fn short_name(id: &str) -> String {
+    match id.strip_prefix('w').and_then(|r| r.split_once('-')) {
+        Some((tag, n)) if !tag.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("w{n}"),
+        _ => id.to_string(),
+    }
+}
+
 /// A worker started by this server and not yet merged or discarded.
 #[derive(Debug, Clone)]
 pub struct Worker {

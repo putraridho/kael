@@ -12,7 +12,7 @@ use crate::domain::worker_mailbox::{check, Envelope, Refused};
 /// A mailbox in memory that keeps the real contract: it refuses what `check` refuses, hands
 /// each recipient only what is new to it, and logs everything.
 #[derive(Default)]
-struct FakeMailbox {
+pub(super) struct FakeMailbox {
     sent: Mutex<Vec<Envelope>>,
     taken: Mutex<HashMap<String, usize>>,
 }
@@ -24,6 +24,10 @@ impl Mailbox for FakeMailbox {
         check(&message.from, &message.to, &message.text, by_sender, sent.len(), known)?;
         sent.push(message.clone());
         Ok(())
+    }
+
+    fn post(&self, message: &Envelope) {
+        self.sent.lock().unwrap().push(message.clone());
     }
 
     fn take(&self, to: &str) -> Vec<Envelope> {

@@ -273,10 +273,13 @@ fn carry(mut repl: Repl, cmd: Command, stops: mpsc::UnboundedReceiver<()>) -> Re
     let mut confirm = CardConfirm(repl.console.front());
     let mut io = Io { interrupt: &mut stops, confirm: Some(&mut confirm) };
     let later = counts_later(&cmd) || (matches!(cmd, Command::ModelAsks { clear: true }) && *repl.engine.pin() == kael_routing::domain::decide::Pin::Auto);
+    let grilling = matches!(cmd, Command::Grilling(Some(_)));
     let read_only = matches!(cmd, Command::SetMode(_)) && repl.engine.stays_read_only();
     tokio::runtime::Handle::current().block_on(repl.handle(cmd, &mut io));
     let note = if read_only && repl.engine.mode() != kael_approval::domain::mode::Mode::Plan {
         Some("what runs now only reads, and stays so; this counts after it")
+    } else if grilling {
+        Some("this counts from your next message")
     } else {
         later.then_some("the running answer goes on as it started; this counts after it")
     };

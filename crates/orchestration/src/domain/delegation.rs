@@ -7,6 +7,7 @@ use std::time::Duration;
 use kael_backend::{Effort, ProviderId};
 
 use super::file_patch::FileStat;
+use super::grilling::{GrillMode, GrillReport};
 
 /// What the planner asks for. Kael always picks the worker's provider and model: the planner
 /// names neither, so no client is treated as first-class.
@@ -33,6 +34,9 @@ pub struct DelegateRequest {
     pub avoid: HashSet<(ProviderId, String)>,
     /// The same as that request put it, in routing's words. The server fills it in.
     pub asked: Vec<String>,
+    /// Whether the work is grilled before it merges: Kael's choice for the planner's turn,
+    /// never the planner's own.
+    pub grill: GrillMode,
 }
 
 /// Why a worker's changes were not merged on their own and wait for the planner's review.
@@ -51,6 +55,8 @@ pub enum ReviewReason {
     TestsNotRun { command: String, error: String },
     /// The tests passed but the patch does not apply cleanly to the user's tree.
     Conflict(String),
+    /// It was to be grilled and was not accepted, and why.
+    Grill(String),
 }
 
 impl ReviewReason {
@@ -64,6 +70,7 @@ impl ReviewReason {
             Self::TestsTimedOut { .. } => "review_tests_timed_out",
             Self::TestsNotRun { .. } => "review_tests_not_run",
             Self::Conflict(_) => "review_conflict",
+            Self::Grill(_) => "review_grill",
         }
     }
 }
@@ -78,7 +85,8 @@ impl std::fmt::Display for ReviewReason {
             Self::TestsFailed { command, output } => write!(f, "`{command}` failed in the worker's worktree. The end of its output:\n{output}"),
             Self::TestsTimedOut { command, after } => write!(f, "`{command}` ran longer than {} minutes in the worker's worktree and was stopped", after.as_secs() / 60),
             Self::TestsNotRun { command, error } => write!(f, "`{command}` could not be run: {error}"),
-            Self::Conflict(why) => write!(f, "the tests passed, but the changes do not apply cleanly to your working tree: {why}"),
+            Self::Conflict(why) => write!(f, "the changes were ready to merge, but they do not apply cleanly to your working tree: {why}"),
+            Self::Grill(why) => f.write_str(why),
         }
     }
 }
@@ -91,8 +99,9 @@ pub enum Landing {
     Report { discarded: Vec<String> },
     /// It finished without changing any file.
     NoChanges,
-    /// Its tests passed and its changes are in the user's working tree; `undo` reverses them.
-    AutoMerged { command: String },
+    /// Its changes are in the user's working tree; `undo` reverses them. `command` is the one
+    /// whose tests passed, or `None` when the person said to merge it as it was.
+    AutoMerged { command: Option<String> },
     /// Its worktree is kept for the planner to review, then merge or discard.
     Review(ReviewReason),
 }
@@ -128,6 +137,8 @@ pub struct DelegateResult {
     pub retries: Vec<String>,
     /// The worker this one took the part over from, on a retry.
     pub took_over: Option<super::worker_part::TakeOver>,
+    /// What another worker's grilling of the work came to; `None` when it was not grilled.
+    pub grilled: Option<GrillReport>,
     /// Where the work went. Only meaningful when `ok`.
     pub landing: Landing,
 }
@@ -146,6 +157,7 @@ impl DelegateResult {
             error: Some(error),
             retries,
             took_over: None,
+            grilled: None,
             landing: Landing::NoChanges,
         }
     }
@@ -178,6 +190,7 @@ impl DelegateResult {
         if !self.ok {
             return out.join("\n");
         }
+        out.extend(self.grilled.as_ref().map(GrillReport::render));
         let id = &self.worker_id;
         let reason = match &self.landing {
             Landing::Report { discarded } => {
@@ -194,10 +207,11 @@ impl DelegateResult {
             }
             Landing::AutoMerged { command } => {
                 self.push_files_and_report(&mut out);
-                out.push(format!(
-                    "Auto-merged into your working tree: `{command}` passed in the worker's worktree and the changes applied cleanly. \
-                     undo({id}) takes exactly these changes back out."
-                ));
+                let why = match command {
+                    Some(command) => format!("`{command}` passed in the worker's worktree"),
+                    None => "the person said to merge it as it is".into(),
+                };
+                out.push(format!("Auto-merged into your working tree: {why} and the changes applied cleanly. undo({id}) takes exactly these changes back out."));
                 return out.join("\n");
             }
             Landing::Review(reason) => reason,

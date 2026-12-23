@@ -384,7 +384,7 @@ mod tests {
     }
 
     fn note(state: &Path, running: usize, ended: usize, noted_ms: u64, server: Owner) {
-        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, asked: Vec::new(), cut_off: false });
+        Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running, ended, planner: "claude:m".into(), noted_ms, server, grill: Default::default(), asked: Vec::new(), cut_off: false });
     }
 
     fn call(app: &App, ended: usize) -> Next {
@@ -483,7 +483,7 @@ mod tests {
     fn work_cut_off_for_the_last_time_is_let_go_of_with_what_is_true_of_it() {
         let (mut app, state) = at("cut-off", 0, 0, ProcLiveness.me());
         let cut_off = |app: &mut App| {
-            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), asked: Vec::new(), cut_off: true });
+            Store { dir: state.join("workers") }.note_tasks("c", &OpenTasks { running: 0, ended: 2, planner: "claude:m".into(), noted_ms: 1, server: ProcLiveness.me(), grill: Default::default(), asked: Vec::new(), cut_off: true });
             read(app, Some(&state));
         };
         cut_off(&mut app);
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(stop(&mut app, Some(&state)), ("Stopped 2 workers. Nothing of theirs was merged.".into(), true));
         read(&mut app, Some(&state));
         assert_eq!(app.open_tasks, None);
-        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), asked: Vec::new(), cut_off: false });
+        app.open_tasks = Some(OpenTasks { running: 1, ended: 1, planner: String::new(), noted_ms: 1, server: ProcLiveness.me(), grill: Default::default(), asked: Vec::new(), cut_off: false });
         assert!(stop(&mut app, Some(&state)).0.starts_with("Stopped 1 worker. 1 worker's finished work is kept, not merged."));
         let _ = std::fs::remove_dir_all(&state);
     }

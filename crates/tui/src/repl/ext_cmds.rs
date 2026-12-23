@@ -18,6 +18,7 @@ use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
 use kael_approval::domain::profile::Profile;
 use kael_session::domain::turn_status::TurnStatus;
+use kael_turn::domain::team_choice::Grilling;
 use crate::render::picker::{Choice, Picker};
 
 /// One provider's row under Providers in `/settings`: its name, whether it is turned off, and
@@ -28,7 +29,7 @@ pub(crate) struct ProviderSwitch {
     pub set_up: bool,
 }
 
-fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, uncensored: &str, providers: &[ProviderSwitch]) -> Picker {
+fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, grilling: Grilling, uncensored: &str, providers: &[ProviderSwitch]) -> Picker {
     let state = |on| if on { "on" } else { "off" };
     let switch_rows = providers.iter().map(|p| {
         let found = if p.set_up { "" } else { " (not set up)" };
@@ -42,6 +43,7 @@ fn settings_picker(mode: &str, model: &str, routing: bool, orchestrate: bool, un
         ("Model and routing", "Persistent", "Let Codex work for hours".into(), "/persistent"),
         ("Model and routing", "Routing", format!("{} · select to turn {}", state(routing), state(!routing)), if routing { "/provider off" } else { "/provider auto" }),
         ("Model and routing", "Orchestration", format!("Workers {}", state(orchestrate)), "/orchestrate"),
+        ("Model and routing", "Grilling risky work", format!("{} · another worker checks it before it merges", grilling.as_str()), "/settings grilling"),
         ("Model and routing", "Uncensored model", format!("{uncensored} · for uncensored tasks"), "/settings uncensored"),
         ("Model and routing", "Verification", "Checks after a turn".into(), "/verify"),
         ("Permissions and privacy", "Permission mode", mode.to_string(), "/mode"),
@@ -192,7 +194,7 @@ impl Repl {
                 } else {
                     let providers = self.provider_switches();
                     let uncensored = crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model());
-                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate(), &uncensored, &providers);
+                    let picker = settings_picker(&self.engine.mode().to_string(), &self.engine.pin().to_string(), self.engine.enabled(), self.engine.orchestrate(), self.engine.grilling(), &uncensored, &providers);
                     self.pick_out(picker, &text);
                 }
             }
@@ -402,6 +404,7 @@ impl Repl {
 
 #[cfg(test)]
 mod settings_tests {
+    use kael_turn::domain::team_choice::Grilling;
     use super::{settings_picker, ProviderSwitch};
     use crate::render::picker::{PickAction, PickKey};
 
@@ -411,7 +414,7 @@ mod settings_tests {
 
     #[test]
     fn each_provider_has_a_row_that_turns_it_off_or_back_on() {
-        let picker = settings_picker("ask", "auto", true, false, "auto (by tier)", &[switch("claude", false, true), switch("codex", true, true), switch("grok", false, false)]);
+        let picker = settings_picker("ask", "auto", true, false, Grilling::Ask, "auto (by tier)", &[switch("claude", false, true), switch("codex", true, true), switch("grok", false, false)]);
         let row = |name: &str| picker.choices.iter().find(|c| c.name == name).unwrap();
         assert_eq!(row("claude").action(PickKey::Enter), Some(&PickAction::Run("/providers claude off".into())));
         assert_eq!(row("codex").action(PickKey::Enter), Some(&PickAction::Run("/providers codex on".into())));
@@ -427,16 +430,19 @@ mod settings_tests {
     #[test]
     fn settings_open_controls_and_routing_toggles_from_its_current_state() {
         for (on, expected) in [(true, "/provider off"), (false, "/provider auto")] {
-            let picker = settings_picker("ask", "auto", on, false, "glm-5.3-uncensored (NanoGPT)", &[]);
+            let picker = settings_picker("ask", "auto", on, false, Grilling::Always, "glm-5.3-uncensored (NanoGPT)", &[]);
             let routing = picker.choices.iter().find(|choice| choice.name == "Routing").unwrap();
             assert_eq!(routing.action(PickKey::Enter), Some(&PickAction::Run(expected.into())));
             let files = picker.choices.iter().find(|choice| choice.name == "Settings files").unwrap();
             assert_eq!(files.action(PickKey::Enter), Some(&PickAction::Run("/settings files".into())));
             assert!(picker.choices.iter().any(|choice| choice.matches("permission mode")));
         }
-        let picker = settings_picker("ask", "auto", true, false, "glm-5.3-uncensored (NanoGPT)", &[]);
+        let picker = settings_picker("ask", "auto", true, false, Grilling::Always, "glm-5.3-uncensored (NanoGPT)", &[]);
         let row = picker.choices.iter().find(|choice| choice.name == "Uncensored model").unwrap();
         assert_eq!(row.action(PickKey::Enter), Some(&PickAction::Run("/settings uncensored".into())));
         assert_eq!(row.about, "glm-5.3-uncensored (NanoGPT) · for uncensored tasks");
+        let row = picker.choices.iter().find(|choice| choice.name == "Grilling risky work").unwrap();
+        assert_eq!(row.action(PickKey::Enter), Some(&PickAction::Run("/settings grilling".into())));
+        assert!(row.about.starts_with("always · "), "{}", row.about);
     }
 }

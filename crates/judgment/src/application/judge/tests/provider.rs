@@ -21,7 +21,7 @@ async fn provider_want_decodes_every_answer_from_one_request() {
     assert_eq!(w.signals.to_json()["security_p"], 0.33);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "one HTTP request, not one per question");
-    assert_eq!(seen[0]["questions"].as_object().unwrap().len(), 9);
+    assert_eq!(seen[0]["questions"].as_object().unwrap().len(), 11);
     assert_eq!(seen[0]["questions"]["uncensored"], uncensored_question(), "the batch asks whether ordinary models would refuse it");
     assert_eq!(seen[0]["state"]["previous_answer"], "earlier answer");
     assert_eq!(seen[0]["state"]["request"], "make the sidebar collapse");
@@ -35,7 +35,7 @@ async fn provider_want_without_a_previous_turn_omits_the_correction_question() {
     assert!(w.signals.to_json()["correction_p"].is_null());
     let seen = seen.lock().unwrap();
     let questions = seen[0]["questions"].as_object().unwrap();
-    assert_eq!(questions.len(), 8);
+    assert_eq!(questions.len(), 10);
     assert_eq!(questions["multi_part"], multi_part_question(), "the batch sends the shared definition");
     assert!(!questions.contains_key("is_correction"));
     assert!(seen[0]["state"].get("previous_request").is_none());

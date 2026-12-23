@@ -18,6 +18,7 @@ pub mod route_facts;
 pub mod schedule;
 pub mod scoreboard;
 pub mod spend;
+pub mod team_choice;
 
 pub mod mcp_access;
 pub mod naming_model;

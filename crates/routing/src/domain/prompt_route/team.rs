@@ -1,0 +1,1236 @@
+//! What a message asks about how its work is run: "orchestrate this", "swarm this", "grill
+//! this", "use 2 agents", "no orchestration", "no swarm", "no grilling", "no workers". It holds
+//! for that one turn.
+//!
+//! These are ordinary words too ("add a grill menu page", "fix the orchestrate function"), so
+//! one counts only as an instruction: the verb where a clause starts, on the work itself
+//! ("this", "it", "the changes"), or a set phrase ("do this with orchestration"). A refusal
+//! reads more loosely than a request, because missing one does what the person said not to.
+//! Quoted text, code and pastes are never read ([`super::grammar::prose`]).
+
+use super::grammar::{prose, sentences, Sentence};
+
+/// What a message asks about the team that works on it: `Some(true)` asks for it,
+/// `Some(false)` refuses it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TeamAsk {
+    pub orchestrate: Option<bool>,
+    pub swarm: Option<bool>,
+    pub grill: Option<bool>,
+    /// More than one agent, or a separate one to check: "use 2 agents", "a reviewer agent looks
+    /// at it"; `Some(false)` refuses them ("no subagents", "without workers").
+    pub agents: Option<bool>,
+}
+
+/// What the work is called when it is the object of a verb.
+const WORK: [&str; 18] = ["the entire thing", "the whole lot", "all of them", "all of these", "all of that", "this", "it", "these", "that", "them", "everything", "all of it", "all of this", "all this", "the whole thing", "what you make", "ini", "semuanya"];
+/// What may follow "this", "that" or "these" and still name the work ("orchestrate this feature").
+const NOUNS: [&str; 22] = ["repo", "codebase", "file", "folder", "crate", "app", "thing", "implementation", "logic", "feature", "features", "request", "one", "project", "build", "plan", "port", "tickets", "issues", "issue", "ticket", "module"];
+/// What names the work after "the", "my" or "each" too.
+const OF_THE_WORK: [&str; 13] = ["this", "that", "these", "those", "the", "my", "our", "your", "their", "each", "every", "all", "any"];
+const CODE: [&str; 33] = [
+    "implementation", "codebase", "repo", "repository",
+    "work", "job", "jobs", "task", "tasks", "change", "changes", "code", "result", "results", "refactor", "refactoring", "migration", "rewrite", "redesign", "upgrade", "cleanup", "pr", "diff",
+    "branch", "patch", "commit", "commits", "fix", "fixes", "worker", "workers", "piece", "pieces",
+];
+/// What may follow the object: the clause goes on about how, not about what.
+const ONWARD: [&str; 51] = [
+    "either", "to", "by", "unless", "today", "tonight", "tomorrow", "yet", "anymore", "everywhere", "even", "until", "or", "instead", "together", "later",
+    ",", "here", "+", "and", "then", "please", "pls", "with", "without", "across", "using", "but", "in", "as", "before", "while", "after", "when", "hard", "harder", "properly", "too", "first", "now", "again",
+    "so", "well", "once", "if", "thoroughly", "for", "at", "since", "dulu", "ya",
+];
+/// The words an instruction may start with before its verb.
+const LEADS: [&str; 28] = [
+    ",", "and", "then", "also", "please", "pls", "plz", "just", "now", "ok", "okay", "so", "but", "let's", "lets", "kael", "jev", "+", "actually", "still", "maybe", "yes", "tolong", "coba", "only", "lastly", "finally", "done",
+];
+/// The verbs that make "you" a request ("can you grill this").
+const MODALS: [&str; 6] = ["can", "could", "would", "will", "want", "sure"];
+/// Before a comma or colon, these make what follows somebody's words or a list of examples
+/// ("rename the button to: grill it"), not an instruction.
+const INTRODUCES: [&str; 11] = ["to", "say", "says", "saying", "reads", "read", "called", "named", "titled", "like", "as"];
+/// A question that starts with one of these asks about something; it asks for nothing.
+const ASKS_ABOUT: [&str; 16] = ["why", "how", "what", "what's", "when", "where", "which", "who", "does", "did", "is", "are", "was", "has", "should", "kenapa"];
+/// With one of these in the message, "grill" is most likely about food.
+const FOOD: [&str; 26] = [
+    "season", "marinate", "recipe", "recipes", "cook", "cooking", "cooked", "bake", "baking", "roast", "steak", "steaks", "burger", "burgers", "chicken", "beef", "fish", "salmon", "bbq", "barbecue",
+    "sausage", "sausages", "oven", "kitchen", "vegetables", "meat",
+];
+/// What says no to what comes after it.
+const NOT: [&str; 15] = ["shouldn't", "doesn't", "doesnt", "don't", "dont", "never", "not", "wouldn't", "avoid", "skip", "stop", "off", "jangan", "tidak", "gak"];
+/// What may stand between a "no" and what it refuses ("don't [start a] swarm", "no [need to]
+/// grill this", "no swarm [or] grilling").
+const BRIDGES: [&str; 59] = [
+    "want", "need", "you", "us", "me", "we", "i", "to", "a", "an", "the", "any", "use", "using", "start", "starting", "run", "running", "do", "doing", "have", "having", "make", "launch", "spawn", "spin", "spinning", "up", "hand",
+    "bother", "with", "for", "or", "nor", "it", "this", "think", "really", "just", "be", "another", "pakai", "pake", "usah", "perlu", "even", "that",
+    "two", "multiple", "several", "many", "other", "extra", "separate", "more", "additional", "sub", "parallel", "being",
+];
+/// These say what a thing is or does; an instruction has none of them.
+const SAYS_ABOUT: [&str; 22] = [
+    "is", "are", "was", "were", "isn't", "aren't", "has", "have", "does", "doesn't", "do", "don't", "should", "can", "can't", "could", "fails", "fail", "crashes", "breaks", "shows", "needs",
+];
+/// After "with", "using" or "in", these say how a team works; anything else is the tool or the
+/// place of the thing being built ("orchestrate the jobs with airflow", "… in the DAG").
+const HOW: [&str; 26] = [
+    "another", "different",
+    "a", "as", "several", "multiple", "many", "some", "few", "two", "three", "four", "five", "separate", "parallel", "small", "pieces", "chunks", "detail", "depth", "care", "agents", "workers", "subagents", "grilling",
+    "orchestration",
+];
+/// Who may work on it ("grill it with codex").
+const WHO: [&str; 10] = ["claude", "codex", "gemini", "grok", "deepseek", "antigravity", "opus", "sonnet", "haiku", "gpt"];
+/// Verbs that leave "swarm" before them an instruction ("swarm rename usr to user").
+const VERBS: [&str; 37] = [
+    "rebuild", "rework", "use", "rename", "port", "fix", "add", "migrate", "convert", "write", "rewrite", "refactor", "replace", "remove", "delete", "move", "translate", "implement", "clean", "upgrade", "split", "create",
+    "generate", "find", "investigate", "apply", "make", "extract", "merge", "improve", "finish", "complete", "redesign", "bring", "go", "through", "across",
+];
+/// The same, which are names too: they need an object ("swarm test every crate", not "swarm
+/// test results").
+const VERBS_OR_NAMES: [&str; 14] = ["test", "review", "run", "build", "check", "change", "search", "format", "update", "document", "audit", "research", "lint", "do"];
+/// How a commit or a note names its kind; what follows its colon is a title, not an instruction.
+const KINDS: [&str; 12] = ["fix", "feat", "feature", "docs", "bug", "chore", "refactor", "test", "tests", "perf", "todo", "issue"];
+/// How many agents, or which one, make a message ask for more than the one that reads it.
+const COUNTS: [&str; 18] = [
+    "2", "3", "4", "5", "two", "three", "four", "five", "multiple", "several", "many", "parallel", "separate", "another", "second", "independent", "other", "extra",
+];
+/// What an agent beside the one that reads the message does.
+const ROLES: [&str; 17] = [
+    "quality", "qa", "review", "reviewer", "reviewing", "audit", "auditor", "auditing", "checker", "checking", "verifier", "verification", "critic", "coder", "coding", "fixer", "tester",
+];
+/// A message about these means Docker's swarm by "with swarm".
+const DEPLOYS: [&str; 16] = ["nodes", "replicas", "staging", "production", "docker", "deploy", "deploys", "deployed", "deployment", "container", "containers", "cluster", "kubernetes", "k8s", "compose", "helm"];
+/// The words of all three, which one "no" may refuse together.
+const TEAM: [&str; 9] = ["swarm", "swarms", "swarming", "orchestrate", "orchestration", "orchestrating", "grill", "grilling", "grilled"];
+
+/// One of the three things a message may ask for, in the forms it is written.
+struct Topic {
+    verb: &'static str,
+    nouns: &'static [&'static str],
+}
+
+const ORCHESTRATE: Topic = Topic { verb: "orchestrate", nouns: &["orchestration", "orchestrating"] };
+const SWARM: Topic = Topic { verb: "swarm", nouns: &["swarm", "swarming", "swarms"] };
+const AGENTS: Topic = Topic { verb: "", nouns: &["agents", "subagents", "subagent", "sub-agents", "sub-agent", "workers"] };
+const GRILL: Topic = Topic { verb: "grill", nouns: &["grilling", "grill", "grilled"] };
+
+impl TeamAsk {
+    /// What `message` asks. A later instruction of the same kind wins over an earlier one.
+    pub fn read(message: &str) -> Self {
+        let prose = prose(message);
+        let mut ask = Self::default();
+        let headed = |verb: &str| heads(&prose, verb).then_some(true);
+        ask.orchestrate = headed(ORCHESTRATE.verb);
+        ask.swarm = headed(SWARM.verb);
+        ask.grill = headed(GRILL.verb);
+        let quoted = ["label", "text", "title"].iter().fold(prose.to_lowercase(), |text, noun| text.replace(&format!("{noun}:"), &format!("{noun} reads:")));
+        let all = sentences(&quoted.replace('(', ", "));
+        let food = all.iter().flat_map(|s| &s.words).any(|w| FOOD.contains(&w.as_str()));
+        for sentence in &all {
+            ask.read_sentence(sentence, food);
+        }
+        ask
+    }
+
+    fn read_sentence(&mut self, sentence: &Sentence, food: bool) {
+        let words = paused(&sentence.words.iter().flat_map(|w| apart(w)).collect::<Vec<_>>());
+        let about = sentence.asked && words.first().is_some_and(|w| ASKS_ABOUT.contains(w));
+        let mut team = false;
+        for at in 0..words.len() {
+            if refuses(&words, at, &ORCHESTRATE) {
+                self.orchestrate = Some(false);
+            } else if !about && (wants(&words, at, &ORCHESTRATE) || by_way_of(&words, at, &ORCHESTRATE) || demands(&words, at, &ORCHESTRATE)) {
+                self.orchestrate = Some(true);
+                team = true;
+            }
+            if refuses(&words, at, &AGENTS) {
+                if self.agents != Some(true) || !only_limits(&words, at) {
+                    self.agents = Some(false);
+                }
+            } else if !about && wants_agents(&words, at) && no_before(&words, at, &AGENTS).is_none() {
+                self.agents = Some(true);
+            }
+            if refuses(&words, at, &SWARM) {
+                self.swarm = Some(false);
+            } else if !about && (wants_swarm(&words, at) || demands(&words, at, &SWARM)) {
+                self.swarm = Some(true);
+                team = true;
+            }
+            if refuses(&words, at, &GRILL) {
+                self.grill = Some(false);
+            } else if !about && (wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (team && joined(&words, at))) {
+                self.grill = Some(true);
+            }
+        }
+    }
+}
+
+/// "swarm+grill" and "no swarm/no grilling" as the words they join; any other word as it is.
+fn apart(word: &str) -> Vec<&str> {
+    let parts: Vec<&str> = word.split(['+', '/', '&']).collect();
+    if word == "&" {
+        return vec!["and"];
+    }
+    if parts.len() < 2 || !parts.iter().all(|p| TEAM.contains(p) || *p == "no") {
+        return vec![word];
+    }
+    parts.iter().enumerate().flat_map(|(n, part)| if n == 0 { vec![*part] } else { vec!["+", *part] }).collect()
+}
+
+/// Whether the message opens with `verb:` as a heading ("grill: rename the field").
+fn heads(prose: &str, verb: &str) -> bool {
+    let start = prose.trim_start();
+    start.get(..verb.len()).is_some_and(|w| w.eq_ignore_ascii_case(verb)) && start[verb.len()..].trim_start().starts_with(':')
+}
+
+/// How many words of `rest` the phrase `phrase` takes when they start with it.
+fn takes(rest: &[&str], phrase: &str) -> Option<usize> {
+    let mut n = 0;
+    for part in phrase.split(' ') {
+        if rest.get(n) != Some(&part) {
+            return None;
+        }
+        n += 1;
+    }
+    Some(n)
+}
+
+/// How many words of `rest` name the work, when they start with it.
+fn names_the_work(rest: &[&str]) -> Option<usize> {
+    let coded = |n: usize| rest.get(n).is_some_and(|w| CODE.contains(w)) || takes(rest.get(n..).unwrap_or_default(), "pull request").is_some();
+    if rest.first().is_some_and(|w| OF_THE_WORK.contains(w)) {
+        let n = if rest.get(1).is_some_and(|w| ["the", "final", "finished", "whole", "entire", "new", "full", "last", "latest"].contains(w)) { 2 } else { 1 };
+        if coded(n) {
+            return Some(if rest[n] == "pull" { n + 2 } else { n + 1 });
+        }
+        if ["this", "that", "these"].contains(&rest[0]) && rest.get(1).is_some_and(|w| NOUNS.contains(w)) {
+            return Some(2);
+        }
+    }
+    WORK.iter().find_map(|w| takes(rest, w))
+}
+
+/// Whether `word` after an instruction goes on about how: "grill it carefully".
+fn onward(word: &str) -> bool {
+    ONWARD.contains(&word) || (word.len() > 5 && word.ends_with("ly"))
+}
+
+/// `words` with a comma before a reason or a courtesy: "no swarm because it's small", "grill it to
+/// be safe", "no grilling thanks". What the message asks for ends there.
+fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
+    let mut out: Vec<&str> = Vec::with_capacity(words.len() + 2);
+    for (at, word) in words.iter().enumerate() {
+        let next = |n: usize| words.get(at + n).copied().unwrap_or_default();
+        let pause = match *word {
+            "because" | "since" | "cause" | "cuz" | "bc" => !["they", "the", "of"].contains(&next(1)),
+            "thanks" | "thx" | "plz" | "cheers" | "asap" | "though" | "tho" | "given" => true,
+            "just" => next(1) == "in" && next(2) == "case",
+            "right" => ["away", "now"].contains(&next(1)),
+            "as" => next(1) == "usual",
+            "like" => ["before", "last", "always", "usual"].contains(&next(1)),
+            "from" => next(1) == "now" && next(2) == "on",
+            "even" => next(1) == "though",
+            "to" => match next(1) {
+                "save" => ["time", "tokens", "money", "my", "some", "cost", "costs", "usage"].contains(&next(2)),
+                "be" => ["safe", "sure", "careful", "quick", "fast"].contains(&next(2)),
+                "speed" | "avoid" => true,
+                "keep" => ["it", "this", "things"].contains(&next(2)),
+                _ => false,
+            },
+            _ => false,
+        };
+        if pause && out.last().is_some_and(|last| *last != ",") {
+            out.push(",");
+        }
+        out.push(word);
+    }
+    out
+}
+
+/// Whether `rest` starts with the work as an object, and nothing after it makes it another thing
+/// ("grill this menu page", "grill it for 5 minutes").
+fn on_the_work(rest: &[&str]) -> bool {
+    let Some(n) = names_the_work(rest) else { return false };
+    match rest.get(n) {
+        None => true,
+        Some(&"with" | &"using" | &"in") => rest.get(n + 1).is_some_and(|w| HOW.contains(w) || TEAM.contains(w) || WHO.contains(w) || w.chars().all(|c| c.is_ascii_digit())),
+        Some(&"for") => !rest.get(n + 1).is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit())),
+        Some(&"this") => rest.get(n + 1) == Some(&"time"),
+        Some(next) => onward(next),
+    }
+}
+
+/// Whether an instruction may start at `at`: the clause starts there, after at most words that
+/// lead into one, or a request to you ("can you", "I want you to", "don't forget to").
+fn starts(words: &[&str], at: usize) -> bool {
+    let Some(before) = at.checked_sub(1) else { return true };
+    if words[before] == "," {
+        return !before.checked_sub(1).is_some_and(|b| INTRODUCES.contains(&words[b]));
+    }
+    if LEADS.contains(&words[before]) {
+        return words[before] != "and" || !(told_of_another(&words[..before]) || told_of_a_purpose(&words[..before]));
+    }
+    if causes(&words[..at]) {
+        return true;
+    }
+    if words[before] == "to" && before.checked_sub(1).is_some_and(|b| ["forget", "remember", "sure"].contains(&words[b])) {
+        return true;
+    }
+    let you = if words[before] == "to" { before.checked_sub(1) } else { Some(before) };
+    you.is_some_and(|you| ["you", "we"].contains(&words[you]) && you.checked_sub(1).is_some_and(|m| MODALS.contains(&words[m]) || words[m] == "like"))
+}
+
+/// Whether `before` has somebody do what follows: "have codex", "let another worker", "get gemini to".
+fn causes(before: &[&str]) -> bool {
+    let before = before.strip_suffix(&["to"]).unwrap_or(before);
+    (1..=3).filter_map(|n| before.len().checked_sub(n + 1)).any(|at| {
+        let who = &before[at + 1..];
+        ["have", "let", "get", "ask"].contains(&before[at]) && starts(before, at) && who.last().is_some_and(|w| WHO.contains(w) || ["agent", "worker", "model", "one"].contains(w))
+    })
+}
+
+/// Whether the clause before an "and" says what something else does ("the planner can plan and
+/// …", "how Jev decides to split a job and …") rather than asking for work ("make sure users can
+/// log in and …"). When in doubt it asks: an unasked grilling costs less than a missed one.
+fn told_of_another(before: &[&str]) -> bool {
+    let told_to = |at: usize| before[at] == "and" && before.get(at + 1).is_some_and(|w| VERBS.contains(w));
+    let cut = (0..before.len()).rfind(|at| before[*at] == "," || told_to(*at)).map_or(0, |at| at + 1);
+    let clause = &before[cut..];
+    let leads = clause.iter().take_while(|w| LEADS.contains(w) && !KAELS_OWN.contains(w)).count();
+    let clause = &clause[leads..];
+    let by_kael = |pair: &[&str]| KAELS_OWN.contains(&pair[0]) && DOES.contains(&pair[1]);
+    let (first, rest) = match clause {
+        ["the" | "a" | "our" | "each" | "every", rest @ ..] => (true, rest),
+        _ => (false, clause),
+    };
+    let asked_about = ["find", "explain", "tell", "describe", "figure", "how", "why", "when", "if"].iter().any(|w| clause.first() == Some(w));
+    if clause.windows(2).position(by_kael).is_some_and(|at| asked_about || at <= usize::from(first)) {
+        return true;
+    }
+    cut == 0 && matches!(rest, [_, "can", next, ..] if *next != "you") && !matches!(rest, ["you" | "we", ..])
+}
+
+/// Who a message tells about when it is about Kael itself, and what it says of them.
+const KAELS_OWN: [&str; 7] = ["planner", "kael", "jev", "worker", "workers", "agent", "agents"];
+const DOES: [&str; 11] = ["can", "should", "must", "will", "would", "could", "won't", "doesn't", "don't", "decides", "picks"];
+
+/// "Add a button to open and …": what the button is for. In "port the script to python and …" and
+/// "add a button to settings and …" the "to" says into what or where.
+fn told_of_a_purpose(before: &[&str]) -> bool {
+    matches!(before, [.., "a" | "an" | "the", _, "to", "open" | "plan" | "load" | "schedule" | "start" | "select" | "pick" | "split" | "queue"])
+}
+
+/// Whether the clause ends after the word at `at`, or goes on about how. "Use orchestration in the
+/// title" and "… to deploy the jobs" go on about what.
+fn ends(words: &[&str], at: usize) -> bool {
+    let next = |n: usize| words.get(at + n).copied().unwrap_or(",");
+    match next(1) {
+        "for" | "on" => true,
+        "as" => next(2) == "well",
+        "this" => next(2) == "time",
+        "in" | "with" | "without" | "using" | "to" | "by" => false,
+        word => onward(word),
+    }
+}
+
+/// "`verb` this" as an instruction at `at`; "grill the login code" names a part of the work.
+fn wants(words: &[&str], at: usize, topic: &Topic) -> bool {
+    let part = topic.verb == "grill" && matches!(&words[at + 1..], [the, _, code, ..] if OF_THE_WORK.contains(the) && (["code", "part", "parts", "logic"].contains(code) || CODE.contains(code)));
+    let joins = matches!(&words[at + 1..], ["and" | "+", other, ..] if TEAM.contains(other));
+    words[at] == topic.verb && starts(words, at) && (part || joins || on_the_work(&words[at + 1..]))
+}
+
+/// Whether the instruction at `at` is a sentence of its own ("Grill it.").
+fn alone(words: &[&str], at: usize) -> bool {
+    words[..at].iter().all(|w| LEADS.contains(w) && *w != ",") && names_the_work(&words[at + 1..]).is_some_and(|n| at + 1 + n == words.len() || words[at + 1 + n] == ",")
+}
+
+/// "use orchestration", "do this with orchestration", ", with orchestration": the way to do the
+/// work. "build an operator with orchestration" says what to build, so it does not count.
+fn by_way_of(words: &[&str], at: usize, topic: &Topic) -> bool {
+    if !topic.nouns.contains(&words[at]) || words[at] == topic.verb || !ends(words, at) || at == 0 {
+        return false;
+    }
+    match words[at - 1] {
+        "use" | "want" | "pakai" | "pake" => {
+            let for_other_work = words.get(at + 1) == Some(&"for") && names_the_work(&words[at + 2..]).is_none() && !["now", "today"].contains(&words.get(at + 2).copied().unwrap_or_default());
+            !for_other_work && (starts(words, at - 1) || instructed_by_me(words, at - 1))
+        }
+        "with" | "using" => is_the_way(words, at - 1, at) || whole_job(words, at),
+        "on" => at > 1 && words[at - 2] == "turn" && starts(words, at - 2),
+        _ => false,
+    }
+}
+
+/// Whether what the word at `at` ends is one job from its start: "rewrite the login with grilling",
+/// "rename usr to user in swarm mode". "Fix the flicker in swarm mode" says where it flickers.
+fn whole_job(words: &[&str], at: usize) -> bool {
+    let first = words[..at].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
+    let verb = words[first..at].iter().find(|w| !LEADS.contains(w));
+    words.get(at + 1).is_none_or(|next| *next == ",") && verb.is_some_and(|v| ["rename", "port", "migrate", "convert", "rewrite", "refactor", "replace", "translate", "upgrade", "redesign", "rebuild"].contains(v))
+}
+
+/// Whether `before` ends with the work, or with the comma after it.
+fn ends_on_the_work(before: &[&str]) -> bool {
+    before.last().is_none_or(|w| *w == ",") || (1..=3).filter_map(|n| before.len().checked_sub(n)).any(|from| names_the_work(&before[from..]) == Some(before.len() - from))
+}
+
+/// Whether "with orchestration", from `from` to its noun at `at`, says how to do the work: after
+/// the work ("do this with …"), or in front of an instruction ("with a swarm, rename …"). In front
+/// of anything else it tells when something happens ("with a swarm, the panel is empty").
+fn is_the_way(words: &[&str], from: usize, at: usize) -> bool {
+    if !ends_on_the_work(&words[..from]) {
+        return false;
+    }
+    let mut rest = &words[at + 1..];
+    if from > 0 && !rest.contains(&",") {
+        return true;
+    }
+    while let Some((first, more)) = rest.split_first().filter(|(first, _)| **first != "on" && (LEADS.contains(first) || ["mode", "for", "it"].contains(first))) {
+        if *first == "for" {
+            return true;
+        }
+        rest = more;
+    }
+    rest.first().is_none_or(|verb| VERBS.contains(verb) || VERBS_OR_NAMES.contains(verb) || TEAM.contains(verb)) || (from > 0 && names_the_work(rest).is_some())
+}
+
+/// Whether the verb at `at` is what I or we want ("I want", "we'd need"), said as the clause.
+fn instructed_by_me(words: &[&str], at: usize) -> bool {
+    let mut at = at;
+    while at > 0 && ["really", "do", "just", "also", "would", "only", "still"].contains(&words[at - 1]) {
+        at -= 1;
+    }
+    at > 0 && ["i", "we", "i'd", "we'd", "you"].contains(&words[at - 1]) && (at == 1 || LEADS.contains(&words[at - 2]))
+}
+
+/// "swarm this", "use a swarm", "run it as a swarm". "The swarm view" and "swarm tests are slow"
+/// are about something called that.
+fn wants_swarm(words: &[&str], at: usize) -> bool {
+    if words[at] != "swarm" {
+        return false;
+    }
+    let next = words.get(at + 1);
+    if on_the_work(&words[at + 1..]) && (starts(words, at) || at == 1) {
+        return true;
+    }
+    let article = at > 0 && ["a", "the", "another", "one", "big", "mega"].contains(&words[at - 1]);
+    let head = at.checked_sub(1 + usize::from(article));
+    let as_the_way = match next {
+        None => true,
+        Some(&"in") => words.get(at + 2).is_some_and(|w| ["parallel", "chunks", "pieces", "small"].contains(w)),
+        Some(&"as") => words.get(at + 2) == Some(&"well"),
+        Some(&"this") => words.get(at + 2) == Some(&"time"),
+        Some(&"mode") => words.get(at + 2).is_none_or(|w| [",", "for", "on", "please", "pls", "here", "now", "and"].contains(w)),
+        Some(&"to") => article && words[at - 1] != "the",
+        Some(next) => onward(next) || ["on", "+"].contains(next) || (article && *next == "of"),
+    };
+    let Some(head) = head else { return heads_an_instruction(&words[at + 1..]) };
+    let clause = |from: &[&str]| from.iter().take_while(|w| **w != ",").any(|w| DEPLOYS.contains(w));
+    let before: Vec<&str> = words[..at].iter().rev().copied().collect();
+    if clause(&before) || clause(&words[at + 1..]) {
+        return false;
+    }
+    match words[head] {
+        "in" => as_the_way && (is_the_way(words, head, at) || (next == Some(&"mode") && whole_job(words, at + 1))),
+        "with" => as_the_way && (head > 0 || is_the_way(words, head, at)) && words[at - 1] != "the" && !head.checked_sub(1).is_some_and(|b| ["help", "problem", "problems", "issue", "issues", "wrong", "bug", "bugs"].contains(&words[b])),
+        "as" | "using" | "via" => as_the_way && (head > 0 || is_the_way(words, head, at)),
+        "use" | "start" | "run" | "launch" | "spawn" | "want" | "need" | "do" | "like" | "pakai" | "pake" => as_the_way && (starts(words, head) || instructed_by_me(words, head)),
+        _ if article => false,
+        _ if starts(words, at) => heads_an_instruction(&words[at + 1..]) && !(next.is_none() && at == 2 && KINDS.contains(&words[0])),
+        _ => false,
+    }
+}
+
+/// Whether what follows "swarm" at the start of a clause makes it an instruction ("swarm rename
+/// usr to user", "swarm, please"), and not what the clause is about ("swarm loses messages").
+fn heads_an_instruction(rest: &[&str]) -> bool {
+    let clause: Vec<&str> = rest.iter().take_while(|w| **w != ",").copied().collect();
+    if clause.iter().take(4).any(|w| SAYS_ABOUT.contains(w)) {
+        return false;
+    }
+    let object = |at: usize| match clause.get(at) {
+        Some(&"all" | &"every" | &"each") => true,
+        Some(w) if OF_THE_WORK.contains(w) => clause.get(at + 1).is_some_and(|thing| thing.ends_with('s')),
+        _ => false,
+    };
+    match clause.as_slice() {
+        [] => true,
+        ["and" | "+" | "with", next, ..] => TEAM.contains(next) || VERBS.contains(next),
+        [verb, ..] if VERBS.contains(verb) => true,
+        [verb, ..] if VERBS_OR_NAMES.contains(verb) => object(1) || on_the_work(&clause[1..]),
+        clause => object(0) || clause.iter().any(|w| ["please", "pls", "plz"].contains(w)),
+    }
+}
+
+/// "have it grilled", "I want this grilled", "get the changes grilled", "this needs grilling".
+fn to_be_grilled(words: &[&str], at: usize) -> bool {
+    let clause = words[..at].iter().rposition(|w| [",", "and", "but", "so"].contains(w)).map_or(0, |cut| cut + 1);
+    if let Some(n) = names_the_work(&words[clause..at]) {
+        let says = &words[clause + n..at];
+        let due = matches!((says, words[at]), (["needs" | "need"], "grilling") | (["should" | "must", "be"] | ["needs" | "need" | "has", "to", "be"], "grilled"));
+        if due && ends(words, at) {
+            return true;
+        }
+    }
+    if words[at] == "grilled" && ends(words, at) && matches!(words[..at], [.., "sure", "it's" | "this's"] | [.., "sure", "it" | "this" | "that", "is" | "gets"]) {
+        return true;
+    }
+    words[at] == "grilled"
+        && (ends(words, at) || words.get(at + 1).is_some_and(|next| ["before", "by", "first", "too", "after"].contains(next)))
+        && (1..=5).filter_map(|n| at.checked_sub(n + 1)).any(|verb| {
+            ["have", "get", "want", "need", "like"].contains(&words[verb])
+                && names_the_work(&words[verb + 1..at]).is_some_and(|n| matches!(words[verb + 1 + n..at], [] | ["to", "be"]))
+                && (starts(words, verb) || instructed_by_me(words, verb))
+        })
+}
+
+/// "don't merge without grilling", "nothing lands without a swarm": two refusals that ask for it.
+fn demands(words: &[&str], at: usize, topic: &Topic) -> bool {
+    topic.nouns.contains(&words[at]) && goes_on(words, at) && without(words, at).is_some_and(|w| refused_without(words, w) == Some(true))
+}
+
+/// The "without" that the word at `at` belongs to.
+fn without(words: &[&str], at: usize) -> Option<usize> {
+    let mut from = at;
+    while let Some(before) = from.checked_sub(1) {
+        match words[before] {
+            "without" | "tanpa" => return Some(before),
+            word if BRIDGES.contains(&word) && at - before < 5 => from = before,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether the clause before the "without" at `at` refuses something itself: `Some(true)` as an
+/// instruction ("don't merge without"), `Some(false)` as something told ("users can't start without").
+fn refused_without(words: &[&str], at: usize) -> Option<bool> {
+    let clause = words[..at].iter().rposition(|w| [",", "and", "but", "then"].contains(w)).map_or(0, |cut| cut + 1);
+    let no = (clause..at).rev().find(|n| NOT.contains(&words[*n]) || ["no", "nothing", "nobody", "cannot", "can't", "cant", "won't", "shouldn't", "mustn't"].contains(&words[*n]))?;
+    let head = if words[no] == "not" && no > clause && words[no - 1] == "do" { no - 1 } else { no };
+    Some(!["skip", "avoid", "stop"].contains(&words[no]) && (head == clause || starts(words, head)))
+}
+
+/// Whether what follows the word at `at` leaves it the whole of what is said.
+fn goes_on(words: &[&str], at: usize) -> bool {
+    words.get(at + 1).is_none_or(|next| onward(next) || ["or", "nor", "on"].contains(next)) || on_the_work(&words[at + 1..])
+}
+
+/// "2 agents", "a separate agent", "a reviewer agent", "subagents": more than the agent that
+/// reads the message. Words about an agent product ("agent team", "multi-agent"), and about
+/// agents that are there ("2 agents are listed"), ask for none.
+fn wants_agents(words: &[&str], at: usize) -> bool {
+    let told = words.get(at + 1).is_some_and(|w| ["is", "are", "was", "were", "have", "has", "don't", "doesn't", "can't", "crash", "crashes", "fail", "fails", "show", "shows", "hang", "panel", "page", "view", "list"].contains(w));
+    if told || (at > 1 && words[at - 2] == "than") {
+        return false;
+    }
+    let before = at.checked_sub(1).map(|b| words[b]);
+    let one = |w: &str| ["separate", "another", "second", "independent", "other", "extra"].contains(&w);
+    match words[at] {
+        "subagent" | "subagents" | "sub-agent" | "sub-agents" => !before.is_some_and(|b| ["the", "of", "how"].contains(&b)),
+        "agents" if before == Some("sub") => true,
+        "agents" if before == Some("use") => ends(words, at) && starts(words, at - 1),
+        "agents" => before.is_some_and(|b| COUNTS.contains(&b) || ROLES.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1)),
+        "agent" => before.is_some_and(|b| one(b) || ROLES.contains(&b)),
+        _ => false,
+    }
+}
+
+/// Whether the refusal at `at` only limits agents that were asked for: "no other agents", "don't
+/// run the agents in parallel".
+fn only_limits(words: &[&str], at: usize) -> bool {
+    at > 0 && ["other", "extra", "more", "additional", "another", "the", "parallel"].contains(&words[at - 1])
+}
+
+/// "swarm and grill", "use orchestration and grilling": grilling joined to the way to work.
+fn joined(words: &[&str], at: usize) -> bool {
+    ["grill", "grilling"].contains(&words[at]) && at > 0 && ["and", "+", "with"].contains(&words[at - 1]) && ends(words, at)
+}
+
+/// Whether the comma at `at` is in a list of these words that an "or" closes ("no swarm, grilling,
+/// or orchestration"): one "no" refuses all of it.
+fn lists_with_or(words: &[&str], at: usize) -> bool {
+    let rest = words[at + 1..].iter().take_while(|w| TEAM.contains(w) || [",", "or", "nor"].contains(w));
+    at > 0 && TEAM.contains(&words[at - 1]) && rest.into_iter().any(|w| ["or", "nor"].contains(w))
+}
+
+/// The "no" that the word at `at` belongs to: "don't start a swarm", "no swarm or grilling".
+fn no_before(words: &[&str], at: usize, topic: &Topic) -> Option<usize> {
+    let mut no = at;
+    loop {
+        no = no.checked_sub(1)?;
+        let word = words[no];
+        if NOT.contains(&word) || ["no", "without", "tanpa"].contains(&word) {
+            return Some(no);
+        }
+        let listed = TEAM.contains(&word) && ["or", "nor", ","].contains(&words[no + 1]);
+        let list_goes_on = word == "," && lists_with_or(words, no);
+        let counts = topic.verb.is_empty() && COUNTS.contains(&word);
+        if at - no > 7 || !(BRIDGES.contains(&word) || counts || listed || list_goes_on) {
+            return None;
+        }
+    }
+}
+
+/// Whether the word at `at` is refused: "don't `verb` this", "I don't want a `noun`", "no
+/// `noun`", "without `noun`", "no need to `verb` it".
+fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
+    let (verb, noun) = (words[at] == topic.verb, topic.nouns.contains(&words[at]));
+    if !verb && !noun {
+        return false;
+    }
+    if noun && needless(&words[at + 1..]) {
+        return true;
+    }
+    let Some(no) = no_before(words, at, topic) else { return false };
+    let said = words[no];
+    let next = words.get(at + 1);
+    let on_it = words.get(at + 2).is_none_or(|w| ["this", "it", "that", "these"].contains(w)) || names_the_work(words.get(at + 2..).unwrap_or_default()).is_some();
+    let stops = next.is_none_or(|next| (onward(next) && !(noun && *next == "to")) || (*next == "on" && on_it) || ["or", "nor", "this", "either", "needed", "necessary", "required", "mode", "at", "+"].contains(next));
+    let anything = next == Some(&"anything") && words.get(at + 2).is_none_or(|w| onward(w));
+    let step = said == "skip" && next == Some(&"step");
+    let any_work = topic.verb == "swarm" && next.is_some_and(|next| OF_THE_WORK.contains(next));
+    if !(stops || step || anything || any_work || on_the_work(&words[at + 1..])) {
+        return false;
+    }
+    let ends_something = ["stop", "skip", "off", "avoid"].contains(&said);
+    if (ends_something || (words[at] == "workers" && said != "no")) && depends(words, no) && !on_the_work(&words[at + 1..]) {
+        return false;
+    }
+    if (ends_something || words[at] == "workers") && (!closes(words, at) || (words[at] == "workers" && (ends_something || words[at - 1] == "the"))) {
+        return false;
+    }
+    let two_words = (said == "not" && no > 0 && words[no - 1] == "do") || (said == "off" && no > 0 && ["turn", "switch"].contains(&words[no - 1]));
+    if said == "off" && !two_words {
+        return false;
+    }
+    let head = if two_words { no - 1 } else { no };
+    let before = head.checked_sub(1).map(|b| words[b]);
+    match said {
+        "without" | "tanpa" => noun && refused_without(words, no).is_none() && is_the_way_out(words, no, at),
+        "no" => {
+            let needless = words[no + 1] == "need";
+            let said_by = if before == Some(",") { head.checked_sub(2).map(|b| words[b]) } else { before };
+            let set_to = before == Some("use") && head > 1 && words[head - 2] == "to";
+            let way = before == Some("with") && words[at] != "workers" && (whole_job(words, at) || ends_on_the_work(&words[..head - 1]));
+            let told = !way && (set_to || before.is_some_and(|b| TELLS.contains(&b)) || said_by.is_some_and(|b| INTRODUCES.contains(&b)));
+            (starts(words, head) || (words[at] != "grill" && !told)) && (noun || needless)
+        }
+        "doesn't" | "doesnt" if words[at] == "workers" && words[no + 1] != "need" => false,
+        "doesn't" | "doesnt" => before.is_some_and(|b| WORK.contains(&b) || CODE.contains(&b)),
+        "shouldn't" => before.is_some_and(|b| ["we", "you"].contains(&b)) && (head == 1 || LEADS.contains(&words[head - 2])),
+        "not" if before == Some("does") => head > 1 && words[no + 1] == "need" && (WORK.contains(&words[head - 2]) || CODE.contains(&words[head - 2])),
+        "not" if before == Some("should") => head > 1 && ["we", "you"].contains(&words[head - 2]) && (head == 2 || LEADS.contains(&words[head - 3])),
+        "not" if head == no && !starts(words, no) && !before.is_some_and(|b| ["to", "rather", "better"].contains(&b)) => false,
+        _ => {
+            let may = before == Some("can") && head > 1 && words[head - 2] == "you";
+            let after_the_job = before == Some("and") && !told_of_another(&words[..head - 1]);
+            may || after_the_job || starts(words, head) || instructed_by_me(words, head) || before.is_some_and(|b| ["rather", "better"].contains(&b) || (b == "to" && starts(words, head - 1))) || {
+                let run_on = !before.is_some_and(|b| TELLS.contains(&b) || ["who", "which", "they", "it", "to", "should", "users", "we", "you", "i"].contains(&b));
+                run_on && on_the_work(&words[at + 1..])
+            }
+        }
+    }
+}
+
+/// Whether nothing after the word at `at` says when, where or for what it holds: "stop the swarm
+/// when I press Esc" and "don't use workers for small files" are about something else than the job.
+fn closes(words: &[&str], at: usize) -> bool {
+    let of_the_job = |rest: &[&str]| names_the_work(rest).is_some() || rest.iter().any(|w| OF_THE_JOB.contains(w) || *w == "it's");
+    match &words[at + 1..] {
+        [] => true,
+        ["for" | "on" | "this" | "in", rest @ ..] if rest.is_empty() || names_the_work(rest).is_some() || ["time", "now"].contains(&rest[0]) => true,
+        ["when" | "if" | "unless" | "until" | "before" | "after" | "while" | "even", rest @ ..] => (words[at] != "workers" || no_noun(words, at)) && of_the_job(rest),
+        ["at", rest @ ..] => rest.first() == Some(&"all"),
+        ["as", rest @ ..] => rest.first() == Some(&"well"),
+        ["today" | "tonight" | "yet" | "anymore" | "again" | "so", ..] => words[at] != "workers" || no_noun(words, at),
+        [next, ..] => {
+            let stops = [",", "and", "or", "nor", "+", "but", "then", "please", "pls", "here", "now", "either", "too", "first", "needed", "necessary", "required", "step", "dulu", "ya"].contains(next);
+            stops || (next.ends_with("ly") && onward(next))
+        }
+    }
+}
+
+/// "No workers", and not "don't start workers".
+fn no_noun(words: &[&str], at: usize) -> bool {
+    at > 0 && words[at - 1] == "no"
+}
+
+/// Whether the clause right before the refusal at `at` says when or where it holds, and not of this
+/// job: "when Redis is down, don't start workers". "In the api folder, add zod, no workers" has the
+/// job between them, and "in this PR, …", "if possible, …" and "for cost reasons, …" are about it.
+fn depends(words: &[&str], at: usize) -> bool {
+    let before = words[..at].strip_suffix(&[","]).unwrap_or(&words[..at]);
+    let clause = before.iter().rposition(|w| *w == ",").map_or(before, |cut| &before[cut + 1..]);
+    let clause = clause.iter().position(|w| !LEADS.contains(w)).map_or(clause, |from| &clause[from..]);
+    let Some((when, rest)) = clause.split_first() else { return false };
+    let of_the_job = names_the_work(rest).is_some_and(|n| rest.get(n) != Some(&"many")) || rest.iter().any(|w| OF_THE_JOB.contains(w)) || rest.windows(2).any(|two| ["this small", "this simple", "this tiny", "my plan", "my usage", "my limits", "usage left"].contains(&two.join(" ").as_str()));
+    CONDITIONS.contains(when) && (*rest == ["it"] || !of_the_job)
+}
+
+/// Whether "without …", from `from` to its noun at `at`, is about how to do the work, and not about
+/// what is built or what happens ("without a swarm the tests pass", "make it build without workers").
+fn is_the_way_out(words: &[&str], from: usize, at: usize) -> bool {
+    match from {
+        0 => is_the_way(words, 0, at),
+        _ if words[at] == "workers" => ends_on_the_work(&words[..from]),
+        _ => !words.get(at + 1).is_some_and(|next| OF_THE_WORK.contains(next)),
+    }
+}
+
+/// "grilling is not needed", "grilling isn't necessary".
+fn needless(rest: &[&str]) -> bool {
+    let needed = |w: &str| ["needed", "necessary", "required"].contains(&w);
+    matches!(rest, ["isn't" | "isnt" | "aren't" | "arent", w, ..] | ["is" | "are", "not", w, ..] | ["not", w, ..] if needed(w))
+}
+
+/// These open a clause that says when, where or for what the rest of the sentence holds.
+const CONDITIONS: [&str; 20] = ["if", "when", "whenever", "while", "once", "unless", "until", "during", "after", "before", "on", "in", "for", "with", "under", "without", "inside", "outside", "where", "kalau"];
+
+/// What a condition about the job at hand says, and one about the program being written does not.
+const OF_THE_JOB: [&str; 12] = ["you", "you're", "possible", "needed", "necessary", "general", "short", "addition", "case", "thought", "reasons", "interest"];
+
+/// Before a "no", these make it part of what is told ("when there is no grilling").
+const TELLS: [&str; 27] = [
+    "is", "are", "was", "were", "has", "have", "had", "there", "there's", "with", "of", "say", "says", "show", "shows", "when", "if", "that", "see", "sees", "mention", "mentions", "mean", "means", "handle", "for", "got",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::TeamAsk;
+
+    fn grill(message: &str) -> Option<bool> {
+        TeamAsk::read(message).grill
+    }
+
+    fn swarm(message: &str) -> Option<bool> {
+        TeamAsk::read(message).swarm
+    }
+
+    fn orchestrate(message: &str) -> Option<bool> {
+        TeamAsk::read(message).orchestrate
+    }
+
+    #[test]
+    fn asking_for_grilling_counts() {
+        for yes in [
+            "grill this",
+            "Grill this: move the login check into middleware",
+            "Move the login check into middleware. Grill it.",
+            "add rate limiting to the API and grill it",
+            "swarm and grill: rename this field everywhere",
+            "swarm this and grill it hard",
+            "orchestrate this and grill",
+            "please grill the changes before merging",
+            "can you grill this refactor?",
+            "I want you to grill the work",
+            "grill: delete the old accounts table",
+            "rewrite the importer, then grill it until it's good",
+            "do this with grilling",
+            "ok grill every worker",
+            "grill this for bugs",
+            "grill my changes",
+            "grill this PR",
+            "grill the pull request",
+            "use orchestration and grilling",
+            "swarm+grill this",
+            "swarm+grill",
+            "orchestrate and grill: port the handlers",
+            "no swarm, grill this",
+            "don't forget to grill this",
+            "I want grilling for this",
+            "grill the login code",
+            "grill the auth part, please",
+            "migrate the users table (grill it)",
+            "grill this in detail",
+            "rewrite the login and the payments, and don't merge without grilling",
+            "nothing merges without grilling",
+            "never merge without grilling",
+            "don't merge anything without grilling it",
+            "do not finish without grilling it",
+            "grill it with codex",
+            "have codex grill this",
+            "get another worker to grill it",
+            "rewrite the login and have it grilled",
+            "I want this grilled",
+            "I'd like this grilled", "I want it to be grilled", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
+            "grill the login rewrite", "grill this repo", "Find out why the worker doesn't stop and fix it and grill it", "orchestrate and grill the entire thing", "do the whole thing with grilling", "grill it carefully",
+            "I want it grilled before merge",
+            "get it grilled by codex",
+            "grill it once it's done",
+            "grill it if risky",
+            "When done grill it",
+            "and lastly grill the diff",
+            "grill the final result",
+            "Port the queue to rust – grill it",
+            "rewrite the login, this needs grilling",
+            "add 2FA to login. It should be grilled",
+            "only grill the login part",
+        ] {
+            assert_eq!(grill(yes), Some(true), "{yes:?}");
+        }
+    }
+
+    #[test]
+    fn asking_for_agents_and_refusing_them() {
+        let agents = |message: &str| TeamAsk::read(message).agents;
+        for yes in [
+            "need an agent to do quality check of the final product. do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.",
+            "use two agents for this",
+            "use agents for this",
+            "use 10 agents",
+            "Run multiple agents on the migration",
+            "have a reviewer agent look at it after",
+            "spin up subagents for each package",
+            "then a separate agent should audit it",
+            "a QA agent verifies the screenshots",
+            "coder agent writes it, auditor agent checks it",
+            "use a coder agent and a reviewer agent, no other agents",
+            "use two agents, no other agents",
+            "use 2 agents and do not run the agents in parallel",
+            "don't spawn agents with claude -p, use your subagents",
+            "use 2 agents. no agents on the docs",
+            "use 2 agents: port the importer. Don't use workers for small files.",
+        ] {
+            assert_eq!(agents(yes), Some(true), "{yes:?}");
+        }
+        for no in [
+            "don't use subagents",
+            "fix the login, no subagents",
+            "rename it without other agents",
+            "do not use multiple agents for this",
+            "jangan pakai subagents",
+            "don't spawn any sub-agents",
+            "riskywork: do it without workers, splitwork",
+            "no workers",
+            "no workers please, rename usr to user",
+            "this is small, no workers needed: split it",
+            "workers aren't needed here",
+            "please don't spin up workers",
+            "For this one, no workers",
+            "On the settings page, add a toggle, no workers",
+            "In the api folder, add zod, no subagents",
+            "For each crate, add a README, don't use workers",
+            "With limited usage left, don't use subagents",
+            "For something this small, don't use workers",
+            "For cost reasons, don't use workers",
+            "In this PR, don't use workers",
+            "If possible, don't use workers",
+            "When you do this, don't use workers",
+            "Rename the port, no workers",
+            "fix the login and don't use workers for this",
+            "don't use workers",
+            "don't start workers",
+            "no sub agents",
+            "do not use sub agents",
+            "no parallel agents",
+            "don't use parallel agents",
+            "use 2 agents. actually, no agents",
+        ] {
+            assert_eq!(agents(no), Some(false), "{no:?}");
+        }
+        for unsaid in [
+            "no agents are listed in /agents",
+            "fix the page when there are no agents",
+            "no workers start in plan mode, find out why",
+            "the subagents don't stop",
+            "how do subagents work?",
+            "fix the agent-team-run dock",
+            "the multi-agent orchestration page crashes",
+            "set the user agent header",
+            "this agent keeps failing",
+            "rename AgentTeam to AgentGroup",
+            "agents list is empty",
+            "make the build run without workers",
+            "run vitest without workers",
+            "the page should load without workers",
+            "don't use more than 2 agents",
+            "Rewrite the queue and grill it. On shutdown, stop the workers and close the pool.",
+            "Add graceful shutdown: stop the workers, flush the queue, close the db",
+            "Stop the workers when the queue is empty",
+            "Don't start the workers in the web process",
+            "Don't start workers until the db is ready",
+            "Don't start workers unless the queue is long",
+            "Don't use workers because they leak memory",
+            "Don't run workers by default",
+            "Don't run workers in development",
+            "Improve the Celery setup: don't run workers as root, add health checks, and document it",
+            "Turn off the workers when idle",
+            "add an importer, an API and a dashboard. Don't use workers for small files.",
+            "On Windows, don't use workers.",
+            "If only one CPU is available, don't use workers.",
+            "When Redis is down, don't start workers.",
+            "When Redis is down don't start workers.",
+            "Port the queue. When Redis is down, don't start workers.",
+            "For files under 1 MB, don't use workers.",
+            "In serverless mode, don't start workers, run jobs inline.",
+            "Add a --single flag. With it, don't use workers.",
+            "Port the pool and, on Windows, don't start workers.",
+            "Set workers to 0 to mean no workers",
+            "Set gunicorn to use no workers",
+            "When the limit is hit, don't start workers",
+            "For the free plan, don't start workers",
+            "After this many retries, don't start workers",
+            "For small files, don't use workers",
+            "Refactor the pool so it doesn't use workers",
+            "Rewrite the planner to not use workers",
+            "2 agents are listed twice",
+            "",
+        ] {
+            assert_eq!(agents(unsaid), None, "{unsaid:?}");
+        }
+    }
+
+    #[test]
+    fn refusing_grilling_counts() {
+        for no in [
+            "no grilling", "swarm this, no grilling", "rename the field everywhere, don't grill it", "do not grill this", "when the build is green, don't grill it", "On the settings page, add a toggle, no grilling", "In src/login.rs, rename usr to user, don't grill it",
+            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
+            "If the change is small, skip grilling", "swarm this without grilling", "skip the grilling", "orchestrate this but no grill please",
+            "I don't want you to grill this",
+            "fix the login no grilling",
+            "fix the login (no grilling)",
+            "no grilling or orchestration",
+            "no swarm or grilling",
+            "don't swarm or grill this",
+            "don't use grilling",
+            "no need to grill this",
+            "no need for grilling",
+            "let's not grill this",
+            "please don't bother grilling this",
+            "I'd rather not grill this",
+            "you don't need to grill it",
+            "stop grilling",
+            "turn off grilling for this",
+            "no swarm/no grilling",
+            "no swarm & no grilling",
+            "no swarm, grilling, or orchestration",
+            "this doesn't need grilling",
+            "you can skip the grilling",
+            "rename it, grilling is not needed",
+            "don't touch the docs, and do it without grilling",
+            "we don't need grilling here",
+        ] {
+            assert_eq!(grill(no), Some(false), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_grills_do_not_count() {
+        for other in [
+            "add a grill menu page",
+            "build a page for the grill",
+            "Menu sections: burgers, steak, grill",
+            "grill me on Rust ownership",
+            "grill me about this plan",
+            "add a button to grill this item",
+            "the recipe says to grill it for 5 minutes",
+            "show an error when there is no grill",
+            "fix the grill this button",
+            "why does `grill this` start a worker?",
+            "change the label to \"grill this\"",
+            "don't grill fish on this page",
+            "Grill, bar and pub pages need a redesign",
+            "when you grill this item it crashes",
+            "how does grilling work?",
+            "grilling recipes page",
+            "rename GrillService to KitchenService",
+            "write a recipe app with grilling",
+            "compare cooking with grilling",
+            "season it, grill it, rest it",
+            "Rename button to: grill it", "Give the button the label: grill it", "Set the Title: grill it",
+            "how should kael grill this?",
+            "users who don't grill this see a warning",
+            "users can't merge without grilling, show why",
+            "With grilling, workers take twice as long. Make it faster.",
+            "With grilling on, the merge never happens. Find the bug.",
+            "Add a house rule: no grilling on the balcony",
+            "Skip grilling when only docs changed",
+            "When only docs changed, skip grilling",
+            "Set the label: no grilling",
+            "Rewrite the recipe page with grilling",
+            "Add no grilling to the help text",
+            "Rename the label to no grilling",
+            "Add a checkbox titled no grilling",
+            "The salmon needs grilling",
+            "Tests shouldn't grill it",
+            "The page we should not grill it on",
+            "Users who think it needs grilling can press the button",
+            "have the chef grill this",
+        ] {
+            assert_eq!(grill(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn asking_for_orchestration_counts() {
+        for yes in [
+            "orchestrate this with 2 agents",
+            "orchestrate this with claude and codex",
+            "don't start without orchestration",
+            "orchestrate this",
+            "Orchestrate this refactor across the crates",
+            "orchestrate: rebuild the settings pages",
+            "rebuild the settings pages, with orchestration",
+            "do this with orchestration",
+            "rework this feature using orchestration",
+            "orchestrate the migration",
+            "use orchestration and grilling",
+            "use orchestration for the migration",
+            "add search and export, orchestrate it",
+            "could you orchestrate this?",
+            "please orchestrate the work",
+            "orchestrate and grill: port the handlers",
+        ] {
+            assert_eq!(orchestrate(yes), Some(true), "{yes:?}");
+        }
+        for no in ["no orchestration", "do it without orchestration", "don't orchestrate this", "rebuild the pages, don't orchestrate", "I don't want you to orchestrate this", "no grilling or orchestration", "you don't have to orchestrate this"] {
+            assert_eq!(orchestrate(no), Some(false), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_orchestration_does_not_count() {
+        for other in [
+            "fix the orchestrate function",
+            "orchestrate the docker containers with compose",
+            "add an orchestrate button",
+            "why did it orchestrate this?",
+            "the service should orchestrate this flow",
+            "explain how orchestration works",
+            "help with orchestration of the k8s jobs",
+            "there is a problem with orchestration",
+            "write docs for orchestrate mode",
+            "the planner can plan and orchestrate it",
+            "add a button to open and orchestrate it",
+            "the way to plan and orchestrate it is wrong",
+            "The planner should split the work and orchestrate it",
+            "When a job is large, Jev should split it and orchestrate it",
+            "Find out how Jev decides to split a job and orchestrate it",
+            "write a service to schedule and orchestrate these jobs",
+            "deploy with orchestration",
+            "build a k8s operator with orchestration",
+            "orchestrate the jobs with airflow",
+            "orchestrate the tasks in the DAG",
+            "orchestrate this with kubernetes",
+            "With orchestration on, the first message takes 10 seconds. Profile it.",
+            "using orchestration, the planner crashes",
+            "Turn off orchestration when the user is in plan mode",
+            "I want orchestration for the ETL jobs with Dagster",
+            "rename `orchestrate this` to `plan`",
+        ] {
+            assert_eq!(orchestrate(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_swarm_is_read_and_a_wanted_one_is_not_a_refusal() {
+        for no in [
+            "no swarm",
+            "don't swarm this",
+            "orchestrate this, no swarm please",
+            "do it without a swarm",
+            "don't use a swarm for this",
+            "don't start a swarm",
+            "I don't want a swarm",
+            "i really don't want a swarm for this",
+            "I don't think we need a swarm",
+            "fix the login no swarm",
+            "no swarm or grilling",
+            "don't swarm or grill this",
+            "lets not swarm this",
+            "please don't swarm the migration",
+            "jangan pakai swarm",
+            "no swarm/no grilling",
+            "no swarm & no grilling",
+            "no swarm, grilling, or orchestration",
+            "this doesn't need a swarm",
+        ] {
+            assert_eq!(swarm(no), Some(false), "{no:?}");
+        }
+        for other in [
+            "deploy to docker swarm",
+            "deploy to Docker  Swarm",
+            "the page says no swarm sessions",
+            "fix the swarm function",
+            "rename the swarm module",
+            "swarm tests are slow",
+            "swarm mode crashes on resize",
+            "swarm workers need a shorter name",
+            "how does swarm mode work?",
+            "help with the swarm view",
+            "deploy with swarm",
+            "deploy the app using swarm",
+            "start a swarm with docker compose",
+            "use swarm mode in docker for the deployment",
+            "use swarm to coordinate the agents in my app",
+            "swarm loses messages",
+            "Fix the flicker in swarm mode",
+            "swarm hangs on startup",
+            "swarm uses too many tokens",
+            "swarm won't start",
+            "swarm gets stuck",
+            "swarm stops too early, fix it",
+            "swarm ignores /stop, find out why",
+            "fix: swarm loses messages",
+            "Bug: swarm ignores /stop",
+            "docs: swarm explained",
+            "feat: swarm for codex",
+            "feat: swarm",
+            "swarm test results are wrong",
+            "swarm review page",
+            "Swarm optimization: implement PSO in Python",
+            "use swarm in the title",
+            "use swarm as the name",
+            "In the game, swarm the player with bees",
+            "In swarm mode, Esc doesn't stop the workers. Find out why.",
+            "In swarm mode the workers can't see each other's messages. Find out why.",
+            "In a swarm, workers sometimes post the same message twice. Fix that.",
+            "with a swarm, the panel is empty",
+            "Using a swarm, I hit the 60 message limit. Raise it to 100.",
+            "I want the swarm to stop when Esc is pressed",
+            "I want the swarm to use Codex too",
+            "I want swarm mode to be off by default",
+            "We need swarm mode in the docs",
+            "without a swarm the tests pass",
+            "stop the swarm when I press Esc",
+            "We want a swarm for the staging environment",
+            "Start a swarm with 3 nodes",
+            "swarming",
+            "my_swarm",
+            "add audit logging",
+        ] {
+            assert_eq!(swarm(other), None, "{other:?}");
+        }
+        for yes in [
+            "swarm this",
+            "swarm: rename the field",
+            "Please SWARM the migration",
+            "mega swarm it",
+            "docker swarm, then swarm this",
+            "rename usr to user, use a swarm",
+            "do this as a swarm",
+            "port every handler with a swarm",
+            "I want a swarm for this",
+            "use swarm mode",
+            "port the handlers, swarm",
+            "can you swarm this?",
+            "swarm all the tests",
+            "swarm splitwork please",
+            "swarm rename usr to user everywhere",
+            "please swarm port each handler to the new router",
+            "start a swarm to port the handlers",
+            "run this in a swarm",
+            "do this in swarm mode",
+            "swarm this in parallel",
+            "swarm, please: port the handlers",
+            "swarm test every crate",
+            "swarm the handlers",
+            "swarm this by crate",
+            "swarm this repo",
+            "swarm the codebase",
+            "Rename usr to user in swarm mode.",
+            "I'd like a swarm",
+            "don't do this without a swarm",
+            "use swarm in parallel for this",
+            "with a swarm, rename usr to user",
+            "in swarm mode, please port the handlers",
+            "using a swarm: fix the lint errors",
+            "rename usr to user with a swarm, then run the tests",
+        ] {
+            assert_eq!(swarm(yes), Some(true), "{yes:?}");
+        }
+    }
+
+    /// Jobs as people write them, each of which a request or a refusal may follow.
+    const JOBS: &[&str] = &[
+        "Fix the login", "Rename usr to user", "Please migrate the app to postgres", "Add rate limiting to login", "please add tests to auth", "Can you rename usr to user", "I need you to add 2FA to login",
+        "We need to restrict the admin page to admins", "Fix the importer so it can handle empty files", "Add a page where admins can delete users", "Save sessions to redis", "Port the service to rust", "Connect checkout to Stripe", "Could you add paging to users",
+        "Allow guests to checkout", "In the api folder, add zod", "On the settings page, add a title", "In crates/routing, rename Foo to Bar", "When the user logs out, clear the session", "If the token is expired, refresh it",
+        "After login, redirect to the dashboard", "For every page, add a label", "Before the release, bump the version", "While the list loads, show a spinner", "Users should be able to reset their password", "Let users delete their account",
+        "The export button does nothing", "Make sure admins can't be deleted", "I want to upgrade react to 19", "Expose the metrics to prometheus", "Write a script to seed the database", "This is risky", "Port the handlers to axum 0.8",
+        "Make the queue retry failed jobs", "Add a button to export invoices",
+        "Port the script to python", "Migrate the api to v2", "Migrate our API to GraphQL", "Convert the function to async", "Connect the api to stripe", "Switch the api to fastify", "Rename the method to save",
+        "Rename the flag to --force", "Move the helper to utils", "Change the button to blue", "Update the hook to retry", "Add a button to settings", "Add the script to cron", "Set the option to true",
+        "Make sure users can log in with Google", "Make sure the importer can handle nulls", "Ensure users can reset their password", "Add OAuth: users can sign in with GitHub", "Fix the bug where the worker doesn't stop",
+        "Add a lock so workers don't run the same job twice", "Rework the queue so two workers won't take the same job", "Make sure the planner can handle empty plans", "Fix the case where agents don't answer",
+        "Teach the planner to retry", "Let agents reply to each other", "Write a command to clear the cache", "Users can't log in, fix it", "The worker crashes on start, find out why and fix it",
+    ];
+
+    /// What may follow either.
+    const AFTER: [&str; 24] = [
+        "", " please", " pls", " plz", " thanks", ", thanks", ". Then run the tests.", ", keep it simple", " because it's a small change", " because it touches money", " since it's risky", " just in case", " to be safe",
+        " to save time", " to save my plan", " to save tokens", " to avoid surprises", " given how old this is", " right away", " as usual", " like last time", " though", " from now on", " - I'm in a hurry",
+    ];
+
+    /// Every job of [`JOBS`], and none, up to the word after it.
+    fn openings(joins: &'static [&'static str]) -> impl Iterator<Item = String> {
+        ["", "ok, ", "Once you are done, "].into_iter().map(String::from).chain(JOBS.iter().flat_map(move |job| joins.iter().map(move |join| format!("{job}{join}"))))
+    }
+
+    type Read = fn(&TeamAsk) -> Option<bool>;
+
+    /// The messages of these parts that `expected` is not read from: every ending after some of the
+    /// openings, and the first ones after each.
+    fn misread(openings: &[String], said: &[(&str, Read)], endings: &[&str], expected: bool) -> Vec<String> {
+        let few = |at: usize| if at.is_multiple_of(40) { endings } else { &endings[..3] };
+        let every = openings.iter().enumerate().flat_map(|(at, start)| said.iter().flat_map(move |(words, read)| few(at).iter().map(move |end| (format!("{start}{words}{end}"), read))));
+        every.filter(|(message, read)| read(&TeamAsk::read(message)) != Some(expected)).map(|(message, _)| message).collect()
+    }
+
+    #[test]
+    fn a_request_counts_after_any_job() {
+        let requests: [(&str, Read); 15] = [
+            ("grill it", |a| a.grill),
+            ("grill this", |a| a.grill),
+            ("grill the changes", |a| a.grill),
+            ("use grilling", |a| a.grill),
+            ("have it grilled", |a| a.grill),
+            ("grill the whole thing", |a| a.grill),
+            ("swarm the whole thing", |a| a.swarm),
+            ("swarm this", |a| a.swarm),
+            ("use a swarm", |a| a.swarm),
+            ("orchestrate it", |a| a.orchestrate),
+            ("orchestrate this", |a| a.orchestrate),
+            ("use orchestration", |a| a.orchestrate),
+            ("use 2 agents", |a| a.agents),
+            ("use two agents for this", |a| a.agents),
+            ("use subagents", |a| a.agents),
+        ];
+        let openings: Vec<String> = openings(&[", ", " and ", ". ", ", then ", " and then ", " and also ", " and please ", " - ", ", so ", ", but "]).collect();
+        let lost = misread(&openings, &requests, &[AFTER.as_slice(), &[" and tell me what changed", " carefully", " everywhere", " today"]].concat(), true);
+        assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
+    }
+
+    #[test]
+    fn a_refusal_counts_after_any_job() {
+        let refusals: [(&str, Read); 16] = [
+            ("no grilling", |a| a.grill),
+            ("don't grill it", |a| a.grill),
+            ("skip the grilling", |a| a.grill),
+            ("don't grill the whole thing", |a| a.grill),
+            ("no swarm", |a| a.swarm),
+            ("don't use a swarm", |a| a.swarm),
+            ("don't start a swarm", |a| a.swarm),
+            ("no orchestration", |a| a.orchestrate),
+            ("don't orchestrate this", |a| a.orchestrate),
+            ("no workers", |a| a.agents),
+            ("don't use workers", |a| a.agents),
+            ("don't use any workers", |a| a.agents),
+            ("no subagents", |a| a.agents),
+            ("don't use subagents", |a| a.agents),
+            ("no agents", |a| a.agents),
+            ("no workers needed", |a| a.agents),
+        ];
+        let mut openings: Vec<String> = openings(&[", ", " and ", ". ", " - ", ", but ", ", and ", " but "]).collect();
+        openings.extend(["For something this small, ", "For cost reasons, ", "On second thought, ", "In the interest of time, ", "With limited usage left, ", "For this one, "].map(String::from));
+        let lost = misread(&openings, &refusals, &[AFTER.as_slice(), &[" for this", " here", " this time", " now"]].concat(), false);
+        assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
+    }
+
+    #[test]
+    fn the_last_word_wins_and_pastes_are_not_read() {
+        assert_eq!(grill("grill this. actually, no grilling"), Some(false));
+        assert_eq!(grill("fix the login\n```\ngrill this\n```"), None);
+        assert_eq!(grill("> grill this\nwhat did they mean?"), None);
+        assert_eq!(TeamAsk::read("rename usr to user"), TeamAsk::default());
+    }
+}

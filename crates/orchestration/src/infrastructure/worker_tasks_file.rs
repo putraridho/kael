@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::application::ports::Liveness;
+use crate::domain::grilling::GrillMode;
 use crate::domain::open_tasks::OpenTasks;
 use crate::domain::worker::Owner;
 use crate::domain::leave::conversation_file_name;
@@ -33,7 +34,7 @@ pub(crate) fn note(workers: &Path, conversation: &str, tasks: &OpenTasks) {
         return;
     }
     let wire = json!({
-        "running": tasks.running, "ended": tasks.ended, "planner": tasks.planner, "asked": tasks.asked, "noted_ms": tasks.noted_ms,
+        "running": tasks.running, "ended": tasks.ended, "planner": tasks.planner, "asked": tasks.asked, "grill": tasks.grill.as_arg(), "noted_ms": tasks.noted_ms,
         "pid": tasks.server.pid, "start": tasks.server.start, "cut_off": tasks.cut_off,
     });
     let tmp = path.with_extension("tmp");
@@ -49,6 +50,7 @@ fn parse(text: &str) -> Option<OpenTasks> {
         running: count("running")?,
         ended: count("ended")?,
         planner: v.get("planner").and_then(Value::as_str).unwrap_or_default().to_string(),
+        grill: GrillMode::from_arg(v.get("grill").and_then(Value::as_str).unwrap_or_default()),
         asked: v.get("asked").and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_default(),
         noted_ms: v.get("noted_ms").and_then(Value::as_u64).unwrap_or(0),
         server: Owner { pid: u32::try_from(v.get("pid")?.as_u64()?).ok()?, start: v.get("start").and_then(Value::as_u64) },
@@ -105,6 +107,8 @@ struct Claim {
     planner: String,
     #[serde(default)]
     asked: Vec<String>,
+    #[serde(default)]
+    grill: String,
     ended: usize,
     tries: u32,
     /// The person has had an answer since: a call that came to nothing may be made again.
@@ -164,7 +168,7 @@ pub fn take_call_back(state_dir: &Path, conversation: &str, tasks: &OpenTasks) -
             return (None, Taken::NotNow);
         }
         let tries = same.map_or(1, |c| c.tries + 1);
-        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, planner: tasks.planner.clone(), asked: tasks.asked.clone(), ended: tasks.ended, tries, again: false }), Taken::Yes)
+        (Some(Claim { noted_ms: tasks.noted_ms, pid: me.pid, start: me.start, calling: true, planner: tasks.planner.clone(), asked: tasks.asked.clone(), grill: tasks.grill.as_arg(), ended: tasks.ended, tries, again: false }), Taken::Yes)
     })
     .unwrap_or(Taken::NotNow)
 }
@@ -193,7 +197,7 @@ fn call_cut_off(state_dir: &Path, conversation: &str, over: impl Fn(&Claim) -> b
         if !file(&workers, conversation, "json").exists() {
             let server = super::process_liveness::ProcLiveness.me();
             let left = unmerged(state_dir, conversation);
-            note(&workers, conversation, &OpenTasks { running: 0, ended: if left > 0 { left } else { c.ended }, planner: c.planner.clone(), noted_ms: c.noted_ms, server, asked: c.asked.clone(), cut_off: true });
+            note(&workers, conversation, &OpenTasks { running: 0, ended: if left > 0 { left } else { c.ended }, planner: c.planner.clone(), noted_ms: c.noted_ms, server, asked: c.asked.clone(), grill: GrillMode::from_arg(&c.grill), cut_off: true });
         }
         (Some(Claim { calling: false, ..c }), ())
     });
@@ -324,7 +328,7 @@ mod tests {
     use kael_testkit::scratch_dir::unique_scratch_dir;
 
     fn tasks(running: usize, ended: usize, noted_ms: u64) -> OpenTasks {
-        OpenTasks { running, ended, planner: "claude:claude-opus-5-5".into(), noted_ms, server: super::super::process_liveness::ProcLiveness.me(), asked: Vec::new(), cut_off: false }
+        OpenTasks { running, ended, planner: "claude:claude-opus-5-5".into(), noted_ms, server: super::super::process_liveness::ProcLiveness.me(), asked: Vec::new(), grill: GrillMode::Off, cut_off: false }
     }
 
     #[test]
@@ -417,7 +421,7 @@ mod tests {
         let state = unique_scratch_dir("tasks", "reopened");
         let two = tasks(0, 2, 5);
         note(&state.join("workers"), "a", &two);
-        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, planner: String::new(), asked: Vec::new(), ended: 2, tries: 1, again: false };
+        let before = Claim { noted_ms: 5, pid: u32::MAX - 7, start: Some(1), calling: false, planner: String::new(), asked: Vec::new(), grill: String::new(), ended: 2, tries: 1, again: false };
         with_claim(&state, "a", |_| (Some(before), ()));
         assert_eq!(take_call_back(&state, "a", &two), Taken::Yes);
         assert_eq!(call_back_ended(&state, "a"), Some(2));

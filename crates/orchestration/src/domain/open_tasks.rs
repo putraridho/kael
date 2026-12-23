@@ -1,6 +1,7 @@
 //! The pieces of a conversation that its planner handed out and nobody has collected yet, as
 //! Kael reads them to call the planner back.
 
+use super::grilling::GrillMode;
 use super::worker::Owner;
 
 /// The open pieces of one conversation, as its delegate server last counted them.
@@ -15,6 +16,9 @@ pub struct OpenTasks {
     /// What the messages they are for asked not to use, in routing's words: the turn that
     /// collects them keeps to that.
     pub asked: Vec<String>,
+    /// Whether they are grilled, as the strictest of them is: what the turn that collects them
+    /// hands out again is too.
+    pub grill: GrillMode,
     /// When this was counted, Unix ms.
     pub noted_ms: u64,
     /// The server that runs them: with it gone, so are they.
@@ -91,7 +95,7 @@ mod tests {
 
     #[test]
     fn the_planner_is_called_back_once_everything_ended() {
-        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, asked: Vec::new(), cut_off: false };
+        let tasks = |running, ended| OpenTasks { running, ended, planner: String::new(), noted_ms: 0, server: Owner { pid: 1, start: None }, asked: Vec::new(), grill: GrillMode::Off, cut_off: false };
         assert!(tasks(0, 2).ready());
         assert!(!tasks(1, 2).ready() && !tasks(0, 0).ready());
     }

@@ -46,6 +46,7 @@ impl Repl {
             row("model", self.engine.pin().to_string(), "/model"),
             row("routing", on_off(self.engine.enabled()), "/provider auto|off"),
             row("orchestrate", on_off(self.engine.orchestrate()), "/orchestrate on|off"),
+            row("grilling", self.engine.grilling().as_str().into(), "/settings grilling"),
             row("uncensored model", crate::repl::session_cmds::uncensored::setting_name(self.engine.uncensored_model()), "/settings uncensored"),
         ];
         let shown = |name: &str| envfile::lookup(name).map(|v| clip(&v, 36)).unwrap_or_else(|| "(default)".into());

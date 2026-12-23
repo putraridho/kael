@@ -171,7 +171,7 @@ async fn work_whose_tests_pass_merges_itself_and_the_planner_gets_no_diff() {
     let (r, ran) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
     let res = r.d.delegate(brief("add a retry")).await;
     assert!(res.ok, "{:?}", res.error);
-    assert_eq!(res.landing, Landing::AutoMerged { command: "cargo test".into() });
+    assert_eq!(res.landing, Landing::AutoMerged { command: Some("cargo test".into()) });
     assert_eq!(*ran.lock().unwrap(), [r.wt.base.join(&res.worker_id)], "the tests ran in the worker's worktree");
     assert_eq!(r.wt.applied.lock().unwrap().len(), 1, "applied to the main tree");
     assert_eq!(*r.wt.removed.lock().unwrap(), [r.wt.base.join(&res.worker_id)], "its worktree is gone");
@@ -242,7 +242,7 @@ async fn tests_that_pass_on_a_patch_that_conflicts_go_to_review() {
     assert!(matches!(&res.landing, Landing::Review(ReviewReason::Conflict(why)) if why.contains("conflict")), "{:?}", res.landing);
     assert!(r.wt.removed.lock().unwrap().is_empty(), "the worktree is kept for review");
     assert!(lock(&r.d.merged).is_empty(), "nothing to undo");
-    assert!(res.render().contains("the tests passed, but the changes do not apply cleanly"));
+    assert!(res.render().contains("ready to merge, but they do not apply cleanly"));
 }
 
 #[tokio::test]
@@ -355,14 +355,14 @@ async fn slow_git_work_of_parallel_workers_overlaps() {
 async fn a_worker_never_runs_on_a_model_the_person_ruled_out() {
     let claude_models = || kael_catalog::domain::model_table::models().iter().filter(|m| m.provider == Claude).map(|m| (m.provider, m.id.to_string()));
     let r = rig(&[Claude, Codex], TaskType::Feature);
-    r.d.replan(String::new(), claude_models().collect(), Vec::new());
+    r.d.replan(String::new(), claude_models().collect(), Vec::new(), GrillMode::Off);
     let res = r.d.delegate(brief("add a retry to the client")).await;
     assert!(res.ok, "{:?}", res.error);
     assert_eq!(res.provider, Some(Codex));
     assert!(r.started.lock().unwrap().iter().all(|s| s.0 != Claude));
 
     let r = rig(&[Claude], TaskType::Feature);
-    r.d.replan(String::new(), claude_models().collect(), Vec::new());
+    r.d.replan(String::new(), claude_models().collect(), Vec::new(), GrillMode::Off);
     let res = r.d.delegate(brief("add a retry to the client")).await;
     assert!(!res.ok, "nothing ruled out is used instead");
     assert!(r.started.lock().unwrap().is_empty());
@@ -391,7 +391,7 @@ async fn work_that_lands_in_the_main_tree_is_written_down_as_this_conversations(
     let record = temp_dir("claims").join("claimed-changes.jsonl");
     r.d = r.d.with_claims(Some(record.clone())).with_session(Some("conv-a".into()));
     let res = r.d.delegate(brief("x")).await;
-    assert_eq!(res.landing, Landing::AutoMerged { command: "cargo test".into() });
+    assert_eq!(res.landing, Landing::AutoMerged { command: Some("cargo test".into()) });
     let file = r.wt.repo().join(format!("{}.rs", res.worker_id));
     assert_eq!(claimed(&record, "conv-b"), std::slice::from_ref(&file), "another conversation's turn leaves it out");
     assert!(claimed(&record, "conv-a").is_empty(), "this conversation's own turn keeps it");

@@ -44,6 +44,9 @@ impl App {
             if self.approval.is_some() && !self.cycles_mode(&k) {
                 return self.approval_key(k, now);
             }
+            if let Some(actions) = self.desk_key(&k, now) {
+                return actions;
+            }
         }
         if self.menu.is_none() {
             if let Some(actions) = self.agent_view_key(&k) {
@@ -75,6 +78,7 @@ impl App {
         self.approval.take_if(|a| a.withdrawn());
         self.elicitation.take_if(|e| e.withdrawn());
         self.asking.take_if(|a| a.withdrawn());
+        self.lay_out_desk(Instant::now());
     }
 
     /// Enter: send the text; while a turn runs, see [`App::while_working`].

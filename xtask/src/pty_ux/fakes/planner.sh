@@ -2,7 +2,8 @@
 # The fake planner's side of an orchestrated turn: attach to the delegate server named in the
 # `--mcp-config` file, as Claude Code does, and call its tools.
 #   planner.sh <config> hand-out   hands out two pieces, then asks for them at once
-#   planner.sh <config> collect    collects what the workers did
+#   planner.sh <config> collect    collects what the workers did; with $FAKE_PIDS/planner-checks
+#                                  there it then hands out a check of it
 # What the tools answered is left in $FAKE_PIDS/planner-<step>.jsonl.
 config=$(cat "$1")
 printf '%s' "$config" > "$FAKE_PIDS/planner-$2.config"
@@ -23,8 +24,8 @@ call initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":
 call tools/list '{}'
 case "$2" in
   hand-out)
-    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE one: write one.txt","part":"the first file"}}'
-    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the swarm file"}}'
+    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE one: write one.txt","part":"the first file","step":"s1"}}'
+    call tools/call '{"name":"delegate","arguments":{"brief":"WORKERPIECE two: write two.txt","part":"the swarm file","step":"s2"}}'
     call tools/call '{"name":"wait","arguments":{}}'
     ;;
   only-wait)
@@ -32,6 +33,10 @@ case "$2" in
     ;;
   collect)
     call tools/call '{"name":"wait","arguments":{}}'
+    if [ -s "$FAKE_PIDS/planner-checks" ]; then
+      : > "$FAKE_PIDS/planner-checks"
+      call tools/call '{"name":"delegate","arguments":{"brief":"look at what was made and accept or reject it","part":"the check","read_only":true}}'
+    fi
     # The scenario leaves Kael here, with the results handed over and nothing done with them.
     if [ -s "$FAKE_PIDS/planner-slow" ]; then
       : > "$FAKE_PIDS/planner-slow"

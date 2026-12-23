@@ -56,6 +56,7 @@ pub fn note_line(line: &str, style: Style) -> String {
             format!("  {} {text}", Notice::Done.paint(style))
         }
         Some(("verify", rest)) if rest.starts_with("running ") => format!("  {}", style.dim(&format!("\u{b7} {text}"))),
+        Some(("team", rest)) => format!("  {} {rest}", Notice::NeedsYou.paint(style)),
         _ => format!("  {} {text}", Notice::Failed.paint(style)),
     }
 }

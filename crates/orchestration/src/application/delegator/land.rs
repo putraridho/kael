@@ -35,10 +35,15 @@ impl Delegator {
             Finished::Pending(pending) => *pending,
         };
         let Pending { mut result, patch, verdict } = pending;
-        let reason = match verdict {
-            Verdict::Review(reason) => reason,
-            Verdict::Passed { .. } if self.leave_now()() == Leave::Asks => ReviewReason::AskMode,
-            Verdict::Passed { command } => match self.auto_apply(&result.worker_id, &patch, result.files_changed()).await {
+        let command = match verdict {
+            Verdict::Review(reason) => Err(reason),
+            Verdict::Passed { .. } if self.leave_now()() == Leave::Asks => Err(ReviewReason::AskMode),
+            Verdict::Passed { command } => Ok(Some(command)),
+            Verdict::MergeAnyway => Ok(None),
+        };
+        let reason = match command {
+            Err(reason) => reason,
+            Ok(command) => match self.auto_apply(&result.worker_id, &patch, result.files_changed()).await {
                 Ok(()) => {
                     let _ = self.forget(&result.worker_id).await;
                     result.landing = Landing::AutoMerged { command };
@@ -74,7 +79,7 @@ impl Delegator {
 
     /// Run a delegation to the end and land it: what a blocking call returns.
     pub async fn delegate(&self, req: DelegateRequest) -> DelegateResult {
-        let finished = self.run(req).await;
+        let finished = self.run(self.planned(req)).await;
         self.settle(finished).await
     }
 }

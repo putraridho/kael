@@ -402,7 +402,7 @@ fn team_score_rows(t: &kael_orchestration::domain::orchestration_gate::TeamScore
     let label = pad_to_width("team score", LABEL_COLS);
     let under = " ".repeat(LABEL_COLS + line_column(t.cutoff, SCORE_CELLS));
     let decision = Decision::from(t.verdict);
-    let verdict = if decision == Decision::Orchestrated { "a team: " } else { "solo: " };
+    let verdict = if matches!(decision, Decision::Orchestrated | Decision::Asked) { "a team: " } else { "solo: " };
     vec![
         truncate_to_width(&format!("{}{meter}  {} {}", lk.ink(&label), lk.ink(&format!("{score:.2}")), lk.faint(&format!("{cmp} {:.2}", t.cutoff))), width),
         truncate_to_width(&format!("{under}{}", lk.decide(&format!("└ the line, {:.2}", t.cutoff))), width),
@@ -684,7 +684,7 @@ mod tests {
             provider: "codex".into(),
             model: "gpt-6.1-sol".into(),
             reason: "task: hard_debug (0.91) → codex sol".into(),
-            team: Some(TeamScore { multi_part: 0.42, cutoff: 0.6, verdict: TeamVerdict::BelowCutoff, planner_moved: false }),
+            team: Some(TeamScore { multi_part: 0.42, cutoff: 0.6, verdict: TeamVerdict::BelowCutoff, planner_moved: false, swarm: false }),
             ..Default::default()
         };
         let text = why_text(Some(&r), "auto", true, 90, OFF);
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(l[at], "team score  ●●●●○○│○○○○  0.42 < 0.60");
         assert_eq!(l[at + 1], "                  └ the line, 0.60");
         assert!(l[at + 2].trim_start().starts_with("solo: it does not look like separate pieces"), "{text}");
-        let team = RouteFacts { team: Some(TeamScore { multi_part: 0.78, cutoff: 0.6, verdict: TeamVerdict::Team, planner_moved: false }), ..r };
+        let team = RouteFacts { team: Some(TeamScore { multi_part: 0.78, cutoff: 0.6, verdict: TeamVerdict::Team, planner_moved: false, swarm: false }), ..r };
         let text = why_text(Some(&team), "auto", true, 90, OFF);
         assert!(text.contains("0.78 ≥ 0.60") && text.contains("a team: it splits into independent pieces"), "{text}");
         fits(&text, 90);

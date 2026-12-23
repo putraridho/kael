@@ -10,12 +10,14 @@ use kael_approval::domain::mode::Mode;
 use kael_approval::infrastructure::mode_store;
 use kael_routing::domain::decide::Pin;
 use kael_turn::domain::effort::EffortSetting;
+use kael_turn::domain::team_choice::Grilling;
 use kael_turn::domain::verify_mode::VerifyMode;
 
 const MODEL_FILE: &str = "model";
 const EFFORT_FILE: &str = "effort";
 const VERIFY_FILE: &str = "verify";
 const PANEL_FILE: &str = "panel";
+const GRILLING_FILE: &str = "grilling";
 const UNCENSORED_MODEL_FILE: &str = "uncensored-model";
 
 /// An on/off setting that is kept.
@@ -102,6 +104,16 @@ pub fn save_uncensored_model(state_dir: &Path, id: &str) -> std::io::Result<()> 
     write_pref(state_dir, UNCENSORED_MODEL_FILE, id)
 }
 
+/// What is done with risky work (`/settings grilling`), when it was picked.
+pub fn load_grilling(state_dir: &Path) -> Option<Grilling> {
+    read_trimmed(state_dir, GRILLING_FILE).and_then(|s| Grilling::parse(&s))
+}
+
+/// Keep what is done with risky work for the next session.
+pub fn save_grilling(state_dir: &Path, grilling: Grilling) -> std::io::Result<()> {
+    write_pref(state_dir, GRILLING_FILE, grilling.as_str())
+}
+
 /// The kept side panel (`/panel`), when one was picked; the built-in panel is no choice.
 pub fn load_panel(state_dir: &Path) -> Option<String> {
     read_trimmed(state_dir, PANEL_FILE).filter(|name| crate::app::panel_mod::found::valid_name(name))
@@ -124,6 +136,7 @@ pub struct Saved {
     pub pin: Option<Pin>,
     pub effort: Option<EffortSetting>,
     pub verify: Option<VerifyMode>,
+    pub grilling: Option<Grilling>,
 }
 
 /// What a session at the terminal leaves in the state folder (a one-shot run leaves neither).
@@ -153,6 +166,7 @@ impl Saved {
             pin: load_pin(state_dir),
             effort: load_effort(state_dir),
             verify: load_verify(state_dir),
+            grilling: load_grilling(state_dir),
         }
     }
 }
@@ -180,6 +194,17 @@ mod tests {
         assert_eq!(load_panel(&d), None);
         std::fs::write(d.join("panel"), "../../etc").unwrap();
         assert_eq!(load_panel(&d), None, "a name that is not a panel's is no choice");
+    }
+
+    #[test]
+    fn what_is_done_with_risky_work_is_kept() {
+        let d = dir("grilling");
+        assert_eq!(Saved::load(&d).grilling, None);
+        save_grilling(&d, Grilling::Always).unwrap();
+        assert_eq!(Saved::load(&d).grilling, Some(Grilling::Always));
+        std::fs::write(d.join(GRILLING_FILE), "sometimes").unwrap();
+        assert_eq!(load_grilling(&d), None, "an unknown word is no choice");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -278,6 +303,7 @@ mod tests {
                 pin: Some(Pin::Provider(ProviderId::Codex)),
                 effort: Some(EffortSetting::Fixed(Effort::High)),
                 verify: Some(VerifyMode::Auto),
+                grilling: None,
             }
         );
         let _ = std::fs::remove_dir_all(&d);

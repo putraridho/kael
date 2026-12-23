@@ -89,7 +89,7 @@ impl Engine {
             return Judged::Legacy(want);
         }
         let previous = previous_pair.as_ref().map(|(p, r)| (p.as_str(), r.as_str()));
-        let want = self.router.provider_want_seeing(&prompt, &recent, previous, self.orchestrate, &images).await;
+        let want = self.router.provider_want_seeing(&prompt, &recent, previous, self.asks_about_teams(&prompt), &images).await;
         if want.is_none() && self.router.jev_configured() {
             ui.note("[jev] unavailable (timeout or error); routing without its judgment");
         }

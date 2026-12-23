@@ -201,7 +201,7 @@ impl Engine {
         let facts = RouteFacts { provider: spec.provider.to_string(), model: spec.id.to_string(), reason: reason.clone(), ..RouteFacts::default() };
         let effort = EffortFacts { previous: self.last_effort, ..EffortFacts::of_tier(spec.tier) };
         let route = self.route_note(super::route_note::UNCENSORED_RULE, &[], "", None, now);
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier: None, mcp: None, asked: None, notice: None, effort, route })
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier: None, mcp: None, planner_note: None, grill: crate::domain::team_choice::GrillPick::Off, notice: None, effort, route })
     }
 }
 

@@ -42,6 +42,16 @@ pub const CODE_ORCH_TRIGGER_P: f64 = 0.60;
 /// the calibrated `multi_part` scores of genuinely parallel work are untouched.
 pub const SEQUENTIAL_VETO_P: f64 = 0.70;
 
+/// `swarm` probability at or above which a request that is orchestrated anyway runs as a swarm.
+/// A swarm starts many more workers, so Jev has to be very sure. NOT calibrated: no graded
+/// prompts yet (`eval/team/jobs.jsonl` and `cargo xtask team-accuracy` measure it).
+pub const SWARM_P: f64 = 0.90;
+
+/// `risky` probability at or above which Kael asks whether to grill orchestrated work. A wrong
+/// yes costs one question, a wrong no merges risky work on its tests alone. NOT calibrated,
+/// like [`SWARM_P`].
+pub const GRILL_RISK_P: f64 = 0.70;
+
 /// Default of the gateway's `FABLE_THRESHOLD` environment variable (the one name users
 /// set; this constant says "top" because it is the top tier, whatever model fills it):
 /// `very_hard` probability at or above which a turn that would go to Opus goes to

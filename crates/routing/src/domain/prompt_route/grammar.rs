@@ -9,8 +9,8 @@ use crate::domain::decide::Pin;
 /// One sentence: its lowercase words, a comma, colon or dash as a word of its own (`,`),
 /// and whether it ended with a question mark.
 pub(super) struct Sentence {
-    words: Vec<String>,
-    asked: bool,
+    pub(super) words: Vec<String>,
+    pub(super) asked: bool,
 }
 
 /// What one instruction asks.
@@ -108,7 +108,7 @@ pub(super) fn sentences(text: &str) -> Vec<Sentence> {
             let word = raw.trim_start_matches(['(', '[', '*', '_']).to_lowercase();
             let core = word.trim_end_matches([')', ']', '*', '.', ',', ':', ';', '!', '?']);
             let tail = &word[core.len()..];
-            if core == "-" || core == "—" {
+            if ["-", "–", "—"].contains(&core) {
                 current.push(",".into());
             } else if !core.is_empty() {
                 current.push(core.to_string());

@@ -224,7 +224,7 @@ impl Repl {
     fn worker_text(&self, id: Option<&str>, style: Style) -> String {
         let Some(state) = log::state_dir() else { return "no state directory: workers keep no log".to_string() };
         let newest = || self.stored_workers().into_iter().max_by_key(|w| w.created_ms).map(|w| w.id);
-        let Some(id) = id.map(str::to_string).or_else(newest) else { return "no worker to show: none is open".to_string() };
+        let Some(id) = id.map(|id| self.worker_called(id)).or_else(newest) else { return "no worker to show: none is open".to_string() };
         if !self.is_conversation_worker(&id) {
             return format!("no worker {id} in this conversation: /agents lists its workers");
         }
@@ -232,16 +232,25 @@ impl Repl {
         crate::views::frontend_view::worker_log_text(&id, &steps, self.console.width(), style)
     }
 
+    /// The id of the newest worker whose short name (`w1`) `name` is, an open one before one whose
+    /// work is merged or gone; else `name` itself.
+    fn worker_called(&self, name: &str) -> String {
+        let is_it = |id: &str| id != name && kael_orchestration::domain::worker::short_name(id) == name;
+        let open = self.stored_workers().into_iter().filter(|w| is_it(&w.id)).max_by_key(|w| w.created_ms).map(|w| w.id);
+        open.or_else(|| self.logged_workers().into_iter().rev().find(|id| is_it(id))).unwrap_or_else(|| name.to_string())
+    }
+
     /// Whether worker `id` is this conversation's: open on record, or in the orchestration log.
     fn is_conversation_worker(&self, id: &str) -> bool {
-        let Some(conversation) = self.engine.conversation_key() else { return false };
-        if self.stored_workers().iter().any(|w| w.id == id) {
-            return true;
-        }
-        let Some(path) = log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl") else { return false };
-        kael_orchestration::infrastructure::delegation_log::recent_delegations(std::path::Path::new(&path), self.engine.dir(), 200)
-            .iter()
-            .any(|d| d.conversation.as_deref() == Some(conversation.as_str()) && d.worker_id.as_deref() == Some(id))
+        self.stored_workers().iter().any(|w| w.id == id) || self.logged_workers().iter().any(|logged| logged == id)
+    }
+
+    /// This conversation's workers in the orchestration log, newest last.
+    fn logged_workers(&self) -> Vec<String> {
+        let Some(conversation) = self.engine.conversation_key() else { return Vec::new() };
+        let Some(path) = log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl") else { return Vec::new() };
+        let logged = kael_orchestration::infrastructure::delegation_log::recent_delegations(std::path::Path::new(&path), self.engine.dir(), 200);
+        logged.into_iter().filter(|d| d.conversation.as_deref() == Some(conversation.as_str())).filter_map(|d| d.worker_id).collect()
     }
 
     /// This conversation's open workers in this project, oldest first, and the ids of the

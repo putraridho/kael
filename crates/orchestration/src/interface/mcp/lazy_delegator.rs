@@ -14,8 +14,10 @@ use kael_judgment::infrastructure::typesafe_http::TypeSafe;
 use crate::application::delegator::Delegator;
 use crate::application::ports::{router_judge, BoxFut, DelegateApi, MailboxApi, StepBoard, WorkerPolicy};
 use crate::domain::delegation::DelegateRequest;
+use crate::domain::grilling::GrillMode;
 use crate::infrastructure::adapters;
 use crate::infrastructure::git_worktrees::GitWorktrees;
+use crate::infrastructure::grill_desk_file::DeskFiles;
 use crate::infrastructure::worker_file::Store;
 use crate::infrastructure::worker_mailbox_file::MailboxFiles;
 use crate::infrastructure::worker_pilot_file::FilePilot;
@@ -36,6 +38,8 @@ pub(super) struct Plan {
     pub(super) planner: String,
     pub(super) avoid: HashSet<(kael_shared::ProviderId, String)>,
     pub(super) asked: Vec<String>,
+    /// Whether its workers are grilled.
+    pub(super) grill: GrillMode,
     /// A later planner took over: look at the saved records again before its first call,
     /// so finished work of a daemon that has exited since (an older build's) is adopted.
     pub(super) look_again: bool,
@@ -71,7 +75,8 @@ impl Lazy {
             .with_verify_gate(self.verify_gate.clone())
             .with_records(Arc::new(Store { dir: state.join("workers") }))
             .with_pilot(Arc::new(FilePilot::new(&state)))
-            .with_mailbox(Arc::new(MailboxFiles::new(&state)));
+            .with_mailbox(Arc::new(MailboxFiles::new(&state, self.conversation.as_deref())))
+            .with_desk(Arc::new(DeskFiles::new(&state)));
         let delegator = match std::env::current_exe() {
             Ok(bin) => delegator.with_worker_mcp(bin, state.clone()).with_mcp_writer(Arc::new(kael_backend::infrastructure::claude::claude_cli::mcp_config::write_mcp_config)),
             Err(_) => delegator,
@@ -83,13 +88,13 @@ impl Lazy {
     /// The delegator, built on first use, under the latest planner's plan.
     pub(super) async fn delegator(&self) -> Result<&Arc<Delegator>> {
         let d = self.cell.get_or_try_init(|| self.build()).await?;
-        let Plan { planner, avoid, asked, look_again } = {
+        let Plan { planner, avoid, asked, grill, look_again } = {
             let mut plan = self.plan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = plan.clone();
             plan.look_again = false;
             now
         };
-        d.replan(planner, avoid, asked);
+        d.replan(planner, avoid, asked, grill);
         if look_again {
             d.recover().await;
         }

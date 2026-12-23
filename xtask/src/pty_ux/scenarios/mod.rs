@@ -3,6 +3,7 @@
 mod approvals;
 mod ask_question;
 mod commands;
+mod grilling;
 mod info_commands;
 mod input_output;
 mod key_setup;
@@ -30,6 +31,7 @@ pub(super) fn all() -> Vec<Scenario> {
         turn_input::SCENARIOS,
         turn_commands::SCENARIOS,
         workers::SCENARIOS,
+        grilling::SCENARIOS,
         session_commands::SCENARIOS,
         project_commands::SCENARIOS,
         info_commands::SCENARIOS,

@@ -16,6 +16,7 @@ use crate::domain::delivered_context::Outgoing;
 use crate::domain::effort::{lift_for, EffortFacts};
 use crate::domain::route_facts::RouteFacts;
 use super::attempt::Chosen;
+use super::plan_orchestration::Applied;
 use super::{Engine, CATCH_UP_TOKENS};
 
 
@@ -252,12 +253,13 @@ impl Engine {
                 (decision, input, None)
             }
         };
-        let (outcome, asked) = self.plan_orchestration(prompt, signals, &decision, &input, base);
-        if self.collects_work() && matches!(outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
+        let plan = self.plan_orchestration(prompt, signals, &decision, &input, base);
+        if self.collects_work() && matches!(plan.outcome, kael_orchestration::domain::orchestration_gate::Outcome::Unavailable(_)) {
             return Err(NoRoute::NothingUsable { task: decision.task });
         }
-        let team = self.team_score(signals, &decision, &outcome);
-        let (spec, reason, mcp) = self.apply_orchestration(outcome, asked, &decision, Some(&conversation));
+        let team = self.team_score(signals, &decision, &plan);
+        let team_notice = plan.notice();
+        let Applied { spec, reason, mcp, planner_note, grill } = self.apply_orchestration(plan, &decision, &conversation);
         let mcp_note = mcp_preferred.as_ref().map(|preferred| {
             let names = self.named_mcp.join(", ");
             if !matches!(input.pin, Pin::Auto) {
@@ -302,7 +304,7 @@ impl Engine {
             .chain(mcp.is_some().then_some("orchestrated"))
             .collect();
         let route = self.route_note(decision.rule.as_str(), &shaped_by, decision.task.as_str(), super::route_note::confidence_in(decision.task, signals), now);
-        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, asked: asked.filter(|_| mcp.is_some()), mcp, notice: set_aside.filter(|_| attempts == 0), effort, route })
+        Ok(Chosen { spec, reason, facts, state, legacy_tier: None, mcp, planner_note, grill, notice: set_aside.into_iter().chain(team_notice).reduce(|all, more| format!("{all}\n{more}")).filter(|_| attempts == 0), effort, route })
     }
 
     /// Per usable provider, the tokens its request adds to the session's size `shared_tokens`
@@ -401,7 +403,7 @@ impl Engine {
             ..RouteFacts::default()
         };
         let route = self.route_note(super::route_note::LEGACY_RULE, &[], "", None, (self.now)());
-        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, asked: None, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
+        Ok(Chosen { spec, reason, facts, state: base.clone(), legacy_tier, mcp: None, planner_note: None, grill: crate::domain::team_choice::GrillPick::Off, notice: None, effort: EffortFacts::of_tier(spec.tier), route })
     }
 
 }

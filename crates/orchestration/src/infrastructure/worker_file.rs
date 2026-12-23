@@ -221,6 +221,15 @@ fn worker_number(id: &str) -> Option<u64> {
     id.rsplit_once('-').and_then(|(_, n)| n.parse().ok())
 }
 
+/// The folder under the state directory's per-conversation stores that belongs to `conversation`
+/// alone; servers that were given none share one.
+pub(crate) fn conversation_folder(conversation: Option<&str>) -> String {
+    match conversation.filter(|c| !c.is_empty()) {
+        Some(c) => format!("c-{}", conversation_file_name(c)),
+        None => "none".into(),
+    }
+}
+
 /// True when `state` holds worker records or worktrees a previous run left, so a server
 /// that never delegates can skip the cleanup.
 pub fn has_leftovers(state: &Path) -> bool {
@@ -325,7 +334,7 @@ fn open_workers_where(state_dir: &Path, liveness: &dyn Liveness, keep: &dyn Fn(&
         .map(|s| {
             let (tools, activity) = store.activity(&s.worker_id).map_or((0, None), |(n, a)| (n, Some(a)));
             let owner_alive = s.owner.as_ref().is_some_and(|o| liveness.alive(o));
-            let state = WorkerState::of_record(s.running, owner_alive, tools);
+            let state = WorkerState::of_record(s.running, owner_alive, tools.max(usize::from(activity.is_some())));
             let last_step_ms = modified_ms(&store.log_file(&s.worker_id));
             OpenWorker { worker_id: s.worker_id, repo: s.repo, provider: s.provider, model: s.model, created_ms: s.created_ms, running: s.running, shown: s.shown.len(), merged: s.merged.len(), tools, activity, part: s.part, state, last_step_ms }
         })
@@ -432,20 +441,22 @@ mod step_log_tests {
         store.save(&saved("w1-1", 2, true, 7));
         store.note_activity("w1-1", 2, "Bash cargo test");
         store.save(&saved("w1-2", 3, false, 7));
+        store.save(&saved("w1-4", 7, true, 7));
+        store.note_activity("w1-4", 0, "w1-5 is grilling it, round 1");
         store.save(&saved("w1-3", 4, true, 99));
         store.save(&Saved { conversation: Some("conv-b".into()), ..saved("w2-0", 5, true, 8) });
         store.save(&Saved { conversation: None, ..saved("w3-0", 6, true, 9) });
         let open = open_workers_with(&dir, &repo, "conv-a", &OnlyPid(7));
         let states: Vec<WorkerState> = open.iter().map(|w| w.state).collect();
-        assert_eq!(states, [WorkerState::Starting, WorkerState::Running, WorkerState::Done, WorkerState::Stopped]);
+        assert_eq!(states, [WorkerState::Starting, WorkerState::Running, WorkerState::Done, WorkerState::Stopped, WorkerState::Running], "one that has something to say is past starting");
         assert!(open.iter().all(|w| w.part.title == "tests"));
         let ids = |conversation: &str| stored_workers(&dir, conversation).into_iter().map(|w| w.id).collect::<Vec<_>>();
-        assert_eq!(ids("conv-a"), ["w1-0", "w1-1", "w1-2", "w1-3"], "another conversation's workers and unclaimed ones are not listed");
+        assert_eq!(ids("conv-a"), ["w1-0", "w1-1", "w1-2", "w1-3", "w1-4"], "another conversation's workers and unclaimed ones are not listed");
         assert_eq!(ids("conv-b"), ["w2-0"]);
         assert!(ids("conv-c").is_empty());
         assert_eq!(open_workers_with(&dir, &repo, "conv-b", &OnlyPid(7)).len(), 1);
         let every: Vec<(String, WorkerState)> = every_open_worker_with(&dir, &OnlyPid(7)).into_iter().map(|w| (w.worker_id, w.state)).collect();
-        assert_eq!(every.len(), 6, "agents lists every conversation's workers and unclaimed ones too");
+        assert_eq!(every.len(), 7, "agents lists every conversation's workers and unclaimed ones too");
         assert_eq!(every[4], ("w2-0".to_string(), WorkerState::Stopped), "its server, pid 8, is gone");
         assert!(every_open_worker_with(&dir, &OnlyPid(7)).iter().all(|w| w.repo == repo));
         let _ = std::fs::remove_dir_all(&dir);

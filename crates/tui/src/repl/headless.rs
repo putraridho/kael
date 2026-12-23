@@ -63,6 +63,7 @@ impl Repl {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
                 self.console.out(&JsonResult::of(&report, elapsed.as_millis() as u64).line());
+                self.say_grillings();
                 self.finish(&report, elapsed);
                 self.name_saved_session().await;
                 views::turns::exit_code(report.status)

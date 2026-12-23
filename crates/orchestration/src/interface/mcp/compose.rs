@@ -21,6 +21,7 @@ use super::lazy_delegator::{Lazy, Plan, PolicyFor, StepsFor};
 use super::proxy;
 use crate::application::delegator::TaskCounts;
 use crate::application::ports::BoxFut;
+use crate::domain::grilling::GrillMode;
 use crate::infrastructure::stale_configs::{config_owner_alive, remove_stale_delegate_configs};
 use crate::infrastructure::worker_file::has_leftovers;
 use kael_shared::infrastructure::jsonl_log as log;
@@ -40,13 +41,15 @@ pub(super) struct Args {
     /// Kael calls the planner back when its workers have ended. Holds only through the daemon:
     /// workers that run in this process end with the planner's turn.
     pub(super) call_back: bool,
+    /// Whether the planner's workers are grilled before their work merges.
+    pub(super) grill: GrillMode,
     /// Be the daemon that hosts every planner's workers.
     pub(super) daemon: bool,
     /// Serve only the messaging tools, as this worker.
     pub(super) worker: Option<String>,
 }
 
-const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--asked <words>,...] [--conversation <key>] [--call-back] [--worker <id>] | delegate_mcp --daemon";
+const USAGE: &str = "usage: delegate_mcp [--dir <dir>] [--planner <provider:model>] [--avoid <provider:model>,...] [--asked <words>,...] [--conversation <key>] [--call-back] [--grill <on|off|ask:key>] [--worker <id>] | delegate_mcp --daemon";
 
 /// `--dir`, `--planner`, `--avoid` and `--conversation` from the command line.
 pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args> {
@@ -57,6 +60,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args>
             "--dir" => parsed.dir = Some(PathBuf::from(it.next().context("--dir needs a value")?)),
             "--planner" => parsed.planner = it.next().context("--planner needs a value")?,
             "--call-back" => parsed.call_back = true,
+            "--grill" => parsed.grill = GrillMode::from_arg(&it.next().context("--grill needs a value")?),
             "--daemon" => parsed.daemon = true,
             "--worker" => parsed.worker = Some(it.next().context("--worker needs a value")?).filter(|s| !s.is_empty()),
             "--conversation" => parsed.conversation = Some(it.next().context("--conversation needs a value")?).filter(|s| !s.is_empty()),
@@ -102,13 +106,13 @@ impl Hosted for Lazy {
 }
 
 fn plan_of(hello: &Hello) -> Plan {
-    Plan { planner: hello.planner.clone(), avoid: hello.avoided(), asked: hello.asked.clone(), look_again: false }
+    Plan { planner: hello.planner.clone(), avoid: hello.avoided(), asked: hello.asked.clone(), grill: GrillMode::from_arg(&hello.grill), look_again: false }
 }
 
 /// `policy_for` builds what workers answer to (privacy policy, permission mode) from the
 /// state directory and the project; `steps_for` finds the plan of a conversation.
 pub async fn run(policy_for: PolicyFor, steps_for: StepsFor) -> Result<()> {
-    let Args { dir, planner, avoid, asked, conversation, call_back, daemon, worker } = parse_args(std::env::args().skip(1))?;
+    let Args { dir, planner, avoid, asked, conversation, call_back, grill, daemon, worker } = parse_args(std::env::args().skip(1))?;
     let (policy_for, steps_for) = (Arc::new(policy_for), Arc::new(steps_for));
     let state = log::state_dir();
     if daemon {
@@ -124,13 +128,13 @@ pub async fn run(policy_for: PolicyFor, steps_for: StepsFor) -> Result<()> {
         let on = daemon_on(kael_shared::infrastructure::env_file::lookup("JEV_DELEGATE_DAEMON").as_deref());
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
         let avoid = avoid.iter().map(|(p, m)| format!("{p}:{m}")).collect();
-        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, asked: asked.clone(), conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, ..Hello::default() };
+        let hello = Hello { env: daemon::env_print(), dir, planner: planner.clone(), avoid, asked: asked.clone(), conversation: conversation.clone(), worker: worker.clone(), called_back: call_back, grill: grill.as_arg(), ..Hello::default() };
         let linked = if on { proxy::connect(state, &hello, || proxy::start_daemon(state)).await } else { proxy::reach_holder(state, &hello, false).await };
         if let Some(linked) = linked {
             return proxy::pipe(linked, BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
         }
     }
-    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, asked, look_again: false }), conversation, cell: OnceCell::new(), policy_for, steps_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
+    let lazy = Arc::new(Lazy { dir, plan: Mutex::new(Plan { planner, avoid, asked, grill, look_again: false }), conversation, cell: OnceCell::new(), policy_for, steps_for, verify_gate: Arc::new(tokio::sync::Semaphore::new(1)) });
     if state.is_some_and(|s| has_leftovers(&s)) {
         warm(&lazy);
     }

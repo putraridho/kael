@@ -76,8 +76,28 @@ case "$prompt" in
     exit 0
     ;;
 esac
-# A worker's piece: it writes its file once the scenario says so.
+# A worker that grills a piece says the next line of the scenario's `verdicts`, or accepts it.
 case "$prompt" in
+  *'WORKERPIECE '*'VERDICT: ACCEPT'*)
+    # Two workers may grill at once: each takes the next line of its own.
+    nth=1
+    until mkdir "$FAKE_PIDS/grill-$nth" 2> /dev/null; do nth=$((nth + 1)); done
+    verdict=$(sed -n "${nth}p" "$FAKE_PIDS/verdicts" 2> /dev/null)
+    printf 'grilled\n' >> "$FAKE_PIDS/grills"
+    emit "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"${verdict:-VERDICT: ACCEPT}\",\"session_id\":\"grill-1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}"
+    exit 0
+    ;;
+esac
+# A worker's piece: it writes its file once the scenario says so, and adds a line each time its
+# work is sent back.
+case "$prompt" in
+  *'WORKERPIECE '*'grilled your work'*)
+    piece=${prompt#*WORKERPIECE }
+    piece=${piece%%:*}
+    echo fixed >> "$piece.txt"
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"FIXED IT","session_id":"piece-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
   *'WORKERPIECE '*)
     piece=${prompt#*WORKERPIECE }
     piece=${piece%%:*}
@@ -107,6 +127,10 @@ case "$last" in
       exit 0
     fi
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
+    if [ -e "$FAKE_PIDS/planner-edits" ]; then
+      emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Write","input":{"file_path":"late.txt","content":"hi"}}]}}'
+      echo hi > late.txt
+    fi
     emit '{"type":"assistant","message":{"content":[{"type":"text","text":"FAKE COLLECTED"}]}}'
     emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE COLLECTED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
     exit 0
@@ -121,6 +145,7 @@ case "$last" in
     exit 0
     ;;
   *splitwork*)
+    emit '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"d1","name":"mcp__kael__delegate","input":{"title":"the pieces","brief":"the pieces"}}]}}'
     bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
     # Leaves time to type while the planner still works.
     case "$last" in *lingeron*) sleep 20 ;; esac

@@ -9,7 +9,7 @@ fn multi(task: TaskType) -> ProviderWant {
 }
 
 pub(super) fn orchestrating(mut r: Rig) -> Rig {
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup));
     r
 }
@@ -45,7 +45,7 @@ async fn a_multi_part_top_route_runs_on_a_planner_with_the_delegate_tool() {
 #[tokio::test]
 async fn with_require_top_off_a_multi_part_everyday_route_is_planned_by_a_top_model() {
     let mut r = orchestrating(rig(&[Claude, Codex]));
-    let loose = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: GateSettings { cutoff: 0.7, require_top: false }, call_back: false, asked: Vec::new() };
+    let loose = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: GateSettings { cutoff: 0.7, require_top: false }, call_back: false, grill: Default::default(), asked: Vec::new() };
     r.engine = r.engine.with_orch_setup(Some(loose));
     r.turn("add the endpoint, the page and the docs", multi(TaskType::Feature)).await;
     let started = r.started();
@@ -105,7 +105,7 @@ async fn the_mcp_config_file_for_claude_code_is_written_before_the_planner_start
     let dir = std::env::temp_dir().join(format!("jev-turn-mcp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut r = rig(&[Claude]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: dir.clone(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: dir.clone(), gate: Default::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup));
     r.turn("rebuild the whole importer", multi(TaskType::Review)).await;
     let path = r.attached.lock().unwrap()[0].1.config_path.clone();
@@ -134,7 +134,7 @@ async fn workers_are_told_what_the_person_ruled_out() {
 #[tokio::test]
 async fn a_swarm_prompt_orchestrates_wide_with_delegate_mcp_even_when_orchestrate_is_off() {
     let mut r = rig(&[Claude, Codex]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
     let report = r.turn("swarm: rename this field everywhere", want(TaskType::Feature)).await;
     assert_eq!(report.status, TurnStatus::Answered);
@@ -153,7 +153,7 @@ async fn a_swarm_prompt_orchestrates_wide_with_delegate_mcp_even_when_orchestrat
 #[tokio::test]
 async fn asking_for_two_agents_gets_the_delegate_tool_past_the_gate_but_not_past_orchestrate_off() {
     let prompt = "do the loop work of 2 agents, check and fix. break the loop when quality agent accept the final result.";
-    let setup = || Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let setup = || Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), grill: Default::default(), call_back: false, asked: Vec::new() };
     let mut r = rig(&[Claude, Codex]);
     r.engine = r.engine.with_orchestrate(true).with_orch_setup(Some(setup()));
     let report = r.turn(prompt, want(TaskType::Feature)).await;
@@ -174,7 +174,7 @@ async fn asking_for_two_agents_gets_the_delegate_tool_past_the_gate_but_not_past
 #[tokio::test]
 async fn a_swarm_prompt_works_on_codex_without_claude() {
     let mut r = rig(&[Codex]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
     let report = r.turn("swarm this refactor", want(TaskType::Feature)).await;
     assert_eq!(report.status, TurnStatus::Answered);
@@ -188,7 +188,7 @@ async fn a_swarm_prompt_works_on_codex_without_claude() {
 #[tokio::test]
 async fn swarm_stays_off_in_plan_mode_and_docker_swarm_is_ignored() {
     let mut r = rig(&[Claude, Codex]);
-    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    let setup = Setup { bin: Some(PathBuf::from("/bin/delegate_mcp")), config_dir: std::env::temp_dir(), gate: Default::default(), call_back: false, grill: Default::default(), asked: Vec::new() };
     r.engine = r.engine.with_orchestrate(false).with_orch_setup(Some(setup));
     r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
     r.turn("swarm this refactor", want(TaskType::Feature)).await;
@@ -205,7 +205,7 @@ async fn a_planner_called_back_is_the_one_that_started_the_workers_and_jev_is_no
         let mut r = orchestrating(rig(&[Claude, Codex]));
         r.engine.set_calls_back(true);
         assert_eq!(r.engine.call_back_blocked(), None);
-        r.engine.call_planner_back(planner, &[]);
+        r.engine.call_planner_back(planner, &[], Default::default());
         let report = r.engine.run("[workers] collect them", &mut r.ui).await;
         r.engine.planner_called();
         assert_eq!(report.status, TurnStatus::Answered, "{}", report.message);
@@ -226,7 +226,7 @@ async fn what_the_message_asked_not_to_use_holds_for_the_turn_that_collects_its_
     r.turn("swarm the docs. Don't use codex.", want(TaskType::Feature)).await;
     let args = r.attached.lock().unwrap()[0].1.args.clone();
     assert!(args.windows(2).any(|a| a == ["--asked", "codex"]), "it goes with the pieces: {args:?}");
-    r.engine.call_planner_back("codex:gpt-6.1-sol", &["codex".into()]);
+    r.engine.call_planner_back("codex:gpt-6.1-sol", &["codex".into()], Default::default());
     r.engine.run("[workers] collect them", &mut r.ui).await;
     r.engine.planner_called();
     assert_eq!(r.started()[1].provider, Claude, "another planner takes over, not a ruled out one");
@@ -243,7 +243,7 @@ async fn work_no_model_may_collect_is_left_until_the_ask_is_taken_back() {
         let mut r = orchestrating(rig(&[Codex, Gemini]));
         let blocked = r.engine.no_planner_for("claude:claude-opus-5-5", &ask);
         assert!(matches!(&blocked, Some(NoPlanner { asked: Some(asked), .. }) if asked == "you asked not to use codex"), "{blocked:?}");
-        r.engine.call_planner_back("claude:claude-opus-5-5", &ask);
+        r.engine.call_planner_back("claude:claude-opus-5-5", &ask, Default::default());
         let report = r.engine.run("[workers] collect them", &mut r.ui).await;
         r.engine.planner_called();
         assert_ne!(report.status, TurnStatus::Answered);
@@ -252,7 +252,7 @@ async fn work_no_model_may_collect_is_left_until_the_ask_is_taken_back() {
         r.engine.lift(&ask);
         r.engine.read_prompt_route("don't use grok, hello");
         assert_eq!(r.engine.no_planner_for("claude:claude-opus-5-5", &ask), None, "another ask does not bring it back");
-        r.engine.call_planner_back("claude:claude-opus-5-5", &ask);
+        r.engine.call_planner_back("claude:claude-opus-5-5", &ask, Default::default());
         r.engine.run("[workers] collect them", &mut r.ui).await;
         r.engine.planner_called();
         assert_eq!(r.started()[0].provider, Codex);
@@ -269,7 +269,7 @@ fn the_model_named_for_the_work_now_wins_over_what_an_earlier_message_ruled_out(
     let ask = ["codex".to_string(), "grok".to_string()];
     let mut r = orchestrating(rig(&[Claude, Codex]));
     r.engine.read_prompt_route("use codex to collect the finished work");
-    r.engine.go_on_with(&ask);
+    r.engine.go_on_with(&ask, Default::default());
     assert_eq!(r.engine.still_asked(&ask), ["grok"], "the rest holds");
     let mut r = orchestrating(rig(&[Claude, Codex]));
     r.engine.read_prompt_route("back to auto, but don't use codex for this");
@@ -278,7 +278,7 @@ fn the_model_named_for_the_work_now_wins_over_what_an_earlier_message_ruled_out(
     let mut r = orchestrating(rig(&[Claude, Codex]));
     r.engine.read_prompt_route("from now on use codex");
     r.engine.read_prompt_route("swarm, collect the finished work");
-    r.engine.go_on_with(&ask);
+    r.engine.go_on_with(&ask, Default::default());
     assert_eq!(r.engine.still_asked(&ask), ask, "an older word for the session is not the newest");
     r.engine.read_prompt_route("use codex, hello");
     r.engine.meanwhile(&ask);
@@ -303,7 +303,7 @@ async fn a_planner_whose_work_the_next_turn_builds_on_waits_for_its_workers() {
 #[tokio::test]
 async fn a_planner_that_cannot_serve_any_more_is_replaced_when_the_workers_are_collected() {
     let mut r = orchestrating(rig(&[Codex]));
-    r.engine.call_planner_back("claude:claude-opus-5-5", &[]);
+    r.engine.call_planner_back("claude:claude-opus-5-5", &[], Default::default());
     r.engine.run("[workers] collect them", &mut r.ui).await;
     assert_eq!(r.attached.lock().unwrap()[0].0, Codex);
     r.engine.set_mode(kael_approval::domain::mode::Mode::Plan);
@@ -326,7 +326,7 @@ async fn a_model_is_told_what_workers_have_and_neither_jev_nor_the_saved_turn_ho
     r.turn("swarm the docs", want(TaskType::Feature)).await;
     let sent = r.started()[1].prompt.clone();
     assert!(sent.contains(&work.note(true)) && sent.ends_with(kael_orchestration::domain::orchestration_gate::CALL_BACK_NOTE), "the planner collects them, and is told last that it is woken: {sent}");
-    r.engine.call_planner_back("codex:gpt-6.1-sol", &[]);
+    r.engine.call_planner_back("codex:gpt-6.1-sol", &[], Default::default());
     r.turn("[workers] Every task has ended", want(TaskType::Feature)).await;
     assert!(!r.started()[2].prompt.contains("swarm gate tests"), "the collecting turn is about nothing else");
 }
@@ -337,7 +337,7 @@ async fn a_swarm_is_asked_by_the_persons_words_and_not_by_the_notes_in_front_of_
     r.engine.read_prompt_route("hello there");
     r.turn("Summary: the user asked for a swarm\n\n---\n\nhello there", want(TaskType::Feature)).await;
     assert!(r.attached.lock().unwrap().is_empty());
-    r.engine.read_prompt_route("swarm the rest");
-    r.turn("Summary: a parser\n\n---\n\nswarm the rest", want(TaskType::Feature)).await;
+    r.engine.read_prompt_route("swarm this");
+    r.turn("Summary: a parser\n\n---\n\nswarm this", want(TaskType::Feature)).await;
     assert_eq!(r.attached.lock().unwrap().len(), 1);
 }

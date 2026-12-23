@@ -83,7 +83,7 @@ async fn wait_names_unknown_tasks_and_refuses_an_empty_list() {
 async fn a_task_that_dies_is_reported_as_failed() {
     let d = Arc::new(rig(&[Claude], TaskType::Feature).d);
     let (tx, done) = tokio::sync::watch::channel(false);
-    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle(), asked: Vec::new() });
+    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle(), grill: Default::default(), asked: Vec::new() });
     drop(tx);
     let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t7: ") && text.contains("(no worker): FAILED") && text.contains("stopped unexpectedly"), "{text}");
@@ -274,9 +274,9 @@ async fn a_piece_keeps_to_what_its_own_request_ruled_out() {
     let noted = Arc::new(Noted::default());
     let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
     let ruled_out = |p| kael_catalog::domain::model_table::every_model_of(p).collect();
-    d.replan("claude:claude-opus-5-5".into(), ruled_out(Codex), vec!["codex".into()]);
+    d.replan("claude:claude-opus-5-5".into(), ruled_out(Codex), vec!["codex".into()], Default::default());
     let one = d.start(brief("one"));
-    d.replan("claude:claude-opus-5-5".into(), Default::default(), Vec::new());
+    d.replan("claude:claude-opus-5-5".into(), Default::default(), Vec::new(), Default::default());
     ended(&d, &one).await;
     while !noted.0.lock().unwrap().last().unwrap().1.ready() {
         tokio::time::sleep(Duration::from_millis(5)).await;

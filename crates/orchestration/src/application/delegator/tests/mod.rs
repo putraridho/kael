@@ -44,6 +44,7 @@ use std::time::Instant;
 use super::*;
 
 mod background;
+mod grill;
 mod cancellation;
 mod worker_policy;
 mod delegate;
@@ -91,6 +92,8 @@ const NO_KEY: &str = "printf 'FAIL:API key required\\n'";
 struct FakeWorktrees {
     base: PathBuf,
     created: Mutex<Vec<PathBuf>>,
+    /// The worktrees a reviewer was given a copy of.
+    copied: Mutex<Vec<PathBuf>>,
     removed: Mutex<Vec<PathBuf>>,
     applied: Mutex<Vec<String>>,
     unapplied: Mutex<Vec<String>>,
@@ -187,6 +190,10 @@ impl Worktrees for Arc<FakeWorktrees> {
         std::fs::create_dir_all(&p)?;
         self.created.lock().unwrap().push(p.clone());
         Ok(Created { path: p, dependency_note: self.dependency_note.lock().unwrap().clone() })
+    }
+    fn copy(&self, id: &str, of: &Path) -> Result<Created> {
+        self.copied.lock().unwrap().push(of.to_path_buf());
+        self.create(id)
     }
     fn diff(&self, path: &Path) -> Result<String> {
         if let Some(p) = self.patch.lock().unwrap().clone() {

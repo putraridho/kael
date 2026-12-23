@@ -11,6 +11,7 @@
 
 mod grammar;
 mod target;
+mod team;
 #[cfg(test)]
 mod tests;
 mod vocabulary;
@@ -19,6 +20,7 @@ use kael_catalog::domain::model_table::models;
 use kael_shared::ProviderId;
 
 use crate::domain::decide::Pin;
+pub use team::TeamAsk;
 use grammar::{prose, read_sentence, sentences, Ask, Directive};
 
 /// A provider, model or model family the person ruled out.

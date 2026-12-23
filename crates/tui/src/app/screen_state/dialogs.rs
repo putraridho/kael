@@ -33,7 +33,7 @@ impl App {
 
     /// Whether a question's card has the box's place, and a `/` typed there means nothing to it.
     fn card_without_text(&self) -> bool {
-        self.approval.is_some() || self.asking.as_ref().is_some_and(|a| !a.typing) || self.elicitation.as_ref().is_some_and(|e| !e.editing())
+        self.approval.is_some() || self.desk_card().is_some() || self.asking.as_ref().is_some_and(|a| !a.typing) || self.elicitation.as_ref().is_some_and(|e| !e.editing())
     }
 
     /// `/` over a question's card starts a command in the box, with what was in it put aside; Esc
@@ -80,6 +80,7 @@ impl App {
         }
         let shown = [self.approval.as_mut().map(|a| &mut a.shown_at), self.asking.as_mut().map(|a| &mut a.shown_at), self.elicitation.as_mut().map(|e| &mut e.shown_at)];
         shown.into_iter().flatten().for_each(|at| *at = now);
+        self.desk_card_is_back(now);
     }
 
     /// A question came: it waits behind a command that is being typed.
