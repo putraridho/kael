@@ -29,6 +29,8 @@ pub(super) struct PlanWatch {
     /// The server whose tool changes the plan, and that tool as the model calls it; none for an
     /// agent that writes the plan in its answer.
     tool: Option<(String, String)>,
+    /// The agent was told how the plan stands and what the person changed.
+    told: bool,
     inner: Mutex<Inner>,
 }
 
@@ -50,7 +52,7 @@ impl PlanWatch {
     pub(super) fn new(store: Arc<dyn PlanStore>, conversation: String, tool: Option<&McpAttachment>, told: bool) -> Self {
         let filter = (tool.is_none() && told).then(BlockFilter::default);
         let tool = tool.and_then(|t| Some((t.name.clone(), t.quiet_tool()?)));
-        Self { store, conversation, tool, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
+        Self { store, conversation, tool, told, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
     }
 
     /// Whether `tool` is the agent's tool for the plan, as approvals name it.
@@ -99,8 +101,14 @@ impl PlanWatch {
         !inner.touched && *inner.own_list.get_or_insert_with(|| !there())
     }
 
-    /// The attempt is over: the answer without the plan, and what was still to show. One that
-    /// answered has heard what the person changed by hand.
+    /// The attempt's answer stands: the agent has heard what the person changed by hand.
+    pub(super) fn heard(&self) {
+        if self.told {
+            let _ = self.store.change(&self.conversation, &mut WorkPlan::heard);
+        }
+    }
+
+    /// The attempt is over: the answer without the plan, and what was still to show.
     pub(super) fn close(&self, answer: Option<&mut String>, ui: &SharedUi<'_>, next: &mut dyn FnMut(&Event)) {
         if let Some(document) = self.inner().document.take() {
             next(&Event::Text(document));
@@ -109,7 +117,6 @@ impl PlanWatch {
             if let Some(rest) = self.without_block(answer, ui, next) {
                 *answer = rest;
             }
-            let _ = self.store.change(&self.conversation, &mut WorkPlan::heard);
         }
     }
 
@@ -118,23 +125,22 @@ impl PlanWatch {
     pub(super) fn handed_over(&self, document: Option<&str>, ui: &SharedUi<'_>) -> String {
         let document = document.unwrap_or_default().trim();
         let (mut rest, rows) = steps_in(document);
-        if self.inner().touched {
-            if !self.shows(&rows) {
-                rest = document.to_string();
-            }
-        } else if !rows.is_empty() {
+        if !self.inner().touched && !rows.is_empty() {
             self.rewrite(&rows, ui);
             self.entitle(document, ui);
+        }
+        if !self.shows(&rows) {
+            rest = document.to_string();
         }
         let says_more = rest.lines().any(|l| !l.trim().is_empty() && !l.starts_with('#'));
         self.inner().document = says_more.then_some(rest);
         HANDED_OVER.to_string()
     }
 
-    /// Whether the plan says what `rows` say, most of them in the same words.
+    /// Whether the plan says all that `rows` say, so nobody misses them in the document.
     fn shows(&self, rows: &[PlanRow]) -> bool {
         let plan = self.store.load(&self.conversation).ok().flatten().unwrap_or_default();
-        rows.iter().filter(|r| plan.says(&r.text)).count() * 2 > rows.len()
+        rows.iter().all(|r| plan.says(&r.text))
     }
 
     /// A plan without a title takes the document's first heading.

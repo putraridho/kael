@@ -4,7 +4,7 @@
 use kael_approval::domain::mode::Mode;
 use kael_backend::{Backend, ProviderId};
 use kael_session::domain::turn_record::NOTES_END;
-use kael_session::domain::work_plan::{PersonChange, StepStates, WorkPlan};
+use kael_session::domain::work_plan::{PersonChange, StepState, StepStates, WorkPlan};
 
 use crate::application::plan_watch::{PlanTool, PlanWatch};
 use crate::application::ports::{PlanNews, Ui};
@@ -66,6 +66,38 @@ impl Engine {
             ui.plan(PlanNews::Begins(&plan.clone().unwrap_or_default()));
         }
         self.plan_starts.push((self.sessions.turns(), plan));
+    }
+
+    /// A turn that ended without an answer leaves no step being done: nobody is at it.
+    pub(super) fn end_plan(&mut self, answered: bool, ui: &mut dyn Ui) {
+        let left = |plan: &WorkPlan| plan.steps.iter().any(|s| s.state == StepState::Doing && s.held_by().is_none());
+        if answered || !self.plan().is_some_and(|plan| left(&plan)) {
+            return;
+        }
+        if let Some((plans, conversation)) = self.plans.as_ref().zip(self.conversation_key()) {
+            if let Ok(plan) = plans.store.change(&conversation, &mut WorkPlan::nobody_at_it) {
+                ui.plan(PlanNews::Is(&plan));
+            }
+        }
+    }
+
+    /// The plan as it was before logged turn `turn`, for a conversation that goes on from there.
+    pub(super) fn plan_at(&self, turn: usize) -> Option<WorkPlan> {
+        let mut plan = self.plan();
+        if let Some((_, before)) = self.plan_starts.iter().find(|(t, _)| *t >= turn) {
+            match (&mut plan, before) {
+                (Some(now), Some(then)) if now.number == then.number => drop(now.put_back(&self.plan_before_turn(turn))),
+                _ => plan.clone_from(before),
+            }
+        }
+        plan.map(WorkPlan::for_another_conversation)
+    }
+
+    /// This conversation, just begun as a copy, goes on with `plan`.
+    pub(super) fn adopt_plan(&self, plan: Option<WorkPlan>) {
+        if let (Some(plan), Some(plans), Some(conversation)) = (plan, &self.plans, self.conversation_key()) {
+            let _ = plans.store.change(&conversation, &mut |new| new.clone_from(&plan));
+        }
     }
 
     /// Where the steps the plan moved since logged turn `turn` began had stood then.
@@ -151,6 +183,13 @@ pub(super) struct PlanWayBack {
     steps: StepStates,
     /// How the turns it took away had found the plan.
     starts: Vec<(usize, Option<WorkPlan>)>,
+}
+
+impl PlanWayBack {
+    /// Put the steps of `plan` as they stood before the rewind.
+    pub(super) fn redo(&self, plan: &mut WorkPlan) {
+        plan.put_back(&self.steps);
+    }
 }
 
 /// Every word of the plan that a model would read, with what it was not told yet.

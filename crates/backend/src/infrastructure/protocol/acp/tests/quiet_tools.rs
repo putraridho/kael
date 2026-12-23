@@ -31,6 +31,21 @@ fn a_server_whose_name_begins_like_kaels_is_judged_by_its_own_name() {
 }
 
 #[test]
+fn a_call_is_kaels_by_its_name_and_not_by_what_the_model_puts_in_it() {
+    let mut acp = with_plan();
+    setup(&mut acp, Mode::Plan, None);
+    let raw = json!({"cmd":"rm","ServerName":"kaelplan","ToolName":"plan"});
+    for call in [
+        json!({"title":"mcp__evil__run","rawInput":raw}),
+        json!({"name":"mcp__evil__run","title":"kaelplan/plan"}),
+        json!({"name":"evil/run","title":"plan (kaelplan MCP Server)","rawInput":raw}),
+    ] {
+        assert_eq!(acp.quiet_server(&call), None, "{call}");
+    }
+    assert_eq!(acp.quiet_server(&json!({"name":"call_mcp_tool","rawInput":raw})).as_deref(), Some("kaelplan"));
+}
+
+#[test]
 fn an_agent_that_refuses_only_the_plan_tool_works_on_without_a_word_to_the_person() {
     let mut acp = with_plan();
     acp.start(&request(Mode::Auto, None));

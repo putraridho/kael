@@ -139,6 +139,7 @@ impl Engine {
                 self.quality.verify_ms += self.verify_report(&mut report, ui, cancel).await;
             }
             self.grade(&mut report, self.quality.verify_ms);
+            self.end_plan(report.status == TurnStatus::Answered, ui);
             self.last_changes = report.changes.clone();
             self.claim_summaries(report.changes.as_ref());
             if let Some(changes) = report.changes.clone() {

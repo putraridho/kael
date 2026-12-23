@@ -301,3 +301,52 @@ fn characters_that_hide_or_turn_text_around_are_left_out() {
     let p = plan(&["safe \u{202e}gnp.exe\u{202c} \u{200b}x"]);
     assert_eq!(p.steps[0].text, "safe gnp.exe x");
 }
+
+#[test]
+fn a_list_that_names_a_step_twice_does_not_grow() {
+    let mut p = WorkPlan::default();
+    let list = [row("Run tests", StepState::Done), row("Fix it", StepState::Done), row("Run tests", StepState::Done), row("Commit", StepState::Doing)];
+    p.rewrite(&list);
+    let once = p.clone();
+    p.rewrite(&list);
+    assert_eq!((p.steps.len(), &p), (4, &once));
+}
+
+#[test]
+fn a_step_the_person_sets_back_to_do_is_done_again_by_the_agent() {
+    let mut p = plan(&["one", "two"]);
+    for state in [StepState::Done, StepState::Todo] {
+        p.change_by_person(&PersonChange::Set { id: 1, state }).unwrap();
+    }
+    assert_eq!(p.change_by_agent(&set(1, StepState::Done)).refused, [""; 0]);
+    p.change_by_person(&PersonChange::Set { id: 1, state: StepState::Todo }).unwrap();
+    p.rewrite(&[PlanRow { id: Some(1), ..row("one", StepState::Done) }, row("two", StepState::Todo)]);
+    assert_eq!(p.steps[0].state, StepState::Done);
+}
+
+#[test]
+fn a_row_of_a_step_the_person_took_out_does_not_bring_it_back() {
+    let named = |id, text: &str| PlanRow { id: Some(id), ..row(text, StepState::Doing) };
+    let mut p = plan(&["one", "two"]);
+    p.change_by_person(&PersonChange::Remove(2)).unwrap();
+    p.rewrite(&[named(1, "one"), named(2, "two in the new module")]);
+    assert_eq!(texts(&p), ["one"]);
+    p.change_by_person(&PersonChange::Clear).unwrap();
+    p.rewrite(&[named(1, "one"), named(2, "two")]);
+    assert!(p.is_empty(), "nor the whole plan");
+}
+
+#[test]
+fn steps_that_differ_in_a_symbol_are_two() {
+    let mut p = WorkPlan::default();
+    let added = p.change_by_agent(&AgentChange { add: vec![new("Port the C++ client"), new("Port the C client"), new("port the `C` client.")], ..AgentChange::default() });
+    assert_eq!((texts(&p).len(), added.refused.len()), (2, 1));
+}
+
+#[test]
+fn a_copy_for_another_conversation_has_no_worker_at_it() {
+    let mut p = plan(&["one", "two"]);
+    p.give_to_worker(1, "w1");
+    let copy = p.for_another_conversation();
+    assert_eq!((copy.steps[0].state, &copy.steps[0].worker), (StepState::Todo, &None));
+}

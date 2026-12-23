@@ -27,6 +27,9 @@ pub struct PlanPanel {
     /// The person is in the plan, on this step (0 in one without steps).
     selected: Option<u32>,
     typing: Option<Typing>,
+    /// The step the person was on is gone and the selected one took its place, which they may
+    /// not have seen: the next key that would change it only makes them see.
+    slipped: bool,
     /// The step a change that is being made was typed into, with what was typed, in case the
     /// plan refuses it.
     sent: Option<Typing>,
@@ -69,6 +72,7 @@ impl PlanPanel {
             return self.leave();
         }
         self.selected = Some(self.plan.steps.get(at).or(self.plan.steps.last()).map_or(0, |s| s.id));
+        self.slipped = self.typing.is_none() && id != 0;
         self.typing.take_if(|t| t.step == Some(id) && old.steps.iter().any(|s| s.id == id && s.text == t.editor.text()));
         if let Some(typing) = self.typing.as_mut().filter(|t| t.step == Some(id)) {
             typing.step = None;
@@ -80,8 +84,8 @@ impl PlanPanel {
         let Some(store) = &self.store else { return };
         let plan = match conversation.map(|c| store.load(c)) {
             Some(Ok(plan)) => plan.unwrap_or_default(),
-            Some(Err(_)) => return,
-            None => WorkPlan::default(),
+            Some(Err(_)) if self.is_of(conversation) => return,
+            Some(Err(_)) | None => WorkPlan::default(),
         };
         if self.of.as_deref() != conversation {
             self.of = conversation.map(String::from);
@@ -112,6 +116,7 @@ impl PlanPanel {
         self.sent = None;
         let added = plan.steps.iter().find(|s| self.plan.step(s.id).is_none()).map(|s| s.id);
         self.is_now(plan);
+        self.slipped = false;
         if self.selected.is_some() {
             self.selected = added.or(self.selected);
         }
@@ -166,7 +171,10 @@ impl PlanPanel {
                 }
                 self.modes.now = Some((mode, now));
             }
-            None => self.modes.now = Some((mode, now)),
+            None => {
+                self.modes.before_plan = Some(mode).filter(|m| *m != Mode::Plan);
+                self.modes.now = Some((mode, now));
+            }
         }
     }
 
@@ -253,6 +261,10 @@ impl App {
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let panel = &mut self.plan_panel;
         let step = panel.selected_step().map(|s| (s.id, s.state, s.text.clone()));
+        if std::mem::take(&mut panel.slipped) && step.is_some() && !matches!(k.code, KeyCode::Esc | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::Char('k' | 'j' | 'a')) {
+            self.plan_notice("the agent took that step out; this is the one after it");
+            return Vec::new();
+        }
         let toggled = |to: StepState, now: StepState| if now == to { StepState::Todo } else { to };
         let change = match (k.code, step) {
             (KeyCode::Esc, _) => {

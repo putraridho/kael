@@ -298,6 +298,9 @@ impl Engine {
                 unshown.push(Event::Text(answer.to_string()));
             }
         }
+        if let Some(watch) = watch.as_ref().filter(|_| blocked.is_none() && result.is_ok()) {
+            watch.heard();
+        }
         if blocked.is_none() {
             for e in unshown.drain(..) {
                 ui.event(&e);

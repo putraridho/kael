@@ -362,3 +362,59 @@ async fn with_privacy_rules_no_agent_gets_a_tool_that_reads_the_plan() {
     assert!(prompt.contains("```plan"), "{prompt}");
     assert_eq!(d.states().len(), 2);
 }
+
+#[tokio::test]
+async fn an_answer_that_does_not_stand_has_not_heard_what_the_person_did() {
+    let mut d = desk_with("news", &[Claude, Codex]);
+    d.say("plan it", TWO_STEPS).await;
+    d.engine.change_plan(&PersonChange::Remove(1)).unwrap();
+    let n = d.prompts.lock().unwrap().len();
+    d.say("go", "[ $WHO = codex ] && echo FIN:ok || echo 'FIN:I cannot run the tests because my sandbox blocks network access.'").await;
+    let told: Vec<bool> = d.prompts.lock().unwrap()[n..].iter().map(|p| p.contains("removed step s1")).collect();
+    assert_eq!(told, [true, true]);
+
+    let mut d = desk("news-lent", Claude);
+    d.say("plan it", TWO_STEPS).await;
+    d.engine.change_plan(&PersonChange::Remove(1)).unwrap();
+    d.say("go", "echo 'FAIL:boom'").await;
+    d.engine.lend_mode(Mode::Plan);
+    d.say("review", "echo FIN:ok").await;
+    d.engine.take_back_mode();
+    let (prompt, _) = d.say("go on", "echo FIN:ok").await;
+    assert!(prompt.contains("removed step s1"), "a turn that was shown no plan heard nothing");
+}
+
+#[tokio::test]
+async fn nothing_of_a_handed_over_document_is_lost() {
+    let long: &'static str = Box::leak(format!("read p; echo 'HAND:# Rename it|1. Find it {} and then DELETE THE OLD TABLE|2. Rename it'; read a; echo FIN:ok", "very carefully ".repeat(20)).into_boxed_str());
+    for (name, script, words) in [("long", long, "DELETE THE OLD TABLE"), ("more", "read p; echo ADD:one; echo ADD:two; echo 'HAND:# T|1. one|2. two|3. drop the table'; read a; echo FIN:ok", "drop the table")] {
+        let mut d = desk(&format!("document-{name}"), Claude);
+        d.engine.set_mode(Mode::Plan);
+        d.say("how?", script).await;
+        assert!(d.ui.seen.iter().any(|t| t.contains(words)), "{:?}", d.ui.seen);
+    }
+}
+
+#[tokio::test]
+async fn nobody_is_at_a_step_once_the_turn_failed() {
+    let mut d = desk("left", Claude);
+    d.say("plan it", TWO_STEPS).await;
+    d.say("go", "echo SET:1 doing; echo 'FAIL:boom'").await;
+    assert_eq!(d.states(), [StepState::Todo, StepState::Todo]);
+    assert_eq!(d.ui.plans.last().unwrap().steps[0].state, StepState::Todo, "and the screen shows it");
+}
+
+#[tokio::test]
+async fn a_fork_goes_on_with_the_plan_as_it_was_there() {
+    for (from, states) in [(None, vec![StepState::Done, StepState::Todo]), (Some(2), vec![StepState::Todo, StepState::Todo]), (Some(1), vec![])] {
+        let mut d = desk(&format!("fork-{from:?}"), Claude);
+        d.say("hi", "echo FIN:hi").await;
+        d.say("plan it", TWO_STEPS).await;
+        d.say("go", "echo SET:1 done; echo FIN:ok").await;
+        let of = d.engine.conversation_key();
+        d.engine.fork(from, Some("copy")).unwrap();
+        let plan = d.engine.plan().unwrap_or_default();
+        assert_eq!(plan.steps.iter().map(|s| s.state).collect::<Vec<_>>(), states, "{from:?}");
+        assert_ne!(d.engine.conversation_key(), of);
+    }
+}

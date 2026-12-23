@@ -6,7 +6,7 @@ use kael_changes::application::undo_turn::{undo, undo_keeping};
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::undo_report::{UndoError, UndoReport};
 use kael_session::domain::session::Sessions;
-use kael_session::domain::work_plan::StepStates;
+use kael_session::domain::work_plan::{StepStates, WorkPlan};
 
 use crate::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 use crate::domain::checkpoints::Checkpoint;
@@ -182,7 +182,7 @@ impl Engine {
             return Err(RewindRefused::NoSuchTurn);
         }
         let forked = self.sessions.forked(keep);
-        self.fork_into(forked, name)
+        self.fork_into(forked, name, self.plan_at(keep))
     }
 
     /// Starts a new conversation holding the turns the last rewind took out, named `name`, as
@@ -190,18 +190,25 @@ impl Engine {
     pub fn fork_rewound(&mut self, name: Option<&str>) -> Result<(), RewindRefused> {
         let rewound = self.rewound.as_ref().ok_or(RewindRefused::Nothing)?;
         let forked = rewound.sessions.forked(rewound.sessions.turns());
-        self.fork_into(forked, name)
+        let plan = self.plan().map(|mut plan| {
+            rewound.plan.redo(&mut plan);
+            plan.for_another_conversation()
+        });
+        self.fork_into(forked, name, plan)
     }
 
-    /// Saves this conversation, then carries on in `forked` as a new session named `name`.
-    fn fork_into(&mut self, forked: Sessions, name: Option<&str>) -> Result<(), RewindRefused> {
+    /// Saves this conversation, then carries on in `forked` as a new session named `name`, with
+    /// `plan` beside it.
+    fn fork_into(&mut self, forked: Sessions, name: Option<&str>, plan: Option<WorkPlan>) -> Result<(), RewindRefused> {
         self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
         self.new_session();
         self.sessions = forked;
         self.sessions.set_name(name);
         self.previous = self.sessions.last_answered().map(|(p, r)| (p.to_string(), r.to_string()));
         self.forget_checkpoints();
-        self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))
+        self.save_now().map_err(|e| RewindRefused::Save(e.to_string()))?;
+        self.adopt_plan(plan);
+        Ok(())
     }
 
     fn tree(&self) -> Result<&dyn WorkingTree, UndoError> {

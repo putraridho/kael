@@ -238,3 +238,26 @@ fn a_change_that_is_refused_gives_the_typed_words_back() {
     a.plan_panel.refused();
     assert_eq!(a.plan_panel.typing().map(|t| t.editor.text().to_string()).as_deref(), Some("one more"));
 }
+
+#[test]
+fn a_key_does_not_hit_the_step_that_slipped_under_the_selection() {
+    let mut a = with_plan(&[]);
+    let first = by_agent(&WorkPlan::default(), &AgentChange { add: vec![step("one"), step("two"), step("three")], ..AgentChange::default() });
+    a.on_front(FrontMsg::PlanBegins(first.clone()));
+    control(&mut a, 'o');
+    press(&mut a, KeyCode::Down);
+    a.on_front(FrontMsg::Plan(by_agent(&first, &AgentChange { remove: vec![2], ..AgentChange::default() })));
+    assert!(press(&mut a, KeyCode::Char('d')).is_empty(), "meant for step 2");
+    assert!(a.notice.is_some());
+    assert!(matches!(press(&mut a, KeyCode::Char('d')).as_slice(), [Action::Plan(PersonChange::Remove(3))]));
+}
+
+#[test]
+fn the_mode_a_session_starts_in_counts_as_the_one_before_plan() {
+    let mut a = with_plan(&["one"]);
+    let now = Instant::now();
+    for (mode, after) in [(Mode::Ask, 0), (Mode::Edit, 500), (Mode::Plan, 700)] {
+        a.plan_panel.note_mode(mode, now + std::time::Duration::from_millis(after));
+    }
+    assert_eq!(a.plan_panel.build_mode(Mode::Plan), Mode::Ask);
+}

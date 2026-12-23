@@ -274,6 +274,25 @@ impl WorkPlan {
         }
     }
 
+    /// The turn is over without an answer: nobody is at a step any more but the workers.
+    pub fn nobody_at_it(&mut self) {
+        for step in self.steps.iter_mut().filter(|s| s.state == StepState::Doing && s.held_by().is_none()) {
+            step.state = StepState::Todo;
+            step.note = None;
+        }
+    }
+
+    /// The plan as another conversation goes on with it: this one's workers are not there.
+    pub fn for_another_conversation(mut self) -> WorkPlan {
+        for step in &mut self.steps {
+            if step.state != StepState::Done {
+                step.worker = None;
+            }
+        }
+        self.nobody_at_it();
+        self
+    }
+
     /// The plan makes room for the next one, whose steps get other ids: who still speaks of an
     /// old one then changes nothing.
     fn next(&mut self) -> WorkPlan {
@@ -328,7 +347,7 @@ impl WorkPlan {
 
 /// Whether `c` takes no room or reorders the text around it, so a step could read as another.
 fn hides(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{3164}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// `text` on one line without control or hidden characters, cut to `most`; `None` when nothing is left.
@@ -342,8 +361,9 @@ pub(crate) fn clean(text: &str, most: usize) -> Option<String> {
     Some(cut)
 }
 
-/// `text` as two wordings of one step are compared: letters and digits, lowercase.
+/// `text` as two wordings of one step are compared: lowercase, without the marks of a sentence
+/// or of Markdown around its words.
 pub(crate) fn plain(text: &str) -> String {
-    let words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
-    words.map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+    let words = text.split_whitespace().map(|w| w.trim_matches(|c| ".,;:!?\"'`*_()[]".contains(c)));
+    words.filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
 }

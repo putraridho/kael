@@ -35,7 +35,7 @@ impl WorkPlan {
                     return Ok(());
                 }
                 step.state = *state;
-                step.state_by_person = true;
+                step.state_by_person = state.settled();
                 step.note = None;
                 let told = format!("set step s{id} to ");
                 self.untold.retain(|t| !t.starts_with(&told));

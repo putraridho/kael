@@ -31,16 +31,11 @@ pub fn for_agent(plan: &WorkPlan) -> String {
     let title = if plan.title.is_empty() { String::new() } else { format!(" \"{}\"", plan.title) };
     let mut out = format!("Plan{title}, {}:", plan.tally());
     for (n, step) in plan.steps.iter().enumerate() {
-        out.push_str(&format!("\n{}. {} [{}] {}", n + 1, id_word(step.id), step.state.word(), step.text));
+        let worker = step.held_by().map(|w| format!(", worker {} {}", w.id, if w.ended { "ended, not merged" } else { "is on it" }));
+        let words = if step.text_by_person { ", the user's words" } else { "" };
+        out.push_str(&format!("\n{}. {} [{}{}{words}] {}", n + 1, id_word(step.id), step.state.word(), worker.unwrap_or_default(), step.text));
         if let Some(note) = &step.note {
             out.push_str(&format!(" ({note})"));
-        }
-        if let Some(worker) = step.held_by() {
-            let what = if worker.ended { "ended, not merged" } else { "is on it" };
-            out.push_str(&format!(" (worker {} {what})", worker.id));
-        }
-        if step.text_by_person {
-            out.push_str(" (the user's words)");
         }
     }
     out
@@ -64,10 +59,20 @@ pub fn with_notes(step: &PlanStep) -> String {
 /// The plan as the block an agent writes it in.
 pub fn as_block(plan: &WorkPlan) -> String {
     let rows = plan.steps.iter().map(|s| {
-        let note = s.note.as_ref().map(|n| format!(" | {n}")).unwrap_or_default();
+        let note = match &s.note {
+            _ if !has_reason(s.state) => String::new(),
+            Some(why) => format!(" | {}", why.replace(" | ", " / ")),
+            None if s.text.contains(" | ") => " |".to_string(),
+            None => String::new(),
+        };
         format!("- [{}] {} {}{note}\n", mark(s.state), id_word(s.id), s.text)
     });
     format!("{OPEN}\n{}{FENCE}", rows.collect::<String>())
+}
+
+/// Whether a row says why its step is in `state`.
+fn has_reason(state: StepState) -> bool {
+    matches!(state, StepState::Failed | StepState::Skipped)
 }
 
 /// `- [x] s3 text | why`, or `None` when the line is no such row. An id is written small, as Kael
@@ -76,15 +81,18 @@ fn row(line: &str) -> Option<PlanRow> {
     let rest = line.trim().strip_prefix(['-', '*', '+'])?.trim_start().strip_prefix('[')?;
     let (marked, rest) = rest.split_once(']')?;
     let state = state_of(marked)?;
-    let (id, text) = match rest.trim().split_once(' ') {
-        Some((word, text)) if word.starts_with('s') && id_of(word).is_some() => (id_of(word), text),
-        _ => (None, numbered(rest.trim()).1),
+    let rest = numbered(rest.trim()).1;
+    let (rest, note) = match (rest.strip_suffix(" |"), rest.rsplit_once(" | ")) {
+        _ if !has_reason(state) => (rest, None),
+        (Some(text), _) => (text, None),
+        (None, Some((text, note))) => (text, Some(note.trim().to_string())),
+        (None, None) => (rest, None),
     };
-    let (text, note) = match text.rsplit_once(" | ") {
-        Some((text, note)) if matches!(state, StepState::Failed | StepState::Skipped) => (text, Some(note.trim().to_string())),
-        _ => (text, None),
-    };
-    Some(PlanRow { id, text: text.trim().to_string(), state, note })
+    let whole = rest.trim();
+    let (word, text) = whole.split_once(' ').unwrap_or((whole, ""));
+    let id = Some(word.trim_end_matches(':')).filter(|w| w.starts_with('s')).and_then(id_of);
+    let text = if id.is_some() { text } else { whole };
+    Some(PlanRow { id, text: text.trim().to_string(), whole: whole.to_string(), state, note })
 }
 
 /// The number in front of `3. text`, and the text.
@@ -108,7 +116,7 @@ pub fn take_block(answer: &str) -> (String, Vec<PlanRow>) {
 
 /// Takes the plan blocks out of an answer as it streams, so the list is not shown twice. Only a
 /// whole block with a step in it is one: anything else is part of the answer, as is a block
-/// inside another fence, and is given back.
+/// inside another fence, and is given back. So are lines in the block that are no steps.
 #[derive(Debug, Default)]
 pub struct BlockFilter {
     /// The start of a line that may turn out to open a block, or the line inside one.
@@ -138,15 +146,11 @@ impl BlockFilter {
         shown
     }
 
-    /// The rest, once the answer has ended. A block that was cut off (the turn was stopped) says
-    /// nothing; one that only lacks its end, with text after the steps, is given back.
+    /// The rest, once the answer has ended. A block without its end may lack steps too, so it
+    /// changes nothing and is given back.
     pub fn finish(&mut self) -> String {
         let shown = self.end_line();
-        let block = self.block.take().unwrap_or_default();
-        let lines: Vec<&str> = block.lines().skip(1).filter(|l| !l.trim().is_empty()).collect();
-        let (last, steps) = lines.split_last().map_or(("", &lines[..]), |(last, steps)| (*last, steps));
-        let cut_off = steps.iter().all(|l| row(l).is_some()) && (row(last).is_some() || last.trim_start().starts_with('-') || last.is_empty());
-        if cut_off { shown } else { format!("{shown}{block}") }
+        format!("{shown}{}", self.block.take().unwrap_or_default())
     }
 
     /// The line has ended: what of it is still to show.
@@ -181,7 +185,8 @@ impl BlockFilter {
                 return block;
             }
             self.rows = rows;
-            return String::new();
+            let inside = block.lines().filter(|l| ![OPEN, FENCE, ""].contains(&l.trim()) && row(l).is_none());
+            return inside.map(|l| format!("{l}\n")).collect();
         }
         if self.fence.is_none() && bare == OPEN {
             self.block = Some(line);
@@ -210,8 +215,11 @@ fn may_open(held: &str) -> bool {
     OPEN.starts_with(bare) || bare.trim_end() == OPEN
 }
 
+/// Words of a heading whose list says something about the plan, and not what to do.
+const ASIDES: [&str; 9] = ["risk", "question", "alternative", "assumption", "non-goal", "out of scope", "note", "limitation", "why"];
+
 /// The steps of a plan written as a document, and the document without them: its longest list
-/// of numbered or checkbox lines. Nested lines under a step stay in the document.
+/// of numbered or checkbox lines, but for those under a heading like Risks. Nested lines under a step stay in the document.
 pub fn steps_in(document: &str) -> (String, Vec<PlanRow>) {
     let lines: Vec<&str> = document.lines().collect();
     let step = |line: &str| -> Option<PlanRow> {
@@ -225,22 +233,24 @@ pub fn steps_in(document: &str) -> (String, Vec<PlanRow>) {
     };
     let mut best: Vec<usize> = Vec::new();
     let mut run: Vec<usize> = Vec::new();
-    let mut fenced = false;
+    let (mut fenced, mut aside) = (false, false);
     for (n, line) in lines.iter().enumerate() {
         if line.trim_start().starts_with(FENCE) {
             fenced = !fenced;
         }
-        if !fenced && step(line).is_some() {
+        if !fenced && !aside && step(line).is_some() {
             run.push(n);
         } else if line.starts_with('#') {
             run.clear();
+            let heading = line.to_lowercase();
+            aside = ASIDES.iter().any(|word| heading.contains(word));
         }
         if run.len() > best.len() {
             best.clone_from(&run);
         }
     }
     let plain_steps = best.windows(2).all(|w| w[1] == w[0] + 1);
-    let rows = best.iter().filter_map(|n| step(lines[*n])).map(|r| PlanRow { id: None, ..r }).collect();
+    let rows = best.iter().filter_map(|n| step(lines[*n])).collect();
     if !plain_steps {
         return (document.to_string(), rows);
     }
@@ -251,7 +261,7 @@ pub fn steps_in(document: &str) -> (String, Vec<PlanRow>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::work_plan::PersonChange;
+    use crate::domain::work_plan::{AgentChange, PersonChange, SetStep};
 
     fn plan() -> WorkPlan {
         let mut plan = WorkPlan { title: "Split the parser".into(), ..WorkPlan::default() };
@@ -279,7 +289,7 @@ mod tests {
         plan.give_to_worker(2, "w1-1");
         plan.change_by_person(&PersonChange::Edit { id: 1, text: "read all of it".into() }).unwrap();
         let text = for_agent(&plan);
-        assert_eq!(text, "Plan, 1 of 3 done, 1 failed:\n1. s1 [done] read all of it (the user's words)\n2. s2 [doing] move a | b (worker w1-1 is on it)\n3. s3 [failed] test (no cargo)");
+        assert_eq!(text, "Plan, 1 of 3 done, 1 failed:\n1. s1 [done, the user's words] read all of it\n2. s2 [doing, worker w1-1 is on it] move a | b\n3. s3 [failed] test (no cargo)");
     }
 
     #[test]
@@ -297,9 +307,46 @@ mod tests {
     }
 
     #[test]
-    fn a_block_cut_off_says_nothing() {
-        let (shown, rows) = take_block("Hm\n```plan\n- [x] s1 one\n- [ ] s2 tw");
-        assert_eq!((shown.as_str(), rows.len()), ("Hm", 0));
+    fn a_block_cut_off_changes_nothing_and_is_not_lost() {
+        let cut = "Hm\n```plan\n- [x] s1 one\n- [ ] s2 tw";
+        assert_eq!(take_block(cut), (cut.to_string(), Vec::new()));
+        let (shown, rows) = take_block("```plan\n- [ ] one\nWARNING: not on Friday\n```");
+        assert_eq!((shown.as_str(), rows.len()), ("WARNING: not on Friday", 1));
+    }
+
+    #[test]
+    fn a_plan_goes_back_and_forth_as_a_block_unchanged() {
+        let mut plan = WorkPlan::default();
+        for text in ["one", "two | b", "three", "four | c"] {
+            plan.change_by_person(&PersonChange::Add { after: None, text: text.into() }).unwrap();
+        }
+        plan.change_by_agent(&AgentChange { set: vec![SetStep { id: 1, state: StepState::Doing, note: Some("half way".into()) }, SetStep { id: 4, state: StepState::Failed, note: Some("x".into()) }], ..AgentChange::default() });
+        plan.change_by_person(&PersonChange::Set { id: 2, state: StepState::Skipped }).unwrap();
+        plan.give_to_worker(3, "w1");
+        let kept = plan.clone();
+        for _ in 0..2 {
+            plan.rewrite(&take_block(&as_block(&plan)).1);
+            assert_eq!(plan, kept);
+        }
+    }
+
+    #[test]
+    fn a_row_names_its_step_in_any_of_the_usual_ways() {
+        let ids = |text: &str| row(&format!("- [x] {text}")).map(|r| (r.id, r.text));
+        assert_eq!(ids("s1"), Some((Some(1), String::new())));
+        assert_eq!(ids("s2: moved"), Some((Some(2), "moved".into())));
+        assert_eq!(ids("2. s2 move"), Some((Some(2), "move".into())));
+        assert_eq!(ids("S3 bucket"), Some((None, "S3 bucket".into())));
+        let mut plan = plan();
+        plan.rewrite(&take_block("```plan\n- [x] s1\n- [x] s2: move it\n- [ ] s9 storage class\n- [!] s3 test | no cargo\n```").1);
+        assert_eq!(plan.steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["read it", "move it", "s9 storage class", "test"]);
+    }
+
+    #[test]
+    fn a_list_of_risks_is_no_plan() {
+        let document = "## Steps\n1. one\n2. two\n## Risks\n1. a\n2. b\n3. c\n";
+        assert_eq!(steps_in(document).1.len(), 2);
+        assert_eq!(steps_in("## Open questions\n1. a?\n2. b?").1, []);
     }
 
     #[test]

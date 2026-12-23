@@ -214,7 +214,7 @@ mod tests {
         plans.0.lock().unwrap().change_by_person(&PersonChange::Edit { id: 3, text: "test on Linux".into() }).unwrap();
         let (text, failed) = change(&plans, json!({ "remove": ["s2"], "edit": [{ "id": "s3", "text": "test" }], "set": [{ "id": "s1", "state": "done" }] }));
         assert!(!failed, "part of it was done: {text}");
-        assert!(text.starts_with("Plan \"Split the parser\", 1 of 2 done:\n1. s1 [done] read it\n2. s3 [todo] test on Linux (the user's words)\n"), "{text}");
+        assert!(text.starts_with("Plan \"Split the parser\", 1 of 2 done:\n1. s1 [done] read it\n2. s3 [todo, the user's words] test on Linux\n"), "{text}");
         assert!(text.contains("By hand, the user changed step s3 to: test on Linux."), "{text}");
         assert!(text.contains("Not done: step s3 keeps its text"), "{text}");
     }

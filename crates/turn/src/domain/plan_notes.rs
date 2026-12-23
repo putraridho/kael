@@ -89,7 +89,7 @@ mod tests {
         let mut plan = plan();
         let untold = plan.tell_again();
         let text = note(&plan, &untold, false, Hand::Tool).unwrap();
-        assert!(text.contains("1. s1 [todo] find it") && text.contains("added step s1: find it; added step s2: rename it"), "{text}");
+        assert!(text.contains("1. s1 [todo, the user's words] find it") && text.contains("added step s1: find it; added step s2: rename it"), "{text}");
         assert!(!text.contains("[plan mode]") && !text.contains("```"), "{text}");
     }
 
