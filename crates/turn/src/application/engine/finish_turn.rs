@@ -54,7 +54,8 @@ impl Engine {
         if let Some(tier) = chosen.legacy_tier {
             self.sticky.tier = Some(tier);
         }
-        self.previous = Some((prompt.to_string(), out.text.clone()));
+        let asked = if self.collects_work() { kael_session::domain::turn_record::CALL_BACK_LABEL } else { prompt };
+        self.previous = Some((asked.to_string(), out.text.clone()));
         self.last_context_tokens = out.usage.context_tokens.unwrap_or(0);
         let (model, requested_model) = match swapped {
             Some(s) => (Some(s.served), Some(s.requested)),

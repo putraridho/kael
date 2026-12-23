@@ -148,6 +148,8 @@ pub struct Delegator {
     /// planners serves the next turn's planner too ([`Delegator::replan`]).
     planner: Mutex<String>,
     avoided: Mutex<HashSet<(ProviderId, String)>>,
+    /// What the latest planner's message asked not to use, in routing's words.
+    asked: Mutex<Vec<String>>,
     /// The privacy policy (and audit log) briefs answer to, as the planner's own turns do,
     /// and the permission mode a worker's turn runs under.
     policy: Arc<dyn WorkerPolicy>,
@@ -169,6 +171,8 @@ pub struct Delegator {
     /// Delegations started in the background and not yet collected by `wait`, by number.
     tasks: Mutex<BTreeMap<u64, Task>>,
     next_task: AtomicU64,
+    /// One note of the tasks at a time, each a fresh count, so the file ends up as they are.
+    noting: Mutex<()>,
 }
 
 /// An auto-merge, as `undo` needs it.
@@ -211,6 +215,7 @@ impl Delegator {
             claims_path: None,
             planner: Mutex::default(),
             avoided: Mutex::default(),
+            asked: Mutex::default(),
             policy,
             log,
             scan,
@@ -221,6 +226,7 @@ impl Delegator {
             merged: Arc::default(),
             tasks: Mutex::new(BTreeMap::new()),
             next_task: AtomicU64::new(1),
+            noting: Mutex::new(()),
         }
     }
 
@@ -293,8 +299,9 @@ impl Delegator {
 
     /// A new planner of the same conversation took over (its next turn): log under its name
     /// and keep its workers off the models it rules out. Workers already running keep theirs.
-    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>) {
+    pub fn replan(&self, planner: String, avoided: HashSet<(ProviderId, String)>, asked: Vec<String>) {
         *lock(&self.planner) = planner;
+        *lock(&self.asked) = asked;
         *lock(&self.avoided) = avoided;
     }
 
@@ -464,6 +471,10 @@ impl DelegateApi for Arc<Delegator> {
 
     fn wait(&self, task_ids: Option<Vec<String>>, timeout: Option<Duration>, any: bool) -> BoxFut<'_, Result<String, String>> {
         Box::pin(async move { Delegator::wait(self, task_ids, timeout, any).await })
+    }
+
+    fn collect(&self, task_ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        Box::pin(async move { Delegator::collect_ended(self, task_ids).await })
     }
 
     fn show_diff(&self, worker_id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {

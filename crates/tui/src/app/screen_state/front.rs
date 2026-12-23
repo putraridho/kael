@@ -14,6 +14,7 @@ impl App {
                 self.turn_started_ms = Some(kael_shared::infrastructure::jsonl_log::now_ms());
                 self.run_rows.clear();
                 self.sub_agents.clear();
+                self.stop_menu = None;
                 self.working = Some(Working { label: "thinking".into(), activity: None, started: Instant::now() });
             }
             FrontMsg::TurnEnded => {

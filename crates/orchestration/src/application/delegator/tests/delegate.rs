@@ -355,14 +355,14 @@ async fn slow_git_work_of_parallel_workers_overlaps() {
 async fn a_worker_never_runs_on_a_model_the_person_ruled_out() {
     let claude_models = || kael_catalog::domain::model_table::models().iter().filter(|m| m.provider == Claude).map(|m| (m.provider, m.id.to_string()));
     let r = rig(&[Claude, Codex], TaskType::Feature);
-    r.d.replan(String::new(), claude_models().collect());
+    r.d.replan(String::new(), claude_models().collect(), Vec::new());
     let res = r.d.delegate(brief("add a retry to the client")).await;
     assert!(res.ok, "{:?}", res.error);
     assert_eq!(res.provider, Some(Codex));
     assert!(r.started.lock().unwrap().iter().all(|s| s.0 != Claude));
 
     let r = rig(&[Claude], TaskType::Feature);
-    r.d.replan(String::new(), claude_models().collect());
+    r.d.replan(String::new(), claude_models().collect(), Vec::new());
     let res = r.d.delegate(brief("add a retry to the client")).await;
     assert!(!res.ok, "nothing ruled out is used instead");
     assert!(r.started.lock().unwrap().is_empty());

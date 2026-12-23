@@ -1,7 +1,7 @@
 //! The provider or model a phrase names: `codex`, `gpt sol`, `opus 5.5`, `antigravity neon
 //! low`, `claude:claude-opus-5-5`.
 
-use kael_catalog::domain::model_table::{find, models, ModelSpec};
+use kael_catalog::domain::model_table::{find, models, ModelSpec, MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP};
 use kael_shared::ProviderId;
 
 use super::grammar::after;
@@ -78,13 +78,14 @@ fn has_version(id: &str, version: &str) -> bool {
     [version.to_string(), version.replace('.', "-")].iter().any(|v| id.contains(&format!("-{v}-")) || id.ends_with(&format!("-{v}")))
 }
 
-/// The provider's current model of this family: `opus` in `claude-opus-5-5`, `sol` in
-/// `gpt-6.2-sol`.
+/// The provider's current model of this family: `sol` in `gpt-6.2-sol`, the first the catalog
+/// lists. Claude's are the ones `kael-claude` switches between, which `/model opus` also means.
 fn in_family(provider: ProviderId, family: &str) -> Option<&'static ModelSpec> {
     if family == "claude" || family == "gpt" || !family.chars().all(|c| c.is_ascii_alphabetic()) {
         return None;
     }
-    models().iter().find(|m| m.provider == provider && m.id.split('-').any(|part| part == family))
+    let current = [MODEL_CHEAP, MODEL_MID, MODEL_STRONG, MODEL_TOP].into_iter().filter_map(|id| find(ProviderId::Claude, id));
+    current.chain(models()).find(|m| m.provider == provider && m.id.split('-').any(|part| part == family))
 }
 
 /// A family and the version that may follow it ("opus 4.8"): the current model without a

@@ -46,6 +46,22 @@ impl Confirm for CardConfirm {
 /// A finished line: the session back, its stop channel back, and what to do next.
 pub(super) type Done = (Repl, Stops, Flow);
 
+/// Give the planner of the `open` pieces a turn to collect their results, on a task of its own, if the session
+/// is idle.
+pub(super) fn start_call_back(idle: &mut Option<(Repl, Stops)>, open: kael_orchestration::domain::open_tasks::OpenTasks) -> Option<JoinHandle<Done>> {
+    let (mut repl, mut stops) = idle.take()?;
+    Some(tokio::spawn(async move {
+        let mut confirm = CardConfirm(repl.console.front());
+        let flow = {
+            let mut io = Io { interrupt: &mut stops, confirm: Some(&mut confirm) };
+            repl.keep_turn_views(&mut io);
+            repl.collect_workers(&open, &mut io).await
+        };
+        repl.console.drop_turn_views();
+        (repl, stops, flow)
+    }))
+}
+
 /// Start running `line` on its own task, if the session is idle. With `echo` the line is
 /// printed above first, as it stays in the scrollback; a setting typed during the last turn
 /// was said then, and is applied without it.

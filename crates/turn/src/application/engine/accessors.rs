@@ -7,6 +7,7 @@ use kael_routing::domain::prompt_route::PromptRoute;
 use kael_routing::domain::route_intent::{RouteIntent, SessionAsks};
 use kael_routing::domain::warm_cache::WarmCache;
 use crate::domain::effort::EffortSetting;
+use kael_catalog::domain::model_table::{models, ModelSpec, Tier};
 use kael_shared::ProviderId;
 use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::Mode;
@@ -14,6 +15,23 @@ use kael_routing::domain::decide::{Pin, PinOrigin};
 use crate::domain::outcomes::Outcomes;
 use crate::domain::verify_mode::VerifyMode;
 use super::Engine;
+
+/// Why a planner cannot be called back to collect its workers' results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallBackBlocked {
+    /// Nothing may merge in plan mode.
+    PlanMode,
+    /// Routing is off, so no turn plans.
+    RoutingOff,
+    /// Every turn goes to an uncensored model, which plans nothing.
+    Uncensored,
+    /// `kael-delegate-mcp` is not installed beside Kael.
+    NoTool,
+    /// No model that could plan can take a turn now: `why` the one that handed the work out
+    /// cannot, what the person `asked` not to use, and whether another could but for the `/model`
+    /// pin.
+    NoPlanner { why: Option<String>, asked: Option<String>, pinned: bool },
+}
 
 impl Engine {
     /// The project's places for judging grants: its folder, the home and temp folders, and
@@ -86,12 +104,24 @@ impl Engine {
     /// Read what the person's own words (never carried notes or command output) ask of
     /// routing: "use claude", "don't use codex" for the next turn, "from now on use codex",
     /// "never use claude" for the rest of the session, "back to auto" to drop those. The pin
-    /// stays as it is. `JEV_PROMPT_ROUTE=off` turns this off.
-    pub fn read_prompt_route(&mut self, typed: &str) {
+    /// stays as it is. `JEV_PROMPT_ROUTE=off` turns this off. `true` when they take back what they
+    /// asked before.
+    pub fn read_prompt_route(&mut self, typed: &str) -> bool {
         let on = PromptRoute::enabled(self.host.env("JEV_PROMPT_ROUTE").as_deref());
         let read = if on { PromptRoute::read(typed) } else { PromptRoute::default() };
         let cleared = self.session_asks.take(&read);
+        let clears = read.clears;
         self.asked = RouteIntent::new(read, &self.session_asks, cleared);
+        let anew = self.asked.turn_avoids();
+        self.lifted.retain(|word| !anew.contains(word));
+        self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(typed));
+        clears
+    }
+
+    /// The same for a command's own prompt (a skill, `/review`), which asks nothing else of
+    /// routing: only it can ask for a swarm, not the notes in front of it.
+    pub fn read_command_prompt(&mut self, prompt: &str) {
+        self.swarm_asked = Some(kael_orchestration::domain::orchestration_gate::wants_swarm(prompt));
     }
 
     /// What the session asks of routing until it is handed back, for `/model asks`.
@@ -110,6 +140,7 @@ impl Engine {
     /// After a turn: the next one obeys the session's asks until its message is read.
     pub(super) fn settle_asks(&mut self) {
         self.asked = RouteIntent::standing(&self.session_asks);
+        self.swarm_asked = None;
     }
 
     /// A pin that came from the repo's team file: the person's routing rules still apply.
@@ -178,6 +209,116 @@ impl Engine {
     /// when orchestration was not set up).
     pub fn gate(&self) -> kael_orchestration::domain::orchestration_gate::GateSettings {
         self.orch_setup.as_ref().map(|s| s.gate).unwrap_or_default()
+    }
+
+    /// The host calls a planner back when its workers have ended
+    /// ([`Engine::call_planner_back`]): planners end their turn instead of waiting for them.
+    pub fn set_calls_back(&mut self, on: bool) {
+        if let Some(setup) = self.orch_setup.as_mut() {
+            setup.call_back = on;
+        }
+    }
+
+    /// Whether this host calls planners back.
+    pub fn calls_back(&self) -> bool {
+        self.orch_setup.as_ref().is_some_and(|s| s.call_back)
+    }
+
+    /// The next turn builds on this one (a recipe's next step), so until this is off again a
+    /// planner waits for its workers in its own turn, though this host calls planners back.
+    pub fn set_waits_for_workers(&mut self, on: bool) {
+        self.waits_for_workers = on;
+    }
+
+    /// The pieces of an earlier request that workers have while the next turns run: their
+    /// models are told, and neither the saved conversation nor Jev holds it.
+    pub fn set_open_work(&mut self, work: Option<kael_orchestration::domain::open_tasks::OpenWork>) {
+        self.open_work = work;
+    }
+
+    /// Why no planner can be called back now; `None` when one can.
+    pub fn call_back_blocked(&self) -> Option<CallBackBlocked> {
+        if self.mode == kael_approval::domain::mode::Mode::Plan {
+            Some(CallBackBlocked::PlanMode)
+        } else if !self.enabled {
+            Some(CallBackBlocked::RoutingOff)
+        } else if !self.may_swarm() {
+            Some(CallBackBlocked::Uncensored)
+        } else if self.orch_setup.as_ref().is_none_or(|s| s.bin.is_none()) {
+            Some(CallBackBlocked::NoTool)
+        } else {
+            None
+        }
+    }
+
+    /// The next turn collects the workers' results: it goes to `planner` (`provider:model`), who
+    /// started them, when that can still serve, else to another planner, and Jev is not asked.
+    /// It keeps to what the message the work is for `asked` not to use, unless that was taken
+    /// back. Holds until [`Engine::planner_called`].
+    pub fn call_planner_back(&mut self, planner: &str, asked: &[String]) {
+        self.asked = self.going_on_with(asked);
+        self.calling_back = Some(planner.to_string());
+    }
+
+    /// A message about something else came while work of one that `asked` not to use some models is
+    /// open: a model it names for the turns to come is that work's to use too.
+    pub fn meanwhile(&mut self, asked: &[String]) {
+        self.lift(&self.asked.overrules(asked, true));
+    }
+
+    /// The next turn has a planner collect finished work of a message that `asked` not to use some
+    /// models. The one the person names for it now is theirs to use.
+    pub fn go_on_with(&mut self, asked: &[String]) {
+        self.swarm_asked = Some(true);
+        self.lift(&self.asked.overrules(asked, false));
+        self.asked = self.going_on_with(asked);
+    }
+
+    fn going_on_with(&self, asked: &[String]) -> RouteIntent {
+        self.asked.clone().avoiding_too(&self.still_asked(asked))
+    }
+
+    /// What of `asked`, an earlier message's words for work that is still open, was not taken back.
+    pub fn still_asked(&self, asked: &[String]) -> Vec<String> {
+        asked.iter().filter(|word| !self.lifted.contains(word)).cloned().collect()
+    }
+
+    /// The person takes back what an earlier message `asked` for work that is still open, but for
+    /// what the message read last rules out itself.
+    pub fn lift(&mut self, asked: &[String]) {
+        let anew = self.asked.turn_avoids();
+        self.lifted.extend(self.still_asked(asked).into_iter().filter(|word| !anew.contains(word)));
+    }
+
+    /// Why no model can collect the workers' results now, though the host could call one back:
+    /// the `planner` that started them cannot serve, nor can another planner that the message
+    /// (`asked`) allows. `None` when one can.
+    pub fn no_planner_for(&self, planner: &str, asked: &[String]) -> Option<CallBackBlocked> {
+        let now = self.host.now_ms();
+        let intent = self.going_on_with(asked);
+        let usable = self.runtime.usable(now).filter(|p, m| !intent.rules_out(p, m));
+        let planners = self.mcp_providers();
+        let pin = intent.replaces(&self.pin).unwrap_or_else(|| self.pin.clone());
+        let takes_over = |m: &ModelSpec| m.tier == Tier::Top && kael_routing::domain::prompt_route::runs(&pin, m.provider, m.id);
+        let serves = |m: &ModelSpec| planners.contains(&m.provider) && usable.contains(m) && (takes_over(m) || planner == format!("{}:{}", m.provider, m.id));
+        if models().iter().any(serves) {
+            return None;
+        }
+        let pinned = !matches!(pin, Pin::Auto) && models().iter().any(|m| planners.contains(&m.provider) && usable.contains(m) && m.tier == Tier::Top);
+        let provider: Option<ProviderId> = planner.split_once(':').and_then(|(p, _)| p.parse().ok());
+        let why = provider.and_then(|p| Some(format!("{p}: {}", self.runtime.pin_exclusion(p, now)?)));
+        Some(CallBackBlocked::NoPlanner { why, asked: intent.avoid_summary(), pinned })
+    }
+
+    /// Whether the turn collects the workers' results.
+    pub fn collects_work(&self) -> bool {
+        self.calling_back.is_some()
+    }
+
+    /// The turn that collects the workers' results is over.
+    pub fn planner_called(&mut self) {
+        self.calling_back = None;
+        self.settle_asks();
     }
 
     pub fn set_orchestrate(&mut self, on: bool) {

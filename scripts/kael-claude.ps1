@@ -46,6 +46,19 @@ $env:ANTHROPIC_CUSTOM_MODEL_OPTION = 'kael[1m]'
 $env:ANTHROPIC_CUSTOM_MODEL_OPTION_NAME = 'Kael'
 $env:ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION = 'Routes each turn: Sonnet, or Opus for hard and security work'
 
+# Claude Code doesn't recognize the name `kael`: this row makes it treat Kael as Opus 5.6 (medium
+# effort, 128K output), as scripts/kael-claude explains. A file, because Windows PowerShell drops
+# the quotes of JSON passed as an argument.
+$settings = @()
+$claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $home_dir '.claude' }
+$userSettings = Join-Path $claudeDir 'settings.json'
+if (-not ((Test-Path $userSettings) -and (Select-String -Path $userSettings -Pattern '"modelPicker"' -SimpleMatch -Quiet))) {
+    $settingsFile = Join-Path $state 'claude-settings.json'
+    $row = @{ model = 'kael[1m]'; label = 'Kael'; description = 'Routes each turn: Sonnet, or Opus for hard and security work'; behavesAs = 'claude-opus-5-6' }
+    @{ modelPicker = @{ options = @($row) } } | ConvertTo-Json -Depth 5 | Set-Content -Path $settingsFile -Encoding Ascii
+    $settings = @("--settings=$settingsFile")
+}
+
 # The delegate tool (MCP server `kael`), per project folder; KAEL_DELEGATE=off (or JEV_DELEGATE=off) skips it. Written with
 # `=` so a prompt typed after `--mcp-config <file>` is not read as another config file.
 $mcp = @()
@@ -81,5 +94,5 @@ $candidates = @(
 $mod = $candidates | Where-Object { Test-Path $_ -PathType Container } | Select-Object -First 1
 $plugin = @()
 if ($mod) { $plugin = @('--plugin-dir', $mod) }
-& claude @mcp --model 'kael[1m]' @plugin @args
+& claude @mcp --model 'kael[1m]' @settings @plugin @args
 exit $LASTEXITCODE

@@ -1,6 +1,11 @@
 //! Running one turn for the REPL: sending a message, keeping it in the session's log, and
 //! what follows it (the summary, the bell, the changed files).
 
+use kael_orchestration::domain::open_tasks::{Collects, OpenTasks, OpenWork};
+use kael_orchestration::domain::worker_part::WorkerState;
+use kael_orchestration::infrastructure::worker_tasks_file;
+use kael_session::domain::turn_record::CALL_BACK_LABEL;
+use crate::repl::session_cmds::COMPACT_NOTE;
 use std::time::{Duration, Instant};
 
 use crate::render as uifmt;
@@ -20,7 +25,7 @@ impl Repl {
             return flow;
         }
         let typed = self.take_attachments(text);
-        self.engine.read_prompt_route(&typed);
+        self.read_asks(&typed);
         self.engine.name_from_first_message(&typed);
         let sent = self.with_carry(&typed);
         let before = self.engine.pin().clone();
@@ -54,9 +59,11 @@ impl Repl {
             return Flow::Continue;
         }
         self.mark_turn_started(label);
+        self.tell_open_work();
         self.plan_before = views::turns::plan_readings(&self.engine.runtime);
         let started = Instant::now();
         let end = run_turn(&mut self.engine, &self.console, sent, io.interrupt).await;
+        self.engine.set_open_work(None);
         self.mark_turn_ended();
         match end {
             TurnEnd::Aborted => {
@@ -74,6 +81,110 @@ impl Repl {
         }
     }
 
+    /// The turn that collects the results of workers whose planner ended its turn meanwhile: it
+    /// goes back to the planner of the `open` pieces. The notes waiting for the person's next message
+    /// (a `!command`'s output) wait on; a fresh session (`/compact`, a reopened one) also has them
+    /// here, for its planner knows nothing else of the request. `cut_off` when an
+    /// earlier turn that collected them was cut short.
+    pub async fn collect_workers(&mut self, open: &OpenTasks, io: &mut Io<'_>) -> Flow {
+        let fresh = self.is_fresh();
+        let ask = format!("{COLLECT_PROMPT}{}", if open.cut_off { CUT_OFF } else { "" });
+        let prompt = if fresh { self.with_carry(&ask) } else { ask };
+        let waiting = std::mem::take(&mut self.carry);
+        self.engine.call_planner_back(&open.planner, &open.asked);
+        let flow = self.run_recorded(&prompt, CALL_BACK_LABEL, io).await;
+        self.engine.planner_called();
+        let told = fresh && !self.is_fresh();
+        self.carry.splice(0..0, waiting.into_iter().filter(|note| !(told && note.starts_with(COMPACT_NOTE))));
+        flow
+    }
+
+    /// Whether no turn of this session was answered yet, so a model knows nothing of what came
+    /// before it.
+    pub(in crate::repl) fn is_fresh(&self) -> bool {
+        !self.log.turns().iter().any(|t| t.status == TurnStatus::Answered)
+    }
+
+    /// Have the next turn's model told of [`Self::open_work`], as it is now.
+    pub(in crate::repl) fn tell_open_work(&mut self) {
+        let work = self.open_work();
+        self.engine.set_open_work(work);
+    }
+
+    /// The pieces of an earlier request that workers still have, or have done and that are not
+    /// collected yet; `None` when there are none.
+    fn open_work(&self) -> Option<OpenWork> {
+        let (state, conversation) = (kael_shared::infrastructure::jsonl_log::state_dir()?, self.engine.conversation_key()?);
+        worker_tasks_file::note_cut_off(&state, &conversation);
+        let tasks = worker_tasks_file::open_tasks(&state, &conversation)?;
+        let (open, _) = self.open_workers();
+        let parts: Vec<(String, bool)> = open
+            .iter()
+            .filter(|w| w.state.live() || (tasks.ended > 0 && w.state == WorkerState::Done))
+            .map(|w| (if w.part.title.is_empty() { w.model.clone() } else { w.part.title.clone() }, w.state.live()))
+            .collect();
+        (!parts.is_empty()).then(|| {
+            let collects = if worker_tasks_file::given_up(&state, &conversation, &tasks) {
+                Collects::Nobody
+            } else if self.engine.calls_back() {
+                Collects::Here
+            } else {
+                Collects::InTheTerminal
+            };
+            OpenWork { parts, collects }
+        })
+    }
+
+    /// Read what a message asks of routing, for this turn and for the work workers still have from
+    /// earlier ones: "back to auto" takes their asks back too, and the message that has their work
+    /// merged keeps to them.
+    pub(in crate::repl) fn read_asks(&mut self, typed: &str) {
+        if self.engine.read_prompt_route(typed) {
+            self.engine.lift(&self.work_asks());
+        }
+        if self.asks_to_collect(typed) {
+            self.engine.go_on_with(&self.work_asks());
+        } else {
+            self.engine.meanwhile(&self.work_asks());
+        }
+    }
+
+    /// Whether a message asks for the finished work to be merged, as Kael says to, and there is some.
+    fn asks_to_collect(&self, typed: &str) -> bool {
+        let typed = typed.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+        let asks = typed.contains("collect the finished work") && !typed.contains("n't collect the") && !typed.contains("not collect the");
+        let open = || worker_tasks_file::open_tasks(&kael_shared::infrastructure::jsonl_log::state_dir()?, &self.engine.conversation_key()?);
+        asks && (self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) || open().is_some_and(|open| open.ended > 0))
+    }
+
+    /// What earlier messages asked not to use for the work that workers still have, or have done
+    /// and nobody merged, and that was not taken back.
+    pub(super) fn work_asks(&self) -> Vec<String> {
+        let place = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key());
+        place.map_or_else(Vec::new, |(state, conversation)| self.engine.still_asked(&worker_tasks_file::asked(&state, &conversation)))
+    }
+
+    /// `/model asks clear`: take those back too. Work that waited for that is collected at once.
+    /// `false` when there were none.
+    pub(super) fn clear_work_asks(&mut self) -> bool {
+        let asked = self.work_asks();
+        self.engine.lift(&asked);
+        if let Some((state, conversation)) = kael_shared::infrastructure::jsonl_log::state_dir().zip(self.engine.conversation_key()) {
+            worker_tasks_file::allow_again(&state, &conversation);
+        }
+        !asked.is_empty()
+    }
+
+    /// Whether the session's last turn ended in an answer.
+    pub fn last_turn_answered(&self) -> bool {
+        self.log.turns().last().is_some_and(|t| t.status == TurnStatus::Answered)
+    }
+
+    /// Whether the person stopped the session's last turn.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.log.turns().last().is_some_and(|t| t.status == TurnStatus::Cancelled)
+    }
+
     /// Add a finished turn to the session's log.
     fn record(&mut self, prompt: &str, report: &TurnReport, elapsed: Duration) {
         let record = report.log_record(prompt, elapsed.as_millis() as u64, self.now());
@@ -84,6 +195,16 @@ impl Repl {
     /// `/new`, `/clear`, `/resume`: nothing of the old conversation stays in this session.
     pub fn fresh_session(&mut self) {
         self.engine.new_session();
+        self.forget_log();
+    }
+
+    /// `/compact`: a fresh session that carries on the same conversation, workers included.
+    pub(in crate::repl) fn continued_session(&mut self) {
+        self.engine.continue_session();
+        self.forget_log();
+    }
+
+    fn forget_log(&mut self) {
         self.last_summary = None;
         self.log.clear();
         self.carry.clear();
@@ -107,7 +228,7 @@ impl Repl {
         self.console.turn_end(&facts, &files);
         let outcome = if report.status == TurnStatus::Answered { "answered" } else { "failed" };
         kael_approval::application::extension_hooks::runner::fire(self.engine.hooks(), kael_approval::application::extension_hooks::Event::TurnEnd, None, Some(outcome));
-        if bell_after(elapsed, kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
+        if bell_after(if self.engine.collects_work() { BELL_AFTER } else { elapsed }, kael_shared::infrastructure::env_file::lookup("JEV_BELL").as_deref()) {
             self.console.bell();
         }
         let warning = report.changes.as_ref().and_then(|c| c.outside.warning());
@@ -123,8 +244,9 @@ impl Repl {
     /// news first", narrates work nobody watched. The process exit code.
     pub async fn one_shot(&mut self, prompt: &str, interrupt: &mut dyn Interrupt) -> i32 {
         let prompt = self.take_attachments(prompt);
-        self.engine.read_prompt_route(&prompt);
+        self.read_asks(&prompt);
         self.engine.name_from_first_message(&prompt);
+        self.tell_open_work();
         match run_turn(&mut self.engine, &self.console, &prompt, interrupt).await {
             TurnEnd::Aborted => 130,
             TurnEnd::Done(report, elapsed) => {
@@ -148,7 +270,24 @@ impl Repl {
     }
 }
 
-/// A turn at least this long rings the bell when it ends, so the person can look away.
+/// What a planner that is called back is asked.
+const COLLECT_PROMPT: &str = "[workers] Every task you handed to workers has ended. Call `wait` to collect the results: work whose tests passed \
+is merged into the working tree then. Review what needs your review, then finish what is left of the request those tasks were for, with more \
+workers if it needs them. The user may have sent other messages since you started them, and files may have changed. End with a short report of what \
+was done.";
+
+#[cfg(test)]
+#[test]
+fn the_collecting_prompt_is_known_as_kaels_own() {
+    assert!(COLLECT_PROMPT.starts_with(kael_session::domain::turn_record::CALL_BACK_MARK));
+}
+
+/// What it is told besides when the turn that did this before was cut short.
+const CUT_OFF: &str = " An earlier turn that did this was cut short, so some of their work may be merged already: look at the working tree \
+before you merge or change anything.";
+
+/// A turn at least this long rings the bell when it ends, so the person can look away. One that
+/// collected workers' results always does: the job took the workers' time too.
 const BELL_AFTER: Duration = Duration::from_secs(15);
 
 /// Whether a turn that took `elapsed` rings the bell: long enough, and `JEV_BELL` is not off.

@@ -18,7 +18,10 @@ pub struct Sessions {
     pub( crate) seen: HashMap<ProviderId, usize>,
     pub( crate) log: Vec<TurnRecord>,
     /// What the session is called and where that came from (see [`SessionName`]).
-    pub( crate) name: Option<SessionName> }
+    pub( crate) name: Option<SessionName>,
+    /// The key of the conversation this session carries on, when it is not its own: a
+    /// compacted conversation is a new session, and its workers still belong to it.
+    pub( crate) carries_on: Option<String> }
 
 fn record_chars(r: &TurnRecord) -> usize {
     char_count(&r.prompt) +
@@ -215,12 +218,12 @@ impl Sessions {
 
     /// The first answered exchange: what the session is named after.
     pub fn first_exchange(&self) -> Option<(&str, &str)> {
-        self.log.iter().find(|r| r.ok && !r.reply.trim().is_empty()).map(|r| (r.prompt.as_str(), r.reply.as_str()))
+        self.log.iter().find(|r| r.ok && !r.is_call_back() && !r.reply.trim().is_empty()).map(|r| (r.prompt.as_str(), r.reply.as_str()))
     }
 
     /// What the person first asked, one line: the name of the session in a list.
     pub fn first_prompt(&self) -> Option<String> {
-        self.log.iter().map(|r| r.prompt.trim()).find(|p| !p.is_empty()).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        self.log.iter().filter(|r| !r.is_call_back()).map(|r| r.prompt.trim()).find(|p| !p.is_empty()).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
     /// Providers that ran a turn, in the order they first appeared.
@@ -308,6 +311,15 @@ impl Sessions {
         self.seen.clear();
     }
 
+    /// The conversation this session carries on, when it is not its own (`/compact`).
+    pub fn carries_on(&self) -> Option<&str> {
+        self.carries_on.as_deref()
+    }
+
+    pub fn carry_on(&mut self, conversation: String) {
+        self.carries_on = Some(conversation);
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -319,7 +331,10 @@ impl Sessions {
         let start = self.log.len().saturating_sub(max_turns);
         self.log[start..]
             .iter()
-            .map(|r| format!("user: {}\nassistant: {}", r.prompt, r.reply.chars().take(reply_chars).collect::<String>()))
+            .map(|r| {
+                let asked = if r.is_call_back() { "(workers finished)" } else { r.prompt.as_str() };
+                format!("user: {asked}\nassistant: {}", r.reply.chars().take(reply_chars).collect::<String>())
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }

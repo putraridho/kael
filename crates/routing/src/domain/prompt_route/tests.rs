@@ -6,7 +6,7 @@ fn model(p: ProviderId, id: &str) -> Pin {
 }
 
 fn opus() -> Pin {
-    model(Claude, "claude-opus-5-5")
+    model(Claude, "claude-opus-5-6")
 }
 
 fn family(name: &str) -> Avoided {
@@ -40,7 +40,7 @@ fn instructions_name_the_target() {
         ("fix the login bug, switch to opus", opus(), Once),
         ("with opus: redesign the cache", opus(), Once),
         ("redesign the cache with opus", opus(), Once),
-        ("redesign the cache with Opus 5.5.", opus(), Once),
+        ("redesign the cache with Opus 5.5.", model(Claude, "claude-opus-5-5"), Once),
         ("fix this bug using codex", Pin::Provider(Codex), Once),
         ("explain it with the codex model", Pin::Provider(Codex), Once),
         ("answer this on deepseek for this one", Pin::Provider(DeepSeek), Once),
@@ -69,10 +69,11 @@ fn instructions_name_the_target() {
         ("use grok-4.6", model(Grok, "grok-4.6"), Once),
         ("use grok 4.6", model(Grok, "grok-4.6"), Once),
         ("use opus 4.8", model(Claude, "claude-opus-4-8"), Once),
+        ("use sonnet 5.5", model(Claude, "claude-sonnet-5-5"), Once),
         ("use claude opus", opus(), Once),
         ("don't touch the tests, fix it with opus", opus(), Once),
         ("no, use opus", opus(), Once),
-        ("Add a test. Use sonnet.", model(Claude, "claude-sonnet-5-5"), Once),
+        ("Add a test. Use sonnet.", model(Claude, "claude-sonnet-5-6"), Once),
         ("use codex. no wait, use claude", Pin::Provider(Claude), Once),
         ("use the codex model for the parser", Pin::Provider(Codex), Once),
         ("let's use codex", Pin::Provider(Codex), Once),
@@ -82,7 +83,7 @@ fn instructions_name_the_target() {
         ("do this using gemini neon low", model(Gemini, "gemini-4-neon-low"), Once),
         ("codex, please", Pin::Provider(Codex), Once),
         ("switch to gpt please", Pin::Provider(Codex), Once),
-        ("sonnet please", model(Claude, "claude-sonnet-5-5"), Once),
+        ("sonnet please", model(Claude, "claude-sonnet-5-6"), Once),
         ("can you switch to codex?", Pin::Provider(Codex), Once),
         ("use deepseek flash", model(DeepSeek, "deepseek-flash"), Once),
         ("pakai codex", Pin::Provider(Codex), Once),
@@ -199,7 +200,7 @@ fn a_target_can_be_ruled_out() {
 fn asking_and_ruling_out_together() {
     for (prompt, want, avoid) in [
         ("use claude, not codex", Pin::Provider(Claude), Avoided::Provider(Codex)),
-        ("use sonnet, not opus", model(Claude, "claude-sonnet-5-5"), family("opus")),
+        ("use sonnet, not opus", model(Claude, "claude-sonnet-5-6"), family("opus")),
         ("use codex and don't use claude", Pin::Provider(Codex), Avoided::Provider(Claude)),
         ("pakai codex, jangan claude", Pin::Provider(Codex), Avoided::Provider(Claude)),
         ("use claude but avoid opus", Pin::Provider(Claude), family("opus")),
@@ -210,7 +211,7 @@ fn asking_and_ruling_out_together() {
     let pointed = PromptRoute::read("use codex for this and from now on avoid grok");
     assert_eq!((pointed.turn.want, pointed.lasting.avoid), (Some(Pin::Provider(Codex)), vec![Avoided::Provider(Grok)]));
     let both = PromptRoute::read("use sonnet for this. never use grok");
-    assert_eq!(both.turn.want, Some(model(Claude, "claude-sonnet-5-5")));
+    assert_eq!(both.turn.want, Some(model(Claude, "claude-sonnet-5-6")));
     assert_eq!(both.lasting.avoid, [Avoided::Provider(Grok)]);
 }
 

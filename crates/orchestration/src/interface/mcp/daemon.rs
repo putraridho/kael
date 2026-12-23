@@ -30,7 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use super::compose::{serve_lines, Ending};
 use super::json_rpc::{Role, Server};
 use crate::application::delegator::TaskCounts;
-use crate::application::ports::{DelegateApi, MailboxApi};
+use crate::application::ports::{BoxFut, DelegateApi, MailboxApi};
 use kael_shared::ProviderId;
 
 /// The start of the name of the file under the state directory that says where the daemon
@@ -73,10 +73,20 @@ pub(super) struct Hello {
     pub(super) planner: String,
     /// `provider:model` pairs no worker may use.
     pub(super) avoid: Vec<String>,
+    /// What the planner's message asked not to use, in routing's words.
+    #[serde(default)]
+    pub(super) asked: Vec<String>,
     pub(super) conversation: Option<String>,
     /// The worker this connection is the messaging tools of; none for the planner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) worker: Option<String>,
+    /// Kael calls the planner back when its workers have ended ([`Server::called_back`]).
+    #[serde(default)]
+    pub(super) called_back: bool,
+    /// Only asks this daemon to let go of the conversation's finished work: another server, with
+    /// other settings or of another version, takes it over.
+    #[serde(default)]
+    pub(super) release: bool,
 }
 
 impl Hello {
@@ -108,8 +118,16 @@ pub(super) struct Welcome {
 /// A delegator the daemon hosts: the API, and how much it still holds.
 pub(super) trait Hosted: DelegateApi + MailboxApi {
     fn counts(&self) -> TaskCounts;
+    /// Whether finished work is kept here that nobody has merged or discarded.
+    fn keeps_work(&self) -> bool {
+        false
+    }
     /// The conversation's next planner connected: take its plan (planner, avoided models).
     fn renew(&self, _hello: &Hello) {}
+    /// The conversation goes on at another server: leave it the finished work kept here.
+    fn let_go(&self) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Builds the delegator for a hello's project and conversation.
@@ -155,14 +173,17 @@ impl Host {
     }
 
     /// The delegator for `hello`: the conversation's own when it names one (built on first
-    /// use, and given each later planner's plan), else a new one.
+    /// use, and given each later planner's plan; a worker's messaging tools connect here too
+    /// and bring none), else a new one.
     fn hosted(&self, hello: &Hello) -> Arc<dyn Hosted> {
         match &hello.conversation {
             Some(conversation) => {
                 let key = (hello.dir.clone(), conversation.clone());
                 let mut all = lock(&self.by_conversation);
                 if let Some(known) = all.get(&key) {
-                    known.renew(hello);
+                    if hello.role() == Role::Planner {
+                        known.renew(hello);
+                    }
                     return known.clone();
                 }
                 all.entry(key).or_insert_with(|| (self.make)(hello)).clone()
@@ -198,15 +219,49 @@ impl Host {
             Ok(Err(e)) => return refuse(&mut write, &e).await,
             Err(_) => return refuse(&mut write, "no hello in time").await,
         };
-        if let Err(e) = self.admit(&hello) {
-            return refuse(&mut write, &e).await;
+        if hello.release {
+            return match self.release(&hello).await {
+                true => drop(send(&mut write, &Welcome { ok: true, error: None }).await),
+                false => refuse(&mut write, "the conversation is still open here").await,
+            };
         }
+        let only_collects = match self.admit(&hello) {
+            Ok(()) => false,
+            Err(_) if self.holds_work_of(&hello) => true,
+            Err(e) => return refuse(&mut write, &e).await,
+        };
         if send(&mut write, &Welcome { ok: true, error: None }).await.is_err() {
             return;
         }
         let hosted = self.hosted(&hello);
-        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role() };
+        let server = Server { api: hosted.clone(), mail: hosted, role: hello.role(), called_back: hello.called_back, only_collects };
         serve_lines(read, write, server, Ending::DropWaits).await;
+    }
+
+    /// Whether `hello` comes from a conversation whose work this daemon still holds: it may
+    /// collect it though its own settings, keys or version have changed since.
+    fn holds_work_of(&self, hello: &Hello) -> bool {
+        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        lock(&self.by_conversation).get(&(hello.dir.clone(), conversation)).is_some_and(|h| h.counts() != TaskCounts::default() || h.keeps_work())
+    }
+
+    /// Let go of `hello`'s conversation ([`Hello::release`]). `false` when a task of it is left
+    /// here or a planner is connected to it.
+    async fn release(&self, hello: &Hello) -> bool {
+        let Some(conversation) = hello.conversation.clone().filter(|_| hello.token == self.token) else { return false };
+        let hosted = {
+            let mut all = lock(&self.by_conversation);
+            let key = (hello.dir.clone(), conversation);
+            match all.get(&key) {
+                None => return true,
+                Some(h) if Arc::strong_count(h) > 1 || h.counts() != TaskCounts::default() => return false,
+                Some(_) => all.remove(&key),
+            }
+        };
+        if let Some(hosted) = hosted {
+            hosted.let_go().await;
+        }
+        true
     }
 
     /// Whether `hello` may use this daemon.
@@ -276,6 +331,15 @@ fn lock_file(env: &str) -> String {
 pub fn read_address(state: &Path, env: &str) -> Option<Address> {
     let address: Address = serde_json::from_str(&std::fs::read_to_string(state.join(address_file(env))).ok()?).ok()?;
     (address.env == env).then_some(address)
+}
+
+/// The address of the daemon with this `pid`, whatever its environment and build.
+pub(super) fn address_of(state: &Path, pid: u32) -> Option<Address> {
+    let files = std::fs::read_dir(state).ok()?.flatten().filter(|f| {
+        let name = f.file_name();
+        name.to_str().is_some_and(|n| n.starts_with(ADDRESS_PREFIX) && n.ends_with(".json"))
+    });
+    files.filter_map(|f| serde_json::from_str::<Address>(&std::fs::read_to_string(f.path()).ok()?).ok()).find(|a| a.pid == pid)
 }
 
 /// Whether a variable changes how workers run: jev's own settings, and the keys, tokens,

@@ -191,3 +191,14 @@ fn measured_cache_economics_control_the_hold_and_a_cold_cache_buys_none() {
     f.now_ms = 3_600_000;
     assert_eq!(hard(&f, &mut st, &feature).spec.id, SONNET);
 }
+
+#[test]
+fn every_routed_opus_to_sonnet_pair_uses_the_measured_hold() {
+    let spec = |id: &str| catalog::find(Claude, id).unwrap();
+    let hold = |from: &str, to: &str| crate::domain::switch_cost::downgrade_after(Some(&warm_of(Claude, from, BIG_CACHE)), spec(from), spec(to), 0);
+    let measured = hold(OPUS, SONNET);
+    for (from, to) in [(OPUS, "claude-sonnet-5-6"), ("claude-opus-5-6", SONNET), ("claude-opus-5-6", "claude-sonnet-5-6")] {
+        assert_eq!(hold(from, to), measured, "{from} to {to}");
+    }
+    assert_ne!(measured, hold(OPUS, "claude-haiku-5-5"), "a pair nobody measured keeps the prior");
+}

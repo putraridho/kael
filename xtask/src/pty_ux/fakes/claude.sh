@@ -54,8 +54,61 @@ printf '%s\n' "${ANTHROPIC_BASE_URL:-}" "${ANTHROPIC_AUTH_TOKEN:-}" > "$FAKE_PID
 printf '%s' "$prompt" > "$FAKE_PIDS/prompt.txt"
 answer="FAKE ANSWER hello"
 emit() { printf '%s\n' "$1"; }
+# The delegate server's config, when the turn is a planner's.
+mcp=""
+for arg in "$@"; do
+  [ "$mcp" = next ] && mcp="$arg"
+  [ "$arg" = "--mcp-config" ] && mcp=next
+done
 emit '{"type":"system","subtype":"init","session_id":"sess-1"}'
+# A worker's piece: it writes its file once the scenario says so.
+case "$prompt" in
+  *'WORKERPIECE '*)
+    piece=${prompt#*WORKERPIECE }
+    piece=${piece%%:*}
+    echo $$ > "$FAKE_PIDS/worker-$piece.pid"
+    while [ ! -e "$FAKE_PIDS/go-$piece" ] && [ -e "$FAKE_PIDS/prompt.txt" ]; do sleep 0.1; done
+    echo "$piece" > "$piece.txt"
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"PIECE DONE","session_id":"piece-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
+esac
 case "$last" in
+  *'Every task you handed to workers has ended'*)
+    if [ -s "$FAKE_PIDS/planner-fails" ]; then
+      left=$(cat "$FAKE_PIDS/planner-fails")
+      printf '%s' "${left#x}" > "$FAKE_PIDS/planner-fails"
+      emit '{"type":"result","subtype":"error","is_error":true,"result":"segmentation fault"}'
+      exit 0
+    fi
+    if [ -e "$FAKE_PIDS/planner-limit" ]; then
+      emit '{"type":"result","subtype":"error","is_error":true,"result":"You have hit your limit · resets 11pm (UTC)"}'
+      exit 0
+    fi
+    printf '%s' "$prompt" > "$FAKE_PIDS/collect-prompt.txt"
+    if [ -e "$FAKE_PIDS/planner-limit-late" ]; then
+      bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" only-wait
+      emit '{"type":"result","subtype":"error","is_error":true,"result":"You have hit your limit · resets 11pm (UTC)"}'
+      exit 0
+    fi
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
+    emit '{"type":"assistant","message":{"content":[{"type":"text","text":"FAKE COLLECTED"}]}}'
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE COLLECTED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
+  *'collect the finished work'*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" collect
+    answer="FAKE MERGED BY HAND"
+    ;;
+  *'Fix the cause in the code'*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
+    emit '{"type":"result","subtype":"success","is_error":false,"result":"FAKE FIXED","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":3}}'
+    exit 0
+    ;;
+  *splitwork*)
+    bash "$FAKE_PIDS/../bin/fake-planner" "$mcp" hand-out
+    answer="FAKE HANDED OUT"
+    ;;
   *elicitation*)
     emit '{"type":"control_request","request_id":"elicit-1","request":{"subtype":"elicitation","mcp_server_name":"lunagraph","message":"Run pnpm install?","requested_schema":{"type":"object","properties":{"approve":{"type":"boolean","title":"Approve","description":"Let the agent do this.","default":false}},"required":["approve"]}}}'
     case "$last" in

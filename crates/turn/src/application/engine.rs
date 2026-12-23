@@ -54,6 +54,7 @@ mod session_commands;
 mod session_naming;
 mod trial;
 mod uncensored;
+pub use accessors::CallBackBlocked;
 pub use uncensored::uncensored_blocker;
 pub use session_naming::Naming;
 pub use trial::{fresh_draw, Coin};
@@ -129,6 +130,18 @@ pub struct Engine {
     uncensored_model: Option<&'static kael_catalog::domain::model_table::ModelSpec>,
     /// Where the delegate tool is; `None` means orchestration cannot attach it.
     orch_setup: Option<Setup>,
+    /// The planner the running turn is given back to, to collect its workers' results.
+    calling_back: Option<String>,
+    /// What earlier messages asked not to use for work that is still open, in routing's words, and
+    /// the person took back ([`Engine::lift`]). A message that asks for it anew drops it here.
+    lifted: Vec<String>,
+    /// The next turns' planners wait for their workers ([`Engine::set_waits_for_workers`]).
+    waits_for_workers: bool,
+    /// Whether the person's own words ask for a swarm, once read ([`Engine::read_prompt_route`]):
+    /// the notes that go in front of them (a `/compact` summary) ask for none.
+    swarm_asked: Option<bool>,
+    /// The pieces of an earlier request that workers still have, for the next turn's model.
+    open_work: Option<kael_orchestration::domain::open_tasks::OpenWork>,
     /// Snapshot the working tree around every turn (see [`kael_changes::application::track_turn`]).
     track_changes: bool,
     /// The working tree those snapshots and diffs read; `None` tracks nothing. Set with [`Engine::with_working_tree`].

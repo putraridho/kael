@@ -6,6 +6,11 @@ use kael_shared::ProviderId;
 use super::warm_cache::WarmCache;
 use kael_judgment::domain::thresholds::MAX_HOLD;
 
+/// The Opus and Sonnet versions routed side by side. 5.6 kept 5.5's prices, so every pair of
+/// them has the same 2x ratio.
+const OPUS: [&str; 2] = [MODEL_STRONG, "claude-opus-5-5"];
+const SONNET: [&str; 2] = [MODEL_MID, "claude-sonnet-5-5"];
+
 /// Break-even easier turns: rebuilding costs cached tokens at the lower model's write
 /// price, less the read it replaces. Holding pays a premium on eight cached reads, 14k
 /// fresh input tokens and 2k output tokens per turn. These are explicit priors until more
@@ -18,12 +23,12 @@ pub fn break_even(tokens: u64, ratio: f64) -> Option<f64> {
     Some(rebuild / premium)
 }
 
-/// The easier turn on which to step down. Only the measured Opus/Sonnet pair uses these
+/// The easier turn on which to step down. Only the measured Opus/Sonnet pairs use these
 /// economics. A known cold cache buys no hold; an absent measurement keeps the prior.
 pub fn downgrade_after(warm: Option<&WarmCache>, current: &ModelSpec, target: &ModelSpec, now_ms: u64) -> u32 {
     let Some(warm) = warm.filter(|w| w.is_of(current.provider, current.id)) else { return MAX_HOLD };
     if !warm.is_warm(now_ms) || warm.unreliable() || warm.tokens == 0 { return 1; }
-    if current.provider == ProviderId::Claude && current.id == MODEL_STRONG && target.id == MODEL_MID {
+    if current.provider == ProviderId::Claude && OPUS.contains(&current.id) && target.provider == ProviderId::Claude && SONNET.contains(&target.id) {
         return break_even(warm.tokens, 2.0).map_or(MAX_HOLD, |turns| turns.ceil().clamp(1.0, 6.0) as u32);
     }
     MAX_HOLD

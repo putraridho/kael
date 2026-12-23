@@ -299,6 +299,12 @@ pub struct Setup {
     pub config_dir: PathBuf,
     /// When a turn is orchestrated.
     pub gate: GateSettings,
+    /// The host calls a planner back once its workers have ended, so its turn does not wait
+    /// for them ([`crate::domain::open_tasks`]). Off unless the host does.
+    pub call_back: bool,
+    /// What the message asks not to use, in routing's own words (`RouteIntent::turn_avoids`):
+    /// noted with the pieces, for the turn that collects them to go by.
+    pub asked: Vec<String>,
 }
 
 impl Setup {
@@ -312,7 +318,7 @@ impl Setup {
             Some(path) => Some(PathBuf::from(path)).filter(|p| is_file(p)),
             None => exe.and_then(|exe| beside(exe, is_file)),
         };
-        Some(Self { bin, config_dir, gate: GateSettings::default() })
+        Some(Self { bin, config_dir, gate: GateSettings::default(), call_back: false, asked: Vec::new() })
     }
 
     /// The same, orchestrating when `gate` says.
@@ -326,9 +332,30 @@ impl Setup {
     /// each), or `None` when the binary was not found.
     pub fn attachment(&self, project: &Path, planner: &ModelSpec, avoid: &[String], conversation: Option<&str>, pid: u32) -> Option<McpAttachment> {
         let bin = self.bin.as_ref()?;
-        Some(attachment(bin, project, planner, avoid, conversation, &self.config_dir, pid))
+        let mut attached = attachment(bin, project, planner, avoid, conversation, &self.config_dir, pid);
+        if !self.asked.is_empty() {
+            attached.args.extend(["--asked".to_string(), self.asked.join(",")]);
+        }
+        if self.call_back && conversation.is_some_and(|c| !c.is_empty()) {
+            attached.args.push(CALL_BACK_FLAG.into());
+        }
+        Some(attached)
     }
 }
+
+/// Whether the planner `attached` serves is called back when its workers have ended.
+pub fn calls_back(attached: &McpAttachment) -> bool {
+    attached.args.iter().any(|a| a == CALL_BACK_FLAG)
+}
+
+const CALL_BACK_FLAG: &str = "--call-back";
+
+/// Put with the prompt of a planner that is called back: it overrules what every model is told
+/// about waiting for commands and never promising to come back
+/// ([`kael_shared::domain::background::NOTE`]).
+pub const CALL_BACK_NOTE: &str = "(kael: Workers are the one exception to waiting for what you started. When the `delegate` tool answers that Kael \
+starts your next turn, it does: hand your pieces out, do your own part, say in a line what is running, and end your turn without waiting for them or \
+checking on them. When it answers that you should call `wait`, call it before you answer.)";
 
 /// The delegate binary next to `exe`: [`DELEGATE_BIN`] (where `cargo build` puts it),
 /// [`DELEGATE_BIN_INSTALLED`] (where the installers put it) or [`DELEGATE_BIN_OLD`], the first
@@ -543,8 +570,12 @@ mod tests {
         assert_eq!(a.args[4..], ["--avoid", "codex:gpt-6.2-sol,grok:grok-4.7", "--conversation", "1765500000000-4242"]);
         let a = attachment(Path::new("/bin/delegate_mcp"), Path::new("/repo"), opus, &[], Some(""), Path::new("/state"), 42);
         assert_eq!(a.args.len(), 4, "an empty key is left off");
-        let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default() };
+        let setup = Setup { bin: None, config_dir: "/state".into(), gate: GateSettings::default(), call_back: false, asked: Vec::new() };
         assert!(setup.attachment(Path::new("/repo"), opus, &[], None, 42).is_none());
+        let setup = Setup { bin: Some("/bin/delegate_mcp".into()), call_back: true, ..setup };
+        let last = |conversation| setup.attachment(Path::new("/repo"), opus, &[], conversation, 42).unwrap().args.pop().unwrap();
+        assert_eq!(last(Some("c")), "--call-back");
+        assert_ne!(last(None), "--call-back", "nothing to call back without a conversation");
     }
 
     #[test]

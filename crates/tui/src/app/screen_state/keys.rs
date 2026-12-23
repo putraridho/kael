@@ -137,6 +137,7 @@ impl App {
             KeyCode::Char('c') if ctrl(&k) => return self.ctrl_c(now),
             KeyCode::Esc if busy && self.fullscreen && self.workers.iter().any(|w| w.running) => self.stop_menu = Some(0),
             KeyCode::Esc if busy => return self.stop_now(),
+            KeyCode::Esc if self.editor.is_empty() && self.running_workers() > 0 => return self.esc_with_workers(now),
             KeyCode::Esc => {}
             KeyCode::Char('d') if ctrl(&k) => {
                 if self.editor.is_empty() && !busy {

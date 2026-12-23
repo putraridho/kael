@@ -54,7 +54,7 @@ pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
     refuse_worker_choice(args)?;
     let effort = parse_effort(args)?;
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort, messaging })
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort, messaging, avoid: Default::default(), asked: Vec::new() })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.
@@ -88,7 +88,13 @@ fn parse_wait(args: &Value) -> Result<WaitArguments, String> {
 }
 
 /// What the planner reads after starting a task.
-fn started_text(task_id: &str) -> String {
+fn started_text(task_id: &str, called_back: bool) -> String {
+    if called_back {
+        return format!(
+            "started task {task_id}. The worker runs in the background: start the other independent pieces, do what is yours, then end \
+             your turn. Kael starts your next turn once every task has ended; you call wait then, and nothing lands in the working tree before."
+        );
+    }
     format!(
         "started task {task_id}. The worker runs in the background: carry on with other work, then call wait (no arguments \
          collects every task, or any: true returns the next finished one) to get its result. Nothing lands in your working tree until you call wait."
@@ -127,10 +133,14 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
     }
     match name {
         "list_models" => Ok(outcome(server.api.list_models().await)),
-        "delegate" => Ok(outcome(server.api.start(parse_delegate(args)?).await.map(|id| started_text(&id)))),
+        "delegate" if server.only_collects => Ok(outcome(Err(ONLY_COLLECTS.into()))),
+        "delegate" => Ok(outcome(server.api.start(parse_delegate(args)?).await.map(|id| started_text(&id, server.called_back)))),
         "wait" => {
             let wait = parse_wait(args)?;
-            Ok(outcome(server.api.wait(wait.task_ids, wait.timeout, wait.any).await))
+            Ok(outcome(match server.called_back {
+                true => server.api.collect(wait.task_ids).await,
+                false => server.api.wait(wait.task_ids, wait.timeout, wait.any).await,
+            }))
         }
         "show_diff" => {
             let (file, offset) = parse_show_diff(args)?;
@@ -152,6 +162,9 @@ pub(super) async fn call_tool(server: &Server, params: &Value) -> Result<Value, 
         other => Err(format!("unknown tool `{other}` ({TOOL_NAMES})")),
     }
 }
+
+const ONLY_COLLECTS: &str = "no new worker can start in this turn: Kael's settings, keys or version changed since these workers started. \
+Collect them and do what is left yourself.";
 
 const TOOL_NAMES: &str = "list_models, delegate, wait, show_diff, merge, discard, undo, send_message, read_messages, peers";
 

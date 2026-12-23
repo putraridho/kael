@@ -31,6 +31,8 @@ pub(super) struct FakeApi {
     pub(super) undone: Mutex<Vec<String>>,
     /// What the daemon is told this delegator still holds.
     pub(super) counts: Mutex<crate::application::delegator::TaskCounts>,
+    /// The tasks each `collect` asked for.
+    pub(super) collected: Mutex<Vec<Option<Vec<String>>>>,
     /// The planner of every later connection that took this delegator over.
     pub(super) renewed: Mutex<Vec<String>>,
     /// Every messaging call: which tool, who asked, and the rest.
@@ -103,6 +105,10 @@ impl DelegateApi for FakeApi {
             Ok(format!("task t1: {}", canned_result().render()))
         })
     }
+    fn collect(&self, ids: Option<Vec<String>>) -> BoxFut<'_, Result<String, String>> {
+        self.collected.lock().unwrap().push(ids);
+        Box::pin(async { Ok("collected what ended".into()) })
+    }
     fn show_diff(&self, id: String, file: Option<String>, offset: usize) -> BoxFut<'_, Result<String, String>> {
         self.shown.lock().unwrap().push((id.clone(), file, offset));
         Box::pin(async move { Ok(format!("diff page of {id}")) })
@@ -127,7 +133,7 @@ pub(super) fn rig() -> (Server, Arc<FakeApi>) {
 
 pub(super) fn rig_as(role: Role) -> (Server, Arc<FakeApi>) {
     let api = Arc::new(FakeApi::default());
-    (Server { api: api.clone(), mail: api.clone(), role }, api)
+    (Server { api: api.clone(), mail: api.clone(), role, called_back: false, only_collects: false }, api)
 }
 
 pub(super) async fn send(server: &Server, msg: Value) -> Value {

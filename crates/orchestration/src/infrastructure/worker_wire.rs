@@ -45,6 +45,8 @@ struct PartWire {
     attempt: u32,
     #[serde(default)]
     took_over: Option<TakeOverWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asked: Vec<String>,
 }
 
 impl From<&Part> for PartWire {
@@ -53,13 +55,14 @@ impl From<&Part> for PartWire {
             title: p.title.clone(),
             attempt: p.attempt,
             took_over: p.took_over.as_ref().map(|t| TakeOverWire { worker_id: t.worker_id.clone(), provider: t.provider.clone(), limit: t.limit }),
+            asked: p.asked.clone(),
         }
     }
 }
 
 impl From<PartWire> for Part {
     fn from(p: PartWire) -> Self {
-        Self { title: p.title, attempt: p.attempt.max(1), took_over: p.took_over.map(|t| TakeOver { worker_id: t.worker_id, provider: t.provider, limit: t.limit }) }
+        Self { title: p.title, attempt: p.attempt.max(1), took_over: p.took_over.map(|t| TakeOver { worker_id: t.worker_id, provider: t.provider, limit: t.limit }), asked: p.asked }
     }
 }
 

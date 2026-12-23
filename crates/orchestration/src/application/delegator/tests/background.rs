@@ -83,7 +83,7 @@ async fn wait_names_unknown_tasks_and_refuses_an_empty_list() {
 async fn a_task_that_dies_is_reported_as_failed() {
     let d = Arc::new(rig(&[Claude], TaskType::Feature).d);
     let (tx, done) = tokio::sync::watch::channel(false);
-    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default() });
+    lock(&d.tasks).insert(7, Task { started_ms: NOW, done, outcome: Arc::default(), run: tokio::spawn(async {}).abort_handle(), asked: Vec::new() });
     drop(tx);
     let text = d.wait(None, None, false).await.unwrap();
     assert!(text.starts_with("task t7: ") && text.contains("(no worker): FAILED") && text.contains("stopped unexpectedly"), "{text}");
@@ -172,4 +172,115 @@ async fn delegators_sharing_a_verify_gate_run_their_tests_one_at_a_time() {
     assert!(res_a.ok && res_b.ok);
     assert_eq!(ran.load(Ordering::SeqCst), 2);
     assert_eq!(in_flight.peak(), 1, "shared verify gate serialized tests across conversations");
+}
+
+/// What the records were last told of the open tasks.
+#[derive(Default)]
+struct Noted(Mutex<Vec<(String, crate::domain::open_tasks::OpenTasks)>>, std::sync::atomic::AtomicBool);
+
+impl Records for Noted {
+    fn save(&self, _s: &crate::domain::worker::Saved) {}
+    fn remove(&self, _id: &str) {}
+    fn load(&self) -> Vec<crate::domain::worker::Saved> {
+        Vec::new()
+    }
+    fn note_tasks(&self, conversation: &str, tasks: &crate::domain::open_tasks::OpenTasks) {
+        self.0.lock().unwrap().push((conversation.into(), tasks.clone()));
+    }
+    fn take_stop(&self, _conversation: &str) -> bool {
+        self.1.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn a_planner_that_is_called_back_collects_what_ended_and_is_told_to_leave_the_rest() {
+    let r = rig(&[Claude, Codex], TaskType::Feature);
+    r.scripts.lock().unwrap().insert(Codex, SLOW);
+    let noted = Arc::new(Noted::default());
+    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
+    let now = || {
+        let (conversation, tasks) = noted.0.lock().unwrap().last().cloned().unwrap();
+        (conversation, tasks.running, tasks.ended, tasks.ready())
+    };
+    let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
+    ended(&d, &fast).await;
+    let begun = Instant::now();
+    let text = d.collect_ended(None).await.unwrap();
+    assert!(begun.elapsed() < Duration::from_millis(300), "it never waits for the slow one");
+    assert!(text.contains(&format!("task {fast}: worker")) && text.contains(&format!("Still running: {slow}")), "{text}");
+    assert!(text.contains("end your turn") && !text.contains("Call wait again"), "{text}");
+    assert_eq!(now(), ("conv".into(), 1, 0, false));
+    ended(&d, &slow).await;
+    while !now().3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(d.collect_ended(None).await.unwrap().contains(&format!("task {slow}: worker")));
+    assert_eq!(now(), ("conv".into(), 0, 0, false), "nothing is left to call the planner back for");
+    assert_eq!(noted.0.lock().unwrap().last().unwrap().1.planner, "claude:claude-opus-5-5");
+}
+
+#[tokio::test]
+async fn stopping_everything_ends_the_running_workers_and_collects_nothing() {
+    let (r, wt) = { let r = rig(&[Claude, Codex], TaskType::Feature); let wt = r.wt.clone(); (r, wt) };
+    r.scripts.lock().unwrap().insert(Codex, SLOW);
+    let noted = Arc::new(Noted::default());
+    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
+    let (fast, _slow) = (d.start(brief("one")), d.start(brief("two")));
+    ended(&d, &fast).await;
+    noted.1.store(true, Ordering::SeqCst);
+    while d.task_counts() != Default::default() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    while wt.removed.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(wt.removed.lock().unwrap().len(), 1, "the running one's worktree is gone, the finished one's is kept to merge by hand");
+    let text = d.collect_ended(None).await.unwrap();
+    assert!(text.contains("their changes are kept") && text.matches("\n- w").count() == 1, "the finished one can still be merged by hand: {text}");
+    assert!(wt.applied.lock().unwrap().is_empty());
+    let next = d.start(brief("three"));
+    ended(&d, &next).await;
+    let both = d.collect_ended(None).await.unwrap();
+    assert!(both.contains(&format!("task {next}")), "new pieces run as ever: {both}");
+    assert_eq!(both.matches("\n- w").count(), 1, "and the earlier one is still named, the new one once: {both}");
+    for wait in [d.wait(None, None, false).await, d.wait(Some(vec!["t1".into()]), None, false).await] {
+        assert!(wait.unwrap().contains("their changes are kept"), "a planner that waits hears of them too");
+    }
+}
+
+#[tokio::test]
+async fn finished_work_goes_to_the_next_server_and_one_that_cannot_have_it_never_says_there_is_none() {
+    let state = kael_testkit::scratch_dir::unique_scratch_dir("delegator", "let-go");
+    let store = || Arc::new(crate::infrastructure::worker_file::Store { dir: state.join("workers") });
+    let server = || rig(&[Claude], TaskType::Feature).d.with_records(store()).with_session(Some("conv".into()));
+    let first = Arc::new(server());
+    let one = first.start(brief("one"));
+    ended(&first, &one).await;
+    assert!(first.collect_ended(None).await.unwrap().contains("waiting for your review"));
+    let second = Arc::new(server());
+    for said in [second.collect_ended(None).await, second.wait(None, None, false).await] {
+        assert!(said.unwrap().contains("by another background process"), "the first still has it");
+    }
+    first.let_go().await;
+    assert!(!first.keeps_work());
+    let left = store().load();
+    assert!(left.len() == 1 && left[0].owner.is_none(), "whoever comes next takes it over");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[tokio::test]
+async fn a_piece_keeps_to_what_its_own_request_ruled_out() {
+    let r = rig(&[Claude, Codex], TaskType::Feature);
+    let noted = Arc::new(Noted::default());
+    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
+    let ruled_out = |p| kael_catalog::domain::model_table::every_model_of(p).collect();
+    d.replan("claude:claude-opus-5-5".into(), ruled_out(Codex), vec!["codex".into()]);
+    let one = d.start(brief("one"));
+    d.replan("claude:claude-opus-5-5".into(), Default::default(), Vec::new());
+    ended(&d, &one).await;
+    while !noted.0.lock().unwrap().last().unwrap().1.ready() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let open = noted.0.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(open.asked, ["codex"], "for the turn that collects it");
 }

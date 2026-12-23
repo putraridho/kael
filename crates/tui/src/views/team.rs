@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn a_failed_attempt_sits_before_the_worker_that_took_over() {
         let mut retry = chip("w1-3", WorkerState::Running);
-        retry.part = Part { title: "docs".into(), attempt: 2, took_over: Some(TakeOver { worker_id: "w1-2".into(), provider: "gemini".into(), limit: true }) };
+        retry.part = Part { title: "docs".into(), attempt: 2, took_over: Some(TakeOver { worker_id: "w1-2".into(), provider: "gemini".into(), limit: true }), asked: Vec::new() };
         let open = vec![chip("w1-1", WorkerState::Running), retry];
         let failed = vec![chip("w1-2", WorkerState::Failed), chip("w1-0", WorkerState::Failed), chip("w1-1", WorkerState::Failed)];
         let ids: Vec<String> = with_failures(open, failed).into_iter().map(|w| w.id).collect();
@@ -105,7 +105,7 @@ mod tests {
     fn the_retry_says_whom_it_took_over_from() {
         let mut retry = chip("w1-3", WorkerState::Running);
         assert_eq!(took_over_line(&retry), None);
-        retry.part = Part { title: "docs".into(), attempt: 2, took_over: Some(TakeOver { worker_id: "w1-2".into(), provider: "gemini".into(), limit: true }) };
+        retry.part = Part { title: "docs".into(), attempt: 2, took_over: Some(TakeOver { worker_id: "w1-2".into(), provider: "gemini".into(), limit: true }), asked: Vec::new() };
         assert_eq!(took_over_line(&retry).as_deref(), Some("try 2 · took over from w2 gemini · it hit its limit"));
         assert_eq!(who(&retry), "w3 codex");
         assert_eq!(state_word(&retry), None);

@@ -224,7 +224,7 @@ The Claude mod starts with orchestrate mode off unless `KAEL_ORCH_DEFAULT` is on
 | `KAEL_DELEGATE` | `on` | `off` starts `kael-claude` without the delegate tool (the MCP server `kael`). |
 | `KAEL_ORCH_DEFAULT` | `off` | `on` starts a `kael-claude` session with orchestrate mode on. |
 | `ORCH_TRIGGER_P` | `0.70` | The gateway orchestrates a prompt Jev scores multi-part at this cutoff or above. |
-| `ORCH_PLANNER` | `claude-opus-5-5` | The gateway's planner model. |
+| `ORCH_PLANNER` | `claude-opus-5-6` | The gateway's planner model. |
 | `ORCH_REQUIRE_OPUS` | `on` | Orchestrates only a prompt normal routing would have sent to Opus. `0` or `off` disables it. |
 | `KAEL_FABLE` | `on` | The gateway's Fable tier. `off` disables it. |
 | `FABLE_THRESHOLD` | `0.90` | The very-hard score at or above which a turn bound for Opus goes to Fable instead. Not calibrated yet. |

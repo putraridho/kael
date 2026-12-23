@@ -1,6 +1,7 @@
 pub mod brief_signals;
 pub mod delegation;
 pub mod file_patch;
+pub mod open_tasks;
 pub mod orchestration_gate;
 pub mod recovery;
 pub mod worker;

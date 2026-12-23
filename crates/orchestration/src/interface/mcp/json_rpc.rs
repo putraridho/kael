@@ -58,6 +58,12 @@ pub(super) struct Server {
     pub(super) api: Arc<dyn DelegateApi>,
     pub(super) mail: Arc<dyn MailboxApi>,
     pub(super) role: Role,
+    /// Kael calls this planner back when its workers have ended, so `wait` never holds its
+    /// turn: it collects what has ended.
+    pub(super) called_back: bool,
+    /// Kael's settings, keys or version changed since these workers started: this planner may
+    /// collect them, and starts none that would run with the old ones.
+    pub(super) only_collects: bool,
 }
 
 /// One line in, at most one line out. A notification (no `id`) never gets a reply.
@@ -76,7 +82,7 @@ pub(super) async fn handle(line: &str, server: &Server) -> Option<String> {
     Some(match method {
         "initialize" => rpc_result(&id, initialize_result(params)),
         "ping" => rpc_result(&id, json!({})),
-        "tools/list" => rpc_result(&id, tools_list(&server.role)),
+        "tools/list" => rpc_result(&id, tools_list(&server.role, server.called_back)),
         "tools/call" => match call_tool(server, params).await {
             Ok(result) => rpc_result(&id, result),
             Err(message) => rpc_error(&id, -32602, &message),
