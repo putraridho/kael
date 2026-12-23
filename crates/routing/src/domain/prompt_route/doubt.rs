@@ -23,7 +23,7 @@ const STILL_ASKS: [&str; 5] = ["forget", "hesitate", "mind", "afraid", "matter"]
 /// Who says or takes the instruction, right before the "no" of a refusal.
 const SPEAKERS: [&str; 14] = ["i", "we", "you", "i'd", "we'd", "do", "to", "should", "can", "rather", "better", "let's", "lets", "really"];
 /// A clause that starts with one of these asks about it: "is it worth using a swarm?".
-const ASKS: [&str; 9] = ["is", "are", "does", "did", "was", "isn't", "doesn't", "aren't", "has"];
+const ASKS: [&str; 14] = ["why", "how", "what", "where", "which", "is", "are", "does", "did", "was", "isn't", "doesn't", "aren't", "has"];
 /// A thought about it, which asks for nothing.
 const PONDERS: [&str; 13] = ["about", "whether", "wonder", "wondering", "unsure", "thought", "considered", "considering", "tried", "tempted", "debating", "doubt", "might"];
 /// Another time than now.
@@ -53,7 +53,7 @@ pub(super) fn weigh(words: &[&str], at: usize) -> Said {
 /// with grilling" has a "no" that is about the job.
 fn refusal(before: &[&str], of_a_job: bool) -> Said {
     let first = before.iter().take_while(|w| LEADS.contains(w)).count();
-    if before.get(first).is_some_and(|w| ASKS.contains(w)) || matches!(before[first..], ["do", "you" | "we" | "i" | "they", ..]) {
+    if before.get(first).is_some_and(|w| ASKS.contains(w)) || matches!(before[first..], ["do", "you" | "we" | "i" | "they", ..] | ["when", "do" | "does" | "did" | "is" | "will" | "would" | "should", ..]) {
         return Said::Open;
     }
     let has = |a: &str, b: &str| before.windows(2).any(|two| two == [a, b]);
@@ -69,6 +69,9 @@ fn refusal(before: &[&str], of_a_job: bool) -> Said {
     let Some(no) = before.iter().rposition(|w| NO.contains(w)) else { return Said::Meant };
     if before[no + 1..].iter().take(3).any(|w| STILL_ASKS.contains(w)) {
         return Said::Meant;
+    }
+    if before[no] == "never" && no > 0 && ["i", "we", "you"].contains(&before[no - 1]) {
+        return Said::Open;
     }
     if no <= first || SPEAKERS.contains(&before[no - 1]) {
         return Said::Refused;
@@ -108,11 +111,15 @@ pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
     if !on_the_job || clause.iter().any(|w| ["until", "till", "before", "without", "unless", "forget"].contains(w) && clause.first() != Some(w)) {
         return false;
     }
+    let bare: Vec<&str> = clause.iter().copied().filter(|w| !["a", "an", "any", "the"].contains(w)).collect();
+    if matches!(bare[..], [.., "instead", "of"] | [.., "rather", "than"]) || matches!(bare[..], [.., "this" | "it" | "that" | "it's", "is", "too", _, "to"] | ["it's", "too", _, "to"] | ["too", _, "to"]) {
+        return true;
+    }
     let used = clause.iter().rfind(|w| !["a", "an", "any", "another", "the"].contains(w)).is_some_and(|w| ["using", "with", "in", "as", "via"].contains(w));
     if used && refusal(clause, false) == Said::Refused {
         return true;
     }
-    let clause: Vec<&str> = clause.iter().copied().filter(|w| !["probably", "really", "definitely", "honestly", "actually", "just", "even"].contains(w)).collect();
+    let clause: Vec<&str> = clause.iter().copied().filter(|w| !["probably", "really", "definitely", "honestly", "actually", "just", "even", "ever"].contains(w)).collect();
     let clause = &clause[clause.iter().take_while(|w| LEADS.contains(w)).count()..];
     let no = |w: &str| ["don't", "dont", "not", "shouldn't", "needn't", "won't", "doesn't"].contains(&w);
     match clause {
@@ -120,6 +127,7 @@ pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
         ["i" | "we", "see", "no", "need" | "point" | "reason", ..] => true,
         ["this" | "it" | "that", "is" | "isn't", ..] => matches!(clause, [.., "too", _, "for"] | [.., "too", _, "for", "a"] | [.., "overkill", "for"] | [.., "overkill", "for", "a"] | [_, "isn't", "worth", ..] | [_, "is", "not", "worth", ..]),
         ["hold", "off", ..] | ["i'd", "rather", "you", "didn't" | "don't", ..] => true,
+        ["try", "not", "to", ..] | ["stop" | "quit"] => true,
         ["don't" | "dont", "waste", ..] | ["i", "told" | "asked", "you", "not", ..] => true,
         ["never", "mind", ..] | ["nevermind", ..] | ["forget" | "scrap" | "cancel" | "drop", ..] => clause.len() < 4,
         ["i" | "we" | "you", refused, what, ..] if no(refused) && ["think", "need", "want", "use", "have", "believe"].contains(what) => true,
