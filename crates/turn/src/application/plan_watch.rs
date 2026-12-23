@@ -31,6 +31,8 @@ pub(super) struct PlanWatch {
     tool: Option<(String, String)>,
     /// The agent was told how the plan stands and what the person changed.
     told: bool,
+    /// The steps the plan had when the attempt began: the ids the agent may know.
+    shown: Vec<u32>,
     inner: Mutex<Inner>,
 }
 
@@ -40,6 +42,10 @@ struct Inner {
     touched: bool,
     /// The list of the CLI's own to-do tool makes the plan: there was none when it came first.
     own_list: Option<bool>,
+    /// The block the agent wrote last. The whole answer has it again.
+    block: Vec<PlanRow>,
+    /// That to-do tool's list is in the plan.
+    listed: bool,
     /// Takes the plan out of the answer of an agent that writes it there.
     filter: Option<BlockFilter>,
     /// What a plan handed over as a document says beside its steps, not shown yet.
@@ -52,7 +58,8 @@ impl PlanWatch {
     pub(super) fn new(store: Arc<dyn PlanStore>, conversation: String, tool: Option<&McpAttachment>, told: bool) -> Self {
         let filter = (tool.is_none() && told).then(BlockFilter::default);
         let tool = tool.and_then(|t| Some((t.name.clone(), t.quiet_tool()?)));
-        Self { store, conversation, tool, told, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
+        let shown = store.load(&conversation).ok().flatten().unwrap_or_default().steps.iter().map(|s| s.id).collect();
+        Self { store, conversation, tool, told, shown, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
     }
 
     /// Whether `tool` is the agent's tool for the plan, as approvals name it.
@@ -77,7 +84,10 @@ impl PlanWatch {
                     lock_ui(ui).plan(PlanNews::Is(&plan));
                 }
             }
-            Event::Todos(list) if self.takes_own_list() => self.rewrite(&rows_of(list), ui),
+            Event::Todos(list) if self.takes_own_list() => {
+                self.rewrite(&rows_of(list), ui);
+                self.inner().listed = true;
+            }
             Event::Todos(_) => {}
             Event::TextDelta(bit) => match self.shown(bit) {
                 Some(shown) if shown.is_empty() => {}
@@ -94,11 +104,15 @@ impl PlanWatch {
     }
 
     /// Whether the list of the CLI's own to-do tool is the plan: not while the agent uses Kael's
-    /// tool, and never in place of a plan that was there before.
+    /// tool, never in place of a plan that was there before, and not again once the person took
+    /// it away.
     fn takes_own_list(&self) -> bool {
-        let there = || self.store.load(&self.conversation).is_ok_and(|plan| plan.is_some_and(|p| !p.is_empty()));
+        let there = self.store.load(&self.conversation).is_ok_and(|plan| plan.is_some_and(|p| !p.is_empty()));
         let mut inner = self.inner();
-        !inner.touched && *inner.own_list.get_or_insert_with(|| !there())
+        if inner.listed && !there {
+            inner.own_list = Some(false);
+        }
+        !inner.touched && *inner.own_list.get_or_insert(!there)
     }
 
     /// The attempt's answer stands: the agent has heard what the person changed by hand.
@@ -155,7 +169,7 @@ impl PlanWatch {
 
     fn rewrite(&self, rows: &[PlanRow], ui: &SharedUi<'_>) {
         if !rows.is_empty() {
-            self.change(ui, &mut |plan| plan.rewrite(rows));
+            self.change(ui, &mut |plan| plan.rewrite_as_shown(rows, &self.shown));
         }
     }
 
@@ -178,7 +192,10 @@ impl PlanWatch {
             next(&Event::TextDelta(held));
         }
         let (rest, rows) = take_block(text);
-        self.rewrite(&rows, ui);
+        if self.inner().block != rows {
+            self.rewrite(&rows, ui);
+            self.inner().block = rows;
+        }
         Some(rest)
     }
 }

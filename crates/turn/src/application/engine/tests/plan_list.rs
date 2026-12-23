@@ -10,7 +10,8 @@ use kael_session::domain::work_plan::{AgentChange, NewStep, PersonChange, SetSte
 use kael_session::infrastructure::plan_db::DbPlans;
 
 /// A "CLI" that also changes the plan (`ADD:text`, `SET:id state`) through the tool it was given,
-/// hands a plan over (`HAND:text`, `|` for a new line) and reports its own list (`TODO:text`).
+/// hands a plan over (`HAND:text`, `|` for a new line) and reports its own list (`TODO:text`). The person takes the plan away meanwhile
+/// (`CLEAR:`).
 struct Planner {
     provider: ProviderId,
     script: &'static str,
@@ -58,6 +59,10 @@ impl Backend for Planner {
                 let (id, state) = t.split_once(' ').unwrap();
                 let set = SetStep { id: id.parse().unwrap(), state: StepState::from_word(state).unwrap(), note: Some("why".into()) };
                 self.change(&AgentChange { set: vec![set], ..AgentChange::default() })
+            }
+            Some(("CLEAR", _)) => {
+                self.plans.change(&self.mcp[0].args[0], &mut |plan| plan.change_by_person(&PersonChange::Clear).unwrap()).unwrap();
+                vec![]
             }
             Some(("HAND", t)) => {
                 let input = kael_approval::infrastructure::tool_input_wire::tool_input_from_json(&json!({ "plan": t.replace('|', "\n") }));
@@ -417,4 +422,20 @@ async fn a_fork_goes_on_with_the_plan_as_it_was_there() {
         assert_eq!(plan.steps.iter().map(|s| s.state).collect::<Vec<_>>(), states, "{from:?}");
         assert_ne!(d.engine.conversation_key(), of);
     }
+}
+
+#[tokio::test]
+async fn a_block_counts_once_though_the_answer_repeats_it() {
+    let mut d = desk("twice", Grok);
+    d.engine.set_mode(Mode::Plan);
+    d.say("how?", "echo 'TEXT:x|```plan|- [ ] build|- [ ] s3 sync the assets|- [ ] purge|```'; echo 'FIN:x|```plan|- [ ] build|- [ ] s3 sync the assets|- [ ] purge|```'").await;
+    let steps = d.engine.plan().unwrap().steps;
+    assert_eq!(steps.iter().map(|s| (s.id, s.text.as_str())).collect::<Vec<_>>(), [(1, "build"), (2, "s3 sync the assets"), (3, "purge")]);
+}
+
+#[tokio::test]
+async fn a_plan_taken_away_does_not_come_back_with_the_clis_own_list() {
+    let mut d = desk("own-cleared", Codex);
+    d.say("do it", "echo TODO:one; echo CLEAR:; echo TODO:one; echo FIN:ok").await;
+    assert!(d.engine.plan().is_none());
 }

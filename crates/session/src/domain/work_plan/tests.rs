@@ -318,8 +318,10 @@ fn a_step_the_person_sets_back_to_do_is_done_again_by_the_agent() {
     for state in [StepState::Done, StepState::Todo] {
         p.change_by_person(&PersonChange::Set { id: 1, state }).unwrap();
     }
+    p.tell_again();
     assert_eq!(p.change_by_agent(&set(1, StepState::Done)).refused, [""; 0]);
     p.change_by_person(&PersonChange::Set { id: 1, state: StepState::Todo }).unwrap();
+    p.tell_again();
     p.rewrite(&[PlanRow { id: Some(1), ..row("one", StepState::Done) }, row("two", StepState::Todo)]);
     assert_eq!(p.steps[0].state, StepState::Done);
 }
@@ -349,4 +351,32 @@ fn a_copy_for_another_conversation_has_no_worker_at_it() {
     p.give_to_worker(1, "w1");
     let copy = p.for_another_conversation();
     assert_eq!((copy.steps[0].state, &copy.steps[0].worker), (StepState::Todo, &None));
+}
+
+#[test]
+fn what_the_person_does_while_the_agent_works_stands_against_an_old_list() {
+    let named = |id, text: &str, state| PlanRow { id: Some(id), ..row(text, state) };
+    let mut p = plan(&["one", "two", "three"]);
+    p.change_by_agent(&set(1, StepState::Done));
+    p.tell_again();
+    p.change_by_person(&PersonChange::Set { id: 1, state: StepState::Todo }).unwrap();
+    p.change_by_person(&PersonChange::Move { id: 3, up: true }).unwrap();
+    assert_eq!(p.change_by_agent(&set(1, StepState::Done)).refused.len(), 1, "it has not heard yet");
+    let block = [named(1, "one", StepState::Done), named(2, "two", StepState::Done), named(3, "three", StepState::Todo)];
+    p.rewrite(&block);
+    assert_eq!((ids(&p), p.steps[0].state), (vec![1, 3, 2], StepState::Todo));
+    assert_eq!(p.put_back(&StepStates { plan: p.number, states: vec![StoodAt { id: 1, state: StepState::Done, note: None }] }).states, []);
+    assert_eq!(p.change_by_agent(&AgentChange { remove: vec![1], ..AgentChange::default() }).refused.len(), 1);
+    p.tell_again();
+    p.rewrite(&block);
+    assert_eq!((ids(&p), p.steps[0].state), (vec![1, 2, 3], StepState::Done), "now it has");
+}
+
+#[test]
+fn an_id_the_agent_was_not_shown_is_a_word() {
+    let s3 = PlanRow { id: Some(3), whole: "s3 sync the assets".into(), ..row("sync the assets", StepState::Todo) };
+    let mut p = plan(&["one", "two", "three"]);
+    p.change_by_person(&PersonChange::Clear).unwrap();
+    p.rewrite_as_shown(&[s3], &[]);
+    assert_eq!(texts(&p), ["s3 sync the assets"]);
 }

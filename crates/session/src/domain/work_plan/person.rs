@@ -16,7 +16,20 @@ pub enum PersonChange {
     Clear,
 }
 
+/// What the agent is told of a move.
+const REORDERED: &str = "changed the order of the steps";
+
 impl WorkPlan {
+    /// The person has set step `id` by hand, and no agent has heard of it yet.
+    pub(super) fn just_set(&self, id: u32) -> bool {
+        self.untold.iter().any(|t| t.starts_with(&format!("set step s{id} to ")))
+    }
+
+    /// The same of the order of the steps.
+    pub(super) fn just_ordered(&self) -> bool {
+        self.untold.iter().any(|t| t == REORDERED)
+    }
+
     /// Do what the person did; `Err` says why it cannot be done. The agent is told of it.
     pub fn change_by_person(&mut self, change: &PersonChange) -> Result<(), String> {
         let told = match change {
@@ -35,7 +48,7 @@ impl WorkPlan {
                     return Ok(());
                 }
                 step.state = *state;
-                step.state_by_person = state.settled();
+                step.state_by_person = true;
                 step.note = None;
                 let told = format!("set step s{id} to ");
                 self.untold.retain(|t| !t.starts_with(&told));
@@ -46,7 +59,7 @@ impl WorkPlan {
                 let to = if *up { at.checked_sub(1) } else { Some(at + 1).filter(|to| *to < self.steps.len()) };
                 let Some(to) = to else { return Ok(()) };
                 self.steps.swap(at, to);
-                "changed the order of the steps".to_string()
+                REORDERED.to_string()
             }
             PersonChange::Clear => {
                 self.end();

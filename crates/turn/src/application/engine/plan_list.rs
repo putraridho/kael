@@ -83,14 +83,8 @@ impl Engine {
 
     /// The plan as it was before logged turn `turn`, for a conversation that goes on from there.
     pub(super) fn plan_at(&self, turn: usize) -> Option<WorkPlan> {
-        let mut plan = self.plan();
-        if let Some((_, before)) = self.plan_starts.iter().find(|(t, _)| *t >= turn) {
-            match (&mut plan, before) {
-                (Some(now), Some(then)) if now.number == then.number => drop(now.put_back(&self.plan_before_turn(turn))),
-                _ => plan.clone_from(before),
-            }
-        }
-        plan.map(WorkPlan::for_another_conversation)
+        let start = self.plan_starts.iter().find(|(t, _)| *t >= turn);
+        start.map_or_else(|| self.plan(), |(_, before)| before.clone()).map(WorkPlan::for_another_conversation)
     }
 
     /// This conversation, just begun as a copy, goes on with `plan`.

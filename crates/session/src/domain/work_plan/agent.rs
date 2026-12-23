@@ -168,6 +168,7 @@ impl WorkPlan {
         Ok(())
     }
 
+    /// A step the person set back to do is the agent's to do again, once it has heard of it.
     fn set_by_agent(&mut self, set: &SetStep, asked: bool) -> Result<(), String> {
         let step = self.found(set.id)?;
         let (id, state) = (set.id, set.state);
@@ -178,7 +179,8 @@ impl WorkPlan {
             }
             _ => {}
         }
-        if !asked && step.state_by_person && step.state != state {
+        let stands = step.state != StepState::Todo || self.just_set(id);
+        if !asked && step.state_by_person && step.state != state && stands {
             return Err(format!("step s{id} stays {}: the user set that by hand. {ASK_FIRST}", step.state.word()));
         }
         let note = set.note.as_deref().and_then(|n| clean(n, NOTE_CHARS));

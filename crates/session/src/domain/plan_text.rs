@@ -61,7 +61,7 @@ pub fn as_block(plan: &WorkPlan) -> String {
     let rows = plan.steps.iter().map(|s| {
         let note = match &s.note {
             _ if !has_reason(s.state) => String::new(),
-            Some(why) => format!(" | {}", why.replace(" | ", " / ")),
+            Some(why) => format!(" | {}", why.replace('|', "/")),
             None if s.text.contains(" | ") => " |".to_string(),
             None => String::new(),
         };
@@ -90,8 +90,8 @@ fn row(line: &str) -> Option<PlanRow> {
     };
     let whole = rest.trim();
     let (word, text) = whole.split_once(' ').unwrap_or((whole, ""));
-    let id = Some(word.trim_end_matches(':')).filter(|w| w.starts_with('s')).and_then(id_of);
-    let text = if id.is_some() { text } else { whole };
+    let id = Some(word.trim_matches(|c| ":.*()[]`".contains(c))).filter(|w| w.starts_with('s')).and_then(id_of);
+    let text = if id.is_some() { text.trim_start().trim_start_matches(['-', '\u{2013}', '\u{2014}']) } else { whole };
     Some(PlanRow { id, text: text.trim().to_string(), whole: whole.to_string(), state, note })
 }
 
@@ -215,8 +215,13 @@ fn may_open(held: &str) -> bool {
     OPEN.starts_with(bare) || bare.trim_end() == OPEN
 }
 
-/// Words of a heading whose list says something about the plan, and not what to do.
-const ASIDES: [&str; 9] = ["risk", "question", "alternative", "assumption", "non-goal", "out of scope", "note", "limitation", "why"];
+/// Whether a section with this heading says something about the plan, and not what to do:
+/// `## Open questions`, but not the document's own title nor `## Add notes to the export`.
+fn is_aside(heading: &str) -> bool {
+    const ABOUT: [&str; 9] = ["risks", "questions", "alternatives", "assumptions", "non-goals", "limitations", "notes", "scope", "why"];
+    let words: Vec<String> = heading.trim_start_matches('#').split_whitespace().map(str::to_lowercase).collect();
+    heading.starts_with("##") && words.len() <= 3 && words.iter().any(|w| ABOUT.contains(&w.trim_matches(|c: char| !c.is_alphanumeric())))
+}
 
 /// The steps of a plan written as a document, and the document without them: its longest list
 /// of numbered or checkbox lines, but for those under a heading like Risks. Nested lines under a step stay in the document.
@@ -240,10 +245,9 @@ pub fn steps_in(document: &str) -> (String, Vec<PlanRow>) {
         }
         if !fenced && !aside && step(line).is_some() {
             run.push(n);
-        } else if line.starts_with('#') {
+        } else if !fenced && line.starts_with('#') {
             run.clear();
-            let heading = line.to_lowercase();
-            aside = ASIDES.iter().any(|word| heading.contains(word));
+            aside = is_aside(line);
         }
         if run.len() > best.len() {
             best.clone_from(&run);
@@ -320,7 +324,7 @@ mod tests {
         for text in ["one", "two | b", "three", "four | c"] {
             plan.change_by_person(&PersonChange::Add { after: None, text: text.into() }).unwrap();
         }
-        plan.change_by_agent(&AgentChange { set: vec![SetStep { id: 1, state: StepState::Doing, note: Some("half way".into()) }, SetStep { id: 4, state: StepState::Failed, note: Some("x".into()) }], ..AgentChange::default() });
+        plan.change_by_agent(&AgentChange { set: vec![SetStep { id: 1, state: StepState::Doing, note: Some("half way".into()) }, SetStep { id: 4, state: StepState::Failed, note: Some("x | y |".replace('|', "/")) }], ..AgentChange::default() });
         plan.change_by_person(&PersonChange::Set { id: 2, state: StepState::Skipped }).unwrap();
         plan.give_to_worker(3, "w1");
         let kept = plan.clone();
@@ -336,6 +340,9 @@ mod tests {
         assert_eq!(ids("s1"), Some((Some(1), String::new())));
         assert_eq!(ids("s2: moved"), Some((Some(2), "moved".into())));
         assert_eq!(ids("2. s2 move"), Some((Some(2), "move".into())));
+        for spelt in ["**s2** two", "s2. two", "(s2) two", "[s2] two", "`s2` two", "s2 - two"] {
+            assert_eq!(ids(spelt), Some((Some(2), "two".into())), "{spelt}");
+        }
         assert_eq!(ids("S3 bucket"), Some((None, "S3 bucket".into())));
         let mut plan = plan();
         plan.rewrite(&take_block("```plan\n- [x] s1\n- [x] s2: move it\n- [ ] s9 storage class\n- [!] s3 test | no cargo\n```").1);
@@ -347,6 +354,9 @@ mod tests {
         let document = "## Steps\n1. one\n2. two\n## Risks\n1. a\n2. b\n3. c\n";
         assert_eq!(steps_in(document).1.len(), 2);
         assert_eq!(steps_in("## Open questions\n1. a?\n2. b?").1, []);
+        for steps in ["# Add notes to the export", "# Fix the question dialog", "## Annotate what a note says", "```\n# note: slow\n```"] {
+            assert_eq!(steps_in(&format!("{steps}\n1. one\n2. two")).1.len(), 2, "{steps}");
+        }
     }
 
     #[test]
