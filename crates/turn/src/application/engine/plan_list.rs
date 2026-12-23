@@ -117,9 +117,11 @@ impl Engine {
         }
     }
 
-    /// Where the steps the plan moved since logged turn `turn` began had stood then.
+    /// Where the steps the plan moved since logged turn `turn` began had stood then. Within a turn
+    /// of several attempts it is the next one's beginning: the work of this one stays.
     pub(super) fn plan_before_turn(&self, turn: usize) -> StepStates {
-        let start = self.start_of(turn).ok().and_then(|(_, start)| start);
+        let from = self.plan_starts.iter().map(|(t, _)| *t).find(|t| *t >= turn);
+        let start = self.plan_starts.iter().rev().find(|(t, _)| Some(*t) == from).map(|(_, before)| before);
         start.zip(self.plan()).map(|(before, plan)| plan.states_moved_since(before.as_ref())).unwrap_or_default()
     }
 

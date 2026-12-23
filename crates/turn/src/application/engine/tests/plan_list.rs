@@ -548,6 +548,19 @@ async fn a_fork_within_a_turn_of_several_attempts_gets_the_plan_that_turn_found(
 }
 
 #[tokio::test]
+async fn going_back_within_a_turn_keeps_the_ticks_of_the_work_that_stays() {
+    let mut d = desk_with("rewind-attempts", &[Claude, Codex]);
+    d.say("plan it", TWO_STEPS).await;
+    d.say("go", "[ $WHO = codex ] && echo SET:2 done && echo FIN:ok || { echo x > a.txt; echo SET:1 done; echo 'FAIL:You have hit your usage limit'; }").await;
+    assert_eq!((d.engine.sessions.turns(), d.states()), (3, vec![StepState::Done, StepState::Done]));
+    d.engine.rewind(2).unwrap();
+    assert!(d.repo.0.join("a.txt").exists());
+    assert_eq!(d.states()[0], StepState::Done);
+    d.engine.rewind(1).unwrap();
+    assert_eq!(d.states(), [StepState::Todo, StepState::Todo]);
+}
+
+#[tokio::test]
 async fn a_message_that_never_ran_does_not_bring_back_what_the_person_took_out_after_it() {
     let mut d = desk("fork-never-ran", Claude);
     d.say("plan it", TWO_STEPS).await;
