@@ -813,8 +813,8 @@ impl Workspace {
     }
 
     /// Under a finished turn: on the last turn, put its files back (always shown, flush left),
-    /// followed by Copy its answer, shown while the pointer is on the turn or the keyboard on the
-    /// button (its room is always kept, so nothing shifts).
+    /// followed by Copy its answer and Fork the chat there, shown while the pointer is on the turn
+    /// or the keyboard on one of them (their room is always kept, so nothing shifts).
     fn turn_footer(
         &self,
         index: usize,
@@ -851,12 +851,25 @@ impl Workspace {
                     .kind(Kind::Quiet)
                     .render(t);
                 let tab = gpui::ElementId::from(("copy-turn-tab", index));
+                let fork_tab = gpui::ElementId::from(("fork-turn-tab", index));
                 let shows = self.moving.borrow_mut().buttons(
                     (TURN, index),
                     self.over.contains(&(TURN, index)),
-                    self.keyed.as_ref() == Some(&tab),
+                    self.keyed.as_ref().is_some_and(|on| *on == tab || *on == fork_tab),
                     REST_MS,
                 );
+                let fork = self.can_fork_at(index).then(|| {
+                    let fork = Button::new(("fork-turn", index), "Fork")
+                        .icon(Icon::Branch)
+                        .kind(Kind::Quiet)
+                        .render(t);
+                    self.revealing(fork, fork_tab, &self.scroll, cx)
+                        .opacity(shows)
+                        .tooltip(crate::tooltip::text(
+                            "Goes on in a copy of the chat up to this answer. This chat and your files stay as they are.",
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| this.fork_at(index, cx)))
+                });
                 d.child(
                     self.revealing(copy, tab, &self.scroll, cx)
                         .opacity(shows)
@@ -866,6 +879,7 @@ impl Workspace {
                             cx.notify();
                         })),
                 )
+                .children(fork)
             })
     }
 

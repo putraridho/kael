@@ -142,6 +142,10 @@ impl HistoryPort for SavedSessions {
         engine::rename_chat(&path, name)
     }
 
+    fn fork(&self, key: &str, until_ms: Option<u64>) -> Result<String, String> {
+        engine::fork_chat(Path::new(key), until_ms).map(|copy| copy.path.display().to_string())
+    }
+
     fn delete(&self, keys: &[String]) -> Result<usize, String> {
         let keys: Vec<PathBuf> = keys.iter().map(Into::into).collect();
         nothing_runs_there(&keys, "Delete it")?;

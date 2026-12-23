@@ -66,6 +66,10 @@ impl HistoryPort for Saved {
         Ok(())
     }
 
+    fn fork(&self, _: &str, _: Option<u64>) -> Result<String, String> {
+        Err("the demo saves nothing".into())
+    }
+
     fn delete(&self, keys: &[String]) -> Result<usize, String> {
         Ok(keys.len())
     }

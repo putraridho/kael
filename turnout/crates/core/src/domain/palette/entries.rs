@@ -50,7 +50,7 @@ impl Entry {
 }
 
 /// Every entry, grouped.
-pub const ENTRIES: [Entry; 34] = [
+pub const ENTRIES: [Entry; 35] = [
     entry(Group::Chat, Action::Stop, "stop", "Stop the turn")
         .words("cancel interrupt end running")
         .careful(),
@@ -66,6 +66,10 @@ pub const ENTRIES: [Entry; 34] = [
         .words("clipboard reply"),
     entry(Group::Chat, Action::Export, "export", "Save the chat as Markdown")
         .words("download file"),
+    entry(Group::Chat, Action::Fork, "fork", "Fork this chat")
+        .hint("Try something else from here")
+        .aka(&["branch"])
+        .words("duplicate split another way try"),
     entry(Group::Chat, Action::Rename, "rename", "Rename this chat")
         .words("name title"),
     entry(Group::Chat, Action::Pin, "pin", "Pin this chat")

@@ -4,6 +4,7 @@
 
 mod chats;
 mod commands;
+mod forks;
 mod keyboard;
 mod looks;
 mod palette;
@@ -143,6 +144,21 @@ impl HistoryPort for Saved {
             chat.row.title = name.to_owned();
         }
         Ok(())
+    }
+
+    /// Under the chat's key and " (fork)".
+    fn fork(&self, key: &str, until_ms: Option<u64>) -> Result<String, String> {
+        let mut chats = self.chats();
+        let from = chats.iter().find(|c| c.row.key == key);
+        let mut copy = from.cloned().ok_or("no saved session has that key")?;
+        copy.turns.retain(|t| until_ms.is_none_or(|until| t.asked_ms < until));
+        copy.row.key = format!("{key} (fork)");
+        copy.row.title.clone_from(&copy.row.key);
+        copy.row.turns = copy.turns.len();
+        copy.row.saved_ms = now_ms();
+        let key = copy.row.key.clone();
+        chats.push(copy);
+        Ok(key)
     }
 
     fn delete(&self, keys: &[String]) -> Result<usize, String> {

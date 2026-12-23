@@ -86,7 +86,7 @@ fn icon_of(action: Action) -> Icon {
         Action::Diff => Icon::Changes,
         Action::Undo => Icon::Rewind,
         Action::Commit => Icon::Done,
-        Action::PullRequest => Icon::Branch,
+        Action::PullRequest | Action::Fork => Icon::Branch,
         Action::Folder => Icon::Folder,
         Action::Sessions => Icon::PanelLeft,
         Action::List => Icon::ArrowLeft,

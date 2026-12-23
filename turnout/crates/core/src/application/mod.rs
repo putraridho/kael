@@ -278,6 +278,14 @@ pub trait HistoryPort {
     /// Why it couldn't be named, in words.
     fn rename(&self, key: &str, name: &str) -> Result<(), String>;
 
+    /// Copies the session saved under `key` up to the first turn asked at `until_ms` or later (all
+    /// of it with `None`), and gives back the copy's key. What holds or runs the session goes on
+    /// with it.
+    ///
+    /// # Errors
+    /// Why there is no copy, in words.
+    fn fork(&self, key: &str, until_ms: Option<u64>) -> Result<String, String>;
+
     /// Deletes the sessions saved under `keys`, all of them or none; how many there were. None
     /// goes while a turn runs in one of them elsewhere: that would save it again.
     ///

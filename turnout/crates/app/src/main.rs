@@ -18,6 +18,7 @@ mod file_facts;
 mod focus;
 mod floating;
 mod follow;
+mod forks;
 mod icon;
 mod input;
 mod mark;

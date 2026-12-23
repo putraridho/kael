@@ -21,6 +21,8 @@ pub enum Action {
     Copy,
     /// Save the chat as a Markdown file.
     Export,
+    /// Go on in a copy of the chat.
+    Fork,
     /// Rename the session to the words after the command.
     Rename,
     /// Start a new chat.
@@ -135,6 +137,7 @@ pub fn unavailable(action: Action, now: &State) -> Option<&'static str> {
         Action::Cost if !now.spent => "Nothing spent yet in this chat.",
         Action::Copy if !now.answered => "There's no answer to copy yet.",
         Action::Export if !now.started => "There's nothing to save yet.",
+        Action::Fork if !now.saved => "You can fork a chat after its first turn.",
         Action::Rename if now.runs_elsewhere => FIRST_TURN,
         Action::Pin if !now.saved => "You can pin a chat after its first turn.",
         Action::Archive if !now.saved => "You can archive a chat after its first turn.",
@@ -263,6 +266,7 @@ impl Entry {
             Action::Cost => "says what this chat's turns took",
             Action::Copy => "copies it",
             Action::Export => "saves it in your Downloads folder",
+            Action::Fork => "opens the copy; this chat and your files stay as they are",
             Action::Rename => "lets you change its name",
             Action::New => "starts one in this folder",
             Action::Pin => "does it here and in Kael",
@@ -395,7 +399,7 @@ mod tests {
         assert!(missing.map(|e| e.action).eq(OTHER_TIMES));
         assert_eq!(
             gone(State::default()),
-            ["compact", "context", "cost", "copy", "export", "pin", "archive", "delete", "why", "diff", "undo", "archived"]
+            ["compact", "context", "cost", "copy", "export", "fork", "pin", "archive", "delete", "why", "diff", "undo", "archived"]
         );
     }
 
