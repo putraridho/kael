@@ -1,0 +1,251 @@
+//! The plan of a conversation: the steps of the work at hand, which the agent and the person
+//! both change. Kael keeps it, not a provider's CLI, so it stays when the conversation moves to
+//! another model. What the person did by hand wins: an agent's change that would take it back is
+//! refused unless it says that the person asked.
+
+mod agent;
+mod person;
+mod rewrite;
+#[cfg(test)]
+mod tests;
+
+pub use agent::{AgentChange, NewStep, Outcome, SetStep};
+pub use person::PersonChange;
+pub use rewrite::PlanRow;
+
+/// The most steps a plan holds.
+pub const MOST_STEPS: usize = 100;
+/// The most characters of a step, and of a plan's title.
+pub const STEP_CHARS: usize = 240;
+/// The most characters of the reason beside a step.
+pub const NOTE_CHARS: usize = 160;
+
+/// Where a step stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StepState {
+    #[default]
+    Todo,
+    Doing,
+    Done,
+    Failed,
+    Skipped,
+}
+
+impl StepState {
+    pub const ALL: [StepState; 5] = [Self::Todo, Self::Doing, Self::Done, Self::Failed, Self::Skipped];
+
+    /// The word the agent's tool and the saved plan use.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Doing => "doing",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.word() == word)
+    }
+
+    /// Nothing is left to do on it.
+    pub fn settled(self) -> bool {
+        matches!(self, Self::Done | Self::Skipped)
+    }
+}
+
+/// The worker that has a step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepWorker {
+    /// Its id (`w7-2`).
+    pub id: String,
+    /// It ended, and its work waits to be merged.
+    pub ended: bool,
+}
+
+/// One step.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanStep {
+    /// Its number, never given to another step of the same plan.
+    pub id: u32,
+    pub text: String,
+    pub state: StepState,
+    /// Why it failed or was skipped.
+    pub note: Option<String>,
+    pub worker: Option<StepWorker>,
+    /// The person wrote or changed its text.
+    pub text_by_person: bool,
+    /// The person set its state.
+    pub state_by_person: bool,
+}
+
+/// A step the person took out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub id: u32,
+    pub text: String,
+}
+
+/// The plan of one conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkPlan {
+    pub title: String,
+    pub steps: Vec<PlanStep>,
+    /// Tells this plan from the ones the conversation had before.
+    pub number: u32,
+    pub(crate) next_id: u32,
+    pub(crate) dropped: Vec<Dropped>,
+    /// What the person changed that no agent was told yet, in words for it.
+    pub(crate) untold: Vec<String>,
+}
+
+/// What differs between two moments of a plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanDiff {
+    /// It is another plan than before.
+    pub started: bool,
+    pub added: Vec<u32>,
+    pub edited: Vec<u32>,
+    /// The texts of the steps that are gone.
+    pub removed: Vec<String>,
+}
+
+impl PlanDiff {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The states some steps had before a turn, to go back to when the turn is undone.
+pub type StepStates = Vec<(u32, StepState)>;
+
+impl WorkPlan {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    pub fn step(&self, id: u32) -> Option<&PlanStep> {
+        self.steps.iter().find(|s| s.id == id)
+    }
+
+    pub(crate) fn step_mut(&mut self, id: u32) -> Option<&mut PlanStep> {
+        self.steps.iter_mut().find(|s| s.id == id)
+    }
+
+    fn at(&self, id: u32) -> Option<usize> {
+        self.steps.iter().position(|s| s.id == id)
+    }
+
+    pub fn count(&self, state: StepState) -> usize {
+        self.steps.iter().filter(|s| s.state == state).count()
+    }
+
+    /// Every step is done or skipped.
+    pub fn finished(&self) -> bool {
+        !self.is_empty() && self.steps.iter().all(|s| s.state.settled())
+    }
+
+    /// The step to show first: the one being done, else the next to do.
+    pub fn current(&self) -> Option<&PlanStep> {
+        let first = |state| self.steps.iter().find(|s| s.state == state);
+        first(StepState::Doing).or_else(|| first(StepState::Failed)).or_else(|| first(StepState::Todo))
+    }
+
+    /// `2 of 5 done, 1 failed, 1 skipped`.
+    pub fn tally(&self) -> String {
+        let mut out = format!("{} of {} done", self.count(StepState::Done), self.steps.len());
+        for state in [StepState::Failed, StepState::Skipped] {
+            let n = self.count(state);
+            if n > 0 {
+                out.push_str(&format!(", {n} {}", state.word()));
+            }
+        }
+        out
+    }
+
+    /// What changed since `before`, but for the states of its steps.
+    pub fn changes_since(&self, before: Option<&WorkPlan>) -> PlanDiff {
+        let same = before.filter(|b| b.number == self.number);
+        let Some(before) = same else {
+            return PlanDiff { started: !self.is_empty(), added: self.steps.iter().map(|s| s.id).collect(), ..PlanDiff::default() };
+        };
+        PlanDiff {
+            started: false,
+            added: self.steps.iter().filter(|s| before.step(s.id).is_none()).map(|s| s.id).collect(),
+            edited: self.steps.iter().filter(|s| before.step(s.id).is_some_and(|b| b.text != s.text)).map(|s| s.id).collect(),
+            removed: before.steps.iter().filter(|s| self.step(s.id).is_none()).map(|s| s.text.clone()).collect(),
+        }
+    }
+
+    /// The steps whose state is another one than in `before`, with the state they had there.
+    pub fn states_moved_since(&self, before: Option<&WorkPlan>) -> StepStates {
+        let before = before.filter(|b| b.number == self.number);
+        let had = |id| before.and_then(|b| b.step(id)).map_or(StepState::Todo, |s| s.state);
+        self.steps.iter().filter(|s| !s.state_by_person && s.state != had(s.id)).map(|s| (s.id, had(s.id))).collect()
+    }
+
+    /// The work of a turn was undone, or put back: its steps go to `states`. Returns the states
+    /// they had. A step the person has set since stays.
+    pub fn put_back(&mut self, states: &StepStates) -> StepStates {
+        let mut had = StepStates::new();
+        for (id, state) in states {
+            if let Some(step) = self.step_mut(*id).filter(|s| !s.state_by_person && s.state != *state) {
+                had.push((*id, step.state));
+                step.state = *state;
+                step.note = None;
+            }
+        }
+        had
+    }
+
+    /// A worker has step `id` now.
+    pub fn give_to_worker(&mut self, id: u32, worker: &str) {
+        if let Some(step) = self.step_mut(id) {
+            step.worker = Some(StepWorker { id: worker.to_string(), ended: false });
+            step.state = StepState::Doing;
+            step.note = None;
+            step.state_by_person = false;
+        }
+    }
+
+    /// What became of `worker`'s work: `state` is where that leaves its step.
+    pub fn worker_ended(&mut self, worker: &str, state: StepState, note: Option<&str>) {
+        for step in self.steps.iter_mut().filter(|s| s.worker.as_ref().is_some_and(|w| w.id == worker)) {
+            if state == StepState::Doing {
+                step.worker = Some(StepWorker { id: worker.to_string(), ended: true });
+            } else {
+                step.worker = None;
+            }
+            step.state = state;
+            step.note = note.and_then(|n| clean(n, NOTE_CHARS));
+        }
+    }
+
+    /// What the person changed since an agent last heard of the plan; asked once.
+    pub fn take_untold(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.untold)
+    }
+
+    fn give_id(&mut self) -> u32 {
+        self.next_id = self.next_id.max(self.steps.iter().map(|s| s.id).max().unwrap_or(0)) + 1;
+        self.next_id
+    }
+}
+
+/// `text` on one line without control characters, cut to `most`; `None` when nothing is left.
+pub(crate) fn clean(text: &str, most: usize) -> Option<String> {
+    let line = text.split_whitespace().map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= most {
+        return (!line.is_empty()).then_some(line);
+    }
+    let mut cut: String = line.chars().take(most.saturating_sub(1)).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+/// `text` as two wordings of one step are compared: letters and digits, lowercase.
+pub(crate) fn plain(text: &str) -> String {
+    let words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    words.map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
