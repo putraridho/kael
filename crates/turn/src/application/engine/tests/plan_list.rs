@@ -159,6 +159,13 @@ impl Desk {
         (self.prompts.lock().unwrap().last().unwrap().clone(), report)
     }
 
+    /// Leave the conversation and open it again, as after a restart.
+    fn reopen(&mut self) {
+        let path = self.engine.session_path().unwrap().to_path_buf();
+        self.engine.new_session();
+        self.engine.resume_from(&path).unwrap();
+    }
+
     fn states(&self) -> Vec<StepState> {
         self.engine.plan().map(|p| p.steps.iter().map(|s| s.state).collect()).unwrap_or_default()
     }
@@ -448,9 +455,7 @@ async fn a_fork_after_a_reopen_goes_on_with_the_plan_as_it_was_there() {
             d.say("hi", "echo FIN:hi").await;
             d.say("plan it", TWO_STEPS).await;
             d.say("go", "echo SET:1 done; echo FIN:ok").await;
-            let path = d.engine.session_path().unwrap().to_path_buf();
-            d.engine.new_session();
-            d.engine.resume_from(&path).unwrap();
+            d.reopen();
             if turns_since {
                 d.say("more", "echo ADD:test it; echo SET:2 done; echo FIN:ok").await;
             }
@@ -474,11 +479,96 @@ async fn a_fork_of_a_fork_and_one_after_compacting_know_the_earlier_plans() {
     d.engine.continue_session();
     d.say("next", "echo SET:2 done; echo ADD:three; echo FIN:ok").await;
     d.say("last", "echo SET:3 done; echo FIN:ok").await;
-    let path = d.engine.session_path().unwrap().to_path_buf();
-    d.engine.new_session();
-    d.engine.resume_from(&path).unwrap();
+    d.reopen();
     d.engine.fork(Some(1), None).unwrap();
     assert_eq!(d.states(), [StepState::Done, StepState::Done, StepState::Todo]);
+}
+
+#[tokio::test]
+async fn a_fork_from_a_stopped_turn_gets_the_plan_it_found() {
+    for reopened in [false, true] {
+        for more in [false, true] {
+            let mut d = desk(&format!("fork-stopped-{reopened}-{more}"), Claude);
+            d.say("plan it", TWO_STEPS).await;
+            *d.script.lock().unwrap() = "echo SET:1 done; sleep 30";
+            let cancel = Cancel::new();
+            let stop = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                stop.cancel();
+            });
+            d.engine.run_judged_cancellable("go", Judged::Providers(Some(want(TaskType::Feature))), &mut d.ui, &cancel).await;
+            assert_eq!(d.states(), [StepState::Done, StepState::Todo]);
+            if more {
+                d.say("more", "echo FIN:ok").await;
+            }
+            if reopened {
+                d.reopen();
+            }
+            d.engine.fork(Some(1), None).unwrap();
+            assert_eq!(d.states(), [StepState::Todo, StepState::Todo], "reopened: {reopened}, more: {more}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_plan_taken_away_does_not_come_back_in_a_fork_of_a_fork_and_goes_with_it() {
+    let mut d = desk("fork-cleared", Claude);
+    d.say("plan it", TWO_STEPS).await;
+    d.say("go", "echo FIN:ok").await;
+    d.engine.change_plan(&PersonChange::Clear).unwrap();
+    d.engine.fork(None, None).unwrap();
+    d.say("other", "echo FIN:ok").await;
+    d.say("more", "echo FIN:ok").await;
+    let (key, path) = (d.engine.conversation_key().unwrap(), d.engine.session_path().unwrap().to_path_buf());
+    let (store, last) = (d.engine.plan_store().unwrap(), d.engine.sessions.turns() - 1);
+    d.reopen();
+    d.engine.fork(Some(last), None).unwrap();
+    assert_eq!(d.states(), []);
+    assert!(store.at_turn(&key, u64::MAX).unwrap().is_some());
+    assert!(d.engine.session_store.delete_session(d.engine.persist.as_ref().unwrap(), &path));
+    assert_eq!(store.at_turn(&key, u64::MAX).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_fork_within_a_turn_of_several_attempts_gets_the_plan_that_turn_found() {
+    for reopened in [false, true] {
+        let mut d = desk_with(&format!("fork-attempts-{reopened}"), &[Claude, Codex]);
+        d.say("plan it", TWO_STEPS).await;
+        d.say("go", "[ $WHO = codex ] && echo SET:1 done && echo FIN:ok || echo 'FAIL:You have hit your usage limit'").await;
+        if reopened {
+            d.reopen();
+        }
+        assert_eq!(d.engine.sessions.turns(), 3);
+        d.engine.fork(Some(2), None).unwrap();
+        assert_eq!(d.states(), [StepState::Todo, StepState::Todo], "reopened: {reopened}");
+        d.engine.fork(Some(1), None).unwrap();
+        assert_eq!(d.states(), [StepState::Todo, StepState::Todo], "of the copy, reopened: {reopened}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_that_never_ran_does_not_bring_back_what_the_person_took_out_after_it() {
+    let mut d = desk("fork-never-ran", Claude);
+    d.say("plan it", TWO_STEPS).await;
+    let cancel = Cancel::new();
+    cancel.cancel();
+    d.engine.run_judged_cancellable("no", Judged::Providers(Some(want(TaskType::Feature))), &mut d.ui, &cancel).await;
+    d.engine.change_plan(&PersonChange::Remove(1)).unwrap();
+    d.say("go", "echo SET:2 done; echo FIN:ok").await;
+    d.engine.fork(Some(1), None).unwrap();
+    let plan = d.engine.plan().unwrap();
+    assert_eq!(plan.steps.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), [("change it", StepState::Todo)]);
+}
+
+#[tokio::test]
+async fn a_fork_from_before_the_first_message_keeps_the_steps_written_by_hand() {
+    let mut d = desk("fork-first", Claude);
+    d.engine.change_plan(&PersonChange::Add { after: None, text: "mine".into() }).unwrap();
+    d.say("go", "echo ADD:theirs; echo FIN:ok").await;
+    d.engine.fork(Some(0), None).unwrap();
+    d.say("again", "echo FIN:ok").await;
+    assert_eq!(d.engine.plan().unwrap().steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["mine"]);
 }
 
 #[tokio::test]

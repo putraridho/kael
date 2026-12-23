@@ -203,7 +203,7 @@ mod tests {
             Ok(None)
         }
 
-        fn copy_turns(&self, _conversation: &str, _copy: &str, _until_ms: Option<u64>) -> std::io::Result<()> {
+        fn copy_turns(&self, _conversation: &str, _copy: &str, _last_ms: u64) -> std::io::Result<()> {
             Ok(())
         }
     }
