@@ -153,6 +153,20 @@ fn undo_unticks_and_redo_ticks_again() {
 }
 
 #[test]
+fn a_step_whose_merge_is_undone_is_to_do_again() {
+    let mut p = plan(&["one"]);
+    p.give_to_worker(1, "w1-1");
+    p.worker_ended("w1-1", StepState::Doing, None);
+    let before = p.clone();
+    p.worker_ended("w1-1", StepState::Done, None);
+    let redo = p.put_back(&p.states_moved_since(Some(&before)));
+    let step = p.step(1).unwrap();
+    assert_eq!((step.state, &step.worker), (StepState::Todo, &None), "its worker's work is gone too");
+    p.put_back(&redo);
+    assert_eq!(p.step(1).unwrap().state, StepState::Done);
+}
+
+#[test]
 fn a_rewritten_list_keeps_numbers_and_what_the_person_did() {
     let mut p = plan(&["one", "two", "three", "four"]);
     p.change_by_person(&PersonChange::Remove(2)).unwrap();

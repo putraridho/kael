@@ -44,14 +44,13 @@ pub(super) fn plan_rows(app: &App, w: usize, budget: usize, th: &Theme) -> (Vec<
     (rows, cursor)
 }
 
-fn title(app: &App) -> &str {
-    Some(app.plan_panel.plan.title.as_str()).filter(|t| !t.is_empty()).unwrap_or("what to do")
-}
-
 fn head(app: &App, w: usize, lk: &Look) -> String {
     let tally = app.plan_panel.plan.tally();
     let room = w.saturating_sub(display_width(&tally) + 14);
-    let title = format!("{}  {}", lk.faint("PLAN"), lk.ink(&truncate_to_width(title(app), room)));
+    let title = match app.plan_panel.plan.title.as_str() {
+        "" => lk.faint("PLAN"),
+        title => format!("{}  {}", lk.faint("PLAN"), lk.ink(&truncate_to_width(title, room))),
+    };
     truncate_to_width(&format!("  {}", titled(&title, &lk.faint(&tally), Line::SECTION, w.saturating_sub(2), lk)), w)
 }
 
@@ -59,7 +58,7 @@ fn one_row(app: &App, w: usize, lk: &Look) -> String {
     let plan = &app.plan_panel.plan;
     let what = match plan.current() {
         Some(step) => format!("{} {}", mark(step, lk), lk.secondary(&step.text)),
-        None => format!("{} {}", lk.faint("✓"), lk.secondary(title(app))),
+        None => format!("{} {}", lk.faint("✓"), lk.secondary(&plan.title)),
     };
     truncate_to_width(&format!("  {}  {}  {what}", lk.faint("PLAN"), lk.faint(&plan.tally())), w)
 }

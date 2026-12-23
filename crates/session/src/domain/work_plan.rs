@@ -211,7 +211,8 @@ impl WorkPlan {
     }
 
     /// The work of a turn was undone, or put back: its steps go to `states`. Returns the states
-    /// they had. A step the person has set since stays.
+    /// they had. A step the person has set since stays, and one that was being done is to do:
+    /// nobody is at it any more.
     pub fn put_back(&mut self, states: &StepStates) -> StepStates {
         let mut had = StepStates { plan: self.number, states: Vec::new() };
         if states.plan != self.number {
@@ -222,6 +223,10 @@ impl WorkPlan {
                 had.states.push((*id, step.state));
                 step.state = *state;
                 step.note = None;
+                if *state == StepState::Doing {
+                    step.state = StepState::Todo;
+                    step.worker = None;
+                }
             }
         }
         had
