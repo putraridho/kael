@@ -280,7 +280,8 @@ pub(super) fn on_quit(app: &App, state_dir: Option<&Path>, cut_off: bool) -> Opt
         return Some(match (spent, ended) {
             (true, 0) => NOTHING_TO_MERGE.into(),
             (true, _) => format!("{} To merge it, open this conversation again (kael -c) and send: {COLLECT_BY_HAND}", not_merged(ended)),
-            (false, _) => format!("{} finished. Kael collects the work when you open this conversation again: kael -c", pieces(ended.max(1))),
+            (false, 0) => "Your workers' work is merged, but not checked to the end. Kael goes on when you open this conversation again: kael -c".into(),
+            (false, _) => format!("{} finished. Kael collects the work when you open this conversation again: kael -c", pieces(ended)),
         });
     }
     let running = app.open_tasks.as_ref().filter(|open| app.workers_outlive_turns && tasks::server_alive(open))?.running;
@@ -461,7 +462,7 @@ mod tests {
             assert!(call_ended(&mut app, Some(&state), Ended::Stopped, None).unwrap().starts_with("Nothing is left to merge, but"));
             person_was_answered(&app, Some(&state));
         }
-        assert!(on_quit(&app, Some(&state), false).unwrap().contains("Kael collects the work when you open"));
+        assert!(on_quit(&app, Some(&state), false).unwrap().contains("not checked to the end. Kael goes on when you open"));
         assert!(matches!(next(&mut app, Some(&state), None), Next::CallBack(_)));
         assert_eq!(on_quit(&app, Some(&state), true).as_deref(), Some(NOTHING_TO_MERGE), "nothing goes on after the last try");
         assert_eq!(call_ended(&mut app, Some(&state), Ended::Stopped, None).as_deref(), Some(NOTHING_TO_MERGE));

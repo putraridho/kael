@@ -133,13 +133,22 @@ impl Repl {
     /// earlier ones: "back to auto" takes their asks back too, and the message that has their work
     /// merged keeps to them.
     pub(in crate::repl) fn read_asks(&mut self, typed: &str) {
-        let back = self.engine.read_prompt_route(typed);
-        let asked = self.work_asks();
-        if back {
-            self.engine.lift(&asked);
-        } else if typed.to_lowercase().contains("collect the finished work") && self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) {
-            self.engine.go_on_with(&asked);
+        if self.engine.read_prompt_route(typed) {
+            self.engine.lift(&self.work_asks());
         }
+        if self.asks_to_collect(typed) {
+            self.engine.go_on_with(&self.work_asks());
+        } else {
+            self.engine.meanwhile(&self.work_asks());
+        }
+    }
+
+    /// Whether a message asks for the finished work to be merged, as Kael says to, and there is some.
+    fn asks_to_collect(&self, typed: &str) -> bool {
+        let typed = typed.to_lowercase();
+        let asks = typed.contains("collect the finished work") && !typed.contains("n't collect the") && !typed.contains("not collect the");
+        let open = || worker_tasks_file::open_tasks(&kael_shared::infrastructure::jsonl_log::state_dir()?, &self.engine.conversation_key()?);
+        asks && (self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) || open().is_some_and(|open| open.ended > 0))
     }
 
     /// What earlier messages asked not to use for the work that workers still have, or have done

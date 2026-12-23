@@ -20,6 +20,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_model_ruled_out_never_steps_in_for_a_planner_at_its_limit),
     scenario!(a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand),
     scenario!(the_model_named_to_collect_the_work_wins_over_an_earlier_ask),
+    scenario!(back_to_auto_can_have_the_work_collected_in_the_same_message),
     scenario!(a_limit_hit_halfway_through_collecting_leaves_nothing_behind),
     scenario!(work_finished_before_a_long_weekend_is_there_after_it),
     scenario!(finished_work_is_collected_with_the_daemon_off_after_it_died),
@@ -580,6 +581,9 @@ fn a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand(w: &World) -> 
     w.add_planner()?;
     w.add_codex()?;
     let mut p = reviewing(w, &[], "workers-by-hand", &[])?;
+    p.send("from now on use codex, hello\r")?;
+    p.expect("FAKE CODEX", 30, "an older word, for the session")?;
+    wait_prompt(&mut p, 15, "the prompt")?;
     p.send("Don't use codex. swarm splitwork please\r")?;
     p.expect("2 workers keep working", 40, "what goes on after the planner's turn")?;
     std::fs::write(path_in(&w.pids, "planner-slow"), "x")?;
@@ -600,6 +604,15 @@ fn a_model_ruled_out_stays_out_when_the_work_is_collected_by_hand(w: &World) -> 
 }
 
 fn the_model_named_to_collect_the_work_wins_over_an_earlier_ask(w: &World) -> R {
+    codex_collects_after(w, "ok, use codex to collect the finished work\r")
+}
+
+fn back_to_auto_can_have_the_work_collected_in_the_same_message(w: &World) -> R {
+    codex_collects_after(w, "back to auto, collect the finished work\r")
+}
+
+/// Codex was ruled out and claude is at its limit; then the person sends `message`.
+fn codex_collects_after(w: &World, message: &str) -> R {
     w.add_planner()?;
     w.add_codex()?;
     std::fs::write(path_in(&w.pids, "planner-limit"), "")?;
@@ -611,13 +624,13 @@ fn the_model_named_to_collect_the_work_wins_over_an_earlier_ask(w: &World) -> R 
     w.let_worker_finish("two")?;
     p.expect("You asked not to use codex", 40, "why the work waits")?;
     wait_prompt(&mut p, 15, "the prompt")?;
-    p.send("ok, use codex to collect the finished work\r")?;
+    p.send(message)?;
     p.expect("FAKE CODEX", 30, "the turn, by codex")?;
     if p.printed().matches("leaves no model for this turn").count() > 1 {
         fail!("the newest word wins:\n{}", p.screen_tail());
     }
     p.expect("not merged yet", 30, "that this codex merged nothing")?;
-    if !p.printed().contains("codex gpt-6.1-sol · ") && !p.printed().contains("planner  codex") {
+    if !p.printed().contains("planner  codex") {
         fail!("codex has the tool that collects:\n{}", p.screen_tail());
     }
     wait_prompt(&mut p, 15, "the prompt")?;

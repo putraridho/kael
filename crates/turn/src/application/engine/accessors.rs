@@ -260,11 +260,17 @@ impl Engine {
         self.calling_back = Some(planner.to_string());
     }
 
+    /// A message about something else came while work of one that `asked` not to use some models is
+    /// open: a model it names for the turns to come is that work's to use too.
+    pub fn meanwhile(&mut self, asked: &[String]) {
+        self.lift(&self.asked.overrules(asked, true));
+    }
+
     /// The next turn has a planner collect finished work of a message that `asked` not to use some
     /// models. The one the person names for it now is theirs to use.
     pub fn go_on_with(&mut self, asked: &[String]) {
         self.swarm_asked = Some(true);
-        self.lift(&self.asked.overrules(asked));
+        self.lift(&self.asked.overrules(asked, false));
         self.asked = self.going_on_with(asked);
     }
 

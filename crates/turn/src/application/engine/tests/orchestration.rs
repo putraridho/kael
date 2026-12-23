@@ -254,6 +254,17 @@ fn the_model_named_for_the_work_now_wins_over_what_an_earlier_message_ruled_out(
     r.engine.read_prompt_route("back to auto, but don't use codex for this");
     r.engine.lift(&ask);
     assert_eq!(r.engine.still_asked(&ask), ["codex"], "a message lifts nothing that it asks itself");
+    let mut r = orchestrating(rig(&[Claude, Codex]));
+    r.engine.read_prompt_route("from now on use codex");
+    r.engine.read_prompt_route("swarm, collect the finished work");
+    r.engine.go_on_with(&ask);
+    assert_eq!(r.engine.still_asked(&ask), ask, "an older word for the session is not the newest");
+    r.engine.read_prompt_route("use codex, hello");
+    r.engine.meanwhile(&ask);
+    assert_eq!(r.engine.still_asked(&ask), ask, "nor is one for another message");
+    r.engine.read_prompt_route("from now on use codex");
+    r.engine.meanwhile(&ask);
+    assert_eq!(r.engine.still_asked(&ask), ["grok"], "one for every turn to come is");
 }
 
 #[tokio::test]
