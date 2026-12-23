@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::application::ports::PlanStore;
 use crate::domain::plan_text::for_agent;
-use crate::domain::work_plan::{AgentChange, NewStep, Outcome, SetStep, StepState};
+use crate::domain::work_plan::{id_of, AgentChange, NewStep, Outcome, SetStep, StepState};
 use crate::infrastructure::plan_db::DbPlans;
 
 /// The server's name: providers call the tool `mcp__kaelplan__plan` or `kaelplan/plan`.
@@ -74,7 +74,7 @@ fn handle(line: &str, plans: &dyn PlanStore, conversation: &str) -> Option<Strin
 const DESCRIPTION: &str = "The plan the user sees beside the chat, one row per step, and edits by hand too. \
 Use it when a job takes three steps or more, and change it when what the user says or what you find changes the work: add, edit or remove steps instead of starting over. \
 Set a step to doing when you begin it and to done only once its work is there and checked; if it did not work, set it to failed and say why. \
-Never repeat the steps in your answer: the user has them in view. Not for small asks. Returns the plan as it is.";
+Never repeat the steps in your answer: the user has them in view. Not for small asks. The user counts steps by their place (1., 2.); you name them by id (s1, s4). Returns the plan as it is.";
 
 fn tool() -> Value {
     let words: Vec<&str> = StepState::ALL.into_iter().map(StepState::word).collect();
@@ -86,12 +86,12 @@ fn tool() -> Value {
             "type": "object",
             "properties": {
                 "start": { "type": "string", "description": "Begin a new plan with this short title. Only when there is none or the user moved on to another job: the old steps go." },
-                "remove": { "type": "array", "items": { "type": "integer" }, "description": "Step numbers to take out." },
-                "edit": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "integer" }, "text": { "type": "string" } }, "required": ["id", "text"] } },
+                "remove": { "type": "array", "items": { "type": "string" }, "description": "Ids of steps to take out, as in s4." },
+                "edit": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "text": { "type": "string" } }, "required": ["id", "text"] } },
                 "add": { "type": "array", "items": { "type": "string" }, "description": "New steps, one short line each, in the order of the work." },
-                "after": { "type": "integer", "description": "Add them after this step instead of at the end; 0 puts them first." },
+                "after": { "type": "string", "description": "Add them after the step with this id instead of at the end; \"start\" puts them first." },
                 "set": { "type": "array", "items": { "type": "object", "properties": {
-                    "id": { "type": "integer" },
+                    "id": { "type": "string" },
                     "state": { "type": "string", "enum": words },
                     "note": { "type": "string", "description": "Why, for failed and skipped." }
                 }, "required": ["id", "state"] } },
@@ -134,7 +134,7 @@ fn parse(arguments: &Value) -> Result<AgentChange, String> {
         Some(one) => vec![one.clone()],
     };
     let text = |item: &Value, key: &str| item[key].as_str().map(String::from).ok_or(format!("`{key}` must be a text"));
-    let id = |item: &Value| number(&item["id"]).ok_or("`id` must be a step's number".to_string());
+    let id = |item: &Value| item["id"].as_str().and_then(id_of).ok_or("`id` must be a step's id, as in s4".to_string());
     let set = |item: &Value| {
         let word = item["state"].as_str().unwrap_or_default();
         let state = StepState::from_word(word).ok_or(format!("`{word}` is no state: todo, doing, done, failed or skipped"))?;
@@ -144,21 +144,20 @@ fn parse(arguments: &Value) -> Result<AgentChange, String> {
         Some(text) => Ok(NewStep { text: text.to_string(), state: item["state"].as_str().and_then(StepState::from_word).unwrap_or_default() }),
         None => Err("each new step must be a text".to_string()),
     };
+    let after = match arguments["after"].as_str() {
+        None => None,
+        Some("start") => Some(0),
+        Some(word) => Some(id_of(word).ok_or("`after` must be a step's id, as in s4, or \"start\"")?),
+    };
     Ok(AgentChange {
         start: arguments["start"].as_str().map(String::from),
-        remove: list("remove").iter().map(|n| number(n).ok_or("`remove` takes step numbers".to_string())).collect::<Result<_, _>>()?,
+        remove: list("remove").iter().map(|n| n.as_str().and_then(id_of).ok_or("`remove` takes the ids of steps, as in s4".to_string())).collect::<Result<_, _>>()?,
         edit: list("edit").iter().map(|e| Ok((id(e)?, text(e, "text")?))).collect::<Result<_, String>>()?,
         add: list("add").iter().map(add).collect::<Result<_, _>>()?,
-        after: number(&arguments["after"]),
+        after,
         set: list("set").iter().map(set).collect::<Result<_, String>>()?,
         user_asked: arguments["user_asked"].as_bool().unwrap_or(false),
     })
-}
-
-/// A step's number, also when it came as a text.
-fn number(value: &Value) -> Option<u32> {
-    let n = value.as_u64().or_else(|| value.as_str()?.trim().parse().ok())?;
-    u32::try_from(n).ok()
 }
 
 #[cfg(test)]
@@ -196,20 +195,20 @@ mod tests {
     fn a_plan_is_made_and_then_changed_in_place() {
         let plans = OnePlan::default();
         let (text, failed) = change(&plans, json!({ "start": "Split the parser", "add": ["read it", "move the types", "test"] }));
-        assert_eq!((text.as_str(), failed), ("Plan \"Split the parser\", 0 of 3 done:\n1. [todo] read it\n2. [todo] move the types\n3. [todo] test", false));
+        assert_eq!((text.as_str(), failed), ("Plan \"Split the parser\", 0 of 3 done:\n1. s1 [todo] read it\n2. s2 [todo] move the types\n3. s3 [todo] test", false));
         plans.0.lock().unwrap().change_by_person(&PersonChange::Edit { id: 3, text: "test on Linux".into() }).unwrap();
-        let (text, failed) = change(&plans, json!({ "remove": ["2"], "edit": [{ "id": 3, "text": "test" }], "set": [{ "id": 1, "state": "done" }] }));
+        let (text, failed) = change(&plans, json!({ "remove": ["s2"], "edit": [{ "id": "s3", "text": "test" }], "set": [{ "id": "s1", "state": "done" }] }));
         assert!(!failed, "part of it was done: {text}");
-        assert!(text.starts_with("Plan \"Split the parser\", 1 of 2 done:\n1. [done] read it\n3. [todo] test on Linux (the user's words)\n"), "{text}");
-        assert!(text.contains("By hand, the user changed step 3 to: test on Linux."), "{text}");
-        assert!(text.contains("Not done: step 3 keeps its text"), "{text}");
+        assert!(text.starts_with("Plan \"Split the parser\", 1 of 2 done:\n1. s1 [done] read it\n2. s3 [todo] test on Linux (the user's words)\n"), "{text}");
+        assert!(text.contains("By hand, the user changed step s3 to: test on Linux."), "{text}");
+        assert!(text.contains("Not done: step s3 keeps its text"), "{text}");
     }
 
     #[test]
     fn a_call_that_did_nothing_is_an_error() {
         let plans = OnePlan::default();
-        assert!(change(&plans, json!({ "set": [{ "id": 9, "state": "done" }] })).1);
-        for wrong in [json!({ "set": [{ "id": 1, "state": "finished" }] }), json!({ "remove": ["x"] }), json!({ "edit": [{ "id": 1 }] }), json!({ "add": [4] }), json!("start")] {
+        assert!(change(&plans, json!({ "set": [{ "id": "s9", "state": "done" }] })).1);
+        for wrong in [json!({ "set": [{ "id": "s1", "state": "finished" }] }), json!({ "remove": [2] }), json!({ "edit": [{ "id": "s1" }] }), json!({ "after": "2" }), json!({ "add": [4] }), json!("start")] {
             let (text, failed) = change(&plans, wrong);
             assert!(failed && text.starts_with("Nothing changed: "), "{text}");
         }

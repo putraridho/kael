@@ -77,7 +77,7 @@ impl WorkPlan {
 
     fn start(&mut self, title: &str, asked: bool) -> Result<(), String> {
         if let Some(step) = self.steps.iter().find(|s| s.worker.is_some()).filter(|_| !asked) {
-            return Err(format!("no new plan yet: a worker still has step {}. Collect its work first.", step.id));
+            return Err(format!("no new plan yet: a worker still has step s{}. Collect its work first.", step.id));
         }
         let title = clean(title, STEP_CHARS).unwrap_or_default();
         *self = WorkPlan { title, number: self.number + 1, ..WorkPlan::default() };
@@ -86,24 +86,24 @@ impl WorkPlan {
 
     fn found(&self, id: u32) -> Result<&PlanStep, String> {
         self.step(id).ok_or_else(|| match self.dropped.iter().find(|d| d.id == id) {
-            Some(d) => format!("step {id} ({}) is gone: the user removed it, so don't do it.", d.text),
-            None => format!("there is no step {id}."),
+            Some(d) => format!("step s{id} ({}) is gone: the user removed it, so don't do it.", d.text),
+            None => format!("there is no step s{id}."),
         })
     }
 
     fn remove_by_agent(&mut self, id: u32, asked: bool) -> Result<(), String> {
         let step = self.found(id)?;
         if let Some(w) = &step.worker {
-            return Err(format!("step {id} stays: worker {} still has it.", w.id));
+            return Err(format!("step s{id} stays: worker {} still has it.", w.id));
         }
         if !asked && (step.text_by_person || step.state_by_person) {
-            return Err(format!("step {id} stays: the user changed it by hand. {ASK_FIRST}"));
+            return Err(format!("step s{id} stays: the user changed it by hand. {ASK_FIRST}"));
         }
         if !asked && step.state == StepState::Failed {
-            return Err(format!("step {id} stays: it failed, and the user should see that. Try it again, or set it to skipped with the reason."));
+            return Err(format!("step s{id} stays: it failed, and the user should see that. Try it again, or set it to skipped with the reason."));
         }
         if !asked && step.state == StepState::Done {
-            return Err(format!("step {id} stays: it is done, and the plan keeps what was done."));
+            return Err(format!("step s{id} stays: it is done, and the plan keeps what was done."));
         }
         self.steps.retain(|s| s.id != id);
         Ok(())
@@ -111,15 +111,15 @@ impl WorkPlan {
 
     fn edit_by_agent(&mut self, id: u32, text: &str, asked: bool) -> Result<(), String> {
         let step = self.found(id)?;
-        let text = clean(text, STEP_CHARS).ok_or(format!("step {id} needs a text."))?;
+        let text = clean(text, STEP_CHARS).ok_or(format!("step s{id} needs a text."))?;
         if step.text == text {
             return Ok(());
         }
         if !asked && step.text_by_person {
-            return Err(format!("step {id} keeps its text: the user wrote it. {ASK_FIRST}"));
+            return Err(format!("step s{id} keeps its text: the user wrote it. {ASK_FIRST}"));
         }
         if !asked && step.state == StepState::Done {
-            return Err(format!("step {id} keeps its text: it is done. Add a step for what is new."));
+            return Err(format!("step s{id} keeps its text: it is done. Add a step for what is new."));
         }
         if let Some(step) = self.step_mut(id) {
             step.text = text;
@@ -136,7 +136,7 @@ impl WorkPlan {
             Some(0) => 0,
             Some(id) => self.at(id).map_or_else(
                 || {
-                    refused.push(format!("there is no step {id} to add after, so new steps went to the end."));
+                    refused.push(format!("there is no step s{id} to add after, so new steps went to the end."));
                     end
                 },
                 |at| at + 1,
@@ -148,7 +148,7 @@ impl WorkPlan {
         let text = clean(&new.text, STEP_CHARS).ok_or("a new step needs a text.")?;
         let same = plain(&text);
         if let Some(step) = self.steps.iter().find(|s| plain(&s.text) == same) {
-            return Err(format!("\"{text}\" is in the plan already, as step {}.", step.id));
+            return Err(format!("\"{text}\" is in the plan already, as step s{}.", step.id));
         }
         if !asked && self.dropped.iter().any(|d| plain(&d.text) == same) {
             return Err(format!("\"{text}\" was not added: the user removed that step. {ASK_FIRST}"));
@@ -170,14 +170,14 @@ impl WorkPlan {
             if state == StepState::Doing {
                 return Ok(());
             }
-            return Err(format!("step {id} is with worker {}: Kael ticks it when that work is merged.", w.id));
+            return Err(format!("step s{id} is with worker {}: Kael ticks it when that work is merged.", w.id));
         }
         if !asked && step.state_by_person && step.state != state {
-            return Err(format!("step {id} stays {}: the user set that by hand. {ASK_FIRST}", step.state.word()));
+            return Err(format!("step s{id} stays {}: the user set that by hand. {ASK_FIRST}", step.state.word()));
         }
         let note = set.note.as_deref().and_then(|n| clean(n, NOTE_CHARS));
         if matches!(state, StepState::Failed | StepState::Skipped) && note.is_none() {
-            return Err(format!("step {id} needs a note that says why it is {}.", state.word()));
+            return Err(format!("step s{id} needs a note that says why it is {}.", state.word()));
         }
         if let Some(step) = self.step_mut(id) {
             step.state_by_person &= step.state == state;

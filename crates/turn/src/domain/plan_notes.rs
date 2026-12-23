@@ -21,7 +21,7 @@ In your answer say only what the steps do not: what you found, what you chose an
 const PLANNING_WITH_TOOL: &str = " Use the plan tool for the steps; you need no plan file and no ExitPlanMode.";
 
 const HOW_BLOCK: &str = "You have no tool for that list. To make or change it, end your answer with all of it as a block, which Kael takes out of the answer and shows:\n```plan\n- [ ] first step\n- [ ] second step\n```\n\
-The marks: [ ] to do, [~] being done, [x] done and checked, [!] failed and [-] skipped, these two with \" | why\" after the text. Keep the number a step has; a new step gets none.";
+The marks: [ ] to do, [~] being done, [x] done and checked, [!] failed and [-] skipped, these two with \" | why\" after the text. Keep the id a step has (s4) in front of its text; a new step gets none.";
 
 /// What goes in front of a message, or nothing: the plan as it is with what the person changed
 /// by hand (`untold`) while it is open, and what Plan mode asks for.
@@ -89,14 +89,14 @@ mod tests {
         let mut plan = plan();
         let untold = plan.take_untold();
         let text = note(&plan, &untold, false, Hand::Tool).unwrap();
-        assert!(text.contains("1. [todo] find it") && text.contains("added step 1: find it; added step 2: rename it"), "{text}");
+        assert!(text.contains("1. s1 [todo] find it") && text.contains("added step s1: find it; added step s2: rename it"), "{text}");
         assert!(!text.contains("[plan mode]") && !text.contains("```"), "{text}");
     }
 
     #[test]
     fn an_agent_without_the_tool_is_told_how_to_write_the_plan() {
         let text = note(&plan(), &[], true, Hand::Block).unwrap();
-        assert!(text.contains("- [ ] 1. find it") && text.contains("You have no tool") && text.contains("[plan mode]"), "{text}");
+        assert!(text.contains("- [ ] s1 find it") && text.contains("You have no tool") && text.contains("[plan mode]"), "{text}");
         assert!(!text.contains("Use the plan tool"), "{text}");
     }
 

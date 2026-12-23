@@ -199,7 +199,7 @@ fn the_agent_is_told_once_what_the_person_did() {
     p.change_by_person(&PersonChange::Edit { id: 1, text: "o".into() }).unwrap();
     p.change_by_person(&PersonChange::Edit { id: 1, text: "only".into() }).unwrap();
     p.change_by_person(&PersonChange::Move { id: 2, up: true }).unwrap();
-    assert_eq!(p.take_untold(), ["changed step 1 to: only", "changed the order of the steps"]);
+    assert_eq!(p.take_untold(), ["changed step s1 to: only", "changed the order of the steps"]);
     assert!(p.take_untold().is_empty());
     assert_eq!(ids(&p), [2, 1]);
 }

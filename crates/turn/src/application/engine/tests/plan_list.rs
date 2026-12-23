@@ -159,7 +159,7 @@ async fn the_agent_makes_a_plan_and_the_next_message_carries_it() {
     assert_eq!((d.ui.begins.len(), d.ui.plans.len(), d.ui.plans[1].steps.len()), (1, 2, 2));
     d.engine.change_plan(&PersonChange::Remove(1)).unwrap();
     let (prompt, _) = d.say("also rename it", "echo ADD:rename it; echo FIN:ok").await;
-    assert!(prompt.contains("2. [todo] change it") && prompt.contains("removed step 1 (read it); don't do it") && prompt.ends_with("also rename it"), "{prompt}");
+    assert!(prompt.contains("1. s2 [todo] change it") && prompt.contains("removed step s1 (read it); don't do it") && prompt.ends_with("also rename it"), "{prompt}");
     let changes = d.engine.plan().unwrap().changes_since(d.ui.begins.first());
     assert_eq!((changes.added, changes.removed), (vec![3], vec![]));
     let (prompt, _) = d.say("go on", "echo FIN:ok").await;
@@ -171,7 +171,7 @@ async fn a_finished_plan_makes_room_at_the_next_message_and_a_failed_one_stays()
     let mut d = desk("finished", Claude);
     d.say("do it", "echo ADD:one; echo ADD:two; echo SET:1 done; echo SET:2 failed; echo FIN:ok").await;
     let (prompt, _) = d.say("again", "echo SET:2 skipped; echo FIN:ok").await;
-    assert!(prompt.contains("2. [failed] two (why)"), "{prompt}");
+    assert!(prompt.contains("2. s2 [failed] two (why)"), "{prompt}");
     assert_eq!(d.engine.plan().unwrap().steps.len(), 2, "it stays in view until the next message");
     let (prompt, _) = d.say("thanks", "echo FIN:ok").await;
     assert!(!prompt.contains("[plan]") && d.engine.plan().is_none() && d.ui.begins[0].is_empty(), "{prompt}");

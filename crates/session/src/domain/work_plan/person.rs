@@ -25,7 +25,7 @@ impl WorkPlan {
             PersonChange::Remove(id) => {
                 let at = self.at(*id).ok_or_else(|| gone(*id))?;
                 let step = self.steps.remove(at);
-                let told = format!("removed step {id} ({}); don't do it", step.text);
+                let told = format!("removed step s{id} ({}); don't do it", step.text);
                 self.dropped.push(Dropped { id: *id, text: step.text });
                 told
             }
@@ -37,7 +37,7 @@ impl WorkPlan {
                 step.state = *state;
                 step.state_by_person = true;
                 step.note = None;
-                format!("set step {id} to {}", state.word())
+                format!("set step s{id} to {}", state.word())
             }
             PersonChange::Move { id, up } => {
                 let at = self.at(*id).ok_or_else(|| gone(*id))?;
@@ -68,7 +68,7 @@ impl WorkPlan {
         let id = self.give_id();
         self.dropped.retain(|d| plain(&d.text) != plain(&text));
         self.steps.insert(at, PlanStep { id, text: text.clone(), text_by_person: true, ..PlanStep::default() });
-        Ok(format!("added step {id}: {text}"))
+        Ok(format!("added step s{id}: {text}"))
     }
 
     fn edit_by_person(&mut self, id: u32, text: &str) -> Result<String, String> {
@@ -76,11 +76,11 @@ impl WorkPlan {
         let step = self.step_mut(id).ok_or_else(|| gone(id))?;
         step.text_by_person |= step.text != text;
         step.text.clone_from(&text);
-        self.untold.retain(|t| !t.starts_with(&format!("changed step {id} ")));
-        Ok(format!("changed step {id} to: {text}"))
+        self.untold.retain(|t| !t.starts_with(&format!("changed step s{id} ")));
+        Ok(format!("changed step s{id} to: {text}"))
     }
 }
 
 fn gone(id: u32) -> String {
-    format!("step {id} is not in the plan any more")
+    format!("step s{id} is not in the plan any more")
 }

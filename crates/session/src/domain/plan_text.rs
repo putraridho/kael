@@ -1,7 +1,7 @@
 //! A plan as text: how an agent is told where it stands, and how one without Kael's tool
 //! writes it back, as a fenced `plan` block at the end of its answer.
 
-use super::work_plan::{PlanRow, StepState, WorkPlan};
+use super::work_plan::{id_of, id_word, PlanRow, StepState, WorkPlan};
 
 const FENCE: &str = "```";
 /// The line that opens the block.
@@ -22,15 +22,16 @@ fn state_of(mark: &str) -> Option<StepState> {
     StepState::ALL.into_iter().find(|s| self::mark(*s).to_string() == mark)
 }
 
-/// The plan as an agent reads it: its title and count, then a line per step.
+/// The plan as an agent reads it: its title and count, then a line per step with its place,
+/// which the person counts by, and its id.
 pub fn for_agent(plan: &WorkPlan) -> String {
     if plan.is_empty() {
         return "The plan is empty.".to_string();
     }
     let title = if plan.title.is_empty() { String::new() } else { format!(" \"{}\"", plan.title) };
     let mut out = format!("Plan{title}, {}:", plan.tally());
-    for step in &plan.steps {
-        out.push_str(&format!("\n{}. [{}] {}", step.id, step.state.word(), step.text));
+    for (n, step) in plan.steps.iter().enumerate() {
+        out.push_str(&format!("\n{}. {} [{}] {}", n + 1, id_word(step.id), step.state.word(), step.text));
         if let Some(note) = &step.note {
             out.push_str(&format!(" ({note})"));
         }
@@ -49,17 +50,20 @@ pub fn for_agent(plan: &WorkPlan) -> String {
 pub fn as_block(plan: &WorkPlan) -> String {
     let rows = plan.steps.iter().map(|s| {
         let note = s.note.as_ref().map(|n| format!(" | {n}")).unwrap_or_default();
-        format!("- [{}] {}. {}{note}\n", mark(s.state), s.id, s.text)
+        format!("- [{}] {} {}{note}\n", mark(s.state), id_word(s.id), s.text)
     });
     format!("{OPEN}\n{}{FENCE}", rows.collect::<String>())
 }
 
-/// `- [x] 3. text | why`, or `None` when the line is no such row.
+/// `- [x] s3 text | why`, or `None` when the line is no such row.
 fn row(line: &str) -> Option<PlanRow> {
     let rest = line.trim().strip_prefix(['-', '*', '+'])?.trim_start().strip_prefix('[')?;
     let (marked, rest) = rest.split_once(']')?;
     let state = state_of(marked)?;
-    let (id, text) = numbered(rest.trim());
+    let (id, text) = match rest.trim().split_once(' ') {
+        Some((word, text)) if id_of(word).is_some() => (id_of(word), text),
+        _ => (None, numbered(rest.trim()).1),
+    };
     let (text, note) = match text.rsplit_once(" | ") {
         Some((text, note)) if matches!(state, StepState::Failed | StepState::Skipped) => (text, Some(note.trim().to_string())),
         _ => (text, None),
@@ -218,12 +222,12 @@ mod tests {
         plan.give_to_worker(2, "w1-1");
         plan.change_by_person(&PersonChange::Edit { id: 1, text: "read all of it".into() }).unwrap();
         let text = for_agent(&plan);
-        assert_eq!(text, "Plan, 1 of 3 done, 1 failed:\n1. [done] read all of it (the user's words)\n2. [doing] move a | b (worker w1-1 is on it)\n3. [failed] test (no cargo)");
+        assert_eq!(text, "Plan, 1 of 3 done, 1 failed:\n1. s1 [done] read all of it (the user's words)\n2. s2 [doing] move a | b (worker w1-1 is on it)\n3. s3 [failed] test (no cargo)");
     }
 
     #[test]
     fn a_block_never_shows_while_it_streams() {
-        let answer = "Done.\n```rust\nlet x = 1;\n```\n`` ok\n```plan\n- [x] 1. one\n```\nBye";
+        let answer = "Done.\n```rust\nlet x = 1;\n```\n`` ok\n```plan\n- [x] s1 one\n```\nBye";
         let whole = take_block(answer);
         assert_eq!(whole.0, "Done.\n```rust\nlet x = 1;\n```\n`` ok\nBye");
         for size in 1..7 {
@@ -237,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_block_cut_off_says_nothing() {
-        let (shown, rows) = take_block("Hm\n```plan\n- [x] 1. one\n- [ ] 2. tw");
+        let (shown, rows) = take_block("Hm\n```plan\n- [x] s1 one\n- [ ] s2 tw");
         assert_eq!((shown.as_str(), rows.len()), ("Hm", 0));
     }
 

@@ -64,10 +64,21 @@ pub struct StepWorker {
     pub ended: bool,
 }
 
+/// A step's id as agents read and write it: `s4`. Not a bare number: the person counts the
+/// steps by their place in the list, and "drop step 2" must not name another one.
+pub fn id_word(id: u32) -> String {
+    format!("s{id}")
+}
+
+/// The id `word` names (`s4`), or `None`.
+pub fn id_of(word: &str) -> Option<u32> {
+    word.trim().strip_prefix(['s', 'S'])?.parse().ok()
+}
+
 /// One step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanStep {
-    /// Its number, never given to another step of the same plan.
+    /// Never given to another step of the same plan.
     pub id: u32,
     pub text: String,
     pub state: StepState,
