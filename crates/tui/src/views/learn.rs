@@ -117,7 +117,7 @@ pub fn help_search(query: &str, style: Style, width: usize) -> String {
 pub const TIPS: [&str; 9] = [
     "Type / to see every command; keep typing to narrow the list.",
     "Type @ then a few letters of a file name: the letters may be scattered (`@ctl` finds `controller.rs`).",
-    "Shift-Tab cycles the mode: ask, edit, plan, auto. Plan mode reads and thinks but changes nothing.",
+    "Shift-Tab cycles the mode: ask, plan, auto (/mode edit picks the fourth). Plan mode reads and thinks but changes nothing.",
     "/why explains why the router picked the last turn's model; /model pins one.",
     "/undo puts back the files the last turn changed; /diff shows them first.",
     "Esc stops a running turn and sends what you typed right after it.",

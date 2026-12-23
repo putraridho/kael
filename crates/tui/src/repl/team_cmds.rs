@@ -48,7 +48,7 @@ fn mode_picker(current: Mode, cap: Option<Profile>) -> pickers::Picker {
         .collect();
     pickers::Picker {
         title: "mode".into(),
-        right: "/mode · shift-tab cycles".into(),
+        right: "/mode · shift-tab: ask, plan, auto".into(),
         choices,
         enter: "use".into(),
         esc: "keep".into(),
@@ -124,6 +124,7 @@ impl Repl {
                 if applied != wanted {
                     self.warn(&format!("{wanted} is above this repo's limit ({applied}); using {applied}"));
                 }
+                self.mode_picked();
                 self.engine.set_mode(applied.mode());
                 self.remember_mode();
                 self.audit_event(audit_log::Event::Profile { name: applied.name().to_string() });
@@ -276,6 +277,7 @@ impl Repl {
     /// preference, and the mode that applies is returned.
     pub fn adopt_mode(&mut self, mode: Mode) -> Mode {
         let (held, readable) = self.held_to_limit(mode);
+        self.mode_picked();
         if held == Mode::Plan && self.engine.mode() != Mode::Plan {
             self.before_plan = Some(self.engine.mode());
         }
@@ -365,6 +367,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_conversation_leaves_the_reopened_ones_mode_unless_the_person_picked_it_meanwhile() {
+        use kael_approval::domain::mode::Mode;
+        for (picked, then) in [(false, Mode::Auto), (true, Mode::Ask)] {
+            let mut r = rig(&format!("chatmode-{picked}"), ANSWER);
+            r.repl.engine.set_mode(Mode::Ask);
+            r.repl.mode_before_chat = Some(Mode::Auto);
+            let (before, mut copy) = (r.repl.before(), r.repl.beside());
+            if picked {
+                copy.adopt_mode(Mode::Ask);
+            }
+            r.repl.take_in(&before, copy);
+            run(&mut r, "/new").await;
+            assert_eq!(r.repl.engine.mode(), then, "picked during a turn: {picked}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_mode_picked_by_key_is_held_to_the_team_limit() {
         let mut r = rig("keymode", ANSWER);
         std::fs::create_dir_all(r.dir.join(".jev")).unwrap();
@@ -432,10 +451,10 @@ mod tests {
         use kael_approval::domain::profile::Profile;
         let text = super::mode_sheet(Mode::Edit, Some(Profile::Standard), 72, &plain());
         let expected = "\
-━━ MODE ─────────────────────────────────────── /mode · shift-tab cycles
+━━ MODE ───────────────────────────── /mode · shift-tab: ask, plan, auto
 
   ask   asks before every edit and command
-▸ edit  accepts edits, asks before commands
+▸ edit  changes files freely, asks before some commands
   plan  plans only, changes nothing
   auto  above this repo's limit
 
@@ -456,7 +475,7 @@ mod tests {
 MOST TO LEAST RESTRICTIVE
   locked    reads and plans, changes nothing
 ▸ careful   asks before every edit and command
-  standard  accepts edits, asks before commands
+  standard  changes files freely, asks before some commands
   trusted   accepts everything without asking
 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
 A profile sets the mode; .kael/team.json can cap it.
@@ -469,7 +488,7 @@ A profile sets the mode; .kael/team.json can cap it.
 ━━ TEAM ──────────────────────────────────── .kael/team.json
 
 MAX PROFILE ────────────────────────────────────────────────
-standard · accepts edits, asks before commands
+standard · changes files freely, asks before some commands
 
 ROUTING ────────────────────────────────────────────────── 1
 prompts containing \"docs\" go to codex";

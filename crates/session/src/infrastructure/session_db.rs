@@ -632,7 +632,7 @@ mod tests {
             ok: true,
             shown: Default::default(),
         });
-        SavedSession { project: project.into(), saved_ms: at, sessions, current: None }
+        SavedSession { project: project.into(), saved_ms: at, sessions, current: None, mode: None }
     }
 
     #[test]

@@ -46,16 +46,17 @@ use super::*;
     }
 
     #[test]
-    fn ask_and_plan_mode_run_read_only_and_only_plan_mode_never_asks() {
+    fn only_plan_mode_runs_read_only_and_never_asks_and_ask_mode_asks_about_everything() {
         use kael_approval::domain::mode::Mode;
         let b = backend();
         let sandbox = |mode| b.sandbox_for(&TurnRequest { mode, ..req(None) }).to_string();
-        assert_eq!(sandbox(Mode::Ask), "read-only", "every edit asks first");
+        assert_eq!(sandbox(Mode::Ask), "workspace-write", "what the person allows can run");
         assert_eq!(sandbox(Mode::Plan), "read-only");
         assert_eq!(sandbox(Mode::Edit), "workspace-write");
         assert_eq!(sandbox(Mode::Auto), "workspace-write");
         assert_eq!(super::super::command::approval_policy(Mode::Plan), "never");
-        for mode in [Mode::Ask, Mode::Edit, Mode::Auto] {
+        assert_eq!(super::super::command::approval_policy(Mode::Ask), "untrusted");
+        for mode in [Mode::Edit, Mode::Auto] {
             assert_eq!(super::super::command::approval_policy(mode), "on-request", "{mode}");
         }
     }
@@ -150,9 +151,7 @@ use super::*;
         for session in [None, Some("thread")] {
             assert!(!has(&backend(), &req(session)), "off by default");
             assert!(has(&on, &req(session)), "new and resumed turns");
-            for mode in [Mode::Plan, Mode::Ask] {
-                assert!(!has(&on, &TurnRequest { mode, ..req(session) }), "{mode} mode is read-only and stays closed");
-            }
+            assert!(!has(&on, &TurnRequest { mode: Mode::Plan, ..req(session) }), "plan mode is read-only and stays closed");
         }
         assert!(!has(&CodexBackend::new("codex", "read-only").with_network(true), &req(None)), "a read-only sandbox stays closed");
     }

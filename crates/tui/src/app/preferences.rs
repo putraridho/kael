@@ -126,10 +126,23 @@ pub struct Saved {
     pub verify: Option<VerifyMode>,
 }
 
+/// What a session at the terminal leaves in the state folder (a one-shot run leaves neither).
+const USED: [&str; 2] = ["history", crate::views::status_facts::startup::FIRST_RUN_MARKER];
+
+/// The mode of the first session on this machine: ask, kept like a picked one. A person who used
+/// Kael before and never picked a mode stays in the one they have been in, edit.
+fn first_mode(state_dir: &Path) -> Option<Mode> {
+    if USED.iter().any(|file| state_dir.join(file).exists()) {
+        return None;
+    }
+    let _ = kael_approval::application::mode_store::save(&kael_shared::infrastructure::system_host::SystemHost, state_dir, Mode::Ask);
+    Some(Mode::Ask)
+}
+
 impl Saved {
     pub fn load(state_dir: &Path) -> Self {
         Self {
-            mode: mode_store::load_saved(state_dir),
+            mode: mode_store::load_saved(state_dir).or_else(|| first_mode(state_dir)),
             orchestrate: load_flag(state_dir, Flag::Orchestrate),
             routing: load_flag(state_dir, Flag::Routing),
             thinking: load_flag(state_dir, Flag::Thinking),
@@ -229,8 +242,24 @@ mod tests {
     }
 
     #[test]
+    fn a_new_person_starts_in_ask_and_someone_who_used_kael_before_stays_where_they_were() {
+        for used in USED {
+            let d = dir(&format!("used-{}", used.trim_start_matches('.')));
+            std::fs::write(d.join(used), "").unwrap();
+            assert_eq!(Saved::load(&d).mode, None, "{used}");
+        }
+        let new = dir("new-person");
+        assert_eq!(Saved::load(&new).mode, Some(Mode::Ask));
+        std::fs::write(new.join("history"), "hi").unwrap();
+        assert_eq!(Saved::load(&new).mode, Some(Mode::Ask), "their second session too");
+        kael_approval::application::mode_store::save(&kael_shared::infrastructure::system_host::SystemHost, &new, Mode::Auto).unwrap();
+        assert_eq!(Saved::load(&new).mode, Some(Mode::Auto));
+    }
+
+    #[test]
     fn everything_the_last_session_left_is_read_together() {
         let d = dir("saved");
+        std::fs::write(d.join("history"), "").unwrap();
         assert_eq!(Saved::load(&d), Saved::default());
         kael_approval::application::mode_store::save(&kael_shared::infrastructure::system_host::SystemHost, &d, Mode::Plan).unwrap();
         save_flag(&d, Flag::Orchestrate, false).unwrap();

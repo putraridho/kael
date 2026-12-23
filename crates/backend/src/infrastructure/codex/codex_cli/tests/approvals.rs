@@ -62,6 +62,24 @@ fn a_command_approval_is_judged_as_bash_without_the_shell_wrapper() {
 }
 
 #[test]
+fn a_command_says_when_it_is_asked_about_again_and_where_it_runs() {
+    let b = backend();
+    open_thread(&b, &req(None));
+    let shown = |params: Value| {
+        let events = ask(&b, json!(1), "item/commandExecution/requestApproval", params);
+        let req = permission(&events);
+        let field = |name| req.input.str_field(name).map(String::from);
+        (field("folder"), field("asked again").is_some(), req.blocked_path.clone())
+    };
+    assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": "/tmp/proj"})), (None, false, None));
+    assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": "/tmp/proj", "approvalId": "sandbox-retry:1ab6"})), (None, true, None));
+    assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": "/tmp/proj/sub"})), (Some("/tmp/proj/sub".into()), false, None));
+    for outside in ["/tmp/other", "/tmp/proj/../other"] {
+        assert_eq!(shown(json!({"itemId": "c1", "command": "ls", "cwd": outside})), (Some(outside.into()), false, Some(outside.into())));
+    }
+}
+
+#[test]
 fn a_patch_approval_names_the_file_from_its_item_and_the_root_it_wants() {
     let b = backend();
     open_thread(&b, &req(None));

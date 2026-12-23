@@ -18,6 +18,9 @@ pub struct SavedSession {
     pub sessions: Sessions,
     /// The model the last turn ran on.
     pub current: Option<(ProviderId, String)>,
+    /// The mode the conversation was left in; `None` when it was saved before modes were, or by
+    /// something that has none of its own.
+    pub mode: Option<kael_backend::Mode>,
 }
 
 /// What the UI shows to offer resuming.

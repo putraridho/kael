@@ -358,8 +358,8 @@ ENVIRONMENT (each may also be a KEY=VALUE line in ~/.kael.env):
 Every setting, with its default:
   https://github.com/putraridho/kael/blob/main/docs/configuration.md
 
-In the default edit mode, file edits are applied without asking (commands still ask), so
-use it inside a git repo; /undo puts back what the last turn changed.";
+A first session asks before every edit and command; /mode or Shift-Tab changes that and is kept.
+Use Kael inside a git repo: /undo puts back what the last turn changed.";
 
 #[cfg(test)]
 mod tests {

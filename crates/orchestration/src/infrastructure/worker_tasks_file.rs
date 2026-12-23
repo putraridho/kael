@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use crate::application::ports::Liveness;
 use crate::domain::open_tasks::OpenTasks;
 use crate::domain::worker::Owner;
-use crate::infrastructure::worker_file::{conversation_file_name, Store};
+use crate::domain::leave::conversation_file_name;
+use crate::infrastructure::worker_file::Store;
 
 fn file(workers: &Path, conversation: &str, ext: &str) -> PathBuf {
     workers.join("tasks").join(format!("{}.{ext}", conversation_file_name(conversation)))

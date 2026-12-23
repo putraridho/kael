@@ -10,6 +10,7 @@ use kael_approval::application::extension_hooks::Hooks;
 use kael_approval::domain::mode::{Mode, SharedMode};
 use kael_approval::domain::always_plan;
 use kael_approval::domain::permission_request;
+use kael_approval::domain::read_command::{reads, Reads};
 use kael_approval::domain::plan_mode::{self, InPlan};
 use kael_approval::domain::project_rename;
 use kael_approval::domain::permission_rule;
@@ -46,6 +47,13 @@ pub(super) struct EngineApprover<'a> {
     pub(super) places: Places,
     /// Where Claude Code writes a plan before it shows it: the one thing Plan mode lets it write.
     pub(super) plans: Option<std::path::PathBuf>,
+    /// Whether no worker's changes merge without a yes, so that collecting their results is only
+    /// reading them.
+    pub(super) workers_wait: &'a (dyn Fn() -> bool + Sync),
+    /// Whether the CLI asks before a command that only reads as well (Codex in ask mode), which
+    /// needs no card. Where it does not, a question about one is there because its own settings
+    /// ask for it.
+    pub(super) asks_about_reads: bool,
     /// The plan beside the chat: its own tool is never asked about, and a plan Claude hands over
     /// goes there instead of on a question.
     pub(super) plan: Option<&'a PlanWatch>,
@@ -56,6 +64,12 @@ pub(super) struct EngineApprover<'a> {
     /// do is what they asked for, and another model would be refused the same.
     pub(super) said_no: std::sync::atomic::AtomicBool,
 }
+
+/// Kael's own tool that puts a worker's changes in the person's files.
+pub const MERGES_WORK: &str = "mcp__kael__merge";
+
+/// Kael's own tools for a planner that change nothing while [`EngineApprover::workers_wait`].
+const LOOKS_AT_WORKERS: [&str; 3] = ["mcp__kael__list_models", "mcp__kael__wait", "mcp__kael__show_diff"];
 
 /// How often an open question looks whether the person picked auto meanwhile.
 const MODE_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
@@ -104,6 +118,13 @@ impl EngineApprover<'_> {
                     return Decision::Deny { reason: plan_mode::REFUSED.to_string() };
                 }
             }
+        }
+        let command = req.input.str_field("command").filter(|_| req.tool == "Bash" && req.blocked_path.is_none());
+        if self.asks_about_reads && command.is_some_and(|c| reads(c, &places.project) == Reads::Here) {
+            return Decision::Allow;
+        }
+        if self.mode.get() == Mode::Ask && LOOKS_AT_WORKERS.contains(&req.tool.as_str()) && (self.workers_wait)() {
+            return Decision::Allow;
         }
         if self.rules.remembered(&req.tool, &req.input, req.blocked_path.as_deref(), places).is_some() {
             lock_ui(self.ui).event(&Event::Hint(permission_request::remembered_allowed(&req.summary)));

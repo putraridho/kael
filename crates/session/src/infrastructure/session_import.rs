@@ -112,5 +112,5 @@ pub fn to_saved(turns: Vec<TurnRecord>, project: &Path, saved_ms: u64) -> SavedS
     for turn in turns {
         sessions.push_unseen(turn);
     }
-    SavedSession { project: session_file::project_key(project), saved_ms, sessions, current: None }
+    SavedSession { project: session_file::project_key(project), saved_ms, sessions, current: None, mode: None }
 }

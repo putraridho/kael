@@ -186,6 +186,7 @@ pub fn allow_rule(tool: &str, input: &ToolInput, blocked_path: Option<&str>, pla
 pub fn rules_for(tool: &str, input: &ToolInput, blocked_path: Option<&str>, places: &Places) -> Result<Vec<String>, Refusal> {
     match tool {
         "Bash" => bash_rules(input.str_field("command").ok_or(Refusal::NoRule)?),
+        "mcp__kael__merge" => Err(Refusal::EachMerge),
         _ => rule_for(tool, input, blocked_path, places).map(|rule| vec![rule]),
     }
 }
