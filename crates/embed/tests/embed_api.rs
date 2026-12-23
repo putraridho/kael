@@ -112,7 +112,7 @@ fn the_desktop_live_session_exports_keep_their_signatures() {
 
 #[test]
 fn the_desktop_team_prefs_and_canned_exports_keep_their_signatures() {
-    use kael_embed::{canned, prefs, team};
+    use kael_embed::{canned, plan, prefs, team};
     use std::path::Path;
     let _: fn(&Path, &Path, &str, u64) -> team::Team = team::conversation_team;
     let _ = |t: team::Team| -> (Vec<team::TeamWorker>, Vec<team::TeamAttempt>) { (t.open, t.attempts) };
@@ -138,6 +138,16 @@ fn the_desktop_team_prefs_and_canned_exports_keep_their_signatures() {
     let _: fn(&str) -> String = canned::compact_note;
     let _: fn(&Path) -> Option<String> = canned::current_branch;
     let _: fn() = kael_embed::serve_question_tool_if_asked;
+    let _: fn() = plan::serve_if_asked;
+    let _: &str = plan::BUILD;
+    let _: fn(&kael_embed::Engine) -> Option<std::sync::Arc<dyn plan::PlanStore>> = kael_embed::Engine::plan_store;
+    let _: fn(&plan::WorkPlan, Option<&plan::WorkPlan>) -> plan::PlanDiff = plan::WorkPlan::changes_since;
+    let _: fn(&mut plan::WorkPlan, &plan::PersonChange) -> Result<(), String> = plan::WorkPlan::change_by_person;
+    let _ = |n: plan::PlanNews<'_>| matches!(n, plan::PlanNews::Begins(_) | plan::PlanNews::Is(_));
+    let _ = |s: plan::PlanStep| {
+        let plan::PlanStep { id, text, state, note, worker, text_by_person: _, state_by_person: _ } = s;
+        let _: (u32, String, plan::StepState, Option<String>, Option<plan::StepWorker>) = (id, text, state, note, worker);
+    };
     let _: fn(&mut kael_embed::Engine) -> Option<Vec<kael_embed::SavedTurn>> = kael_embed::follow_session;
     let _: fn(kael_embed::ProviderId, &str) -> Option<u64> = kael_embed::model_context_window;
     let _: fn(&str) -> Option<String> = kael_embed::clean_tag;

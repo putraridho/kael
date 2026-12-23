@@ -25,6 +25,7 @@ mod motion;
 mod page;
 mod palette;
 mod panel;
+mod plan_panel;
 mod prose;
 mod reading;
 mod reasoning;
@@ -116,6 +117,7 @@ fn main() {
     let started = std::time::Instant::now();
     // An agent may start this program as its question tool's server; that run ends here.
     turnout_core::infrastructure::engine::serve_question_tool_if_asked();
+    turnout_core::infrastructure::engine::serve_plan_tool_if_asked();
     if std::env::args().nth(1).as_deref() == Some("--check-text") {
         text_check::run_and_exit();
     }

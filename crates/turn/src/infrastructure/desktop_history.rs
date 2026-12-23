@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use kael_session::infrastructure::session_db::{Cursor, Summary};
 use kael_session::application::session_library::marks::{self, Mark};
 use kael_session::domain::session_meta::clean_tag;
+use kael_session::domain::work_plan::WorkPlan;
 use kael_session::infrastructure::session_file::{self, DbSessions};
 use kael_shared::infrastructure::jsonl_log as log;
 use kael_shared::ProviderId;
@@ -245,6 +246,8 @@ pub struct NewestTurns {
     pub started_ms: u64,
     /// The turns before those, still to be read; `None` when `conversation` has them all.
     pub older: Option<OlderTurns>,
+    /// The plan beside the conversation, when it has one with a step.
+    pub plan: Option<WorkPlan>,
 }
 
 /// The older turns of a saved session, as they were when its newest ones were read.
@@ -279,7 +282,10 @@ pub fn newest_turns(key: &Path, reach: Reach) -> Option<NewestTurns> {
         None => read.saved.sessions.turns(),
     };
     let saved = read.saved;
+    let conversation = saved.sessions.carries_on().or_else(|| key.file_stem()?.to_str());
+    let plan = conversation.and_then(|c| super::plan_tool::saved_plan(&state()?, c));
     Some(NewestTurns {
+        plan,
         conversation: SavedConversation {
             title: if read.older.is_some() { text.title } else { saved.sessions.title().unwrap_or_default() },
             project: PathBuf::from(&saved.project),

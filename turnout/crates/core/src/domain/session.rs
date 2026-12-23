@@ -3,6 +3,7 @@
 
 use super::asks::{Approval, Questions};
 use super::elsewhere::{Elsewhere, Place};
+use super::plan::Plan;
 use super::transcript::{Turn, TurnEnd, TurnEvent};
 use super::turns::{Older, Turns};
 
@@ -165,6 +166,45 @@ pub struct Conversation {
     /// How many turns the store's log had, its notes among them: an engine that opens the
     /// session tells only of the ones after.
     pub logged: usize,
+    /// The plan beside it.
+    pub plan: Plan,
+}
+
+/// A mode the person only passed on the way to another one stood shorter than this.
+const MODE_STANDS_MS: u64 = 2_000;
+
+/// The modes a chat stood in: the build of a plan goes back to the one before Plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modes {
+    now: Option<(Mode, u64)>,
+    before_plan: Option<Mode>,
+}
+
+impl Modes {
+    /// Notes the mode that shows at `now_ms`.
+    pub fn note(&mut self, mode: Mode, now_ms: u64) {
+        match self.now {
+            Some((shown, _)) if shown == mode => return,
+            Some((shown, since))
+                if shown != Mode::Plan && now_ms.saturating_sub(since) >= MODE_STANDS_MS =>
+            {
+                self.before_plan = Some(shown);
+            }
+            // The mode the chat starts in is one the person stood in.
+            None if mode != Mode::Plan => self.before_plan = Some(mode),
+            _ => {}
+        }
+        self.now = Some((mode, now_ms));
+    }
+
+    /// The mode a build started in `mode` runs in: never Plan, which changes nothing. When no
+    /// other is known, the one that asks first.
+    pub fn to_build(&self, mode: Mode) -> Mode {
+        match mode {
+            Mode::Plan => self.before_plan.unwrap_or_default(),
+            other => other,
+        }
+    }
 }
 
 /// What a chat is called until its first message names it.
@@ -205,6 +245,10 @@ impl QueuedMessage {
 pub struct Session {
     /// The workers the running or last turn's planner started.
     pub workers: Vec<crate::domain::team::Worker>,
+    /// The plan beside the chat.
+    pub plan: Plan,
+    /// The modes the person stood in, for the way back from Plan.
+    pub modes: Modes,
     /// The engine's key, once saved.
     pub key: Option<String>,
     /// The folder.
@@ -347,6 +391,7 @@ impl Session {
             context_estimated: reported.is_none() && saved.context.is_some(),
             turns: saved.turns,
             started_ms: saved.started_ms,
+            plan: saved.plan,
             ..Self::new("")
         }
     }
@@ -553,6 +598,21 @@ pub fn title_from(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_goes_back_to_the_mode_the_person_stood_in_before_plan() {
+        let mut modes = Modes::default();
+        assert_eq!(modes.to_build(Mode::Plan), Mode::Ask, "nothing known");
+        assert_eq!(modes.to_build(Mode::Auto), Mode::Auto, "another mode stays");
+        modes.note(Mode::Ask, 1_000);
+        modes.note(Mode::Auto, 9_000);
+        modes.note(Mode::Plan, 9_500);
+        assert_eq!(modes.to_build(Mode::Plan), Mode::Ask, "Auto was only passed on the way");
+        let mut modes = Modes::default();
+        modes.note(Mode::Edit, 1_000);
+        modes.note(Mode::Plan, 1_500);
+        assert_eq!(modes.to_build(Mode::Plan), Mode::Edit, "the mode it started in");
+    }
 
     fn reopened(turns: Vec<Turn>, context: Option<(u64, u64)>) -> Session {
         let saved = Conversation {

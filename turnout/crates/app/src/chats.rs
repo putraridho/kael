@@ -59,6 +59,9 @@ pub(crate) struct Chat {
     session: Session,
     attachments: Vec<String>,
     workers_open: bool,
+    plan_folded: crate::plan_panel::Folded,
+    plan_scroll: ScrollHandle,
+    plan_seen: Option<u32>,
     open_steps: HashSet<usize>,
     flipped_reasoning: HashSet<usize>,
     open_outputs: HashSet<(usize, usize)>,
@@ -100,6 +103,9 @@ impl Chat {
             session,
             attachments: Vec::new(),
             workers_open: true,
+            plan_folded: Default::default(),
+            plan_scroll: ScrollHandle::new(),
+            plan_seen: None,
             open_steps: HashSet::new(),
             flipped_reasoning: HashSet::new(),
             open_outputs: HashSet::new(),
@@ -241,7 +247,7 @@ macro_rules! swap_fields {
 impl Workspace {
     fn swap(&mut self, chat: &mut Chat) {
         swap_fields!(self, chat;
-            host session attachments workers_open open_steps flipped_reasoning open_outputs
+            host session attachments workers_open plan_folded plan_scroll plan_seen open_steps flipped_reasoning open_outputs
             open_switches picks page reached card_scroll diffs diff_open diff_target answers open_pictures
             room wants_start wants_export new_from notice scroll changes_scroll follow moving selection
             watched reveal);
@@ -575,6 +581,7 @@ impl Workspace {
     fn go_to(&mut self, mut chat: Chat, cx: &mut Context<Self>) -> Chat {
         // A title being changed belongs to the chat being left.
         self.keep_title(cx);
+        self.keep_step(true, cx);
         let top = self.scroll.at_top().filter(|_| !self.follow.following());
         let left = Left {
             spot: top.map(|(key, above)| Spot {
@@ -812,6 +819,8 @@ impl Workspace {
     /// The window is closing: stops every running turn, and gives them a moment to end what
     /// they started and note that they were stopped.
     pub(crate) fn stop_all(&mut self, cx: &mut Context<Self>) -> impl std::future::Future<Output = ()> {
+        let wrote = self.plan_edit.is_some();
+        self.keep_step(true, cx);
         let running: Vec<&dyn EnginePort> = self
             .chats
             .behind
@@ -823,7 +832,7 @@ impl Workspace {
         for host in &running {
             host.send(Command::Stop);
         }
-        let stops = !running.is_empty();
+        let stops = !running.is_empty() || wrote;
         self.finish_writes(cx);
         self.finish_choices(cx);
         let wait = stops.then(|| {
