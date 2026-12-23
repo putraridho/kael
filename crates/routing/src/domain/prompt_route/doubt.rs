@@ -43,6 +43,7 @@ pub(super) fn weigh(words: &[&str], at: usize) -> Said {
     let job = words[..at].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
     let job = words[job..at].iter().find(|w| !LEADS.contains(w)).is_some_and(|verb| VERBS.contains(verb) || JOB_VERBS.contains(verb));
     match refusal(before, job) {
+        _ if wants_more(&words[at + 1..to]) => Said::Open,
         Said::Meant | Said::Open if too_much(&words[at + 1..to]) => Said::Refused,
         Said::Meant if instead_of_another(&words[at + 1..to]) || put_off(words, before, at, to) || depends_on_the_job(words, from, at, to) || taken_back(words, before, to) || only_told(before) => Said::Open,
         said => said,
@@ -73,10 +74,18 @@ fn refusal(before: &[&str], of_a_job: bool) -> Said {
     if before[no] == "never" && no > 0 && ["i", "we", "you"].contains(&before[no - 1]) {
         return Said::Open;
     }
+    if ["didn't", "doesn't", "isn't"].contains(&before[no]) || before.iter().any(|w| ["says", "said"].contains(w)) {
+        return if of_a_job { Said::Meant } else { Said::Open };
+    }
     if no <= first || SPEAKERS.contains(&before[no - 1]) {
         return Said::Refused;
     }
     if of_a_job { Said::Meant } else { Said::Open }
+}
+
+/// "You don't grill this enough" asks for more of it.
+pub(super) fn wants_more(rest: &[&str]) -> bool {
+    rest.iter().take_while(|w| **w != ",").last() == Some(&"enough") && !rest.iter().any(|w| ["is", "are"].contains(w))
 }
 
 /// The verdict said of it: "using a swarm for this is overkill", "a swarm would be a waste". In
