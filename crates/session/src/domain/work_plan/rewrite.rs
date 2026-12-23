@@ -16,6 +16,33 @@ pub struct PlanRow {
     pub note: Option<String>,
 }
 
+/// What an agent knows of a plan it writes whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// The steps it was shown by id.
+    ids: Vec<u32>,
+    /// The words it read or wrote for a step. The person may have changed them since.
+    words: Vec<(u32, String)>,
+}
+
+impl Shown {
+    pub fn of(plan: &WorkPlan) -> Self {
+        Self { ids: plan.steps.iter().map(|s| s.id).collect(), words: plan.steps.iter().map(|s| (s.id, plain(&s.text))).collect() }
+    }
+
+    /// `words`, as [`plain`] has them, are what the agent calls step `id`.
+    fn calls(&self, id: u32, words: &str) -> bool {
+        self.words.iter().any(|(known, said)| *known == id && said == words)
+    }
+
+    fn wrote(&mut self, id: u32, text: &str) {
+        let words = plain(text);
+        if !self.calls(id, &words) {
+            self.words.push((id, words));
+        }
+    }
+}
+
 impl WorkPlan {
     /// Make the plan say what `rows` say. A row is the step it numbers, else the one with the
     /// same words, else a new one; a step no row names is gone. What the person did by hand, a
@@ -23,17 +50,18 @@ impl WorkPlan {
     /// step with the plan are another plan, which keeps only what the person did by hand, what a
     /// worker has and what failed.
     pub fn rewrite(&mut self, rows: &[PlanRow]) {
-        self.rewrite_as_shown(rows, &(1..=self.last_id()).collect::<Vec<_>>());
+        self.rewrite_as_shown(rows, &mut Shown { ids: (1..=self.last_id()).collect(), words: Vec::new() });
     }
 
-    /// The same by an agent that was shown the steps `shown`: it can only mean one of those.
-    pub fn rewrite_as_shown(&mut self, rows: &[PlanRow], shown: &[u32]) {
-        let rows = self.rows_of_now(rows, shown);
+    /// The same by an agent that knows `shown` of the plan: an id can only mean a step it was
+    /// shown, and a step the person reworded or took out is still the one it knew.
+    pub fn rewrite_as_shown(&mut self, rows: &[PlanRow], shown: &mut Shown) {
+        let rows = self.rows_of_now(rows, &shown.ids);
         if rows.is_empty() {
             return;
         }
         let kept = |s: &PlanStep| s.text_by_person || s.state_by_person || s.held_by().is_some();
-        let matched = self.steps_of(&rows);
+        let matched = self.steps_of(&rows, shown);
         if matched.iter().all(Option::is_none) {
             let stay = |s: &PlanStep| kept(s) || s.state == StepState::Failed;
             let (steps, dropped) = (self.steps.iter().filter(|s| stay(s)).cloned().collect(), std::mem::take(&mut self.dropped));
@@ -45,11 +73,13 @@ impl WorkPlan {
             match id.and_then(|id| self.step(id).cloned()) {
                 Some(step) => {
                     let just_set = self.just_set(step.id);
+                    shown.wrote(step.id, &row.text);
                     steps.push(told_by(step, row, just_set));
                 }
-                None if self.dropped.iter().any(|d| plain(&d.text) == plain(&row.text)) => {}
+                None if self.dropped.iter().any(|d| plain(&d.text) == plain(&row.text) || shown.calls(d.id, &plain(&row.text))) => {}
                 None => {
                     let id = self.give_id();
+                    shown.wrote(id, &row.text);
                     steps.push(PlanStep { id, text: row.text.clone(), state: row.state, note: note_of(row), ..PlanStep::default() });
                 }
             }
@@ -99,13 +129,17 @@ impl WorkPlan {
     }
 
     /// The step each row is, each step once.
-    fn steps_of(&self, rows: &[PlanRow]) -> Vec<Option<u32>> {
+    fn steps_of(&self, rows: &[PlanRow], shown: &Shown) -> Vec<Option<u32>> {
         let mut free: Vec<&PlanStep> = self.steps.iter().collect();
         let mut take = |is: &dyn Fn(&PlanStep) -> bool| free.iter().position(|s| is(s)).map(|at| free.remove(at).id);
         let mut found: Vec<Option<u32>> = rows.iter().map(|r| r.id.and_then(|id| take(&|s| s.id == id))).collect();
         for (row, id) in rows.iter().zip(&mut found).filter(|(_, id)| id.is_none()) {
             let same = plain(&row.text);
             *id = take(&|s| plain(&s.text) == same);
+        }
+        for (row, id) in rows.iter().zip(&mut found).filter(|(_, id)| id.is_none()) {
+            let same = plain(&row.text);
+            *id = take(&|s| s.text_by_person && shown.calls(s.id, &same));
         }
         found
     }

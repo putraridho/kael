@@ -91,7 +91,12 @@ fn row(line: &str) -> Option<PlanRow> {
     let whole = rest.trim();
     let (word, text) = whole.split_once(' ').unwrap_or((whole, ""));
     let id = Some(word.trim_matches(|c| ":.*()[]`".contains(c))).filter(|w| w.starts_with('s')).and_then(id_of);
-    let text = if id.is_some() { text.trim_start().trim_start_matches(['-', '\u{2013}', '\u{2014}']) } else { whole };
+    let dashed = |text: &str| text.starts_with(['-', '\u{2013}', '\u{2014}']) && text.chars().nth(1) == Some(' ');
+    let text = match text.trim_start() {
+        _ if id.is_none() => whole,
+        text if dashed(text) => text.split_once(' ').map_or("", |(_, rest)| rest),
+        text => text,
+    };
     Some(PlanRow { id, text: text.trim().to_string(), whole: whole.to_string(), state, note })
 }
 
@@ -220,7 +225,8 @@ fn may_open(held: &str) -> bool {
 fn is_aside(heading: &str) -> bool {
     const ABOUT: [&str; 9] = ["risks", "questions", "alternatives", "assumptions", "non-goals", "limitations", "notes", "scope", "why"];
     let words: Vec<String> = heading.trim_start_matches('#').split_whitespace().map(str::to_lowercase).collect();
-    heading.starts_with("##") && words.len() <= 3 && words.iter().any(|w| ABOUT.contains(&w.trim_matches(|c: char| !c.is_alphanumeric())))
+    let about = |w: &String| ABOUT.contains(&w.trim_matches(|c: char| !c.is_alphanumeric()));
+    heading.starts_with("##") && (words.first().is_some_and(about) || words.len() <= 3 && words.iter().any(about))
 }
 
 /// The steps of a plan written as a document, and the document without them: its longest list
@@ -343,6 +349,7 @@ mod tests {
         for spelt in ["**s2** two", "s2. two", "(s2) two", "[s2] two", "`s2` two", "s2 - two"] {
             assert_eq!(ids(spelt), Some((Some(2), "two".into())), "{spelt}");
         }
+        assert_eq!(ids("s2 --dry-run prints the files"), Some((Some(2), "--dry-run prints the files".into())));
         assert_eq!(ids("S3 bucket"), Some((None, "S3 bucket".into())));
         let mut plan = plan();
         plan.rewrite(&take_block("```plan\n- [x] s1\n- [x] s2: move it\n- [ ] s9 storage class\n- [!] s3 test | no cargo\n```").1);
@@ -354,6 +361,7 @@ mod tests {
         let document = "## Steps\n1. one\n2. two\n## Risks\n1. a\n2. b\n3. c\n";
         assert_eq!(steps_in(document).1.len(), 2);
         assert_eq!(steps_in("## Open questions\n1. a?\n2. b?").1, []);
+        assert_eq!(steps_in("## Steps\n1. one\n2. two\n## Risks and open questions\n1. a?\n2. b?\n3. c?").1[0].text, "one");
         for steps in ["# Add notes to the export", "# Fix the question dialog", "## Annotate what a note says", "```\n# note: slow\n```"] {
             assert_eq!(steps_in(&format!("{steps}\n1. one\n2. two")).1.len(), 2, "{steps}");
         }

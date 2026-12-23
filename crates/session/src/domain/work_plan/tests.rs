@@ -377,6 +377,35 @@ fn an_id_the_agent_was_not_shown_is_a_word() {
     let s3 = PlanRow { id: Some(3), whole: "s3 sync the assets".into(), ..row("sync the assets", StepState::Todo) };
     let mut p = plan(&["one", "two", "three"]);
     p.change_by_person(&PersonChange::Clear).unwrap();
-    p.rewrite_as_shown(&[s3], &[]);
+    p.rewrite_as_shown(&[s3], &mut Shown::default());
     assert_eq!(texts(&p), ["s3 sync the assets"]);
+}
+
+#[test]
+fn a_list_in_the_old_words_means_the_step_the_person_reworded_or_took_out() {
+    let mut p = plan(&["one", "two", "three"]);
+    let mut shown = Shown::of(&p);
+    p.change_by_person(&PersonChange::Edit { id: 1, text: "uno".into() }).unwrap();
+    p.change_by_person(&PersonChange::Edit { id: 2, text: "dos".into() }).unwrap();
+    p.change_by_person(&PersonChange::Remove(2)).unwrap();
+    let list = [row("one", StepState::Done), row("two", StepState::Todo), row("four", StepState::Todo)];
+    p.rewrite_as_shown(&list, &mut shown);
+    assert_eq!((texts(&p), p.steps[0].state), (vec!["uno", "four"], StepState::Done));
+    p.change_by_person(&PersonChange::Edit { id: 4, text: "cuatro".into() }).unwrap();
+    p.rewrite_as_shown(&list, &mut shown);
+    assert_eq!(texts(&p), ["uno", "cuatro"], "also one it wrote itself");
+}
+
+#[test]
+fn merged_work_ticks_a_step_ticked_and_unticked_by_hand() {
+    let mut p = plan(&["one", "two"]);
+    p.give_to_worker(1, "w1-1");
+    p.give_to_worker(2, "w1-2");
+    for state in [StepState::Done, StepState::Todo] {
+        p.change_by_person(&PersonChange::Set { id: 1, state }).unwrap();
+    }
+    p.change_by_person(&PersonChange::Set { id: 2, state: StepState::Skipped }).unwrap();
+    p.worker_ended("w1-1", StepState::Done, None);
+    p.worker_ended("w1-2", StepState::Done, None);
+    assert_eq!((p.steps[0].state, p.steps[1].state), (StepState::Done, StepState::Skipped));
 }
