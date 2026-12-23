@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kael_backend::Mode;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::domain::saved_session::SavedSession;
@@ -325,6 +326,19 @@ pub fn get(conn: &Connection, key: &Path) -> std::io::Result<Option<Row>> {
         .optional()
         .map_err(io)?;
     Ok(found.and_then(|(k, b, r)| row_of(k, b, r)))
+}
+
+/// Keeps `mode` as the one the session stored under `key` was left in. The revision stays, so a
+/// turn that runs in it somewhere else still saves here and not in a second session.
+pub fn leave_in(conn: &mut Connection, key: &Path, mode: Mode) -> std::io::Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
+    let Some(mut row) = get(&tx, key)? else { return Ok(false) };
+    if row.saved.mode != Some(mode) {
+        row.saved.mode = Some(mode);
+        insert(&tx, key, &row.saved, row.rev)?;
+    }
+    tx.commit().map_err(io)?;
+    Ok(true)
 }
 
 /// Whether a session is stored under `key`.
@@ -683,6 +697,20 @@ mod tests {
 
         assert_eq!(delete_many(&mut db, &keys).unwrap(), 2, "the missing one is not counted");
         assert_eq!((count(&db, "sessions"), count(&db, "sessions_text"), count(&db, "marks")), (0, 0, 0));
+    }
+
+    #[test]
+    fn the_mode_a_session_was_left_in_is_kept_and_a_turn_from_elsewhere_still_lands_in_it() {
+        let dir = temp("leave-in");
+        let mut db = open(&dir).unwrap();
+        let key = dir.join("sessions/a/1-1.json");
+        save(&mut db, &key, &saved("/p", "fix the parser", "done", 5), None, |_| unreachable!()).unwrap();
+        assert!(leave_in(&mut db, &key, Mode::Plan).unwrap());
+        let row = get(&db, &key).unwrap().unwrap();
+        assert_eq!((row.saved.mode, row.saved.saved_ms, row.rev), (Some(Mode::Plan), 5, 1));
+        let next = save(&mut db, &key, &saved("/p", "fix the parser", "done", 9), Some(1), |_| unreachable!()).unwrap();
+        assert_eq!((next.key, next.rev), (key, 2));
+        assert!(!leave_in(&mut db, &dir.join("sessions/a/none.json"), Mode::Ask).unwrap());
     }
 
     #[test]

@@ -396,3 +396,22 @@ async fn a_conversation_keeps_the_mode_it_was_left_in_and_a_one_shot_run_on_it_l
     assert_eq!(left_in(&first), Some(Mode::Plan), "a change after the last turn is kept when the person moves on");
     assert_eq!(left_in(&second), Some(Mode::Edit));
 }
+
+#[tokio::test]
+async fn a_mode_picked_in_one_window_does_not_split_the_chat_another_runs_a_turn_in() {
+    let (repo, state) = (Repo::new("persist-mode-two", false), StateDir::new("persist-mode-two"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.engine = here.engine.with_saved_mode();
+    here.turn("one", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    let mut there = persisting(&repo, &state, &[Claude]);
+    there.engine = there.engine.with_saved_mode();
+    there.engine.resume_from(&key).unwrap();
+
+    here.engine.set_mode(Mode::Plan);
+    there.turn("two", want(TaskType::Feature)).await;
+    assert_eq!(there.engine.session_path(), Some(key.as_path()));
+    here.engine.set_mode(Mode::Ask);
+    let saved = session_file::load_path(&repo.0, &key).unwrap();
+    assert_eq!((saved.sessions.turns(), saved.mode), (2, Some(Mode::Ask)), "the turn from there is kept");
+}

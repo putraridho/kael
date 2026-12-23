@@ -82,6 +82,12 @@ pub fn revision(key: &Path) -> Option<u64> {
     session_db::get(&db, key).ok().flatten().map(|r| r.rev)
 }
 
+/// Keep `mode` as the one the session stored under `key` was left in: see
+/// [`session_db::leave_in`].
+pub fn leave_in(state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool> {
+    session_db::leave_in(&mut session_db::open(state_dir)?, key, mode)
+}
+
 /// Every stored session of the project, newest first.
 fn project_rows(state_dir: &Path, project_dir: &Path) -> Result<Vec<session_db::Row>, ResumeError> {
     let db = session_db::open(state_dir).map_err(|e| db_error(&e))?;
@@ -225,6 +231,9 @@ impl SessionStore for DbSessions {
     }
     fn save_session(&self, state_dir: &Path, key: &Path, saved: &SavedSession, base: Option<u64>) -> std::io::Result<SavedAt> {
         save(state_dir, key, saved, base)
+    }
+    fn leave_in(&self, state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool> {
+        leave_in(state_dir, key, mode)
     }
     fn revision(&self, key: &Path) -> Option<u64> {
         revision(key)
