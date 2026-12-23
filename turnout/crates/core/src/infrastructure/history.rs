@@ -201,6 +201,7 @@ impl HistoryPort for SavedSessions {
                 started_ms: read.started_ms,
                 context,
                 logged: read.logged,
+                mode: saved.mode.map(super::prefs::window_mode),
                 plan: read.plan.map(|p| super::plan::shown(&p, None)).unwrap_or_default(),
             },
             older: read.older.map(|older| {

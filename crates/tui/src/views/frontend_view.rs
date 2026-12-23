@@ -162,9 +162,9 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         cursor = at.map(|(r, c)| (rows.len() + r, c));
         rows.extend(open(card, Edge::Left));
     } else if let Some(c) = &app.confirm {
-        rows.extend(open(confirm_rows(&c.question, c.selected, w, room, &th), Edge::Left));
+        rows.extend(open(confirm_rows(&c.question, c.selected, app.mode, w, room, &th), Edge::Left));
     } else if let Some(a) = app.approval.as_ref().filter(|_| up) {
-        rows.extend(open(approval_card(a, w, room, &th), Edge::Left));
+        rows.extend(open(approval_card(a, app.mode, w, room, &th), Edge::Left));
     } else {
         let (box_rows, at) = input_box(app, w, now, &th);
         if let Some(m) = &app.menu {

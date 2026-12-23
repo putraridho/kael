@@ -21,7 +21,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::live::ChatId;
-use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
+use turnout_core::domain::session::{Mode, Session, SessionRow, Status, Submitted};
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::transcript::TurnEvent;
 use turnout_core::infrastructure::engine::now_ms;
@@ -438,6 +438,7 @@ impl Workspace {
             folder: folder.clone(),
             resume: None,
             shown: 0,
+            mode: Mode::default(),
         });
         // Closing the only window quits, by the way that lets running turns end first.
         window.on_window_should_close(cx, |_, cx| {
@@ -656,6 +657,11 @@ impl Workspace {
             Update::Models(m) => {
                 if std::mem::replace(&mut self.models, m).is_empty() {
                     self.steer_loaded();
+                }
+            }
+            Update::Limit(limit) => {
+                if let Some(told) = self.session.limited(limit) {
+                    self.notice = Some(told);
                 }
             }
             Update::Undone(line) => {
@@ -1012,10 +1018,29 @@ impl Workspace {
         }
     }
 
-    /// Keep the mode, model, effort and helpers for this chat, and for the next new one here and
-    /// in jev-code.
+    /// Puts the chat in `mode`, also while a turn runs, or says why its project doesn't let it.
+    pub(crate) fn pick_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        let refused = self.session.limit.as_ref().filter(|l| !l.allows(mode));
+        if let Some(limit) = refused {
+            self.notice = Some(limit.refused());
+            cx.notify();
+            return;
+        }
+        self.session.set_mode(mode);
+        self.host.send(Command::Mode(mode));
+        self.keep_steer_in(mode, cx);
+        cx.notify();
+    }
+
+    /// Keep the model, effort and helpers for this chat, and for the next new one here and in
+    /// jev-code. The mode the chat is in stays its own: only one the person picks is their usual.
     pub(crate) fn keep_steer(&mut self, cx: &mut Context<Self>) {
-        let steer = self.steer();
+        let usual = self.chats.usual_mode().unwrap_or(self.session.mode);
+        self.keep_steer_in(usual, cx);
+    }
+
+    fn keep_steer_in(&mut self, usual: Mode, cx: &mut Context<Self>) {
+        let steer = Steer { mode: usual, ..self.steer() };
         let keeps = self.chats.keep(steer.clone());
         self.host.send(Command::Keep { steer, keeps });
         self.keep_choices(true, cx);

@@ -1,6 +1,8 @@
 //! Landing a finished delegation in the main tree, once nobody is editing it.
 
+use crate::application::ports::LeaveNow;
 use crate::domain::delegation::{DelegateRequest, DelegateResult, Landing, ReviewReason};
+use crate::domain::leave::Leave;
 use crate::domain::file_patch::{first_page, split_patch, MAX_DIFF_CHARS};
 
 use crate::application::ports::StepEnd;
@@ -8,8 +10,18 @@ use super::outcome::{Finished, Pending, Verdict};
 use super::{lock, Applied, Delegator};
 
 impl Delegator {
+    /// How far this conversation's workers may go, looked up each time it is called.
+    pub(super) fn leave_now(&self) -> LeaveNow {
+        let (records, conversation) = (self.records.clone(), self.conversation.clone());
+        std::sync::Arc::new(move || match (&records, &conversation) {
+            (Some(records), Some(conversation)) => records.leave(conversation),
+            _ => Leave::Usual,
+        })
+    }
+
     /// Land a finished delegation in the main tree: a worker whose tests passed is applied
-    /// (or goes to review when its patch conflicts); one under review gets its first diff
+    /// (or goes to review when its patch conflicts, or in ask mode, where the person says yes to
+    /// the merge); one under review gets its first diff
     /// page. Called when the planner is not editing: inside `delegate` or `wait`.
     pub(super) async fn settle(&self, finished: Finished) -> DelegateResult {
         let result = self.land(finished).await;
@@ -25,6 +37,7 @@ impl Delegator {
         let Pending { mut result, patch, verdict } = pending;
         let reason = match verdict {
             Verdict::Review(reason) => reason,
+            Verdict::Passed { .. } if self.leave_now()() == Leave::Asks => ReviewReason::AskMode,
             Verdict::Passed { command } => match self.auto_apply(&result.worker_id, &patch, result.files_changed()).await {
                 Ok(()) => {
                     let _ = self.forget(&result.worker_id).await;

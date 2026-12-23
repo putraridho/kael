@@ -27,7 +27,8 @@ use crate::application::ports::{AttemptLog, Created};
 use crate::infrastructure::adapters;
 use crate::infrastructure::delegation_log::{handoff_key, recent_delegations};
 use crate::infrastructure::worker_file::Store;
-use crate::application::ports::{Screen, WorkerPolicy};
+use crate::application::ports::{LeaveNow, Screen, WorkerPolicy};
+use crate::domain::leave::Leave;
 use crate::infrastructure::git_worktrees::GitWorktrees;
 use crate::application::ports::CheckRun;
 use crate::infrastructure::worker_file::{has_leftovers, open_workers, plain_id};
@@ -324,12 +325,12 @@ impl WorkerPolicy for OpenPolicy {
         prompt.to_string()
     }
 
-    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool) -> kael_backend::TurnRequest {
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, _leave: Leave) -> kael_backend::TurnRequest {
         let mode = if read_only { Mode::Plan } else { Mode::default() };
         kael_backend::TurnRequest { dir: dir.to_path_buf(), model: model.to_string(), prompt, images: vec![], session_id: None, mode, trust_project_settings: false, extra_dirs: vec![] }
     }
 
-    fn approver(&self, _dir: &Path, _read_only: bool) -> Arc<dyn kael_backend::Approver> {
+    fn approver(&self, _dir: &Path, _read_only: bool, _repo: &Path, _leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
         Arc::new(kael_backend::NoApprover)
     }
 }

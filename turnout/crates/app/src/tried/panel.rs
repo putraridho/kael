@@ -327,9 +327,8 @@ fn every_chat_that_waits_is_counted_and_the_one_to_go_to_is_not_the_open_one() -
             id: 1,
             tool: "Bash".into(),
             summary: "ls".into(),
-            always: None,
-            no_always: None,
             shown_ms: 1,
+            ..Approval::default()
         }));
         Ok(())
     };

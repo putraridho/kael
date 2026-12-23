@@ -121,10 +121,10 @@ impl CodexBackend {
     }
 
     /// The sandbox of this turn: read-only in plan mode (so `/review` and `/compact` cannot
-    /// edit) and in ask mode (so every edit and every command that writes asks first, Codex's
-    /// own "read only" preset), else the configured one.
+    /// edit), else the configured one. In ask mode it is the policy that has Codex ask first;
+    /// a read-only sandbox there stopped the very command the person had said yes to.
     pub(super) fn sandbox_for(&self, req: &TurnRequest) -> &str {
-        if matches!(req.mode, Mode::Plan | Mode::Ask) {
+        if req.mode == Mode::Plan {
             "read-only"
         } else {
             self.sandbox_arg()
@@ -136,6 +136,8 @@ impl CodexBackend {
     /// tool run without a question each call (VERIFIED against codex 0.169.0 on 2026-11-17:
     /// the tool then runs); in ask mode it is asked about like any other MCP tool. It applies
     /// to this one server, and in every mode for a quiet one, which has nothing to ask about.
+    /// Codex starts a server with a few variables only, so the one that says where Kael keeps its
+    /// files goes along: Kael's reads the person's mode there.
     pub(super) fn mcp_config(&self, mode: Mode) -> Option<Value> {
         let servers = self.mcp.iter().map(|m| {
             let mut server = json!({
@@ -143,6 +145,9 @@ impl CodexBackend {
                 "args": m.args,
                 "tool_timeout_sec": MCP_TOOL_TIMEOUT_SECS,
             });
+            if let Ok(state) = std::env::var("XDG_STATE_HOME") {
+                server["env"] = json!({ "XDG_STATE_HOME": state });
+            }
             if m.quiet.is_some() || matches!(mode, Mode::Edit | Mode::Auto) {
                 server["default_tools_approval_mode"] = json!("approve");
             }
@@ -156,14 +161,18 @@ impl CodexBackend {
 /// Codex's approval policy for a turn in `mode`. Codex asks jev (and jev its approver) whenever
 /// the policy calls for a person: an edit or command the sandbox would block, the network, an
 /// MCP tool that needs approval. `on-request` lets the model ask for that; in auto mode the
-/// approver then says yes without asking. Plan mode changes nothing, so nothing is asked and
+/// approver then says yes without asking. In ask mode `untrusted` asks before every edit and
+/// every command, also those the sandbox would let through (VERIFIED against codex 0.180.0,
+/// 2026-12-23: `echo hi > a`, `python3 x.py`, `ls` and a patch all ask), and Kael answers for the
+/// ones that only read. Plan mode changes nothing, so nothing is asked and
 /// whatever needs approval is refused. VERIFIED against codex 0.175.0 (2026-12-10): `codex
 /// exec` rejects every such request (`approval is not supported in exec mode`) and cancels an
 /// MCP tool approval, which is why jev speaks `app-server` instead.
 pub(super) fn approval_policy(mode: Mode) -> &'static str {
     match mode {
         Mode::Plan => "never",
-        Mode::Ask | Mode::Edit | Mode::Auto => "on-request",
+        Mode::Ask => "untrusted",
+        Mode::Edit | Mode::Auto => "on-request",
     }
 }
 

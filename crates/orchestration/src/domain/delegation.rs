@@ -42,6 +42,8 @@ pub enum ReviewReason {
     Asked,
     /// Auto-merge is switched off (`JEV_AUTO_MERGE=0`).
     Off,
+    /// The person is in ask (or plan) mode, where nothing merges without their yes.
+    AskMode,
     /// The project has no test command jev knows, so nothing proved the work.
     NoTestCommand,
     TestsFailed { command: String, output: String },
@@ -56,6 +58,7 @@ impl ReviewReason {
         match self {
             Self::Asked => "review_asked",
             Self::Off => "review_off",
+            Self::AskMode => "review_ask_mode",
             Self::NoTestCommand => "review_no_tests",
             Self::TestsFailed { .. } => "review_tests_failed",
             Self::TestsTimedOut { .. } => "review_tests_timed_out",
@@ -70,6 +73,7 @@ impl std::fmt::Display for ReviewReason {
         match self {
             Self::Asked => f.write_str("you asked to review it"),
             Self::Off => f.write_str("auto-merge is off (JEV_AUTO_MERGE=0)"),
+            Self::AskMode => f.write_str("its tests passed, but the user's mode asks before every change: call `merge` for it once you have seen its diff, and the user is shown the changes and answers"),
             Self::NoTestCommand => f.write_str("this project has no test command jev knows (Cargo, npm, Python or Go), so nothing proved the work"),
             Self::TestsFailed { command, output } => write!(f, "`{command}` failed in the worker's worktree. The end of its output:\n{output}"),
             Self::TestsTimedOut { command, after } => write!(f, "`{command}` ran longer than {} minutes in the worker's worktree and was stopped", after.as_secs() / 60),

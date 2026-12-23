@@ -116,6 +116,9 @@ impl Engine {
         self.turn_asked_ms.get_or_insert_with(|| (self.now)());
         self.turn_activity = TurnActivity::default();
         self.turn_started_ms = self.host.now_ms();
+        if std::mem::take(&mut self.only_opened) && self.saves_mode {
+            self.save_mode();
+        }
         self.quality.begin_turn();
         self.begin_plan(ui);
         if judged.signals(prompt).is_some_and(|s| s.source == kael_routing::domain::decide::SignalSource::Jev && s.correction_p.is_some_and(|p| p >= 0.8))

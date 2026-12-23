@@ -24,6 +24,7 @@ impl Console {
             pending_text: None,
             live_answer: String::new(),
             tools_waiting: std::collections::VecDeque::new(),
+            next_call: None,
             run: Vec::new(),
             group: uifmt::ToolGroup::default(),
             fresh_turn: true,

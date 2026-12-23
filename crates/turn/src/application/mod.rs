@@ -1,4 +1,4 @@
-mod approve_tool;
+pub(crate) mod approve_tool;
 pub mod attach;
 pub mod bench;
 pub mod cache_store;

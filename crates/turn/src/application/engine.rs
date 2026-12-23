@@ -205,6 +205,14 @@ pub struct Engine {
     session_rev: Option<u64>,
     /// What a turn may do without asking (`/mode`, Shift-Tab).
     mode: Mode,
+    /// Whether the mode is saved with the conversation, as in a session the person sits at. A
+    /// one-shot run leaves the one the conversation has.
+    saves_mode: bool,
+    /// Until a turn runs or the person picks a mode: the conversation was only opened, in a mode
+    /// that is not its own, and keeps the saved one.
+    only_opened: bool,
+    /// The mode saved with the conversation, last read or written.
+    saved_mode: Option<Mode>,
     /// `/effort`: the reasoning effort passed to CLIs that have the control.
     effort: EffortSetting,
     /// The level the last attempt ran at, which a plain follow-up keeps under `/effort auto`.

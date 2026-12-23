@@ -3,6 +3,7 @@
 use gpui::{Keystroke, Result};
 use turnout_core::application::{Command, Provider, Steer, Update};
 use turnout_core::domain::asks::Approval;
+use turnout_core::domain::limit::Limit;
 use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::domain::steer_menu::Spot;
 use turnout_core::domain::transcript::{TurnEnd, TurnEvent};
@@ -93,6 +94,89 @@ fn terminal_keeps(w: &Tried, n: usize, mode: Mode, keeps: u64) {
         ..Steer::default()
     };
     w.says(n, Update::Steer { steer, keeps });
+}
+
+/// The modes the `n`th engine was told the person picked.
+fn told_modes(w: &Tried, n: usize) -> Vec<Mode> {
+    let engines = w.engines.borrow();
+    let told = engines.get(n).map(|e| e.told.iter()).into_iter().flatten();
+    told.filter_map(|c| match c {
+        Command::Mode(mode) => Some(*mode),
+        _ => None,
+    })
+    .collect()
+}
+
+/// The mode the `n`th engine was told its chat opens in.
+fn opened_in(w: &Tried, n: usize) -> Option<Mode> {
+    let engines = w.engines.borrow();
+    engines.get(n)?.told.iter().find_map(|c| match c {
+        Command::Open { mode, .. } => Some(*mode),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_mode_picked_while_a_turn_runs_reaches_that_turn() -> Result<()> {
+    let w = two()?;
+    let one = w.newest_engine();
+    runs(&w, one)?;
+    picks(&w, Mode::Ask)?;
+    picks(&w, Mode::Auto)?;
+    assert_eq!(told_modes(&w, one), [Mode::Ask, Mode::Auto]);
+    w.look(|w, _, cx| {
+        w.session.effort = Effort::High;
+        w.keep_steer(cx);
+    })?;
+    assert_eq!(told_modes(&w, one).len(), 2, "an effort is no mode");
+    Ok(())
+}
+
+#[test]
+fn a_projects_limit_takes_a_chat_out_of_its_mode_and_leaves_the_usual_one() -> Result<()> {
+    let w = two()?;
+    let one = w.newest_engine();
+    picks(&w, Mode::Auto)?;
+    let limit = Limit { most: Mode::Ask, file: ".kael/team.json".into(), broken: None };
+    w.says(one, Update::Limit(Some(limit)));
+    assert_eq!(mode(&w)?, Mode::Ask);
+    assert!(w.look(|w, _, _| w.notice.take())?.is_some_and(|n| n.contains("no more than Ask")));
+    picks(&w, Mode::Auto)?;
+    assert_eq!(mode(&w)?, Mode::Ask, "it can't be picked");
+    assert!(w.look(|w, _, _| w.notice.take())?.is_some());
+    assert_eq!(told_modes(&w, one), [Mode::Auto], "nor does the engine hear of it");
+    w.look(|w, _, cx| {
+        w.session.effort = Effort::High;
+        w.keep_steer(cx);
+    })?;
+    assert_eq!(kept(&w, one).last().map(|(mode, _)| *mode), Some(Mode::Auto), "other projects keep it");
+    picks(&w, Mode::Plan)?;
+    assert_eq!(kept(&w, one).last().map(|(mode, _)| *mode), Some(Mode::Plan), "a pick counts");
+    Ok(())
+}
+
+#[test]
+fn a_chat_opens_in_the_mode_it_was_saved_in_last() -> Result<()> {
+    let folder = std::env::temp_dir().join(format!("turnout-left-in-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let w = many(&folder.join("chats.json"))?;
+    picks(&w, Mode::Auto)?;
+    let mut left = chat("Left", "/w/repo", 0, turns(1, "a"));
+    left.mode = Some(Mode::Ask);
+    w.saved.chats().push(left);
+    goes_to(&w, "Left")?;
+    let engine = w.newest_engine();
+    assert_eq!((mode(&w)?, opened_in(&w, engine)), (Mode::Ask, Some(Mode::Ask)));
+    picks(&w, Mode::Plan)?;
+    lets_go_of(&w, "Left")?;
+    for chat in w.saved.chats().iter_mut().filter(|c| c.row.title == "Left") {
+        chat.mode = Some(Mode::Auto);
+    }
+    w.look(|w, _, cx| w.open("/w/repo".into(), Some("Left".into()), cx))?;
+    w.settle();
+    assert_eq!(mode(&w)?, Mode::Auto, "the terminal had it since");
+    let _ = std::fs::remove_dir_all(&folder);
+    Ok(())
 }
 
 #[test]

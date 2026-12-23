@@ -25,6 +25,7 @@ impl Workspace {
             pinned: self.pinned(),
             archived: self.archived(),
             mode: chat.mode,
+            limit: chat.limit.as_ref().map(|l| l.most),
             measured: chat.context.is_some_and(|(_, size)| size > 0),
             spent: chat.spent.turns > 0,
             changed: !self.changed_files().is_empty(),
@@ -84,8 +85,7 @@ impl Workspace {
             Action::Delete => self.ask_delete_here(window, cx),
             Action::Stop => self.stop(cx),
             Action::Mode(mode) => {
-                self.session.mode = mode;
-                self.keep_steer(cx);
+                self.pick_mode(mode, cx);
             }
             Action::Modes => self.open_mode_menu(window, cx),
             Action::Model => self.open_model_menu(window, cx),

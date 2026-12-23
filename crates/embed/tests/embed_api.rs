@@ -152,3 +152,22 @@ fn the_desktop_team_prefs_and_canned_exports_keep_their_signatures() {
     let _: fn(kael_embed::ProviderId, &str) -> Option<u64> = kael_embed::model_context_window;
     let _: fn(&str) -> Option<String> = kael_embed::clean_tag;
 }
+
+#[test]
+fn a_window_can_hold_a_mode_and_show_what_an_ask_would_do() {
+    use kael_embed::{limit, review};
+    let _: fn(&std::path::Path, kael_embed::Mode) -> bool = kael_embed::leave_chat_in;
+    let _: fn(&std::path::Path) -> PathBuf = limit::path_in;
+    let _ = |team: limit::Team| -> Option<limit::Profile> { team.max_profile };
+    let _ = |e: limit::TeamError| -> String { e.to_string() };
+    let _ = |req: &kael_embed::PermissionRequest, dir: &std::path::Path| -> (Vec<String>, Vec<String>) {
+        let (review, _same): (review::Review, review::StillTheSame) = review::review_of(req, dir, 1000);
+        (review.notes, review.lines)
+    };
+    let _ = |eng: &mut kael_embed::Engine| {
+        let before: kael_embed::Settings = eng.settings();
+        eng.follow_settings(None);
+        eng.take_settings(&before, before.clone());
+        eng.leave_saved_mode();
+    };
+}

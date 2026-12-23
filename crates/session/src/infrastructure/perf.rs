@@ -35,7 +35,7 @@ fn session_of(project: &str, at: u64, turns: usize) -> SavedSession {
     for i in 0..turns {
         sessions.record(turn(i));
     }
-    SavedSession { project: project.into(), saved_ms: at, sessions, current: Some((ProviderId::Claude, "m".into())) }
+    SavedSession { project: project.into(), saved_ms: at, sessions, current: Some((ProviderId::Claude, "m".into())), mode: None }
 }
 
 fn best<T>(n: usize, mut f: impl FnMut() -> T) -> Duration {

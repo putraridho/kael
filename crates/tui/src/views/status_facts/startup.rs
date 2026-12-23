@@ -96,7 +96,7 @@ pub fn resumed_line(info: &SessionInfo, now_ms: u64, style: Style) -> String {
 }
 
 /// The marker file whose presence means the first-run hint was shown on this machine.
-pub const FIRST_RUN_MARKER: &str = "first-run-done";
+pub use kael_turn::infrastructure::preferences::FIRST_RUN_MARKER;
 
 /// The first-run hint, once per machine: the text when there is something to say and it was
 /// not shown before, and the marker is written so it is never shown again. A machine where

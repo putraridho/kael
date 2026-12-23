@@ -1494,7 +1494,7 @@ fn step_opens(step: &Step, moved_past: bool, shell: bool) -> StepOpens {
     if step.state == StepState::Failed && more {
         return StepOpens::Output;
     }
-    match &step.edit {
+    match step.changed() {
         Some(edit) => StepOpens::File(edit.path.clone()),
         None if more => StepOpens::Output,
         None => StepOpens::Nothing,
@@ -1525,8 +1525,7 @@ fn step_row(folder: &str, number: usize, step: &Step, light: Option<u64>, t: Typ
         _ => in_color(Palette::text2())(words),
     };
     let counts = step
-        .edit
-        .as_ref()
+        .changed()
         .map(|edit| counts(edit.added, edit.removed, t).into_any_element());
     step_line(
         mark,

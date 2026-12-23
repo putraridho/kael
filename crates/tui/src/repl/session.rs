@@ -81,11 +81,15 @@ pub struct Repl {
     /// The mode before Plan mode, which building the plan goes back to.
     pub(super) before_plan: Option<kael_approval::domain::mode::Mode>,
     naming_due: bool,
+    /// Whether `--mode` set the mode of this session, whatever conversation it opens.
+    pub(in crate::repl) mode_by_flag: bool,
+    /// The mode to go back to for the next conversation, while one was reopened in its own.
+    pub(in crate::repl) mode_before_chat: Option<kael_approval::domain::mode::Mode>,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, mode_by_flag: false, mode_before_chat: None }
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -105,12 +109,15 @@ impl Repl {
             panel: self.panel.clone(),
             before_plan: self.before_plan,
             naming_due: false,
+            mode_by_flag: self.mode_by_flag,
+            mode_before_chat: self.mode_before_chat,
         }
     }
 
     /// Take in what the person set on a copy ([`Repl::beside`]) that began with `before`.
     /// What the session itself set meanwhile (`/panel team`, run while a copy stood by) stays.
     pub fn take_in(&mut self, before: &Before, copy: Self) {
+        (self.mode_by_flag, self.mode_before_chat) = (copy.mode_by_flag, copy.mode_before_chat);
         let renamed = copy.engine.sessions.name() != before.name.as_deref();
         self.engine.take_settings(&before.settings, copy.engine.settings());
         if renamed {
@@ -179,6 +186,17 @@ impl Repl {
         if let Err(e) = saved {
             self.console.err(&format!("  could not keep {what} for the next session: {e}"));
         }
+    }
+
+    /// The person picked a mode: it is no longer the flag's, nor borrowed from a conversation.
+    pub(in crate::repl) fn mode_picked(&mut self) {
+        (self.mode_by_flag, self.mode_before_chat) = (false, None);
+    }
+
+    /// `--mode` was given: a conversation opened in this session does not bring its own mode.
+    pub fn with_mode_by_flag(mut self, given: bool) -> Self {
+        self.mode_by_flag = given;
+        self
     }
 
     /// Keep scratch files (the message `/edit` composes) in the state folder.

@@ -81,6 +81,11 @@ pub struct Todo {
 /// One thing a backend found in one stdout line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The provider's id of the call that the next [`Event::Tool`], [`Event::Edit`] or
+    /// [`Event::ToolResult`] is of. Calls can run at once, and one that started later can be over
+    /// first. Without it a result is of the oldest call still waiting for one. A sub-agent's
+    /// calls come without it, for their results never come.
+    Call(String),
     /// One-line summary of a tool call, like "Bash cargo test".
     Tool(String),
     /// The model's reasoning before it acts (extended thinking), never part of the answer.
@@ -134,4 +139,20 @@ pub enum Event {
     /// Backends report every user message they echo; [`run_turn_steered`] passes on only the
     /// ones it sent, and the person's own prompt is never one of them.
     Steered(String),
+}
+
+/// `events` as the screen shows them, for tests that are not about which call is which.
+#[cfg(test)]
+pub(crate) fn without_calls(events: Vec<Event>) -> Vec<Event> {
+    events.into_iter().filter(|e| !matches!(e, Event::Call(_))).collect()
+}
+
+/// `events` of the provider's call `id`: each start, edit and result is led by [`Event::Call`].
+pub(crate) fn of_call(id: Option<&str>, events: Vec<Event>) -> Vec<Event> {
+    let Some(id) = id else { return events };
+    let led = |e: Event| {
+        let call = matches!(e, Event::Tool(_) | Event::Edit { .. } | Event::ToolResult { .. }).then(|| Event::Call(id.to_string()));
+        call.into_iter().chain([e])
+    };
+    events.into_iter().flat_map(led).collect()
 }

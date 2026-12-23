@@ -548,3 +548,27 @@ async fn auto_mode_still_asks_the_person_for_mcp_elicitation() {
     assert!(!settings_document::local_settings_path(&dir).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn the_check_kael_picks_itself_is_asked_about_in_ask_mode_and_a_no_leaves_the_change_unchecked() {
+    use super::quality::FakeChecks;
+    use crate::domain::verify_mode::VerifyMode;
+    use kael_orchestration::application::ports::CheckRun;
+    const EDITS: &str = "read p; echo more >> a.txt; echo FIN:edited";
+    let check = |name: &'static str, mode: Mode, verify: VerifyMode, answers: Vec<Option<Decision>>| async move {
+        let repo = Repo::new(name, true);
+        let checks = FakeChecks::new(vec![CheckRun::Passed], Some("npm test"));
+        let engine = rig_in(repo.0.clone(), &states_for(&[Claude]), "").engine.with_backend_factory(Box::new(|_| Box::new(AskFake(EDITS))));
+        let mut engine = engine.with_track_changes(true).with_mode(mode).with_verify(verify, Some(checks.clone()), Some(checks.clone()));
+        let mut ui = Asked { answers: answers.into(), ..Asked::default() };
+        let report = ask_turn(&mut engine, &mut ui).await;
+        assert_eq!(report.status, TurnStatus::Answered, "{name}");
+        (ui.questions, checks.ran())
+    };
+    let deny = Decision::Deny { reason: "no".into() };
+    let card = vec![("Bash".to_string(), "npm test".to_string(), Some("Bash(npm test:*)".to_string()))];
+    assert_eq!(check("check-yes", Mode::Ask, VerifyMode::Auto, vec![Some(Decision::Allow)]).await, (card.clone(), vec!["npm test".to_string()]));
+    assert_eq!(check("check-no", Mode::Ask, VerifyMode::Auto, vec![Some(deny)]).await, (card, vec![]));
+    assert_eq!(check("check-edit", Mode::Edit, VerifyMode::Auto, vec![]).await, (vec![], vec!["npm test".to_string()]));
+    assert_eq!(check("check-named", Mode::Ask, VerifyMode::Command("make t".into()), vec![]).await, (vec![], vec!["make t".to_string()]), "named with /verify");
+}

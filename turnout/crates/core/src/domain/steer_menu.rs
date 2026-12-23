@@ -104,6 +104,8 @@ pub struct SteerMenu {
     /// The rows under the modes, top to bottom. They stay as they were when the menu opened, so
     /// none moves under the pointer.
     pub rows: Vec<Spot>,
+    /// The modes side by side over them, which stay as they were too.
+    pub modes: Vec<Mode>,
     /// The one highlight, or none.
     pub at: Option<At>,
     /// The submenu that shows. Its row stays marked while the highlight is elsewhere.
@@ -118,10 +120,11 @@ pub struct SteerMenu {
 }
 
 impl SteerMenu {
-    /// The menu, listing `rows`, with nothing highlighted.
-    pub fn new(rows: Vec<Spot>) -> Self {
+    /// The menu, listing `modes` over `rows`, with nothing highlighted.
+    pub fn new(modes: Vec<Mode>, rows: Vec<Spot>) -> Self {
         Self {
             rows,
+            modes,
             ..Self::default()
         }
     }
@@ -375,7 +378,7 @@ impl SteerMenu {
             (Key::Up, Some(l), _) => l.saturating_sub(1),
             (Key::Down, Some(l), _) => (l + 1).min(last),
             (Key::Left | Key::Right, Some(_), Some(Spot::Mode(m))) => {
-                self.at = Some(At::Main(Spot::Mode(beside(m, key == Key::Right))));
+                self.at = Some(At::Main(Spot::Mode(beside(&self.modes, m, key == Key::Right))));
                 return Pressed::Done;
             }
             (Key::Enter | Key::Right, Some(_), Some(spot)) => {
@@ -410,9 +413,8 @@ impl SteerMenu {
     }
 }
 
-/// The mode to the left or right of `mode`, or itself at the end.
-fn beside(mode: Mode, right: bool) -> Mode {
-    let all = Mode::ALL;
+/// The mode to the left or right of `mode` among `all`, or itself at the end.
+fn beside(all: &[Mode], mode: Mode, right: bool) -> Mode {
     let i = all.iter().position(|m| *m == mode).unwrap_or(0);
     let to = if right { i + 1 } else { i.saturating_sub(1) };
     all.get(to).copied().unwrap_or(mode)
@@ -572,7 +574,7 @@ mod tests {
     use super::*;
 
     fn menu() -> SteerMenu {
-        SteerMenu::new(vec![
+        SteerMenu::new(Mode::ALL.to_vec(), vec![
             Spot::AutoModel,
             claude(),
             codex(),

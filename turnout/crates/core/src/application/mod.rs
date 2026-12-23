@@ -3,6 +3,7 @@
 //! receives into its [`Session`](crate::domain::session::Session).
 
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
+use crate::domain::limit::Limit;
 use crate::domain::session::{
     Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
 };
@@ -51,7 +52,12 @@ pub enum Command {
         resume: Option<String>,
         /// How many turns its log had when the window read it.
         shown: usize,
+        /// The mode it opens in.
+        mode: Mode,
     },
+    /// The person picked another mode for the chat. It counts at once: a running turn goes on in
+    /// it, and the chat is saved in it.
+    Mode(Mode),
     /// Keep the mode, model, effort and helpers for the next session, here and in jev-code.
     Keep {
         steer: Steer,
@@ -158,6 +164,8 @@ impl PlanRow {
 /// Something the engine tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
+    /// The most the chat's project allows, when it says; read again before each turn.
+    Limit(Option<Limit>),
     /// The chat's engine is ready.
     Ready {
         /// The turns saved since the window read the others from the store.

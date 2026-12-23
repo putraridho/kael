@@ -102,6 +102,9 @@ impl Engine {
             conversation_ms: None,
             session_rev: None,
             mode: Mode::default(),
+            saves_mode: false,
+            only_opened: false,
+            saved_mode: None,
             effort: EffortSetting::default(),
             last_effort: None,
             persistent: None,
@@ -165,6 +168,12 @@ impl Engine {
     /// Start in this mode (`--mode`, else the last session's, else edit).
     pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Save the mode with the conversation (see [`Engine::chat_mode`]).
+    pub fn with_saved_mode(mut self) -> Self {
+        self.saves_mode = true;
         self
     }
 

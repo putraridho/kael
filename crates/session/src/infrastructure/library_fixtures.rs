@@ -32,7 +32,7 @@ pub fn put(state: &Path, project: &Path, at_days_ago: u64, turns: Vec<TurnRecord
     for t in turns {
         sessions.record(t);
     }
-    let saved = SavedSession { project: session_file::project_key(project), saved_ms: NOW - at_days_ago * DAY_MS, sessions, current: None };
+    let saved = SavedSession { project: session_file::project_key(project), saved_ms: NOW - at_days_ago * DAY_MS, sessions, current: None, mode: None };
     let path = session_file::new_session_file(state, project, saved.saved_ms);
     session_file::save(state, &path, &saved, None).unwrap().key
 }

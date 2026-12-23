@@ -178,19 +178,29 @@ impl Workspace {
             )
     }
 
+    /// The mode a build runs in, as far as the project allows it.
+    fn mode_to_build(&self) -> Mode {
+        self.session.held(self.session.modes.to_build(self.session.mode))
+    }
+
     /// What starts the build, while a step is left and nothing runs.
     fn build_button(&self, plan: &Plan, t: Type, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if plan.finished() || self.session.must_wait() {
             return None;
         }
         let planning = self.session.mode == Mode::Plan;
-        let mode = self.session.modes.to_build(self.session.mode);
+        let mode = self.mode_to_build();
         let (label, tip) = match (plan.begun(), planning) {
             (false, true) => ("Start building", format!("Leaves Plan and builds the steps in {}", mode.label())),
             (false, false) => ("Start building", format!("Builds the steps in {}", mode.label())),
             (true, true) => ("Go on building", format!("Leaves Plan and builds what is left in {}", mode.label())),
             (true, false) => ("Go on building", format!("Builds what is left in {}", mode.label())),
         };
+        // A project can allow no more than Plan, where nothing can be built.
+        if mode == Mode::Plan {
+            let why = self.session.limit.as_ref().map(|l| l.why()).unwrap_or_default();
+            return Some(Button::new("plan-build", label).kind(Kind::Secondary).disabled(true).tooltip(why).render(t));
+        }
         let kind = if planning { Kind::Primary } else { Kind::Secondary };
         let button = Button::new("plan-build", label).kind(kind).tooltip(tip).render(t);
         Some(button.on_click(cx.listener(|this, _, window, cx| this.build_plan(window, cx))))
@@ -447,10 +457,9 @@ impl Workspace {
         if plan.is_empty() || plan.finished() || self.session.must_wait() {
             return;
         }
-        let mode = self.session.modes.to_build(self.session.mode);
+        let mode = self.mode_to_build();
         if mode != self.session.mode {
-            self.session.mode = mode;
-            self.keep_steer(cx);
+            self.pick_mode(mode, cx);
         }
         if let Submitted::Started(text) = self.session.submit(BUILD_PLAN, Vec::new(), now_ms()) {
             self.unarchive_sent(cx);

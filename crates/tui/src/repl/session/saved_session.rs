@@ -126,9 +126,43 @@ impl Repl {
                     self.console.out(&history);
                 }
                 self.console.out(&views::startup::resumed_line(&info, self.now(), style));
+                self.back_in_chat_mode();
             }
             Err(e) => self.resume_failed(&e),
         }
+    }
+
+    /// The conversation just resumed goes on in the mode it was left in, held to the repo's
+    /// limit, unless `--mode` set this session's. The mode before it is kept for the next one.
+    pub fn back_in_chat_mode(&mut self) {
+        if self.mode_by_flag {
+            return self.engine.leave_saved_mode();
+        }
+        let before = self.mode_before_chat.unwrap_or(self.engine.mode());
+        let Some(left_in) = self.engine.chat_mode() else { return self.leave_chat_mode() };
+        if self.move_to(left_in, "where you left this conversation") {
+            self.mode_before_chat = Some(before);
+        }
+    }
+
+    /// Another conversation: back to the mode from before one was reopened in its own.
+    pub(in crate::repl) fn leave_chat_mode(&mut self) {
+        if let Some(before) = self.mode_before_chat.take() {
+            self.move_to(before, "as before that conversation");
+        }
+    }
+
+    /// Go to `mode` without the person picking it, and say so. `false`: this is the one already.
+    fn move_to(&mut self, mode: kael_approval::domain::mode::Mode, why: &str) -> bool {
+        let now = self.engine.mode();
+        let mode = if mode == now { now } else { self.within_team_limit(mode) };
+        self.engine.set_mode(mode);
+        if mode == now {
+            return false;
+        }
+        let style = self.out_style();
+        self.console.out(&format!("  {}", style.dim(&format!("back in {mode} mode, {why} (Shift+Tab or /mode changes it)"))));
+        true
     }
 
     pub fn resume_failed(&self, e: &ResumeError) {

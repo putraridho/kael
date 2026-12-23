@@ -87,7 +87,7 @@ fn an_approval_replaces_the_box_with_an_amber_card_of_keycap_choices() {
     assert!(f.rows[1].starts_with("── ALLOW THIS COMMAND? ───"), "{s}");
     assert!(s.contains("\n  $ cargo test --quiet\n    runs in the background\n"), "{s}");
     assert!(s.contains("\n  ▸ [y] Allow once      [a] Always for Bash(cargo test:*)      [n] No, and say why\n"), "{s}");
-    assert!(f.rows.last().is_some_and(|r| r.starts_with("ASK   waiting") && r.contains("[←→] choose   [⏎] confirm   [esc] no")), "{s}");
+    assert!(f.rows.last().is_some_and(|r| r.starts_with("EDIT   waiting") && r.contains("[←→] choose   [⏎] confirm   [esc] no")), "{s}");
     assert!(!s.contains('╭') && !s.contains('▌'), "no box and no bar while the card is up: {s}");
     assert_eq!(f.cursor, None, "no text cursor on a card");
     let on = render(&a, 90, Instant::now(), ON);

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use kael_backend::Mode;
 use kael_session::infrastructure::session_db::{Cursor, Summary};
 use kael_session::application::session_library::marks::{self, Mark};
 use kael_session::domain::session_meta::clean_tag;
@@ -55,6 +56,8 @@ pub struct SavedTurn {
     pub note: bool,
     /// The person stopped it before it finished.
     pub stopped: bool,
+    /// The person changed a setting while it ran, and it went on in the next one.
+    pub moved: bool,
 }
 
 /// One page of the history and how to ask for the next.
@@ -209,6 +212,12 @@ pub fn rename_chat_in(state_dir: &Path, key: &Path, name: &str) -> Result<(), St
     }
 }
 
+/// Keeps `mode` as the one the session saved under `key` was left in, for a window whose engine
+/// for it is still starting. Whether it was kept.
+pub fn leave_chat_in(key: &Path, mode: Mode) -> bool {
+    state().is_some_and(|s| session_file::leave_in(&s, key, mode).unwrap_or(false))
+}
+
 /// A saved session as a window shows it before any engine holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedConversation {
@@ -219,6 +228,8 @@ pub struct SavedConversation {
     pub turns: Vec<SavedTurn>,
     /// The engine's estimate of the context those turns fill, in tokens.
     pub context_tokens: usize,
+    /// The mode it was left in; `None` for one saved before that was kept.
+    pub mode: Option<Mode>,
 }
 
 /// The session saved under `key`, read from the store alone: no engine, no provider asked.
@@ -229,6 +240,7 @@ pub fn saved_conversation(key: &Path) -> Option<SavedConversation> {
         project: PathBuf::from(&saved.project),
         turns: saved.sessions.log().iter().map(saved_turn).collect(),
         context_tokens: saved.sessions.context_tokens_estimate(),
+        mode: saved.mode,
     })
 }
 
@@ -291,6 +303,7 @@ pub fn newest_turns(key: &Path, reach: Reach) -> Option<NewestTurns> {
             project: PathBuf::from(&saved.project),
             turns: saved.sessions.log().iter().map(saved_turn).collect(),
             context_tokens: saved.sessions.context_tokens_estimate(),
+            mode: saved.mode,
         },
         logged,
         started_ms: read.started_ms,
@@ -326,6 +339,7 @@ fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
 fn owned_turn(r: kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
     SavedTurn {
         note: r.is_note(),
+        moved: r.moved().is_some(),
         stopped: r.reply == kael_session::domain::turn_record::INTERRUPTED_NOTE,
         prompt: r.prompt,
         provider: r.provider,
@@ -363,7 +377,7 @@ mod tests {
             ok: true,
             shown: Default::default(),
         });
-        let saved = SavedSession { project: project_key(project), saved_ms, sessions, current: None };
+        let saved = SavedSession { project: project_key(project), saved_ms, sessions, current: None, mode: None };
         let path = new_session_file(state, project, saved_ms);
         save_session(state, &path, &saved, None).unwrap().key
     }
@@ -434,7 +448,7 @@ mod tests {
             turn.shown.asked_ms = 100 + i;
             sessions.record(turn);
         }
-        let saved = SavedSession { project: project_key(project.path()), saved_ms: 2_000, sessions, current: None };
+        let saved = SavedSession { project: project_key(project.path()), saved_ms: 2_000, sessions, current: None, mode: None };
         let key = save_session(state.path(), &new_session_file(state.path(), project.path(), 2_000), &saved, None).unwrap().key;
         let whole = saved_conversation(&key).unwrap();
 

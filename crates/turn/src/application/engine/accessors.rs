@@ -170,6 +170,33 @@ impl Engine {
     /// [`Engine::follow_settings`].
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+        self.mode_changed();
+    }
+
+    /// The person's mode may be another one now: their workers hear of it, and it is saved with
+    /// the conversation at once, so closing the window cannot bring the one before back.
+    pub(super) fn mode_changed(&mut self) {
+        self.only_opened = false;
+        self.tell_workers(false);
+        if self.saves_mode {
+            self.save_mode();
+        }
+    }
+
+    /// Write the mode down for the workers of this conversation, which look at it as they run and
+    /// before their work is merged. Only a turn that can hand out work is `starting` to, so while a
+    /// command that only reads runs, they go by the person's mode.
+    pub(super) fn tell_workers(&self, starting: bool) {
+        let Some(file) = self.workers_mode_file() else { return };
+        if starting || self.host.exists(&file) {
+            let mode = if self.runs_read_only() { self.persons_mode() } else { self.mode };
+            let _ = self.host.write_private(&file, mode.name());
+        }
+    }
+
+    pub(super) fn workers_mode_file(&self) -> Option<std::path::PathBuf> {
+        let state = &self.orch_setup.as_ref()?.config_dir;
+        Some(kael_orchestration::domain::leave::mode_file(state, &self.conversation_key()?))
     }
 
     pub fn effort(&self) -> EffortSetting {

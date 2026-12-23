@@ -1,4 +1,5 @@
 use super::*;
+use kael_turn::infrastructure::ask_review::review_of;
 
 /// What replaces a question whose tool call the CLI took back.
 pub(super) const WITHDRAWN: &str = "(the tool call was withdrawn)";
@@ -23,6 +24,9 @@ pub(super) fn page_on_terminal(text: &str) -> bool {
 pub(super) fn indented(text: &str) -> String {
     format!("  {}", text.replace('\n', "\n  "))
 }
+
+/// How many lines of a worker's changes a card holds.
+const MOST_LINES: usize = 5000;
 
 impl Inner {
     /// Takes the approval question off the screen: tells the front, or erases its rows when
@@ -81,7 +85,7 @@ impl Console {
             Err(refusal) => Some(refusal.line()),
         };
         let project = self.lock().cfg.project.clone();
-        let review = review::review(&req.tool, &req.input, Some(&project));
+        let (review, same) = review_of(req, &project, MOST_LINES);
         let always = offer.as_ref().ok().map(always_plan::Always::label);
         let question = PendingQuestion { tool: req.tool.clone(), review, always, note };
 
@@ -94,7 +98,7 @@ impl Console {
         let console = self.clone();
         let Some(full) = full else {
             console.show_question(&question, false);
-            return Box::pin(async move { console.wait_for_key(keys, offered).await });
+            return Box::pin(async move { same.or_refused(console.wait_for_key(keys, offered).await) });
         };
         Box::pin(async move {
             let turn = console.pager_turn.clone().lock_owned().await;
@@ -107,7 +111,7 @@ impl Console {
             .await
             .unwrap_or(false);
             console.show_question(&question, shown);
-            console.wait_for_key(keys, offered).await
+            same.or_refused(console.wait_for_key(keys, offered).await)
         })
     }
 
@@ -148,7 +152,7 @@ impl Console {
             g.asking = Some(0);
             g.cfg.project.clone()
         };
-        let review = review::review(&req.tool, &req.input, Some(&project));
+        let (review, same) = review_of(req, &project, MOST_LINES);
         let (reply, answer) = tokio::sync::oneshot::channel();
         front.send(FrontMsg::Approval(Box::new(ApprovalAsk {
             tool: req.tool.clone(),
@@ -162,7 +166,7 @@ impl Console {
         Box::pin(async move {
             let key = answer.await.unwrap_or(AnswerKey::No);
             console.lock().asking = None;
-            decision_for(key, offered)
+            same.or_refused(decision_for(key, offered))
         })
     }
 }

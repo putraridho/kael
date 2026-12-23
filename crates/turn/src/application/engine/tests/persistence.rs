@@ -272,7 +272,7 @@ fn old_file(repo: &Repo, path: &Path, prompts: &[&str]) {
     for p in prompts {
         sessions.record(TurnRecord { prompt: (*p).into(), provider: Claude, model: "m".into(), reply: "ok".into(), tools: vec![], ok: true, shown: Default::default() });
     }
-    let saved = SavedSession { project: session_file::project_key(&repo.0), saved_ms: NOW, sessions, current: None };
+    let saved = SavedSession { project: session_file::project_key(&repo.0), saved_ms: NOW, sessions, current: None, mode: None };
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, kael_session::infrastructure::saved_session_wire::render(&saved)).unwrap();
 }
@@ -383,4 +383,63 @@ async fn an_automatic_name_is_saved_with_its_source_and_read_back() {
     again.engine.resume().unwrap();
     assert_eq!((again.engine.sessions.name(), again.engine.sessions.name_source()), (Some("Fix the parser"), Some(NameSource::FirstMessage)));
     assert!(again.engine.wants_session_name(), "a resumed session still gets its proper name");
+}
+
+#[tokio::test]
+async fn a_conversation_keeps_the_mode_it_was_left_in_and_a_one_shot_run_on_it_leaves_that_alone() {
+    use kael_approval::domain::mode::Mode;
+    let (repo, state) = (Repo::new("persist-mode", false), StateDir::new("persist-mode"));
+    let mut sat_at = persisting(&repo, &state, &[Claude]);
+    sat_at.engine = sat_at.engine.with_mode(Mode::Auto).with_saved_mode();
+    sat_at.turn("one", want(TaskType::Feature)).await;
+    let first = sat_at.engine.session_path().unwrap().to_path_buf();
+    let left_in = |path: &Path| session_file::load_path(&repo.0, path).unwrap().mode;
+    assert_eq!(left_in(&first), Some(Mode::Auto));
+
+    let mut one_shot = persisting(&repo, &state, &[Claude]);
+    one_shot.engine.resume_from(&first).unwrap();
+    assert_eq!((one_shot.engine.mode(), one_shot.engine.chat_mode()), (Mode::Edit, Some(Mode::Auto)), "told, not taken");
+    one_shot.turn("two", want(TaskType::Feature)).await;
+    assert_eq!(left_in(&first), Some(Mode::Auto));
+
+    let mut other = session_of(&repo, &state, &["another"], NOW + 5000).await;
+    let second = other.engine.session_path().unwrap().to_path_buf();
+    assert_eq!(left_in(&second), None);
+    other.engine = other.engine.with_saved_mode();
+    other.engine.resume_from(&first).unwrap();
+    other.engine.set_mode(Mode::Plan);
+    other.engine.resume_from(&second).unwrap();
+    assert_eq!(left_in(&first), Some(Mode::Plan), "a change after the last turn is kept when the person moves on");
+    assert_eq!(left_in(&second), Some(Mode::Edit));
+}
+
+#[tokio::test]
+async fn a_mode_picked_in_one_window_does_not_split_the_chat_another_runs_a_turn_in() {
+    let (repo, state) = (Repo::new("persist-mode-two", false), StateDir::new("persist-mode-two"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.engine = here.engine.with_saved_mode();
+    here.turn("one", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    let mut there = persisting(&repo, &state, &[Claude]);
+    there.engine = there.engine.with_saved_mode();
+    there.engine.resume_from(&key).unwrap();
+
+    here.engine.set_mode(Mode::Plan);
+    there.turn("two", want(TaskType::Feature)).await;
+    assert_eq!(there.engine.session_path(), Some(key.as_path()));
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "nor does it undo the pick");
+    there.engine.set_mode(Mode::Auto);
+    here.engine.set_mode(Mode::Plan);
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "picked again, though it was in it");
+
+    let mut look = persisting(&repo, &state, &[Claude]);
+    look.engine = look.engine.with_mode(Mode::Auto).with_saved_mode();
+    look.engine.resume_from(&key).unwrap();
+    look.engine.leave_saved_mode();
+    let other = session_of(&repo, &state, &["another"], NOW + 5000).await.engine.session_path().unwrap().to_path_buf();
+    look.engine.resume_from(&other).unwrap();
+    assert_eq!(session_file::load_path(&repo.0, &key).unwrap().mode, Some(Mode::Plan), "only opened in auto");
+    here.engine.set_mode(Mode::Ask);
+    let saved = session_file::load_path(&repo.0, &key).unwrap();
+    assert_eq!((saved.sessions.turns(), saved.mode), (2, Some(Mode::Ask)), "the turn from there is kept");
 }

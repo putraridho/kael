@@ -53,6 +53,9 @@ pub(super) fn blocked_folder(blocked_path: &str, places: &Places) -> Result<Path
 /// because its path is outside the allowed folders needs that folder allowed (a command rule
 /// alone would be asked about again), with the command rule too when a safe one exists.
 pub fn always_plan(tool: &str, input: &ToolInput, blocked_path: Option<&str>, places: &Places) -> Offer {
+    if blocked_path.is_some() && input.get("folder").is_some() {
+        return Err(Refusal::OtherFolder);
+    }
     let rules = rules_for(tool, input, blocked_path, places);
     match (tool, blocked_path) {
         ("Bash", Some(path)) => Ok(Always { rules: rules.unwrap_or_default(), folder: Some(blocked_folder(path, places)?) }),

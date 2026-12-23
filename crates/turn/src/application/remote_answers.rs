@@ -150,8 +150,12 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
         self.with(|u| u.steer_wanted())
     }
 
+    /// A worker's merge is asked about here only: the board has no place for the changes it brings.
     fn ask_permission(&mut self, req: &PermissionRequest, offer: &Offer) -> Answer {
         let here = self.with(|u| u.ask_permission(req, offer));
+        if req.tool == crate::application::approve_tool::MERGES_WORK {
+            return here;
+        }
         let ask = OpenAsk::approval(self.next_id(), req, offer, self.mode, (self.clock)());
         if !self.board.post(&ask) {
             return here;

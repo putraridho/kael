@@ -14,7 +14,8 @@ use std::sync::Arc;
 pub enum Mode {
     /// Ask before every edit and command (`default`).
     Ask,
-    /// Edits are accepted, commands are asked (`acceptEdits`): what Kael always did.
+    /// Files are changed without asking (`acceptEdits`). Which commands ask is up to the CLI: Claude
+    /// Code runs common file commands in the project, `rm` too, and Codex what its sandbox holds.
     #[default]
     Edit,
     /// Read and plan only; the model proposes a plan and changes nothing (`plan`).
@@ -39,7 +40,7 @@ impl Mode {
     pub fn about(self) -> &'static str {
         match self {
             Mode::Ask => "asks before every edit and command",
-            Mode::Edit => "accepts edits, asks before commands",
+            Mode::Edit => "changes files freely, asks before some commands",
             Mode::Plan => "plans only, changes nothing",
             Mode::Auto => "accepts edits and tool requests without asking",
         }
@@ -55,11 +56,11 @@ impl Mode {
         }
     }
 
-    /// The next mode in Shift-Tab order: ask, edit, plan, auto, and round again.
+    /// The next mode in Shift-Tab order: ask, plan, auto, and round again. Edit is not on the
+    /// way, since it means something else on each CLI: `/mode edit` picks it.
     pub fn next(self) -> Mode {
         match self {
-            Mode::Ask => Mode::Edit,
-            Mode::Edit => Mode::Plan,
+            Mode::Ask | Mode::Edit => Mode::Plan,
             Mode::Plan => Mode::Auto,
             Mode::Auto => Mode::Ask,
         }
@@ -137,7 +138,8 @@ pub fn saved_path(state_dir: &Path) -> PathBuf {
 }
 
 /// The mode an interactive session starts in: what was asked on the command line, else what
-/// the last session left (`/mode`, Shift-Tab), else [`Mode::Edit`].
+/// the last session left (`/mode`, Shift-Tab), else [`Mode::Edit`]. A first session is given
+/// [`Mode::Ask`] as if it had been left.
 pub fn start(flag: Option<Mode>, saved: Option<Mode>) -> Mode {
     flag.or(saved).unwrap_or_default()
 }
@@ -159,10 +161,11 @@ mod tests {
     }
 
     #[test]
-    fn cycling_visits_every_mode_and_comes_back() {
+    fn cycling_goes_round_ask_plan_and_auto() {
         let shared = SharedMode::new(Mode::Ask);
         let seen: Vec<Mode> = (0..4).map(|_| shared.cycle()).collect();
-        assert_eq!(seen, [Mode::Edit, Mode::Plan, Mode::Auto, Mode::Ask]);
+        assert_eq!(seen, [Mode::Plan, Mode::Auto, Mode::Ask, Mode::Plan]);
+        assert_eq!(Mode::Edit.next(), Mode::Plan, "edit is left by it and only picked with /mode");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use gpui::{
     FontWeight, MouseDownEvent, MouseMoveEvent, Pixels, Rgba, ScrollEvent, SharedString, Stateful,
     Window,
 };
+use turnout_core::domain::limit::Limit;
 use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::domain::shorten::shortened;
 use turnout_core::domain::steer_menu::{
@@ -405,10 +406,15 @@ impl Workspace {
             .border_1()
             .border_color(Palette::line())
             .bg(Palette::well());
-        for mode in Mode::ALL {
+        let limit = self.session.limit.as_ref();
+        let over = |mode: Mode| limit.filter(|l| !l.allows(mode));
+        for mode in open.modes.iter().copied() {
             let on = self.session.mode == mode;
             let spot = Spot::Mode(mode);
             let (fill, edge, text) = match (on, mode) {
+                (false, _) if over(mode).is_some() => {
+                    (Palette::well(), Palette::well(), Palette::faint())
+                }
                 (false, _) => (Palette::well(), Palette::well(), Palette::text2()),
                 (true, Mode::Auto) => (
                     Palette::needs_wash(),
@@ -441,6 +447,7 @@ impl Workspace {
             bar = bar.child(self.steers(segment, At::Main(spot), t, cx));
         }
         let told = open.told.unwrap_or(self.session.mode);
+        let about = over(told).map_or_else(|| told.meaning().to_owned(), Limit::why);
         div().flex().flex_none().flex_col().child(bar).child(
             div()
                 .flex()
@@ -450,7 +457,7 @@ impl Workspace {
                 .px(t.len(ROW_PAD))
                 .text_size(t.small())
                 .text_color(Palette::muted())
-                .child(div().min_w_0().truncate().child(told.meaning())),
+                .child(div().min_w_0().truncate().child(about)),
         )
     }
 
