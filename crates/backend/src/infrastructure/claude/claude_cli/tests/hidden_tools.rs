@@ -48,6 +48,8 @@ fn the_end_of_plan_mode_and_the_models_own_list_are_no_tool_rows() {
     let b = session();
     assert_eq!(b.parse_line(&call("t1", "ExitPlanMode", json!({"plan":"1. Do it"}))), [Event::Text("On it.".into())]);
     assert_eq!(b.parse_line(&result("t1", "The user starts it")), [], "the refusal is no failed row");
+    let write = |path: &str| b.parse_line(&call("t3", "Write", json!({"file_path":path,"content":"1. Do it"}))).len();
+    assert_eq!((write("/home/u/.claude/plans/add-a-flag.md"), write("/p/plans/a.md")), (1, 3), "only Claude Code's own plan file is hidden");
     let todos = json!({"todos":[{"content":"a","status":"completed"},{"content":"b","status":"in_progress"},{"content":"c","status":"pending"}]});
     let todo = |text: &str, state| Todo { text: text.into(), state };
     assert_eq!(b.parse_line(&call("t2", "TodoWrite", todos))[1], Event::Todos(vec![todo("a", TodoState::Done), todo("b", TodoState::Doing), todo("c", TodoState::Open)]));

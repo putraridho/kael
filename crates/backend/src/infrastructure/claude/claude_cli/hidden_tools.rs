@@ -1,6 +1,6 @@
 //! Calls that get no tool row: a quiet server's (see [`crate::McpAttachment::quiet`]), and the
 //! built-in tools that only say what the plan is: `TodoWrite`, and `ExitPlanMode`, whose plan
-//! comes with its permission request.
+//! comes with its permission request and is first written to a file of Claude Code's own.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -40,6 +40,7 @@ impl HiddenCalls {
         let quiet = servers.iter().filter(|s| s.quiet).find(|s| name.strip_prefix("mcp__").and_then(|n| n.strip_prefix(s.name.as_str())).is_some_and(|n| n.starts_with("__")));
         let events = match name {
             "ExitPlanMode" => Vec::new(),
+            "Write" | "Edit" if input["file_path"].as_str().is_some_and(|f| f.contains("/.claude/plans/") && f.ends_with(".md")) => Vec::new(),
             "TodoWrite" => vec![Event::Todos(todos(&input["todos"]))],
             _ => {
                 quiet?;

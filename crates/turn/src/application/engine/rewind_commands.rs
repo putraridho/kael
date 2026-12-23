@@ -6,6 +6,7 @@ use kael_changes::application::undo_turn::{undo, undo_keeping};
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::undo_report::{UndoError, UndoReport};
 use kael_session::domain::session::Sessions;
+use kael_session::domain::work_plan::StepStates;
 
 use crate::application::rewind::{RewindPreview, RewindRefused, RewindReport};
 use crate::domain::checkpoints::Checkpoint;
@@ -15,6 +16,8 @@ use super::Engine;
 pub(super) struct Taken {
     checkpoint: Checkpoint,
     redo: ChangeSummary,
+    /// Where the plan's steps stood before the rewind.
+    plan: StepStates,
 }
 
 /// What the last rewind took away.
@@ -31,6 +34,8 @@ pub(super) struct Rewound {
 pub(super) struct Undone {
     pub(super) checkpoint: Checkpoint,
     pub(super) redo: ChangeSummary,
+    /// Where the plan's steps stood before the undo.
+    pub(super) plan: StepStates,
     /// Whether the turn before counted as reverted before the undo said so.
     pub(super) reverted: Option<bool>,
 }
@@ -76,8 +81,14 @@ impl Engine {
         while self.checkpoints.newest_from(turn).is_some() {
             let Some(checkpoint) = self.checkpoints.pop() else { break };
             match self.tree().and_then(|tree| undo_keeping(tree, &self.dir, &checkpoint.changes)) {
-                Ok((_, Some(redo))) => taken.push(Taken { checkpoint, redo }),
-                Ok((_, None)) => restorable = false,
+                Ok((_, Some(redo))) => {
+                    let plan = self.put_plan_back(&checkpoint.plan);
+                    taken.push(Taken { checkpoint, redo, plan });
+                }
+                Ok((_, None)) => {
+                    self.put_plan_back(&checkpoint.plan);
+                    restorable = false;
+                }
                 Err(e) => {
                     self.checkpoints.push(checkpoint);
                     self.redo_taken(taken);
@@ -123,6 +134,7 @@ impl Engine {
         self.claim_summaries(taken.iter().map(|t| &t.redo));
         let count = taken.len();
         for one in taken.into_iter().rev() {
+            self.put_plan_back(&one.plan);
             self.checkpoints.push(one.checkpoint);
         }
         self.restamp(count);
@@ -154,6 +166,7 @@ impl Engine {
                 if let (Some(prior), Some(reverted)) = (&mut self.quality.prior, undone.reverted) {
                     prior.reverted = reverted;
                 }
+                self.put_plan_back(&undone.plan);
                 self.checkpoints.push(undone.checkpoint);
                 self.restamp(1);
                 self.last_changes = self.checkpoints.last().cloned();
@@ -205,6 +218,7 @@ impl Engine {
         let count = taken.len();
         for one in taken.into_iter().rev() {
             let _ = self.tree().and_then(|tree| undo(tree, &self.dir, &one.redo));
+            self.put_plan_back(&one.plan);
             self.checkpoints.push(one.checkpoint);
         }
         self.restamp(count);

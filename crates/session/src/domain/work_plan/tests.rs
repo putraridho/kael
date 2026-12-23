@@ -122,6 +122,9 @@ fn the_changes_since_the_last_message_are_named() {
     p.change_by_agent(&change);
     assert_eq!(p.changes_since(Some(&before)), PlanDiff { started: false, added: vec![4], edited: vec![2], removed: vec!["one".into()] });
     assert!(p.changes_since(Some(&p)).is_empty());
+    p.change_by_person(&PersonChange::Edit { id: 4, text: "mine".into() }).unwrap();
+    p.change_by_person(&PersonChange::Remove(3)).unwrap();
+    assert_eq!(p.changes_since(Some(&before)), PlanDiff { edited: vec![2], removed: vec!["one".into()], ..PlanDiff::default() }, "what the person did is no news to them");
 }
 
 #[test]
@@ -132,11 +135,15 @@ fn undo_unticks_and_redo_ticks_again() {
     p.change_by_agent(&set(2, StepState::Done));
     p.change_by_person(&PersonChange::Set { id: 3, state: StepState::Done }).unwrap();
     let turn = p.states_moved_since(Some(&before));
-    assert_eq!(turn, [(2, StepState::Todo)]);
+    assert_eq!(turn.states, [(2, StepState::Todo)]);
     let redo = p.put_back(&turn);
     assert_eq!(p.steps.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Done, StepState::Todo, StepState::Done]);
     p.put_back(&redo);
     assert_eq!(p.step(2).unwrap().state, StepState::Done);
+    p.end();
+    p.change_by_agent(&AgentChange { add: vec![new("other"), new("work")], ..AgentChange::default() });
+    p.put_back(&redo);
+    assert_eq!(p.count(StepState::Done), 0, "the next plan's steps are other steps");
 }
 
 #[test]

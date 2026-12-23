@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use kael_backend::{self as backend, BackendFactory, Decision, Event, McpAttachment, PermissionRequest, ProviderId, TurnError, TurnOutcome};
 use kael_session::application::ports::SessionStore;
+use kael_session::domain::work_plan::WorkPlan;
 use kael_shared::application::host::Host;
 use kael_approval::domain::always_plan::{Offer, Settled};
 use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
@@ -16,6 +17,14 @@ use crate::domain::route_facts::RouteFacts;
 
 /// Whether a steered message should still be sent when the turn comes to take it.
 pub type SteerFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The plan of the conversation as it is now; one without steps is no plan.
+#[derive(Debug, Clone, Copy)]
+pub enum PlanNews<'a> {
+    /// A message of the person's starts a turn with this plan: what changes from here is new.
+    Begins(&'a WorkPlan),
+    Is(&'a WorkPlan),
+}
 
 /// Where a turn shows its progress. The binary prints; tests record.
 /// `Send` because the runner calls back from inside its own future.
@@ -54,6 +63,9 @@ pub trait Ui: Send {
     fn no_route(&mut self, _info: &NoRouteInfo, text: &str) {
         self.note(text);
     }
+
+    /// The plan beside the chat, whenever it may have changed.
+    fn plan(&mut self, _news: PlanNews<'_>) {}
 
     /// The user stopped the turn.
     fn cancelled(&mut self, text: &str) {

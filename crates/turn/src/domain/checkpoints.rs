@@ -5,12 +5,15 @@ use std::collections::HashMap;
 
 use kael_changes::domain::change_set::ChangeSummary;
 use kael_changes::domain::snapshot::Stamp;
+use kael_session::domain::work_plan::StepStates;
 
 /// What one turn changed, and the logged turn (counted from 0) it started at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
     pub turn: usize,
     pub changes: ChangeSummary,
+    /// Where the steps of the plan it moved had stood.
+    pub plan: StepStates,
 }
 
 /// Every checkpoint of the session, oldest first. Turns logged before `known_from` (a
@@ -19,6 +22,7 @@ pub struct Checkpoint {
 pub struct Checkpoints {
     list: Vec<ChangeSummary>,
     turns: Vec<usize>,
+    plans: Vec<StepStates>,
     known_from: usize,
 }
 
@@ -52,6 +56,7 @@ impl Checkpoints {
     /// Adds what the turn that started at logged turn `turn` changed.
     pub fn push(&mut self, checkpoint: Checkpoint) {
         self.turns.push(checkpoint.turn);
+        self.plans.push(checkpoint.plan);
         self.list.push(checkpoint.changes);
     }
 
@@ -59,7 +64,8 @@ impl Checkpoints {
     pub fn pop(&mut self) -> Option<Checkpoint> {
         let changes = self.list.pop()?;
         let turn = self.turns.pop().unwrap_or(self.known_from);
-        Some(Checkpoint { turn, changes })
+        let plan = self.plans.pop().unwrap_or_default();
+        Some(Checkpoint { turn, changes, plan })
     }
 
     /// The newest checkpoint's turn, when it is at or after logged turn `turn`.
@@ -89,6 +95,7 @@ impl Checkpoints {
     pub fn start_over(&mut self, known_from: usize) {
         self.list.clear();
         self.turns.clear();
+        self.plans.clear();
         self.known_from = known_from;
     }
 
@@ -96,12 +103,14 @@ impl Checkpoints {
     /// the checkpoints left with none.
     pub fn forget_files(&mut self, files: &[String]) {
         let mut turns = std::mem::take(&mut self.turns).into_iter();
+        let mut plans = std::mem::take(&mut self.plans).into_iter();
         let list = std::mem::take(&mut self.list);
         for mut changes in list {
             let turn = turns.next().unwrap_or(self.known_from);
+            let plan = plans.next().unwrap_or_default();
             changes.files.retain(|f| !files.contains(&f.path));
             if !changes.files.is_empty() {
-                self.push(Checkpoint { turn, changes });
+                self.push(Checkpoint { turn, changes, plan });
             }
         }
     }
@@ -122,8 +131,8 @@ mod tests {
     #[test]
     fn each_checkpoint_keeps_the_turn_it_belongs_to() {
         let mut c = Checkpoints::default();
-        c.push(Checkpoint { turn: 0, changes: changed(&["a"]) });
-        c.push(Checkpoint { turn: 3, changes: changed(&["b"]) });
+        c.push(Checkpoint { turn: 0, changes: changed(&["a"]), plan: Default::default() });
+        c.push(Checkpoint { turn: 3, changes: changed(&["b"]), plan: Default::default() });
         assert_eq!(c.from_turn(1).count(), 1);
         assert_eq!(c.newest_from(2), Some(3));
         assert_eq!(c.newest_from(4), None);
@@ -134,8 +143,8 @@ mod tests {
     #[test]
     fn files_put_back_from_outside_leave_their_checkpoints() {
         let mut c = Checkpoints::default();
-        c.push(Checkpoint { turn: 0, changes: changed(&["a"]) });
-        c.push(Checkpoint { turn: 2, changes: changed(&["a", "b"]) });
+        c.push(Checkpoint { turn: 0, changes: changed(&["a"]), plan: Default::default() });
+        c.push(Checkpoint { turn: 2, changes: changed(&["a", "b"]), plan: Default::default() });
         c.forget_files(&["a".to_owned()]);
         assert_eq!(c.len(), 1);
         assert_eq!(c.pop().map(|p| (p.turn, p.changes.files.len())), Some((2, 1)));

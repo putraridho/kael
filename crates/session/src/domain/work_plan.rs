@@ -117,8 +117,13 @@ impl PlanDiff {
     }
 }
 
-/// The states some steps had before a turn, to go back to when the turn is undone.
-pub type StepStates = Vec<(u32, StepState)>;
+/// The states some steps of one plan had at another moment, to go back to when a turn is undone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepStates {
+    /// The [`WorkPlan::number`] of the plan.
+    pub plan: u32,
+    pub states: Vec<(u32, StepState)>,
+}
 
 impl WorkPlan {
     pub fn is_empty(&self) -> bool {
@@ -164,17 +169,17 @@ impl WorkPlan {
         out
     }
 
-    /// What changed since `before`, but for the states of its steps.
+    /// What changed since `before`, but for the states of its steps and what the person did.
     pub fn changes_since(&self, before: Option<&WorkPlan>) -> PlanDiff {
         let same = before.filter(|b| b.number == self.number);
         let Some(before) = same else {
-            return PlanDiff { started: !self.is_empty(), added: self.steps.iter().map(|s| s.id).collect(), ..PlanDiff::default() };
+            return PlanDiff { started: !self.is_empty(), added: Vec::new(), ..PlanDiff::default() };
         };
         PlanDiff {
             started: false,
-            added: self.steps.iter().filter(|s| before.step(s.id).is_none()).map(|s| s.id).collect(),
-            edited: self.steps.iter().filter(|s| before.step(s.id).is_some_and(|b| b.text != s.text)).map(|s| s.id).collect(),
-            removed: before.steps.iter().filter(|s| self.step(s.id).is_none()).map(|s| s.text.clone()).collect(),
+            added: self.steps.iter().filter(|s| !s.text_by_person && before.step(s.id).is_none()).map(|s| s.id).collect(),
+            edited: self.steps.iter().filter(|s| !s.text_by_person && before.step(s.id).is_some_and(|b| b.text != s.text)).map(|s| s.id).collect(),
+            removed: before.steps.iter().filter(|s| self.step(s.id).is_none() && !self.dropped.iter().any(|d| d.id == s.id)).map(|s| s.text.clone()).collect(),
         }
     }
 
@@ -182,16 +187,20 @@ impl WorkPlan {
     pub fn states_moved_since(&self, before: Option<&WorkPlan>) -> StepStates {
         let before = before.filter(|b| b.number == self.number);
         let had = |id| before.and_then(|b| b.step(id)).map_or(StepState::Todo, |s| s.state);
-        self.steps.iter().filter(|s| !s.state_by_person && s.state != had(s.id)).map(|s| (s.id, had(s.id))).collect()
+        let states = self.steps.iter().filter(|s| !s.state_by_person && s.state != had(s.id)).map(|s| (s.id, had(s.id)));
+        StepStates { plan: self.number, states: states.collect() }
     }
 
     /// The work of a turn was undone, or put back: its steps go to `states`. Returns the states
     /// they had. A step the person has set since stays.
     pub fn put_back(&mut self, states: &StepStates) -> StepStates {
-        let mut had = StepStates::new();
-        for (id, state) in states {
+        let mut had = StepStates { plan: self.number, states: Vec::new() };
+        if states.plan != self.number {
+            return had;
+        }
+        for (id, state) in &states.states {
             if let Some(step) = self.step_mut(*id).filter(|s| !s.state_by_person && s.state != *state) {
-                had.push((*id, step.state));
+                had.states.push((*id, step.state));
                 step.state = *state;
                 step.note = None;
             }
@@ -220,6 +229,15 @@ impl WorkPlan {
             step.state = state;
             step.note = note.and_then(|n| clean(n, NOTE_CHARS));
         }
+    }
+
+    /// The plan makes room for the next one: nothing of it stays but its number.
+    pub fn end(&mut self) {
+        *self = WorkPlan { number: self.number + 1, untold: std::mem::take(&mut self.untold), ..WorkPlan::default() };
+    }
+
+    pub fn entitle(&mut self, title: &str) {
+        self.title = clean(title, STEP_CHARS).unwrap_or_default();
     }
 
     /// What the person changed since an agent last heard of the plan; asked once.

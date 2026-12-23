@@ -13,6 +13,7 @@ use crate::application::judged::Judged;
 use crate::application::ports::Ui;
 use crate::application::turn_report::TurnReport;
 use crate::domain::checkpoints::Checkpoint;
+use crate::domain::plan_notes;
 use super::Engine;
 
 impl Engine {
@@ -26,8 +27,9 @@ impl Engine {
     /// [`TurnStatus::Cancelled`].
     pub async fn run_cancellable(&mut self, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel) -> TurnReport {
         self.turn_asked_ms = Some((self.now)());
+        let asked = plan_notes::for_judging(prompt, &self.plan().unwrap_or_default());
         let judged = tokio::select! {
-            j = self.judge(prompt, ui) => j,
+            j = self.judge(&asked, ui) => j,
             _ = cancel.cancelled() => {
                 self.images.clear();
                 self.settle_asks();
@@ -115,6 +117,7 @@ impl Engine {
         self.turn_activity = TurnActivity::default();
         self.turn_started_ms = self.host.now_ms();
         self.quality.begin_turn();
+        self.begin_plan(ui);
         if judged.signals(prompt).is_some_and(|s| s.source == kael_routing::domain::decide::SignalSource::Jev && s.correction_p.is_some_and(|p| p >= 0.8))
             && self.previous.is_some() && self.quality.prior.is_some()
         {
@@ -139,7 +142,7 @@ impl Engine {
             self.last_changes = report.changes.clone();
             self.claim_summaries(report.changes.as_ref());
             if let Some(changes) = report.changes.clone() {
-                self.checkpoints.push(Checkpoint { turn: logged_from, changes });
+                self.checkpoints.push(Checkpoint { turn: logged_from, changes, plan: self.plan_moves() });
             }
             self.save_quietly();
         }

@@ -43,6 +43,7 @@ mod claims;
 mod rewind_commands;
 mod choose_model;
 mod finish_turn;
+mod plan_list;
 mod plan_orchestration;
 mod run_attempt;
 mod run_attempts;
@@ -233,6 +234,10 @@ pub struct Engine {
     so_far: beside::SoFar,
     /// This engine is such a copy: it runs no turn and never saves the conversation.
     copied: bool,
+    /// Where plans are kept and how agents reach them; `None` keeps none.
+    plans: Option<super::plan_watch::PlanTool>,
+    /// The plan as the turn in progress found it.
+    plan_before: Option<kael_session::domain::work_plan::WorkPlan>,
 }
 
 pub struct SummaryContext<'a> {

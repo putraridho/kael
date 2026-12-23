@@ -47,7 +47,8 @@ impl WorkPlan {
                 "changed the order of the steps".to_string()
             }
             PersonChange::Clear => {
-                *self = WorkPlan { number: self.number + 1, ..WorkPlan::default() };
+                self.end();
+                self.untold.clear();
                 "took the plan away".to_string()
             }
         };
