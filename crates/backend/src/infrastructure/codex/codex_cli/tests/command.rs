@@ -74,8 +74,10 @@ use super::*;
             config_path: "/x.json".into(),
             quiet: None,
         });
+        let state = std::env::var("XDG_STATE_HOME").ok();
         for session in [None, Some("t1")] {
             let server = &config(&b, &req(session))["mcp_servers"]["kael"];
+            assert_eq!(server["env"]["XDG_STATE_HOME"].as_str(), state.as_deref(), "codex keeps this from its servers");
             assert_eq!(server["command"], "/bin/delegate_mcp", "{server}");
             assert_eq!(server["args"], serde_json::json!(["--dir", "/my repo"]), "a quoted argument stays one argument");
             assert_eq!(server["tool_timeout_sec"], 3600, "a delegate call outlives codex's 60 s default");
@@ -91,7 +93,7 @@ use super::*;
 
     #[test]
     fn golden_codex_args() {
-        const MASKED: &str = "# masked: the jev version";
+        const MASKED: &str = "# masked: the jev version, and where this machine keeps its state";
         const GOLDEN: &str = golden!("backend/codex_args.txt");
         let case = |name: &str, b: &CodexBackend, r: &TurnRequest| {
             let mut sent = open_thread(b, r).concat();
@@ -118,7 +120,11 @@ use super::*;
             case("resumed_with_mcp", &with_mcp, &req(Some("thread-1"))),
         ]
         .concat();
-        let actual = kael_testkit::golden::mask(&actual, &[(&format!("\"{}\"", env!("CARGO_PKG_VERSION")), "\"<version>\"")]);
+        let version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
+        let state = std::env::var("XDG_STATE_HOME").map(|dir| format!("\"env\":{},", serde_json::json!({ "XDG_STATE_HOME": dir }))).unwrap_or_default();
+        let mut masks = vec![(version.as_str(), "\"<version>\"")];
+        masks.extend((!state.is_empty()).then_some((state.as_str(), "")));
+        let actual = kael_testkit::golden::mask(&actual, &masks);
         let (head, body) = GOLDEN.split_once('\n').unwrap();
         assert_eq!(head, MASKED);
         assert_eq!(body, actual);
