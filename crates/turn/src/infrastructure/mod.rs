@@ -9,6 +9,7 @@ pub mod ask_files;
 pub mod ask_review;
 pub mod preferences;
 pub mod canned;
+pub mod chat_fork;
 pub mod turn_log;
 pub mod trial_export;
 pub mod worker_policy;

@@ -313,7 +313,12 @@ pub fn newest_turns(key: &Path, reach: Reach) -> Option<NewestTurns> {
 
 /// The history entry of the session saved under `key`, if there is one.
 pub fn saved_chat(key: &Path) -> Option<SavedChat> {
-    session_file::summary(&state()?, key).map(SavedChat::from)
+    saved_chat_in(&state()?, key)
+}
+
+/// [`saved_chat`] for `state_dir`.
+pub fn saved_chat_in(state_dir: &Path, key: &Path) -> Option<SavedChat> {
+    session_file::summary(state_dir, key).map(SavedChat::from)
 }
 
 /// The turns of the session `engine` holds, oldest first.
