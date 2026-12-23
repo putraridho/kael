@@ -143,7 +143,7 @@ impl CodexBackend {
                 "args": m.args,
                 "tool_timeout_sec": MCP_TOOL_TIMEOUT_SECS,
             });
-            if m.quiet || matches!(mode, Mode::Edit | Mode::Auto) {
+            if m.quiet.is_some() || matches!(mode, Mode::Edit | Mode::Auto) {
                 server["default_tools_approval_mode"] = json!("approve");
             }
             (m.name.clone(), server)

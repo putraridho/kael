@@ -79,8 +79,13 @@ impl WorkPlan {
         if let Some(step) = self.steps.iter().find(|s| s.held_by().is_some()).filter(|_| !asked) {
             return Err(format!("no new plan yet: a worker still has step s{}. Collect its work first.", step.id));
         }
-        let title = clean(title, STEP_CHARS).unwrap_or_default();
-        *self = WorkPlan { title, number: self.number + 1, ..WorkPlan::default() };
+        let matters = |s: &&PlanStep| s.text_by_person || s.state_by_person || s.state == StepState::Failed;
+        if let Some(step) = self.steps.iter().find(matters).filter(|_| !asked) {
+            let why = if step.state == StepState::Failed { "it failed, and the user should see that" } else { "the user changed it by hand" };
+            return Err(format!("no new plan: step s{} would go, and {why}. Change this plan instead, or repeat with user_asked: true if the user's message moves on to another job.", step.id));
+        }
+        let dropped = if asked { Vec::new() } else { std::mem::take(&mut self.dropped) };
+        *self = WorkPlan { title: clean(title, STEP_CHARS).unwrap_or_default(), dropped, ..self.next() };
         Ok(())
     }
 

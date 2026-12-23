@@ -13,7 +13,15 @@ pub struct McpAttachment {
     pub args: Vec<String>,
     /// The JSON config file Claude Code is pointed at; the caller writes it before the turn.
     pub config_path: PathBuf,
-    /// A tool of Kael's own that shows what it does by itself (the plan beside the chat):
-    /// allowed in every mode, and its calls get no tool row, only [`crate::Event::Quiet`].
-    pub quiet: bool,
+    /// The one tool of Kael's own that shows what it does by itself (the plan beside the chat):
+    /// allowed in every mode, and its calls get no tool row, only [`crate::Event::Quiet`]. The
+    /// tool, not the server: another server's name may begin with this one's.
+    pub quiet: Option<String>,
+}
+
+impl McpAttachment {
+    /// The quiet tool as the model calls it: `mcp__<name>__<tool>`.
+    pub fn quiet_tool(&self) -> Option<String> {
+        self.quiet.as_ref().map(|tool| format!("mcp__{}__{tool}", self.name))
+    }
 }

@@ -193,7 +193,7 @@ impl Engine {
             so_far: self.so_far.clone(),
             copied: true,
             plans: self.plans.clone(),
-            plan_before: None,
+            plan_starts: Vec::new(),
         }
     }
 
@@ -225,7 +225,7 @@ impl Engine {
         self.turn_started_ms = began.at_ms;
         let Some(changes) = self.changes_since(Some(began.before), began.activity, &Cancel::new(), true).await else { return false };
         self.last_changes = Some(changes.clone());
-        self.checkpoints.push(Checkpoint { turn: self.sessions.turns(), changes, plan: Default::default() });
+        self.checkpoints.push(Checkpoint { turn: self.sessions.turns(), changes });
         true
     }
 }

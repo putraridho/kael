@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 fn with_plan() -> CodexBackend {
     let mut b = backend();
-    b.attach_mcp(&McpAttachment { name: "kaelplan".into(), command: "/bin/kael".into(), args: vec!["--serve-plan".into()], config_path: "/x.json".into(), quiet: true });
+    b.attach_mcp(&McpAttachment { name: "kaelplan".into(), command: "/bin/kael".into(), args: vec!["--serve-plan".into()], config_path: "/x.json".into(), quiet: Some("plan".into()) });
     b
 }
 
@@ -18,7 +18,7 @@ fn item(method: &str, server: &str) -> String {
 #[test]
 fn a_quiet_server_needs_no_approval_in_any_mode() {
     let mut b = with_plan();
-    b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/y.json".into(), quiet: false });
+    b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/y.json".into(), quiet: None });
     for mode in [Mode::Ask, Mode::Edit, Mode::Auto, Mode::Plan] {
         let servers = b.mcp_config(mode).unwrap();
         assert_eq!(servers["kaelplan"]["default_tools_approval_mode"], "approve", "{mode}");

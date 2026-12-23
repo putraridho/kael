@@ -142,7 +142,7 @@ impl Engine {
             self.last_changes = report.changes.clone();
             self.claim_summaries(report.changes.as_ref());
             if let Some(changes) = report.changes.clone() {
-                self.checkpoints.push(Checkpoint { turn: logged_from, changes, plan: self.plan_moves() });
+                self.checkpoints.push(Checkpoint { turn: logged_from, changes });
             }
             self.save_quietly();
         }

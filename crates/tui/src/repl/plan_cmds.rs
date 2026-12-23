@@ -16,7 +16,7 @@ impl Repl {
                 return Flow::Continue;
             }
             if self.engine.mode() == Mode::Plan {
-                let mode = self.adopt_mode(Mode::Edit);
+                let mode = self.adopt_mode(self.before_plan.unwrap_or(Mode::Edit));
                 self.console.out(&format!("  mode: {}", crate::views::status_facts::prompt::mode_line(mode)));
             }
             return self.prompt(BUILD, io).await;

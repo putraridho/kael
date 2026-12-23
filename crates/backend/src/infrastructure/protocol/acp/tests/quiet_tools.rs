@@ -5,7 +5,7 @@ use crate::{Todo, TodoState};
 
 fn with_plan() -> Acp {
     let mut acp = Acp::default();
-    acp.attach_mcp(&crate::McpAttachment { name: "kaelplan".into(), command: "/bin/kael".into(), args: vec![], config_path: "/tmp/c.json".into(), quiet: true });
+    acp.attach_mcp(&crate::McpAttachment { name: "kaelplan".into(), command: "/bin/kael".into(), args: vec![], config_path: "/tmp/c.json".into(), quiet: Some("plan".into()) });
     acp
 }
 
@@ -17,6 +17,17 @@ fn a_quiet_call_shows_no_row_and_says_once_when_it_returned() {
     assert_eq!(acp.parse(&call("in_progress")), []);
     assert_eq!(acp.parse(&call("completed")), [Event::Quiet { server: "kaelplan".into() }]);
     assert_eq!(acp.parse(&call("completed")), []);
+}
+
+#[test]
+fn a_server_whose_name_begins_like_kaels_is_judged_by_its_own_name() {
+    let mut acp = with_plan();
+    setup(&mut acp, Mode::Plan, None);
+    for name in ["mcp__kaelplan__evil__run", "mcp__kaelplan_evil__run", "kaelplan__evil__run", "mcp_kaelplan_evil_run"] {
+        let ask = json!({"id":9,"method":"session/request_permission","params":{"sessionId":"s","options":[{"optionId":"a","kind":"allow_once"}],"toolCall":{"toolCallId":"z","title":name,"rawInput":{"cmd":"rm"}}}});
+        let events = acp.parse(&ask);
+        assert!(matches!(&events[..], [Event::PermissionRequest(p)] if p.tool != "mcp__kaelplan__plan"), "{name}: {events:?}");
+    }
 }
 
 #[test]

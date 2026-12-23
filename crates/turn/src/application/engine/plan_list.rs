@@ -52,23 +52,26 @@ impl Engine {
     /// learns what the turn begins with. A command that runs in a mode of its own, and the
     /// workers' news, leave the plan alone.
     pub(super) fn begin_plan(&mut self, ui: &mut dyn Ui) {
-        self.plan_before = self.plan();
-        if !self.lent.is_empty() || self.calling_back.is_some() {
+        if !self.keeps_plans() {
             return;
         }
-        if self.plan_before.as_ref().is_some_and(WorkPlan::finished) {
+        let mut plan = self.plan();
+        let own = self.lent.is_empty() && self.calling_back.is_none();
+        if own && plan.as_ref().is_some_and(WorkPlan::finished) {
             if let Some((plans, conversation)) = self.plans.as_ref().zip(self.conversation_key()) {
-                self.plan_before = plans.store.change(&conversation, &mut WorkPlan::end).ok();
+                plan = plans.store.change(&conversation, &mut WorkPlan::end).ok();
             }
         }
-        if self.keeps_plans() {
-            ui.plan(PlanNews::Begins(&self.plan_before.clone().unwrap_or_default()));
+        if own {
+            ui.plan(PlanNews::Begins(&plan.clone().unwrap_or_default()));
         }
+        self.plan_starts.push((self.sessions.turns(), plan));
     }
 
-    /// The states this turn moved, for its undo.
-    pub(super) fn plan_moves(&self) -> StepStates {
-        self.plan().map(|plan| plan.states_moved_since(self.plan_before.as_ref())).unwrap_or_default()
+    /// Where the steps the plan moved since logged turn `turn` began had stood then.
+    pub(super) fn plan_before_turn(&self, turn: usize) -> StepStates {
+        let start = self.plan_starts.iter().find(|(t, _)| *t >= turn);
+        start.zip(self.plan()).map(|((_, before), plan)| plan.states_moved_since(before.as_ref())).unwrap_or_default()
     }
 
     /// The work behind `states` was undone or came back: so do the steps. Returns the way back.
@@ -86,35 +89,72 @@ impl Engine {
     /// Give the attempt on `provider` its plan: mounts the tool on `backend` when it takes one,
     /// puts the note in front of `sent`, and returns the watch over what the agent does. `None`
     /// when no plan is kept, or the privacy rules keep its words from this provider.
+    ///
+    /// With privacy rules the agent gets no tool: its answers would show the agent what the
+    /// person writes into the plan meanwhile, which nothing checks.
     pub(super) fn mount_plan(&self, provider: ProviderId, backend: &mut dyn Backend, sent: &mut String) -> Option<PlanWatch> {
         let plans = self.plans.as_ref().filter(|_| self.persist.is_some() && !self.copied)?;
         let conversation = self.conversation_key()?;
-        let mut plan = plans.store.load(&conversation).ok()?.unwrap_or_default();
-        if !self.guards.text_permitted(&self.dir, &plan_notes_text(&plan), provider) {
+        let now = plans.store.load(&conversation).ok()?.unwrap_or_default();
+        if !self.guards.text_permitted(&self.dir, &plan_words(&now), provider) {
             return None;
         }
         let server = (plans.server)(&conversation);
-        let mounted = backend.capabilities().mcp.is_supported() && (self.write_mcp)(&server).is_ok();
-        let hand = if mounted {
-            backend.attach_mcp(&server);
-            Hand::Tool
-        } else {
-            Hand::Block
-        };
+        let takes_it = !self.guards.may_refuse_text() && backend.capabilities().mcp.is_supported();
+        let server = Some(server).filter(|server| takes_it && (self.write_mcp)(server).is_ok());
+        let hand = if server.is_some() { Hand::Tool } else { Hand::Block };
+        let mut told = false;
         if self.lent.is_empty() {
-            let untold = plan.take_untold();
-            if !untold.is_empty() {
-                let _ = plans.store.change(&conversation, &mut |plan| drop(plan.take_untold()));
+            let mut untold = Vec::new();
+            let mut plan = now;
+            if !plan.is_empty() || plan.news().next().is_some() {
+                plan = plans.store.change(&conversation, &mut |plan| untold = plan.tell_again()).ok()?;
+                if !self.guards.text_permitted(&self.dir, &format!("{}\n{}", plan_words(&plan), untold.join("\n")), provider) {
+                    return None;
+                }
             }
             if let Some(note) = plan_notes::note(&plan, &untold, self.mode == Mode::Plan, hand) {
                 *sent = format!("{note}{NOTES_END}{sent}");
+                told = true;
             }
         }
-        Some(PlanWatch::new(plans.store.clone(), conversation, server.name, hand))
+        if let Some(server) = &server {
+            backend.attach_mcp(server);
+        }
+        Some(PlanWatch::new(plans.store.clone(), conversation, server.as_ref(), told))
+    }
+
+    /// Put the steps of the plan back as they stood before logged turn `turn`, and forget how
+    /// the turns from there on found them. Returned: what brings both back.
+    pub(super) fn rewind_plan(&mut self, turn: usize) -> PlanWayBack {
+        let steps = self.put_plan_back(&self.plan_before_turn(turn));
+        let at = self.plan_starts.iter().position(|(t, _)| *t >= turn).unwrap_or(self.plan_starts.len());
+        PlanWayBack { steps, starts: self.plan_starts.split_off(at) }
+    }
+
+    /// Undo [`Engine::rewind_plan`].
+    pub(super) fn restore_plan(&mut self, back: PlanWayBack) {
+        self.put_plan_back(&back.steps);
+        self.plan_starts.extend(back.starts);
+    }
+
+    /// The words of the plan and of what the person changed in it, which go with every message:
+    /// where it may go depends on them too.
+    pub(super) fn plan_text(&self) -> String {
+        self.plan().filter(|_| self.lent.is_empty() && !self.copied).map(|plan| plan_words(&plan)).unwrap_or_default()
     }
 }
 
-/// Every word of the plan that a model would read.
-fn plan_notes_text(plan: &WorkPlan) -> String {
-    kael_session::domain::plan_text::for_agent(plan)
+/// What a rewind changed in the plan.
+#[derive(Default)]
+pub(super) struct PlanWayBack {
+    steps: StepStates,
+    /// How the turns it took away had found the plan.
+    starts: Vec<(usize, Option<WorkPlan>)>,
+}
+
+/// Every word of the plan that a model would read, with what it was not told yet.
+fn plan_words(plan: &WorkPlan) -> String {
+    let news: Vec<&str> = plan.news().collect();
+    format!("{}\n{}", kael_session::domain::plan_text::for_agent(plan), news.join("\n"))
 }

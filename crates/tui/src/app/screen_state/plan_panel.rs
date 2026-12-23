@@ -27,6 +27,9 @@ pub struct PlanPanel {
     /// The person is in the plan, on this step (0 in one without steps).
     selected: Option<u32>,
     typing: Option<Typing>,
+    /// The step a change that is being made was typed into, with what was typed, in case the
+    /// plan refuses it.
+    sent: Option<Typing>,
     modes: Modes,
 }
 
@@ -53,7 +56,8 @@ impl PlanPanel {
     }
 
     /// The plan is `plan` now. The selection stays on its step, or goes to the one that took
-    /// its place.
+    /// its place. In another plan none did, so a key meant for the old one changes nothing there.
+    /// Words being written into a step that is gone stay, to be added as a step of their own.
     pub fn is_now(&mut self, plan: WorkPlan) {
         if plan == self.plan {
             return;
@@ -61,8 +65,14 @@ impl PlanPanel {
         let old = std::mem::replace(&mut self.plan, plan);
         let Some(id) = self.selected.filter(|id| self.plan.step(*id).is_none()) else { return };
         let at = old.steps.iter().position(|s| s.id == id).unwrap_or(0);
+        if self.typing.is_none() && id != 0 && old.number != self.plan.number {
+            return self.leave();
+        }
         self.selected = Some(self.plan.steps.get(at).or(self.plan.steps.last()).map_or(0, |s| s.id));
-        self.typing.take_if(|t| t.step == Some(id));
+        self.typing.take_if(|t| t.step == Some(id) && old.steps.iter().any(|s| s.id == id && s.text == t.editor.text()));
+        if let Some(typing) = self.typing.as_mut().filter(|t| t.step == Some(id)) {
+            typing.step = None;
+        }
     }
 
     /// Read the plan of `conversation` again. Another conversation's plan is not news.
@@ -99,11 +109,19 @@ impl PlanPanel {
     /// selected. A first step may have started the conversation.
     pub fn changed(&mut self, conversation: Option<&str>, plan: WorkPlan) {
         self.of = conversation.map(String::from);
+        self.sent = None;
         let added = plan.steps.iter().find(|s| self.plan.step(s.id).is_none()).map(|s| s.id);
         self.is_now(plan);
         if self.selected.is_some() {
             self.selected = added.or(self.selected);
         }
+    }
+
+    /// The person's change was refused: what they had typed is theirs to use again.
+    pub fn refused(&mut self) {
+        let Some(mut sent) = self.sent.take() else { return };
+        sent.step = sent.step.filter(|id| self.plan.step(*id).is_some());
+        self.typing = Some(sent);
     }
 
     /// What changed since the person's last message.
@@ -320,12 +338,14 @@ impl PlanPanel {
             }
             return None;
         }
-        match typing.step {
-            Some(id) => (self.plan.step(id)?.text != text).then_some(PersonChange::Edit { id, text }),
+        let change = match typing.step {
+            Some(id) => PersonChange::Edit { id, text: self.plan.step(id).filter(|s| s.text != text).map(|_| text)? },
             None => {
                 self.typing = Some(Typing::default());
-                Some(PersonChange::Add { after: self.selected.filter(|id| *id != 0), text })
+                PersonChange::Add { after: self.selected.filter(|id| *id != 0), text }
             }
-        }
+        };
+        self.sent = Some(typing);
+        Some(change)
     }
 }

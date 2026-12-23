@@ -1,10 +1,13 @@
-//! Calls that get no tool row: a quiet server's (see [`crate::McpAttachment::quiet`]), and the
+//! Calls that get no tool row: a quiet tool's (see [`crate::McpAttachment::quiet`]), and the
 //! built-in tools that only say what the plan is: `TodoWrite`, and `ExitPlanMode`, whose plan
 //! comes with its permission request and is first written to a file of Claude Code's own.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use kael_shared::application::host::Host;
+use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use crate::{Event, McpAttachment, Todo, TodoState};
@@ -37,10 +40,10 @@ impl HiddenCalls {
 
     fn called(&self, block: &Value, servers: &[McpAttachment]) -> Option<Vec<Event>> {
         let (name, input) = (block["name"].as_str()?, &block["input"]);
-        let quiet = servers.iter().filter(|s| s.quiet).find(|s| name.strip_prefix("mcp__").and_then(|n| n.strip_prefix(s.name.as_str())).is_some_and(|n| n.starts_with("__")));
+        let quiet = servers.iter().find(|s| s.quiet_tool().as_deref() == Some(name));
         let events = match name {
             "ExitPlanMode" => Vec::new(),
-            "Write" | "Edit" if input["file_path"].as_str().is_some_and(|f| f.contains("/.claude/plans/") && f.ends_with(".md")) => Vec::new(),
+            "Write" | "Edit" if input["file_path"].as_str().is_some_and(is_own_plan_file) => Vec::new(),
             "TodoWrite" => vec![Event::Todos(todos(&input["todos"]))],
             _ => {
                 quiet?;
@@ -59,6 +62,14 @@ impl HiddenCalls {
     fn calls(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<String>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Whether `file` is one Claude Code writes its plan to: a Markdown file right in the `plans`
+/// folder of its own configuration, not one of the project's.
+fn is_own_plan_file(file: &str) -> bool {
+    let config = SystemHost.env("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| SystemHost.home().map(|home| Path::new(&home).join(".claude")));
+    let file = Path::new(file);
+    config.is_some_and(|config| file.parent() == Some(&config.join("plans"))) && file.extension().is_some_and(|e| e == "md")
 }
 
 fn todos(list: &Value) -> Vec<Todo> {

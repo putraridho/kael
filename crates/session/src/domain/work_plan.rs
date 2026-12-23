@@ -117,6 +117,8 @@ pub struct WorkPlan {
     pub(crate) dropped: Vec<Dropped>,
     /// What the person changed that no agent was told yet, in words for it.
     pub(crate) untold: Vec<String>,
+    /// What of it an agent was told in a turn that is not over: told again if that one fails.
+    pub(crate) telling: Vec<String>,
 }
 
 /// What differs between two moments of a plan.
@@ -136,12 +138,20 @@ impl PlanDiff {
     }
 }
 
+/// The state a step had, with the reason beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoodAt {
+    pub id: u32,
+    pub state: StepState,
+    pub note: Option<String>,
+}
+
 /// The states some steps of one plan had at another moment, to go back to when a turn is undone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepStates {
     /// The [`WorkPlan::number`] of the plan.
     pub plan: u32,
-    pub states: Vec<(u32, StepState)>,
+    pub states: Vec<StoodAt>,
 }
 
 impl WorkPlan {
@@ -155,6 +165,11 @@ impl WorkPlan {
 
     pub(crate) fn step_mut(&mut self, id: u32) -> Option<&mut PlanStep> {
         self.steps.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Whether a step has these words.
+    pub fn says(&self, text: &str) -> bool {
+        self.steps.iter().any(|s| plain(&s.text) == plain(text))
     }
 
     fn at(&self, id: u32) -> Option<usize> {
@@ -205,36 +220,38 @@ impl WorkPlan {
     /// The steps whose state is another one than in `before`, with the state they had there.
     pub fn states_moved_since(&self, before: Option<&WorkPlan>) -> StepStates {
         let before = before.filter(|b| b.number == self.number);
-        let had = |id| before.and_then(|b| b.step(id)).map_or(StepState::Todo, |s| s.state);
-        let states = self.steps.iter().filter(|s| !s.state_by_person && s.state != had(s.id)).map(|s| (s.id, had(s.id)));
-        StepStates { plan: self.number, states: states.collect() }
+        let had = |id| {
+            let step = before.and_then(|b| b.step(id));
+            StoodAt { id, state: step.map_or(StepState::Todo, |s| s.state), note: step.and_then(|s| s.note.clone()) }
+        };
+        let states = self.steps.iter().filter(|s| !s.state_by_person).map(|s| (s, had(s.id))).filter(|(s, had)| s.state != had.state);
+        StepStates { plan: self.number, states: states.map(|(_, had)| had).collect() }
     }
 
     /// The work of a turn was undone, or put back: its steps go to `states`. Returns the states
-    /// they had. A step the person has set since stays, and one that was being done is to do:
-    /// nobody is at it any more.
+    /// they had. A step the person has set since stays, and so does one whose worker is still at
+    /// it. One that was being done is to do: nobody is at it any more.
     pub fn put_back(&mut self, states: &StepStates) -> StepStates {
         let mut had = StepStates { plan: self.number, states: Vec::new() };
         if states.plan != self.number {
             return had;
         }
-        for (id, state) in &states.states {
-            if let Some(step) = self.step_mut(*id).filter(|s| !s.state_by_person && s.state != *state) {
-                had.states.push((*id, step.state));
-                step.state = *state;
-                step.note = None;
-                if *state == StepState::Doing {
-                    step.state = StepState::Todo;
-                    step.worker = None;
-                }
+        for to in &states.states {
+            let free = |s: &&mut PlanStep| !s.state_by_person && s.state != to.state && s.held_by().is_none_or(|w| w.ended);
+            if let Some(step) = self.step_mut(to.id).filter(free) {
+                had.states.push(StoodAt { id: to.id, state: step.state, note: step.note.take() });
+                step.state = if to.state == StepState::Doing { StepState::Todo } else { to.state };
+                step.note.clone_from(&to.note);
+                step.worker = None;
             }
         }
         had
     }
 
-    /// A worker has step `id` now.
+    /// A worker has step `id` now, unless the person said by hand that nothing is left to do
+    /// on it.
     pub fn give_to_worker(&mut self, id: u32, worker: &str) {
-        if let Some(step) = self.step_mut(id) {
+        if let Some(step) = self.step_mut(id).filter(|s| !(s.state_by_person && s.state.settled())) {
             step.worker = Some(StepWorker { id: worker.to_string(), ended: false });
             step.state = StepState::Doing;
             step.note = None;
@@ -242,9 +259,14 @@ impl WorkPlan {
         }
     }
 
-    /// What became of `worker`'s work: `state` is where that leaves its step.
+    /// What became of `worker`'s work: `state` is where that leaves its step, unless the person
+    /// has set it by hand meanwhile.
     pub fn worker_ended(&mut self, worker: &str, state: StepState, note: Option<&str>) {
         for step in self.steps.iter_mut().filter(|s| s.worker.as_ref().is_some_and(|w| w.id == worker)) {
+            if step.state_by_person {
+                step.worker = None;
+                continue;
+            }
             let keeps = matches!(state, StepState::Doing | StepState::Done);
             step.worker = keeps.then(|| StepWorker { id: worker.to_string(), ended: true });
             step.state = state;
@@ -252,29 +274,66 @@ impl WorkPlan {
         }
     }
 
-    /// The plan makes room for the next one: nothing of it stays but its number.
+    /// The plan makes room for the next one, whose steps get other ids: who still speaks of an
+    /// old one then changes nothing.
+    fn next(&mut self) -> WorkPlan {
+        self.next_id = self.last_id();
+        WorkPlan { number: self.number + 1, next_id: self.next_id, untold: std::mem::take(&mut self.untold), telling: std::mem::take(&mut self.telling), ..WorkPlan::default() }
+    }
+
+    /// Nothing of the plan stays.
     pub fn end(&mut self) {
-        *self = WorkPlan { number: self.number + 1, untold: std::mem::take(&mut self.untold), ..WorkPlan::default() };
+        *self = self.next();
     }
 
     pub fn entitle(&mut self, title: &str) {
         self.title = clean(title, STEP_CHARS).unwrap_or_default();
     }
 
-    /// What the person changed since an agent last heard of the plan; asked once.
-    pub fn take_untold(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.untold)
+    /// What the person changed since an agent last heard of the plan. It counts as told once
+    /// [`WorkPlan::heard`] says that the turn went well.
+    pub fn tell(&mut self) -> Vec<String> {
+        let news = std::mem::take(&mut self.untold);
+        self.telling.extend(news.iter().cloned());
+        news
+    }
+
+    /// Another agent, or another try, hears of the plan: the turn that was told last may have
+    /// failed, so what it was told is said again.
+    pub fn tell_again(&mut self) -> Vec<String> {
+        let told = std::mem::take(&mut self.telling);
+        self.untold.splice(..0, told);
+        self.tell()
+    }
+
+    /// What the person changed that an agent is still to hear of, or to hear of again.
+    pub fn news(&self) -> impl Iterator<Item = &str> {
+        self.telling.iter().chain(&self.untold).map(String::as_str)
+    }
+
+    /// The turn that was told of the person's changes went well.
+    pub fn heard(&mut self) {
+        self.telling.clear();
+    }
+
+    fn last_id(&self) -> u32 {
+        self.next_id.max(self.steps.iter().map(|s| s.id).max().unwrap_or(0))
     }
 
     fn give_id(&mut self) -> u32 {
-        self.next_id = self.next_id.max(self.steps.iter().map(|s| s.id).max().unwrap_or(0)) + 1;
+        self.next_id = self.last_id() + 1;
         self.next_id
     }
 }
 
-/// `text` on one line without control characters, cut to `most`; `None` when nothing is left.
+/// Whether `c` takes no room or reorders the text around it, so a step could read as another.
+fn hides(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `text` on one line without control or hidden characters, cut to `most`; `None` when nothing is left.
 pub(crate) fn clean(text: &str, most: usize) -> Option<String> {
-    let line = text.split_whitespace().map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let line = text.split_whitespace().map(|w| w.chars().filter(|c| !c.is_control() && !hides(*c)).collect::<String>()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     if line.chars().count() <= most {
         return (!line.is_empty()).then_some(line);
     }

@@ -89,10 +89,10 @@ impl Acp {
 }
 
 impl Acp {
-    /// The quiet server (see [`crate::McpAttachment::quiet`]) whose tool `call` calls.
+    /// The server whose quiet tool (see [`crate::McpAttachment::quiet`]) `call` calls.
     pub(super) fn quiet_server(&self, call: &Value) -> Option<String> {
         let name = self.attached_tool_name(call)?;
-        self.quiet_servers.iter().find(|s| name.starts_with(&format!("mcp__{s}__"))).cloned()
+        self.quiet_tools.iter().find(|(_, tool)| *tool == name).map(|(server, _)| server.clone())
     }
 }
 

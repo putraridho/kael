@@ -33,7 +33,7 @@ impl Backend for Planner {
     fn command(&self, req: &TurnRequest) -> Command {
         self.prompts.lock().unwrap().push(req.prompt.clone());
         let mut c = Command::new("sh");
-        c.arg("-c").arg(self.script).current_dir(&req.dir);
+        c.arg("-c").arg(self.script).current_dir(&req.dir).env("WHO", self.provider.to_string());
         c
     }
     fn stdin_payload(&self, _: &TurnRequest) -> Option<String> {
@@ -115,6 +115,10 @@ struct Desk {
 }
 
 fn desk(name: &str, provider: ProviderId) -> Desk {
+    desk_with(name, &[provider])
+}
+
+fn desk_with(name: &str, providers: &[ProviderId]) -> Desk {
     let repo = Repo::new(&format!("plan-{name}"), true);
     let state = std::env::temp_dir().join(format!("jev-plan-state-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&state);
@@ -123,9 +127,9 @@ fn desk(name: &str, provider: ProviderId) -> Desk {
     let config = state.join("mcp-plan.json");
     let tool = PlanTool {
         store: Arc::new(plans.clone()),
-        server: Arc::new(move |conversation| McpAttachment { name: "kaelplan".into(), command: "kael".into(), args: vec![conversation.into()], config_path: config.clone(), quiet: true }),
+        server: Arc::new(move |conversation| McpAttachment { name: "kaelplan".into(), command: "kael".into(), args: vec![conversation.into()], config_path: config.clone(), quiet: Some("plan".into()) }),
     };
-    let engine = rig_in(repo.0.clone(), &states_for(&[provider]), OK)
+    let engine = rig_in(repo.0.clone(), &states_for(providers), OK)
         .engine
         .with_track_changes(true)
         .with_persistence(Some(state))
@@ -250,5 +254,111 @@ async fn the_plan_stays_with_its_conversation() {
     d.engine.new_session();
     assert_eq!(d.engine.plan(), None);
     d.engine.resume().unwrap();
+    assert_eq!(d.states().len(), 2);
+}
+
+fn block_from(provider: &str) -> crate::domain::privacy::Policy {
+    crate::domain::privacy::Policy::parse(&format!("block secrets/** from {provider}\n"), crate::domain::privacy::Source::Project).0
+}
+
+#[tokio::test]
+async fn a_provider_that_takes_over_hears_what_the_person_did_too() {
+    let mut d = desk_with("failover", &[Claude, Codex]);
+    d.say("plan it", TWO_STEPS).await;
+    d.engine.change_plan(&PersonChange::Remove(1)).unwrap();
+    let n = d.prompts.lock().unwrap().len();
+    d.say("go", "[ $WHO = codex ] && echo FIN:ok || echo 'FAIL:You have hit your usage limit'").await;
+    d.say("go on", "echo FIN:ok").await;
+    let told: Vec<bool> = d.prompts.lock().unwrap()[n..].iter().map(|p| p.contains("removed step s1")).collect();
+    assert_eq!(told, [true, true, false], "until one of them answered");
+}
+
+#[tokio::test]
+async fn a_clis_own_list_does_not_take_the_place_of_the_plan() {
+    let mut d = desk("own-over", Codex);
+    d.say("do it", "echo ADD:one; echo SET:1 failed; echo FIN:ok").await;
+    d.say("why?", "echo 'TODO:Look at the log'; echo FIN:ok").await;
+    let plan = d.engine.plan().unwrap();
+    assert_eq!(plan.steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["one"]);
+}
+
+#[tokio::test]
+async fn going_back_unticks_what_later_turns_ticked_without_touching_a_file() {
+    for rewinds in [true, false] {
+        let mut d = desk(&format!("back-{rewinds}"), Claude);
+        d.say("do it", "echo ADD:one; echo ADD:two; echo x > a.txt; echo SET:2 failed; echo FIN:ok").await;
+        d.say("check", "echo SET:1 done; echo FIN:checked").await;
+        if rewinds {
+            d.engine.rewind(1).unwrap();
+            assert_eq!(d.states(), [StepState::Todo, StepState::Failed]);
+            d.engine.rewind(0).unwrap();
+        } else {
+            d.engine.rewind_to(1).unwrap();
+        }
+        assert_eq!(d.states(), [StepState::Todo, StepState::Todo], "a.txt is gone");
+        if rewinds {
+            d.engine.restore_rewound().unwrap();
+            assert_eq!(d.states(), [StepState::Todo, StepState::Failed]);
+            d.engine.rewind(0).unwrap();
+            assert_eq!(d.states(), [StepState::Todo, StepState::Todo], "a second time too");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_undo_brings_the_reason_of_a_failure_back() {
+    let mut d = desk("reason", Claude);
+    d.say("do it", "echo ADD:one; echo SET:1 failed; echo x > a.txt; echo FIN:ok").await;
+    d.say("again", "echo SET:1 done; echo y > b.txt; echo FIN:ok").await;
+    d.engine.undo_last().unwrap();
+    let step = d.engine.plan().unwrap().steps.remove(0);
+    assert_eq!((step.state, step.note.as_deref()), (StepState::Failed, Some("why")));
+}
+
+#[tokio::test]
+async fn a_handed_over_document_that_says_something_else_than_the_plan_is_shown_whole() {
+    let mut d = desk("hand-more", Claude);
+    d.engine.set_mode(Mode::Plan);
+    d.say("how?", "read p; echo ADD:Find it; echo 'HAND:# Rename|## Open questions|1. Keep the old name?|2. Is the DB column renamed too?'; read a; echo FIN:ok").await;
+    assert!(d.ui.seen.iter().any(|t| t.contains("Is the DB column")), "{:?}", d.ui.seen);
+    assert_eq!(d.states().len(), 1);
+}
+
+#[tokio::test]
+async fn a_plan_block_kael_did_not_ask_for_is_part_of_the_answer() {
+    let mut d = desk("sample", Grok);
+    let (prompt, report) = d.say("what does mdplan read?", "echo 'FIN:This:|```plan|1. boil water|2. add pasta|```|Enjoy.'").await;
+    assert_eq!(prompt.contains("```plan"), !report.text.contains("boil water"), "only an agent that was told of it means the plan: {}", report.text);
+}
+
+#[tokio::test]
+async fn what_the_privacy_rules_keep_back_in_the_plan_is_not_sent() {
+    let mut d = desk_with("guarded", &[Claude, Codex]);
+    d.say("plan it", TWO_STEPS).await;
+    d.engine.guards.privacy = block_from("claude");
+    d.engine.change_plan(&PersonChange::Add { after: None, text: "rotate the key in secrets/prod.env".into() }).unwrap();
+    d.engine.change_plan(&PersonChange::Remove(3)).unwrap();
+    let n = d.prompts.lock().unwrap().len();
+    for asked in ["go", BUILD] {
+        d.say(asked, "echo FIN:ok").await;
+    }
+    let sent = d.prompts.lock().unwrap()[n..].to_vec();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].contains("secrets/prod.env"), "Codex may read it, so the turn went there: {}", sent[0]);
+    d.engine.change_plan(&PersonChange::Add { after: None, text: "rotate the key in secrets/prod.env".into() }).unwrap();
+    d.engine.guards.privacy = block_from("claude").merged(block_from("codex"));
+    let n = d.prompts.lock().unwrap().len();
+    let (_, report) = d.say(BUILD, "echo FIN:ok").await;
+    assert_eq!(d.prompts.lock().unwrap().len(), n, "no agent is told to build a plan it cannot see");
+    assert_ne!(report.status, TurnStatus::Answered);
+}
+
+#[tokio::test]
+async fn with_privacy_rules_no_agent_gets_a_tool_that_reads_the_plan() {
+    let mut d = desk("guard-tool", Claude);
+    d.engine.guards.privacy = block_from("codex");
+    d.engine.set_mode(Mode::Plan);
+    let (prompt, _) = d.say("plan it", "echo 'FIN:Two steps.|```plan|- [ ] one|- [ ] two|```'").await;
+    assert!(prompt.contains("```plan"), "{prompt}");
     assert_eq!(d.states().len(), 2);
 }

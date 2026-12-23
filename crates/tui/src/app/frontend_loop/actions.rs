@@ -140,7 +140,10 @@ pub(super) fn carry_out(
                 };
                 match done {
                     Ok(plan) => app.plan_panel.changed(app.conversation.as_deref(), plan),
-                    Err(why) => app.notice = Some((why, std::time::Instant::now())),
+                    Err(why) => {
+                        app.plan_panel.refused();
+                        app.notice = Some((why, std::time::Instant::now()));
+                    }
                 }
             }
             Action::BuildPlan(mode) => {

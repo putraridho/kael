@@ -1,7 +1,7 @@
 //! The plan beside the chat: the person's keys in it, and what the agent changes meanwhile.
 
 use super::*;
-use kael_session::domain::work_plan::{PersonChange, StepState, WorkPlan};
+use kael_session::domain::work_plan::{AgentChange, NewStep, PersonChange, StepState, WorkPlan};
 
 struct Nowhere;
 
@@ -184,4 +184,57 @@ fn the_command_changes_the_plan_at_once_even_while_a_turn_works() {
     assert!(a.notice.as_ref().unwrap().0.contains("no step 9"));
     typed(&mut a, "/plan nope ");
     assert!(matches!(press(&mut a, KeyCode::Enter).as_slice(), [Action::Explain(_)]));
+}
+
+fn step(text: &str) -> NewStep {
+    NewStep { text: text.into(), ..NewStep::default() }
+}
+
+/// `before` after the agent did `change`.
+fn by_agent(before: &WorkPlan, change: &AgentChange) -> Box<WorkPlan> {
+    let mut plan = before.clone();
+    plan.change_by_agent(change);
+    Box::new(plan)
+}
+
+#[test]
+fn a_key_meant_for_a_step_of_the_old_plan_changes_nothing_in_a_new_one() {
+    let mut a = with_plan(&["one", "two"]);
+    control(&mut a, 'o');
+    press(&mut a, KeyCode::Down);
+    let next = by_agent(&a.plan_panel.plan, &AgentChange { start: Some("Fix login".into()), user_asked: true, add: vec![step("find the bug"), step("delete old sessions")], ..AgentChange::default() });
+    let meant = press(&mut a, KeyCode::Char('d'));
+    let [Action::Plan(change)] = meant.as_slice() else { panic!("{meant:?}") };
+    assert!(next.clone().change_by_person(change).is_err(), "the key was pressed before the new plan showed");
+    a.on_front(FrontMsg::Plan(next));
+    assert_eq!(a.plan_panel.selected(), None);
+    assert!(press(&mut a, KeyCode::Char('d')).is_empty(), "and the next one is not for the plan");
+    assert_eq!(a.editor.text(), "d");
+}
+
+#[test]
+fn what_is_being_typed_into_a_step_outlives_the_step() {
+    let mut a = with_plan(&[]);
+    let first = by_agent(&WorkPlan::default(), &AgentChange { add: vec![step("one"), step("two")], ..AgentChange::default() });
+    a.on_front(FrontMsg::PlanBegins(first.clone()));
+    control(&mut a, 'o');
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Char('e'));
+    typed(&mut a, ", and");
+    a.on_front(FrontMsg::Plan(by_agent(&first, &AgentChange { remove: vec![2], ..AgentChange::default() })));
+    typed(&mut a, " docs");
+    let sent = press(&mut a, KeyCode::Enter);
+    assert!(matches!(&sent[..], [Action::Plan(PersonChange::Add { text, .. })] if text == "two, and docs"), "{sent:?}");
+}
+
+#[test]
+fn a_change_that_is_refused_gives_the_typed_words_back() {
+    let mut a = with_plan(&["one"]);
+    control(&mut a, 'o');
+    press(&mut a, KeyCode::Char('e'));
+    typed(&mut a, " more");
+    assert_eq!(press(&mut a, KeyCode::Enter).len(), 1);
+    assert!(a.plan_panel.typing().is_none());
+    a.plan_panel.refused();
+    assert_eq!(a.plan_panel.typing().map(|t| t.editor.text().to_string()).as_deref(), Some("one more"));
 }

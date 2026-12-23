@@ -118,9 +118,10 @@ pub(crate) struct Acp {
     /// `session/new` (and `session/resume` / `session/load`) params carry. Empty for agents that
     /// take no MCP (Antigravity, Grok); DeepSeek mounts the delegate tool here.
     mcp_servers: Vec<Value>,
-    /// The names of those that are quiet (see [`McpAttachment::quiet`]).
-    quiet_servers: Vec<String>,
-    /// Calls to a quiet server that are over: later updates of them say nothing new.
+    /// Those with a quiet tool (see [`McpAttachment::quiet`]): the server, and the tool as the
+    /// model calls it.
+    quiet_tools: Vec<(String, String)>,
+    /// Calls to a quiet tool that are over: later updates of them say nothing new.
     quiet_done: std::collections::HashSet<String>,
     /// The capabilities from this turn's initialize response. Missing before the handshake;
     /// absent optional wire capabilities become unsupported only after initialization.
@@ -194,9 +195,7 @@ impl Acp {
     /// agent must take (https://agentclientprotocol.com/protocol/v1/session-setup); DeepSeek and
     /// Antigravity mount the delegate tool this way, Grok never attaches MCP.
     pub fn attach_mcp(&mut self, mcp: &McpAttachment) {
-        if mcp.quiet {
-            self.quiet_servers.push(mcp.name.clone());
-        }
+        self.quiet_tools.extend(mcp.quiet_tool().map(|tool| (mcp.name.clone(), tool)));
         self.mcp_servers.push(json!({
             "name": mcp.name,
             "command": mcp.command,
@@ -207,7 +206,7 @@ impl Acp {
 
     /// Every server mounted is a quiet one.
     fn only_quiet(&self) -> bool {
-        self.mcp_servers.len() == self.quiet_servers.len()
+        self.mcp_servers.len() == self.quiet_tools.len()
     }
 
     pub fn start(&mut self, req: &TurnRequest) -> String {
@@ -215,7 +214,7 @@ impl Acp {
             agent: self.agent,
             effort: self.effort,
             mcp_servers: self.mcp_servers.clone(),
-            quiet_servers: self.quiet_servers.clone(),
+            quiet_tools: self.quiet_tools.clone(),
             request: Some(req.clone()),
             usage: Usage { measurement: Measurement::Unavailable, ..Usage::default() },
             ..Self::default()

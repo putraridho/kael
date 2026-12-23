@@ -115,7 +115,7 @@ fn a_new_plan_takes_the_place_of_the_old_one() {
     let mut p = plan(&["one", "two"]);
     let before = p.clone();
     p.change_by_agent(&AgentChange { start: Some("Another job".into()), add: vec![new("one")], ..AgentChange::default() });
-    assert_eq!((p.title.as_str(), ids(&p)), ("Another job", vec![1]));
+    assert_eq!((p.title.as_str(), ids(&p)), ("Another job", vec![3]));
     let diff = p.changes_since(Some(&before));
     assert!(diff.started && diff.removed.is_empty(), "{diff:?}");
 }
@@ -141,7 +141,7 @@ fn undo_unticks_and_redo_ticks_again() {
     p.change_by_agent(&set(2, StepState::Done));
     p.change_by_person(&PersonChange::Set { id: 3, state: StepState::Done }).unwrap();
     let turn = p.states_moved_since(Some(&before));
-    assert_eq!(turn.states, [(2, StepState::Todo)]);
+    assert_eq!(turn.states, [StoodAt { id: 2, state: StepState::Todo, note: None }]);
     let redo = p.put_back(&turn);
     assert_eq!(p.steps.iter().map(|s| s.state).collect::<Vec<_>>(), [StepState::Done, StepState::Todo, StepState::Done]);
     p.put_back(&redo);
@@ -219,7 +219,85 @@ fn the_agent_is_told_once_what_the_person_did() {
     p.change_by_person(&PersonChange::Edit { id: 1, text: "o".into() }).unwrap();
     p.change_by_person(&PersonChange::Edit { id: 1, text: "only".into() }).unwrap();
     p.change_by_person(&PersonChange::Move { id: 2, up: true }).unwrap();
-    assert_eq!(p.take_untold(), ["changed step s1 to: only", "changed the order of the steps"]);
-    assert!(p.take_untold().is_empty());
+    assert_eq!(p.tell(), ["changed step s1 to: only", "changed the order of the steps"]);
+    assert!(p.tell().is_empty());
     assert_eq!(ids(&p), [2, 1]);
+}
+
+#[test]
+fn what_the_agent_was_told_in_a_turn_that_failed_is_told_again() {
+    let mut p = plan(&["one", "two"]);
+    p.change_by_person(&PersonChange::Remove(1)).unwrap();
+    let told = p.tell_again();
+    p.change_by_person(&PersonChange::Set { id: 2, state: StepState::Done }).unwrap();
+    assert_eq!(p.tell(), ["set step s2 to done"], "the tool tells only what is new since");
+    assert_eq!((told.len(), p.tell_again()), (1, vec![told[0].clone(), "set step s2 to done".into()]));
+    p.heard();
+    assert!(p.tell_again().is_empty());
+}
+
+#[test]
+fn the_steps_of_the_next_plan_have_other_ids() {
+    let mut p = plan(&["one", "two"]);
+    p.change_by_agent(&AgentChange { start: Some("Next".into()), add: vec![new("three")], ..AgentChange::default() });
+    assert_eq!(ids(&p), [3]);
+    p.end();
+    p.change_by_agent(&AgentChange { add: vec![new("four")], ..AgentChange::default() });
+    assert_eq!(ids(&p), [4], "who still speaks of s3 changes nothing");
+}
+
+#[test]
+fn a_new_plan_takes_back_neither_a_failure_nor_the_persons_own_steps_unasked() {
+    let next = |asked| AgentChange { start: Some("Next".into()), add: vec![new("one")], user_asked: asked, ..AgentChange::default() };
+    let mut failed = plan(&["one"]);
+    failed.change_by_agent(&set(1, StepState::Failed));
+    let out = failed.change_by_agent(&next(false));
+    assert!(!out.changed && out.refused[0].contains("s1") && out.refused[0].contains("failed"), "{out:?}");
+    assert!(failed.change_by_agent(&next(true)).changed);
+    let mut cut = plan(&["one", "two"]);
+    cut.change_by_person(&PersonChange::Remove(1)).unwrap();
+    let out = cut.change_by_agent(&next(false));
+    assert!(out.refused[0].contains("the user removed that step"), "{out:?}");
+}
+
+#[test]
+fn a_whole_other_list_keeps_what_failed() {
+    let mut p = plan(&["one", "two", "three"]);
+    p.change_by_agent(&set(1, StepState::Done));
+    p.change_by_agent(&set(2, StepState::Failed));
+    p.rewrite(&[row("look at the log", StepState::Todo)]);
+    let left: Vec<&str> = p.steps.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(left, ["two", "look at the log"]);
+}
+
+#[test]
+fn what_the_person_said_of_a_step_outlives_its_worker() {
+    let mut p = plan(&["one", "two"]);
+    p.change_by_person(&PersonChange::Set { id: 1, state: StepState::Skipped }).unwrap();
+    p.give_to_worker(1, "w1-1");
+    assert_eq!((p.steps[0].state, &p.steps[0].worker), (StepState::Skipped, &None));
+    p.give_to_worker(2, "w1-2");
+    p.change_by_person(&PersonChange::Set { id: 2, state: StepState::Skipped }).unwrap();
+    p.worker_ended("w1-2", StepState::Done, None);
+    assert_eq!((p.steps[1].state, &p.steps[1].worker), (StepState::Skipped, &None));
+}
+
+#[test]
+fn undo_leaves_a_running_worker_its_step_and_brings_a_reason_back() {
+    let mut p = plan(&["one", "two"]);
+    let before = p.clone();
+    p.give_to_worker(1, "w1-1");
+    p.put_back(&p.states_moved_since(Some(&before)));
+    assert!(p.steps[0].held_by().is_some(), "undo stops no worker");
+    p.change_by_agent(&set(2, StepState::Failed));
+    let failed = p.clone();
+    p.change_by_agent(&set(2, StepState::Done));
+    p.put_back(&p.states_moved_since(Some(&failed)));
+    assert_eq!((p.steps[1].state, &p.steps[1].note), (StepState::Failed, &failed.steps[1].note));
+}
+
+#[test]
+fn characters_that_hide_or_turn_text_around_are_left_out() {
+    let p = plan(&["safe \u{202e}gnp.exe\u{202c} \u{200b}x"]);
+    assert_eq!(p.steps[0].text, "safe gnp.exe x");
 }

@@ -37,7 +37,9 @@ impl WorkPlan {
                 step.state = *state;
                 step.state_by_person = true;
                 step.note = None;
-                format!("set step s{id} to {}", state.word())
+                let told = format!("set step s{id} to ");
+                self.untold.retain(|t| !t.starts_with(&told));
+                format!("{told}{}", state.word())
             }
             PersonChange::Move { id, up } => {
                 let at = self.at(*id).ok_or_else(|| gone(*id))?;
@@ -49,12 +51,12 @@ impl WorkPlan {
             PersonChange::Clear => {
                 self.end();
                 self.untold.clear();
+                self.telling.clear();
                 "took the plan away".to_string()
             }
         };
-        if !self.untold.contains(&told) {
-            self.untold.push(told);
-        }
+        self.untold.retain(|t| *t != told);
+        self.untold.push(told);
         Ok(())
     }
 

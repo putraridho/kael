@@ -17,7 +17,8 @@ impl WorkPlan {
     /// Make the plan say what `rows` say. A row is the step it numbers, else the one with the
     /// same words, else a new one; a step no row names is gone. What the person did by hand, a
     /// worker's step and what failed or was done stay whatever the rows say. Rows that share no
-    /// step with the plan are another plan, unless the person or a worker still has a part in it.
+    /// step with the plan are another plan, which keeps only what the person did by hand, what a
+    /// worker has and what failed.
     pub fn rewrite(&mut self, rows: &[PlanRow]) {
         let rows: Vec<PlanRow> = rows.iter().filter_map(|r| Some(PlanRow { text: clean(&r.text, STEP_CHARS)?, ..r.clone() })).take(MOST_STEPS).collect();
         if rows.is_empty() {
@@ -25,8 +26,10 @@ impl WorkPlan {
         }
         let matched: Vec<Option<u32>> = rows.iter().map(|r| self.step_of(r)).collect();
         let kept = |s: &PlanStep| s.text_by_person || s.state_by_person || s.held_by().is_some();
-        if matched.iter().all(Option::is_none) && !self.steps.iter().any(kept) {
-            *self = WorkPlan { number: self.number + 1, ..WorkPlan::default() };
+        if matched.iter().all(Option::is_none) {
+            let stay = |s: &PlanStep| kept(s) || s.state == StepState::Failed;
+            let (steps, dropped) = (self.steps.iter().filter(|s| stay(s)).cloned().collect(), std::mem::take(&mut self.dropped));
+            *self = WorkPlan { steps, dropped, ..self.next() };
         }
         self.number = self.number.max(1);
         let mut seen: Vec<u32> = Vec::new();
@@ -76,5 +79,5 @@ fn told_by(step: PlanStep, row: &PlanRow) -> PlanStep {
         return PlanStep { text, ..step };
     }
     let note = note_of(row).or_else(|| step.note.filter(|_| step.state == row.state));
-    PlanStep { text, state: row.state, note, ..step }
+    PlanStep { text, state: row.state, note, worker: step.worker.filter(|_| row.state == StepState::Done), ..step }
 }

@@ -70,13 +70,14 @@ pub fn as_block(plan: &WorkPlan) -> String {
     format!("{OPEN}\n{}{FENCE}", rows.collect::<String>())
 }
 
-/// `- [x] s3 text | why`, or `None` when the line is no such row.
+/// `- [x] s3 text | why`, or `None` when the line is no such row. An id is written small, as Kael
+/// writes it: `S3 bucket policy` is about a bucket.
 fn row(line: &str) -> Option<PlanRow> {
     let rest = line.trim().strip_prefix(['-', '*', '+'])?.trim_start().strip_prefix('[')?;
     let (marked, rest) = rest.split_once(']')?;
     let state = state_of(marked)?;
     let (id, text) = match rest.trim().split_once(' ') {
-        Some((word, text)) if id_of(word).is_some() => (id_of(word), text),
+        Some((word, text)) if word.starts_with('s') && id_of(word).is_some() => (id_of(word), text),
         _ => (None, numbered(rest.trim()).1),
     };
     let (text, note) = match text.rsplit_once(" | ") {
@@ -96,23 +97,29 @@ fn numbered(text: &str) -> (Option<u32>, &str) {
     }
 }
 
-/// `answer` without its last plan block, and the block's rows. A block that was cut off (the
-/// turn was stopped) or holds no row is taken out and says nothing.
+/// `answer` without its plan blocks, and the rows of the last one.
 pub fn take_block(answer: &str) -> (String, Vec<PlanRow>) {
     let mut filter = BlockFilter::default();
     let mut shown = filter.push(answer);
     shown.push_str(&filter.finish());
-    (shown.trim_end().to_string(), filter.rows())
+    let rows = std::mem::take(&mut filter.rows);
+    (if shown == answer { shown } else { shown.trim_end().to_string() }, rows)
 }
 
-/// Takes the plan blocks out of an answer as it streams, so the list is not shown twice.
+/// Takes the plan blocks out of an answer as it streams, so the list is not shown twice. Only a
+/// whole block with a step in it is one: anything else is part of the answer, as is a block
+/// inside another fence, and is given back.
 #[derive(Debug, Default)]
 pub struct BlockFilter {
     /// The start of a line that may turn out to open a block, or the line inside one.
     held: String,
-    inside: bool,
-    closed: bool,
-    block: Vec<PlanRow>,
+    /// What of the line was shown before it ended.
+    begun: String,
+    /// The lines of the block so far, as they came.
+    block: Option<String>,
+    /// The fence the answer has open, as it was written.
+    fence: Option<String>,
+    rows: Vec<PlanRow>,
 }
 
 impl BlockFilter {
@@ -122,44 +129,79 @@ impl BlockFilter {
         for piece in text.split_inclusive('\n') {
             self.held.push_str(piece);
             if self.held.ends_with('\n') {
-                let line = std::mem::take(&mut self.held);
-                shown.push_str(&self.line(line));
-            } else if !self.inside && !may_open(&self.held) {
+                shown.push_str(&self.end_line());
+            } else if self.block.is_none() && (!self.begun.is_empty() || !may_open(&self.held)) {
+                self.begun.push_str(&self.held);
                 shown.push_str(&std::mem::take(&mut self.held));
-                self.held.clear();
             }
         }
         shown
     }
 
-    /// The rest, once the answer has ended.
+    /// The rest, once the answer has ended. A block that was cut off (the turn was stopped) says
+    /// nothing; one that only lacks its end, with text after the steps, is given back.
     pub fn finish(&mut self) -> String {
-        let line = std::mem::take(&mut self.held);
-        self.line(line)
+        let shown = self.end_line();
+        let block = self.block.take().unwrap_or_default();
+        let lines: Vec<&str> = block.lines().skip(1).filter(|l| !l.trim().is_empty()).collect();
+        let (last, steps) = lines.split_last().map_or(("", &lines[..]), |(last, steps)| (*last, steps));
+        let cut_off = steps.iter().all(|l| row(l).is_some()) && (row(last).is_some() || last.trim_start().starts_with('-') || last.is_empty());
+        if cut_off { shown } else { format!("{shown}{block}") }
+    }
+
+    /// The line has ended: what of it is still to show.
+    fn end_line(&mut self) -> String {
+        let (begun, rest) = (std::mem::take(&mut self.begun), std::mem::take(&mut self.held));
+        if begun.is_empty() {
+            return if rest.is_empty() { rest } else { self.line(rest) };
+        }
+        self.pass(format!("{begun}{rest}").trim());
+        rest
+    }
+
+    /// Notes a line of the answer itself: it may open or close a fence.
+    fn pass(&mut self, bare: &str) {
+        match &self.fence {
+            Some(open) if closes(bare, open) => self.fence = None,
+            Some(_) => {}
+            None => self.fence = fence_of(bare),
+        }
     }
 
     fn line(&mut self, line: String) -> String {
         let bare = line.trim();
-        if self.inside {
-            if bare == FENCE {
-                (self.inside, self.closed) = (false, true);
-            } else {
-                self.block.extend(row(bare));
+        if let Some(mut block) = self.block.take() {
+            block.push_str(&line);
+            if bare != FENCE {
+                self.block = Some(block);
+                return String::new();
             }
+            let rows: Vec<PlanRow> = block.lines().filter_map(row).collect();
+            if rows.is_empty() {
+                return block;
+            }
+            self.rows = rows;
             return String::new();
         }
-        if bare == OPEN {
-            (self.inside, self.closed) = (true, false);
-            self.block.clear();
+        if self.fence.is_none() && bare == OPEN {
+            self.block = Some(line);
             return String::new();
         }
+        self.pass(bare);
         line
     }
+}
 
-    /// The rows of the last whole block.
-    pub fn rows(&self) -> Vec<PlanRow> {
-        if self.closed { self.block.clone() } else { Vec::new() }
-    }
+/// The fence `bare` opens: its run of backticks or tildes.
+fn fence_of(bare: &str) -> Option<String> {
+    let mark = bare.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run: String = bare.chars().take_while(|c| *c == mark).collect();
+    let inline = mark == '`' && bare[run.len()..].contains('`');
+    (run.len() >= FENCE.len() && !inline).then_some(run)
+}
+
+fn closes(bare: &str, open: &str) -> bool {
+    bare.starts_with(open) && bare.chars().all(|c| open.starts_with(c))
 }
 
 /// The unfinished line `held` may still become the line that opens a block.
@@ -250,7 +292,7 @@ mod tests {
             let chars: Vec<char> = answer.chars().collect();
             let mut shown: String = chars.chunks(size).map(|c| filter.push(&c.iter().collect::<String>())).collect();
             shown.push_str(&filter.finish());
-            assert_eq!((shown.as_str(), filter.rows()), (whole.0.as_str(), whole.1.clone()), "{size} at a time");
+            assert_eq!((shown.as_str(), filter.rows.clone()), (whole.0.as_str(), whole.1.clone()), "{size} at a time");
         }
     }
 
@@ -274,5 +316,23 @@ mod tests {
         let (rest, rows) = steps_in(document);
         assert_eq!((rest.as_str(), rows.len()), (document, 2));
         assert_eq!(steps_in("Just words, 3. of them").1, []);
+    }
+
+    #[test]
+    fn a_block_that_is_no_plan_stays_in_the_answer() {
+        for answer in [
+            "The format:\n```plan\n1. boil water\n```\nEnjoy.",
+            "No end:\n```plan\n- [ ] one\n\nA warning: do not deploy.\nAnd more.",
+            "A file:\n````markdown\n```plan\n- [ ] sample row\n```\n````\nEnd.",
+            "```rust\nfn main() {}\n```",
+        ] {
+            assert_eq!(take_block(answer), (answer.to_string(), Vec::new()));
+        }
+    }
+
+    #[test]
+    fn a_big_s_is_a_word_and_no_id() {
+        let row = row("- [ ] S3 bucket policy").unwrap();
+        assert_eq!((row.id, row.text.as_str()), (None, "S3 bucket policy"));
     }
 }

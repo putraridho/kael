@@ -66,7 +66,7 @@ fn attachment() -> McpAttachment {
         command: "/bin/delegate_mcp".into(),
         args: vec!["--dir".into(), "/repo".into()],
         config_path: "/state/mcp.json".into(),
-        quiet: false,
+        quiet: None,
     }
 }
 

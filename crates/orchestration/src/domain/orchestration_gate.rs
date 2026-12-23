@@ -442,7 +442,7 @@ pub fn attachment(bin: &Path, project: &Path, planner: &ModelSpec, avoid: &[Stri
     if let Some(conversation) = conversation.filter(|s| !s.is_empty()) {
         args.extend(["--conversation".to_string(), conversation.to_string()]);
     }
-    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")), quiet: false }
+    McpAttachment { name: MCP_NAME.to_string(), command: bin.to_path_buf(), args, config_path: config_dir.join(format!("mcp-delegate-{instance}.json")), quiet: None }
 }
 
 /// Put in front of the prompt of a swarm turn so the planner fans out as wide as the work
@@ -757,7 +757,7 @@ mod tests {
                 command: command.into(),
                 args: args.iter().map(|a| a.to_string()).collect(),
                 config_path: dir.join("mcp.json"),
-                quiet: false,
+                quiet: None,
             };
             write_mcp_config(&mcp).unwrap();
             std::fs::read_to_string(&mcp.config_path).unwrap()

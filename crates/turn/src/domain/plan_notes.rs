@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn an_open_plan_is_told_with_what_the_person_changed() {
         let mut plan = plan();
-        let untold = plan.take_untold();
+        let untold = plan.tell_again();
         let text = note(&plan, &untold, false, Hand::Tool).unwrap();
         assert!(text.contains("1. s1 [todo] find it") && text.contains("added step s1: find it; added step s2: rename it"), "{text}");
         assert!(!text.contains("[plan mode]") && !text.contains("```"), "{text}");

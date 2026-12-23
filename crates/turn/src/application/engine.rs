@@ -236,8 +236,9 @@ pub struct Engine {
     copied: bool,
     /// Where plans are kept and how agents reach them; `None` keeps none.
     plans: Option<super::plan_watch::PlanTool>,
-    /// The plan as the turn in progress found it.
-    plan_before: Option<kael_session::domain::work_plan::WorkPlan>,
+    /// The plan as each turn since the checkpoints began found it, with the logged turn it
+    /// started at.
+    plan_starts: Vec<(usize, Option<kael_session::domain::work_plan::WorkPlan>)>,
 }
 
 pub struct SummaryContext<'a> {

@@ -211,8 +211,8 @@ impl CodexBackend {
 
     /// The quiet server (see [`crate::McpAttachment::quiet`]) whose tool `item` calls.
     fn quiet_server(&self, item: &Value) -> Option<String> {
-        let server = item["server"].as_str().filter(|_| item["type"] == "mcpToolCall")?;
-        self.mcp.iter().find(|m| m.quiet && m.name == server).map(|m| m.name.clone())
+        let (server, tool) = item["server"].as_str().zip(item["tool"].as_str()).filter(|_| item["type"] == "mcpToolCall")?;
+        self.mcp.iter().find(|m| m.name == server && m.quiet.as_deref() == Some(tool)).map(|m| m.name.clone())
     }
 
     fn turn_completed(&self, turn: &Value) -> Vec<Event> {

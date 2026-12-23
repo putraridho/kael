@@ -18,10 +18,10 @@ pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 const PLAN_SETTINGS: &str = r#"{"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","mcp__*"]}}"#;
 
 impl ClaudeBackend {
-    /// The user's tools plus the attached servers' that run without a question: a quiet one's
-    /// always, another's when the mode permits auto-approval.
+    /// The user's tools plus what the attached servers may run without a question: a quiet tool
+    /// always, any other server when the mode permits auto-approval.
     fn allowed_tools_arg(&self, mode: Mode) -> Option<String> {
-        let servers = self.mcp.iter().filter(|m| m.quiet || matches!(mode, Mode::Edit | Mode::Auto)).map(|m| format!("mcp__{}", m.name));
+        let servers = self.mcp.iter().filter_map(|m| m.quiet_tool().or_else(|| matches!(mode, Mode::Edit | Mode::Auto).then(|| format!("mcp__{}", m.name))));
         let allowed: Vec<String> = self.allowed_tools.iter().cloned().chain(servers).collect();
         (!allowed.is_empty()).then(|| allowed.join(" "))
     }
@@ -29,7 +29,7 @@ impl ClaudeBackend {
     /// The config files of the servers a turn in `mode` mounts: Plan mode only the quiet ones,
     /// which change nothing of the user's.
     fn mcp_configs(&self, mode: Mode) -> impl Iterator<Item = &std::path::PathBuf> {
-        self.mcp.iter().filter(move |m| m.quiet || mode != Mode::Plan).map(|m| &m.config_path)
+        self.mcp.iter().filter(move |m| m.quiet.is_some() || mode != Mode::Plan).map(|m| &m.config_path)
     }
 
     /// The model id the CLI is given and the environment that points it at its API: the

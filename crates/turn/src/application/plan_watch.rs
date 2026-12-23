@@ -9,7 +9,6 @@ use kael_session::domain::plan_text::{steps_in, take_block, BlockFilter};
 use kael_session::domain::work_plan::{PlanRow, StepState, WorkPlan};
 
 use crate::application::ports::PlanNews;
-use crate::domain::plan_notes::Hand;
 use super::approve_tool::{lock_ui, SharedUi};
 
 /// Where the plans of conversations are, and how an agent reaches one.
@@ -27,15 +26,18 @@ const HANDED_OVER: &str = "The user has your plan now and starts the build thems
 pub(super) struct PlanWatch {
     store: Arc<dyn PlanStore>,
     conversation: String,
-    /// The name of the server whose tool changes the plan.
-    server: String,
+    /// The server whose tool changes the plan, and that tool as the model calls it; none for an
+    /// agent that writes the plan in its answer.
+    tool: Option<(String, String)>,
     inner: Mutex<Inner>,
 }
 
 #[derive(Default)]
 struct Inner {
-    /// The agent changed the plan with Kael's tool or block, so its other lists don't count.
+    /// The agent changed the plan with Kael's tool or block.
     touched: bool,
+    /// The list of the CLI's own to-do tool makes the plan: there was none when it came first.
+    own_list: Option<bool>,
     /// Takes the plan out of the answer of an agent that writes it there.
     filter: Option<BlockFilter>,
     /// What a plan handed over as a document says beside its steps, not shown yet.
@@ -43,14 +45,17 @@ struct Inner {
 }
 
 impl PlanWatch {
-    pub(super) fn new(store: Arc<dyn PlanStore>, conversation: String, server: String, hand: Hand) -> Self {
-        let filter = (hand == Hand::Block).then(BlockFilter::default);
-        Self { store, conversation, server, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
+    /// `tool` is the server Kael mounted. Without one, the plan is looked for in the answer when
+    /// `told`: the agent knows how to write it there.
+    pub(super) fn new(store: Arc<dyn PlanStore>, conversation: String, tool: Option<&McpAttachment>, told: bool) -> Self {
+        let filter = (tool.is_none() && told).then(BlockFilter::default);
+        let tool = tool.and_then(|t| Some((t.name.clone(), t.quiet_tool()?)));
+        Self { store, conversation, tool, inner: Mutex::new(Inner { filter, ..Inner::default() }) }
     }
 
     /// Whether `tool` is the agent's tool for the plan, as approvals name it.
     pub(super) fn owns(&self, tool: &str) -> bool {
-        tool.strip_prefix("mcp__").and_then(|t| t.strip_prefix(self.server.as_str())).is_some_and(|t| t.starts_with("__"))
+        self.tool.as_ref().is_some_and(|(_, own)| own == tool)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -64,20 +69,20 @@ impl PlanWatch {
             next(&Event::Text(document));
         }
         match e {
-            Event::Quiet { server } if *server == self.server => {
+            Event::Quiet { server } if self.tool.as_ref().is_some_and(|(own, _)| own == server) => {
                 self.inner().touched = true;
                 if let Ok(Some(plan)) = self.store.load(&self.conversation) {
                     lock_ui(ui).plan(PlanNews::Is(&plan));
                 }
             }
-            Event::Todos(list) if !self.inner().touched => self.rewrite(&rows_of(list), ui),
+            Event::Todos(list) if self.takes_own_list() => self.rewrite(&rows_of(list), ui),
             Event::Todos(_) => {}
             Event::TextDelta(bit) => match self.shown(bit) {
                 Some(shown) if shown.is_empty() => {}
                 Some(shown) => next(&Event::TextDelta(shown)),
                 None => next(e),
             },
-            Event::Text(text) => match self.without_block(text, ui) {
+            Event::Text(text) => match self.without_block(text, ui, next) {
                 Some(rest) if rest.is_empty() => {}
                 Some(rest) => next(&Event::Text(rest)),
                 None => next(e),
@@ -86,15 +91,25 @@ impl PlanWatch {
         }
     }
 
-    /// The attempt is over: the answer without the plan, and what was still to show.
+    /// Whether the list of the CLI's own to-do tool is the plan: not while the agent uses Kael's
+    /// tool, and never in place of a plan that was there before.
+    fn takes_own_list(&self) -> bool {
+        let there = || self.store.load(&self.conversation).is_ok_and(|plan| plan.is_some_and(|p| !p.is_empty()));
+        let mut inner = self.inner();
+        !inner.touched && *inner.own_list.get_or_insert_with(|| !there())
+    }
+
+    /// The attempt is over: the answer without the plan, and what was still to show. One that
+    /// answered has heard what the person changed by hand.
     pub(super) fn close(&self, answer: Option<&mut String>, ui: &SharedUi<'_>, next: &mut dyn FnMut(&Event)) {
         if let Some(document) = self.inner().document.take() {
             next(&Event::Text(document));
         }
         if let Some(answer) = answer {
-            if let Some(rest) = self.without_block(answer, ui) {
+            if let Some(rest) = self.without_block(answer, ui, next) {
                 *answer = rest;
             }
+            let _ = self.store.change(&self.conversation, &mut WorkPlan::heard);
         }
     }
 
@@ -102,14 +117,24 @@ impl PlanWatch {
     /// them there itself, and the rest is shown. Returns what Claude is told.
     pub(super) fn handed_over(&self, document: Option<&str>, ui: &SharedUi<'_>) -> String {
         let document = document.unwrap_or_default().trim();
-        let (rest, rows) = steps_in(document);
-        if !rows.is_empty() && !self.inner().touched {
+        let (mut rest, rows) = steps_in(document);
+        if self.inner().touched {
+            if !self.shows(&rows) {
+                rest = document.to_string();
+            }
+        } else if !rows.is_empty() {
             self.rewrite(&rows, ui);
             self.entitle(document, ui);
         }
         let says_more = rest.lines().any(|l| !l.trim().is_empty() && !l.starts_with('#'));
         self.inner().document = says_more.then_some(rest);
         HANDED_OVER.to_string()
+    }
+
+    /// Whether the plan says what `rows` say, most of them in the same words.
+    fn shows(&self, rows: &[PlanRow]) -> bool {
+        let plan = self.store.load(&self.conversation).ok().flatten().unwrap_or_default();
+        rows.iter().filter(|r| plan.says(&r.text)).count() * 2 > rows.len()
     }
 
     /// A plan without a title takes the document's first heading.
@@ -140,8 +165,12 @@ impl PlanWatch {
     }
 
     /// `text` without its plan block, which changes the plan; `None` when none is looked for.
-    fn without_block(&self, text: &str, ui: &SharedUi<'_>) -> Option<String> {
-        self.inner().filter.as_mut().map(|f| *f = BlockFilter::default())?;
+    /// What the stream still held back is shown first.
+    fn without_block(&self, text: &str, ui: &SharedUi<'_>, next: &mut dyn FnMut(&Event)) -> Option<String> {
+        let held = self.inner().filter.as_mut().map(|f| std::mem::take(f).finish())?;
+        if !held.is_empty() {
+            next(&Event::TextDelta(held));
+        }
         let (rest, rows) = take_block(text);
         self.rewrite(&rows, ui);
         Some(rest)

@@ -43,6 +43,8 @@ struct WirePlan {
     steps: Vec<WireStep>,
     dropped: Vec<(u32, String)>,
     untold: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    telling: Vec<String>,
 }
 
 fn render(plan: &WorkPlan) -> std::io::Result<String> {
@@ -63,6 +65,7 @@ fn render(plan: &WorkPlan) -> std::io::Result<String> {
         steps: steps.collect(),
         dropped: plan.dropped.iter().map(|d| (d.id, d.text.clone())).collect(),
         untold: plan.untold.clone(),
+        telling: plan.telling.clone(),
     };
     serde_json::to_string(&wire).map_err(std::io::Error::other)
 }
@@ -85,6 +88,7 @@ fn parse(body: &str) -> std::io::Result<WorkPlan> {
         next_id: wire.next_id,
         dropped: wire.dropped.into_iter().map(|(id, text)| Dropped { id, text }).collect(),
         untold: wire.untold,
+        telling: wire.telling,
     })
 }
 

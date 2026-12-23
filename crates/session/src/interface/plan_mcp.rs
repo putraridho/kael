@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use kael_shared::domain::secrets;
+
 use crate::application::ports::PlanStore;
 use crate::domain::plan_text::for_agent;
 use crate::domain::work_plan::{id_of, AgentChange, NewStep, Outcome, SetStep, StepState};
@@ -35,7 +37,7 @@ pub fn attachment(program: &std::path::Path, state_dir: &std::path::Path, conver
         command: program.to_path_buf(),
         args: arguments(state_dir, conversation),
         config_path: plan_configs::path(state_dir, conversation),
-        quiet: true,
+        quiet: Some(TOOL.to_string()),
     }
 }
 
@@ -122,7 +124,7 @@ fn call(arguments: &Value, plans: &dyn PlanStore, conversation: &str) -> Value {
     };
     let (mut outcome, mut untold) = (Outcome::default(), Vec::new());
     let plan = plans.change(conversation, &mut |plan| {
-        untold = plan.take_untold();
+        untold = plan.tell();
         outcome = plan.change_by_agent(&change);
     });
     match plan {
@@ -130,7 +132,7 @@ fn call(arguments: &Value, plans: &dyn PlanStore, conversation: &str) -> Value {
             let mut lines = vec![for_agent(&plan)];
             lines.extend(untold.iter().map(|what| format!("By hand, the user {what}.")));
             lines.extend(outcome.refused.iter().map(|why| format!("Not done: {why}")));
-            answer(lines.join("\n"), !outcome.changed && !outcome.refused.is_empty())
+            answer(secrets::redact(&lines.join("\n")).text, !outcome.changed && !outcome.refused.is_empty())
         }
         Err(e) => answer(format!("The plan could not be saved ({e}). Go on without it."), true),
     }
