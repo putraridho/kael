@@ -294,8 +294,6 @@ impl Engine {
                 ui.event(&e);
             }
         }
-        // Process groups the CLI left running are counted even when no tool call looked like it
-        // backgrounded anything, without counting a job twice when one did.
         let spawned = kael_shared::domain::background::spawned(&tools);
         if background_groups > spawned + background_results {
             background_results = background_groups - spawned;
