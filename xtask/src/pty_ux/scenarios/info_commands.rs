@@ -1,5 +1,5 @@
 //! Scenarios: the information commands (/settings, /audit, /history, /bench, /cost, /cache,
-//! /budget, /privacy, /failover, /scoreboard, /config). Each runs real fake-CLI turns first, so
+//! /privacy, /failover, /scoreboard, /config). Each runs real fake-CLI turns first, so
 //! the numbers they print are the ones the fake reported (15 tokens in, 3 out, 5 of them cached).
 
 use super::prelude::*;
@@ -11,8 +11,9 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(health_sums_up_the_last_day_per_provider),
     scenario!(bench_ranks_nothing_until_three_turns_are_recorded),
     scenario!(cost_adds_up_the_session_by_model_and_cache),
+    scenario!(cost_counts_this_conversations_workers_and_no_others),
     scenario!(cache_reports_the_hit_rate_and_what_is_warm),
-    scenario!(budget_sets_a_cap_that_the_sheet_and_the_next_start_show),
+    scenario!(caps_saved_by_an_older_version_are_named_once_as_gone),
     scenario!(privacy_local_only_switches_on_and_the_sheet_says_so),
     scenario!(failover_changes_how_many_models_a_turn_may_try),
     scenario!(scoreboard_counts_answers_per_provider),
@@ -74,16 +75,45 @@ fn cost_adds_up_the_session_by_model_and_cache(w: &World) -> R {
     session(w, "cost", 2, |p| sheet(p, "/cost", &["COST THIS SESSION", "2 turns", "claude · claude-sonnet-5-5       2", "30 / 6", "33%", "CACHE BY PROVIDER"]))
 }
 
+fn cost_counts_this_conversations_workers_and_no_others(w: &World) -> R {
+    std::fs::create_dir_all(w.jev_state())?;
+    let conversation = w.seed_conversation()?;
+    let row = |id: &str, conversation: &str, usage: serde_json::Value| {
+        serde_json::json!({
+            "ts_ms": 1000, "kind": "delegate", "worker_id": id, "provider": "codex", "model": "gpt-worker", "ok": true, "wall_ms": 5,
+            "repo": std::fs::canonicalize(&w.repo).unwrap_or_default(), "conversation": conversation, "usage": usage
+        })
+    };
+    let used = serde_json::json!({"input_tokens": 4000, "cached_input_tokens": 1000, "output_tokens": 500});
+    let rows = [row("w1", &conversation, used.clone()), row("w2", &conversation, serde_json::Value::Null), row("w3", "another-terminal", used)];
+    std::fs::write(path_in(&w.jev_state(), "orchestration.jsonl"), rows.map(|r| format!("{r}\n")).concat())?;
+    let mut p = Pty::new(w, &["-c", &w.repo], "cost-workers")?;
+    prompt_ready(&mut p, 15)?;
+    ask(&mut p, "explain quick")?;
+    sheet(&mut p, "/cost", &["THIS CONVERSATION'S FINISHED WORKERS", "gpt-worker  billing unknown", "2 attempts · 1 did not report · in >=4k (>=1k cached) · out >=500", "Paid totals are incomplete"])?;
+    quit_with_ctrl_d(&mut p)
+}
+
 fn cache_reports_the_hit_rate_and_what_is_warm(w: &World) -> R {
     session(w, "cache", 1, |p| sheet(p, "/cache", &["CACHE BY PROVIDER", "hit  33%", "read      5", "rebuilt     10", "WARM NOW", "first turn"]))
 }
 
-fn budget_sets_a_cap_that_the_sheet_and_the_next_start_show(w: &World) -> R {
-    session(w, "budget-1", 1, |p| {
-        sheet(p, "/budget usd 5", &["✓"])?;
-        sheet(p, "/budget", &["session: $0.0000 / 0 tokens spent", "$5.00"])
-    })?;
-    session(w, "budget-2", 0, |p| sheet(p, "/budget", &["$5.00"]))
+fn caps_saved_by_an_older_version_are_named_once_as_gone(w: &World) -> R {
+    std::fs::create_dir_all(w.jev_state())?;
+    let saved = path_in(&w.jev_state(), "budget");
+    std::fs::write(&saved, "usd 5\ndaily usd 20")?;
+    let mut p = Pty::new(w, &[&w.repo], "caps-gone")?;
+    p.expect("Kael no longer caps spending", 15, "the word on the saved caps")?;
+    p.expect("usd 5, daily usd 20", 5, "which caps they were")?;
+    prompt_ready(&mut p, 15)?;
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    let mut q = Pty::new(w, &[&w.repo], "caps-said")?;
+    prompt_ready(&mut q, 15)?;
+    if q.printed().contains("no longer caps spending") {
+        fail!("the word on the saved caps is said once:\n{}", q.tail());
+    }
+    quit_with_ctrl_d(&mut q)
 }
 
 fn privacy_local_only_switches_on_and_the_sheet_says_so(w: &World) -> R {

@@ -18,17 +18,8 @@ async fn main() -> anyhow::Result<()> {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
     kael::orchestration::interface::mcp::compose::run(Box::new(|state, dir| {
-        let guards = kael::turn::application::guards::Guards::load(&kael::shared::infrastructure::system_host::SystemHost, std::sync::Arc::new(kael::turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(state), dir);
-        let mut guards = guards;
+        let mut guards = kael::turn::application::guards::Guards::load(&kael::shared::infrastructure::system_host::SystemHost, std::sync::Arc::new(kael::turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(state), dir);
         guards.set_fundings(kael::providers::infrastructure::funding_probe::detect(&kael::providers::infrastructure::funding_probe::SystemAccountFacts));
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let guards = guards.with_ledger(kael::turn::application::usage_account::UsageAccount::worker(
-            std::sync::Arc::new(kael::turn::infrastructure::usage_ledger_file::FileUsageLedger),
-            std::sync::Arc::new(kael::orchestration::infrastructure::process_liveness::ProcLiveness),
-            state.join(kael::turn::application::ports::USAGE_LEDGER_FILE),
-            dir,
-            now,
-        ));
         std::sync::Arc::new(kael::turn::infrastructure::worker_policy::GuardedWorkers::new(guards))
     }))
     .await

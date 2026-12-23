@@ -1,6 +1,6 @@
 //! Scenarios: the project commands (/clear, /compact, /context, /init, /memory, /review,
-//! /recipe, /extensions, /hooks, /pr, /team). Each asserts what the command did, not just that
-//! it printed.
+//! /recipe, /extensions, /hooks, /team) and the removed ones. Each asserts what
+//! the command did, not just that it printed.
 
 use super::prelude::*;
 use super::session_commands::write_editor;
@@ -16,7 +16,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(recipe_lists_a_recipe_and_runs_one_turn_per_step),
     scenario!(extensions_lists_a_custom_command_and_runs_it),
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
-    scenario!(pr_on_the_main_branch_asks_for_a_branch_first),
+    scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
 ];
 
@@ -200,18 +200,26 @@ fn hooks_stay_off_until_trusted_and_then_can_refuse_a_tool(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-fn pr_on_the_main_branch_asks_for_a_branch_first(w: &World) -> R {
-    let mut p = started(w, "pr", None)?;
-    p.send("/pr\r")?;
-    p.expect("PR", 10, "the pr sheet")?;
-    p.expect("cannot open a pull request", 10, "the refusal on the default branch")?;
-    p.expect("→ default branch", 10, "the branch it would open from, whatever git calls it")?;
-    p.settle(1.5)?;
-    if !last_prompt(w)?.to_lowercase().contains("pull request") {
-        fail!("/pr should hand the model the pull-request task:\n{}", last_prompt(w)?);
+fn removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name(w: &World) -> R {
+    let mut p = started(w, "removed", None)?;
+    for (line, instead) in [("/commit the parser fix", "commit this"), ("/pr", "open a pull request"), ("/budget usd 5", "limit with your API provider")] {
+        let name = line.split(' ').next().unwrap_or(line);
+        p.send(&format!("{line}\r"))?;
+        p.expect(&format!("{name} was removed"), 10, &format!("the answer to {line}"))?;
+        p.expect(instead, 5, "what to do instead")?;
+        wait_prompt(&mut p, 5, "the prompt")?;
     }
-    wait_prompt(&mut p, 20, "the prompt")?;
-    quit_with_ctrl_d(&mut p)
+    quit_with_ctrl_d(&mut p)?;
+    drop(p);
+    write(w, ".jev/commands/commit.md", "Commit it the way we like: $ARGUMENTS\n")?;
+    let mut q = started(w, "removed-custom", None)?;
+    q.send("/commit now\r")?;
+    q.expect(ANSWER, 20, "the answer to the project's own /commit")?;
+    wait_prompt(&mut q, 10, "the prompt")?;
+    if !last_prompt(w)?.contains("Commit it the way we like: now") {
+        fail!("the project's own command should run:\n{}", last_prompt(w)?);
+    }
+    quit_with_ctrl_d(&mut q)
 }
 
 fn team_shows_the_shared_rules_and_caps_the_profile(w: &World) -> R {

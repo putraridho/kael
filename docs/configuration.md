@@ -84,7 +84,7 @@ never asked. The screens follow `NO_COLOR` and `--no-color`, and fall back to pl
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `KAEL_CHAINS` | unset | A JSON file that replaces the model order for some task types, for example `{ "hard_debug": ["codex:gpt-6.1-sol", "claude:claude-opus-5-5"] }`. |
-| `KAEL_LEARNED_ROUTING` | `on` | Lets accepted outcomes (checked turns that held up) reorder models of the same tier in a task's chain once each has at least 5 checked turns. Pins, your own chains, security rules, budget and quota steering are never overridden. With no data nothing changes. |
+| `KAEL_LEARNED_ROUTING` | `on` | Lets accepted outcomes (checked turns that held up) reorder models of the same tier in a task's chain once each has at least 5 checked turns. Pins, your own chains, security rules and quota steering are never overridden. With no data nothing changes. |
 | `KAEL_PROMPT_ROUTE` | `on` | Follows a model or provider named in a message ("use claude", "don't use codex") for that turn. `off` ignores it; kael-gateway reads it too. |
 | `KAEL_CASCADE` | `on` | A short plain follow-up ("ok", "go on", "yes do it") stays on the current model without asking Jev, so it never waits on the network. `off` asks Jev about every message. |
 | `KAEL_UPGRADE_WAITS` | `on` | With a large warm cache (100k tokens or more), an upgrade Jev suggests for a non-security turn waits: the current model takes the turn at high effort and moves up only when a check fails or you correct it. `off` upgrades at once. |
@@ -101,7 +101,7 @@ never asked. The screens follow `NO_COLOR` and `--no-color`, and fall back to pl
 | --- | --- | --- |
 | `KAEL_ORCH_TRIGGER_P` | `0.60` | A request is orchestrated when Jev scores it multi-part at this cutoff or above (0 to 1). |
 | `KAEL_ORCH_REQUIRE_TOP` | `on` | Orchestrates only turns normal routing already sends to a top model, so planning never costs a tier the turn would not have paid for. `off`: a multi-part request on an everyday route is planned by a top model instead. |
-| `KAEL_AUTO_MERGE` | `on` | Merges eligible workers after checks pass. `off` requires explicit review and merge. This does not turn worker accounting into a shared main or MCP budget ledger. |
+| `KAEL_AUTO_MERGE` | `on` | Merges eligible workers after checks pass. `off` requires explicit review and merge. |
 | `KAEL_DELEGATE_DAEMON` | `on` | A background process keeps workers running after Kael or the terminal closes. `off` runs workers inside the planner's own delegate tool, so they stop with it. |
 | `KAEL_DELEGATE_BIN` | next to `kael` | The delegate tool orchestration uses, if it is not next to `kael`. |
 

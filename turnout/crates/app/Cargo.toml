@@ -19,6 +19,12 @@ serde_json.workspace = true
 unicode-segmentation = "=1.14.0"
 jiff = "=0.2.46"
 
+# What GPUI's own platform traits are written in, for the tests' computer with no screen
+# (src/tried). Both are in the lock file for GPUI already.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures = "=0.3.34"
+raw-window-handle = "=0.6.2"
+
 [features]
 # Sample screens for checking the window: `TURNOUT_DEMO=<scene> turnout`.
 demo = []

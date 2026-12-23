@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
+use crate::domain::said::{Said, Sought};
 use crate::domain::saved_session::SavedSession;
 use crate::domain::session_meta::{Meta, MetaStore};
 use crate::infrastructure::saved_session_wire;
@@ -327,6 +328,40 @@ pub fn get(conn: &Connection, key: &Path) -> std::io::Result<Option<Row>> {
     Ok(found.and_then(|(k, b, r)| row_of(k, b, r)))
 }
 
+/// A session's text as it is stored, with what its row says of it.
+pub struct Text {
+    pub body: String,
+    pub title: String,
+    /// How many turns its log has.
+    pub turns: u64,
+}
+
+/// The text of the session stored under `key`, not read any further.
+pub fn text(conn: &Connection, key: &Path) -> std::io::Result<Option<Text>> {
+    conn.query_row("SELECT body, title, turns FROM sessions WHERE key = ?1", params![key_text(key)], |r| {
+        Ok(Text { body: r.get(0)?, title: r.get(1)?, turns: to_u64(r.get(2)?) })
+    })
+    .optional()
+    .map_err(io)
+}
+
+/// The revision the session stored under `key` is at, read without its turns.
+pub fn revision(conn: &Connection, key: &Path) -> std::io::Result<Option<u64>> {
+    conn.query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0).map(to_u64)).optional().map_err(io)
+}
+
+/// Names the session stored under `key` as the person's own choice, one revision on, so a
+/// program that holds it reads the name before it saves again. When it was last saved stays,
+/// so it keeps its place in the lists. False when there is no such session.
+pub fn rename(conn: &mut Connection, key: &Path, name: &str) -> std::io::Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
+    let Some(mut row) = get(&tx, key)? else { return Ok(false) };
+    row.saved.sessions.set_name(Some(name));
+    insert(&tx, key, &row.saved, row.rev + 1)?;
+    tx.commit().map_err(io)?;
+    Ok(true)
+}
+
 /// Whether a session is stored under `key`.
 pub fn exists(conn: &Connection, key: &Path) -> bool {
     conn.query_row("SELECT 1 FROM sessions WHERE key = ?1", params![key_text(key)], |_| Ok(()))
@@ -492,6 +527,22 @@ pub fn search_page(conn: &Connection, query: &str, offset: usize, limit: usize) 
     Ok(found)
 }
 
+/// Where in the session stored under `key` the words of `query` were said: the turn that holds
+/// most of them, and what stands around them there. `None` when none does (only its title
+/// answers), or it isn't stored.
+pub fn said_in(conn: &Connection, key: &Path, query: &Sought) -> Option<Said> {
+    let body: String = conn.query_row("SELECT body FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0)).ok()?;
+    let newest = saved_session_wire::newest(&body, NEAR).ok()?;
+    let log = newest.saved.sessions.log();
+    if newest.older.is_none() || query.all_in(log) {
+        return query.said_in(log);
+    }
+    query.said_in(saved_session_wire::parse(&body).ok()?.sessions.log())
+}
+
+/// How much of a session [`said_in`] looks through before all of it.
+const NEAR: saved_session_wire::Reach = saved_session_wire::Reach { turns: 60, bytes: 256 * 1024, back_to: None, before: 0 };
+
 /// Each word of `query` as a quoted prefix term, so punctuation typed is never syntax;
 /// `None` when there are no words.
 fn match_expression(query: &str) -> Option<String> {
@@ -582,13 +633,28 @@ pub fn marks(conn: &Connection) -> std::io::Result<MetaStore> {
     Ok(MetaStore::from_entries(entries))
 }
 
-/// Replaces every session's marks with `store` (an empty mark is dropped).
-pub fn save_marks(conn: &mut Connection, store: &MetaStore) -> std::io::Result<()> {
+/// Changes the marks of the sessions in `keys` as they are now, in one transaction: all of
+/// them or none, with every other session's left as another program may have just set them.
+/// A session with no marks left is forgotten.
+pub fn change_marks(conn: &mut Connection, keys: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io)?;
-    tx.execute("DELETE FROM marks", []).map_err(io)?;
-    for (key, meta) in store.entries() {
-        if meta.pinned || meta.archived || !meta.tags.is_empty() {
-            put_mark(&tx, key, meta)?;
+    for session in keys {
+        let key = crate::domain::session_meta::key_of(session);
+        let was = tx
+            .query_row("SELECT tags, pinned, archived FROM marks WHERE key = ?1", params![key], |r| {
+                let tags: String = r.get(0)?;
+                Ok(Meta { tags: serde_json::from_str(&tags).unwrap_or_default(), pinned: r.get(1)?, archived: r.get(2)? })
+            })
+            .optional()
+            .map_err(io)?;
+        let mut one = MetaStore::from_entries(was.map(|meta| (key.clone(), meta)).into_iter().collect());
+        one.update(session, change);
+        match one.entries().get(&key) {
+            Some(meta) => put_mark(&tx, &key, meta)?,
+            None => drop(tx.execute("DELETE FROM marks WHERE key = ?1", params![key]).map_err(io)?),
         }
     }
     tx.commit().map_err(io)
@@ -656,11 +722,7 @@ mod tests {
                 key
             })
             .collect();
-        let mut m = MetaStore::default();
-        for key in &keys {
-            m.update(key, |meta| meta.pinned = true);
-        }
-        save_marks(&mut db, &m).unwrap();
+        change_marks(&mut db, &keys, &|m| m.pinned = true).unwrap();
         refresh_index(&db).unwrap(); // saves index lazily: build the text the deletes must take
 
         assert!(delete(&mut db, &keys[0]).unwrap());
@@ -671,6 +733,21 @@ mod tests {
 
         assert_eq!(delete_many(&mut db, &keys).unwrap(), 2, "the missing one is not counted");
         assert_eq!((count(&db, "sessions"), count(&db, "sessions_text"), count(&db, "marks")), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_rename_is_the_person_s_name_and_moves_nothing_but_the_revision() {
+        let dir = temp("rename");
+        let mut db = open(&dir).unwrap();
+        let key = dir.join("sessions/a/1-1.json");
+        save(&mut db, &key, &saved("/p", "fix the parser", "done", 5), None, |_| unreachable!()).unwrap();
+        assert!(rename(&mut db, &key, "Parser fixes").unwrap());
+        let row = get(&db, &key).unwrap().unwrap();
+        assert_eq!((row.saved.sessions.title().as_deref(), row.saved.saved_ms, row.rev), (Some("Parser fixes"), 5, 2));
+        assert!(!row.saved.sessions.wants_generated_name(), "a name the person gave is never replaced");
+        assert_eq!(revision(&db, &key).unwrap(), Some(2));
+        assert_eq!(search(&db, "fixes").unwrap(), std::slice::from_ref(&key), "found by its new name");
+        assert!(!rename(&mut db, &dir.join("sessions/a/none.json"), "x").unwrap());
     }
 
     #[test]
@@ -805,17 +882,37 @@ mod tests {
     }
 
     #[test]
-    fn marks_replace_and_drop_empty_ones() {
+    fn a_mark_changes_only_its_sessions_and_an_empty_one_is_dropped() {
         let state = temp("marks");
         let mut db = open(&state).unwrap();
-        let key = state.join("sessions/x/1-1.json");
-        let mut m = MetaStore::default();
-        m.update(&key, |meta| meta.pinned = true);
-        save_marks(&mut db, &m).unwrap();
-        assert!(marks(&db).unwrap().is_pinned(&key));
-        m.update(&key, |meta| meta.pinned = false);
-        save_marks(&mut db, &m).unwrap();
-        assert!(marks(&db).unwrap().entries().is_empty());
+        let key = |i: u64| state.join(format!("sessions/x/{i}-1.json"));
+        change_marks(&mut db, &[key(1)], &|m| m.tags = vec!["b".into(), "a".into(), "b".into()]).unwrap();
+        change_marks(&mut db, &[key(1), key(2)], &|m| m.archived = true).unwrap();
+        let now = marks(&db).unwrap();
+        assert_eq!(now.get(&key(1)), Meta { tags: vec!["a".into(), "b".into()], pinned: false, archived: true });
+        change_marks(&mut db, &[key(2)], &|m| m.archived = false).unwrap();
+        let now = marks(&db).unwrap();
+        assert!(now.is_archived(&key(1)) && now.entries().len() == 1, "the other one stays, the empty one goes");
+    }
+
+    #[test]
+    fn programs_that_mark_at_the_same_time_keep_each_others_marks() {
+        let state = temp("marks-race");
+        drop(open(&state).unwrap());
+        let mark = |from: u64, on: fn(&mut Meta)| {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let mut db = open(&state).unwrap();
+                for i in from..from + 25 {
+                    change_marks(&mut db, &[state.join(format!("sessions/x/{i}-1.json"))], &on).unwrap();
+                }
+            })
+        };
+        let all = [mark(0, |m| m.archived = true), mark(100, |m| m.pinned = true), mark(0, |m| m.pinned = true)];
+        all.into_iter().for_each(|t| t.join().unwrap());
+        let now = marks(&open(&state).unwrap()).unwrap();
+        assert_eq!(now.entries().len(), 50);
+        assert_eq!(now.entries().values().filter(|m| m.pinned && m.archived).count(), 25);
     }
 
     #[test]
@@ -829,10 +926,8 @@ mod tests {
                 key
             })
             .collect();
-        let mut marks_now = MetaStore::default();
-        marks_now.update(&keys[6], |m| m.pinned = true);
-        marks_now.update(&keys[5], |m| m.archived = true);
-        save_marks(&mut db, &marks_now).unwrap();
+        change_marks(&mut db, &keys[6..], &|m| m.pinned = true).unwrap();
+        change_marks(&mut db, &keys[5..6], &|m| m.archived = true).unwrap();
 
         let pins = pinned(&db).unwrap();
         assert_eq!(pins.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["task 6"]);
@@ -847,8 +942,7 @@ mod tests {
         let shelved = archived(&db, 10).unwrap();
         assert_eq!(shelved.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["task 5"]);
         assert!(shelved[0].archived && !shelved[0].pinned);
-        marks_now.update(&keys[4], |m| m.tags = vec!["parser".into()]);
-        save_marks(&mut db, &marks_now).unwrap();
+        change_marks(&mut db, &keys[4..5], &|m| m.tags = vec!["parser".into()]).unwrap();
         assert_eq!(summary(&db, &keys[4]).unwrap().unwrap().tags, ["parser"], "a summary carries the tags");
     }
 
@@ -874,14 +968,60 @@ mod tests {
             let key = state.join(format!("sessions/x/{i}-1.json"));
             save(&mut db, &key, &saved("/p", &format!("lexer pass {i}"), "ok", i), None, |_| unreachable!()).unwrap();
         }
-        let mut m = MetaStore::default();
-        m.update(&state.join("sessions/x/0-1.json"), |meta| meta.archived = true);
-        save_marks(&mut db, &m).unwrap();
+        change_marks(&mut db, &[state.join("sessions/x/0-1.json")], &|m| m.archived = true).unwrap();
         let one = search_page(&db, "lexer", 0, 2).unwrap();
         let two = search_page(&db, "lexer", 2, 10).unwrap();
         assert_eq!((one.len(), two.len()), (2, 2), "four, the archived one left out");
         assert!(one.iter().chain(&two).all(|s| s.title.starts_with("lexer pass")));
         assert!(search_page(&db, "  ", 0, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_long_session_is_looked_through_whole_when_its_newest_turns_dont_say_it_all() {
+        let state = temp("said-far");
+        let mut db = open(&state).unwrap();
+        let key = state.join("sessions/x/1-1.json");
+        let mut long = saved("/p", "zebra question", "ok", 1);
+        for i in 0..200u64 {
+            let turn = saved("/p", &format!("question {i}"), "zebras", 1).sessions.log()[0].clone();
+            long.sessions.record(turn);
+        }
+        save(&mut db, &key, &long, None, |_| unreachable!()).unwrap();
+        let said = |query: &str| said_in(&db, &key, &Sought::of(query)).map(|s| (s.text, s.from_end));
+        assert_eq!(said("question"), Some(("question 199".into(), 1)), "the newest of equals");
+        assert_eq!(said("question 7"), Some(("question 7".into(), 193)), "past the newest turns");
+        assert_eq!(said("zebra question"), Some(("zebra question".into(), 201)), "a whole word before a longer one");
+        assert_eq!(said("nowhere"), None);
+    }
+
+    /// The index's tokenizer and [`Sought`] must take the same words for a match, or a session is
+    /// found whose turn can't be.
+    #[test]
+    fn the_words_said_are_found_by_the_rule_of_the_index() {
+        let state = temp("said-rule");
+        let mut db = open(&state).unwrap();
+        let texts = [
+            "Fix the parser, please.", "don\u{2019}t un-parse", "un CAF\u{c9} noir", "cafe\u{301} au lait", "src/main.rs:42", "C++ and C#",
+            "snake_case and kebab-case", "\u{89e3}\u{6790}\u{5668}\u{7684}\u{7a7a}\u{884c}", "version 1.51.1", "\u{1e00}\u{1e96} \u{17e}lut\u{fd} k\u{16f}\u{148}", "\u{391}\u{3a3} \u{3bb}\u{3cc}\u{3b3}\u{3bf}\u{3c2}", "emoji \u{1f600} here", "",
+        ];
+        let queries = [
+            "pars", "Parser fix", "don't", "don t", "parse un", "cafe", "caf\u{e9} noir", "main.rs", "rs:4", "c++", "c", "case_and", "snake_case", "case snake",
+            "\u{89e3}\u{6790}", "\u{6790}\u{5668}", "1.51", "51.1", "a\u{331}", "zluty kun", "\u{3b1}\u{3c3}", "\u{3bb}\u{3cc}\u{3b3}\u{3bf}\u{3c3}", "\u{3bb}\u{3bf}\u{3b3}", "emoji here", "smile", "please fix parser",
+        ];
+        let key = |i: usize| state.join(format!("sessions/x/{i}-1.json"));
+        for (i, text) in texts.iter().enumerate() {
+            save(&mut db, &key(i), &saved("/p", "\u{2014}", text, i as u64), None, |_| unreachable!()).unwrap();
+        }
+        for query in queries {
+            let by_index = search(&db, query).unwrap();
+            let sought = Sought::of(query);
+            let count = query.split_whitespace().count();
+            for (i, text) in texts.iter().enumerate() {
+                let here = sought.held([*text]).0 == count;
+                assert_eq!(here, by_index.contains(&key(i)), "{query:?} in {text:?}");
+                assert_eq!(said_in(&db, &key(i), &sought).is_some(), sought.held([*text]).0 > 0, "{query:?} in {text:?}");
+            }
+        }
     }
 
     #[test]

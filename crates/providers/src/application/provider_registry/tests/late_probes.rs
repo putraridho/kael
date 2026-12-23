@@ -81,6 +81,38 @@ use crate::application::provider_registry::{LateMerge, LateProbes};
     }
 
     #[tokio::test]
+    async fn a_startup_probe_that_needs_longer_goes_on_and_is_not_started_again() {
+        use crate::domain::availability::probe_all;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let probe = {
+            let asked = asked.clone();
+            move |p: ProviderId| {
+                asked.fetch_add(usize::from(p == Codex), Ordering::Relaxed);
+                async move {
+                    if p == Codex {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                    availability(p, State::Ready)
+                }
+            }
+        };
+        let began = std::time::Instant::now();
+        let (avail, slow) = probe_all(std::time::Duration::from_millis(200), probe.clone(), |_| {}).await;
+        assert_eq!(avail.iter().filter(|a| a.state == State::Unknown).map(|a| a.provider).collect::<Vec<_>>(), [Codex]);
+        let mut rt = Runtime::for_tests(avail);
+        rt.slow = slow;
+        rt.retry_slow_probes_with(std::time::Duration::from_secs(5), probe, |_| {});
+        while rt.still_asking() {
+            rt.absorb_late();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(rt.avail.iter().all(|a| a.state == State::Ready));
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "asked once in all");
+        assert!(began.elapsed() < std::time::Duration::from_millis(480), "the time it had already spent counts: {:?}", began.elapsed());
+    }
+
+    #[tokio::test]
     async fn nothing_is_retried_when_every_probe_gave_an_answer() {
         let mut rt = runtime();
         rt.retry_slow_probes_with(std::time::Duration::from_secs(5), |p| async move { availability(p, State::Ready) }, |_| panic!("no retry"));

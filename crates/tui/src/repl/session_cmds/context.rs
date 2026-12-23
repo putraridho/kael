@@ -7,10 +7,14 @@ use super::{resolve};
 use crate::repl::session::turn_race::{run_turn, TurnEnd};
 use crate::repl::session::{Flow, Io, Repl};
 use kael_catalog::domain::model_table as catalog;
+use kael_orchestration::infrastructure::delegation_log::recent_delegations;
 use crate::app::host;
 use crate::app::host::clipboard::Copied;
 use kael_shared::domain::utc::utc_stamp;
+use kael_shared::infrastructure::jsonl_log as log;
+use kael_shared::{Measurement, Usage};
 use kael_session::domain::turn_status::TurnStatus;
+use kael_turn::domain::spend::{meter_text, Meter};
 use crate::render as uifmt;
 use crate::render::{ContextFacts, CostRow};
 
@@ -113,6 +117,21 @@ impl Repl {
         self.context_breakdown(facts.as_ref())
     }
 
+    /// What this conversation's workers used, from the orchestration log: they run in another
+    /// process, so the session's own meter never sees them.
+    fn worker_meter(&self) -> Meter {
+        let guards = &self.engine.guards;
+        let mut meter = Meter::default();
+        meter.set_fundings(guards.meter.fundings().clone());
+        let (Some(conversation), Some(path)) = (self.engine.conversation_key(), log::path_from_env("JEV_DELEGATE_LOG", "orchestration.jsonl")) else { return meter };
+        for attempt in recent_delegations(std::path::Path::new(&path), self.engine.dir(), usize::MAX).into_iter().filter(|d| d.conversation.as_deref() == Some(conversation.as_str())) {
+            let Ok(provider) = attempt.provider.parse() else { continue };
+            let usage = attempt.usage.map_or(Usage { measurement: Measurement::Unavailable, ..Usage::default() }, Usage::from);
+            meter.record(provider, &attempt.model, &usage, &guards.prices);
+        }
+        meter
+    }
+
     /// `/cost`.
     pub(in crate::repl) fn cost_text(&self) -> String {
         let (rows, total) = self.log.totals();
@@ -130,8 +149,11 @@ impl Repl {
         let plans: Vec<(String, String, f64)> = facts.ready.iter().filter_map(|r| r.plan_used.map(|u| (r.provider.clone(), r.plan_window.clone().unwrap_or_default(), u))).collect();
         let mut extra = Vec::new();
         if !self.engine.guards.meter.is_empty() {
-            extra.push(("model attempts (includes failures)".to_string(),
-                kael_turn::domain::budget::meter_text(&self.engine.guards.meter, &self.engine.guards.budget, &[])));
+            extra.push(("model attempts (includes failures)".to_string(), meter_text(&self.engine.guards.meter)));
+        }
+        let workers = self.worker_meter();
+        if !workers.is_empty() {
+            extra.push(("this conversation's finished workers".to_string(), meter_text(&workers)));
         }
         let cache = kael_turn::domain::cache::cost_lines(&self.log);
         if !cache.is_empty() {

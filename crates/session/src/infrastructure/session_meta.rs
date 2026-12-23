@@ -45,12 +45,6 @@ pub fn load(state_dir: &Path) -> MetaStore {
     super::session_db::open(state_dir).and_then(|db| super::session_db::marks(&db)).unwrap_or_default()
 }
 
-/// Write the marks back to the session database.
-pub fn save(state_dir: &Path, marks: &MetaStore) -> std::io::Result<()> {
-    let mut db = super::session_db::open(state_dir)?;
-    super::session_db::save_marks(&mut db, marks)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,24 +55,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    #[test]
-    fn marks_survive_a_reload_and_blank_ones_are_forgotten() {
-        let dir = temp("roundtrip");
-        let session = Path::new("/s/abc/100-1.json");
-        let mut store = load(&dir);
-        store.update(session, |m| {
-            m.pinned = true;
-            m.tags = vec!["b".into(), "a".into(), "b".into()];
-        });
-        save(&dir, &store).unwrap();
-        let again = load(&dir);
-        assert_eq!(again.get(session), Meta { tags: vec!["a".into(), "b".into()], pinned: true, archived: false });
-        let mut again = again;
-        again.update(session, |m| *m = Meta::default());
-        save(&dir, &again).unwrap();
-        assert!(load(&dir).entries().is_empty());
     }
 
     #[test]

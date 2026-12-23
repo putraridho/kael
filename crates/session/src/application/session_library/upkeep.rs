@@ -50,7 +50,7 @@ pub fn human_bytes(bytes: u64) -> String {
 /// turns. Pinned sessions are never deleted. Returns how many went and how many bytes they
 /// were.
 pub fn clean(store: &dyn SessionStore, state_dir: &Path, older_than_days: u64, now_ms: u64) -> (usize, u64) {
-    let mut meta = store.load_marks(state_dir);
+    let meta = store.load_marks(state_dir);
     let max_age_ms = older_than_days.saturating_mul(DAY_MS);
     let mut removed = (0, 0);
     for (path, saved, bytes) in store.scan_all(state_dir) {
@@ -59,11 +59,9 @@ pub fn clean(store: &dyn SessionStore, state_dir: &Path, older_than_days: u64, n
         }
         let old = now_ms.saturating_sub(saved.saved_ms) > max_age_ms || saved.sessions.turns() == 0;
         if old && store.delete_session(state_dir, &path) {
-            meta.forget(&path);
             removed = (removed.0 + 1, removed.1 + bytes);
         }
     }
-    let _ = store.save_marks(state_dir, &meta);
     removed
 }
 

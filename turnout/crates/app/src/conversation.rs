@@ -2,6 +2,8 @@
 //! when there are many, failed ones kept in view), the answer as it streams, the files it
 //! changed and how it ended.
 
+use std::ops::Range;
+
 use gpui::{
     div, prelude::*, px, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText,
 };
@@ -11,17 +13,19 @@ use turnout_core::domain::transcript::{
 };
 use turnout_core::infrastructure::engine::{now_ms, provider_name};
 
-use crate::cull::TurnId;
+use crate::answers::{shown_code, Cut};
 use crate::file_facts::Fact;
 use crate::icon::{self, Icon};
 use crate::status::Tone;
-use crate::motion::{rolled, unfold, First, Piece, Words};
+use crate::motion::{rolled, unfold, First, Piece, TextId, Words};
 use turnout_core::domain::motion::{Pace, REST_MS};
 use crate::prose::{Block, Line, Mark};
 use crate::sessions::folder_name;
 use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, enter, Button, Kind};
+use crate::selection::Noted;
 use crate::web_image::WebImage;
+use crate::transcript::{Turns, TURN, WITHIN};
 use crate::window::Workspace;
 
 /// "0:42" or "12:05" for a span in ms.
@@ -35,8 +39,12 @@ pub fn clock(ms: u64) -> String {
 }
 
 impl Workspace {
-    pub(crate) fn conversation(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
-        self.selection.borrow_mut().begin_frame();
+    pub(crate) fn conversation(
+        &self,
+        t: Type,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let header = div()
             .flex()
             .flex_none()
@@ -62,14 +70,20 @@ impl Workspace {
                         .border_1()
                         .border_color(Palette::line_strong())
                         .bg(Palette::well())
-                        // A click anywhere else keeps a changed title, as Enter does.
+                        // A click anywhere else keeps a changed title, as Enter does; one on or
+                        // beside Cmd-K, which lies over it, is none here.
                         .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                            this.finish_rename(false, window, cx);
+                            if this.palette.is_none() {
+                                this.finish_rename(false, window, cx);
+                            }
                         }))
                         .child(field.clone())
                         .into_any_element(),
                     None => title
                         .id("session-title")
+                        // The bar over it says all of it; more lines would leave a card in a
+                        // small window no room to be read.
+                        .when(narrow, |d| d.truncate())
                         .cursor_text()
                         .tooltip(crate::tooltip::text("Double-click to rename"))
                         .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
@@ -100,9 +114,8 @@ impl Workspace {
                     .child(
                         match self
                             .session
-                            .turns
-                            .first()
-                            .map(|first| crate::attachments::wall_clock(first.asked_ms))
+                            .began_ms()
+                            .map(crate::when::dated)
                             .filter(|when| !when.is_empty())
                         {
                             Some(when) => format!("Started {when}"),
@@ -111,78 +124,6 @@ impl Workspace {
                     ),
             )
             .child(self.session_actions(t, cx));
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .px(t.len(32.0))
-            .pt(t.len(24.0))
-            .pb(t.len(24.0) + px(self.room))
-            .gap(t.len(18.0));
-        if self.session.turns.is_empty() {
-            column = column.child(self.first_run(t));
-        }
-        // Turns far out of view stand in as empty boxes of their height (see `crate::cull`).
-        // With turns there is no first-run card, so turn `i` is child `i`.
-        let ids: Vec<TurnId> = self
-            .session
-            .turns
-            .iter()
-            .map(|turn| TurnId {
-                asked_ms: turn.asked_ms,
-                prompt: turn.prompt.len(),
-                answer: turn.answer.len(),
-                steps: turn.steps.len(),
-                finished: !turn.running(),
-            })
-            .collect();
-        let after = self.after_turns(t);
-        let plan = self
-            .seen
-            .borrow()
-            .plan(&ids, self.scroll.offset().y, t);
-        let drew_all = plan.iter().all(Option::is_none);
-        for (i, (turn, stand_in)) in self.session.turns.iter().zip(&plan).enumerate() {
-            let el = match stand_in {
-                Some(height) => div().flex_none().h(*height).into_any_element(),
-                None => self
-                    .turn_view(i, turn, t, cx)
-                    .id(("turn", i))
-                    .on_hover(Self::pointer_on(("turn", i), cx))
-                    .into_any_element(),
-            };
-            let el = if self.new_from == Some(i) && stand_in.is_none() {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(t.len(18.0))
-                    .child(new_line(t))
-                    .child(el)
-                    .into_any_element()
-            } else {
-                el
-            };
-            column = column.child(el);
-        }
-        if !ids.is_empty() {
-            let (seen, scroll) = (self.seen.clone(), self.scroll.clone());
-            column = column.on_children_prepainted(move |bounds, window, _| {
-                let resized = seen.borrow_mut().record(
-                    ids.clone(),
-                    &bounds,
-                    scroll.offset().y,
-                    scroll.bounds(),
-                    t,
-                    drew_all,
-                );
-                if resized {
-                    window.refresh();
-                }
-            });
-        }
-        column = column.children(after);
-        self.selection.borrow_mut().end_frame();
         div()
             .flex()
             .flex_col()
@@ -201,8 +142,6 @@ impl Workspace {
                             .id("conversation")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -226,7 +165,10 @@ impl Workspace {
                                     }
                                 }),
                             )
-                            .child(column),
+                            .child(Turns {
+                                chat: cx.entity(),
+                                t,
+                            }),
                     )
                     .children(self.jump_button(t, cx)),
             )
@@ -286,8 +228,8 @@ impl Workspace {
     }
 
     /// What follows the turns: a turn running in another program, that the session is open in
-    /// two places, and the last notice.
-    fn after_turns(&self, t: Type) -> Vec<gpui::AnyElement> {
+    /// two places, and the last notice, which `comes` in.
+    pub(crate) fn after_turns(&self, comes: bool, t: Type) -> Vec<gpui::AnyElement> {
         let mut after = Vec::new();
         if let Some(there) = &self.session.elsewhere.turn {
             after.push(crate::elsewhere::running_there(there, t).into_any_element());
@@ -300,7 +242,11 @@ impl Workspace {
                 .text_size(t.small())
                 .text_color(Palette::text2())
                 .child(notice.clone());
-            after.push(enter(SharedString::from(notice.clone()), line, 4.0).into_any_element());
+            after.push(if comes {
+                enter(SharedString::from(notice.clone()), line, 4.0).into_any_element()
+            } else {
+                line.into_any_element()
+            });
         }
         after
     }
@@ -315,6 +261,8 @@ impl Workspace {
             Waiting::Approval
         } else if self.session.questions.is_some() {
             Waiting::Question
+        } else if turnout_core::domain::live::slow_start(&self.session, now_ms()) {
+            Waiting::Engine
         } else {
             Waiting::Nothing
         };
@@ -324,14 +272,15 @@ impl Workspace {
         if st.tone == Tone::Done {
             return None;
         }
-        let color: Hsla = match st.tone {
-            Tone::Busy => Palette::text().into(),
-            Tone::Needs => Palette::needs().into(),
-            Tone::Done | Tone::Stopped => Palette::muted().into(),
-            Tone::Failed => Palette::failed().into(),
+        let of_tone = |needs| match st.tone {
+            Tone::Busy => Palette::text(),
+            Tone::Needs => needs,
+            Tone::Done | Tone::Stopped => Palette::muted(),
+            Tone::Failed => Palette::failed(),
         };
+        let color: Hsla = of_tone(Palette::needs_text()).into();
         let light = self.running_clock();
-        let mark = self.status_mark(st.tone, color, light, t);
+        let mark = self.status_mark(st.tone, of_tone(Palette::needs()).into(), light, t);
         let running = turn.end.is_none();
         let took = match turn.took_ms {
             Some(took) if !running => Some(took),
@@ -427,7 +376,7 @@ impl Workspace {
     /// The mark in front of the status words: the working mark while the turn runs, then how it
     /// ended, or a dot in `color`. One gives way to the next over half a second.
     fn status_mark(&self, tone: Tone, color: Hsla, light: Option<u64>, t: Type) -> Div {
-        let first = self.first(self.session.turns.len().saturating_sub(1));
+        let first = self.first(self.session.turns.last_number().unwrap_or(0));
         let now = match tone {
             Tone::Busy => 0,
             Tone::Done => 1,
@@ -462,7 +411,7 @@ impl Workspace {
             .children(place(crate::ui::dot(Some(color)).into_any_element(), shows[3]))
     }
 
-    fn first_run(&self, t: Type) -> Div {
+    pub(crate) fn first_run(&self, t: Type) -> Div {
         let mut list = div().flex().flex_col().min_w_0().gap(t.len(6.0));
         for p in &self.providers {
             list = list.child(
@@ -507,39 +456,100 @@ impl Workspace {
             .border_1()
             .border_color(Palette::line())
             .text_color(Palette::text2())
-            .child("Ask for anything in this folder. Turnout runs on Kael, so the terminal sees this session too.")
+            .child("Ask for anything in this folder. Turnout runs on Kael, so the terminal sees this chat too.")
             .when(!self.providers.is_empty(), |d| d.child(list))
     }
 
-    fn turn_view(&self, index: usize, turn: &Turn, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut col = div().flex().flex_col().min_w_0().gap(t.len(12.0));
-        // What was sent.
-        let mut sent = div().flex().flex_col().items_end().gap(t.len(6.0));
-        let first = self.first(index);
-        let gap = t.len(12.0);
-        let popped = self
-            .moving
-            .borrow_mut()
-            .share(Piece::Sent(index), 1.0, first, Pace::POP);
-        if !turn.attachments.is_empty() {
-            // Attachments come up with the message, as one piece.
-            sent = sent.child(
+    /// Lines `nth` of `count` of a long message sent, which is drawn a stretch at a time: a box
+    /// as wide as a message gets, with its corners at its ends only.
+    pub(crate) fn sent_part(
+        &self,
+        index: usize,
+        turn: &Turn,
+        nth: usize,
+        count: usize,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let cuts = self.answers.borrow_mut().sent(index, &turn.prompt);
+        let lines = cuts.get(nth).and_then(|cut| turn.prompt.get(cut.clone()));
+        let (top, bottom) = (nth == 0, nth + 1 == count);
+        let popped = self.sent_popped(index);
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(t.len(6.0))
+            .children(top.then(|| self.sent_over(index, turn, popped, t, cx)).into_iter().flatten())
+            .child(
                 div()
                     .relative()
                     .top(px(6.0 * (1.0 - popped)))
-                    .child(self.sent_attachments(index, &turn.attachments, t, cx)),
-            );
+                    .opacity(popped)
+                    .w(gpui::relative(0.8))
+                    .cursor_text()
+                    .px(t.len(14.0))
+                    .bg(Palette::surface())
+                    .when(top, |d| d.pt(t.len(8.0)).rounded_t(Radius::PANEL))
+                    .when(bottom, |d| d.pb(t.len(8.0)).rounded_b(Radius::PANEL))
+                    .child(self.selectable_text(("sent", index), lines.unwrap_or_default())),
+            )
+    }
+
+    /// How far along its way in the message that started turn `index` is.
+    fn sent_popped(&self, index: usize) -> f32 {
+        let first = self.first(index);
+        let mut moving = self.moving.borrow_mut();
+        moving.share(Piece::Sent(index), 1.0, first, Pace::POP)
+    }
+
+    /// What is over a message sent: its files, and where it was typed.
+    fn sent_over(
+        &self,
+        index: usize,
+        turn: &Turn,
+        popped: f32,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut over = Vec::new();
+        if !turn.attachments.is_empty() {
+            // Attachments come up with the message, as one piece.
+            let files = self.sent_attachments(index, &turn.attachments, t, cx);
+            let files = div().relative().top(px(6.0 * (1.0 - popped))).child(files);
+            over.push(files.into_any_element());
         }
         if let Some(place) = turn.typed_in {
-            sent = sent.child(crate::elsewhere::typed_label(place, turn.asked_ms, t));
+            over.push(crate::elsewhere::typed_label(place, turn.asked_ms, t).into_any_element());
         }
-        if !turn.prompt.is_empty() {
+        over
+    }
+
+    /// The head of turn `index`: what was sent, who answers, what happened on the way and its
+    /// steps. A long message is drawn `apart`, over it.
+    pub(crate) fn turn_head(
+        &self,
+        index: usize,
+        turn: &Turn,
+        apart: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut col = div().flex().flex_col().min_w_0().gap(t.len(WITHIN));
+        let last = self.session.turns.last_number() == Some(index);
+        // What was sent.
+        let mut sent = div().flex().flex_col().items_end().gap(t.len(6.0));
+        let first = self.first(index);
+        let gap = t.len(WITHIN);
+        let popped = self.sent_popped(index);
+        if !apart {
+            sent = sent.children(self.sent_over(index, turn, popped, t, cx));
+        } else {
+            sent = sent.pt(t.len(6.0));
+        }
+        if !turn.prompt.is_empty() && !apart {
             let sid = ("sent", index);
-            let sel = self.selection.borrow().range_for(sid);
-            let prompt_text = fading_text(&turn.prompt, &[], sel.as_ref());
-            self.selection
-                .borrow_mut()
-                .register(sid, turn.prompt.clone(), prompt_text.layout().clone());
+            let prompt_text = self.selectable_text(sid, &turn.prompt);
             sent = sent.child(
                 crate::motion::pop(
                     popped,
@@ -553,7 +563,7 @@ impl Workspace {
                 .max_w(gpui::relative(0.8)),
             );
         }
-        let sent_at = crate::attachments::wall_clock(turn.asked_ms);
+        let sent_at = crate::when::dated(turn.asked_ms);
         if turn.typed_in.is_none()
             && !sent_at.is_empty()
             && (!turn.prompt.is_empty() || !turn.attachments.is_empty())
@@ -578,10 +588,10 @@ impl Workspace {
         // A `!command` is a turn of one step with no model behind it.
         let shell = turnout_core::domain::transcript::shell_command(&turn.prompt).is_some();
         let (state, state_color): (&str, Hsla) = match &turn.end {
-            None if index + 1 == self.session.turns.len()
+            None if last
                 && (self.session.approval.is_some() || self.session.questions.is_some()) =>
             {
-                ("Needs you", Palette::needs().into())
+                ("Needs you", Palette::needs_text().into())
             }
             None if shell => ("Running", Palette::text().into()),
             None => (turn.activity(), Palette::text().into()),
@@ -597,7 +607,12 @@ impl Workspace {
                 r.short_reason(),
             ),
             None if shell => (String::new(), "Shell".to_owned(), None),
-            None => (String::new(), "Choosing a model".to_owned(), None),
+            // The same words as the line under the message box and the chat's row.
+            None => (
+                String::new(),
+                turnout_core::domain::live::before_a_model(&self.session, now_ms()).to_owned(),
+                None,
+            ),
         };
         let mut meta_tip: Vec<String> = Vec::new();
         if let Some(route) = &turn.route {
@@ -623,11 +638,13 @@ impl Workspace {
             } else {
                 icon::provider(&who_id, t.icon(), Palette::text()).into_any_element()
             })
-            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(who))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(who))
             .when_some(short_reason, |d, reason| {
                 d.child(
                     div()
                         .min_w_0()
+                        // It gives way long before the name does.
+                        .flex_shrink(1000.0)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
@@ -647,7 +664,7 @@ impl Workspace {
                 )
             })
             // While the newest turn runs, the line above the message box says what it's doing.
-            .when(turn.end.is_some() || index + 1 < self.session.turns.len(), |d| {
+            .when(turn.end.is_some() || !last, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -703,17 +720,22 @@ impl Workspace {
             col = col.child(work);
         }
 
-        // The answer, shown a little more each frame while it comes in.
-        let (answer, revealing) = match self.reveal {
-            Some(r) if r.turn == index && r.shown < turn.answer.len() => {
-                (turn.answer.get(..r.shown).unwrap_or(&turn.answer), true)
-            }
-            _ => (turn.answer.as_str(), false),
-        };
-        if !answer.is_empty() {
-            col = col.child(self.answer_body(index, answer, running || revealing, t, cx));
-        }
+        col
+    }
 
+    /// The foot of turn `index`: the files it changed and how it ended, with the space over
+    /// each. `revealing` while some of its answer is still to show.
+    pub(crate) fn turn_foot(
+        &self,
+        index: usize,
+        turn: &Turn,
+        revealing: bool,
+        t: Type,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (first, running, gap) = (self.first(index), turn.running(), t.len(WITHIN));
+        // The empty box at the top keeps the space over whatever comes first.
+        let mut col = div().flex().flex_col().min_w_0().gap(gap).child(div().flex_none());
         // Files it changed.
         let files = turn.files();
         if !files.is_empty() && !running && !revealing {
@@ -737,7 +759,7 @@ impl Workspace {
 
         // How it ended, when that needs saying. Its files can be put back only while the
         // engine still keeps them (once, for a turn run in this window).
-        let last = index + 1 == self.session.turns.len();
+        let last = self.session.turns.last_number() == Some(index);
         let undo = !files.is_empty() && self.session.undoable;
         match &turn.end {
             Some(TurnEnd::Failed(why)) => {
@@ -819,10 +841,7 @@ impl Workspace {
                             "Puts the files this turn changed back to how they were. The chat stays.",
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.session.busy() {
-                                this.host.send(turnout_core::application::Command::Undo);
-                            }
-                            cx.notify();
+                            this.put_files_back(cx);
                         })),
                 )
             })
@@ -833,8 +852,8 @@ impl Workspace {
                     .render(t);
                 let tab = gpui::ElementId::from(("copy-turn-tab", index));
                 let shows = self.moving.borrow_mut().buttons(
-                    ("turn", index),
-                    self.over.contains(&("turn", index)),
+                    (TURN, index),
+                    self.over.contains(&(TURN, index)),
                     self.keyed.as_ref() == Some(&tab),
                     REST_MS,
                 );
@@ -1216,13 +1235,24 @@ impl Workspace {
     }
 
     /// Plain text registered for mouse selection across the conversation.
-    fn selectable_text(&self, id: (&'static str, usize), text: &str) -> StyledText {
-        let sel = self.selection.borrow().range_for(id);
-        let styled = fading_text(text, &[], sel.as_ref());
-        self.selection
-            .borrow_mut()
-            .register(id, text.to_owned(), styled.layout().clone());
-        styled
+    fn selectable_text(&self, id: TextId, text: &str) -> Noted {
+        self.selectable(id, text, &[])
+    }
+
+    /// What a search found in `text`, which is about to be drawn, while that is marked.
+    fn found_here(&self, text: &str) -> Option<FoundIn> {
+        let turn = self.selection.borrow().part_now()?.turn;
+        self.found_in(turn, text)
+    }
+
+    /// [`Self::selectable_text`], with the stretches in `fading` still coming in.
+    fn selectable(&self, id: TextId, text: &str, fading: &[(Range<usize>, f32)]) -> Noted {
+        let found = self.found_here(text);
+        let mut selection = self.selection.borrow_mut();
+        let sel = selection.range_for(text);
+        let styled = fading_text(text, fading, found.as_ref(), sel.as_ref());
+        let placed = selection.register(id, text.to_owned(), styled.layout().clone());
+        placed.note(styled)
     }
 
     /// What an opened step adds above its tail: the whole command when the row cuts it, then the
@@ -1322,7 +1352,7 @@ impl Workspace {
 }
 
 /// The line above what came in while the person was in another session.
-fn new_line(t: Type) -> Div {
+pub(crate) fn new_line(t: Type) -> Div {
     let rule = || div().flex_1().h(px(1.0)).bg(Palette::line());
     div()
         .flex()
@@ -1615,10 +1645,10 @@ impl Workspace {
         let now = now_ms();
         self.session
             .turns
-            .get(..index)?
-            .iter()
+            .numbered()
             .rev()
-            .flat_map(|turn| failed_models(&turn.switches))
+            .skip_while(|(number, _)| *number >= index)
+            .flat_map(|(_, turn)| failed_models(&turn.switches))
             .find(|f| f.back.as_deref().and_then(|b| back_at(b, now)).is_some())
             .map(|f| Failed {
                 how: "is still past its usage limit".into(),
@@ -1680,8 +1710,7 @@ impl Workspace {
                 d.child(
                     self.revealing(undo, "undo-turn-tab", &self.scroll, cx)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.host.send(turnout_core::application::Command::Undo);
-                            cx.notify();
+                            this.put_files_back(cx);
                         })),
                 )
             })
@@ -1701,7 +1730,7 @@ fn back_at(said: &str, now_ms: u64) -> Option<String> {
         if at_ms <= now_ms {
             return None;
         }
-        let clock = crate::attachments::wall_clock(at_ms);
+        let clock = crate::when::wall_clock(at_ms);
         return Some(if at_ms - now_ms < 20 * 3_600_000 {
             format!("back at {clock}")
         } else {
@@ -1769,7 +1798,30 @@ pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
 /// block follows the words as they come in, since one hopping along a line many times a second
 /// reads as flicker.
 pub(crate) fn styled(line: &Line) -> StyledText {
-    styled_link(line, &[], None, None)
+    styled_link(line, &[], None, None, None)
+}
+
+/// The words a search found in a text, and how much of their mark shows.
+type FoundIn = (Vec<Range<usize>>, f32);
+
+/// The edges of what is `found`, for a text that is cut where its look changes.
+fn found_edges(found: Option<&FoundIn>) -> impl Iterator<Item = usize> + '_ {
+    let marks = found.into_iter().flat_map(|(marks, _)| marks);
+    marks.flat_map(|r| [r.start, r.end])
+}
+
+/// Marks `piece` when it is `found`, over whatever fill it has.
+fn mark_found(style: &mut HighlightStyle, piece: &Range<usize>, found: Option<&FoundIn>) -> bool {
+    let within = |r: &Range<usize>| r.start <= piece.start && piece.end <= r.end;
+    let Some((_, shows)) = found.filter(|(marks, _)| marks.iter().any(within)) else {
+        return false;
+    };
+    let mark = Hsla::from(Palette::line_strong()).alpha(*shows);
+    style.background_color = Some(match style.background_color {
+        Some(under) => under.blend(mark),
+        None => mark,
+    });
+    true
 }
 
 thread_local! {
@@ -1797,12 +1849,14 @@ fn fade(style: &mut HighlightStyle, shows: f32) {
 /// selection highlight.
 fn fading_text(
     text: &str,
-    fading: &[(std::ops::Range<usize>, f32)],
-    selected: Option<&std::ops::Range<usize>>,
+    fading: &[(Range<usize>, f32)],
+    found: Option<&FoundIn>,
+    selected: Option<&Range<usize>>,
 ) -> StyledText {
     let mut edges: Vec<usize> = fading
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
+        .chain(found_edges(found))
         .chain(selected.into_iter().flat_map(|r| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
@@ -1819,6 +1873,7 @@ fn fading_text(
             fade(&mut style, *shows);
             covered = true;
         }
+        covered |= mark_found(&mut style, &piece, found);
         if selected.is_some_and(|r| r.start <= piece.start && piece.end <= r.end) {
             style.background_color = Some(Palette::selection());
             covered = true;
@@ -1831,12 +1886,13 @@ fn fading_text(
 }
 
 /// [`styled`], with the stretches in `fading` showing as much as they say, the link at `hot`
-/// underlined, and any selected range highlighted.
+/// underlined, what is `found` marked, and any selected range highlighted.
 fn styled_link(
     line: &Line,
-    fading: &[(std::ops::Range<usize>, f32)],
+    fading: &[(Range<usize>, f32)],
     hot: Option<usize>,
-    selected: Option<&std::ops::Range<usize>>,
+    found: Option<&FoundIn>,
+    selected: Option<&Range<usize>>,
 ) -> StyledText {
     let hot = hot.and_then(|i| line.links.get(i)).map(|(r, _)| r.clone());
     let text = line.text.clone();
@@ -1847,6 +1903,7 @@ fn styled_link(
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
         .chain(fading.iter().flat_map(|(r, _)| [r.start, r.end]))
+        .chain(found_edges(found))
         .chain(selected.into_iter().flat_map(|r| [r.start, r.end]))
         .collect();
     edges.sort_unstable();
@@ -1898,6 +1955,7 @@ fn styled_link(
             fade(&mut style, *shows);
             covered = true;
         }
+        covered |= mark_found(&mut style, &piece, found);
         if selected.is_some_and(|r| r.start <= piece.start && piece.end <= r.end) {
             style.background_color = Some(Palette::selection());
             covered = true;
@@ -1934,22 +1992,23 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let sel = self.selection.borrow().range_for(id);
+        let sel = self.selection.borrow().range_for(&line.text);
+        let found = self.found_here(&line.text);
+        let register = |text: &StyledText| {
+            let mut selection = self.selection.borrow_mut();
+            selection.register(id, line.text.clone(), text.layout().clone())
+        };
         if line.links.is_empty() && line.pictures.is_empty() {
-            let text = styled_link(line, &fading, None, sel.as_ref());
-            self.selection
-                .borrow_mut()
-                .register(id, line.text.clone(), text.layout().clone());
+            let text = styled_link(line, &fading, None, found.as_ref(), sel.as_ref());
+            let text = register(&text).note(text);
             return div().min_w_0().cursor_text().child(text).into_any_element();
         }
         let hot = HOVERED_LINK
             .with(std::cell::Cell::get)
             .filter(|(name, at, _)| (*name, *at) == id)
             .map(|(_, _, link)| link);
-        let text = styled_link(line, &fading, hot, sel.as_ref());
-        self.selection
-            .borrow_mut()
-            .register(id, line.text.clone(), text.layout().clone());
+        let text = styled_link(line, &fading, hot, found.as_ref(), sel.as_ref());
+        let placed = register(&text);
         let spans: Vec<_> = line.links.iter().map(|(r, _)| r.clone()).collect();
         let ranges: Vec<_> = line
             .links
@@ -1995,6 +2054,7 @@ impl Workspace {
                     window.refresh();
                 }
             });
+        let text = placed.note(text);
         let open: Vec<_> = line
             .pictures
             .iter()
@@ -2109,208 +2169,209 @@ impl Workspace {
             })
     }
 
-    fn answer_body(
+    /// Block `i` of the answer of turn `turn_index`, or `cut` of it when it can be long; `comes`
+    /// while the answer is coming in.
+    pub(crate) fn answer_block(
         &self,
-        turn_index: usize,
-        text: &str,
-        streaming: bool,
+        (turn_index, i): (usize, usize),
+        block: &Block,
+        cut: Option<&Cut>,
+        comes: bool,
         t: Type,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut col = div().flex().flex_col().min_w_0().gap(t.len(10.0));
-        // While it streams, the last line can stop inside a marker (`**[QAD-204](https://lin`);
-        // close it for now so the words show, not the half-written marks.
-        // A finished answer is read once and kept; one still coming in reads only its last lines.
-        let blocks = self
-            .answers
-            .borrow_mut()
-            .blocks(turn_index, text, streaming);
         let live = self.first(turn_index) == First::Grow;
-        let base = turn_index.saturating_mul(10_000);
-        for (i, block) in blocks.iter().enumerate() {
-            let bid = base + i;
-            let shows = if live {
-                self.moving.borrow_mut().block(bid)
-            } else {
-                1.0
-            };
-            col = col.child(match block {
-                Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, live, t, cx)),
-                Block::Heading { level, line } => div()
-                    .min_w_0()
-                    .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
-                    .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.prose_el(("prose", bid), line, live, t, cx)),
-                Block::Quote(line) => div()
-                    .min_w_0()
-                    .opacity(shows)
-                    .pl(t.len(12.0))
-                    .border_l_2()
-                    .border_color(Palette::line())
-                    .text_color(Palette::text2())
-                    .child(self.prose_el(("prose", bid), line, live, t, cx)),
-                Block::Rule => div().opacity(shows).h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
-                Block::Item {
-                    depth,
-                    marker,
-                    line,
-                } => div()
-                    .flex()
-                    .min_w_0()
-                    .gap(t.len(8.0))
-                    .pl(t.len(18.0 * *depth as f32))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(t.len(12.0))
-                            .opacity(shows)
-                            .text_color(Palette::muted())
-                            .child(marker.clone()),
-                    )
-                    .child(
+        let bid = turn_index.saturating_mul(BLOCK_IDS).saturating_add(i);
+        let shows = if live {
+            self.moving.borrow_mut().block(bid, i)
+        } else {
+            1.0
+        };
+        let nth = cut.map_or(0, |cut| cut.nth);
+        let (top, bottom) = (nth == 0, cut.is_none_or(|cut| cut.last));
+        // A box drawn a stretch at a time has its corners and its edges at its ends only.
+        let boxed = |d: Div| {
+            d.border_x_1()
+                .border_color(Palette::line())
+                .when(top, |d| d.border_t_1().rounded_t(Radius::CONTROL))
+                .when(bottom, |d| d.border_b_1().rounded_b(Radius::CONTROL))
+        };
+        match block {
+            Block::Para(line) => div().min_w_0().child(self.prose_el(("prose", bid), line, live, t, cx)),
+            Block::Heading { level, line } => div()
+                .min_w_0()
+                .when(*level == 1, |d| d.mt(t.len(6.0)).text_size(t.body() * 1.35))
+                .when(*level == 2, |d| d.mt(t.len(4.0)).text_size(t.body() * 1.18))
+                .font_weight(FontWeight::MEDIUM)
+                .child(self.prose_el(("prose", bid), line, live, t, cx)),
+            Block::Quote(line) => div()
+                .min_w_0()
+                .opacity(shows)
+                .pl(t.len(12.0))
+                .border_l_2()
+                .border_color(Palette::line())
+                .text_color(Palette::text2())
+                .child(self.prose_el(("prose", bid), line, live, t, cx)),
+            Block::Rule => div().opacity(shows).h(px(1.0)).my(t.len(4.0)).bg(Palette::line()),
+            Block::Item {
+                depth,
+                marker,
+                line,
+            } => div()
+                .flex()
+                .min_w_0()
+                .gap(t.len(8.0))
+                .pl(t.len(18.0 * *depth as f32))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(t.len(12.0))
+                        .opacity(shows)
+                        .text_color(Palette::muted())
+                        .child(marker.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.prose_el(("prose", bid), line, live, t, cx)),
+                ),
+            Block::Code(code) => {
+                let whole = shown_code(code, comes);
+                let code = cut.and_then(|cut| whole.get(cut.of.clone())).unwrap_or(whole);
+                // A Copy button in the corner shows while the pointer is over the block.
+                let on = ("code", bid * CUT_IDS + nth);
+                let copy = top.then(|| {
+                    let over = |id: &TextId| id.0 == "code" && id.1 / CUT_IDS == bid;
+                    let over = self.over.iter().any(over);
+                    let mut moving = self.moving.borrow_mut();
+                    (moving.buttons(("code", bid), over, false, REST_MS), whole.to_owned())
+                });
+                let fading = if live {
+                    self.moving.borrow_mut().fading(on, code)
+                } else {
+                    Vec::new()
+                };
+                let code_el = self.selectable(on, code, &fading);
+                div().min_w_0().child(
+                    boxed(div())
+                        .id(on)
+                        .on_hover(Self::pointer_on(on, cx))
+                        .relative()
+                        .min_w_0()
+                        .cursor_text()
+                        .opacity(shows)
+                        .px(t.len(14.0))
+                        .when(top, |d| d.pt(t.len(10.0)))
+                        .when(bottom, |d| d.pb(t.len(10.0)))
+                        .bg(Palette::well())
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .text_color(Palette::text2())
+                        .child(code_el)
+                        .children(copy.map(|(shows_copy, copy)| {
+                            div()
+                                .absolute()
+                                .top(t.len(4.0))
+                                .right(t.len(4.0))
+                                .opacity(shows_copy)
+                                .when(shows_copy == 0.0, |d| d.invisible())
+                                .child(
+                                    Button::new(("copy-code", bid), "Copy")
+                                        .icon(Icon::Copy)
+                                        .kind(Kind::Quiet)
+                                        .render(t)
+                                        .bg(Palette::well())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui::ClipboardItem::new_string(copy.clone()),
+                                            );
+                                            this.notice = Some("Copied the code.".into());
+                                            cx.notify();
+                                        })),
+                                )
+                        })),
+                )
+            }
+            Block::Table { headers, rows } => {
+                let cols = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                    .max(1);
+                // Only the first piece has the head: a text made for one that isn't drawn would
+                // be selected, and copied, with the rows it isn't over.
+                let head = top.then(|| {
+                    let cells = (0..cols).map(|c| {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.prose_el(("prose", bid), line, live, t, cx)),
-                    ),
-                Block::Code(code) => {
-                    // A line break that came in before its next line adds no empty line yet.
-                    let code = if streaming { code.trim_end() } else { code };
-                    // A Copy button in the corner shows while the pointer is over the block.
-                    let on = ("code", bid);
-                    let shows_copy = self.moving.borrow_mut().buttons(
-                        on,
-                        self.over.contains(&on),
-                        false,
-                        REST_MS,
-                    );
-                    let copy = code.to_owned();
-                    let fading = if live {
-                        self.moving.borrow_mut().fading(("code", bid), code)
-                    } else {
-                        Vec::new()
-                    };
-                    let sel = self.selection.borrow().range_for(on);
-                    let code_el = fading_text(code, &fading, sel.as_ref());
-                    self.selection
-                        .borrow_mut()
-                        .register(on, code.to_owned(), code_el.layout().clone());
-                    div().min_w_0().child(
-                        div()
-                            .id(on)
-                            .on_hover(Self::pointer_on(on, cx))
-                            .relative()
-                            .min_w_0()
-                            .cursor_text()
-                            .opacity(shows)
-                            .px(t.len(14.0))
-                            .py(t.len(10.0))
-                            .rounded(Radius::CONTROL)
-                            .border_1()
-                            .border_color(Palette::line())
-                            .bg(Palette::well())
-                            .font_family(face::MONO)
-                            .text_size(t.mono())
-                            .text_color(Palette::text2())
-                            .child(code_el)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(t.len(4.0))
-                                    .right(t.len(4.0))
-                                    .opacity(shows_copy)
-                                    .when(shows_copy == 0.0, |d| d.invisible())
-                                    .child(
-                                        Button::new(("copy-code", bid), "Copy")
-                                            .icon(Icon::Copy)
-                                            .kind(Kind::Quiet)
-                                            .render(t)
-                                            .bg(Palette::well())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.write_to_clipboard(
-                                                    gpui::ClipboardItem::new_string(copy.clone()),
-                                                );
-                                                this.notice = Some("Copied the code.".into());
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    )
-                }
-                Block::Table { headers, rows } => {
-                    let cols = headers
-                        .len()
-                        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-                        .max(1);
-                    let mut head = div()
+                            .px(t.len(10.0))
+                            .py(t.len(6.0))
+                            .text_size(t.small())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Palette::text())
+                            .children(headers.get(c).map(|line| {
+                                self.prose_el(("th", bid * 64 + c), line, live, t, cx)
+                            }))
+                    });
+                    div()
                         .flex()
                         .min_w_0()
                         .bg(Palette::chrome())
                         .border_b_1()
-                        .border_color(Palette::line());
+                        .border_color(Palette::line())
+                        .children(cells)
+                });
+                let mut table = boxed(div())
+                    .flex()
+                    .flex_col()
+                    .opacity(shows)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(head);
+                let last_row = rows.len().saturating_sub(1);
+                let shown = cut.map_or(0..rows.len(), |cut| cut.of.clone());
+                let from = shown.start;
+                for (ri, r) in rows.get(shown).unwrap_or_default().iter().enumerate() {
+                    let ri = from + ri;
+                    let mut row_el = div().flex().min_w_0().when(ri < last_row, |d| {
+                        d.border_b_1().border_color(Palette::line())
+                    });
                     for c in 0..cols {
-                        let cell = headers.get(c);
-                        head = head.child(
+                        let cell = r.get(c);
+                        row_el = row_el.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .px(t.len(10.0))
                                 .py(t.len(6.0))
                                 .text_size(t.small())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Palette::text())
+                                .text_color(Palette::text2())
                                 .when_some(cell, |d, line| {
-                                    d.child(self.prose_el(("th", bid * 64 + c), line, live, t, cx))
+                                    d.child(self.prose_el(
+                                        ("td", (bid * CUT_IDS + ri) * 32 + c),
+                                        line,
+                                        live,
+                                        t,
+                                        cx,
+                                    ))
                                 }),
                         );
                     }
-                    let mut table = div()
-                        .flex()
-                        .flex_col()
-                        .opacity(shows)
-                        .min_w_0()
-                        .rounded(Radius::CONTROL)
-                        .border_1()
-                        .border_color(Palette::line())
-                        .overflow_hidden()
-                        .child(head);
-                    let last_row = rows.len().saturating_sub(1);
-                    for (ri, r) in rows.iter().enumerate() {
-                        let mut row_el = div().flex().min_w_0().when(ri < last_row, |d| {
-                            d.border_b_1().border_color(Palette::line())
-                        });
-                        for c in 0..cols {
-                            let cell = r.get(c);
-                            row_el = row_el.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px(t.len(10.0))
-                                    .py(t.len(6.0))
-                                    .text_size(t.small())
-                                    .text_color(Palette::text2())
-                                    .when_some(cell, |d, line| {
-                                        d.child(self.prose_el(
-                                            ("td", (bid * 64 + ri) * 32 + c),
-                                            line,
-                                            live,
-                                            t,
-                                            cx,
-                                        ))
-                                    }),
-                            );
-                        }
-                        table = table.child(row_el);
-                    }
-                    table
+                    table = table.child(row_el);
                 }
-                Block::Image { alt, src } => self.inline_image(bid, alt, src, t, cx),
-            });
+                table
+            }
+            Block::Image { alt, src } => self.inline_image(bid, alt, src, t, cx),
         }
-        col
     }
 }
+
+/// How far apart the blocks of two turns are numbered.
+const BLOCK_IDS: usize = 100_000;
+
+/// How far apart the rows of two tables, and the stretches of two code blocks, are numbered.
+const CUT_IDS: usize = 100_000;
 
 /// A picture shown in the answer, with its words under it.
 fn picture(path: std::path::PathBuf, alt: &str, t: Type) -> Div {

@@ -1,0 +1,56 @@
+name: pr-metadata
+
+# Every pull request names its milestone (AGENTS.md: "set PR metadata"): "Turnout v1" for
+# Turnout, "Next release" for the rest of Kael, or the gate it serves. GitHub never sets one by
+# itself, so this fails a pull request that has none, and passes again as soon as one is set:
+# setting or clearing a milestone or a label re-runs it. It reads only the event, so it checks
+# out nothing and needs no token rights.
+#
+# Let through, and reported as such:
+#   - pull requests opened by bots (dependency updates);
+#   - drafts, which may never merge: the check runs when the pull request is marked ready;
+#   - a pull request labelled `no-milestone`, for the rare change with no release or stack to
+#     belong to (repository settings, project bookkeeping). Say why in the description.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - edited
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+      - milestoned
+      - demilestoned
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+concurrency:
+  group: pr-metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  milestone:
+    name: milestone set
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require a milestone
+        env:
+          MILESTONE: ${{ github.event.pull_request.milestone.title }}
+          IS_BOT: ${{ github.event.pull_request.user.type == 'Bot' }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if [ "$IS_BOT" = "true" ]; then echo "Opened by a bot: no milestone needed."; exit 0; fi
+          if [ "$IS_DRAFT" = "true" ]; then echo "Draft: checked when marked ready."; exit 0; fi
+          case ",$LABELS," in
+            *,no-milestone,*) echo "Labelled no-milestone: no milestone needed."; exit 0 ;;
+          esac
+          if [ -z "$MILESTONE" ]; then
+            echo "::error title=No milestone::Set this pull request's milestone: 'Turnout v1' for Turnout, 'Next release' for the rest of Kael. With no release or stack to belong to, add the 'no-milestone' label and say why."
+            exit 1
+          fi
+          echo "Milestone: $MILESTONE"

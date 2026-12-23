@@ -472,15 +472,7 @@ pub struct Turn {
 pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
     let mut out: Vec<Turn> = Vec::with_capacity(turns.len());
     for mut turn in turns {
-        let earlier_attempt = out.last().is_some_and(|last| {
-            matches!(last.end, Some(TurnEnd::Failed(_)))
-                && if last.asked_ms > 0 {
-                    last.asked_ms == turn.asked_ms
-                } else {
-                    turn.asked_ms == 0 && last.prompt == turn.prompt
-                }
-        });
-        if earlier_attempt {
+        if out.last().is_some_and(|last| goes_on(last, &turn)) {
             if let Some(mut first) = out.pop() {
                 first.steps.append(&mut turn.steps);
                 turn.steps = first.steps;
@@ -489,6 +481,16 @@ pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
         out.push(turn);
     }
     out
+}
+
+/// Whether `next` is another attempt at `turn`, which failed: see [`one_per_ask`].
+pub(super) fn goes_on(turn: &Turn, next: &Turn) -> bool {
+    matches!(turn.end, Some(TurnEnd::Failed(_)))
+        && if turn.asked_ms > 0 {
+            turn.asked_ms == next.asked_ms
+        } else {
+            next.asked_ms == 0 && turn.prompt == next.prompt
+        }
 }
 
 /// The lines of output kept for a step.

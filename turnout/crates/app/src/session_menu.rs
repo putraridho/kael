@@ -32,13 +32,18 @@ impl Workspace {
             .is_some_and(|k| self.saved.iter().any(|r| &r.key == k && r.pinned))
     }
 
+    /// Whether this session is archived: it can be open all the same.
+    pub(crate) fn archived(&self) -> bool {
+        self.session.key.as_deref().is_some_and(|k| self.panel.archived(k))
+    }
+
     /// The "…" button and, while open, its menu under it, right-aligned.
     pub(crate) fn session_actions(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let open = matches!(self.menu, Some(Menu::Session | Menu::Check));
         let button = icon_button("session-more", Icon::More, open, t);
         let button = self
-            .revealing(button, "session-more-tab", &self.scroll, cx)
-            .tooltip(crate::tooltip::text("Session actions"))
+            .revealing(button, "session-more-tab", &crate::focus::InView, cx)
+            .tooltip(crate::tooltip::text("Chat actions"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = if matches!(this.menu, Some(Menu::Session | Menu::Check)) {
                     None
@@ -109,7 +114,7 @@ impl Workspace {
         let pct = self.session.context_percent();
         let mut row = MenuRow::new("session-compact", "Compact the chat")
             .lead(Icon::Layers.view(t.icon(), Palette::text2()))
-            .dim(self.session.turns.is_empty() || self.session.busy());
+            .off(self.session.turns.is_empty() || self.session.busy());
         if let Some(p) = pct {
             row = row.hint(format!("{p}% full"));
         }
@@ -144,13 +149,20 @@ impl Workspace {
             if pinned { "Unpin" } else { "Pin to the top" },
         )
         .lead(lead(Icon::Pin))
-        .dim(!saved);
-        let mut archive = MenuRow::new("session-archive", "Archive")
-            .lead(lead(Icon::Archive))
-            .dim(!saved || busy);
+        .off(!saved);
+        let archived = self.archived();
+        let (says, icon, tip) = if archived {
+            ("Restore", Icon::Rewind, "Puts it back in the list")
+        } else {
+            let tip = "Takes it off the list. It waits under Archived at the list's end.";
+            ("Archive", Icon::Archive, tip)
+        };
+        let mut archive = MenuRow::new("session-archive", says)
+            .lead(lead(icon))
+            .off(!saved || busy);
         let mut tag = MenuRow::new("session-tag", "Add a tag")
             .lead(lead(Icon::Tag))
-            .dim(!saved);
+            .off(!saved);
         if !saved {
             tag = tag.hint("After the first turn");
             pin = pin.hint("After the first turn");
@@ -172,7 +184,7 @@ impl Workspace {
             .child(
                 pin.render(t)
                     .tooltip(crate::tooltip::text(
-                        "Pinned sessions stay at the top here and in Kael",
+                        "Pinned chats stay at the top here and in Kael",
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
@@ -204,7 +216,7 @@ impl Workspace {
                         this.session.reasoning = !this.session.reasoning;
                         this.flipped_reasoning.clear();
                         this.menu = Some(Menu::Session);
-                        this.keep_steer();
+                        this.keep_steer(cx);
                         cx.notify();
                     })),
             )
@@ -249,13 +261,11 @@ impl Workspace {
             .child(
                 archive
                     .render(t)
-                    .tooltip(crate::tooltip::text(
-                        "Takes it off the list. Kael's /sessions can bring it back.",
-                    ))
+                    .tooltip(crate::tooltip::text(tip))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         if this.session.key.is_some() && !this.session.busy() {
-                            this.mark_session(SessionMark::Archive(true), cx);
+                            this.mark_session(SessionMark::Archive(!archived), cx);
                         }
                         cx.notify();
                     })),
@@ -302,7 +312,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.session.check = choice.clone();
                         this.menu = Some(Menu::Session);
-                        this.keep_steer();
+                        this.keep_steer(cx);
                         cx.notify();
                     })),
             );
@@ -319,25 +329,27 @@ impl Workspace {
     }
 
     /// Saves a pin, tag or archive mark; archiving moves to a new session in the same folder.
+    /// The panel of chats says what became of it, or the session does while that is hidden.
     pub(crate) fn mark_session(&mut self, mark: SessionMark, cx: &mut Context<Self>) {
         let Some(key) = self.session.key.clone() else {
             return;
         };
-        match self.history.mark(&key, mark.clone()) {
-            Ok(()) => {
-                if mark == SessionMark::Archive(true) {
-                    let title = self.session.title.clone();
-                    let folder = self.session.folder.clone();
-                    self.open(folder, None, cx);
-                    self.notice = Some(format!(
-                        "Archived \u{201c}{title}\u{201d}. Kael's /sessions can bring it back."
-                    ));
-                }
-                self.reload_saved(cx);
+        if let SessionMark::Archive(on) = mark {
+            let title = self.session.title.clone();
+            let says = if on {
+                self.archive_chats(&[key], cx);
+                format!("Archived \u{201c}{title}\u{201d}. It waits under Archived, at the end of the list.")
+            } else {
+                self.restore_chats(&[key], cx);
+                self.back_to_chats(cx);
+                format!("Restored \u{201c}{title}\u{201d}. It is back in the list.")
+            };
+            if !self.panel.shown {
+                self.notice = Some(says);
             }
-            Err(e) => self.notice = Some(format!("Couldn't save that: {e}.")),
+            return;
         }
-        cx.notify();
+        self.mark_chats(vec![key], mark, cx);
     }
 
     /// Turns the title into a field for a tag; Enter adds it, Esc leaves the session as it was.
@@ -358,7 +370,7 @@ impl Workspace {
         self.tagging = false;
         let title = self.session.title.clone();
         let field = cx.new(|cx| {
-            let mut area = TextArea::new("Name this session", None, cx);
+            let mut area = TextArea::new("Name this chat", None, cx);
             area.set_height(
                 Height {
                     min: px(0.0),
@@ -381,9 +393,6 @@ impl Workspace {
         );
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        // The title sits at the top of the conversation: bring it into view to edit it.
-        self.scroll
-            .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         self.title_edit = Some((field, events));
         cx.notify();
     }
@@ -418,6 +427,20 @@ impl Workspace {
             self.rename(text, cx);
         }
         cx.notify();
+    }
+
+    /// The chat is being left with its title field open: keeps a changed title (or adds the
+    /// tag) as leaving the field does.
+    pub(crate) fn keep_title(&mut self, cx: &mut Context<Self>) {
+        let Some((field, _)) = self.title_edit.take() else {
+            return;
+        };
+        let text = field.read(cx).text().to_owned();
+        if !std::mem::take(&mut self.tagging) {
+            self.rename(text, cx);
+        } else if !text.trim().is_empty() {
+            self.mark_session(SessionMark::Tag(text), cx);
+        }
     }
 
     /// Shuts the title field; the title stays as it was unless Enter renamed it first.

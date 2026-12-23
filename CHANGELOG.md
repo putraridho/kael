@@ -4,8 +4,21 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Several chats running in Turnout at once each show in the terminal.** Turnout can now run a turn in more than one chat, and `/resume`, the "open in Turnout too" note and the wait for a turn running there work for each of them; one that ends no longer hides the others. Every saved chat can also be renamed, deleted or read without opening it.
+- **Pins, tags and archive marks set in two places at once are all kept.** Each change used to write every session's marks back as it had read them, so one made meanwhile in another terminal or in Turnout was lost. A change now touches only its own sessions, and marking many is all or nothing.
+- **A slow sign-in check at startup is not made twice.** A provider whose check took longer than five seconds was asked again from the start; now the first check goes on, so the provider is ready as soon as it answers.
+- **`/undo` and `/rewind` never undo another conversation's edits.** When two conversations in one folder changed the same file at the same time, undoing one of them put the file back to before both and lost the other's work. It now changes nothing and names the file.
 - **Models and workers are told to use `kael-grep` first for shell code search.** Routed turns and worker briefs now say to reach for `kael-grep`, the gitignore-aware, binary-safe, token-capped, pre-approved search tool, before `grep` or `rg`, and to narrow a capped search instead of switching tools.
 - **Questions to you stay private, and stale turns end on Windows.** The folder an AI's question to you passes through is now private to your user and can't be guessed, a leftover answer from an earlier run can no longer answer a new question, and on Windows a turn whose process has ended is no longer waited for forever.
+
+## 1.68.0
+
+Antigravity opens files by their full path, and `/commit`, `/pr` and the spending caps are removed.
+
+- **Antigravity is told to open files by their full path.** Its file tools refuse a relative path like `src/main.rs`, and Kael can't correct the call, so a turn could waste its first reads (and the quota they cost) and then repeat them with full paths. Every Antigravity prompt now ends with a short note that says so and names the folder it works in, which for a worker is its own worktree. What it may read or change is the same as before. `kael-ask` also takes a relative folder (`.`) for Antigravity, Grok and DeepSeek now.
+- **`/commit`, `/pr` and `/budget` are removed.** The agent already commits or opens a pull request when a message asks for it ("commit this", "open a pull request"), so the two commands added little, and `/commit` had real faults: it could commit a staged `.env` it had said it left out, it skipped the project's own git hooks, and it failed from a subfolder. Typing a removed command now says what to do instead, and a custom command of the same name (`.kael/commands/commit.md`) works.
+- **Kael no longer caps spending.** The caps (`/budget usd 5`, `tokens 2m`, `daily`) never touched models a subscription covers, and with an API key a dollar cap stopped every paid model unless you kept a price list in `prices.txt`. The subscription `allowance`, which only warned, is gone too. Set a limit with your API provider instead. If you had saved a cap, Kael says at the next start that it no longer holds, and then removes the `budget` file; `usage-ledger.json` in the state folder is no longer used and can be deleted.
+- **`/cost` counts workers.** It now also shows what this conversation's finished workers used, and marks the total when a paid model has no price in `prices.txt`. `/failover paid-fallback off` still keeps a failed turn from moving to a paid model.
 
 ## 1.67.0
 

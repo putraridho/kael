@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, Animation, AnimationElement, AnimationExt, AnyElement, App,
-    BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, SharedString,
-    SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
+    BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, Pixels,
+    SharedString, SpringAnimation, SpringAnimationElement, SpringConfig, Stateful, Window,
 };
 
 use crate::card_body::{CardScroll, More};
@@ -332,6 +332,8 @@ impl AskCard {
                     .child(title),
             )
             .children(self.aside);
+        // Where the card is too narrow for one row, the rest goes under it: no answer is ever
+        // cut off.
         let mut actions = div()
             .flex()
             .flex_none()
@@ -343,7 +345,7 @@ impl AskCard {
             .children(self.note.map(|note| {
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(t.len(160.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
                     .child(note)
@@ -630,7 +632,7 @@ pub struct MenuRow {
     /// Opens a submenu to the left, so its chevron points that way.
     submenu_left: bool,
     toggle: Option<bool>,
-    dim: bool,
+    off: bool,
 }
 
 impl MenuRow {
@@ -644,7 +646,7 @@ impl MenuRow {
             checked: false,
             submenu_left: false,
             toggle: None,
-            dim: false,
+            off: false,
         }
     }
 
@@ -678,15 +680,15 @@ impl MenuRow {
         self
     }
 
-    /// Muted: not usable yet.
-    pub fn dim(mut self, dim: bool) -> Self {
-        self.dim = dim;
+    /// Can't be used now: muted, and not lit under the pointer.
+    pub fn off(mut self, off: bool) -> Self {
+        self.off = off;
         self
     }
 
     /// The element.
     pub fn render(self, t: Type) -> Stateful<Div> {
-        let fg = if self.dim {
+        let fg = if self.off {
             Palette::muted()
         } else {
             Palette::text()
@@ -702,8 +704,9 @@ impl MenuRow {
             .rounded(Radius::ROW)
             .text_size(t.body())
             .text_color(fg)
-            .cursor_pointer()
-            .hover(|s| s.bg(Palette::hover()));
+            .when(!self.off, |d| {
+                d.cursor_pointer().hover(|s| s.bg(Palette::hover()))
+            });
         if let Some(lead) = self.lead {
             row = row.child(lead);
         }
@@ -837,24 +840,30 @@ pub fn enter(id: impl Into<ElementId>, el: Div, rise: f32) -> AnimationElement<D
 
 /// A side pane that slides in from its own edge (`left` or right) and back out: its width
 /// follows a spring with no bounce, so a second click halfway turns it around from where it is.
+/// Shut, there is nothing of it, or Tab would go through it unseen. `whole` tells whether
+/// something in it has the keyboard.
 pub fn slide(
     left: bool,
     id: &'static str,
     open: bool,
     width: Pixels,
-    pane: impl IntoElement,
+    whole: &FocusHandle,
+    pane: impl IntoElement + 'static,
 ) -> SpringAnimationElement<Div> {
     div()
+        .track_focus(whole)
         .flex()
         .when(left, |d| d.justify_end())
         .flex_none()
         .h_full()
         .overflow_hidden()
-        .child(pane)
         .with_spring(
             id,
             SpringAnimation::new(SpringConfig::new(500.0, 2.0 * 500f32.sqrt(), 1.0)).to(open),
-            move |el, phase| el.w(width * phase.0.clamp(0.0, 1.0)),
+            move |el, phase| {
+                let shows = phase.0.clamp(0.0, 1.0);
+                el.w(width * shows).when(open || shows > 0.0, |el| el.child(pane))
+            },
         )
 }
 

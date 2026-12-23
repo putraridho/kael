@@ -68,7 +68,7 @@ fn provider_detail(a: &Availability, funding: Option<Funding>) -> String {
     if let Some(funding) = funding.filter(|_| a.state == State::Ready) {
         parts.push(format!("billing: {}", funding.label(a.provider)));
         if !funding.is_native() {
-            parts.push("counts against the paid cap".to_string());
+            parts.push("counts as paid use".to_string());
         }
     }
     if a.provider == ProviderId::DeepSeek && a.state != State::NotInstalled {

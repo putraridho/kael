@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kael_backend::ProviderId;
 use crate::application::ports::ProviderHost;
 use crate::domain::availability;
-use crate::domain::availability::{Availability, State};
+use crate::domain::availability::{Availability, State, StillProbing};
 use crate::domain::probe_source::ProbeSource;
 use crate::domain::usability::allowances_for;
 use kael_shared::ALL_PROVIDERS;
@@ -20,13 +20,14 @@ impl Runtime {
     }
 
     /// Probe the machine and load persisted cooldowns, calling `on_probe` the instant each
-    /// provider finishes its probe.
+    /// provider finishes its probe, or is given up on for now.
     pub async fn start_with_progress(host: Arc<dyn ProviderHost>, on_probe: impl FnMut(&Availability)) -> Self {
-        let avail = availability::probe_all_reporting(|p| host.probe(p), on_probe).await;
+        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p), on_probe).await;
         let cooldown_path = cooldown_path(&*host);
         let cooldowns = cooldown_path.as_deref().map(|path| host.load_cooldowns(path)).unwrap_or_default();
         let allow = allowances_for(&avail);
         let mut runtime = Self::build(avail, cooldowns, allow, kael_catalog::application::chain_overrides::from_setting(host.env("JEV_CHAINS")), cooldown_path, host);
+        runtime.slow = slow;
         runtime.seed_usage();
         runtime.read_credit().await;
         runtime
@@ -51,7 +52,8 @@ impl Runtime {
     /// Like [`Runtime::start`], but a recent probe answer saved by an earlier run is used at
     /// once and the provider CLIs are asked again in the background; [`Runtime::absorb_late`]
     /// then corrects whatever changed. Without a usable cache the probe runs now, as in
-    /// `start`, and its answer is saved for the next run. Says where the answer came from.
+    /// `start`, and its answer is saved for the next run. An answer this process got moments
+    /// ago is not asked for again. Says where the answer came from.
     pub async fn start_cached(cache: Option<ProbeCache>, host: Arc<dyn ProviderHost>) -> (Self, ProbeSource) {
         Self::start_cached_with_progress(cache, host, |_| {}).await
     }
@@ -78,7 +80,9 @@ impl Runtime {
         let mut runtime = Self::build(cached.clone(), cooldowns, allow, kael_catalog::application::chain_overrides::from_setting(host.env("JEV_CHAINS")), cooldown_path, host);
         runtime.seed_usage();
         runtime.read_credit().await;
-        runtime.refresh_in_background(cached, cache);
+        if !runtime.host.asked_just_now(now) {
+            runtime.refresh_in_background(cached, cache);
+        }
         (runtime, ProbeSource::Cache)
     }
 
@@ -90,7 +94,7 @@ impl Runtime {
         self.late = Some(LateProbes { answers, merge: LateMerge::Refresh, on_ready: Box::new(|_| {}) });
         tokio::spawn(async move {
             let mut latest = cached;
-            availability::retry::retry_unknown(ALL_PROVIDERS.to_vec(), availability::PROBE_CAP, {
+            availability::retry::retry_unknown(ALL_PROVIDERS.to_vec(), StillProbing::default(), availability::PROBE_CAP, {
                 let host = host.clone();
                 move |p| host.probe(p)
             }, |answer| {
@@ -112,7 +116,9 @@ impl Runtime {
     pub async fn refresh(&mut self) {
         let host = self.host.clone();
         self.clear_plans();
-        self.apply_probe(availability::probe_all(|p| host.probe(p)).await);
+        let (avail, slow) = availability::probe_all(availability::PROBE_CAP, |p| host.probe(p), |_| {}).await;
+        self.apply_probe(avail);
+        self.slow = slow;
         self.refresh_codex_plan();
         self.refresh_gemini_plan();
         let now_ms = self.host.now_ms();
@@ -137,9 +143,9 @@ impl Runtime {
         });
     }
 
-    /// Re-check once, in the background, the providers whose startup probe could not tell
-    /// (a lazy wrapper's first run can outlast the startup cap), with a longer cap. Startup
-    /// does not wait for it. The answers reach this runtime through [`Runtime::absorb_late`],
+    /// Re-check once, in the background, the providers whose startup probe could not tell, with
+    /// a longer cap; one that only needs more time (a lazy wrapper's first run can outlast the
+    /// startup cap) goes on where it was. Startup does not wait for it. The answers reach this runtime through [`Runtime::absorb_late`],
     /// where the caller holds `&mut self`, so a running turn never sees routing change under it.
     /// `on_ready` runs there too, once per provider that was Unknown and is now Ready: a
     /// late answer a `/providers refresh` already settled is refused, and so is not announced.
@@ -153,7 +159,7 @@ impl Runtime {
         P: Fn(ProviderId) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Availability> + Send + 'static,
     {
-        let providers = availability::retry::retry_candidates(&self.avail);
+        let (providers, still) = (availability::retry::retry_candidates(&self.avail), std::mem::take(&mut self.slow));
         if providers.is_empty() {
             if let Some(late) = self.late.as_mut() {
                 late.on_ready = Box::new(on_ready);
@@ -162,9 +168,14 @@ impl Runtime {
         }
         let (tx, answers) = tokio::sync::mpsc::unbounded_channel();
         self.late = Some(LateProbes { answers, merge: LateMerge::FillUnknown, on_ready: Box::new(on_ready) });
-        tokio::spawn(availability::retry::retry_unknown(providers, cap, probe, move |answer| {
+        tokio::spawn(availability::retry::retry_unknown(providers, still, cap, probe, move |answer| {
             let _ = tx.send(answer);
         }));
+    }
+
+    /// Whether answers of the background retry or refresh are still to come.
+    pub fn still_asking(&self) -> bool {
+        self.late.is_some()
     }
 
     /// Apply what the background retry has found so far, announce (through the `on_ready`
@@ -187,6 +198,9 @@ impl Runtime {
                         LateMerge::Refresh => availability::retry::merge_refresh(&mut merged, answer.clone()),
                     };
                     applied |= changed;
+                    if changed {
+                        self.host.note_late(&answer);
+                    }
                     if changed && answer.state == State::Ready && !was_ready {
                         now_ready.push(answer);
                     }

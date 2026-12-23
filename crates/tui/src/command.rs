@@ -3,6 +3,7 @@
 //! unit test. The names come from the one command table in [`crate::render`], which also
 //! drives `/help` and Tab completion.
 
+pub mod retired;
 pub mod typo;
 pub mod while_working;
 
@@ -77,7 +78,7 @@ pub enum Command {
     SwitchProvider { provider: kael_shared::ProviderId, on: bool },
     /// `/mcp [list | login <server>]`.
     Mcp(McpCmd),
-    /// `/commit`, `/pr`, `/profile`, `/team`, `/audit`, `/history`, `/bench`, `/replay`.
+    /// `/profile`, `/team`, `/audit`, `/history`, `/bench`, `/replay`.
     Trust(crate::repl::extended_commands::ExtCmd),
     /// A command that was recognised but whose argument was not; the text says what is accepted.
     Invalid(String),
@@ -119,7 +120,7 @@ pub enum Command {
     Context,
     /// `/cost` (also `/usage`): tokens and time of this session, by model.
     Cost,
-    /// `/budget`, `/privacy`, `/failover`, `/scoreboard`: what fences in and watches the router.
+    /// `/privacy`, `/failover`, `/scoreboard`: what fences in and watches the router.
     Guard(GuardCmd),
     /// `/why`: why the router picked the last turn's model.
     Why,
@@ -225,7 +226,7 @@ pub fn parse(line: &str) -> Command {
         "/compact" => Command::Compact(rest()),
         "/context" => Command::Context,
         "/cost" | "/usage" => Command::Cost,
-        "/budget" | "/privacy" | "/failover" | "/scoreboard" => {
+        "/privacy" | "/failover" | "/scoreboard" => {
             GuardCmd::parse(head, &line[head.len()..]).map_or_else(Command::Invalid, Command::Guard)
         }
         "/why" => Command::Why,

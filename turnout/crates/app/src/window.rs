@@ -1,6 +1,7 @@
 //! The main window: the sessions list, the conversation with its composer, and the details
-//! pane. It holds the open [`Session`] and folds the engine's [`Update`]s into it; every turn
-//! runs on jev-code's engine through the [`EngineHost`].
+//! pane. It holds the open [`Session`] and folds its engine's [`Update`]s into it; every turn
+//! runs on jev-code's engine through the [`EngineHost`]. The other chats held are behind it
+//! (see [`crate::chats`]).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -15,20 +16,20 @@ use gpui::{
     ScrollHandle,
     SharedString, Subscription, Task, Window, WindowAppearance,
 };
-use tokio::sync::mpsc::UnboundedReceiver;
 use turnout_core::application::{
     Canned, Command, EnginePort, HistoryPort, PlanRow, Provider, Steer, Update,
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
+use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::{Session, SessionRow, Status, Submitted};
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::transcript::TurnEvent;
 use turnout_core::infrastructure::engine::now_ms;
 
-use crate::drafts::Slot;
-use crate::focus::{esc_step, EscOpen, EscStep};
+use crate::chats::{pump, Chats, StartEngine};
 use crate::input::{FieldEvent, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
+use crate::transcript::ChatScroll;
 
 actions!(
     turnout,
@@ -38,10 +39,11 @@ actions!(
         StopTurn,
         TextLarger,
         TextSmaller,
-        OpenCommands,
         CloseWindow,
         PageUp,
         PageDown,
+        ChatStart,
+        ChatEnd,
         CopySelection,
         Quit
     ]
@@ -50,16 +52,15 @@ actions!(
 /// How much of the conversation's height is kept free under an answer while it streams. The text
 /// fills it with nothing moving; once it is full the view goes down by as much in one move (see
 /// `crate::follow::Follow::step`), so new text is always in view and the rest rarely moves.
-const HOLD_SHARE: f32 = 0.3;
+const HOLD_SHARE: f64 = 0.3;
 
 /// Binds the window's keys: Cmd-N, Cmd-, Esc, Cmd-Q, Cmd-W, Cmd-+ / Cmd-- for the text size, and
 /// Page Up / Page Down (Fn-Up / Fn-Down on a Mac) for the view in the middle (Enter and
-/// Shift-Enter belong to the composer).
+/// Shift-Enter belong to the composer; Cmd-K is [`crate::palette`]'s).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(crate::secondary!("n"), NewSession, None),
         KeyBinding::new(crate::secondary!(","), OpenSettings, None),
-        KeyBinding::new(crate::secondary!("k"), OpenCommands, None),
         KeyBinding::new("escape", StopTurn, None),
         KeyBinding::new(crate::secondary!("="), TextLarger, None),
         KeyBinding::new(crate::secondary!("+"), TextLarger, None),
@@ -68,6 +69,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!("q"), Quit, None),
         KeyBinding::new("pageup", PageUp, None),
         KeyBinding::new("pagedown", PageDown, None),
+        KeyBinding::new("home", ChatStart, None),
+        KeyBinding::new("end", ChatEnd, None),
+        KeyBinding::new(crate::secondary!("home"), ChatStart, None),
+        KeyBinding::new(crate::secondary!("end"), ChatEnd, None),
+        KeyBinding::new(crate::secondary!("up"), ChatStart, None),
+        KeyBinding::new(crate::secondary!("down"), ChatEnd, None),
         KeyBinding::new(crate::secondary!("c"), CopySelection, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -112,10 +119,6 @@ const NARROW: f32 = 1100.0;
 /// buttons at the largest text; lower, a question card, which scrolls where it doesn't fit,
 /// would show too little of itself.
 pub const LEAST: (f32, f32) = (640.0, 600.0);
-
-/// The notice shown when the person opens another session while a turn runs; it goes once
-/// the turn ends.
-const STOP_BEFORE_SWITCH: &str = "Stop the running turn before you switch sessions.";
 
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
@@ -173,6 +176,8 @@ fn dragged_panel_width(drag: PanelResize, x: f32, viewport_w: f32) -> f32 {
 
 /// The main window.
 pub struct Workspace {
+    /// The chats held behind the one on screen, whose own state is in the fields here.
+    pub(crate) chats: Chats,
     pub(crate) host: Box<dyn EnginePort>,
     pub(crate) history: Arc<dyn HistoryPort + Send + Sync>,
     pub(crate) session: Session,
@@ -197,15 +202,16 @@ pub struct Workspace {
     /// The first window, until it's left.
     pub(crate) welcome: bool,
     pub(crate) menu: Option<Menu>,
-    /// How many times the window sent its own mode, model and effort to be kept.
-    keeps: u64,
     /// What drawing the message box's menu needs, open or not.
     pub(crate) steer_view: crate::steer_menu::SteerView,
-    /// Whether Esc or a click elsewhere shut the command menu over a "/" in the composer.
-    pub(crate) commands_hidden: bool,
-    /// The command menu row picked with the arrow keys; until one is, Enter runs only a command
-    /// typed by its name.
-    pub(crate) command_at: Option<usize>,
+    /// The command menu over a "/" in the composer.
+    pub(crate) slash: crate::slash::Slash,
+    /// Cmd-K, while it is open.
+    pub(crate) palette: Option<crate::palette::Open>,
+    /// What Cmd-K gave the keyboard back to, which keeps it though the mouse shut that.
+    pub(crate) given_back: Option<FocusHandle>,
+    /// Whether the window is too narrow for both side panels.
+    pub(crate) narrow: bool,
     /// Unsent drafts of the sessions that aren't open, a new session's too: switching back
     /// brings its draft back.
     pub(crate) drafts: crate::drafts::Drafts,
@@ -245,17 +251,14 @@ pub struct Workspace {
     /// Pictures inside a sentence that the person opened by pressing their chip: the line they
     /// are in and which picture of it.
     pub(crate) open_pictures: HashSet<(&'static str, usize, usize)>,
-    /// Where the turns were on the last frame, so the ones far out of view can stand in as
-    /// empty boxes (see [`crate::cull`]).
-    pub(crate) seen: std::rc::Rc<RefCell<crate::cull::Seen>>,
-    /// Per-session layout and parsed-answer caches so re-opening a visited session is instant.
-    session_views: HashMap<String, (crate::cull::Seen, crate::answers::Answers)>,
     /// How much room is left under the conversation's text for an answer coming in, in pixels.
-    pub(crate) room: f32,
-    /// Where the person left off in the other sessions.
-    reading: crate::reading::Reading,
-    /// Where the session just opened is to be shown, until it's laid out.
-    opens_at: Option<crate::reading::Spot>,
+    pub(crate) room: f64,
+    /// Where the person left off in the sessions that aren't held any more.
+    pub(crate) reading: crate::reading::Reading,
+    /// Home was pressed before the first turns were read: the view goes to them once they are.
+    pub(crate) wants_start: bool,
+    /// The person asked for the chat as a file before all of it was read.
+    pub(crate) wants_export: bool,
     /// The first turn that came in while the person was in another session.
     pub(crate) new_from: Option<usize>,
     /// Which of the AI's questions is showing.
@@ -269,10 +272,15 @@ pub struct Workspace {
     /// Another question shows since the last frame: a choice of the old one loses the keyboard.
     pub(crate) card_moved: bool,
     pub(crate) notice: Option<String>,
-    pub(crate) scroll: ScrollHandle,
-    /// The sessions list's scroll and the details pane's, so a row reached with Tab can be
-    /// scrolled into view.
-    pub(crate) sessions_scroll: ScrollHandle,
+    /// The notice last drawn, and since when.
+    pub(crate) noted: Option<(String, std::time::Instant)>,
+    /// Where the conversation is scrolled to.
+    pub(crate) scroll: ChatScroll,
+    /// The panel of chats at the left.
+    pub(crate) panel: crate::panel::Panel,
+    /// All of the details pane, to tell whether something in it has the keyboard.
+    pub(crate) details_whole: FocusHandle,
+    /// The details pane's scroll, so a row reached with Tab can be scrolled into view.
     pub(crate) details_scroll: ScrollHandle,
     /// The focus handles of buttons and rows that scroll into view when Tab reaches them, by
     /// their element id.
@@ -287,7 +295,7 @@ pub struct Workspace {
     /// tops), so the row's submenu opens level with it.
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
     /// Whether the person follows the conversation's end, so the view keeps it in sight.
-    follow: crate::follow::Follow,
+    pub(crate) follow: crate::follow::Follow,
     /// What the pointer is on, of the things whose buttons show only then.
     pub(crate) over: HashSet<crate::motion::TextId>,
     /// The button the keyboard is on, by its id in `tab_handles`.
@@ -304,17 +312,20 @@ pub struct Workspace {
     pub(crate) selection_menu: Option<gpui::Point<gpui::Pixels>>,
     /// The turn this window saw running last: its place and when it was asked. What it adds is
     /// new, so it grows in; what a reopened session holds was there already.
-    watched: Option<(usize, u64)>,
+    pub(crate) watched: Option<(usize, u64)>,
+    /// The words a search found, while the chat goes to them and marks them.
+    pub(crate) seeking: Option<crate::transcript::goal::Seeking>,
+    /// A long selection on its way to the clipboard.
+    pub(crate) copying: Option<crate::transcript::copying::Copying>,
     /// Whether the computer asks for less motion (see [`Motion::System`]).
     system_still: bool,
     /// How much of the last turn's answer shows while it comes in.
     pub(crate) reveal: Option<Reveal>,
     /// The step running now (its turn and index) and since when: the steps header names it only
     /// once it has run a moment, so a step that starts and ends in a frame doesn't flash.
-    step_since: Option<(usize, usize, std::time::Instant)>,
+    pub(crate) step_since: Option<(usize, usize, std::time::Instant)>,
     focus: FocusHandle,
-    _pump: Task<()>,
-    _tick: Option<Task<()>>,
+    pub(crate) _tick: Option<Task<()>>,
     /// The next redraw of what loops, while something does.
     beat: Option<Task<()>>,
     /// Looks each second whether a session was saved anywhere, to keep the list current.
@@ -329,29 +340,24 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
-    /// A window on `folder`, with a new session open in it: commands go to `host`, its answers
-    /// come back on `updates`, and the sessions list reads `history`.
+    /// A window on `folder`, with a new session open in it: `start` gives each chat an engine of
+    /// its own, and the sessions list reads `history`.
     pub fn new(
         folder: String,
-        host: Box<dyn EnginePort>,
-        mut updates: UnboundedReceiver<Update>,
+        start: StartEngine,
         history: Arc<dyn HistoryPort + Send + Sync>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let pump = cx.spawn(async move |this, cx| {
-            while let Some(update) = updates.recv().await {
-                if this.update(cx, |this, cx| this.take(update, cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let (host, updates) = start();
+        let chats = Chats::new(start, pump(ChatId(0), updates, cx));
         let composer = cx.new(|cx| {
             let mut area = TextArea::new("Ask anything…", None, cx);
             area.take_pasted_files();
             area.set_height(crate::composer::MESSAGE, cx);
             area
         });
+        let panel = crate::panel::Panel::new(cx);
         let me = window.window_handle();
         let weak = cx.entity().downgrade();
         // Arrow keys reach the composer's own bindings before any listener, so the open
@@ -364,9 +370,17 @@ impl Workspace {
             let key = e.keystroke.clone();
             let took = weak
                 .update(cx, |this, cx| {
-                    this.steer_key(&key, cx)
-                        || (!key.modifiers.modified() && this.arrow(&key.key, cx))
-                        || this.card_key(&key, window, cx)
+                    // First, as it notes which key is down, whoever takes it.
+                    this.steer_key(&key, window, cx)
+                        || match this.palette_key(&key, window, cx) {
+                            // Nothing behind it hears a key.
+                            Some(took) => took,
+                            None => {
+                                this.panel_key(&key, window, cx)
+                                    || (!key.modifiers.modified() && this.arrow(&key.key, cx))
+                                    || this.card_key(&key, window, cx)
+                            }
+                        }
                 })
                 .unwrap_or(false);
             if took {
@@ -376,27 +390,25 @@ impl Workspace {
         let subs = vec![
             arrows,
             cx.on_focus_lost(window, |this, window, cx| this.focus_lost(window, cx)),
+            cx.on_app_quit(Self::stop_all),
             cx.subscribe_in(
                 &composer,
                 window,
                 |this, _, event: &FieldEvent, window, cx| match event {
                     FieldEvent::Submit => this.submit(window, cx),
-                    FieldEvent::Escape => this.esc_or_stop(cx),
+                    FieldEvent::Escape => this.press_escape(window, cx),
                     FieldEvent::Files => {
                         let files = this.composer.update(cx, |c, _| c.take_files());
                         this.attach_paths(files, cx);
                     }
                     FieldEvent::Changed => {
-                        this.command_at = None;
                         this.selection_menu = None;
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
                         this.steer_typed(&text, cx);
-                        if !text.starts_with('/') {
-                            this.commands_hidden = false;
-                            this.left_commands(&text, cx);
-                        }
-                        if let (Some(qs), Some(picks)) = (&this.session.questions, &mut this.picks) {
+                        this.commands_typed(&text);
+                        let picks = this.picks.as_mut();
+                        if let (Some(qs), Some(picks)) = (&this.session.questions, picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
                             picks.type_other(qs, qi, &text);
                         }
@@ -416,11 +428,20 @@ impl Workspace {
         host.send(Command::Open {
             folder: folder.clone(),
             resume: None,
+            shown: 0,
         });
+        // Closing the only window quits, by the way that lets running turns end first.
+        window.on_window_should_close(cx, |_, cx| {
+            cx.quit();
+            false
+        });
+        let mut session = Session::new(folder);
+        session.starting = true;
         let mut this = Self {
+            chats,
             host,
             history,
-            session: Session::new(folder),
+            session,
             saved: Vec::new(),
             providers: Vec::new(),
             plans: Vec::new(),
@@ -441,10 +462,11 @@ impl Workspace {
             preview: None,
             workers_open: true,
             menu: None,
-            keeps: 0,
             steer_view: crate::steer_menu::SteerView::default(),
-            commands_hidden: false,
-            command_at: None,
+            slash: crate::slash::Slash::default(),
+            palette: None,
+            given_back: None,
+            narrow: false,
             drafts: crate::drafts::Drafts::default(),
             title_edit: None,
             tagging: false,
@@ -467,15 +489,16 @@ impl Workspace {
             files: crate::file_facts::FileFacts::default(),
             web_images: HashMap::new(),
             open_pictures: HashSet::new(),
-            seen: std::rc::Rc::default(),
-            session_views: HashMap::new(),
             room: 0.0,
             reading: Default::default(),
-            opens_at: None,
+            wants_start: false,
+            wants_export: false,
             new_from: None,
             notice: None,
-            scroll: ScrollHandle::new(),
-            sessions_scroll: ScrollHandle::new(),
+            noted: None,
+            scroll: ChatScroll::default(),
+            panel,
+            details_whole: cx.focus_handle(),
             details_scroll: ScrollHandle::new(),
             tab_handles: std::cell::RefCell::new(HashMap::new()),
             reveal_focus: std::rc::Rc::default(),
@@ -491,16 +514,18 @@ impl Workspace {
             selection_pointer: None,
             selection_menu: None,
             watched: None,
+            copying: None,
+            seeking: None,
             system_still: false,
             reveal: None,
             step_since: None,
             focus: cx.focus_handle(),
-            _pump: pump,
             _tick: None,
             beat: None,
             _watch: None,
             _subs: subs,
         };
+        this.restore_panel();
         this.reload_saved(cx);
         this.ask_system_motion(cx);
         this._watch = Some(this.watch_saved(cx));
@@ -537,85 +562,18 @@ impl Workspace {
         })
     }
 
-    /// Reads the saved sessions off the UI thread.
-    pub(crate) fn reload_saved(&mut self, cx: &mut Context<Self>) {
-        let history = self.history.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { history.sessions(200) });
-        cx.spawn(async move |this, cx| {
-            let rows = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.saved = rows;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn take(&mut self, update: Update, cx: &mut Context<Self>) {
         let now = now_ms();
         match update {
-            Update::Opened {
-                key,
-                title,
-                folder,
-                turns,
-                context,
-            } => {
-                // Each session keeps its own unsent draft, a new one's by its folder.
-                let from = Slot::of(self.session.key.as_deref(), &self.session.folder);
-                let to = Slot::of(key.as_deref(), &folder);
-                let left = self.composer.update(cx, |a, cx| a.swap_draft("", cx));
-                let restore = self.drafts.switch(from, left, &to);
-                self.composer.update(cx, |a, cx| a.swap_draft(&restore, cx));
-                let opens = self.leave_for(key.as_deref(), &turns, now);
-                let keep = std::mem::take(&mut self.session);
-                self.open_pictures.clear();
-                self.session = Session::reopened(key, title, folder, turns, context);
-                self.session.mode = keep.mode;
-                self.session.pick = keep.pick;
-                self.session.effort = keep.effort;
-                self.session.orchestrate = keep.orchestrate;
-                self.session.reasoning = keep.reasoning;
-                self.session.check = keep.check;
-                self.open_steps.clear();
-                self.flipped_reasoning.clear();
-                self.open_outputs.clear();
-                self.open_switches.clear();
-                self.moving.get_mut().forget_from(0);
-                self.selection.borrow_mut().clear();
-                self.selection_pointer = None;
-                self.selection_menu = None;
-                self.watched = None;
-                self.over.clear();
-                self.new_from = opens.new_from;
-                self.room = 0.0;
-                let x = self.scroll.offset().x;
-                if let Some(spot) = opens.spot {
-                    self.follow.stay();
-                    let at = self.seen.borrow().offset_for(spot.turn, px(spot.above));
-                    if let Some(y) = at {
-                        self.scroll.set_offset(gpui::point(x, y.min(px(0.0))));
-                        self.opens_at = None;
-                    } else {
-                        self.scroll.set_offset(gpui::point(x, px(0.0)));
-                        self.opens_at = Some(spot);
-                    }
-                } else {
-                    self.opens_at = None;
-                    self.follow = crate::follow::Follow::default();
-                    let end = self.seen.borrow().end_offset();
-                    if let Some(end) = end {
-                        self.scroll.set_offset(gpui::point(x, end));
-                        self.scroll.scroll_to_bottom();
-                    } else {
-                        self.scroll_to_end();
-                    }
+            Update::Ready { came, context } => {
+                let more = !came.is_empty();
+                self.turns_come();
+                self.session.ready(came, context);
+                if more {
+                    self.refresh_diffs(cx);
                 }
-                self.diffs = None;
-                self.refresh_diffs(cx);
             }
+            Update::Titled(title) => self.session.title = title,
             Update::Turn(event) => {
                 let ended = matches!(event, TurnEvent::Ended(_));
                 if let Some(next) = self.session.apply(event, now) {
@@ -623,13 +581,10 @@ impl Workspace {
                     self.host.send(command);
                 }
                 if !self.session.busy() {
-                    self._tick = None;
-                    // The ask to stop first no longer holds once nothing runs.
-                    if self.notice.as_deref() == Some(STOP_BEFORE_SWITCH) {
-                        self.notice = None;
-                    }
+                    self.end_tick();
                 }
                 if ended {
+                    self.session.turns.count_edits();
                     self.refresh_diffs(cx);
                 }
             }
@@ -653,15 +608,9 @@ impl Workspace {
                 } else {
                     0
                 };
-                let rows = questions
-                    .questions
-                    .iter()
-                    .map(|q| q.choices.len() + 1)
-                    .max()
-                    .unwrap_or(0);
-                self.card_rows.fit(rows, cx);
                 self.card_scroll.to_top();
                 self.session.questions = Some(questions);
+                self.fit_card_rows(cx);
                 if retry {
                     self.show_typed(cx);
                 }
@@ -675,6 +624,7 @@ impl Workspace {
             Update::Saved(key) => {
                 let first = self.session.key.is_none();
                 self.session.key = Some(key);
+                self.keep_choices(false, cx);
                 if first {
                     let title = self.session.title.clone();
                     self.host.send(Command::Rename(title));
@@ -686,16 +636,7 @@ impl Workspace {
                     self.steer_loaded();
                 }
             }
-            Update::Steer { steer, keeps } if keeps == self.keeps => {
-                self.session.mode = steer.mode;
-                self.session.pick = steer.pick;
-                self.session.effort = steer.effort;
-                self.session.orchestrate = steer.orchestrate;
-                self.session.reasoning = steer.reasoning;
-                self.session.check = steer.check;
-            }
-            // A choice made here since then wins, on the screen as in what is kept.
-            Update::Steer { .. } => {}
+            Update::Steer { steer, keeps } => self.take_steer(steer, keeps, cx),
             Update::Plans(p) => self.plans = p,
             Update::Models(m) => {
                 if std::mem::replace(&mut self.models, m).is_empty() {
@@ -714,15 +655,15 @@ impl Workspace {
                 self.selection_pointer = None;
                 self.selection_menu = None;
                 self.watched = None;
-                let summary = self.session.turns.pop();
-                self.session.turns = summary.into_iter().collect();
+                self.session.turns.keep_last();
+                self.session.started_ms = 0;
                 self.session.key = None;
                 self.session.context = None;
                 self.session.undoable = false;
                 self.refresh_diffs(cx);
                 let noun = if turns == 1 { "turn" } else { "turns" };
                 self.notice = Some(format!(
-                    "Compacted {turns} {noun}. Your next message starts a fresh session from this summary."
+                    "Compacted {turns} {noun}. Your next message starts a fresh chat from this summary."
                 ));
             }
             Update::Workers(w) => self.session.workers = w,
@@ -734,98 +675,61 @@ impl Workspace {
                 }
             }
             Update::Followed { turns, place } => {
+                self.turns_come();
                 self.session.followed(turns, place);
                 self.refresh_diffs(cx);
                 self.reload_saved(cx);
             }
         }
-        cx.notify();
+        if !self.chats.taking_in() {
+            cx.notify();
+        }
     }
 
-    /// Notes where the person is in the open session, caches its layout/answers, and says how
-    /// the one they go to, `key` with `turns`, opens. Opening the same session again goes to its
-    /// end.
-    fn leave_for(
-        &mut self,
-        key: Option<&str>,
-        turns: &[turnout_core::domain::transcript::Turn],
-        now: u64,
-    ) -> crate::reading::Opens {
-        if self.session.key.as_deref() == key {
-            return crate::reading::Opens::default();
-        }
-        let left_seen = std::mem::take(&mut *self.seen.borrow_mut());
-        let left_answers = std::mem::take(&mut *self.answers.borrow_mut());
-        if let Some(from) = &self.session.key {
-            let top = left_seen.at_top().filter(|_| !self.follow.following());
-            let spot = top.map(|(turn, above)| crate::reading::Spot {
-                turn,
-                above: above.into(),
-            });
-            self.reading.leave(from, spot, now);
-            if self.session_views.len() >= 24 && !self.session_views.contains_key(from) {
-                if let Some(evict) = self.session_views.keys().next().cloned() {
-                    self.session_views.remove(&evict);
-                }
-            }
-            self.session_views
-                .insert(from.clone(), (left_seen, left_answers));
-        }
-        if let Some(key) = key {
-            if let Some((cached_seen, cached_answers)) = self.session_views.remove(key) {
-                *self.seen.borrow_mut() = cached_seen;
-                *self.answers.borrow_mut() = cached_answers;
-            }
-        }
-        key.map_or_else(Default::default, |key| {
-            self.reading.opens(key, turns.iter().map(|t| t.asked_ms))
-        })
+    /// Room for the focus handles of the open questions' choices.
+    pub(crate) fn fit_card_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(questions) = self
+            .session
+            .questions
+            .as_ref()
+            .filter(|_| !self.chats.taking_in())
+        else {
+            return;
+        };
+        let choices = questions.questions.iter().map(|q| q.choices.len() + 1);
+        self.card_rows.fit(choices.max().unwrap_or(0), cx);
     }
 
-    /// Puts the view where the person left off, once the session just opened is laid out. Returns
-    /// whether that is still to come.
-    fn show_opened_spot(&mut self, window: &mut Window) -> bool {
-        let Some(spot) = self.opens_at else {
-            return false;
-        };
-        window.request_animation_frame();
-        let at = self.seen.borrow().offset_for(spot.turn, px(spot.above));
-        let Some(y) = at else {
-            return true;
-        };
-        let x = self.scroll.offset().x;
-        self.scroll.set_offset(gpui::point(x, y.min(px(0.0))));
-        self.follow.stay();
-        self.opens_at = None;
-        false
+    /// Turns of another program are about to go in ahead of one that runs here, which then has
+    /// another place.
+    fn turns_come(&self) {
+        if let Some(last) = self.session.turns.last_number() {
+            self.scroll.doubt_from(last);
+        }
     }
 
     /// The person opened something in the conversation: once the turn has ended, the view stays
     /// on it. While one runs, the newest text is still followed.
     pub(crate) fn stay_on_opened(&mut self) {
         if !self.session.busy() {
-            self.follow
-                .opened(f32::from(self.scroll.max_offset().y));
+            self.follow.opened(self.scroll.most());
         }
     }
 
     /// Whether the person has scrolled up from the conversation's end, by more than a line or two.
     pub(crate) fn away_from_end(&self) -> bool {
-        let left = self.scroll.max_offset().y + self.scroll.offset().y;
-        !self.follow.following() && left > px(48.0)
+        !self.follow.following() && self.scroll.most() + self.scroll.y() > 48.0
     }
 
     /// Goes to the end of the conversation in one move, for a message just sent or a press on
     /// the arrow. From further than a view away it starts a view short of the end, so a long
     /// conversation doesn't rush past.
     pub(crate) fn land(&mut self) {
-        let view = self.scroll.bounds().size.height;
-        let offset = self.scroll.offset();
-        let near = view - self.scroll.max_offset().y;
-        if offset.y > near && near < px(0.0) {
-            self.scroll.set_offset(gpui::point(offset.x, near));
+        let view = self.scroll.view();
+        if self.scroll.most() + self.scroll.y() > view {
+            self.scroll.to_end(view);
         }
-        self.seen.borrow_mut().redraw_all();
+        self.wants_start = false;
         self.follow.land();
     }
 
@@ -849,29 +753,50 @@ impl Workspace {
         }
     }
 
-    /// Jumps to the end of the conversation, drawing every turn on the way there in full: the
-    /// ones near the end may have stood in as empty boxes while the person was further up.
+    /// Jumps to the end of the conversation.
     pub(crate) fn scroll_to_end(&mut self) {
-        self.seen.borrow_mut().redraw_all();
-        self.scroll.scroll_to_bottom();
+        self.scroll.to_end(0.0);
+    }
+
+    /// Goes to the start of the conversation. While its first turns are still being read, the
+    /// view goes on to them as they come in.
+    fn chat_start(&mut self, _: &ChatStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome || self.centre != Centre::Conversation {
+            return;
+        }
+        self.scroll.to_start();
+        self.follow.stay();
+        self.wants_start = !self.session.turns.whole();
+        cx.notify();
+    }
+
+    /// Goes to the end of the conversation and follows it.
+    fn chat_end(&mut self, _: &ChatEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.welcome && self.centre == Centre::Conversation {
+            self.land();
+            cx.notify();
+        }
     }
 
     /// A screenful up or down in the view in the middle: the conversation, the changes or the
     /// settings page. Going up in the conversation stops following its end; reaching the end
     /// follows it again.
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
-        let scroll = if self.welcome {
-            return;
-        } else {
-            match self.centre {
-                // A card that asks comes first: what it holds is to be read before it's answered.
-                Centre::Conversation if self.asking() && self.card_scroll.scrolls() => {
-                    &self.card_scroll.handle
-                }
-                Centre::Conversation => &self.scroll,
-                Centre::Changes => &self.changes_scroll,
-                Centre::Settings => &self.settings_scroll,
+        let scroll = match self.centre {
+            _ if self.welcome => return,
+            // A card that asks comes first: what it holds is to be read before it's answered.
+            Centre::Conversation if self.asking() && self.card_scroll.scrolls() => {
+                &self.card_scroll.handle
             }
+            Centre::Conversation => {
+                let step = crate::page::step(self.scroll.view());
+                self.scroll.by(if down { -step } else { step });
+                self.wants_start = false;
+                cx.notify();
+                return;
+            }
+            Centre::Changes => &self.changes_scroll,
+            Centre::Settings => &self.settings_scroll,
         };
         let offset = scroll.offset();
         let y = crate::page::paged(
@@ -904,7 +829,7 @@ impl Workspace {
     /// Notes the turn running now, and forgets how the pieces of an earlier one in its place
     /// stood.
     fn watch_turn(&mut self) {
-        let Some(last) = self.session.turns.len().checked_sub(1) else {
+        let Some(last) = self.session.turns.last_number() else {
             return;
         };
         let turn = &self.session.turns[last];
@@ -944,7 +869,7 @@ impl Workspace {
     /// either has further to go. A scroll up by the person stops the following.
     fn ease(&mut self, window: &mut Window) {
         // Note when the running step changed; ask for frames until it has run long enough to name.
-        let running = self.session.turns.len().checked_sub(1).and_then(|last| {
+        let running = self.session.turns.last_number().and_then(|last| {
             let steps = &self.session.turns[last].steps;
             steps
                 .iter()
@@ -970,7 +895,7 @@ impl Workspace {
         let frames = if gone > 12.0 { 1.0 } else { gone.max(0.1) };
         let ease = (!still).then_some(frames);
         // Show a bit more of the answer coming in (all of it at once with motion reduced).
-        self.reveal = match self.session.turns.len().checked_sub(1) {
+        self.reveal = match self.session.turns.last_number() {
             Some(last) if !still => {
                 let turn = &self.session.turns[last];
                 let mut reveal = match self.reveal {
@@ -985,30 +910,23 @@ impl Workspace {
             }
             _ => None,
         };
-        if self.show_opened_spot(window) {
-            return;
-        }
         // Smooth edge auto-scroll while drag-selecting text near/past the top or bottom of chat.
         if self.selection.borrow().dragging() {
             if let Some(pos) = self.selection_pointer {
                 let delta = crate::selection::edge_scroll_delta(pos, self.scroll.bounds());
-                if delta.abs() > 0.0 {
-                    let offset = self.scroll.offset();
-                    let min_y = -self.scroll.max_offset().y;
-                    let next_y = (offset.y + px(delta * frames.min(2.0)))
-                        .min(px(0.0))
-                        .max(min_y);
-                    if next_y != offset.y {
-                        self.scroll.set_offset(gpui::point(offset.x, next_y));
-                        self.follow.stay();
-                        self.selection.borrow_mut().mouse_move(pos);
-                        window.request_animation_frame();
-                    }
+                if delta != 0.0 && self.scroll.by(f64::from(delta * frames.min(2.0))) {
+                    self.follow.stay();
+                    self.selection.borrow_mut().mouse_move(pos);
+                    window.request_animation_frame();
                 }
             }
         }
+        // Where the chat just opened shows is known once it is laid out.
+        if !self.scroll.knows_place() {
+            return;
+        }
         // Keep the end in sight while the person follows it, whatever pushed it down.
-        let (offset, most) = (self.scroll.offset(), self.scroll.max_offset().y);
+        let (offset, most) = (self.scroll.y(), self.scroll.most());
         // While an answer comes in the view moves only once the room under it is full; a card
         // waiting on the person is followed at once.
         let showing = self.reveal.is_some_and(|r| {
@@ -1021,22 +939,21 @@ impl Workspace {
             && self.session.approval.is_none()
             && self.session.questions.is_none();
         let hold = if streaming {
-            f32::from(self.scroll.bounds().size.height) * HOLD_SHARE
+            self.scroll.view() * HOLD_SHARE
         } else {
             0.0
         };
-        let (offset_y, most) = (f32::from(offset.y), f32::from(most));
-        let room = crate::follow::room(self.room, hold, most + offset_y);
+        let room = crate::follow::room(self.room, hold, most + offset, self.scroll.view());
         // Room given up here is gone from the end by the time this frame is laid out.
         let most = most - (self.room - room).max(0.0);
         self.room = room;
         match self
             .follow
-            .step(offset_y, most, ease, hold)
+            .step(offset, most, ease.map(f64::from), hold)
         {
             crate::follow::Move::Stay => {}
             crate::follow::Move::To(y) => {
-                self.scroll.set_offset(gpui::point(offset.x, px(y)));
+                self.scroll.to(y);
                 window.request_animation_frame();
             }
             crate::follow::Move::Recheck => {
@@ -1045,7 +962,7 @@ impl Workspace {
                 let scroll = self.scroll.clone();
                 let view = window.current_view();
                 window.on_next_frame(move |_, cx| {
-                    if -scroll.offset().y < scroll.max_offset().y - px(1.0) {
+                    if -scroll.y() < scroll.most() - 1.0 {
                         cx.notify(view);
                     }
                 });
@@ -1079,10 +996,13 @@ impl Workspace {
         }
     }
 
-    /// Keep the mode, model, effort and helpers for the next session here and in jev-code.
-    pub(crate) fn keep_steer(&mut self) {
-        self.keeps += 1;
-        self.host.send(Command::Keep(self.steer()));
+    /// Keep the mode, model, effort and helpers for this chat, and for the next new one here and
+    /// in jev-code.
+    pub(crate) fn keep_steer(&mut self, cx: &mut Context<Self>) {
+        let steer = self.steer();
+        let keeps = self.chats.keep(steer.clone());
+        self.host.send(Command::Keep { steer, keeps });
+        self.keep_choices(true, cx);
     }
 
     /// Asks the agent to commit or open a pull request, with jev-code's own prompts.
@@ -1111,6 +1031,7 @@ impl Workspace {
             self.notice = Some("Wait for the running turn to finish first.".into());
             return;
         }
+        self.unarchive_sent(cx);
         self.session
             .turns
             .push(turnout_core::domain::transcript::Turn::new(
@@ -1134,6 +1055,7 @@ impl Workspace {
         let (text, attachments) = (last.prompt.clone(), last.attachments.clone());
         if let Submitted::Started(text) = self.session.submit(&text, attachments.clone(), now_ms())
         {
+            self.unarchive_sent(cx);
             let command = self.start_command(text, attachments);
             self.host.send(command);
             self.start_tick(cx);
@@ -1175,6 +1097,7 @@ impl Workspace {
             }
             Submitted::Queued => self.composer.update(cx, |a, _| a.remember(&sent)),
         }
+        self.unarchive_sent(cx);
         self.attachments.clear();
         self.notice = None;
         self.centre = Centre::Conversation;
@@ -1186,7 +1109,10 @@ impl Workspace {
     }
 
     /// Redraws once a second while a turn runs, for its clock; nothing runs when idle.
-    fn start_tick(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_tick(&mut self, cx: &mut Context<Self>) {
+        if self.chats.taking_in() {
+            return;
+        }
         self._tick = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() {
@@ -1195,8 +1121,15 @@ impl Workspace {
         }));
     }
 
+    /// The turn on screen ended: its clock stands still.
+    fn end_tick(&mut self) {
+        if !self.chats.taking_in() {
+            self._tick = None;
+        }
+    }
+
     /// Draws what loops again a beat from now, if that isn't coming already.
-    fn beat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn beat(&mut self, cx: &mut Context<Self>) {
         if self.beat.is_some() {
             return;
         }
@@ -1231,41 +1164,19 @@ impl Workspace {
         }
     }
 
-    /// Esc in the composer or the conversation: closes what is open over it, then lets go of the
-    /// selected text, and only then ends the running turn.
-    fn esc_or_stop(&mut self, cx: &mut Context<Self>) {
-        if self.leave_selection(cx) {
-            return;
-        }
-        if self.commands(cx).is_some() {
-            self.close_commands(cx);
-            return;
-        }
-        if self.menu.take().is_some() {
-            cx.notify();
-            return;
-        }
-        self.stop(cx);
-    }
-
-    /// Closes the selection's menu, or lets go of the text selected in the conversation. Returns
-    /// whether there was either to see.
-    fn leave_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let left = self.selection_menu.take().is_some() || {
+    /// Closes the selection's menu, or else lets go of the text selected in the conversation.
+    pub(crate) fn leave_selection(&mut self) {
+        if self.selection_menu.take().is_none() {
             self.selection_pointer = None;
-            self.selection.borrow_mut().clear()
-        };
-        if left {
-            cx.notify();
+            self.selection.borrow_mut().clear();
         }
-        left
     }
 
     /// The Stop button: ends the running turn at once, whatever is selected or open.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         if self.session.busy() {
             // Nothing more of the answer shows after Stop: it ends where the screen got to.
-            let last = self.session.turns.len().checked_sub(1);
+            let last = self.session.turns.last_number();
             let shown = self
                 .reveal
                 .filter(|r| Some(r.turn) == last)
@@ -1399,13 +1310,18 @@ impl Workspace {
     /// Puts the shown question's typed answer in the message box (empty when it has none), so
     /// the box always holds the answer of the question on screen.
     pub(crate) fn show_typed(&mut self, cx: &mut Context<Self>) {
-        self.card_moved = true;
         let typed = self
             .picks
             .as_ref()
             .and_then(|p| p.other.get(self.page))
             .cloned()
             .unwrap_or_default();
+        self.card_scroll.to_top();
+        if self.chats.taking_in() {
+            self.chats.type_behind(typed);
+            return;
+        }
+        self.card_moved = true;
         self.composer.update(cx, |a, cx| a.set_text(&typed, cx));
         cx.notify();
     }
@@ -1434,26 +1350,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens a saved session, or a new one in the same folder.
-    pub(crate) fn open(&mut self, folder: String, resume: Option<String>, cx: &mut Context<Self>) {
-        if resume.is_some() && self.session.key == resume {
-            self.centre = Centre::Conversation;
-            self.new_from = None;
-            self.opens_at = None;
-            self.land();
-            cx.notify();
-            return;
-        }
-        if self.session.busy() {
-            self.notice = Some(STOP_BEFORE_SWITCH.into());
-            cx.notify();
-            return;
-        }
-        self.host.send(Command::Open { folder, resume });
-        self.centre = Centre::Conversation;
-        cx.notify();
-    }
-
     /// Picks another folder and opens a new session there.
     pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -1466,7 +1362,7 @@ impl Workspace {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
                     let folder = path.display().to_string();
-                    let _ = this.update(cx, |this, cx| this.open(folder, None, cx));
+                    let _ = this.update(cx, |this, cx| this.new_chat(folder, cx));
                 }
             }
             Ok(Ok(None)) => {}
@@ -1474,6 +1370,8 @@ impl Workspace {
             Ok(Err(_)) | Err(_) => {
                 let _ = this.update(cx, |this, cx| {
                     this.notice = Some(NO_FOLDER_PICKER.into());
+                    // It shows there, wherever a folder was asked for.
+                    this.centre = Centre::Conversation;
                     cx.notify();
                 });
             }
@@ -1489,9 +1387,13 @@ impl Workspace {
             multiple: true,
             prompt: Some("Attach".into()),
         });
+        // The picker stays open while the person may go to another chat.
+        let chat = self.chat_here();
         cx.spawn(async move |this, cx| match paths.await {
             Ok(Ok(Some(paths))) => {
-                let _ = this.update(cx, |this, cx| this.attach_paths(paths, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.with_chat(chat, cx, |this, cx| this.attach_paths(paths, cx))
+                });
             }
             Ok(Ok(None)) => {}
             // No picker on this system (or it failed): say so instead of doing nothing.
@@ -1530,7 +1432,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.files.learn(learned);
                 // A file read in can change a turn's height (a picture shows): measure them all.
-                this.seen.borrow_mut().redraw_all();
+                this.scroll.look_again();
                 cx.notify();
             });
         })
@@ -1554,7 +1456,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let got = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.seen.borrow_mut().redraw_all();
+                this.scroll.look_again();
                 this.web_images.insert(
                     url,
                     match got {
@@ -1569,9 +1471,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn new_session(&mut self, _: &NewSession, _: &mut Window, cx: &mut Context<Self>) {
+    fn new_session(&mut self, _: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.session.folder.clone();
-        self.open(folder, None, cx);
+        self.new_chat_in(&folder, window, cx);
     }
 
     fn settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
@@ -1584,37 +1486,7 @@ impl Workspace {
     }
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_selection(cx) {
-            return;
-        }
-        // The window's Esc outranks the fields' own, so a rename is cancelled here.
-        // A button that has the keyboard gives it back to the composer; in the conversation
-        // with nothing else open, that's all this Esc does (see `esc_step`).
-        let open = EscOpen {
-            button: self.leave_button(window, cx),
-            rename: self.title_edit.is_some(),
-            preview: self.preview.is_some(),
-            menu: self.menu.is_some(),
-            page: self.centre != Centre::Conversation,
-        };
-        match esc_step(open) {
-            EscStep::ToBox => {}
-            EscStep::EndRename => self.end_rename(window, cx),
-            EscStep::ClosePreview => {
-                self.preview = None;
-                cx.notify();
-            }
-            EscStep::CloseMenu => {
-                // An open menu (Settings' code size, say) closes alone; the page under it stays.
-                self.menu = None;
-                cx.notify();
-            }
-            EscStep::ClosePage => {
-                self.centre = Centre::Conversation;
-                cx.notify();
-            }
-            EscStep::StopTurn => self.esc_or_stop(cx),
-        }
+        self.press_escape(window, cx);
     }
 
     /// Sets the text size for every window.
@@ -1643,6 +1515,8 @@ impl Render for Workspace {
         crate::theme::set_still(still);
         cx.set_reduce_motion(still);
         self.watch_turn();
+        self.go_on_copying(window, cx);
+        self.mark_goes(window);
         self.keyed = if window.last_input_was_keyboard() {
             let handles = self.tab_handles.borrow();
             let on = handles.iter().find(|(_, h)| h.is_focused(window));
@@ -1654,9 +1528,18 @@ impl Render for Workspace {
             // Its button went away with the message box.
             self.shut_steer(cx);
         }
-        crate::tooltip::set_menu_open(self.menu.is_some() || self.commands(cx).is_some());
+        crate::tooltip::set_menu_open(
+            self.menu.is_some()
+                || self.panel.menu.is_some()
+                || self.palette.is_some()
+                || self.commands(cx).is_some(),
+        );
         self.ease(window);
+        let viewport_w = f32::from(window.viewport_size().width);
+        let narrow = viewport_w < NARROW;
+        self.narrow = narrow;
         self.keep_title_edit(window, cx);
+        self.panel_frame(window, cx);
         self.release_card_rows(window, cx);
         self.keep_typing_target(window, cx);
         crate::theme::set_light(match t.theme {
@@ -1668,35 +1551,15 @@ impl Render for Workspace {
             ),
         });
         self.fit_message_box(window.viewport_size().height, t, cx);
-        let viewport_w = f32::from(window.viewport_size().width);
-        let narrow = viewport_w < NARROW;
-        let left_open = if narrow {
-            self.left_narrow
-        } else {
-            self.left_open
-        };
-        let right = if narrow {
-            self.right_narrow
-        } else {
-            self.right_open
-        };
-        let left_w = clamp_panel_width(PanelSide::Left, self.left_width, viewport_w);
+        self.slash.window = window.viewport_size().height;
+        let left_open = self.sessions_shown();
+        let right = self.details_shown();
+        self.panel.shown = left_open;
+        let left_w = clamp_panel_width(PanelSide::Left, self.left_shown(t), viewport_w);
         let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
         let centre = match self.centre {
             Centre::Conversation => {
-                self.answers.get_mut().keep_first(self.session.turns.len());
-                let read = self.answers.get_mut().reads().bytes;
-                let started = std::time::Instant::now();
-                let view = self.conversation(t, cx).into_any_element();
-                if self.moving.get_mut().take_more() {
-                    window.request_animation_frame();
-                }
-                if self.moving.get_mut().take_loops() {
-                    self.beat(cx);
-                }
-                let read = self.answers.get_mut().reads().bytes - read;
-                crate::redraw::frame(started.elapsed(), read);
-                view
+                self.conversation(t, narrow, cx).into_any_element()
             }
             Centre::Changes => self.changes(t, cx).into_any_element(),
             Centre::Settings => div().into_any_element(),
@@ -1705,6 +1568,7 @@ impl Render for Workspace {
         let settings = (!self.welcome && self.centre == Centre::Settings)
             .then(|| self.settings_view(t, viewport_w, cx));
         let preview = self.preview_view(t, cx);
+        let palette = self.palette_view(t, window, cx);
         self.read_wanted_files(cx);
         div()
             .id("turnout")
@@ -1745,8 +1609,8 @@ impl Render for Workspace {
                     }
                 }
             }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if this.yes_key(e, cx) {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if this.yes_key(e, cx) || this.palette_flips(e, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1782,29 +1646,24 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::escape))
-            .on_action(
-                cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
-            )
             .on_action(cx.listener(|this, _: &TextLarger, _, cx| {
                 this.set_text_size(Self::t(cx).size.larger(), cx)
             }))
             .on_action(cx.listener(|this, _: &TextSmaller, _, cx| {
                 this.set_text_size(Self::t(cx).size.smaller(), cx)
             }))
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
-                window.remove_window();
+            .on_action(cx.listener(|_, _: &CloseWindow, _, cx| {
+                cx.quit();
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| {
                 cx.quit();
             }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, cx)))
+            .on_action(cx.listener(Self::chat_start))
+            .on_action(cx.listener(Self::chat_end))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
-                if let Some(text) = this.selection.borrow().selected_text() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    this.notice = Some("Copied selection.".into());
-                    cx.notify();
-                }
+                this.copy_selection(cx);
             }))
             .size_full()
             .relative()
@@ -1829,7 +1688,8 @@ impl Render for Workspace {
                             "left-pane",
                             left_open,
                             px(left_w),
-                            self.sessions_pane(t, left_w, cx),
+                            &self.panel.whole.clone(),
+                            self.sessions_pane(t, left_w, window, cx),
                         ))
                         .when(left_open, |d| {
                             d.child(self.resize_handle("resize-left", PanelSide::Left, cx))
@@ -1847,6 +1707,7 @@ impl Render for Workspace {
                             "right-pane",
                             right,
                             px(right_w),
+                            &self.details_whole.clone(),
                             if self.centre == Centre::Changes {
                                 self.changes_files_pane(t, right_w, cx).into_any_element()
                             } else {
@@ -1858,6 +1719,8 @@ impl Render for Workspace {
             .children(preview)
             .children(self.steer_menu_view(t, window, cx))
             .children(self.selection_context_menu(t, window, cx))
+            .children(self.panel_menu(t, window, cx))
+            .children(palette)
     }
 }
 
@@ -1883,10 +1746,7 @@ impl Workspace {
                     .hint(crate::ui::shortcut("C"))
                     .render(t)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(text) = this.selection.borrow().selected_text() {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                            this.notice = Some("Copied selection.".into());
-                        }
+                        this.copy_selection(cx);
                         this.selection_menu = None;
                         cx.notify();
                     })),
@@ -1933,27 +1793,21 @@ impl Workspace {
             .border_b_1()
             .border_color(Palette::line())
             .when(!in_settings, |d| {
+                let shown = self.sessions_shown();
+                let news = self.panel.news().filter(|_| !shown);
                 d.child(
                     icon_button(
                         "toggle-sessions",
                         Icon::PanelLeft,
-                        if narrow {
-                            self.left_narrow
-                        } else {
-                            self.left_open
-                        },
+                        shown,
                         t,
                     )
+                    .relative()
+                    .children(news.map(|color| {
+                        crate::ui::dot(Some(color)).absolute().top(px(3.0)).right(px(3.0))
+                    }))
                     .tooltip(crate::tooltip::text("Sessions"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if narrow {
-                            this.left_narrow = !this.left_narrow;
-                            this.right_narrow &= !this.left_narrow;
-                        } else {
-                            this.left_open = !this.left_open;
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.flip_sessions(cx))),
                 )
             })
             .child(
@@ -1979,7 +1833,7 @@ impl Workspace {
                                 div()
                                     .flex_none()
                                     .text_size(t.small())
-                                    .text_color(Palette::needs())
+                                    .text_color(Palette::needs_text())
                                     .child("Needs you"),
                             )
                         },
@@ -2009,7 +1863,7 @@ impl Workspace {
                                 )
                             } else {
                                 format!(
-                                    "This session is open {} too. Turns from either show in both.",
+                                    "This chat is open {} too. Turns from either show in both.",
                                     place.phrase()
                                 )
                             }))
@@ -2086,25 +1940,62 @@ impl Workspace {
                 )
             })
             .when(!in_settings, |d| {
-                let open = if narrow {
-                    self.right_narrow
-                } else {
-                    self.right_open
-                };
                 d.child(
-                    icon_button("toggle-details", Icon::PanelRight, open, t)
+                    icon_button("toggle-details", Icon::PanelRight, self.details_shown(), t)
                         .tooltip(crate::tooltip::text("Details"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if narrow {
-                                this.right_narrow = !this.right_narrow;
-                                this.left_narrow &= !this.right_narrow;
-                            } else {
-                                this.right_open = !this.right_open;
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.flip_details(cx))),
                 )
             })
+    }
+
+    /// Whether the panel of chats is open.
+    pub(crate) fn sessions_shown(&self) -> bool {
+        if self.narrow {
+            self.left_narrow
+        } else {
+            self.left_open
+        }
+    }
+
+    /// Whether the details pane is open.
+    pub(crate) fn details_shown(&self) -> bool {
+        if self.narrow {
+            self.right_narrow
+        } else {
+            self.right_open
+        }
+    }
+
+    /// Opens the panel of chats, or hides it; at a narrow width it takes the place of Details.
+    pub(crate) fn flip_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.left_narrow = !self.left_narrow;
+            self.right_narrow &= !self.left_narrow;
+        } else {
+            self.left_open = !self.left_open;
+        }
+        cx.notify();
+    }
+
+    /// Opens the panel of chats if it is hidden, and leaves Settings, which have no room for it.
+    pub(crate) fn show_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.centre == Centre::Settings {
+            self.centre = Centre::Conversation;
+        }
+        if !self.sessions_shown() {
+            self.flip_sessions(cx);
+        }
+    }
+
+    /// Opens the details pane, or hides it; at a narrow width it takes the place of Sessions.
+    pub(crate) fn flip_details(&mut self, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.right_narrow = !self.right_narrow;
+            self.left_narrow &= !self.right_narrow;
+        } else {
+            self.right_open = !self.right_open;
+        }
+        cx.notify();
     }
 
     /// Opens the details pane, whatever the window's width: at a narrow width it takes the
@@ -2160,7 +2051,10 @@ impl Workspace {
                         this.resizing = Some(PanelResize {
                             side,
                             start_x: f32::from(event.position.x),
-                            start_width: this.panel_width(side),
+                            start_width: match side {
+                                PanelSide::Left => this.left_shown(Self::t(cx)),
+                                other => this.panel_width(other),
+                            },
                         });
                     }
                     cx.notify();
@@ -2175,6 +2069,10 @@ impl Workspace {
     /// counts, summed per path.
     pub(crate) fn changed_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
         use turnout_core::infrastructure::diff::Diffs;
+        // Not some of them first and the rest a moment later.
+        if !self.session.turns.whole() {
+            return Vec::new();
+        }
         if let Some(Diffs::Files(files)) = &self.diffs {
             return files
                 .iter()
@@ -2190,17 +2088,7 @@ impl Workspace {
 
     /// The files the session's turns edited, each once, with the edits' counts summed.
     pub(crate) fn edited_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
-        let mut out: Vec<turnout_core::domain::transcript::Edit> = Vec::new();
-        for edit in self.session.turns.iter().flat_map(|t| t.files()) {
-            match out.iter_mut().find(|e| e.path == edit.path) {
-                Some(e) => {
-                    e.added += edit.added;
-                    e.removed += edit.removed;
-                }
-                None => out.push(edit),
-            }
-        }
-        out
+        self.session.turns.edited()
     }
 }
 

@@ -9,7 +9,10 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Focusable, KeyDownEvent, Keystroke, Pixels, Point, Task, Window};
+use gpui::{
+    Context, FocusHandle, Focusable, KeyDownEvent, Keystroke, Pixels, Point, Task,
+    WeakFocusHandle, Window,
+};
 use turnout_core::domain::session::{Effort, Pick};
 use turnout_core::domain::steer_menu::{At, Key, Pressed, Roll, Spot, SteerMenu, Sub};
 use turnout_core::infrastructure::engine::now_ms;
@@ -69,6 +72,12 @@ struct Down {
     /// The menu took it. It does nothing else then until it's let go, even once the menu shut:
     /// holding Esc a little long never stops the turn behind it.
     ours: bool,
+    /// What had the keyboard when it went down.
+    on: Option<WeakFocusHandle>,
+    /// It went down in another chat, or something else had the keyboard then. What it does there
+    /// it doesn't go on doing here: held on a row of the panel, Enter would send what waits in the
+    /// message box of the chat it opens, and Esc would stop the turn there.
+    elsewhere: bool,
     since: Instant,
     heard: Instant,
     /// Said to be let go, though the keyboard may only be repeating it.
@@ -97,13 +106,34 @@ impl SteerView {
         });
         let still = held.is_some();
         self.down = Some(Down {
-            key: key.to_owned(),
-            ours: held.as_ref().is_some_and(|down| down.ours),
-            since: held.map_or(now, |down| down.since),
             heard: now,
             up: None,
+            ..held.unwrap_or_else(|| Down {
+                key: key.to_owned(),
+                ours: false,
+                on: None,
+                elsewhere: false,
+                since: now,
+                heard: now,
+                up: None,
+            })
         });
         still
+    }
+
+    /// Notes what has the keyboard as the key heard last comes. This is the one place that sees
+    /// the keyboard handed on under a held key, to the message box or to anything else, whoever
+    /// did it. Only the keys that move the keyboard about go on wherever they take it.
+    fn heard_on(&mut self, focused: Option<FocusHandle>) {
+        let focused = focused.map(|f| f.downgrade());
+        let Some(down) = &mut self.down else {
+            return;
+        };
+        if !self.held {
+            down.on = focused;
+        } else if down.on != focused && !moves_about(&down.key) {
+            down.elsewhere = true;
+        }
     }
 
     /// Whether `e`, the key just heard, is held down rather than pressed again. macOS tells no
@@ -111,6 +141,22 @@ impl SteerView {
     /// look like one; but there, unlike on X11, GPUI knows a held key.
     pub(crate) fn repeats(&self, e: &KeyDownEvent) -> bool {
         e.is_held || (self.held && !cfg!(target_os = "macos"))
+    }
+
+    /// Another chat came on screen.
+    pub(crate) fn chat_changed(&mut self) {
+        if let Some(down) = &mut self.down {
+            down.elsewhere = true;
+        }
+    }
+
+    /// Whether `key`, heard while held, is to do nothing. Where two presses with Cmd can't be told
+    /// from a held one (see [`Self::repeats`]), only [`Workspace::yes_key`] can say.
+    fn is_spent(&self, key: &Keystroke) -> bool {
+        let unsure = cfg!(target_os = "macos") && key.modifiers.platform;
+        let down = self.down.as_ref().filter(|_| self.held);
+        // One press of Esc shuts one thing, or stops the turn.
+        down.is_some_and(|d| d.ours || d.key == "escape" || (d.elsewhere && !unsure))
     }
 
     /// `key` was let go, or the keyboard repeats it.
@@ -126,6 +172,14 @@ impl SteerView {
             }
         }
     }
+}
+
+/// Whether `key` steps from one thing to the next, so holding it is meant to go on.
+fn moves_about(key: &str) -> bool {
+    matches!(
+        key,
+        "tab" | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
+    )
 }
 
 /// What a key means to the open menu.
@@ -217,6 +271,12 @@ impl Workspace {
         let on = self
             .picked_provider()
             .map_or(Spot::AutoModel, |p| Spot::Provider(p.to_owned()));
+        self.open_steer(|menu| menu.on(on), window, cx);
+    }
+
+    /// `/mode`: the menu on the mode that is on.
+    pub(crate) fn open_mode_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = Spot::Mode(self.session.mode);
         self.open_steer(|menu| menu.on(on), window, cx);
     }
 
@@ -339,7 +399,7 @@ impl Workspace {
                 None => return,
             },
         }
-        self.keep_steer();
+        self.keep_steer(cx);
         cx.notify();
     }
 
@@ -374,12 +434,19 @@ impl Workspace {
         self.steer_view.models_roll = Cell::new(Roll::around(on.unwrap_or(0)));
     }
 
-    /// A key pressed anywhere in the window, or held down. True when the menu took it.
-    pub(crate) fn steer_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    /// A key pressed anywhere in the window, or held down. True when the menu took it, or it has
+    /// done its one thing already.
+    pub(crate) fn steer_key(
+        &mut self,
+        key: &Keystroke,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let held = self.steer_view.held(&key.key, Instant::now());
         self.steer_view.held = held;
+        self.steer_view.heard_on(window.focused(cx));
         if self.steering().is_none() {
-            return held && self.steer_view.down.as_ref().is_some_and(|d| d.ours);
+            return self.steer_view.is_spent(key);
         }
         let ours = match heard(key) {
             Heard::Ours(key) => {

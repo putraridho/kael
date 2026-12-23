@@ -2,9 +2,10 @@
 //! Built only with the `demo` feature: `TURNOUT_DEMO=<scene> turnout`.
 
 use gpui::Context;
-use turnout_core::application::{Command, EnginePort, HistoryPort, PlanRow, PlanWindow, Provider, Update};
+use turnout_core::application::{BackTo, Command, EnginePort, HistoryPort, Opened, PlanRow, PlanWindow, Provider, Update};
 use turnout_core::domain::asks::{Approval, Choice, Question, Questions};
-use turnout_core::domain::session::{Pick, SessionRow};
+use turnout_core::domain::session::{Conversation, Pick, Session, SessionRow};
+use turnout_core::domain::palette::find::Hit;
 use turnout_core::domain::steer_menu::Sub;
 use turnout_core::domain::transcript::{Edit, Route, Step, StepState, Switch, Turn, TurnEnd};
 use turnout_core::infrastructure::engine::now_ms;
@@ -18,6 +19,11 @@ impl EnginePort for Quiet {
     fn send(&self, _: Command) {}
 }
 
+/// Gives every chat a [`Quiet`] engine.
+pub fn quiet() -> crate::chats::StartEngine {
+    std::rc::Rc::new(|| (Box::new(Quiet), tokio::sync::mpsc::unbounded_channel().1))
+}
+
 /// A few saved sessions for the sessions list.
 pub struct Saved;
 
@@ -26,6 +32,7 @@ impl HistoryPort for Saved {
         let now = now_ms();
         let row = |key: &str, title: &str, ago_min: u64, turns| SessionRow {
             also_open: None,
+            runs_in: None,
             key: key.into(),
             title: title.into(),
             folder: "/tmp/parser".into(),
@@ -43,8 +50,48 @@ impl HistoryPort for Saved {
         ]
     }
 
-    fn mark(&self, _: &str, _: turnout_core::domain::session::SessionMark) -> Result<(), String> {
+    fn mark(
+        &self,
+        _: &[String],
+        _: turnout_core::domain::session::SessionMark,
+    ) -> Result<(), String> {
         Ok(())
+    }
+
+    fn restore(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn rename(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delete(&self, keys: &[String]) -> Result<usize, String> {
+        Ok(keys.len())
+    }
+
+    fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let query = query.to_lowercase();
+        let mut rows = self.sessions(limit);
+        rows.retain(|r| r.title.to_lowercase().contains(&query));
+        rows.into_iter().map(|row| Hit { row, said: None }).collect()
+    }
+
+    fn archived(&self, _: usize) -> Vec<SessionRow> {
+        Vec::new()
+    }
+
+    fn open(&self, key: &str, _: Option<BackTo>) -> Option<Opened> {
+        let row = self.sessions(usize::MAX).into_iter().find(|r| r.key == key)?;
+        Some(Opened {
+            conversation: Conversation {
+                title: row.title,
+                folder: row.folder,
+                turns: vec![done_turn()].into(),
+                ..Conversation::default()
+            },
+            older: None,
+        })
     }
 }
 
@@ -202,14 +249,14 @@ fn failed_turn() -> Turn {
     }
 }
 
-fn open(turns: Vec<Turn>) -> Update {
-    Update::Opened {
-        key: Some("now".into()),
+/// Puts a saved session with `turns` on screen.
+fn open(ws: &mut Workspace, turns: Vec<Turn>) {
+    let saved = Conversation {
         title: "Empty input error".into(),
-        folder: "/tmp/parser".into(),
-        turns,
-        context: None,
-    }
+        turns: turns.into(),
+        ..Conversation::default()
+    };
+    ws.session = Session::reopened(Some("now".into()), "/tmp/parser".into(), saved);
 }
 
 /// Puts the window in the state `scene` names.
@@ -226,11 +273,11 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
     match scene {
         "first-run" => ws.welcome = true,
         "working" | "collapsed" | "large" | "small" | "menu-model" | "menu-effort" => {
-            ws.take(open(vec![done_turn(), working_turn()]), cx);
+            open(ws, vec![done_turn(), working_turn()]);
             ws.session.pick = Pick::Provider("codex".into());
         }
         "queue" => {
-            ws.take(open(vec![working_turn()]), cx);
+            open(ws, vec![working_turn()]);
             ws.session.queue = vec![
                 turnout_core::domain::session::QueuedMessage::new(
                     "Then update the error docs",
@@ -268,7 +315,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                 codex(42_000, "connection reset", Some(deepseek.clone())),
             ];
             turn.route = Some(deepseek);
-            ws.take(open(vec![turn]), cx);
+            open(ws, vec![turn]);
             if scene == "switch-details" {
                 ws.open_switches.insert(0);
             }
@@ -286,7 +333,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             followed.prompt = "Make the error say which line was blank.".into();
             followed.typed_in = Some(Place::Terminal);
             followed.asked_ms = now_ms() - 3 * 60_000;
-            ws.take(open(vec![first, followed]), cx);
+            open(ws, vec![first, followed]);
             ws.session.pick = Pick::Provider("codex".into());
             ws.take(
                 Update::Elsewhere(Elsewhere {
@@ -302,9 +349,9 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                 cx,
             );
         }
-        "session-menu" | "rename" => ws.take(open(vec![failed_turn()]), cx),
+        "session-menu" | "rename" => open(ws, vec![failed_turn()]),
         "failed" | "command-menu" | "command-filter" => {
-            ws.take(open(vec![done_turn(), failed_turn()]), cx);
+            open(ws, vec![done_turn(), failed_turn()]);
         }
         "no-route" => {
             let turn = Turn {
@@ -317,7 +364,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                 took_ms: Some(300),
                 ..Turn::default()
             };
-            ws.take(open(vec![turn]), cx);
+            open(ws, vec![turn]);
         }
         "no-model" => {
             let mut turn = working_turn();
@@ -339,10 +386,10 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             ];
             turn.end = Some(TurnEnd::NoRoute(String::new()));
             turn.took_ms = Some(42_000);
-            ws.take(open(vec![turn]), cx);
+            open(ws, vec![turn]);
         }
         "approval" | "narrow" => {
-            ws.take(open(vec![working_turn()]), cx);
+            open(ws, vec![working_turn()]);
             ws.take(
                 Update::Approval(Approval {
                     id: 7,
@@ -356,7 +403,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             );
         }
         "question" => {
-            ws.take(open(vec![working_turn()]), cx);
+            open(ws, vec![working_turn()]);
             let choice = |label: &str, description: &str| Choice {
                 label: label.into(),
                 description: description.into(),
@@ -396,7 +443,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             );
         }
         "form" => {
-            ws.take(open(vec![working_turn()]), cx);
+            open(ws, vec![working_turn()]);
             ws.take(
                 Update::Questions(Questions {
                     id: 4,
@@ -431,7 +478,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                 "screenshot-error.png".into(),
                 "parser-trace-with-a-long-name.log".into(),
             ];
-            ws.take(open(vec![turn]), cx);
+            open(ws, vec![turn]);
             ws.attachments = vec![
                 "/tmp/turnout-demo/Screenshot 4.38 PM.png".into(),
                 "/tmp/turnout-demo/test-run.log".into(),
@@ -464,7 +511,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
                     turn.attachments.push(format!("{d}/{f}"));
                 }
             }
-            ws.take(open(vec![done_turn(), turn]), cx);
+            open(ws, vec![done_turn(), turn]);
             match scene {
                 "preview" => ws.preview = Some((1, 0)),
                 "preview-text" => ws.preview = Some((1, 1)),
@@ -472,7 +519,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             }
         }
         "attach-many" => {
-            ws.take(open(vec![done_turn()]), cx);
+            open(ws, vec![done_turn()]);
             let d = "/tmp/turnout-demo";
             ws.attachments = [
                 "Screenshot 4.38 PM.png",
@@ -514,7 +561,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             let mut turn = working_turn();
             turn.prompt = "Give blank input a clear error in the lexer, the parser and the CLI, with tests for each.".into();
             turn.steps.truncate(3);
-            ws.take(open(vec![turn]), cx);
+            open(ws, vec![turn]);
             ws.session.orchestrate = true;
             ws.session.workers = vec![
                 w(
@@ -559,7 +606,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             let mut last = working_turn();
             last.end = Some(TurnEnd::Done);
             last.took_ms = Some(252_000);
-            ws.take(open(vec![done_turn(), last]), cx);
+            open(ws, vec![done_turn(), last]);
             if scene == "changes" {
                 ws.show_changes(cx);
             } else {
@@ -574,7 +621,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             }
         }
         "settings" | "whats-new" => {
-            ws.take(open(vec![done_turn()]), cx);
+            open(ws, vec![done_turn()]);
             ws.centre = Centre::Settings;
             if scene == "whats-new" {
                 ws.settings_page = crate::settings::Page::WhatsNew;

@@ -210,9 +210,6 @@ pub struct TextArea {
     /// The draft's own undo steps, kept aside while Up shows sent messages: a walk through
     /// them is no step to undo, and the draft's steps come back with it.
     draft_steps: Option<Steps>,
-    /// Text put aside while the field shows something else for a moment (the command menu's
-    /// "/"), for the owner to bring back.
-    aside: Option<String>,
     /// Whether pasted files (and images) are handed to the owner instead of pasted as text.
     takes_files: bool,
     /// Files pasted and not yet collected.
@@ -278,7 +275,6 @@ impl TextArea {
             history: true,
             steps: Steps::default(),
             draft_steps: None,
-            aside: None,
             takes_files: false,
             files: Vec::new(),
         }
@@ -388,6 +384,12 @@ impl TextArea {
         }
     }
 
+    /// Selects all of the text, so what is typed next takes its place.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.lines.select_all();
+        cx.notify();
+    }
+
     /// Makes it one line that scrolls sideways instead of wrapping, so Home and End reach the
     /// whole text; line breaks become spaces.
     pub fn set_single_line(&mut self, cx: &mut Context<Self>) {
@@ -412,32 +414,15 @@ impl TextArea {
         }
     }
 
-    /// Shows `text` for a moment, putting what was written aside until [`Self::bring_back`].
-    /// Text already aside stays: the first draft is the one to keep.
-    pub fn set_aside(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.aside.is_none() && !self.lines.text().trim().is_empty() {
-            self.aside = Some(self.lines.text().to_owned());
-        }
-        self.set_text(text, cx);
-    }
-
-    /// Puts the text set aside back, in place of what is shown. False with nothing aside.
-    pub fn bring_back(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.aside.take() else {
-            return false;
-        };
-        self.set_text(&text, cx);
-        true
+    /// Whether Undo would do something.
+    pub fn can_undo(&self) -> bool {
+        self.steps.can_undo()
     }
 
     /// Swaps the draft for `text` (another session's, or nothing for a new one) and returns
-    /// the draft it replaced, with any text set aside counted as the draft. Undo, the walk
-    /// through sent messages and the text aside start over.
+    /// the draft it replaced. Undo and the walk through sent messages start over.
     pub fn swap_draft(&mut self, text: &str, cx: &mut Context<Self>) -> String {
-        let draft = self
-            .aside
-            .take()
-            .unwrap_or_else(|| self.lines.text().to_owned());
+        let draft = self.lines.text().to_owned();
         self.recall.end();
         let text = self.fit(text).into_owned();
         self.lines.set(&text);
@@ -449,11 +434,6 @@ impl TextArea {
         cx.emit(FieldEvent::Changed);
         cx.notify();
         draft
-    }
-
-    /// Forgets the text set aside: what is written now is the draft.
-    pub fn drop_aside(&mut self) {
-        self.aside = None;
     }
 
     /// Undo (`back`) or Redo: the text as it was before the last step, or after it again.
@@ -576,6 +556,13 @@ impl TextArea {
         }
         self.goal_x = x;
         self.moved(window, cx);
+    }
+
+    /// With nothing typed in the message box, Home and End are for the conversation.
+    fn pass_on_empty(&self, cx: &mut Context<Self>) {
+        if !self.single_line && self.lines.text().is_empty() {
+            cx.propagate();
+        }
     }
 
     /// Home or End: the start or end of the row on screen.
@@ -1067,10 +1054,12 @@ impl Render for TextArea {
             }))
             .on_action(cx.listener(|a, _: &SelectAll, w, cx| a.step(w, cx, Lines::select_all)))
             .on_action(cx.listener(|a, _: &Home, w, cx| {
+                a.pass_on_empty(cx);
                 let to = a.row_end(false);
                 a.step(w, cx, |l| l.move_to(to));
             }))
             .on_action(cx.listener(|a, _: &End, w, cx| {
+                a.pass_on_empty(cx);
                 let to = a.row_end(true);
                 a.step(w, cx, |l| l.move_to(to));
             }))
@@ -1082,10 +1071,14 @@ impl Render for TextArea {
                 let to = a.row_end(true);
                 a.step(w, cx, |l| l.select_to(to));
             }))
-            .on_action(cx.listener(|a, _: &Top, w, cx| a.step(w, cx, |l| l.move_to(0))))
-            .on_action(
-                cx.listener(|a, _: &Bottom, w, cx| a.step(w, cx, |l| l.move_to(l.text().len()))),
-            )
+            .on_action(cx.listener(|a, _: &Top, w, cx| {
+                a.pass_on_empty(cx);
+                a.step(w, cx, |l| l.move_to(0));
+            }))
+            .on_action(cx.listener(|a, _: &Bottom, w, cx| {
+                a.pass_on_empty(cx);
+                a.step(w, cx, |l| l.move_to(l.text().len()));
+            }))
             .on_action(cx.listener(|a, _: &SelectTop, w, cx| a.step(w, cx, |l| l.select_to(0))))
             .on_action(cx.listener(|a, _: &SelectBottom, w, cx| {
                 a.step(w, cx, |l| l.select_to(l.text().len()))

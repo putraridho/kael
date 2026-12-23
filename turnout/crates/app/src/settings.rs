@@ -11,12 +11,21 @@ use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 use crate::ui::{cmd, kbd, menu, MenuRow};
 use crate::window::{Menu, Workspace};
 
-fn file() -> Option<PathBuf> {
+/// The folder Turnout keeps its own files in, beside jev-code's config.
+pub(crate) fn folder() -> Option<PathBuf> {
+    // A test's window reads and writes none of the files of who runs it.
+    if cfg!(test) {
+        return None;
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("turnout").join("settings.json"))
+    Some(base.join("turnout"))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(folder()?.join("settings.json"))
 }
 
 fn parse(text: &str) -> Type {
@@ -165,6 +174,8 @@ impl Workspace {
                     .when(on, |d| d.bg(Palette::raised()))
                     .when(!on, |d| d.hover(|s| s.bg(Palette::hover())))
                     .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(crate::ui::focus_ring)
                     .child(page.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_page = page;
@@ -231,11 +242,14 @@ impl Workspace {
         for size in TextSize::ALL {
             let on = size == current;
             let sample = px(size.body() * 1.15);
+            let button = div()
+                .id(gpui::ElementId::Name(
+                    format!("text-size-{}", size.label()).into(),
+                ))
+                .relative()
+                .focus_visible(crate::ui::focus_ring);
             picker = picker.child(
-                div()
-                    .id(gpui::ElementId::Name(
-                        format!("text-size-{}", size.label()).into(),
-                    ))
+                self.revealing(button, ("text-size-tab", size as usize), &self.settings_scroll, cx)
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -398,9 +412,10 @@ impl Workspace {
             .bg(Palette::well());
         for (i, (label, look)) in options.into_iter().enumerate() {
             let on = look == t;
+            let button = div().id((id, i)).relative().focus_visible(crate::ui::focus_ring);
+            let tab = gpui::ElementId::Name(format!("{id}-tab-{i}").into());
             bar = bar.child(
-                div()
-                    .id((id, i))
+                self.revealing(button, tab, &self.settings_scroll, cx)
                     .flex()
                     .items_center()
                     .h(t.len(26.0))
@@ -427,7 +442,9 @@ impl Workspace {
         let label = t.code.map_or("Same as text".to_owned(), |s| {
             format!("{} \u{b7} {}", s.label(), s.body() as u32 - 1)
         });
-        let mut el = Self::trigger("code-size", div().into_any_element(), label, open, t)
+        let button = Self::trigger("code-size", div().into_any_element(), label, open, t).relative();
+        let mut el = self
+            .revealing(button, "code-size-tab", &self.settings_scroll, cx)
             .text_size(t.body())
             .text_color(Palette::text())
             .border_1()
@@ -522,15 +539,16 @@ fn shared(t: Type) -> impl IntoElement {
             "Turnout is Kael in a window. These are Kael's own settings, so the terminal and this window always agree. Change them in either place.",
             t,
         ))
-        .child(row("Sessions", "Every session started here or in the terminal shows in both, within two seconds.", t))
+        .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
         .child(row("Mode and model pins", "The button in the message box sets the same mode, model and effort as Kael.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
 }
 
 fn shortcuts(t: Type) -> impl IntoElement {
     let enter = crate::ui::cmd_enter();
-    let rows: [(&str, Vec<String>); 6] = [
-        ("New session", vec![cmd().into(), "N".into()]),
+    let rows: [(&str, Vec<String>); 7] = [
+        ("New chat", vec![cmd().into(), "N".into()]),
+        ("Find a chat, or run a command", vec![cmd().into(), "K".into()]),
         ("Send, or reply to a question", vec!["\u{21b5}".into()]),
         ("Allow once, or the next question", vec![enter.into()]),
         ("Stop the turn, or go back", vec!["Esc".into()]),
@@ -629,7 +647,7 @@ fn about(t: Type) -> impl IntoElement {
         .gap(t.len(6.0))
         .child(heading("Turnout"))
         .child(note(
-            "Kael in a window: the same engine, sessions and settings as the terminal.",
+            "Kael in a window: the same engine, chats and settings as the terminal.",
             t,
         ))
         .child(

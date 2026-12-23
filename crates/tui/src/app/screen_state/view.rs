@@ -1,4 +1,4 @@
-//! An interactive view a command opened over the full screen (`/diff`, `/commit`, `/mcp add`,
+//! An interactive view a command opened over the full screen (`/diff`, `/mcp add`,
 //! `/skill`, `/resume`): it takes every key until it is done, then the screen is as it was.
 //! Inline there is no such view: it is dropped, and the command prints what it always did.
 
@@ -14,7 +14,7 @@ impl App {
     }
 
     /// A key while a view is open: `Some` when the view took it. Keys in the first moments
-    /// were typed before the view could be read (an Enter must not commit), except Ctrl-C.
+    /// were typed before the view could be read (an Enter must not answer it), except Ctrl-C.
     pub(super) fn view_key(&mut self, k: &KeyEvent, now: Instant) -> Option<Vec<Action>> {
         let (view, shown) = self.view.as_mut()?;
         let stop = k.code == KeyCode::Char('c') && ctrl(k);

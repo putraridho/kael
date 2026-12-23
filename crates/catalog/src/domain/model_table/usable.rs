@@ -62,7 +62,7 @@ impl Usable {
         self.set.contains(&(spec.provider, spec.id.to_string()))
     }
 
-    /// The models for which `keep(provider, model id)` is true (policy, budget and user rules).
+    /// The models for which `keep(provider, model id)` is true (policy and user rules).
     pub fn filter(&self, keep: impl Fn(ProviderId, &str) -> bool) -> Self {
         Self { set: self.set.iter().filter(|(p, id)| keep(*p, id)).cloned().collect(), windows: self.windows.clone(),
             reserves: self.reserves.clone() }

@@ -3,8 +3,12 @@
 //! receives into its [`Session`](crate::domain::session::Session).
 
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
-use crate::domain::session::{Check, Effort, Mode, Pick, SessionMark, SessionRow};
+use crate::domain::session::{
+    Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
+};
+use crate::domain::palette::find::Hit;
 use crate::domain::transcript::{Turn, TurnEvent};
+use crate::domain::turns::Older;
 
 /// How the next turn is steered, sent with every message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -39,13 +43,21 @@ impl Canned {
 /// Something the window asks the engine to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open a folder: a new session, or a saved one by its key.
+    /// Open a folder: a new session, or a saved one by its key. The engine starts once the
+    /// chat has been on screen a moment, or something needs it.
     Open {
         folder: String,
         resume: Option<String>,
+        /// How many turns its log had when the window read it.
+        shown: usize,
     },
     /// Keep the mode, model, effort and helpers for the next session, here and in jev-code.
-    Keep(Steer),
+    Keep {
+        steer: Steer,
+        /// How many of these the window has sent with this one, from all its chats: the last
+        /// one made is the one kept, whichever chat's engine is quicker.
+        keeps: u64,
+    },
     /// Run a turn.
     Send {
         text: String,
@@ -69,6 +81,11 @@ pub enum Command {
     Undo,
     /// Rename the session.
     Rename(String),
+    /// The chat is on screen now, or isn't any more.
+    Shown(bool),
+    /// The chat, saved under `key`, was archived or deleted: stop what runs in it and let it
+    /// go, without saving it again.
+    Forget { key: Option<String> },
 }
 
 /// A provider jev-code can route to, and whether it's ready.
@@ -138,16 +155,16 @@ impl PlanRow {
 /// Something the engine tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// A session is open: its key once saved, title, folder and the turns it already has.
-    Opened {
-        key: Option<String>,
-        title: String,
-        folder: String,
-        turns: Vec<Turn>,
-        /// The engine's estimate of the context those turns fill and the window of the model
+    /// The chat's engine is ready.
+    Ready {
+        /// The turns saved since the window read the others from the store.
+        came: Vec<Turn>,
+        /// The engine's estimate of the context all its turns fill and the window of the model
         /// the last one ran on; `None` with no turns or no known window.
         context: Option<(u64, u64)>,
     },
+    /// The session has another name now, given in another program.
+    Titled(String),
     /// An event of the running turn.
     Turn(TurnEvent),
     /// The turn waits for an approval.
@@ -155,8 +172,8 @@ pub enum Update {
     /// The approval isn't needed any more (answered elsewhere, or the turn moved on).
     ApprovalGone(u64),
     /// The kept mode, model, effort and helpers: at start, and when jev-code changes them.
-    /// `keeps` counts the window's own [`Command::Keep`]s done by then: with another one on its
-    /// way, this is what it's about to replace.
+    /// `keeps` is the number of the window's own [`Command::Keep`] done last by then: with
+    /// another one on its way, this is what it's about to replace.
     Steer { steer: Steer, keeps: u64 },
     /// The AI asks questions.
     Questions(Questions),
@@ -196,20 +213,81 @@ pub trait EnginePort {
     fn send(&self, command: Command);
 }
 
+/// A saved conversation as it opens.
+pub struct Opened {
+    pub conversation: Conversation,
+    /// Reads the turns before the ones in `conversation`; `None` when it has them all. It takes
+    /// longer the longer the session is, so it isn't for the window's own thread.
+    pub older: Option<Box<dyn FnOnce() -> OlderRead + Send>>,
+}
+
+/// What [`Opened::older`] reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlderRead {
+    pub turns: Older,
+    pub spent: Spent,
+    /// The engine's estimate of the context all the session's turns fill, and the window.
+    pub context: Option<(u64, u64)>,
+}
+
+/// How far back at least a saved conversation is read as it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackTo {
+    /// To the turn asked then, in ms since the epoch.
+    Asked(u64),
+    /// This many turns, for one whose time isn't known.
+    Last(usize),
+}
+
 /// The saved sessions, as the sessions list sees them.
 pub trait HistoryPort {
     /// The newest sessions of every folder, pinned first.
     fn sessions(&self, limit: usize) -> Vec<SessionRow>;
 
-    /// Pins or archives the session saved under `key`, in the store the terminal's
-    /// `/sessions` uses too.
+    /// Pins, tags or archives the sessions saved under `keys`, all of them or none, in the
+    /// store the terminal's `/sessions` uses too. One that a turn runs in elsewhere can't be
+    /// archived.
     ///
     /// # Errors
-    /// The store's reason, in words, when the mark couldn't be saved.
-    fn mark(&self, key: &str, mark: SessionMark) -> Result<(), String>;
+    /// The reason, in words.
+    fn mark(&self, keys: &[String], mark: SessionMark) -> Result<(), String>;
 
-    /// Changes whenever a session is saved, started or removed, in either program: cheap to
-    /// read, so the list can look often and reload only when it changed.
+    /// Brings the session saved under `key` back when it is archived. Whether it was.
+    ///
+    /// # Errors
+    /// The store's reason, in words.
+    fn restore(&self, key: &str) -> Result<bool, String>;
+
+    /// Names the session saved under `key`, which no engine of this window holds; the name
+    /// counts as the person's own, so none is made up for it later.
+    ///
+    /// # Errors
+    /// Why it couldn't be named, in words.
+    fn rename(&self, key: &str, name: &str) -> Result<(), String>;
+
+    /// Deletes the sessions saved under `keys`, all of them or none; how many there were. None
+    /// goes while a turn runs in one of them elsewhere: that would save it again.
+    ///
+    /// # Errors
+    /// The reason, in words.
+    fn delete(&self, keys: &[String]) -> Result<usize, String>;
+
+    /// The sessions whose title, prompts, replies or tools match every word of `query`, best
+    /// match first, at most `limit`, each with where the words were said. No archived ones.
+    fn search(&self, query: &str, limit: usize) -> Vec<Hit>;
+
+    /// The archived sessions, newest first, at most `limit`.
+    fn archived(&self, limit: usize) -> Vec<SessionRow>;
+
+    /// The conversation saved under `key`, from the store alone, so it can be shown before an
+    /// engine is ready; `None` when it isn't saved (any more). Of a long one only the newest
+    /// turns are read, as far back as `back_to` at least, and the way to read the ones before
+    /// comes with it.
+    fn open(&self, key: &str, back_to: Option<BackTo>) -> Option<Opened>;
+
+    /// Changes whenever a session is saved, started or removed, in either program, and when
+    /// another program opens or leaves one or a turn there starts or ends: cheap to read, so
+    /// the list can look often and reload only when it changed.
     fn stamp(&self) -> u64 {
         0
     }

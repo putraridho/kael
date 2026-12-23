@@ -13,7 +13,7 @@ pub fn click_counts(shown_ms: u64, now_ms: u64) -> bool {
 }
 
 /// A tool step waiting for the person's yes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Approval {
     /// Turnout's id for the wait.
     pub id: u64,

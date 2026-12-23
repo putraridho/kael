@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 
 use crate::application::ports::{SavedAt, SessionStore};
-use crate::domain::session_meta::MetaStore;
+use crate::domain::said::{Said, Sought};
+use crate::domain::session_meta::{Meta, MetaStore};
 use crate::domain::saved_session::{ResumeError, SavedSession, SessionEntry, SessionInfo};
 use crate::infrastructure::session_db;
 
@@ -83,7 +84,13 @@ pub fn save(state_dir: &Path, key: &Path, saved: &SavedSession, base: Option<u64
 pub fn revision(key: &Path) -> Option<u64> {
     let state = session_db::state_of_key(key)?;
     let db = session_db::open(&state).ok()?;
-    session_db::get(&db, key).ok().flatten().map(|r| r.rev)
+    session_db::revision(&db, key).ok().flatten()
+}
+
+/// Names the session under `key` as the person's own choice (see [`session_db::rename`]);
+/// false when there is none.
+pub fn rename(state_dir: &Path, key: &Path, name: &str) -> std::io::Result<bool> {
+    session_db::rename(&mut session_db::open(state_dir)?, key, name)
 }
 
 /// Every stored session of the project, newest first.
@@ -149,6 +156,14 @@ pub fn load_moved(path: &Path) -> Result<SavedSession, ResumeError> {
     Ok(row.saved)
 }
 
+/// The text of the session stored under `path`, for reading only its newest turns
+/// ([`super::saved_session_wire::newest`]).
+pub fn load_text(path: &Path) -> Result<session_db::Text, ResumeError> {
+    let state = session_db::state_of_key(path).ok_or(ResumeError::NotFound)?;
+    let db = session_db::open(&state).map_err(|e| db_error(&e))?;
+    session_db::text(&db, path).map_err(|e| db_error(&e))?.ok_or(ResumeError::NotFound)
+}
+
 /// Every stored session of every project, newest first: `(key, session, size)`.
 pub fn scan_all(state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)> {
     session_db::open(state_dir)
@@ -160,6 +175,11 @@ pub fn scan_all(state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)> {
 /// Deletes the session stored under `key`; true when there was one.
 pub fn delete(state_dir: &Path, key: &Path) -> bool {
     session_db::open(state_dir).and_then(|mut db| session_db::delete(&mut db, key)).unwrap_or(false)
+}
+
+/// Deletes every session in `keys`, all or none; how many there were.
+pub fn delete_many(state_dir: &Path, keys: &[PathBuf]) -> std::io::Result<usize> {
+    session_db::delete_many(&mut session_db::open(state_dir)?, keys)
 }
 
 /// The keys of the sessions whose text (title, prompts, replies, tools) matches every word
@@ -185,6 +205,12 @@ pub fn archived_page(state_dir: &Path, limit: usize) -> std::io::Result<Vec<sess
 /// One page of the sessions whose text matches `query`, best first.
 pub fn search_page(state_dir: &Path, query: &str, offset: usize, limit: usize) -> std::io::Result<Vec<session_db::Summary>> {
     session_db::search_page(&session_db::open(state_dir)?, query, offset, limit)
+}
+
+/// Where in each of the sessions `keys` the words of `query` were said, in their order.
+pub fn said_in(state_dir: &Path, keys: &[PathBuf], query: &str) -> std::io::Result<Vec<Option<Said>>> {
+    let (db, sought) = (session_db::open(state_dir)?, Sought::of(query));
+    Ok(keys.iter().map(|key| session_db::said_in(&db, key, &sought)).collect())
 }
 
 /// The list summary of the session stored under `key`.
@@ -264,8 +290,8 @@ impl SessionStore for DbSessions {
     fn load_marks(&self, state_dir: &Path) -> MetaStore {
         super::session_meta::load(state_dir)
     }
-    fn save_marks(&self, state_dir: &Path, marks: &MetaStore) -> std::io::Result<()> {
-        super::session_meta::save(state_dir, marks)
+    fn change_marks(&self, state_dir: &Path, sessions: &[PathBuf], change: &dyn Fn(&mut Meta)) -> std::io::Result<()> {
+        session_db::change_marks(&mut session_db::open(state_dir)?, sessions, change)
     }
 }
 

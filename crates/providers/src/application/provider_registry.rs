@@ -29,7 +29,7 @@ use kael_backend::{PlanUsage, ProviderId};
 use kael_catalog::domain::model_table::{Allowances, Overrides};
 use crate::application::ports::ProviderHost;
 use crate::domain::window_book::WindowBook;
-use crate::domain::availability::Availability;
+use crate::domain::availability::{Availability, StillProbing};
 use crate::domain::breaker::Breakers;
 use crate::domain::credit::CreditReading;
 use crate::domain::funding::Fundings;
@@ -105,6 +105,9 @@ pub struct Runtime {
     /// The background retry of probes that timed out at startup, until
     /// [`Runtime::absorb_late`] has folded its answers into `avail`.
     late: Option<LateProbes>,
+    /// Startup probes that had no answer in time and are still at work, for
+    /// [`Runtime::retry_slow_probes`] to wait for.
+    slow: StillProbing,
     /// The providers the person turned off, as last read from `switches_path`.
     switch_watch: Mutex<switching::SwitchWatch>,
     /// Where the switches are saved; `None` in tests and without a state directory.
@@ -198,6 +201,7 @@ impl Runtime {
             probed_ms: host.now_ms(),
             windows: WindowBook::default(),
             late: None,
+            slow: StillProbing::default(),
             switch_watch: Mutex::default(),
             switches_path: None,
             host,

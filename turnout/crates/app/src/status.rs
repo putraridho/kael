@@ -28,10 +28,12 @@ pub(crate) struct Status {
     pub tone: Tone,
 }
 
-/// What waits on the person while the turn runs, if anything.
+/// What the running turn waits for, if anything: the person, or the chat's engine, which has
+/// taken a while to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Waiting {
     Nothing,
+    Engine,
     Approval,
     Question,
 }
@@ -50,6 +52,11 @@ pub(crate) fn status(turn: &Turn, waiting: Waiting, now_ms: u64) -> Status {
         None => match waiting {
             Waiting::Approval => s("Needs you", "Allow or deny the request below", Tone::Needs),
             Waiting::Question => s("Needs you", "Answer the question below", Tone::Needs),
+            Waiting::Engine => s(
+                "Getting ready",
+                "Checking which AIs can answer. Your message goes next.",
+                Tone::Busy,
+            ),
             Waiting::Nothing => {
                 let running = turn.steps.iter().rev().find(|st| st.state == StepState::Running);
                 match running {
@@ -115,6 +122,13 @@ mod tests {
         let st = status(&turn(None), Waiting::Question, 0);
         assert_eq!((st.words, st.tone), ("Needs you", Tone::Needs));
         assert_eq!(status(&turn(None), Waiting::Approval, 0).detail, "Allow or deny the request below");
+    }
+
+    #[test]
+    fn a_message_waiting_for_the_engine_says_what_for() {
+        let st = status(&turn(None), Waiting::Engine, 0);
+        assert_eq!((st.words, st.tone), ("Getting ready", Tone::Busy));
+        assert_eq!(status(&turn(Some(TurnEnd::Done)), Waiting::Engine, 0).words, "Done");
     }
 
     #[test]

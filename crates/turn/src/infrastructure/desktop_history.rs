@@ -120,6 +120,22 @@ pub fn search_page_in(state_dir: &Path, query: &str, cursor: Option<&str>, limit
     ChatPage { chats: found.into_iter().map(SavedChat::from).collect(), next }
 }
 
+/// The words of a search, to mark them in a text by the rule [`search_page`] finds them by, and
+/// where they were said.
+pub use kael_session::domain::said::{Said, Sought};
+
+/// Where in each of the sessions `keys` the words of `query` were said, in the order of `keys`:
+/// the turn that holds most of them, and the words around them there. `None` for one where only
+/// the title answers. Reads each of them whole, so it isn't for the window's own thread.
+pub fn said_in(keys: &[PathBuf], query: &str) -> Vec<Option<Said>> {
+    state().map_or_else(|| vec![None; keys.len()], |s| said_in_state(&s, keys, query))
+}
+
+/// [`said_in`] for `state_dir`.
+pub fn said_in_state(state_dir: &Path, keys: &[PathBuf], query: &str) -> Vec<Option<Said>> {
+    session_file::said_in(state_dir, keys, query).unwrap_or_else(|_| vec![None; keys.len()])
+}
+
 /// The archived sessions in the default state folder, newest first, at most `limit`.
 pub fn archived_page(limit: usize) -> ChatPage {
     state().map_or(ChatPage { chats: Vec::new(), next: None }, |s| archived_page_in(&s, limit))
@@ -140,15 +156,140 @@ pub fn mark_chat(key: &Path, mark: &Mark) -> Result<(), String> {
 
 /// [`mark_chat`] for `state_dir`.
 pub fn mark_chat_in(state_dir: &Path, key: &Path, mark: &Mark) -> Result<(), String> {
-    if session_file::summary(state_dir, key).is_none() {
-        return Err("no saved session has that key".into());
-    }
+    mark_chats_in(state_dir, &[key.to_path_buf()], mark)
+}
+
+/// [`mark_chat`] for several sessions, in one go: all of them, or none on an error. One that is
+/// no longer saved is passed over, unless none of them is.
+pub fn mark_chats(keys: &[PathBuf], mark: &Mark) -> Result<(), String> {
+    mark_chats_in(&state().ok_or("there is no state folder")?, keys, mark)
+}
+
+/// [`mark_chats`] for `state_dir`.
+pub fn mark_chats_in(state_dir: &Path, keys: &[PathBuf], mark: &Mark) -> Result<(), String> {
     let mark = match mark {
         Mark::Tag(raw) => Mark::Tag(clean_tag(raw).ok_or_else(|| format!("\"{raw}\" is not a tag (one word, at most 32 letters)"))?),
         Mark::Untag(raw) => Mark::Untag(clean_tag(raw).unwrap_or_else(|| raw.clone())),
         other => other.clone(),
     };
-    marks::mark(&DbSessions, state_dir, key, &mark).map_err(|e| e.to_string())
+    let saved: Vec<PathBuf> = keys.iter().filter(|key| session_file::summary(state_dir, key).is_some()).cloned().collect();
+    if saved.is_empty() {
+        return Err("no saved session has that key".into());
+    }
+    marks::mark_all(&DbSessions, state_dir, &saved, &mark).map_err(|e| e.to_string())
+}
+
+/// Deletes the sessions saved under `keys` in the default state folder, with their marks: all of
+/// them, or none on an error. How many there were.
+pub fn delete_chats(keys: &[PathBuf]) -> Result<usize, String> {
+    delete_chats_in(&state().ok_or("there is no state folder")?, keys)
+}
+
+/// [`delete_chats`] for `state_dir`.
+pub fn delete_chats_in(state_dir: &Path, keys: &[PathBuf]) -> Result<usize, String> {
+    session_file::delete_many(state_dir, keys).map_err(|e| e.to_string())
+}
+
+/// The person names the session saved under `key`, one that no engine here holds. Use
+/// [`name_session`] for one an engine holds.
+pub fn rename_chat(key: &Path, name: &str) -> Result<(), String> {
+    rename_chat_in(&state().ok_or("there is no state folder")?, key, name)
+}
+
+/// [`rename_chat`] for `state_dir`.
+pub fn rename_chat_in(state_dir: &Path, key: &Path, name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("a session needs a name".into());
+    }
+    match session_file::rename(state_dir, key, name) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("no saved session has that key".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A saved session as a window shows it before any engine holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedConversation {
+    pub title: String,
+    /// The folder it ran in.
+    pub project: PathBuf,
+    /// Its turns, oldest first.
+    pub turns: Vec<SavedTurn>,
+    /// The engine's estimate of the context those turns fill, in tokens.
+    pub context_tokens: usize,
+}
+
+/// The session saved under `key`, read from the store alone: no engine, no provider asked.
+pub fn saved_conversation(key: &Path) -> Option<SavedConversation> {
+    let saved = session_file::load_moved(key).ok()?;
+    Some(SavedConversation {
+        title: saved.sessions.title().unwrap_or_default(),
+        project: PathBuf::from(&saved.project),
+        turns: saved.sessions.log().iter().map(saved_turn).collect(),
+        context_tokens: saved.sessions.context_tokens_estimate(),
+    })
+}
+
+/// How far back [`newest_turns`] reads: the shared store's own reach.
+pub use kael_session::infrastructure::saved_session_wire::Reach;
+
+/// The end of a saved session, for showing a long one at once.
+#[derive(Debug)]
+pub struct NewestTurns {
+    /// The session with only its newest turns, and the estimate of the context those fill.
+    pub conversation: SavedConversation,
+    /// How many turns its log had when it was read, notes among them.
+    pub logged: usize,
+    /// When its first turn was asked, in ms since the epoch; 0 when unknown.
+    pub started_ms: u64,
+    /// The turns before those, still to be read; `None` when `conversation` has them all.
+    pub older: Option<OlderTurns>,
+}
+
+/// The older turns of a saved session, as they were when its newest ones were read.
+pub struct OlderTurns {
+    body: String,
+    part: std::ops::Range<usize>,
+}
+
+impl std::fmt::Debug for OlderTurns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OlderTurns({} bytes)", self.part.len())
+    }
+}
+
+impl OlderTurns {
+    /// Reads them, oldest first, with the estimate of the context they fill.
+    pub fn read(self) -> (Vec<SavedTurn>, usize) {
+        let log = kael_session::infrastructure::saved_session_wire::older(&self.body, self.part);
+        drop(self.body);
+        let tokens = kael_session::domain::session::tokens_estimate(&log);
+        (log.into_iter().map(owned_turn).collect(), tokens)
+    }
+}
+
+/// The newest turns of the session saved under `key`, as far back as `reach` says, read from
+/// the store alone. How long it takes goes by what is read, not by how long the session is.
+pub fn newest_turns(key: &Path, reach: Reach) -> Option<NewestTurns> {
+    let text = session_file::load_text(key).ok()?;
+    let read = kael_session::infrastructure::saved_session_wire::newest(&text.body, reach).ok()?;
+    let logged = match read.older {
+        Some(_) => usize::try_from(text.turns).unwrap_or(usize::MAX),
+        None => read.saved.sessions.turns(),
+    };
+    let saved = read.saved;
+    Some(NewestTurns {
+        conversation: SavedConversation {
+            title: if read.older.is_some() { text.title } else { saved.sessions.title().unwrap_or_default() },
+            project: PathBuf::from(&saved.project),
+            turns: saved.sessions.log().iter().map(saved_turn).collect(),
+            context_tokens: saved.sessions.context_tokens_estimate(),
+        },
+        logged,
+        started_ms: read.started_ms,
+        older: read.older.map(|part| OlderTurns { body: text.body, part }),
+    })
 }
 
 /// The history entry of the session saved under `key`, if there is one.
@@ -167,19 +308,29 @@ pub fn follow_session(engine: &mut Engine) -> Option<Vec<SavedTurn>> {
     engine.follow().map(|came| came.iter().map(saved_turn).collect())
 }
 
+/// The turns of the session `engine` holds from the `from`th logged one on, oldest first.
+pub fn saved_turns_from(engine: &Engine, from: usize) -> Vec<SavedTurn> {
+    engine.sessions.log().iter().skip(from).map(saved_turn).collect()
+}
+
 fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
+    owned_turn(r.clone())
+}
+
+fn owned_turn(r: kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
     SavedTurn {
-        prompt: r.prompt.clone(),
-        provider: r.provider,
-        model: r.model.clone(),
-        reply: r.reply.clone(),
-        tools: r.tools.clone(),
-        ok: r.ok,
-        shown: r.shown.clone(),
         note: r.is_note(),
         stopped: r.reply == kael_session::domain::turn_record::INTERRUPTED_NOTE,
+        prompt: r.prompt,
+        provider: r.provider,
+        model: r.model,
+        reply: r.reply,
+        tools: r.tools,
+        ok: r.ok,
+        shown: r.shown,
     }
 }
+
 /// The person names the session `engine` holds (shown in every history list), or with `None`
 /// takes the name away so it is named automatically again; saved at once.
 pub fn name_session(engine: &mut Engine, name: Option<&str>) {
@@ -232,6 +383,69 @@ mod tests {
     }
 
     #[test]
+    fn a_search_says_where_the_words_were_said_and_leaves_archived_sessions_out() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let (here, away) = (save(state.path(), project.path(), "Why is the lexer slow", 1_000), save(state.path(), project.path(), "The lexer again", 2_000));
+        mark_chats_in(state.path(), std::slice::from_ref(&away), &Mark::Archive(true)).unwrap();
+        let listed = search_page_in(state.path(), "lex", None, 10).chats;
+        assert_eq!(listed.iter().map(|c| &c.path).collect::<Vec<_>>(), [&here]);
+        let said = said_in_state(state.path(), &[here, PathBuf::from("/gone")], "lex slow");
+        assert_eq!(said.len(), 2);
+        assert_eq!(said[0].as_ref().map(|s| (s.text.as_str(), s.marks.len(), s.from_end)), Some(("\u{2026}is the lexer slow", 2, 1)));
+        assert_eq!(said[1], None);
+    }
+
+    #[test]
+    fn a_saved_session_is_read_renamed_and_deleted_without_an_engine() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let (key, other) = (save(state.path(), project.path(), "Port the gateway", 1_000), save(state.path(), project.path(), "Keep me", 2_000));
+        let read = saved_conversation(&key).unwrap();
+        assert_eq!((read.title.as_str(), read.turns.len()), ("Port the gateway", 1));
+        assert_eq!((read.turns[0].prompt.as_str(), read.turns[0].reply.as_str()), ("Port the gateway", "done"));
+        assert_eq!(read.project, PathBuf::from(project_key(project.path())));
+        assert!(read.context_tokens > 0);
+
+        rename_chat_in(state.path(), &key, "Gateway move").unwrap();
+        let chats = chat_page_in(state.path(), None, 10).chats;
+        assert_eq!(chats.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Keep me", "Gateway move"], "a rename moves nothing in the list");
+        assert!(rename_chat_in(state.path(), &key, "  ").is_err());
+        assert!(rename_chat_in(state.path(), Path::new("/nope.json"), "x").is_err());
+
+        assert_eq!(delete_chats_in(state.path(), &[key.clone(), PathBuf::from("/nope.json")]), Ok(1));
+        assert!(saved_conversation(&key).is_none());
+        assert_eq!(chat_page_in(state.path(), None, 10).chats[0].path, other);
+    }
+
+    #[test]
+    fn a_long_session_is_read_from_its_end_and_the_rest_after() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let mut sessions = Sessions::new();
+        for i in 0..9_u64 {
+            let mut turn = TurnRecord { prompt: format!("question {i}"), provider: ProviderId::Claude, model: "m".into(), reply: format!("answer {i}"), tools: vec![], ok: true, shown: Default::default() };
+            turn.shown.asked_ms = 100 + i;
+            sessions.record(turn);
+        }
+        let saved = SavedSession { project: project_key(project.path()), saved_ms: 2_000, sessions, current: None };
+        let key = save_session(state.path(), &new_session_file(state.path(), project.path(), 2_000), &saved, None).unwrap().key;
+        let whole = saved_conversation(&key).unwrap();
+
+        let read = newest_turns(&key, Reach { turns: 4, bytes: usize::MAX, back_to: None, before: 0 }).unwrap();
+        assert_eq!((read.logged, read.started_ms), (9, 100));
+        assert_eq!((read.conversation.title.as_str(), read.conversation.turns.as_slice()), ("question 0", &whole.turns[5..]));
+        let (older, tokens) = read.older.unwrap().read();
+        assert_eq!(older, whole.turns[..5]);
+        assert!(tokens + read.conversation.context_tokens <= whole.context_tokens);
+
+        let all = newest_turns(&key, Reach { turns: 40, bytes: usize::MAX, back_to: None, before: 0 }).unwrap();
+        assert!(all.older.is_none());
+        assert_eq!((all.logged, all.conversation), (9, whole));
+        assert!(newest_turns(Path::new("/nope.json"), Reach { turns: 4, bytes: 1, back_to: None, before: 0 }).is_none());
+    }
+
+    #[test]
     fn marks_pin_tag_and_archive_a_session_in_the_shared_store() {
         let state = kael_testkit::temp_folder::Dir::new();
         let project = kael_testkit::temp_folder::Dir::new();
@@ -251,5 +465,21 @@ mod tests {
         mark_chat_in(state.path(), &key, &Mark::Archive(false)).unwrap();
         mark_chat_in(state.path(), &key, &Mark::Untag("gateway".into())).unwrap();
         assert!(chat_page_in(state.path(), None, 10).chats[0].tags.is_empty());
+    }
+
+    #[test]
+    fn many_sessions_are_marked_in_one_go_and_a_deleted_one_is_passed_over() {
+        let state = kael_testkit::temp_folder::Dir::new();
+        let project = kael_testkit::temp_folder::Dir::new();
+        let mut keys: Vec<PathBuf> = (1..=3).map(|i| save(state.path(), project.path(), &format!("chat {i}"), i * 1_000)).collect();
+        mark_chat_in(state.path(), &keys[0], &Mark::Pin(true)).unwrap();
+        keys.push(PathBuf::from("/nope.json"));
+        mark_chats_in(state.path(), &keys, &Mark::Archive(true)).unwrap();
+        let shelved = archived_page_in(state.path(), 10).chats;
+        assert_eq!(shelved.len(), 3);
+        assert_eq!(shelved.iter().filter(|c| c.pinned).count(), 1, "another mark stays");
+        mark_chats_in(state.path(), &keys[1..], &Mark::Archive(false)).unwrap();
+        assert_eq!(chat_page_in(state.path(), None, 10).chats.len(), 2);
+        assert!(mark_chats_in(state.path(), &keys[3..], &Mark::Archive(true)).is_err());
     }
 }

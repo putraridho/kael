@@ -37,8 +37,9 @@ pub use kael_turn::infrastructure::desktop_engine::{
     build_desktop_engine, build_desktop_engine_asking, catalog_models, model_context_window, provider_readiness, DesktopEngine, ProviderReadiness,
 };
 pub use kael_turn::infrastructure::desktop_history::{
-    archived_page, chat_page, follow_session, mark_chat, name_session, saved_chat, saved_turns, search_page,
-    ChatPage, SavedChat, SavedTurn,
+    archived_page, chat_page, delete_chats, follow_session, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
+    said_in, saved_conversation, saved_turns, saved_turns_from, search_page, ChatPage, NewestTurns, OlderTurns, Reach, Said,
+    SavedChat, SavedConversation, SavedTurn, Sought,
 };
 
 /// Call first thing in `main`: started by an agent as the `ask_user` tool's server, the
@@ -70,9 +71,9 @@ pub mod prefs {
 /// and the turn running in it, with the step it is on.
 pub mod live {
     pub use kael_turn::infrastructure::inflight::{
-        begin_in, doing, end, marker_alive, process_alive, routed, running_elsewhere, Marker, DESKTOP, TERMINAL,
+        begin_in, doing, end, marker_alive, others as others_running, process_alive, routed, running_elsewhere, Marker, RunningTurn, DESKTOP, TERMINAL,
     };
-    pub use kael_turn::infrastructure::presence::{announce, leave, open_alive, open_elsewhere, others, Open};
+    pub use kael_turn::infrastructure::presence::{announce, leave, open_alive, open_elsewhere, others, Held, Open};
     pub use kael_turn::infrastructure::ask_files::{give, posted};
     pub use kael_turn::domain::open_ask::{AskId, AskKind, AskedQuestion, OpenAsk, RemoteAnswer};
 }

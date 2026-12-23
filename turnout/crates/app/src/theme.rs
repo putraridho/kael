@@ -2,22 +2,26 @@
 //! light, warm greys, amber only for "needs you", red for failures, green for added lines. No glow; the
 //! only things that loop are the slow marks of a running turn (see `crate::mark`).
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba};
 use turnout_core::domain::motion::Motion;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
-static STILL: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Only the window's own thread draws, so only that one asks.
+    static STILL: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Whether motion is reduced: what moves or fades changes at once instead.
 pub fn still() -> bool {
-    STILL.load(Ordering::Relaxed)
+    STILL.get()
 }
 
 /// Turns reduced motion on or off for everything drawn after this.
 pub fn set_still(on: bool) {
-    STILL.store(on, Ordering::Relaxed);
+    STILL.set(on);
 }
 
 /// Draws everything after this with the light palette, or the dark one.
@@ -99,11 +103,21 @@ impl Palette {
     pub fn muted() -> Rgba {
         pick(0x0092_8C81, 0x006F_695F)
     }
+    /// [`Self::muted`] for the small words of a row that may be `lit` with [`Self::hover`], which
+    /// leaves them too little contrast to read at that size.
+    pub fn muted_on(lit: bool) -> Rgba {
+        if lit { pick(0x00AA_A399, 0x005E_5850) } else { Self::muted() }
+    }
     pub fn faint() -> Rgba {
         pick(0x007A_746A, 0x008C_857A)
     }
     pub fn needs() -> Rgba {
         pick(0x00D9_A441, 0x00B0_7A12)
+    }
+    /// The needs-you colour for small words: on the light palette the other one is too pale to
+    /// read at that size.
+    pub fn needs_text() -> Rgba {
+        pick(0x00D9_A441, 0x0087_5A08)
     }
     /// The added colour washed into the well: an added line's background.
     pub fn added_wash() -> Rgba {
@@ -183,6 +197,10 @@ impl Palette {
         } else {
             hsla(213.0 / 360.0, 0.78, 0.54, 0.34)
         }
+    }
+    /// Laid over the window behind what has it all to itself for a moment.
+    pub fn dim() -> Hsla {
+        hsla(0.0, 0.0, 0.0, if light() { 0.08 } else { 0.22 })
     }
     /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
     /// on the dark palette, where a light one would not show.
@@ -335,6 +353,10 @@ impl Type {
     pub fn body(self) -> Pixels {
         self.scale(13.0)
     }
+    /// The words typed in a field that stands by itself.
+    pub fn lead(self) -> Pixels {
+        self.scale(15.0)
+    }
     /// Small text: labels, meta.
     pub fn small(self) -> Pixels {
         self.scale(12.0)
@@ -377,6 +399,21 @@ mod tests {
             let most = (brightness(lit(from, to, 1.0)) - brightness(from)).abs();
             assert!(most < 0.1 && most > 0.05, "{most}");
         }
+    }
+
+    #[test]
+    fn small_words_can_be_read_on_a_menu_and_on_its_lit_row() {
+        let contrast = |a: Rgba, b: Rgba| {
+            let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
+            a.max(b) / a.min(b)
+        };
+        for light in [false, true] {
+            set_light(light);
+            let least = contrast(Palette::muted_on(false), Palette::surface())
+                .min(contrast(Palette::muted_on(true), Palette::hover()));
+            assert!(least >= 4.5, "{least}");
+        }
+        set_light(false);
     }
 
     #[test]

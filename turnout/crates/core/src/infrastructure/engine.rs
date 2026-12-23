@@ -2,14 +2,18 @@
 //! session store as the terminal. Commands arrive on a channel. Stop and the answers to a
 //! turn's waits are handled the moment they arrive; the commands that need the engine wait
 //! their turn in a queue of their own, so one held up by a running turn holds up nothing else.
+//!
+//! Each chat of the window has a host of its own, with its own engine: a turn in one never
+//! waits for another's, and what one says can't reach another.
 
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
 pub use kael_embed::serve_question_tool_if_asked;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kael_embed as engine;
 use tokio::runtime::Handle;
@@ -48,10 +52,11 @@ pub fn provider_name(id: &str) -> String {
     .to_owned()
 }
 
-/// The engine, behind a channel.
-#[derive(Clone)]
+/// One chat's engine, behind a channel. Dropped, its running turn is stopped and the engine
+/// goes, with the processes it started.
 pub struct EngineHost {
     commands: UnboundedSender<Command>,
+    asked: Shared<Option<Asked>>,
 }
 
 impl EnginePort for EngineHost {
@@ -61,20 +66,30 @@ impl EnginePort for EngineHost {
     }
 }
 
+impl Drop for EngineHost {
+    fn drop(&mut self) {
+        // Here and not on the runtime, which may be ending too.
+        if let Some(asked) = lock(&self.asked).as_ref() {
+            asked.cancel.cancel();
+        }
+    }
+}
+
 impl EngineHost {
-    /// Starts the host on `runtime`. `questions` lets the AI ask the person things.
-    pub fn start(runtime: &Handle, questions: bool) -> (Self, UnboundedReceiver<Update>) {
+    /// Starts the host on `runtime`. `questions` lets the AI ask the person things; `choices` is
+    /// the window's one, for all its chats.
+    pub fn start(
+        runtime: &Handle,
+        questions: bool,
+        choices: &Choices,
+    ) -> (Self, UnboundedReceiver<Update>) {
         let (commands, inbox) = unbounded_channel();
         let (updates, outbox) = unbounded_channel();
-        let host = Host::new(updates, questions);
-        runtime.spawn(watch_elsewhere(
-            host.engine.clone(),
-            host.updates.clone(),
-            host.waits.clone(),
-            host.kept.clone(),
-        ));
+        let host = Host::new(updates, questions, choices.0.clone());
+        let asked = host.asked.clone();
+        runtime.spawn(host.clone().watch());
         runtime.spawn(host.run(inbox));
-        (Self { commands }, outbox)
+        (Self { commands, asked }, outbox)
     }
 }
 
@@ -101,10 +116,33 @@ type Shared<T> = Arc<StdMutex<T>>;
 /// The engine, once a folder is open. A running turn holds it.
 type Slot = Arc<Mutex<Option<engine::Engine>>>;
 
-/// A command that needs the engine, with the switch that stops the turn it starts.
+/// A turn asked for: the switch that stops it, and whether anything was heard of it yet. A
+/// turn stopped before the engine took it up (the engine still starting, say) ends at once,
+/// and is not run when its place in the queue comes.
+#[derive(Clone)]
+struct Asked {
+    cancel: engine::Cancel,
+    begun: Arc<AtomicBool>,
+}
+
+impl Asked {
+    fn new() -> Self {
+        Self {
+            cancel: engine::Cancel::new(),
+            begun: Arc::default(),
+        }
+    }
+
+    /// Takes the turn up; false when someone did already.
+    fn begin(&self) -> bool {
+        !self.begun.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// A command that needs the engine, with what stops the turn it starts.
 struct Job {
     command: Command,
-    cancel: engine::Cancel,
+    asked: Asked,
 }
 
 #[derive(Clone)]
@@ -112,21 +150,41 @@ struct Host {
     engine: Slot,
     updates: UnboundedSender<Update>,
     waits: Shared<Waits>,
-    /// The switch of the turn asked for last, running or still queued.
-    cancel: Shared<Option<engine::Cancel>>,
+    /// The turn asked for last, running or still queued.
+    asked: Shared<Option<Asked>>,
     questions: bool,
     /// A `/compact` summary, sent ahead of the next message.
     carry: Shared<Option<String>>,
+    /// Whether the chat is on screen, and the ring that says it changed: one behind it is
+    /// looked after less often.
+    shown: Arc<AtomicBool>,
+    look: Arc<tokio::sync::Notify>,
+    /// When the last turn ended.
+    ended_ms: Arc<AtomicU64>,
+    /// Says to other programs that the chat's session is open here.
+    held: Shared<Option<engine::live::Held>>,
+    /// The chat was archived or deleted: nothing more runs in it.
+    gone: Arc<AtomicBool>,
     kept: Shared<Kept>,
 }
 
-/// The kept choices, as last read or written here. Held while they're written, so that the look
-/// for the terminal's changes never reads them half written.
+/// The mode, model, effort and helpers kept for the next session, as last read or written here.
+/// The engines of all the window's chats share one, so that a choice made in one chat is news to
+/// none of the others.
+#[derive(Clone, Default)]
+pub struct Choices(Shared<Kept>);
+
+/// Held while the choices are written, so that the look for the terminal's changes never reads
+/// them half written.
 #[derive(Default)]
 struct Kept {
     steer: Option<Steer>,
-    /// How many times the window's own were written.
+    /// Whether that was written by this window.
+    from_window: bool,
+    /// The window's own choice written last, as it counts them.
     keeps: u64,
+    /// How many times something else changed them.
+    changes: u64,
 }
 
 /// Whether `command` starts a turn, which Stop must be able to stop.
@@ -138,33 +196,67 @@ fn starts_a_turn(command: &Command) -> bool {
 }
 
 impl Host {
-    fn new(updates: UnboundedSender<Update>, questions: bool) -> Self {
+    fn new(updates: UnboundedSender<Update>, questions: bool, kept: Shared<Kept>) -> Self {
         Self {
             engine: Arc::new(Mutex::new(None)),
             updates,
             waits: Arc::default(),
-            cancel: Arc::default(),
+            asked: Arc::default(),
             questions,
             carry: Arc::default(),
-            kept: Arc::default(),
+            shown: Arc::new(AtomicBool::new(true)),
+            look: Arc::default(),
+            ended_ms: Arc::default(),
+            held: Arc::default(),
+            gone: Arc::default(),
+            kept,
         }
     }
 
     /// Handles Stop, the answers to waits and Keep at once, none of which needs the engine,
     /// and hands every other command, in order, to the engine's queue.
+    ///
+    /// Opening waits until the chat has been looked at for a moment, or something needs its
+    /// engine: starting one asks every provider's CLI, and a person going down the list looks
+    /// at many chats they ask nothing of.
     async fn run(self, mut inbox: UnboundedReceiver<Command>) {
         let (jobs, queue) = unbounded_channel();
         tokio::spawn(self.clone().work(queue));
-        while let Some(command) = inbox.recv().await {
+        let mut opening: Option<Job> = None;
+        loop {
+            let settled = opening.is_some() && self.shown.load(Ordering::Relaxed);
+            let command = tokio::select! {
+                command = inbox.recv() => command,
+                () = tokio::time::sleep(SETTLED), if settled => {
+                    if let Some(job) = opening.take() {
+                        let _ = jobs.send(job);
+                    }
+                    continue;
+                }
+            };
+            let Some(command) = command else { break };
             match command {
-                Command::Keep(steer) => {
+                Command::Shown(shown) => {
+                    if self.shown.swap(shown, Ordering::Relaxed) != shown {
+                        self.look.notify_one();
+                    }
+                }
+                Command::Forget { key } => {
+                    opening = None;
+                    self.forget(key);
+                }
+                Command::Keep { steer, keeps } => {
                     if let Some(state) = engine::state_dir() {
-                        keep_steer(&self.kept, &state, &steer);
+                        keep_steer(&self.kept, &state, &steer, keeps);
                     }
                 }
                 Command::Stop => {
-                    if let Some(cancel) = lock(&self.cancel).as_ref() {
-                        cancel.cancel();
+                    let asked = lock(&self.asked).clone();
+                    if let Some(asked) = asked {
+                        asked.cancel.cancel();
+                        if asked.begin() {
+                            self.tell(Update::Turn(TurnEvent::Ended(TurnEnd::Stopped)));
+                        }
                     }
                 }
                 Command::Approve { id, answer } => {
@@ -186,24 +278,77 @@ impl Host {
                     }
                 }
                 command => {
-                    let cancel = engine::Cancel::new();
+                    let asked = Asked::new();
                     if starts_a_turn(&command) {
-                        *lock(&self.cancel) = Some(cancel.clone());
+                        *lock(&self.asked) = Some(asked.clone());
                     }
-                    let _ = jobs.send(Job { command, cancel });
+                    let opens = matches!(command, Command::Open { .. });
+                    let job = Job { command, asked };
+                    if opens {
+                        opening = Some(job);
+                        continue;
+                    }
+                    if let Some(first) = opening.take() {
+                        let _ = jobs.send(first);
+                    }
+                    let _ = jobs.send(job);
                 }
             }
+        }
+        // The window let the chat go: end what runs in it, and have the watcher end too.
+        if let Some(asked) = lock(&self.asked).as_ref() {
+            asked.cancel.cancel();
+        }
+        self.look.notify_one();
+    }
+
+    /// The chat's session, saved under `key`, was archived or deleted: stops its turn and lets
+    /// the engine go. A turn that was running saves as it ends, which would bring a deleted
+    /// session back, so it is deleted again then.
+    fn forget(&self, key: Option<String>) {
+        self.gone.store(true, Ordering::Release);
+        if let Some(asked) = lock(&self.asked).as_ref() {
+            asked.cancel.cancel();
+        }
+        let slot = self.engine.clone();
+        tokio::spawn(async move {
+            let deleted = key
+                .map(PathBuf::from)
+                .filter(|key| engine::saved_chat(key).is_none());
+            *slot.lock().await = None;
+            if let Some(key) = deleted.filter(|key| engine::saved_chat(key).is_some()) {
+                let _ = engine::delete_chats(&[key]);
+            }
+        });
+    }
+
+    /// Says to other programs which session is open here: the chat on screen's, and one whose
+    /// turn runs behind it. One only kept ready isn't open to the person.
+    fn hold(&self, session: Option<&Path>) {
+        let mut held = lock(&self.held);
+        if held.is_none() {
+            *held = engine::state_dir()
+                .map(|state| engine::live::Held::new(&state, engine::live::DESKTOP));
+        }
+        if let Some(held) = held.as_mut() {
+            held.hold(session, now_ms());
         }
     }
 
     /// The engine's queue: each command takes the engine in the order it came, waiting
     /// while a turn holds it. A turn keeps the engine until it ends, in a task of its own.
     async fn work(self, mut queue: UnboundedReceiver<Job>) {
-        while let Some(Job { command, cancel }) = queue.recv().await {
+        while let Some(Job { command, asked }) = queue.recv().await {
             let mut guard = self.engine.clone().lock_owned().await;
+            if self.gone.load(Ordering::Acquire)
+                || (starts_a_turn(&command) && !asked.begin())
+            {
+                continue;
+            }
+            let cancel = asked.cancel;
             match command {
-                Command::Open { folder, resume } => {
-                    self.open(&mut guard, folder, resume).await;
+                Command::Open { folder, resume, shown } => {
+                    self.open(&mut guard, folder, resume, shown).await;
                 }
                 Command::Send {
                     text,
@@ -220,11 +365,16 @@ impl Host {
                 Command::Undo => self.undo(guard.as_mut()),
                 Command::Rename(name) => {
                     if let Some(eng) = guard.as_mut() {
+                        // Turns the terminal saved since come first, or this save would split
+                        // the session in two.
+                        self.catch_up(eng, Place::Terminal);
                         engine::name_session(eng, Some(&name));
                     }
                 }
                 // Handled in `run`, without the engine.
-                Command::Keep(_)
+                Command::Keep { .. }
+                | Command::Shown(_)
+                | Command::Forget { .. }
                 | Command::Stop
                 | Command::Approve { .. }
                 | Command::Answer { .. } => {}
@@ -241,46 +391,48 @@ impl Host {
         slot: &mut Option<engine::Engine>,
         folder: String,
         resume: Option<String>,
+        shown: usize,
     ) {
         let dir = PathBuf::from(&folder);
-        let built = engine::build_desktop_engine_asking(
-            dir.clone(),
-            engine::Mode::Edit,
-            false,
-            engine::Pin::Auto,
-            true,
-            self.questions,
-        )
-        .await;
+        let built = {
+            // One at a time: the first asks the providers' CLIs, the ones after it use what
+            // it heard.
+            let _alone = STARTING.lock().await;
+            engine::build_desktop_engine_asking(
+                dir.clone(),
+                engine::Mode::Edit,
+                false,
+                engine::Pin::Auto,
+                true,
+                self.questions,
+            )
+            .await
+        };
         let mut eng = built.engine;
         if let Some(key) = &resume {
             let path = Path::new(key);
             let resumed = if dir.is_dir() {
-                eng.resume_from(path).map(|_| ())
+                eng.resume_from(path)
             } else {
-                eng.resume_moved(path).map(|_| ())
+                eng.resume_moved(path)
             };
             if let Err(error) = resumed {
                 self.tell(Update::Problem(format!(
-                    "Couldn't open that session: {error}"
+                    "Couldn't go on with this chat: {error}. Your next message starts a new one."
                 )));
             }
         }
-        let title = resume
-            .as_deref()
-            .and_then(|k| engine::saved_chat(Path::new(k)))
-            .map_or_else(|| "New session".to_owned(), |c| c.title);
-        let saved: Vec<engine::SavedTurn> = engine::saved_turns(&eng)
-            .into_iter()
-            .filter(|t| !t.note)
-            .collect();
-        let context = estimated_context(&eng, saved.last());
-        let turns = one_per_ask(saved.into_iter().map(saved_turn).collect());
-        self.tell(Update::Opened {
-            key: resume,
-            title,
-            folder,
-            turns,
+        self.tell(Update::Providers(providers(&eng)));
+        self.await_a_model(&mut eng).await;
+        let newest = eng.sessions.turns().saturating_sub(shown);
+        let mut last = engine::saved_turns_from(&eng, eng.sessions.turns().saturating_sub(8));
+        last.retain(|t| !t.note);
+        let context = context_window(last.last(), eng.sessions.context_tokens_estimate());
+        self.tell(Update::Ready {
+            came: match newest {
+                0 => Vec::new(),
+                _ => shown_turns(engine::saved_turns_from(&eng, shown)),
+            },
             context,
         });
         self.tell(Update::Providers(providers(&eng)));
@@ -292,6 +444,21 @@ impl Host {
                 .collect(),
         ));
         *slot = Some(eng);
+    }
+
+    /// A provider whose CLI was too slow for the first round of asking is asked again behind
+    /// it, with more time. While none can answer yet, the chat isn't ready: a message sent now
+    /// waits for the first that can rather than fail.
+    async fn await_a_model(&self, eng: &mut engine::Engine) {
+        eng.runtime.retry_slow_probes(|_| {});
+        while !providers(eng).iter().any(|p| p.ready)
+            && eng.runtime.still_asking()
+            && !self.updates.is_closed()
+            && !self.gone.load(Ordering::Acquire)
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            eng.runtime.absorb_late();
+        }
     }
 
     /// `/compact`: a read-only turn summarises the session; when a summary comes back, the
@@ -314,7 +481,7 @@ impl Host {
                 updates: updates.clone(),
                 waits,
                 answering: false,
-                steps: None,
+                running: None,
             };
             let report = {
                 let context = eng.summary_context();
@@ -327,7 +494,7 @@ impl Host {
             let summary = report.text.trim();
             if report.status != engine::TurnStatus::Answered || summary.is_empty() {
                 let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
-                    "No summary came back, so the session is as it was.".into(),
+                    "No summary came back, so the chat is as it was.".into(),
                 ))));
                 return;
             }
@@ -406,6 +573,7 @@ impl Host {
         steer: Steer,
         cancel: engine::Cancel,
     ) {
+        let host = self.clone();
         let updates = self.updates.clone();
         let waits = self.waits.clone();
         let carry = self.carry.clone();
@@ -417,6 +585,7 @@ impl Host {
                 return;
             };
             apply_steer(eng, &steer);
+            eng.runtime.absorb_late();
             // Watch the planner's workers while the turn runs.
             let watching = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let team = eng.state_dir().map(Path::to_path_buf).map(|state| {
@@ -451,20 +620,18 @@ impl Host {
                     }
                 });
             }
-            if let Some(turns) = engine::follow_session(eng) {
-                followed(&updates, turns, Place::Terminal);
-            }
-            let state = eng.state_dir().map(Path::to_path_buf);
-            if let Some(state) = &state {
-                engine::live::begin_in(
+            host.catch_up(eng, Place::Terminal);
+            host.hold(eng.session_path());
+            let running = eng.state_dir().map(|state| {
+                engine::live::RunningTurn::begin(
                     state,
                     eng.dir(),
                     eng.session_path(),
                     engine::live::DESKTOP,
                     &text,
                     now_ms(),
-                );
-            }
+                )
+            });
             eng.read_prompt_route(&text);
             let images: Vec<PathBuf> = attachments
                 .iter()
@@ -481,13 +648,14 @@ impl Host {
                 updates: updates.clone(),
                 waits,
                 answering: false,
-                steps: state.clone(),
+                running,
             };
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
-            if let Some(state) = &state {
-                engine::live::end(state);
-                engine::live::announce(state, engine::live::DESKTOP, eng.session_path(), now_ms());
+            if let Some(running) = ui.running.take() {
+                running.end();
             }
+            host.ended_ms.store(now_ms(), Ordering::Relaxed);
+            host.hold(eng.session_path());
             if let Some(usage) = &report.usage {
                 if let (Some(used), Some(window)) = (usage.context_tokens, usage.window_tokens) {
                     let _ = updates.send(Update::Turn(TurnEvent::Context {
@@ -536,7 +704,11 @@ impl Host {
                     if n == 1 { "" } else { "s" }
                 )
             }
-            Err(error) => format!("Nothing was undone: {error}"),
+            Err(error) => {
+                let why = error.to_string();
+                let why = why.strip_prefix("not undone: ").unwrap_or(&why);
+                format!("No files were put back: {why}.")
+            }
         };
         self.tell(Update::Undone(line));
         self.tell(Update::Undoable(eng.last_changes().is_some()));
@@ -644,14 +816,33 @@ fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
     }
 }
 
-/// How often Turnout looks at the session in the other program.
-const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often Turnout looks at the session in the other program, while the chat is on screen or
+/// a turn runs there.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Keeps `steer`, the window's own choice, for the next session. What was written is noted, not
-/// what is there after: that may already be the terminal's, which the window must hear of.
-fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer) {
+/// How often it looks for a chat behind the one on screen. Opening the chat looks at once.
+const LOOK_BEHIND: Duration = Duration::from_secs(10);
+
+/// How long a chat behind counts as open here after its turn ended.
+const HELD_AFTER_MS: u64 = 5_000;
+
+/// How long a chat is on screen before its engine starts by itself.
+const SETTLED: Duration = Duration::from_millis(300);
+
+/// Held while an engine starts.
+static STARTING: Mutex<()> = Mutex::const_new(());
+
+/// Keeps `steer`, the window's own choice, for the next session: the `keeps`th it made, in
+/// whichever chat. One that comes after a later one of another chat is out of date already.
+/// What was written is noted, not what is there after: that may already be the terminal's, which
+/// the window must hear of.
+fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer, keeps: u64) {
     let mut kept = lock(kept);
-    kept.keeps += 1;
+    if keeps <= kept.keeps {
+        return;
+    }
+    kept.keeps = keeps;
+    kept.from_window = true;
     kept.steer = Some(if prefs::keep(state, steer) {
         prefs::as_kept(steer)
     } else {
@@ -660,82 +851,108 @@ fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer) {
     });
 }
 
-/// The kept choices, when something other than this window changed them since the last look (or
-/// on the first one).
-fn steer_changed(kept: &Shared<Kept>, state: &Path) -> Option<Update> {
+/// The kept choices, when something other than this window changed them and the chat that asks
+/// hasn't said so yet (or on the first look of all): `told` is the last change it knows of.
+fn steer_changed(kept: &Shared<Kept>, state: &Path, told: &mut u64) -> Option<Update> {
     let mut kept = lock(kept);
     let steer = prefs::load(state);
-    if kept.steer.as_ref() == Some(&steer) {
-        return None;
+    if kept.steer.as_ref() != Some(&steer) {
+        kept.steer = Some(steer.clone());
+        kept.from_window = false;
+        kept.changes += 1;
     }
-    kept.steer = Some(steer.clone());
-    Some(Update::Steer {
+    let news = std::mem::replace(told, kept.changes) != kept.changes;
+    (news && !kept.from_window).then_some(Update::Steer {
         steer,
         keeps: kept.keeps,
     })
 }
 
-/// While no turn runs here: says which session this window holds, takes in the turns the
-/// terminal saved into it, and tells the window where else it is open and what runs there.
-async fn watch_elsewhere(
-    slot: Slot,
-    updates: UnboundedSender<Update>,
-    waits: Shared<Waits>,
-    kept: Shared<Kept>,
-) {
-    let mut last: Option<Elsewhere> = None;
-    let mut relayed = Relayed::default();
-    loop {
-        if let Some(state) = engine::state_dir() {
-            if let Some(update) = steer_changed(&kept, &state) {
-                let _ = updates.send(update);
-            }
-        }
-        tokio::time::sleep(LOOK_EVERY).await;
-        if updates.is_closed() {
+impl Host {
+    /// Takes in the turns another program saved into the session, and the name it was given
+    /// there.
+    fn catch_up(&self, eng: &mut engine::Engine, place: Place) {
+        let Some(turns) = engine::follow_session(eng) else {
             return;
+        };
+        followed(&self.updates, turns, place);
+        if let Some(title) = eng.sessions.title() {
+            self.tell(Update::Titled(title));
         }
-        let Ok(mut guard) = slot.try_lock() else {
-            continue;
-        };
-        let Some(eng) = guard.as_mut() else { continue };
-        let (Some(state), Some(key)) = (
-            eng.state_dir().map(Path::to_path_buf),
-            eng.session_path().map(Path::to_path_buf),
-        ) else {
-            continue;
-        };
-        engine::live::announce(&state, engine::live::DESKTOP, Some(&key), now_ms());
-        let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
-        let running = engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
-        let came = engine::follow_session(eng);
-        drop(guard);
-        let asking = running.as_ref().map(|m| Asking {
-            pid: m.pid,
-            since_ms: m.started_ms,
-            place: place_of(&m.surface),
-        });
-        relayed.look(&state, asking, &waits, &updates);
-        let now = Elsewhere {
-            open_in: holders.first().map(|o| place_of(&o.surface)),
-            turn: running.map(|m| RunningThere {
+    }
+
+    /// While no turn runs here: says that this window has the session open, takes in the turns
+    /// the terminal saved into it, and tells the window where else it is open and what runs
+    /// there.
+    async fn watch(self) {
+        let mut last: Option<Elsewhere> = None;
+        let mut relayed = Relayed::default();
+        let mut told = 0;
+        loop {
+            let shown = self.shown.load(Ordering::Relaxed);
+            if let Some(state) = engine::state_dir().filter(|_| shown) {
+                if let Some(update) = steer_changed(&self.kept, &state, &mut told) {
+                    self.tell(update);
+                }
+            }
+            let near = shown || last.as_ref().is_some_and(|there| there.turn.is_some());
+            let wait = if near { LOOK_EVERY } else { LOOK_BEHIND };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.look.notified() => {}
+            }
+            if self.updates.is_closed() {
+                return;
+            }
+            let shown = self.shown.load(Ordering::Relaxed);
+            let Ok(mut guard) = self.engine.try_lock() else {
+                continue;
+            };
+            let Some(eng) = guard.as_mut() else { continue };
+            if eng.runtime.absorb_late() {
+                self.tell(Update::Providers(providers(eng)));
+            }
+            let (Some(state), Some(key)) = (
+                eng.state_dir().map(Path::to_path_buf),
+                eng.session_path().map(Path::to_path_buf),
+            ) else {
+                continue;
+            };
+            // A turn that just ended here is still news there, where it says who typed it.
+            let ended = self.ended_ms.load(Ordering::Relaxed);
+            let open = shown || now_ms().saturating_sub(ended) < HELD_AFTER_MS;
+            self.hold(open.then_some(key.as_path()));
+            let holders = engine::live::open_elsewhere(&state, &key, &engine::live::open_alive);
+            let running =
+                engine::live::running_elsewhere(&state, &key, &engine::live::marker_alive);
+            let open_in = holders.first().map(|o| place_of(&o.surface));
+            let there = running.as_ref().map(|m| place_of(&m.surface));
+            self.catch_up(eng, there.or(open_in).unwrap_or(Place::Terminal));
+            drop(guard);
+            let asking = running.as_ref().map(|m| Asking {
+                pid: m.pid,
+                since_ms: m.started_ms,
                 place: place_of(&m.surface),
-                prompt: shown_prompt(m.prompt),
-                doing: m.doing,
-                started_ms: m.started_ms,
-                by: if m.by.is_empty() {
-                    String::new()
-                } else {
-                    provider_name(&m.by)
-                },
-            }),
-        };
-        if let Some(turns) = came {
-            followed(&updates, turns, now.place().unwrap_or(Place::Terminal));
-        }
-        if last.as_ref() != Some(&now) {
-            let _ = updates.send(Update::Elsewhere(now.clone()));
-            last = Some(now);
+            });
+            relayed.look(&state, asking, &self.waits, &self.updates);
+            let now = Elsewhere {
+                open_in,
+                turn: running.map(|m| RunningThere {
+                    place: place_of(&m.surface),
+                    prompt: shown_prompt(m.prompt),
+                    doing: m.doing,
+                    started_ms: m.started_ms,
+                    by: if m.by.is_empty() {
+                        String::new()
+                    } else {
+                        provider_name(&m.by)
+                    },
+                }),
+            };
+            if last.as_ref() != Some(&now) {
+                self.tell(Update::Elsewhere(now.clone()));
+                last = Some(now);
+            }
         }
     }
 }
@@ -920,13 +1137,7 @@ fn relay(
 
 /// Tells the window about turns another program saved into the session.
 fn followed(updates: &UnboundedSender<Update>, turns: Vec<engine::SavedTurn>, place: Place) {
-    let turns = one_per_ask(
-        turns
-            .into_iter()
-            .filter(|t| !t.note)
-            .map(saved_turn)
-            .collect(),
-    );
+    let turns = shown_turns(turns);
     if !turns.is_empty() {
         let _ = updates.send(Update::Followed { turns, place });
     }
@@ -1094,13 +1305,20 @@ fn percent(share: f64) -> u8 {
 }
 
 /// How full the context of a reopened session is, before any turn here reports it: the
-/// engine's estimate of the saved conversation, against the window of the model `last` ran
-/// on. `None` with no saved turn or a model the catalog doesn't know.
-fn estimated_context(eng: &engine::Engine, last: Option<&engine::SavedTurn>) -> Option<(u64, u64)> {
+/// engine's `estimate` of the saved conversation in tokens, against the window of the model
+/// `last` ran on. `None` with no saved turn or a model the catalog doesn't know.
+pub(crate) fn context_window(
+    last: Option<&engine::SavedTurn>,
+    estimate: usize,
+) -> Option<(u64, u64)> {
     let last = last?;
     let window = engine::model_context_window(last.provider, &last.model)?;
-    let used = u64::try_from(eng.sessions.context_tokens_estimate()).unwrap_or(u64::MAX);
-    Some((used, window))
+    Some((u64::try_from(estimate).unwrap_or(u64::MAX), window))
+}
+
+/// The turns a session saved, as the window shows them.
+pub(crate) fn shown_turns(saved: Vec<engine::SavedTurn>) -> Vec<Turn> {
+    one_per_ask(saved.into_iter().filter(|t| !t.note).map(saved_turn).collect())
 }
 
 /// A turn the session saved, as the window shows it: each step named by its tool summary, as
@@ -1110,12 +1328,17 @@ fn estimated_context(eng: &engine::Engine, last: Option<&engine::SavedTurn>) -> 
 /// When and how long, and the tokens and context, are unknown for turns saved before the
 /// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
-    let steps = t
+    let mut steps: Vec<Step> = t
         .tools
         .iter()
         .enumerate()
         .map(|(i, summary)| saved_step(summary, t.shown.steps.get(i)))
         .collect();
+    // The step a stopped turn was on never came back: it was stopped with it.
+    let on = t.tools.len().checked_sub(1).filter(|_| t.stopped);
+    if let Some(at) = on.filter(|i| t.shown.steps.get(*i).is_some_and(|s| s.ok.is_none())) {
+        steps[at].state = StepState::Stopped;
+    }
     let reason = (!t.stopped && !t.ok)
         .then(|| no_answer_reason(&t.reply))
         .flatten();
@@ -1280,8 +1503,8 @@ struct TurnoutUi {
     waits: Shared<Waits>,
     /// Whether answer text has started (the whole text arrives again at the end).
     answering: bool,
-    /// The state folder, where each step is noted for a terminal with the session open.
-    steps: Option<PathBuf>,
+    /// The turn's marker, where each step is noted for a terminal with the session open.
+    running: Option<engine::live::RunningTurn>,
 }
 
 impl TurnoutUi {
@@ -1338,8 +1561,8 @@ impl engine::Ui for TurnoutUi {
     }
 
     fn route_facts(&mut self, facts: &engine::RouteFacts) {
-        if let Some(state) = &self.steps {
-            engine::live::routed(state, &facts.provider);
+        if let Some(running) = &mut self.running {
+            running.routed(&facts.provider);
         }
         self.turn(TurnEvent::Routed(Route {
             provider: provider_name(&facts.provider),
@@ -1352,8 +1575,8 @@ impl engine::Ui for TurnoutUi {
     fn event(&mut self, e: &engine::Event) {
         match e {
             engine::Event::Tool(summary) => {
-                if let Some(state) = &self.steps {
-                    engine::live::doing(state, summary);
+                if let Some(running) = &mut self.running {
+                    running.doing(summary);
                 }
                 self.turn(TurnEvent::StepStarted(summary.clone()));
             }
@@ -1664,7 +1887,7 @@ mod tests {
             updates,
             waits: waits.clone(),
             answering: false,
-            steps: None,
+            running: None,
         };
         let reply = tokio::spawn(ui.elicit(&copies_form()));
         let wrong = vec![
@@ -1710,7 +1933,7 @@ mod tests {
             updates,
             waits: Arc::default(),
             answering: false,
-            steps: None,
+            running: None,
         };
         let mut req = copies_form();
         req.kind =
@@ -1749,7 +1972,7 @@ mod tests {
             updates,
             waits: Arc::default(),
             answering: false,
-            steps: None,
+            running: None,
         };
         let req = copies_form();
         let _pending = ui.elicit(&req);
@@ -2001,6 +2224,22 @@ mod tests {
     }
 
     #[test]
+    fn the_step_a_stopped_turn_was_on_reopens_as_stopped() {
+        let step = |ok| engine::ShownStep {
+            ok,
+            ..engine::ShownStep::default()
+        };
+        let states = |last: Option<bool>, stopped: bool| {
+            let steps = vec![step(None), step(last)];
+            let turn = saved_turn(saved(&["Read a.rs", "Bash sleep 9"], steps, !stopped, stopped));
+            turn.steps.iter().map(|s| s.state).collect::<Vec<_>>()
+        };
+        assert_eq!(states(None, true), [StepState::Done, StepState::Stopped]);
+        assert_eq!(states(Some(true), true), [StepState::Done; 2], "it was over by then");
+        assert_eq!(states(None, false), [StepState::Done; 2], "the provider didn't say");
+    }
+
+    #[test]
     fn a_stopped_turn_reopens_as_stopped_not_failed() {
         let turn = saved_turn(saved(&[], vec![], false, true));
         assert_eq!(turn.end, Some(TurnEnd::Stopped));
@@ -2026,12 +2265,12 @@ mod tests {
 
     #[tokio::test]
     async fn stop_and_answers_get_through_while_a_turn_holds_the_engine() {
-        let (updates, _seen) = unbounded_channel();
-        let host = Host::new(updates, false);
-        let (slot, waits, cancel) = (
+        let (updates, mut seen) = unbounded_channel();
+        let host = Host::new(updates, false, Arc::default());
+        let (slot, waits, asked) = (
             host.engine.clone(),
             host.waits.clone(),
-            host.cancel.clone(),
+            host.asked.clone(),
         );
         // A running turn holds the engine.
         let turn = slot.lock().await;
@@ -2069,13 +2308,22 @@ mod tests {
             Ok(Ok(answers)) if matches!(answers.as_slice(), [engine::QuestionAnswer::Declined])
         ));
 
-        // A turn asked for while the engine is busy waits in the queue, and Stop still
-        // reaches it.
+        // A turn asked for while the engine is busy waits in the queue. Stop ends it there,
+        // and it doesn't run when its place comes.
         let _ = commands.send(Command::Compact);
         let _ = commands.send(Command::Stop);
-        let stopped = || lock(&cancel).as_ref().is_some_and(engine::Cancel::is_cancelled);
+        let stopped = || lock(&asked).as_ref().is_some_and(|a| a.cancel.is_cancelled());
         assert!(eventually(stopped).await);
+        let ended = |seen: &mut UnboundedReceiver<Update>| {
+            std::iter::from_fn(|| seen.try_recv().ok())
+                .filter(|u| matches!(u, Update::Turn(TurnEvent::Ended(TurnEnd::Stopped))))
+                .count()
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(ended(&mut seen), 1, "it ends at once");
         drop(turn);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(ended(&mut seen), 0, "and only once");
     }
 
     #[test]
@@ -2182,8 +2430,9 @@ mod tests {
     fn the_windows_own_choices_dont_come_back_as_the_terminals() {
         let state = kept_dir("kept");
         let kept: Shared<Kept> = Arc::default();
+        let told = &mut 0;
         assert!(
-            steer_changed(&kept, &state).is_some(),
+            steer_changed(&kept, &state, told).is_some(),
             "the first look says what is kept"
         );
         let mut steer = prefs::load(&state);
@@ -2193,18 +2442,48 @@ mod tests {
             provider: "nanogpt".into(),
             model: "Some-Model-In-Capitals".into(),
         };
-        keep_steer(&kept, &state, &steer);
-        assert_eq!(steer_changed(&kept, &state), None, "kept here");
+        keep_steer(&kept, &state, &steer, 1);
+        assert_eq!(steer_changed(&kept, &state, told), None, "kept here");
         steer.mode = Mode::Edit;
         prefs::keep(&state, &steer);
         assert_eq!(
-            steer_changed(&kept, &state),
+            steer_changed(&kept, &state, told),
             Some(Update::Steer {
                 steer: prefs::as_kept(&steer),
                 keeps: 1
             }),
             "changed in the terminal"
         );
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_choice_made_in_one_chat_is_no_news_to_the_others() {
+        let state = kept_dir("chats");
+        let kept: Shared<Kept> = Arc::default();
+        let (one, two) = (&mut 0, &mut 0);
+        assert!(steer_changed(&kept, &state, one).is_some(), "the first look");
+        let mut steer = prefs::load(&state);
+        steer.mode = Mode::Plan;
+        keep_steer(&kept, &state, &steer, 1);
+        // The one that starts just now never hears of what was there before.
+        assert_eq!(steer_changed(&kept, &state, two), None);
+        // Another chat's engine is slower to keep an earlier choice: the later one stays.
+        let mut later = steer.clone();
+        later.mode = Mode::Edit;
+        keep_steer(&kept, &state, &later, 3);
+        keep_steer(&kept, &state, &steer, 2);
+        assert_eq!(prefs::load(&state).mode, Mode::Edit);
+        // What the terminal changes is news to each, once.
+        later.mode = Mode::Auto;
+        prefs::keep(&state, &later);
+        let news = Some(Update::Steer {
+            steer: later.clone(),
+            keeps: 3,
+        });
+        assert_eq!(steer_changed(&kept, &state, one), news);
+        assert_eq!(steer_changed(&kept, &state, two), news);
+        assert_eq!(steer_changed(&kept, &state, two), None);
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -2227,10 +2506,10 @@ mod tests {
         for round in 0..150_u64 {
             let kept: Shared<Kept> = Arc::default();
             save(Mode::Ask);
-            steer_changed(&kept, &state);
+            steer_changed(&kept, &state, &mut 0);
             let mut steer = prefs::load(&state);
             let (updates, inbox) = channel();
-            let (keep, jobs) = channel::<Steer>();
+            let (keep, jobs) = channel::<(Steer, u64)>();
             std::thread::scope(|s| {
                 s.spawn(|| {
                     std::thread::sleep(Duration::from_micros(round * 37 % 6000));
@@ -2238,29 +2517,30 @@ mod tests {
                 });
                 // The engine's side: keeping what the window sends, and looking meanwhile.
                 s.spawn(|| {
-                    for steer in jobs {
-                        keep_steer(&kept, &state, &steer);
+                    for (steer, keeps) in jobs {
+                        keep_steer(&kept, &state, &steer, keeps);
                     }
                 });
                 s.spawn(|| {
+                    let told = &mut 1;
                     for _ in 0..8 {
                         std::thread::sleep(Duration::from_micros(700));
-                        if let Some(update) = steer_changed(&kept, &state) {
+                        if let Some(update) = steer_changed(&kept, &state, told) {
                             let _ = updates.send(update);
                         }
                     }
                 });
                 // The window: a pick, then another while the first may still be written.
-                for mode in [Mode::Plan, Mode::Edit] {
+                for (mode, keeps) in [(Mode::Plan, 1), (Mode::Edit, 2)] {
                     std::thread::sleep(Duration::from_micros(round * 53 % 2500));
                     steer.mode = mode;
-                    let _ = keep.send(steer.clone());
+                    let _ = keep.send((steer.clone(), keeps));
                 }
                 drop(keep);
             });
             // What came meanwhile, and the next look, once all is quiet.
             drop(updates);
-            for update in inbox.into_iter().chain(steer_changed(&kept, &state)) {
+            for update in inbox.into_iter().chain(steer_changed(&kept, &state, &mut 0)) {
                 if let Update::Steer { steer: now, keeps } = update {
                     if keeps == 2 {
                         steer = now;

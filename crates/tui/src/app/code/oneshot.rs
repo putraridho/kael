@@ -1,6 +1,6 @@
 //! Owns `kael doctor` and `kael -p`. Must not run a session.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use crate::cli_args as cli;
 use crate::cli_args::{Args, PromptSource};
@@ -42,6 +42,9 @@ pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, c
     if prompt.trim().is_empty() {
         eprintln!("kael: no prompt given (nothing on stdin)\n{}", cli::USAGE);
         return 2;
+    }
+    if let Some(notice) = views::startup::saved_caps_notice(state_dir.as_deref(), std::io::stderr().is_terminal()) {
+        console.err(&crate::render::notice(crate::render::Notice::NeedsYou, &notice, console.err_style()));
     }
     let router = router_for(jev_client());
     let (runtime, _) = start_runtime(&console, ProbeMode::Cached, true).await;

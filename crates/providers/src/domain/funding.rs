@@ -92,8 +92,8 @@ impl Fundings {
 
     /// Whether using the model costs money, or may, beyond the flat plan. A model the catalog
     /// does not know counts as paid, and so does a catalog subscription model whose CLI is
-    /// not on its native login: the safe side of a cap. Unknown billing is controlled as paid
-    /// without inventing a price.
+    /// not on its native login, since taking it for free could cost money. Unknown billing is
+    /// controlled as paid without inventing a price.
     pub fn is_paid(&self, provider: ProviderId, model: &str) -> bool {
         catalog::find(provider, model).is_none_or(|m| m.billing != Billing::Subscription || !self.of(provider).is_native())
     }

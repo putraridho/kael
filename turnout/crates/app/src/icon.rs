@@ -11,6 +11,7 @@ use gpui::{svg, AssetSource, Hsla, IntoElement, Pixels, SharedString, Styled, Sv
 #[allow(missing_docs)]
 pub enum Icon {
     Plus,
+    Minus,
     Search,
     Attach,
     Send,
@@ -64,12 +65,16 @@ pub enum Icon {
     Archive,
     Sun,
     Moon,
+    Trash,
+    Select,
+    Chat,
 }
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Icon; 54] = [
+    pub const ALL: [Icon; 58] = [
         Icon::Plus,
+        Icon::Minus,
         Icon::Search,
         Icon::Attach,
         Icon::Send,
@@ -123,12 +128,16 @@ impl Icon {
         Icon::Archive,
         Icon::Sun,
         Icon::Moon,
+        Icon::Trash,
+        Icon::Select,
+        Icon::Chat,
     ];
 
     /// Its name in the design.
     pub fn name(self) -> &'static str {
         match self {
             Icon::Plus => "plus",
+            Icon::Minus => "minus",
             Icon::Search => "search",
             Icon::Attach => "attach",
             Icon::Send => "send",
@@ -182,6 +191,9 @@ impl Icon {
             Icon::Archive => "archive",
             Icon::Sun => "sun",
             Icon::Moon => "moon",
+            Icon::Trash => "trash",
+            Icon::Select => "select",
+            Icon::Chat => "chat",
         }
     }
 
@@ -189,6 +201,7 @@ impl Icon {
     pub fn svg_body(self) -> &'static str {
         match self {
             Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+            Icon::Minus => r#"<path d="M5 12h14"/>"#,
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
             Icon::Attach => r#"<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>"#,
             Icon::Send => r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#,
@@ -242,6 +255,9 @@ impl Icon {
             Icon::Archive => r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/>"#,
             Icon::Sun => r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>"#,
             Icon::Moon => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
+            Icon::Trash => r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#,
+            Icon::Select => r#"<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>"#,
+            Icon::Chat => r#"<path d="M20 4H4a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 4 17h3v3.500l4.500-3.500H20a1.500 1.500 0 0 0 1.500-1.500v-10A1.500 1.500 0 0 0 20 4Z"/>"#,
         }
     }
 

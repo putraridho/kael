@@ -32,9 +32,18 @@ pub fn bind_keys(cx: &mut App) {
 /// What is open when Esc is pressed, for [`esc_step`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct EscOpen {
-    /// A button (reached with Tab, or clicked) had the keyboard and gave it back to the
-    /// composer.
-    pub button: bool,
+    /// Text of the conversation is selected, or the menu of such a selection shows.
+    pub selection: bool,
+    /// The menu of a chat's or folder's row in the panel shows.
+    pub row_menu: bool,
+    /// A chat is being renamed in its row.
+    pub row_rename: bool,
+    /// The panel asks whether to delete.
+    pub delete: bool,
+    /// Chats are picked in the panel.
+    pub picked: bool,
+    /// The panel's list has the keyboard.
+    pub in_panel: bool,
     /// The title is being renamed.
     pub rename: bool,
     /// A picture preview shows.
@@ -43,72 +52,152 @@ pub(crate) struct EscOpen {
     pub menu: bool,
     /// Settings or Changes shows in place of the conversation.
     pub page: bool,
+    /// A button has the keyboard, reached with Tab or clicked.
+    pub button: bool,
+    /// The commands show over the message box.
+    pub commands: bool,
+    /// The panel shows the archived chats.
+    pub archived: bool,
 }
 
 /// What one Esc does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EscStep {
-    /// Only gives the keyboard back to the composer (done already).
-    ToBox,
+    Unselect,
+    CloseRowMenu,
+    EndRowRename,
+    /// Answers the panel's question with Keep.
+    KeepChats,
+    StopPicking,
     EndRename,
     ClosePreview,
     CloseMenu,
     /// Back to the conversation from Settings or Changes.
     ClosePage,
+    /// Only gives the keyboard back to the message box.
+    ToBox,
+    CloseCommands,
+    /// Back to the list of chats.
+    LeaveArchived,
     StopTurn,
 }
 
-/// What Esc does: the innermost thing open shuts, so one press closes Settings (or its open
-/// menu first) whatever has the keyboard. Only in the conversation does Esc on a button just
-/// give the keyboard back to the composer, rather than stopping the turn.
+/// What Esc does, wherever it is pressed: one press, one step, the innermost thing first.
+///
+/// 1. The commands over the message box: a click anywhere else shuts them, so nothing is over them.
+/// 2. What lies over everything or waits for an answer: a selection, a row's menu, a rename in a
+///    row, the question before a delete, picked chats.
+/// 3. With the keyboard in the panel's list: Archived, or else the keyboard goes back to the
+///    message box.
+/// 4. What is open over the conversation or in its place: the title's rename, a preview, a menu,
+///    a page. One press closes Settings, whatever has the keyboard in it.
+/// 5. A button gives the keyboard back to the message box.
+/// 6. From the message box, Archived in the panel; and only with none of these does it stop the
+///    turn.
 pub(crate) fn esc_step(open: EscOpen) -> EscStep {
-    if open.rename {
-        EscStep::EndRename
-    } else if open.preview {
-        EscStep::ClosePreview
-    } else if open.menu {
-        EscStep::CloseMenu
-    } else if open.page {
-        EscStep::ClosePage
-    } else if open.button {
-        EscStep::ToBox
-    } else {
-        EscStep::StopTurn
+    let in_panel = |step: bool| open.in_panel && step;
+    let steps = [
+        (open.commands, EscStep::CloseCommands),
+        (open.selection, EscStep::Unselect),
+        (open.row_menu, EscStep::CloseRowMenu),
+        (open.row_rename, EscStep::EndRowRename),
+        (open.delete, EscStep::KeepChats),
+        (open.picked, EscStep::StopPicking),
+        (in_panel(open.archived), EscStep::LeaveArchived),
+        (in_panel(true), EscStep::ToBox),
+        (open.rename, EscStep::EndRename),
+        (open.preview, EscStep::ClosePreview),
+        (open.menu, EscStep::CloseMenu),
+        (open.page, EscStep::ClosePage),
+        (open.button, EscStep::ToBox),
+        (open.archived, EscStep::LeaveArchived),
+    ];
+    let first = steps.into_iter().find(|(open, _)| *open);
+    first.map_or(EscStep::StopTurn, |(_, step)| step)
+}
+
+/// What a button can be scrolled into view in.
+pub(crate) trait Scrolls: Clone + 'static {
+    /// The box it shows in.
+    fn view(&self) -> Bounds<Pixels>;
+    /// How far its top is from the view's, less than nothing once it is scrolled down.
+    fn offset(&self) -> Pixels {
+        gpui::px(0.0)
+    }
+    /// Scrolls by `by`, up when it is more than nothing, as far as there is something.
+    fn nudge(&self, by: Pixels);
+}
+
+impl Scrolls for ScrollHandle {
+    fn view(&self) -> Bounds<Pixels> {
+        self.bounds()
+    }
+
+    fn offset(&self) -> Pixels {
+        ScrollHandle::offset(self).y
+    }
+
+    fn nudge(&self, by: Pixels) {
+        let (now, most) = (ScrollHandle::offset(self), self.max_offset().y.max(gpui::px(0.0)));
+        self.set_offset(gpui::point(now.x, (now.y + by).clamp(-most, gpui::px(0.0))));
     }
 }
 
+/// What is always in view, as in a header, has nothing to scroll.
+#[derive(Clone)]
+pub(crate) struct InView;
+
+impl Scrolls for InView {
+    fn view(&self) -> Bounds<Pixels> {
+        Bounds::default()
+    }
+
+    fn nudge(&self, _: Pixels) {}
+}
+
 impl Workspace {
-    /// Gives the composer the keyboard when nothing that takes typing has it: nothing is
-    /// focused, the window itself is (a click on the conversation), or a button is after a
-    /// click. A button reached with Tab, and the title being renamed, keep it.
-    /// While Settings or Changes hide the composer, the window itself keeps the keyboard, so
-    /// its keys (Esc to go back) still reach it.
-    pub(crate) fn keep_typing_target(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the composer the keyboard unless something on screen that takes typing has it: the
+    /// title being renamed, or a button reached with Tab. A click on a button leaves it none, and
+    /// nothing in a hidden side pane keeps it. While Settings or Changes hide the composer the
+    /// window itself has it, for its keys (Esc to go back). While Cmd-K is open its field does.
+    pub(crate) fn keep_typing_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.welcome {
             return;
         }
-        let composer = self.composer.read(cx).focus_handle(cx);
-        let focused = window.focused(cx);
-        if self.centre != Centre::Conversation {
-            if focused.is_none() || focused.as_ref() == Some(&composer) {
-                window.focus(&self.focus_handle(cx), cx);
+        if let Some(field) = self.palette_field(cx) {
+            if !field.is_focused(window) {
+                window.focus(&field, cx);
             }
             return;
         }
-        match focused {
-            Some(f) if f == composer => return,
-            Some(f)
-                if self
-                    .title_edit
-                    .as_ref()
-                    .is_some_and(|(field, _)| field.read(cx).focus_handle(cx) == f) =>
-            {
-                return
-            }
-            Some(f) if f != self.focus_handle(cx) && window.last_input_was_keyboard() => return,
-            _ => {}
+        let (composer, own) = (self.composer.read(cx).focus_handle(cx), self.focus_handle(cx));
+        let hidden = !self.sessions_shown() && self.panel.whole.contains_focused(window, cx)
+            || !self.details_shown() && self.details_whole.contains_focused(window, cx);
+        let focused = window.focused(cx).filter(|_| !hidden);
+        self.given_back = self.given_back.take().filter(|f| focused.as_ref() == Some(f));
+        if focused.as_ref().is_some_and(|f| self.panel.typing(f, cx)) {
+            return;
         }
+        if self.centre != Centre::Conversation {
+            if focused.is_none_or(|f| f == composer) {
+                window.focus(&own, cx);
+            }
+            return;
+        }
+        let title = self.title_edit.as_ref().map(|(field, _)| field.read(cx).focus_handle(cx));
+        // Gone back to with a click beside Cmd-K, a button keeps the keyboard as it had it.
+        let by_hand = window.last_input_was_keyboard() || self.given_back.is_some();
+        let stays = |f: FocusHandle| f == composer || Some(&f) == title.as_ref() || by_hand && f != own;
+        if !focused.is_some_and(stays) {
+            window.focus(&composer, cx);
+        }
+    }
+
+    /// The keyboard goes to the message box.
+    pub(crate) fn type_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx).focus_handle(cx);
         window.focus(&composer, cx);
+        cx.notify();
     }
 
     /// What had the keyboard is no longer drawn: a card's row or button that went away with
@@ -116,7 +205,7 @@ impl Workspace {
     /// back to the composer (to the window while Settings or Changes hide it) rather than
     /// nowhere.
     pub(crate) fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.welcome {
+        if self.welcome || self.palette.is_some() {
             return;
         }
         let to = if self.centre == Centre::Conversation {
@@ -130,8 +219,9 @@ impl Workspace {
     /// The title field shuts once the keyboard has left it (Tab, a click on a button or the
     /// composer), keeping a changed title as Enter does. Switching to another window keeps
     /// it open: the field still has the window's keyboard.
+    /// Cmd-K only borrows it.
     pub(crate) fn keep_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, _)) = &self.title_edit else {
+        let Some((field, _)) = self.title_edit.as_ref().filter(|_| self.palette.is_none()) else {
             return;
         };
         let here = field.read(cx).focus_handle(cx);
@@ -168,23 +258,64 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc with a button focused (reached with Tab): the composer takes the keyboard back, so
-    /// typing goes there again. False when nothing but the composer or a field had it.
-    pub(crate) fn leave_button(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let composer = self.composer.read(cx).focus_handle(cx);
+    /// Whether a button (or a row of a card) has the keyboard: neither the message box, the title
+    /// being renamed nor the window itself.
+    pub(crate) fn on_button(&self, window: &Window, cx: &App) -> bool {
         let Some(focused) = window.focused(cx) else {
             return false;
         };
-        let field = self
-            .title_edit
-            .as_ref()
-            .is_some_and(|(f, _)| f.read(cx).focus_handle(cx) == focused);
-        if focused == composer || focused == self.focus_handle(cx) || field {
-            return false;
+        let title = self.title_edit.as_ref();
+        focused != self.composer.read(cx).focus_handle(cx)
+            && focused != self.focus_handle(cx)
+            && title.is_none_or(|(f, _)| f.read(cx).focus_handle(cx) != focused)
+    }
+
+    /// What is open now, for [`esc_step`].
+    fn esc_open(&self, window: &Window, cx: &Context<Self>) -> EscOpen {
+        let open = EscOpen {
+            selection: self.selection_menu.is_some() || self.selection.borrow().has_selection(),
+            rename: self.title_edit.is_some(),
+            preview: self.preview.is_some(),
+            menu: self.menu.is_some(),
+            page: self.centre != Centre::Conversation,
+            button: self.on_button(window, cx),
+            commands: self.commands(cx).is_some(),
+            ..EscOpen::default()
+        };
+        if self.welcome || self.centre == Centre::Settings {
+            return open;
         }
-        window.focus(&composer, cx);
+        self.panel.esc_open(open, window)
+    }
+
+    /// Esc: see [`esc_step`].
+    pub(crate) fn press_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        true
+        match esc_step(self.esc_open(window, cx)) {
+            EscStep::Unselect => self.leave_selection(),
+            EscStep::CloseRowMenu => self.panel.menu = None,
+            EscStep::EndRowRename => self.end_row_rename(false, window, cx),
+            EscStep::KeepChats => self.keep_chats(window, cx),
+            EscStep::StopPicking => self.panel.picked.clear(),
+            EscStep::EndRename => self.end_rename(window, cx),
+            EscStep::ClosePreview => {
+                self.preview = None;
+                self.type_message(window, cx);
+            }
+            EscStep::CloseMenu => {
+                // An open menu (Settings' code size, say) closes alone; the page under it stays.
+                self.menu = None;
+                self.type_message(window, cx);
+            }
+            EscStep::ClosePage => {
+                self.centre = Centre::Conversation;
+                self.type_message(window, cx);
+            }
+            EscStep::ToBox => self.type_message(window, cx),
+            EscStep::CloseCommands => self.close_commands(cx),
+            EscStep::LeaveArchived => self.leave_archived(cx),
+            EscStep::StopTurn => self.stop(cx),
+        }
     }
 
     /// `el` (a button or row, with `id`) as a tab stop that scrolls into view inside `scroll`
@@ -193,7 +324,7 @@ impl Workspace {
         &self,
         el: Stateful<Div>,
         id: impl Into<ElementId>,
-        scroll: &ScrollHandle,
+        scroll: &impl Scrolls,
         cx: &mut App,
     ) -> Stateful<Div> {
         let handle = self
@@ -212,7 +343,7 @@ impl Workspace {
     pub(crate) fn reveals(
         &self,
         own: &FocusHandle,
-        scroll: &ScrollHandle,
+        scroll: &impl Scrolls,
         from_top: bool,
     ) -> impl IntoElement {
         let (reveal, scroll, own) = (self.reveal_focus.clone(), scroll.clone(), own.clone());
@@ -234,47 +365,35 @@ impl Workspace {
 /// Scrolls `scroll` just far enough to show `item` (where it is now on screen), with a little
 /// room around it, on the next frame: from where it is, or as if from the top.
 fn scroll_into_view(
-    scroll: &ScrollHandle,
+    scroll: &impl Scrolls,
     item: Bounds<Pixels>,
     from_top: bool,
     window: &mut Window,
 ) {
-    let view = scroll.bounds();
-    let offset = scroll.offset();
-    let up = if from_top { offset.y } else { gpui::px(0.0) };
-    let y = shift_into_view(
-        offset.y - up,
-        (item.top() - up, item.bottom() - up),
-        (view.top(), view.bottom()),
-        scroll.max_offset().y,
-    );
-    if y != offset.y {
+    let view = scroll.view();
+    let up = if from_top { scroll.offset() } else { gpui::px(0.0) };
+    let item = (item.top() - up, item.bottom() - up);
+    let by = shift_into_view(item, (view.top(), view.bottom())) - up;
+    if by != gpui::px(0.0) {
         let scroll = scroll.clone();
         window.on_next_frame(move |window, _| {
-            scroll.set_offset(gpui::point(offset.x, y));
+            scroll.nudge(by);
             window.refresh();
         });
     }
 }
 
-/// The scroll offset (0 at the top, negative further down, no lower than `-most`) that shows
-/// an item spanning `item` (top, bottom on screen) inside a view spanning `view`, given the
-/// offset `now`: moved only as far as needed, keeping a margin.
-fn shift_into_view(
-    now: Pixels,
-    item: (Pixels, Pixels),
-    view: (Pixels, Pixels),
-    most: Pixels,
-) -> Pixels {
+/// How far to scroll, up when it is more than nothing, to show an item spanning `item` (top,
+/// bottom on screen) inside a view spanning `view`: only as far as needed, keeping a margin.
+fn shift_into_view(item: (Pixels, Pixels), view: (Pixels, Pixels)) -> Pixels {
     let margin = gpui::px(12.0);
-    let to = if item.0 < view.0 + margin {
-        now + (view.0 + margin - item.0)
+    if item.0 < view.0 + margin {
+        view.0 + margin - item.0
     } else if item.1 > view.1 - margin {
-        now - (item.1 - (view.1 - margin))
+        view.1 - margin - item.1
     } else {
-        now
-    };
-    to.clamp(-most.max(gpui::px(0.0)), gpui::px(0.0))
+        gpui::px(0.0)
+    }
 }
 
 #[cfg(test)]
@@ -319,26 +438,74 @@ mod tests {
     }
 
     #[test]
+    fn one_esc_after_the_other_goes_from_the_innermost_thing_to_the_turn() {
+        // Everything at once, each step gone once it is taken.
+        let mut open = EscOpen {
+            selection: true,
+            row_menu: true,
+            row_rename: true,
+            delete: true,
+            picked: true,
+            in_panel: false,
+            rename: true,
+            preview: true,
+            menu: true,
+            page: true,
+            button: true,
+            commands: true,
+            archived: true,
+        };
+        let mut steps = Vec::new();
+        while steps.last() != Some(&EscStep::StopTurn) && steps.len() < 20 {
+            let step = esc_step(open);
+            match step {
+                EscStep::Unselect => open.selection = false,
+                EscStep::CloseRowMenu => open.row_menu = false,
+                EscStep::EndRowRename => open.row_rename = false,
+                EscStep::KeepChats => open.delete = false,
+                EscStep::StopPicking => open.picked = false,
+                EscStep::EndRename => open.rename = false,
+                EscStep::ClosePreview => open.preview = false,
+                EscStep::CloseMenu => open.menu = false,
+                EscStep::ClosePage => open.page = false,
+                EscStep::ToBox => (open.button, open.in_panel) = (false, false),
+                EscStep::CloseCommands => open.commands = false,
+                EscStep::LeaveArchived => open.archived = false,
+                EscStep::StopTurn => {}
+            }
+            steps.push(step);
+        }
+        use EscStep::*;
+        let order = [
+            CloseCommands, Unselect, CloseRowMenu, EndRowRename, KeepChats, StopPicking, EndRename, ClosePreview,
+            CloseMenu, ClosePage, ToBox, LeaveArchived, StopTurn,
+        ];
+        assert_eq!(steps, order);
+    }
+
+    #[test]
+    fn esc_in_the_panel_goes_through_what_it_shows_before_what_is_beside_it() {
+        let mut open = EscOpen {
+            in_panel: true,
+            archived: true,
+            page: true,
+            ..EscOpen::default()
+        };
+        assert_eq!(esc_step(open), EscStep::LeaveArchived);
+        open.archived = false;
+        assert_eq!(esc_step(open), EscStep::ToBox);
+        open.in_panel = false;
+        assert_eq!(esc_step(open), EscStep::ClosePage);
+    }
+
+    #[test]
     fn an_item_out_of_sight_scrolls_just_into_view() {
         let view = (px(100.0), px(500.0));
         // Below the view: up by its overshoot and the margin.
-        assert_eq!(
-            shift_into_view(px(0.0), (px(600.0), px(630.0)), view, px(1000.0)),
-            px(-142.0)
-        );
-        // Above it: back down, no further than the top.
-        assert_eq!(
-            shift_into_view(px(-300.0), (px(40.0), px(70.0)), view, px(1000.0)),
-            px(-228.0)
-        );
-        assert_eq!(
-            shift_into_view(px(-20.0), (px(-200.0), px(-170.0)), view, px(1000.0)),
-            px(0.0)
-        );
+        assert_eq!(shift_into_view((px(600.0), px(630.0)), view), px(-142.0));
+        // Above it: back down.
+        assert_eq!(shift_into_view((px(40.0), px(70.0)), view), px(72.0));
         // In view: stays.
-        assert_eq!(
-            shift_into_view(px(-50.0), (px(200.0), px(230.0)), view, px(1000.0)),
-            px(-50.0)
-        );
+        assert_eq!(shift_into_view((px(200.0), px(230.0)), view), px(0.0));
     }
 }

@@ -19,7 +19,22 @@ fn the_audit_log_export_keeps_its_signature() {
 #[test]
 fn the_session_marks_and_workspace_exports_keep_their_signatures() {
     let _: fn(&std::path::Path, &kael_embed::Mark) -> Result<(), String> = kael_embed::mark_chat;
+    let _: fn(&[PathBuf], &kael_embed::Mark) -> Result<(), String> = kael_embed::mark_chats;
     let _: fn(usize) -> kael_embed::ChatPage = kael_embed::archived_page;
+    let _: fn(&str, Option<&str>, usize) -> kael_embed::ChatPage = kael_embed::search_page;
+    let _: fn(&[PathBuf], &str) -> Vec<Option<kael_embed::Said>> = kael_embed::said_in;
+    let _ = |s: kael_embed::Said| -> (String, Vec<std::ops::Range<usize>>, u64, usize) { (s.text, s.marks, s.asked_ms, s.from_end) };
+    let _: fn(&str) -> kael_embed::Sought = kael_embed::Sought::of;
+    let _: fn(&kael_embed::Sought, &str) -> Vec<std::ops::Range<usize>> = kael_embed::Sought::marks;
+    let _: fn(&[PathBuf]) -> Result<usize, String> = kael_embed::delete_chats;
+    let _: fn(&std::path::Path, &str) -> Result<(), String> = kael_embed::rename_chat;
+    let _: fn(&std::path::Path) -> Option<kael_embed::SavedConversation> = kael_embed::saved_conversation;
+    let _ = |c: kael_embed::SavedConversation| -> (String, PathBuf, Vec<kael_embed::SavedTurn>, usize) { (c.title, c.project, c.turns, c.context_tokens) };
+    let _: fn(&std::path::Path, kael_embed::Reach) -> Option<kael_embed::NewestTurns> = kael_embed::newest_turns;
+    let _ = |n: kael_embed::NewestTurns| -> (kael_embed::SavedConversation, usize, u64, Option<kael_embed::OlderTurns>) { (n.conversation, n.logged, n.started_ms, n.older) };
+    let _: fn(kael_embed::OlderTurns) -> (Vec<kael_embed::SavedTurn>, usize) = kael_embed::OlderTurns::read;
+    let _ = kael_embed::Reach { turns: 1, bytes: 1, back_to: Some(1), before: 1 };
+    let _: fn(&kael_embed::Engine, usize) -> Vec<kael_embed::SavedTurn> = kael_embed::saved_turns_from;
     let _: fn(&kael_embed::workspace::RuleRequest) -> Result<String, String> = kael_embed::workspace::compose_rule;
     let _: fn(&kael_embed::workspace::Places, &str, bool) -> Result<(), String> = kael_embed::workspace::set_skill_enabled;
 }
@@ -71,11 +86,18 @@ fn the_desktop_live_session_exports_keep_their_signatures() {
     let _: fn(&Path, &str) = live::routed;
     let _: fn(&Path) = live::end;
     let _ = |state: &Path, session: &Path| -> Option<live::Marker> { live::running_elsewhere(state, session, &live::marker_alive) };
+    let _ = |state: &Path| -> Vec<live::Marker> { live::others_running(state, &live::marker_alive) };
     let _: fn(&live::Marker) -> bool = live::marker_alive;
     let _: fn(u32) -> bool = live::process_alive;
     let _: (&str, &str) = (live::TERMINAL, live::DESKTOP);
     let _: fn(&Path, &str, Option<&Path>, u64) = live::announce;
     let _: fn(&Path) = live::leave;
+    let _: fn(&Path, &Path, Option<&Path>, &str, &str, u64) -> live::RunningTurn = live::RunningTurn::begin;
+    let _: fn(&mut live::RunningTurn, &str) = live::RunningTurn::doing;
+    let _: fn(&mut live::RunningTurn, &str) = live::RunningTurn::routed;
+    let _: fn(live::RunningTurn) = live::RunningTurn::end;
+    let _: fn(&Path, &str) -> live::Held = live::Held::new;
+    let _: fn(&mut live::Held, Option<&Path>, u64) = live::Held::hold;
     let _ = |state: &Path| -> Vec<live::Open> { live::others(state, &live::open_alive) };
     let _ = |state: &Path, session: &Path| -> Vec<live::Open> { live::open_elsewhere(state, session, &live::open_alive) };
     let _: fn(&live::Open) -> bool = live::open_alive;

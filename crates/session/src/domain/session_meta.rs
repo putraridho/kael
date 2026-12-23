@@ -72,11 +72,6 @@ impl MetaStore {
             self.entries.insert(key, meta);
         }
     }
-
-    /// Drop the marks of a deleted session.
-    pub fn forget(&mut self, session_file: &Path) {
-        self.entries.remove(&key_of(session_file));
-    }
 }
 
 #[cfg(test)]

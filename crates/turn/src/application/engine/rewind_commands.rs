@@ -75,7 +75,9 @@ impl Engine {
         let mut restorable = true;
         while self.checkpoints.newest_from(turn).is_some() {
             let Some(checkpoint) = self.checkpoints.pop() else { break };
-            match self.tree().and_then(|tree| undo_keeping(tree, &self.dir, &checkpoint.changes)) {
+            let theirs = self.also_changed_elsewhere(&checkpoint.changes, Some(checkpoint.turn));
+            let safe = if theirs.is_empty() { Ok(()) } else { Err(UndoError::ChangedSince(theirs)) };
+            match safe.and_then(|()| self.tree()).and_then(|tree| undo_keeping(tree, &self.dir, &checkpoint.changes)) {
                 Ok((_, Some(redo))) => taken.push(Taken { checkpoint, redo }),
                 Ok((_, None)) => restorable = false,
                 Err(e) => {

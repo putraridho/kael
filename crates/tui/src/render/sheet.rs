@@ -1,6 +1,6 @@
 //! The one sheet in the jev look: the `/` menu, the setting sheets (`/model`, `/mode`,
-//! `/effort`, …) and the cards a confirm-then-run command opens with (`/commit`, `/pr`,
-//! `/project check`) are all a [`Sheet`].
+//! `/effort`, …) and the card a confirm-then-run command opens with (`/project check`)
+//! are all a [`Sheet`].
 //!
 //! ```text
 //! ━━ COMMANDS ───────────────────────── 1/62
@@ -16,7 +16,7 @@
 //!
 //! Top to bottom: the title set into one bright rule, an optional `›` filter, a secondary
 //! line about the work, a body behind a dashed left rule, the rows in groups (labels in faint
-//! capitals), notes, free blocks, files, a detail under a dashed rule, and the keys. Nothing
+//! capitals), notes, free blocks, a detail under a dashed rule, and the keys. Nothing
 //! is filled: the selected row gets `▸` and ink, the rest stay secondary. Every row is cut to
 //! the width; plain text with colour off.
 
@@ -85,7 +85,7 @@ pub struct Group {
 pub struct Sheet<'a> {
     /// Set into the bright top rule, in capitals.
     pub title: &'a str,
-    /// Faint, flush right on the top rule (`1/62`, `now opus`, `3 files`).
+    /// Faint, flush right on the top rule (`1/62`, `now opus`).
     pub right: String,
     /// Blank rows between the parts: the setting sheets breathe, menus and cards do not.
     pub airy: bool,
@@ -101,8 +101,6 @@ pub struct Sheet<'a> {
     pub note: Vec<String>,
     /// Already-drawn blocks after the rows (titled with [`look::section`]).
     pub blocks: Vec<String>,
-    /// File paths, secondary, as many to a row as fit.
-    pub files: Vec<String>,
     /// Painted rows below a dashed rule; none leaves the rule off.
     pub detail: Vec<String>,
     /// Keycap hints on the last row; only keys the screen answers to.
@@ -166,21 +164,6 @@ fn paint_row(r: &SheetRow, name_w: usize, width: usize, lk: &Look) -> String {
     }
 }
 
-/// Paths two spaces apart, a new row when the next one does not fit.
-fn file_rows(files: &[String], width: usize) -> Vec<String> {
-    let mut rows: Vec<String> = Vec::new();
-    for f in files {
-        match rows.last_mut() {
-            Some(row) if display_width(row) + 2 + display_width(f) <= width => {
-                row.push_str("  ");
-                row.push_str(f);
-            }
-            _ => rows.push(truncate_to_width(f, width)),
-        }
-    }
-    rows
-}
-
 /// The sheet's rows, each cut to `width`.
 pub fn sheet(s: &Sheet, width: usize, lk: &Look) -> Vec<String> {
     let gap = |out: &mut Vec<String>| {
@@ -218,7 +201,6 @@ pub fn sheet(s: &Sheet, width: usize, lk: &Look) -> Vec<String> {
         gap(&mut out);
         out.extend(block.lines().map(|l| truncate_to_width(l, width)));
     }
-    out.extend(file_rows(&s.files, width).iter().map(|r| lk.secondary(r)));
     if !s.detail.is_empty() {
         out.push(look::dashed(width, lk));
         out.extend(s.detail.iter().map(|d| truncate_to_width(d, width)));
@@ -318,7 +300,6 @@ mod tests {
 #[cfg(test)]
 mod card_tests {
     use super::*;
-    use crate::render::text::count;
     use crate::render::{ColorDepth, Style};
 
     fn plain() -> Look {
@@ -326,36 +307,32 @@ mod card_tests {
     }
 
     #[test]
-    fn the_commit_shape_in_plain_text() {
-        let files = ["src/importer.rs", "tests/importer.rs", "docs/importer.md"].map(String::from).to_vec();
+    fn a_cards_shape_in_plain_text() {
         let card = Sheet {
-            title: "commit",
-            right: count(3, "file"),
-            about: Some("written in this repo's message style".into()),
-            body: vec!["importer: retry fetches with backoff".into(), String::new(), "fetch() now retries.".into()],
-            files,
-            keys: vec![("⏎", "Commit"), ("e", "edit message")],
+            title: "check",
+            right: "test".into(),
+            about: Some("runs the project's own command".into()),
+            body: vec!["cargo build".into(), String::new(), "cargo test".into()],
+            keys: vec![("⏎", "run"), ("esc", "cancel")],
             ..Sheet::default()
         };
         let rows = sheet(&card, 44, &plain());
         assert_eq!(
             rows,
             [
-                "━━ COMMIT ────────────────────────── 3 files",
-                "written in this repo's message style",
-                "┊ importer: retry fetches with backoff",
+                "━━ CHECK ────────────────────────────── test",
+                "runs the project's own command",
+                "┊ cargo build",
                 "┊ ",
-                "┊ fetch() now retries.",
-                "src/importer.rs  tests/importer.rs",
-                "docs/importer.md",
-                "[⏎] Commit   [e] edit message",
+                "┊ cargo test",
+                "[⏎] run   [esc] cancel",
             ]
         );
     }
 
     #[test]
     fn every_card_row_fits_and_colour_leaves_no_bytes_when_off() {
-        let card = Sheet { title: "pr", right: "a-very-long-branch-name → main".into(), about: Some("x".repeat(90)), body: vec!["word ".repeat(40)], files: vec!["f".repeat(50)], ..Sheet::default() };
+        let card = Sheet { title: "check", right: "a-very-long-check-name".repeat(2), about: Some("x".repeat(90)), body: vec!["word ".repeat(40)], ..Sheet::default() };
         for row in sheet(&card, 30, &plain()) {
             assert!(display_width(&row) <= 30, "{row}");
             assert!(!row.contains('\x1b'));

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -161,6 +162,32 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
     }
 }
 
+/// One entry of the log; `None` when it cannot be read as a turn.
+fn turn_from_json(e: &Value) -> Option<TurnRecord> {
+    let text = |k: &str| e.get(k).and_then(Value::as_str);
+    let (prompt, provider) = (text("prompt")?, text("provider")?.parse::<ProviderId>().ok()?);
+    Some(TurnRecord {
+        prompt: prompt.to_string(),
+        provider,
+        model: text("model").unwrap_or_default().to_string(),
+        reply: text("reply").unwrap_or_default().to_string(),
+        tools: e
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(|t| t.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default(),
+        ok: e.get("ok").and_then(Value::as_bool).unwrap_or(false),
+        shown: TurnShown {
+            asked_ms: e.get("asked_ms").and_then(Value::as_u64).unwrap_or(0),
+            took_ms: e.get("took_ms").and_then(Value::as_u64).unwrap_or(0),
+            route: text("route").unwrap_or_default().to_string(),
+            thinking: text("thinking").unwrap_or_default().to_string(),
+            steps: e.get("steps").and_then(Value::as_array).map(|a| a.iter().map(step_from_json).collect()).unwrap_or_default(),
+            tokens: e.get("tokens").and_then(tokens_from_json),
+        },
+    })
+}
+
 /// Read what `sessions_wire` wrote. Tolerant: a field that is missing or the
 /// wrong type is skipped, and an entry that cannot be read is dropped, so a damaged
 /// file gives a shorter session rather than an error.
@@ -168,30 +195,7 @@ fn sessions_from_json(v: &Value) -> Sessions {
     let provider = |s: &str| s.parse::<ProviderId>().ok();
     let mut out = Sessions::default();
     if let Some(entries) = v.get("log").and_then(Value::as_array) {
-        for e in entries {
-            let text = |k: &str| e.get(k).and_then(Value::as_str);
-            let (Some(prompt), Some(p)) = (text("prompt"), text("provider").and_then(provider)) else { continue };
-            out.log.push(TurnRecord {
-                prompt: prompt.to_string(),
-                provider: p,
-                model: text("model").unwrap_or_default().to_string(),
-                reply: text("reply").unwrap_or_default().to_string(),
-                tools: e
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .map(|t| t.iter().filter_map(Value::as_str).map(String::from).collect())
-                    .unwrap_or_default(),
-                ok: e.get("ok").and_then(Value::as_bool).unwrap_or(false),
-                shown: TurnShown {
-                    asked_ms: e.get("asked_ms").and_then(Value::as_u64).unwrap_or(0),
-                    took_ms: e.get("took_ms").and_then(Value::as_u64).unwrap_or(0),
-                    route: text("route").unwrap_or_default().to_string(),
-                    thinking: text("thinking").unwrap_or_default().to_string(),
-                    steps: e.get("steps").and_then(Value::as_array).map(|a| a.iter().map(step_from_json).collect()).unwrap_or_default(),
-                    tokens: e.get("tokens").and_then(tokens_from_json),
-                },
-            });
-        }
+        out.log.extend(entries.iter().filter_map(turn_from_json));
     }
     if let Some(ids) = v.get("ids").and_then(Value::as_object) {
         for (k, id) in ids {
@@ -241,6 +245,115 @@ fn from_json(v: &Value) -> Result<SavedSession, String> {
 pub fn parse(text: &str) -> Result<SavedSession, String> {
     let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     from_json(&value)
+}
+
+/// How much of a session's end [`newest`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reach {
+    /// This many turns are enough,
+    pub turns: usize,
+    /// or fewer that take this many bytes of the saved text.
+    pub bytes: usize,
+    /// It goes back at least to the turn asked at this time, in ms since 1970.
+    pub back_to: Option<u64>,
+    /// And this many turns before that one, so there is something over it.
+    pub before: usize,
+}
+
+/// The end of a saved session, read without the turns before it.
+#[derive(Debug, Clone)]
+pub struct Newest {
+    /// The session, its log holding only the newest turns.
+    pub saved: SavedSession,
+    /// Where in the text the turns before those are, for [`older`]; `None` when all were read.
+    pub older: Option<Range<usize>>,
+    /// When the first turn of all was asked, 0 when unknown.
+    pub started_ms: u64,
+}
+
+/// The first keys an entry of the log can have ([`TurnWire`] writes its fields in name order,
+/// and leaves an unknown time out), as they are written.
+const ENTRY_KEYS: [&str; 2] = ["\"asked_ms\":", "\"model\":"];
+
+/// Where the entries of the log in `text` begin, the last one first, back to `from`, where the
+/// first one does. Only the text gone over is looked at. An entry is an object right after a
+/// comma or the log's bracket whose first key is one of [`ENTRY_KEYS`]: nothing else in the
+/// format is, and in a prompt or a reply the quote of such a key has a backslash before it.
+fn entries_back(text: &str, from: usize) -> impl Iterator<Item = usize> + '_ {
+    let bytes = text.as_bytes();
+    (from..bytes.len()).rev().filter(move |&i| {
+        bytes[i] == b'{'
+            && ENTRY_KEYS.iter().any(|k| bytes[i + 1..].starts_with(k.as_bytes()))
+            && (i == from || bytes[..i].iter().rev().find(|b| !b.is_ascii_whitespace()) == Some(&b','))
+    })
+}
+
+/// The time an entry was asked, when `entry` begins with it.
+fn asked_ms(entry: &str) -> Option<u64> {
+    let digits = entry.strip_prefix('{')?.strip_prefix(ENTRY_KEYS[0])?.trim_start();
+    let end = digits.find(|c: char| !c.is_ascii_digit())?;
+    digits[..end].parse().ok()
+}
+
+/// Reads only the newest turns of the session in `text`, as far back as `reach` says: the
+/// time it takes goes by what is read, not by how long the session is. A text that isn't as
+/// [`render_full`] writes it is read whole.
+pub fn newest(text: &str, reach: Reach) -> Result<Newest, String> {
+    let whole = |started_ms| parse(text).map(|saved| Newest { saved, older: None, started_ms });
+    let Some(first) = ["\"log\":[", "\"log\": ["].iter().find_map(|k| text.find(k).map(|at| at + k.len())) else {
+        return whole(0);
+    };
+    let started_ms = asked_ms(&text[first..]).unwrap_or(0);
+    let mut entries = 0;
+    let mut before = reach.back_to.map_or(0, |_| reach.before);
+    let mut there = reach.back_to.is_none();
+    let mut cut = first;
+    for at in entries_back(text, first) {
+        entries += 1;
+        let enough = entries >= reach.turns || text.len() - at >= reach.bytes;
+        if there {
+            before = before.saturating_sub(1);
+        } else {
+            there = reach.back_to.is_some_and(|ms| asked_ms(&text[at..]).is_some_and(|asked| asked <= ms));
+        }
+        if enough && there && before == 0 {
+            cut = at;
+            break;
+        }
+    }
+    if cut == first {
+        return whole(started_ms);
+    }
+    match parse(&format!("{}{}", &text[..first], &text[cut..])) {
+        Ok(saved) if !saved.sessions.log.is_empty() => Ok(Newest { saved, older: Some(first..cut), started_ms }),
+        _ => whole(started_ms),
+    }
+}
+
+/// The turns [`newest`] left out, oldest first: the part of `text` it named. Entries are read
+/// one at a time, so a long log needs little more room than its turns.
+pub fn older(text: &str, part: Range<usize>) -> Vec<TurnRecord> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = Vec<TurnRecord>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("the turns of a session")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(entry) = entries.next_element::<Value>()? {
+                out.extend(turn_from_json(&entry));
+            }
+            Ok(out)
+        }
+    }
+    let Some(entries) = text.get(part) else { return Vec::new() };
+    let entries = entries.trim_end().trim_end_matches(',');
+    let mut json = String::with_capacity(entries.len() + 2);
+    json.push('[');
+    json.push_str(entries);
+    json.push(']');
+    serde::Deserializer::deserialize_seq(&mut serde_json::Deserializer::from_str(&json), Entries).unwrap_or_default()
 }
 
 /// Render a saved session in the file format (exports), replies cut to
@@ -339,6 +452,67 @@ mod tests {
         assert_eq!(back.log[1].reply.chars().count(), SAVED_REPLY_CHARS + 1, "capped, with an ellipsis");
         assert_eq!(back.providers_used(), [ProviderId::Claude, ProviderId::Codex]);
         assert_eq!(back.last_answered(), Some(("one", "r1")));
+    }
+
+    /// A log with everything that could be taken for the start of an entry.
+    fn tricky(n: u64) -> SavedSession {
+        let mut s = Sessions::new();
+        s.set_session_id(ProviderId::Claude, "{\"model\":".into());
+        for i in 1..=n {
+            let mut shown = TurnShown { asked_ms: if i % 5 == 0 { 0 } else { i * 10 }, route: ",{\"asked_ms\":7,".into(), ..TurnShown::default() };
+            shown.call();
+            shown.edit("a.rs", &["x".into()], &["{\"model\":1}".into()]);
+            shown.result(true, "},{\"asked_ms\":3,\"model\":\"");
+            let reply = format!("r{i} \"log\":[ {{\"asked_ms\":1}},{{\"asked_ms\":2 ünï {{");
+            s.record(TurnRecord { shown, ..rec(ProviderId::Claude, &format!("}},{{\"model\":\"{i}"), &reply, &["Edit {"], true) });
+        }
+        s.set_name(Some("},{\"model\":"));
+        SavedSession { project: "/p".into(), saved_ms: 5, sessions: s, current: Some((ProviderId::Claude, "m".into())) }
+    }
+
+    #[test]
+    fn the_newest_turns_and_the_older_ones_make_the_whole_log() {
+        let saved = tricky(23);
+        let compact = render_full(&saved);
+        let spaced = compact.replace("},{\"", "}, {\"").replace("\"log\":[", "\"log\": [");
+        for text in [&compact, &spaced] {
+            for turns in [1, 2, 7, 22] {
+                let new = newest(text, Reach { turns, bytes: usize::MAX, back_to: None, before: 3 }).unwrap();
+                assert_eq!(new.saved.sessions.log, saved.sessions.log[23 - turns..], "the last {turns}");
+                assert_eq!(new.saved.sessions.name(), saved.sessions.name());
+                assert_eq!((&new.saved.project, &new.saved.current, new.started_ms), (&saved.project, &saved.current, 10));
+                assert_eq!(older(text, new.older.unwrap()), saved.sessions.log[..23 - turns]);
+            }
+            for turns in [23, 400] {
+                let all = newest(text, Reach { turns, bytes: usize::MAX, back_to: None, before: 3 }).unwrap();
+                assert_eq!((&all.saved.sessions.log, all.older), (&saved.sessions.log, None));
+            }
+        }
+    }
+
+    #[test]
+    fn the_newest_part_stops_at_its_size_and_goes_back_to_a_time() {
+        let saved = tricky(30);
+        let text = render_full(&saved);
+        let read = |bytes, back_to| newest(&text, Reach { turns: 20, bytes, back_to, before: 0 }).unwrap().saved.sessions.log.len();
+        assert_eq!(read(1, None), 1, "one turn is read however big it is");
+        assert_eq!(read(1, Some(210)), 10, "back to the turn asked then");
+        assert_eq!(read(1, Some(205)), 12, "to the one asked before it, past one with no time");
+        assert_eq!(read(usize::MAX, Some(290)), 20);
+        assert_eq!(read(1, Some(0)), 30, "a time before all of them reads them all");
+        let over = |back_to, before| newest(&text, Reach { turns: 1, bytes: 1, back_to: Some(back_to), before }).unwrap().saved.sessions.log.len();
+        assert_eq!((over(210, 4), over(210, 40)), (14, 30), "with some before it, as far as there are");
+    }
+
+    #[test]
+    fn a_text_in_another_order_or_with_no_log_is_read_whole() {
+        let reach = Reach { turns: 1, bytes: usize::MAX, back_to: None, before: 3 };
+        let odd = r#"{"project":"/p","saved_ms":1,"sessions":{"log":[{"ok":true,"provider":"claude","prompt":"a"},{"prompt":"b","provider":"claude"}]}}"#;
+        let read = newest(odd, reach).unwrap();
+        assert_eq!((read.saved.sessions.log.len(), read.older), (2, None));
+        let none = newest(r#"{"project":"/p","saved_ms":1}"#, reach).unwrap();
+        assert_eq!((none.saved.sessions.log.len(), none.older), (0, None));
+        assert!(newest("not json", reach).is_err());
     }
 
     #[test]

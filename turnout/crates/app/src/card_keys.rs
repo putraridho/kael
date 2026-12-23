@@ -99,8 +99,9 @@ impl Workspace {
         if e.keystroke.key != "enter" || e.keystroke.modifiers != Modifiers::secondary_key(cx) {
             return false;
         }
-        // The card is behind the open menu then.
-        if self.steering().is_some() || self.steer_view.repeats(e) {
+        // The card is behind what is open then.
+        let behind = self.steering().is_some() || self.palette.is_some();
+        if behind || self.steer_view.repeats(e) {
             return true;
         }
         if self.session.approval.is_some() {
@@ -211,7 +212,6 @@ impl Workspace {
         if !std::mem::take(&mut self.card_moved) {
             return;
         }
-        self.card_scroll.to_top();
         let composer = self.composer.read(cx).focus_handle(cx);
         let held = window.focused(cx).map(|f| {
             if f == composer {

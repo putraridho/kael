@@ -4,7 +4,6 @@ use super::prelude::*;
 use crate::pty_ux::vt::{Vt, CONT};
 use crate::pty_ux::Fail;
 use std::collections::BTreeSet;
-use std::process::Command;
 
 pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(the_terminal_is_restored_when_the_program_ends),
@@ -22,7 +21,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_picker_opens_over_the_full_screen_and_enter_applies_the_choice),
     scenario!(a_picker_opened_during_a_turn_sets_the_model_from_the_next_turn_and_quit_stops_first),
     scenario!(diff_opens_a_full_screen_viewer_that_esc_closes),
-    scenario!(commit_proposes_a_message_in_a_card_and_esc_commits_nothing),
+    scenario!(enter_on_a_removed_command_says_so_instead_of_taking_the_menus_first_row),
     scenario!(the_side_panel_names_each_workers_part_and_the_worker_view_switches_with_arrows),
     scenario!(left_on_an_empty_box_reaches_the_workers_and_esc_comes_back_through_the_list),
     scenario!(a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pilot_files),
@@ -666,42 +665,20 @@ fn diff_opens_a_full_screen_viewer_that_esc_closes(w: &World) -> R {
     Ok(())
 }
 
-fn commit_count(w: &World) -> R<String> {
-    let out = Command::new("git").args(["rev-list", "--count", "--all"]).current_dir(&w.repo).output()?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn commit_proposes_a_message_in_a_card_and_esc_commits_nothing(w: &World) -> R {
-    let mut p = full_screen(w, "commit-card", 120, 34)?;
+fn enter_on_a_removed_command_says_so_instead_of_taking_the_menus_first_row(w: &World) -> R {
+    let mut p = full_screen(w, "removed-command", 120, 34)?;
     p.expect("ask anything", 15, "the input")?;
-    p.send("edit a file quick\r")?;
-    p.expect("/diff to review", 20, "the review hint")?;
-    p.settle(0.5)?;
-    let before = commit_count(w)?;
-    p.send("/commit\r")?;
-    p.expect("edit message", 25, "the commit card")?;
-    let card_drawn = |p: &Pty| {
-        let printed = p.printed();
-        let card = after_last(&printed, "COMMIT");
-        card.contains(ANSWER) && card.contains("new.txt")
-    };
-    if !wait_until(&mut p, card_drawn, 5)? {
-        fail!("the card should carry the proposed message and the file:\n{}", p.tail());
-    }
-    p.settle(CARD_GRACE)?;
-    p.send("\x1b")?;
-    p.expect("commit cancelled", 10, "the cancel notice")?;
-    let after = commit_count(w)?;
-    if after != before {
-        fail!("Esc must commit nothing: {before} commits before, {after} after");
-    }
+    p.send("/pr")?;
+    p.expect("COMMANDS", 5, "the menu: /privacy, /profile, /project and /provider start with /pr")?;
+    p.send("\r")?;
+    p.expect("/pr was removed", 5, "the line saying what does its job now")?;
+    p.expect("open a pull request", 5, "how to ask for it")?;
     p.send("\x04")?;
     let code = p.wait_exit(10)?;
     if code != 0 {
         fail!("Ctrl-D should exit with 0, got {code}");
     }
-    drop(p);
-    inline_mode_sheet(w)
+    Ok(())
 }
 
 fn the_side_panel_names_each_workers_part_and_the_worker_view_switches_with_arrows(w: &World) -> R {

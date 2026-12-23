@@ -16,6 +16,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use kael_backend::ProviderId;
+use kael_shared::ALL_PROVIDERS;
+use tokio::task::JoinSet;
 
 pub mod claude;
 pub mod codex;
@@ -89,57 +91,55 @@ fn avail(provider: ProviderId, state: State, detail: impl Into<String>) -> Avail
 }
 
 
-/// Probe every provider concurrently, each capped at [`PROBE_CAP`]. `probe` is the one
-/// provider's uncapped probe: it gathers the facts, so it lives outside the domain.
-pub async fn probe_all<P, Fut>(probe: P) -> Vec<Availability>
-where
-    P: Fn(ProviderId) -> Fut,
-    Fut: Future<Output = Availability>,
-{
-    let (claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt) = tokio::join!(
-        capped(PROBE_CAP, ProviderId::Claude, probe(ProviderId::Claude)),
-        capped(PROBE_CAP, ProviderId::DeepSeek, probe(ProviderId::DeepSeek)),
-        capped(PROBE_CAP, ProviderId::Codex, probe(ProviderId::Codex)),
-        capped(PROBE_CAP, ProviderId::Gemini, probe(ProviderId::Gemini)),
-        capped(PROBE_CAP, ProviderId::Grok, probe(ProviderId::Grok)),
-        capped(PROBE_CAP, ProviderId::Oathbreaker, probe(ProviderId::Oathbreaker)),
-        capped(PROBE_CAP, ProviderId::NanoGpt, probe(ProviderId::NanoGpt)),
-    );
-    vec![claude, deepseek, codex, gemini, grok, oathbreaker, nanogpt]
+/// The probes that had no answer within the cap and are still at work. They are stopped when
+/// this is dropped; [`retry::retry_unknown`] waits for their answers instead of starting
+/// again, so a check that needs a little longer than the cap is not made twice.
+#[derive(Debug, Default)]
+pub struct StillProbing {
+    pub(super) providers: Vec<ProviderId>,
+    pub(super) probes: JoinSet<Availability>,
 }
 
-/// Probe every provider concurrently under [`PROBE_CAP`], calling `on_done` the instant each
-/// provider finishes while preserving canonical [`kael_shared::ALL_PROVIDERS`] order in the
-/// returned list.
-pub async fn probe_all_reporting<P, Fut>(probe: P, mut on_done: impl FnMut(&Availability)) -> Vec<Availability>
+/// Probe every provider concurrently and wait at most `cap` for the answers, calling `on_done`
+/// the instant each one is in. One without an answer by then is [`State::Unknown`], which is
+/// safe because nothing is routed there; it is reported as such and goes on in the second value.
+/// The list is in the order of [`ALL_PROVIDERS`], whoever was first. `probe` is the one
+/// provider's uncapped probe: it gathers the facts, so it lives outside the domain.
+pub async fn probe_all<P, Fut>(cap: Duration, probe: P, mut on_done: impl FnMut(&Availability)) -> (Vec<Availability>, StillProbing)
 where
     P: Fn(ProviderId) -> Fut,
     Fut: Future<Output = Availability> + Send + 'static,
 {
-    let mut running = tokio::task::JoinSet::new();
-    for (index, provider) in kael_shared::ALL_PROVIDERS.into_iter().enumerate() {
-        let fut = probe(provider);
-        running.spawn(async move { (index, capped(PROBE_CAP, provider, fut).await) });
+    let mut probes = JoinSet::new();
+    for provider in ALL_PROVIDERS {
+        probes.spawn(probe(provider));
     }
-    let mut slots: [Option<Availability>; kael_shared::ALL_PROVIDERS.len()] = std::array::from_fn(|_| None);
-    while let Some(joined) = running.join_next().await {
-        if let Ok((index, answer)) = joined {
-            on_done(&answer);
-            slots[index] = Some(answer);
+    let mut found: Vec<Availability> = Vec::new();
+    let _ = tokio::time::timeout(cap, async {
+        while let Some(finished) = probes.join_next().await {
+            if let Ok(answer) = finished {
+                on_done(&answer);
+                found.push(answer);
+            }
         }
-    }
-    kael_shared::ALL_PROVIDERS
-        .into_iter()
-        .zip(slots)
-        .map(|(provider, slot)| slot.unwrap_or_else(|| avail(provider, State::Unknown, "probe task failed")))
-        .collect()
-}
-
-/// Run one probe under `cap`. A probe that hangs must not delay startup, and "could
-/// not tell" is safe: Unknown is not Ready, so nothing is routed there.
-pub(super) async fn capped(cap: Duration, provider: ProviderId, probe: impl Future<Output = Availability>) -> Availability {
-    match tokio::time::timeout(cap, probe).await {
-        Ok(a) => a,
-        Err(_) => avail(provider, State::Unknown, format!("probe timed out after {}s", cap.as_secs_f32())),
-    }
+    })
+    .await;
+    let mut providers = Vec::new();
+    let all = ALL_PROVIDERS.into_iter().map(|provider| {
+        if let Some(answer) = found.iter().find(|a| a.provider == provider) {
+            return answer.clone();
+        }
+        let why = match probes.is_empty() {
+            true => "probe task failed".to_string(),
+            false => format!("probe timed out after {}s", cap.as_secs_f32()),
+        };
+        if !probes.is_empty() {
+            providers.push(provider);
+        }
+        let unknown = avail(provider, State::Unknown, why);
+        on_done(&unknown);
+        unknown
+    });
+    let all = all.collect();
+    (all, StillProbing { providers, probes })
 }

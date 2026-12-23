@@ -112,12 +112,16 @@ impl Engine {
     }
 
     /// Put back what the last turn changed, and only that, if nothing it touched was
-    /// edited since (see [`undo`]). One level: the summary is consumed on
+    /// edited since (see [`undo`]) or by another conversation while it ran. One level: the summary is consumed on
     /// success. The conversation is told, so the next catch-up is truthful. Blocking
     /// (a few git runs), like any user command.
     pub fn undo_last(&mut self) -> Result<UndoReport, UndoError> {
         let summary = self.last_changes.clone().ok_or(UndoError::NothingToUndo)?;
         let tree = self.working_tree.as_ref().ok_or_else(|| UndoError::Failed("changes are not tracked".into()))?;
+        let theirs = self.also_changed_elsewhere(&summary, self.checkpoints.newest_from(0));
+        if !theirs.is_empty() {
+            return Err(UndoError::ChangedSince(theirs));
+        }
         let (report, redo) = undo_keeping(tree.as_ref(), &self.dir, &summary)?;
         self.claim_summaries([&summary]);
         self.last_changes = None;

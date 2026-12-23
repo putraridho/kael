@@ -20,6 +20,11 @@ pub fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }
 
+/// Whether a menu is open, so no tooltip shows.
+pub fn menu_open() -> bool {
+    MENU_OPEN.load(Ordering::Relaxed)
+}
+
 struct Tip {
     text: SharedString,
     /// What it's about, when it must not lie on that.
@@ -32,7 +37,7 @@ const PAD: (f32, f32) = (8.0, 4.0);
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::window::Workspace::t(cx);
-        if MENU_OPEN.load(Ordering::Relaxed) {
+        if menu_open() {
             return div();
         }
         let view = window.viewport_size();

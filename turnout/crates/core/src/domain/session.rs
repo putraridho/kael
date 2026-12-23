@@ -4,6 +4,7 @@
 use super::asks::{Approval, Questions};
 use super::elsewhere::{Elsewhere, Place};
 use super::transcript::{Turn, TurnEnd, TurnEvent};
+use super::turns::{Older, Turns};
 
 /// How much the AI may do without asking: jev-code's modes, with the same meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,7 +146,29 @@ pub struct SessionRow {
     pub tags: Vec<String>,
     /// Another program that has it open too.
     pub also_open: Option<Place>,
+    /// Another program that runs a turn of it now.
+    pub runs_in: Option<Place>,
 }
+
+/// A saved session's conversation, as the store holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Conversation {
+    pub title: String,
+    pub folder: String,
+    /// Its turns, or only the newest ones of a long session.
+    pub turns: Turns,
+    /// When its first turn was asked, in ms since the epoch; 0 when unknown.
+    pub started_ms: u64,
+    /// The engine's estimate of the context its turns fill and the window of the model the last
+    /// one ran on; `None` with no turns, no known window, or while older turns are to come.
+    pub context: Option<(u64, u64)>,
+    /// How many turns the store's log had, its notes among them: an engine that opens the
+    /// session tells only of the ones after.
+    pub logged: usize,
+}
+
+/// What a chat is called until its first message names it.
+pub const NEW_CHAT: &str = "New chat";
 
 /// What the session is doing, for its row and the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +212,9 @@ pub struct Session {
     /// Its title.
     pub title: String,
     /// The turns so far; the last may be running.
-    pub turns: Vec<Turn>,
+    pub turns: Turns,
+    /// When the session's first turn was asked, as the store has it; 0 when unknown.
+    pub started_ms: u64,
     /// Messages waiting for the running turn to end, sent in order.
     pub queue: Vec<QueuedMessage>,
     /// The approval the running turn waits on.
@@ -220,6 +245,8 @@ pub struct Session {
     /// The person stopped the running turn and it hasn't ended yet: what more it says is
     /// dropped, so no answer text shows up after Stop.
     pub stopping: bool,
+    /// The chat's engine is still starting: a message sent now waits for it.
+    pub starting: bool,
     /// Whether the newest turn's files can be put back: the engine keeps them once, for a
     /// turn run in this window, until they are put back.
     pub undoable: bool,
@@ -242,8 +269,8 @@ pub struct Spent {
 impl Spent {
     /// What saved `turns` spent, as far as it is known: each turn, its time and the tokens
     /// its provider reported.
-    pub fn of_saved(turns: &[Turn]) -> Self {
-        turns.iter().fold(Self::default(), |mut s, t| {
+    pub fn of_saved<'a>(turns: impl IntoIterator<Item = &'a Turn>) -> Self {
+        turns.into_iter().fold(Self::default(), |mut s, t| {
             s.turns = s.turns.saturating_add(1);
             s.ms = s.ms.saturating_add(t.took_ms.unwrap_or(0));
             match t.tokens {
@@ -272,7 +299,7 @@ impl Session {
     pub fn new(folder: impl Into<String>) -> Self {
         Self {
             folder: folder.into(),
-            title: "New session".into(),
+            title: NEW_CHAT.into(),
             ..Self::default()
         }
     }
@@ -307,41 +334,66 @@ impl Session {
     }
 
     /// A session opened with the turns it already has: what they spent counts, and how full
-    /// the context is is what the provider last reported, or else the engine's `estimate`,
+    /// the context is is what the provider last reported, or else the engine's estimate,
     /// until a turn here reports it.
-    pub fn reopened(
-        key: Option<String>,
-        title: String,
-        folder: String,
-        turns: Vec<Turn>,
-        estimate: Option<(u64, u64)>,
-    ) -> Self {
-        let reported = last_context(&turns);
+    pub fn reopened(key: Option<String>, folder: String, saved: Conversation) -> Self {
+        let reported = last_context(&saved.turns);
         Self {
             key,
-            title,
+            title: saved.title,
             folder,
-            spent: Spent::of_saved(&turns),
-            context: reported.or(estimate),
-            context_estimated: reported.is_none() && estimate.is_some(),
-            turns,
+            spent: Spent::of_saved(saved.turns.iter()),
+            context: reported.or(saved.context),
+            context_estimated: reported.is_none() && saved.context.is_some(),
+            turns: saved.turns,
+            started_ms: saved.started_ms,
             ..Self::new("")
         }
+    }
+
+    /// The turns before the ones the session was opened with came in; `spent` is what they
+    /// spent and `estimate` how full the engine reckons all of the saved turns make the context.
+    pub fn older_came(&mut self, older: Older, spent: Spent, estimate: Option<(u64, u64)>) {
+        if !self.turns.fill(older) {
+            return;
+        }
+        self.spent.add(spent);
+        self.know_context(estimate);
+    }
+
+    /// Takes the engine's `estimate` when no provider said how full the context is.
+    fn know_context(&mut self, estimate: Option<(u64, u64)>) {
+        if self.context.is_none() && self.turns.whole() {
+            let reported = last_context(&self.turns);
+            self.context = reported.or(estimate);
+            self.context_estimated = reported.is_none() && estimate.is_some();
+        }
+    }
+
+    /// When the session began, in ms since the epoch: when its first turn was asked.
+    pub fn began_ms(&self) -> Option<u64> {
+        let first = || self.turns.iter().next().map(|t| t.asked_ms);
+        Some(self.started_ms).filter(|ms| *ms > 0).or_else(first)
+    }
+
+    /// The chat's engine is ready; `came` are the turns saved since the window read the
+    /// others, by the other program, which go ahead of a turn that was sent meanwhile.
+    /// `estimate` is how full all of them make the context.
+    pub fn ready(&mut self, came: Vec<Turn>, estimate: Option<(u64, u64)>) {
+        self.starting = false;
+        if !came.is_empty() {
+            self.followed(came, Place::Terminal);
+        }
+        self.know_context(estimate);
     }
 
     /// Takes in turns the other program saved into the session, typed in `place`.
     pub fn followed(&mut self, turns: Vec<Turn>, place: Place) {
         self.spent.add(Spent::of_saved(&turns));
-        let at = if self.busy() {
-            self.turns.len().saturating_sub(1)
-        } else {
-            self.turns.len()
-        };
-        let came = turns.into_iter().map(|mut t| {
+        self.turns.put_in(turns.into_iter().map(|mut t| {
             t.typed_in = Some(place);
             t
-        });
-        self.turns.splice(at..at, came);
+        }));
     }
 
     /// What the session is doing.
@@ -371,7 +423,7 @@ impl Session {
             self.queue.push(QueuedMessage::new(text, attachments));
             return Submitted::Queued;
         }
-        if self.turns.is_empty() && self.title == "New session" {
+        if self.turns.is_empty() && self.title == NEW_CHAT {
             self.title = title_from(text);
         }
         self.turns.push(Turn::new(text, attachments, now_ms));
@@ -462,7 +514,7 @@ impl Session {
 /// How full the context was after the newest saved turn whose provider said, as a window open
 /// all along would show it: turns that got no answer after it leave it as it was, but an
 /// answered turn that didn't say makes it unknown.
-fn last_context(turns: &[Turn]) -> Option<(u64, u64)> {
+fn last_context(turns: &Turns) -> Option<(u64, u64)> {
     for turn in turns.iter().rev() {
         if turn.context.is_some() {
             return turn.context;
@@ -502,6 +554,76 @@ pub fn title_from(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn reopened(turns: Vec<Turn>, context: Option<(u64, u64)>) -> Session {
+        let saved = Conversation {
+            title: "t".into(),
+            turns: turns.into(),
+            context,
+            ..Conversation::default()
+        };
+        Session::reopened(Some("k".into()), "/src".into(), saved)
+    }
+
+    #[test]
+    fn a_ready_engine_adds_only_what_the_window_did_not_show_yet() {
+        let turn = |prompt: &str| Turn {
+            end: Some(TurnEnd::Done),
+            ..Turn::new(prompt, vec![], 1)
+        };
+        let saved = vec![turn("one"), turn("two")];
+        let prompts = |s: &Session| -> Vec<String> {
+            s.turns.iter().map(|t| t.prompt.clone()).collect()
+        };
+        let open = || Session {
+            starting: true,
+            ..reopened(saved.clone(), None)
+        };
+        let mut s = open();
+        s.ready(vec![], Some((10, 100)));
+        assert_eq!((prompts(&s).len(), s.starting), (2, false));
+        assert_eq!((s.context, s.context_estimated), (Some((10, 100)), true));
+
+        // The terminal saved a turn and the person sent one before the engine was ready.
+        let mut s = open();
+        s.submit("mine", vec![], 5);
+        s.ready(vec![turn("theirs")], None);
+        assert_eq!(prompts(&s), ["one", "two", "theirs", "mine"]);
+        assert_eq!(s.turns[2].typed_in, Some(Place::Terminal));
+        assert!(s.busy(), "the message sent still runs");
+    }
+
+    #[test]
+    fn what_older_turns_spent_and_how_full_they_make_the_context_count_once_they_are_in() {
+        let ended = |prompt: &str, tokens| Turn {
+            end: Some(TurnEnd::Done),
+            took_ms: Some(1_000),
+            tokens,
+            ..Turn::new(prompt, vec![], 7)
+        };
+        let saved = Conversation {
+            turns: Turns::newest(2, vec![ended("c", Some((5, 1)))]),
+            started_ms: 3,
+            ..Conversation::default()
+        };
+        let mut s = Session::reopened(Some("k".into()), "/src".into(), saved);
+        assert_eq!((s.spent.turns, s.began_ms(), s.context), (1, Some(3), None));
+        s.ready(vec![], Some((40, 100)));
+        assert_eq!(s.context, None, "a turn still to come may know better");
+        let before = vec![ended("a", None), ended("b", Some((10, 2)))];
+        let spent = Spent::of_saved(&before);
+        s.older_came(Older::new(before.clone()), spent, Some((40, 100)));
+        let all = Spent {
+            turns: 3,
+            input: 15,
+            output: 3,
+            unreported: 1,
+            ms: 3_000,
+        };
+        assert_eq!((s.spent, s.context, s.context_estimated), (all, Some((40, 100)), true));
+        s.older_came(Older::new(before), spent, None);
+        assert_eq!((s.spent, s.turns.count()), (all, 3), "they count once");
+    }
+
     #[test]
     fn what_turns_spend_adds_up_and_turns_without_counts_are_named() {
         let mut s = Session::new("/src");
@@ -530,11 +652,7 @@ mod tests {
         done.end = Some(TurnEnd::Done);
         let mut unknown = Turn::new("older, saved before times were kept", vec![], 0);
         unknown.end = Some(TurnEnd::Stopped);
-        let mut s = Session::reopened(
-            Some("k".into()),
-            "t".into(),
-            "/src".into(),
-            vec![unknown, done],
+        let mut s = reopened(vec![unknown, done],
             Some((30_000, 200_000)),
         );
         assert_eq!(
@@ -601,7 +719,7 @@ mod tests {
             counted(Some((3_000, 200)), Some((50_000, 200_000))),
             failed,
         ];
-        let mut s = Session::reopened(None, "t".into(), "/src".into(), turns, Some((9, 200_000)));
+        let mut s = reopened(turns, Some((9, 200_000)));
         assert_eq!(
             s.spent,
             Spent {
@@ -652,11 +770,7 @@ mod tests {
             counted(Some((1, 1)), Some((20_000, 200_000))),
             counted(None, None),
         ];
-        let s = Session::reopened(
-            None,
-            "t".into(),
-            "/src".into(),
-            unknown_after,
+        let s = reopened(unknown_after,
             Some((30_000, 200_000)),
         );
         assert_eq!(
@@ -683,7 +797,7 @@ mod tests {
             next,
             Some(QueuedMessage::new("second", vec!["/tmp/shot.png".into()]))
         );
-        assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns.count(), 2);
         assert_eq!(s.turns[1].attachments, vec!["/tmp/shot.png"]);
         assert!(s.queue.is_empty());
         assert!(s.busy());
@@ -807,7 +921,7 @@ mod tests {
             s.elsewhere_now(idle.clone(), 4),
             Some(QueuedMessage::new("then this", vec!["/tmp/shot.png".into()]))
         );
-        assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns.count(), 2);
         assert_eq!(s.turns[1].attachments, vec!["/tmp/shot.png"]);
         assert!(s.busy() && s.queue.is_empty());
         assert_eq!(

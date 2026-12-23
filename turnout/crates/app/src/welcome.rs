@@ -194,8 +194,8 @@ impl Workspace {
                             .text_size(t.small())
                             .text_color(Palette::text2())
                             .child(match here {
-                                1 => "1 session from the terminal".to_owned(),
-                                n => format!("{n} sessions from the terminal"),
+                                1 => "1 chat from the terminal".to_owned(),
+                                n => format!("{n} chats from the terminal"),
                             }),
                     )
                 })
@@ -244,7 +244,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_color(if amber {
-                                        Palette::needs()
+                                        Palette::needs_text()
                                     } else {
                                         Palette::text()
                                     })
@@ -259,7 +259,7 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.session.mode = mode;
-                        this.keep_steer();
+                        this.keep_steer(cx);
                         cx.notify();
                     })),
             );
@@ -354,7 +354,7 @@ impl Workspace {
                         .gap(t.len(8.0))
                         .child(div().font_family(face::SERIF).text_size(t.headline()).child("Welcome to Turnout"))
                         .child(div().text_color(Palette::text2()).child(
-                            "Kael in a window. It uses the same sessions, sign-ins and settings as Kael in your terminal, so most of this is already filled in.",
+                            "Kael in a window. It uses the same chats, sign-ins and settings as Kael in your terminal, so most of this is already filled in.",
                         )),
                 )
                 .child(step(
