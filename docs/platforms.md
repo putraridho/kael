@@ -4,7 +4,7 @@
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | macOS    | Developed and tested here: build, unit tests and the PTY suite.                                                                                                                                                                    |
 | Linux    | Same code paths as macOS; built, tested and run through the PTY suite in CI.                                                                                                                                                       |
-| Windows  | Native, **experimental**: it builds and passes clippy in CI (a hard check), and releases include `windows-x86_64` and 32-bit `windows-i686` (an `.msi` and a `.zip` each; CI checks both). It has not been run by a person on a Windows machine yet, and the unit tests run only on a manual CI run (Actions → ci → Run workflow; some still assume `sh`). See "Windows" below. |
+| Windows  | Native, **experimental**: every release builds it and runs clippy on it before publishing (a hard check; pull requests do not), and includes `windows-x86_64` and 32-bit `windows-i686` (an `.msi` and a `.zip` each, both checked). It has not been run by a person on a Windows machine yet, and the unit tests run only on a manual CI run (Actions → ci → Run workflow; some still assume `sh`). See "Windows" below. |
 
 Notes
 

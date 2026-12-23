@@ -119,6 +119,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
+          components: clippy
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -127,6 +128,11 @@ jobs:
         run: |
           getconf _NPROCESSORS_ONLN || nproc || sysctl -n hw.ncpu
           rustc -vV
+      # Pull requests and pushes to main build and lint on Linux only, so this is where code that
+      # only macOS or Windows compiles, tests included, is checked. A failure stops the release.
+      - name: Lint the macOS and Windows code
+        if: runner.os == 'Windows' || matrix.platform == 'macos-aarch64'
+        run: cargo clippy --locked --all-targets --target "$TARGET" -- -D warnings
       - name: Build
         env:
           # Marks the binary as a downloaded release: `/update` then updates from releases.
@@ -249,7 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Builds start immediately so they overlap with main's CI; only publishing waits for
-      # main's full CI to be green on this commit.
+      # main's CI to be green on this commit, and for every platform's build and lint above.
       - name: ci passed on this commit
         env:
           GH_TOKEN: ${{ github.token }}
