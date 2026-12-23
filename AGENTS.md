@@ -24,12 +24,13 @@ scripts/check.sh                   # gate vs origin/main (JEV_CHECK_ALL=1 for al
 scripts/cached-test.sh changed     # quick lib tests for files changed since HEAD (omit `changed` for full; `pty [name]` for PTY)
 cargo test -p kael-<context> <module>:: # one module of one context crate
 ./scripts/install.sh               # build `local` profile and install to ~/.local/bin
-scripts/land.sh                    # push branch, wait for GitHub CI, fast-forward main, prune target/
+scripts/land.sh                    # push branch, wait for GitHub CI (not macOS), fast-forward main, prune target/
 ```
 
 ## Conventions
 
 - Reach `main` only via PR on a fresh branch from `origin/main` (`fix/...`, `feat/...`, `docs/...`, `release/X.Y.Z`); fill in `.github/PULL_REQUEST_TEMPLATE.md` (What, Why, Scope, Tests, Checklist) and set PR metadata (assignee, labels, projects, milestone, and development).
+- Merge once every check but `build and check (macos-latest)` is green. Never wait for that one: its runners queue. If it fails after the merge, fix it in a follow-up PR; a release still needs it green.
 - Add a human-readable bullet under `## Unreleased` in `CHANGELOG.md` for every user-visible change (`docs/changelog-guide.md`).
 - CI builds and tests with `RUSTFLAGS=-D warnings` (Linux & macOS): fix every warning.
 - Untested bins in `Cargo.toml` set `test = false`; every crate sets `doctest = false`.

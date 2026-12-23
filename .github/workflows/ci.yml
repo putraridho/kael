@@ -122,7 +122,9 @@ jobs:
   macos:
     # Cross-check Apple Silicon on the same Intel runner image as release.yml so this
     # compile-only job doesn't depend on the Apple Silicon runner queue.
-    # Keep the check name used by the main branch ruleset.
+    # It runs on every pull request but holds up no merge ("ready to merge" below leaves it out):
+    # macOS runners are often queued. A failure found after the merge is fixed in a follow-up, and
+    # a release still needs it green on main (scripts/require-ci-green.sh).
     name: build and check (macos-latest)
     needs: scope
     if: needs.scope.outputs.full == '1'
@@ -170,6 +172,28 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
             if ($errors) { $errors | ForEach-Object { Write-Error "${f}: $_" }; exit 1 }
           }
+
+  ready:
+    # The one check for main's ruleset to require: green when every job that holds up a merge
+    # passed or had nothing to check. A matrix job that is skipped reports under its unexpanded
+    # name, so the ruleset cannot require engine or windows by name. The macOS job is left out on
+    # purpose. always(): without it a failure above would skip this job, and GitHub counts a
+    # skipped check as passed.
+    name: ready to merge
+    needs: [scope, engine, pty, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every job that holds up a merge passed
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          # Skipped is fine for the jobs scope decides on, never for scope itself.
+          test "$SCOPE" = success
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
 
   windows-tests:
     # Advisory: the unit tests were written on Unix and some still run `sh`. A failure here is
