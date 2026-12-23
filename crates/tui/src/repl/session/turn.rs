@@ -145,7 +145,7 @@ impl Repl {
 
     /// Whether a message asks for the finished work to be merged, as Kael says to, and there is some.
     fn asks_to_collect(&self, typed: &str) -> bool {
-        let typed = typed.to_lowercase();
+        let typed = typed.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
         let asks = typed.contains("collect the finished work") && !typed.contains("n't collect the") && !typed.contains("not collect the");
         let open = || worker_tasks_file::open_tasks(&kael_shared::infrastructure::jsonl_log::state_dir()?, &self.engine.conversation_key()?);
         asks && (self.open_workers().0.iter().any(|w| w.state == WorkerState::Done) || open().is_some_and(|open| open.ended > 0))
