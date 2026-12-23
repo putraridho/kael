@@ -117,7 +117,8 @@ impl EngineApprover<'_> {
         };
         if let Some(Decision::Deny { reason }) = &asked {
             if reason == backend::NO_ONE_TO_ASK {
-                lock_ui(self.ui).event(&Event::Hint(permission_request::denied_without_asking(&req.tool)));
+                let hint = if self.mode.get() == Mode::Plan { plan_mode::DENIED_UNASKED.to_string() } else { permission_request::denied_without_asking(&req.tool) };
+                lock_ui(self.ui).event(&Event::Hint(hint));
                 return Decision::Deny { reason: reason.clone() };
             }
         }

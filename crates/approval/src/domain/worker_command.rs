@@ -111,6 +111,7 @@ fn filters_only(segment: &[Word]) -> bool {
     let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
     match program.text.as_str() {
         "sort" => !args.iter().any(|arg| sort_writes_or_runs(arg)),
+        "printf" => !args.iter().any(|arg| arg.contains(['$', '`'])) && !args.first().is_some_and(|arg| arg.starts_with('-')),
         "uniq" => args.iter().filter(|arg| !arg.starts_with('-') || **arg == "-").count() <= 1 && !segment.iter().any(|word| !word.quoted && word.text.contains(['*', '?', '['])),
         _ => false,
     }

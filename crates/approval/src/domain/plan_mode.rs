@@ -82,6 +82,10 @@ pub const REFUSED_WORKER: &str = "This piece of work is read-only: nothing may b
 /// The dim line the person sees for it, under the call it is about.
 pub const REFUSED_NOTE: &str = "\u{2717} not run: plan mode changes nothing";
 
+/// The same when it only needed a yes (a file outside the project, the web) and nobody could be
+/// asked: no setting allows it ahead in this mode.
+pub const DENIED_UNASKED: &str = "\u{2717} not run: it reads outside the project, and nobody can be asked in this run";
+
 #[cfg(test)]
 mod tests {
     use super::*;

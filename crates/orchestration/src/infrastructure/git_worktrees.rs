@@ -95,8 +95,11 @@ impl Worktrees for GitWorktrees {
     /// repository, or git's record of it is gone) the directory itself. The path comes from
     /// a saved record, so it is trusted only after [`checked_inside`] proves it is a real
     /// entry strictly inside `root`; nothing else is ever deleted or handed to git.
+    /// A worker that was just stopped may still be ending the command it ran there, which would
+    /// write the folder back, so that is waited for.
     fn remove(&self, path: &Path) -> Result<()> {
         let inside = checked_inside(&self.root, path)?;
+        kael_backend::wait_until_stops_ended();
         match git(&self.repo, &["worktree", "remove", "--force", &path.to_string_lossy()], None) {
             Ok(_) => Ok(()),
             Err(_) if !inside.exists() => Ok(()),

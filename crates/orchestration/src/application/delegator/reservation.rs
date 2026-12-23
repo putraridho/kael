@@ -76,8 +76,6 @@ impl Drop for Reservation<'_> {
         };
         let (worktrees, records, pilot, gate, id) = (d.worktrees.clone(), d.records.clone(), d.pilot.clone(), d.gate.clone(), self.id.clone());
         std::thread::spawn(move || {
-            // Its worker was dropped with it, and may still be ending the command it ran.
-            kael_backend::wait_until_stops_ended();
             let _turn = gate.blocking_lock();
             if let Some(path) = path {
                 let _ = worktrees.remove(&path);
