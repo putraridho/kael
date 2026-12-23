@@ -101,7 +101,13 @@ fn only_a_merge_ticks_a_workers_step() {
     p.worker_ended("w1-1", StepState::Doing, None);
     assert_eq!(p.step(1).unwrap().worker, Some(StepWorker { id: "w1-1".into(), ended: true }));
     p.worker_ended("w1-1", StepState::Done, None);
-    assert_eq!((p.step(1).unwrap().state, &p.step(1).unwrap().worker), (StepState::Done, &None));
+    assert_eq!((p.step(1).unwrap().state, p.step(1).unwrap().held_by()), (StepState::Done, None));
+    p.worker_ended("w1-1", StepState::Todo, None);
+    assert_eq!((p.step(1).unwrap().state, &p.step(1).unwrap().worker), (StepState::Todo, &None), "its merge was undone");
+    p.give_to_worker(1, "w1-2");
+    let todo = SetStep { id: 1, state: StepState::Todo, note: None };
+    assert!(p.change_by_agent(&AgentChange { set: vec![todo], ..AgentChange::default() }).changed, "a worker that is gone lets go of its step");
+    assert!(p.step(1).unwrap().worker.is_none());
 }
 
 #[test]

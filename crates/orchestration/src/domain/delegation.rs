@@ -21,6 +21,8 @@ pub struct DelegateRequest {
     /// A short name for the piece (`tests for the empty case`), shown to the person; made
     /// from the brief when the planner gives none.
     pub part: Option<String>,
+    /// The step of the plan beside the chat that this piece carries out (`s4`), when it has one.
+    pub step: Option<String>,
     /// Optional reasoning effort (`low`, `medium`, `high`) for backends that support it.
     pub effort: Option<Effort>,
     /// The planner lets this worker message the planner and its peers (`send_message`,

@@ -8,6 +8,7 @@ use super::theme::Theme;
 use crate::app::screen_state::App;
 use crate::plan_command::glyph;
 use crate::render::look::{titled, Line, Look, Role};
+use crate::render::text::short_worker_id;
 use crate::render::{display_width, truncate_to_width, wrap_to_width};
 
 /// The most steps shown at once; the rest are counted.
@@ -109,7 +110,8 @@ fn steps(app: &App, w: usize, most: usize, lk: &Look, rows: &mut Vec<String>) ->
             continue;
         }
         let new = if news.added.contains(&step.id) { "new" } else if news.edited.contains(&step.id) { "changed" } else { "" };
-        rows.extend(step_rows(step, i + 1, selected, new, app.working.is_some(), w, lk));
+        let tail = Some(work_on(app, step)).filter(|t| !t.is_empty()).unwrap_or_else(|| new.to_string());
+        rows.extend(step_rows(step, i + 1, selected, &tail, w, lk));
         if let Some(typing) = panel.typing().filter(|t| t.step.is_none() && selected) {
             cursor = typed(&format!("▸ {} {:>2}  ", lk.faint("+"), ""), &typing.editor, w, lk, rows);
         }
@@ -128,15 +130,27 @@ fn steps(app: &App, w: usize, most: usize, lk: &Look, rows: &mut Vec<String>) ->
     cursor
 }
 
-/// A step's row; the selected one shows all its text.
-fn step_rows(step: &PlanStep, place: usize, selected: bool, new: &str, working: bool, w: usize, lk: &Look) -> Vec<String> {
-    let tail = match (&step.worker, step.state) {
-        (Some(worker), _) if worker.ended => format!("{} · to merge", worker.id),
-        (Some(worker), _) => worker.id.clone(),
-        (None, StepState::Doing) if !working => "not finished".to_string(),
-        _ => new.to_string(),
+/// Who has a step, and where that stands; a step at work that nobody works on says so.
+fn work_on(app: &App, step: &PlanStep) -> String {
+    let Some(worker) = step.worker.as_ref().filter(|_| matches!(step.state, StepState::Doing | StepState::Done)) else {
+        let left = step.state == StepState::Doing && app.working.is_none();
+        return if left { "not finished".to_string() } else { String::new() };
     };
-    let tail_w = if tail.is_empty() { 0 } else { display_width(&tail) + 3 };
+    let name = short_worker_id(&worker.id);
+    if step.state == StepState::Done {
+        return name;
+    }
+    match app.workers.iter().find(|w| w.id == worker.id) {
+        _ if worker.ended => format!("{name} · to merge"),
+        Some(chip) if chip.running => name,
+        Some(_) => format!("{name} · ended"),
+        None => format!("{name} · gone"),
+    }
+}
+
+/// A step's row; the selected one shows all its text.
+fn step_rows(step: &PlanStep, place: usize, selected: bool, tail: &str, w: usize, lk: &Look) -> Vec<String> {
+    let tail_w = if tail.is_empty() { 0 } else { display_width(tail) + 3 };
     let text = match (&step.note, step.state) {
         (Some(note), StepState::Failed | StepState::Skipped) => format!("{} · {}: {note}", step.text, step.state.word()),
         (None, StepState::Failed | StepState::Skipped) => format!("{} · {}", step.text, step.state.word()),
@@ -157,7 +171,7 @@ fn step_rows(step: &PlanStep, place: usize, selected: bool, new: &str, working: 
         .enumerate()
         .map(|(n, line)| {
             let before = if n == 0 { format!("{pointer} {} {}  ", mark(step, lk), lk.faint(&format!("{place:>2}"))) } else { " ".repeat(BEFORE_TEXT) };
-            let after = if n == 0 && !tail.is_empty() { format!("   {}", lk.faint(&tail)) } else { String::new() };
+            let after = if n == 0 && !tail.is_empty() { format!("   {}", lk.faint(tail)) } else { String::new() };
             truncate_to_width(&format!("{before}{}{after}", lk.paint(role, line)), w)
         })
         .collect()

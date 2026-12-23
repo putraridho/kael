@@ -84,11 +84,19 @@ pub struct PlanStep {
     pub state: StepState,
     /// Why it failed or was skipped.
     pub note: Option<String>,
+    /// The worker that has it, or did it.
     pub worker: Option<StepWorker>,
     /// The person wrote or changed its text.
     pub text_by_person: bool,
     /// The person set its state.
     pub state_by_person: bool,
+}
+
+impl PlanStep {
+    /// The worker whose work is not merged yet.
+    pub fn held_by(&self) -> Option<&StepWorker> {
+        self.worker.as_ref().filter(|_| self.state == StepState::Doing)
+    }
 }
 
 /// A step the person took out.
@@ -232,11 +240,8 @@ impl WorkPlan {
     /// What became of `worker`'s work: `state` is where that leaves its step.
     pub fn worker_ended(&mut self, worker: &str, state: StepState, note: Option<&str>) {
         for step in self.steps.iter_mut().filter(|s| s.worker.as_ref().is_some_and(|w| w.id == worker)) {
-            if state == StepState::Doing {
-                step.worker = Some(StepWorker { id: worker.to_string(), ended: true });
-            } else {
-                step.worker = None;
-            }
+            let keeps = matches!(state, StepState::Doing | StepState::Done);
+            step.worker = keeps.then(|| StepWorker { id: worker.to_string(), ended: true });
             step.state = state;
             step.note = note.and_then(|n| clean(n, NOTE_CHARS));
         }

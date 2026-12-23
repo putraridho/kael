@@ -24,7 +24,7 @@ impl WorkPlan {
             return;
         }
         let matched: Vec<Option<u32>> = rows.iter().map(|r| self.step_of(r)).collect();
-        let kept = |s: &PlanStep| s.text_by_person || s.state_by_person || s.worker.is_some();
+        let kept = |s: &PlanStep| s.text_by_person || s.state_by_person || s.held_by().is_some();
         if matched.iter().all(Option::is_none) && !self.steps.iter().any(kept) {
             *self = WorkPlan { number: self.number + 1, ..WorkPlan::default() };
         }
@@ -69,9 +69,10 @@ fn note_of(row: &PlanRow) -> Option<String> {
 /// `step` as `row` has it, but for what the agent may not change. A list that knows only to do,
 /// doing and done says nothing against a step that failed or was skipped.
 fn told_by(step: PlanStep, row: &PlanRow) -> PlanStep {
+    let held = step.held_by().is_some();
     let text = if step.text_by_person || step.state == StepState::Done { step.text } else { row.text.clone() };
     let tells_less = row.state == StepState::Todo && matches!(step.state, StepState::Failed | StepState::Skipped);
-    if step.worker.is_some() || step.state_by_person || tells_less {
+    if held || step.state_by_person || tells_less {
         return PlanStep { text, ..step };
     }
     let note = note_of(row).or_else(|| step.note.filter(|_| step.state == row.state));

@@ -277,6 +277,7 @@ impl Delegator {
         let spec = self
             .reserve(signals, excluded, req.brief.len(), &id, attempt - 1, part)
             .map_err(|e| AttemptOutcome::Stop(e.to_string()))?;
+        self.step_given(req.step.as_deref(), &id).await;
         let reservation = Reservation::new(self, &id);
         let out = self.run_attempt(req, signals, jev, spec, id, &reservation, (attempt, part)).await;
         reservation.disarm();

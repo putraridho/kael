@@ -52,9 +52,10 @@ pub(super) fn parse_delegate(args: &Value) -> Result<DelegateRequest, String> {
     let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
     let messaging = args.get("messaging").and_then(Value::as_bool).unwrap_or(true);
     let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
+    let step = optional_str(args, "step")?;
     refuse_worker_choice(args)?;
     let effort = parse_effort(args)?;
-    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, effort, messaging, avoid: Default::default(), asked: Vec::new() })
+    Ok(DelegateRequest { brief: brief.to_string(), files, read_only: flag("read_only"), review: flag("review"), part, step, effort, messaging, avoid: Default::default(), asked: Vec::new() })
 }
 
 /// A `files` argument: absent (or null) is `None`, otherwise a list of strings.

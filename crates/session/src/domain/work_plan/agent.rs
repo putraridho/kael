@@ -76,7 +76,7 @@ impl WorkPlan {
     }
 
     fn start(&mut self, title: &str, asked: bool) -> Result<(), String> {
-        if let Some(step) = self.steps.iter().find(|s| s.worker.is_some()).filter(|_| !asked) {
+        if let Some(step) = self.steps.iter().find(|s| s.held_by().is_some()).filter(|_| !asked) {
             return Err(format!("no new plan yet: a worker still has step s{}. Collect its work first.", step.id));
         }
         let title = clean(title, STEP_CHARS).unwrap_or_default();
@@ -93,7 +93,7 @@ impl WorkPlan {
 
     fn remove_by_agent(&mut self, id: u32, asked: bool) -> Result<(), String> {
         let step = self.found(id)?;
-        if let Some(w) = &step.worker {
+        if let Some(w) = step.held_by() {
             return Err(format!("step s{id} stays: worker {} still has it.", w.id));
         }
         if !asked && (step.text_by_person || step.state_by_person) {
@@ -166,11 +166,12 @@ impl WorkPlan {
     fn set_by_agent(&mut self, set: &SetStep, asked: bool) -> Result<(), String> {
         let step = self.found(set.id)?;
         let (id, state) = (set.id, set.state);
-        if let Some(w) = &step.worker {
-            if state == StepState::Doing {
-                return Ok(());
+        match step.held_by() {
+            Some(_) if state == StepState::Doing => return Ok(()),
+            Some(w) if state == StepState::Done => {
+                return Err(format!("step s{id} is with worker {}: Kael ticks it when that work is merged. If that worker is gone, set the step to todo first.", w.id));
             }
-            return Err(format!("step s{id} is with worker {}: Kael ticks it when that work is merged.", w.id));
+            _ => {}
         }
         if !asked && step.state_by_person && step.state != state {
             return Err(format!("step s{id} stays {}: the user set that by hand. {ASK_FIRST}", step.state.word()));
@@ -183,6 +184,7 @@ impl WorkPlan {
             step.state_by_person &= step.state == state;
             step.state = state;
             step.note = note;
+            step.worker.take_if(|_| state != StepState::Done);
         }
         Ok(())
     }

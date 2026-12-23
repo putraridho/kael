@@ -106,3 +106,17 @@ fn no_row_is_wider_than_the_screen_and_the_cursor_is_in_the_line_typed() {
 fn without_a_plan_there_is_nothing() {
     assert!(rows(&app_for_view(), 80, 40).is_empty());
 }
+
+#[test]
+fn a_step_says_which_worker_has_it_and_when_nobody_does_any_more() {
+    let mut plan = plan_of(&["one", "two"]);
+    plan.give_to_worker(1, "w1a-3");
+    let mut app = shown(plan.clone());
+    let row = |app: &App| rows(app, 72, 40)[1].clone();
+    assert!(row(&app).ends_with("one   w3 · gone"), "{}", row(&app));
+    app.workers.push(crate::app::screen_state::WorkerChip { id: "w1a-3".into(), running: true, ..Default::default() });
+    assert!(row(&app).ends_with("one   w3"), "{}", row(&app));
+    plan.worker_ended("w1a-3", StepState::Doing, None);
+    app.plan_panel.is_now(plan);
+    assert!(row(&app).ends_with("one   w3 · to merge"), "{}", row(&app));
+}

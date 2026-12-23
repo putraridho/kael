@@ -35,7 +35,7 @@ pub fn for_agent(plan: &WorkPlan) -> String {
         if let Some(note) = &step.note {
             out.push_str(&format!(" ({note})"));
         }
-        if let Some(worker) = &step.worker {
+        if let Some(worker) = step.held_by() {
             let what = if worker.ended { "ended, not merged" } else { "is on it" };
             out.push_str(&format!(" (worker {} {what})", worker.id));
         }
@@ -55,7 +55,7 @@ pub fn with_notes(step: &PlanStep) -> String {
             out.push_str(&format!(": {note}"));
         }
     }
-    if let Some(worker) = &step.worker {
+    if let Some(worker) = step.held_by() {
         out.push_str(&format!(" · {}{}", worker.id, if worker.ended { ", not merged yet" } else { "" }));
     }
     out

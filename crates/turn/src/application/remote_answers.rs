@@ -12,7 +12,7 @@ use kael_approval::domain::mode::Mode;
 use kael_approval::domain::question::{Answer as QuestionAnswer, QuestionRequest};
 use kael_backend::{self as backend, Event, PermissionRequest};
 
-use crate::application::ports::{Answer, AskBoard, ElicitationReply, QuestionReply, SteerFilter, Ui};
+use crate::application::ports::{Answer, AskBoard, ElicitationReply, PlanNews, QuestionReply, SteerFilter, Ui};
 use crate::domain::failover::{Failover, NoRouteInfo};
 use crate::domain::open_ask::{AnsweredBy, AskId, OpenAsk};
 use crate::domain::route_facts::RouteFacts;
@@ -134,6 +134,9 @@ impl<U: Ui + 'static> Ui for RemoteAnswers<U> {
     }
     fn no_route(&mut self, info: &NoRouteInfo, text: &str) {
         self.with(|u| u.no_route(info, text));
+    }
+    fn plan(&mut self, news: PlanNews<'_>) {
+        self.with(|u| u.plan(news));
     }
     fn cancelled(&mut self, text: &str) {
         self.with(|u| u.cancelled(text));
@@ -281,6 +284,9 @@ mod tests {
         fn note(&mut self, line: &str) {
             lock(&self.log).push(format!("note {line}"));
         }
+        fn plan(&mut self, news: PlanNews<'_>) {
+            lock(&self.log).push(format!("plan begins {}", matches!(news, PlanNews::Begins(_))));
+        }
         fn ask_permission(&mut self, _: &PermissionRequest, _: &Offer) -> Answer {
             let rx = lock(&self.keys).take().expect("asked once");
             Box::pin(async move { rx.await.unwrap_or(None) })
@@ -315,6 +321,14 @@ mod tests {
 
     fn no_offer() -> Offer {
         Err(Refusal::TooBroad)
+    }
+
+    #[test]
+    fn the_terminal_hears_of_the_plan() {
+        let (mut ui, _key, log) = rig(Arc::new(Board::default()));
+        ui.plan(PlanNews::Begins(&Default::default()));
+        ui.plan(PlanNews::Is(&Default::default()));
+        assert_eq!(*lock(&log), ["plan begins true", "plan begins false"]);
     }
 
     #[tokio::test]

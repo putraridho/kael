@@ -64,6 +64,7 @@ mod recover;
 mod reservation;
 mod review;
 mod run;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -83,7 +84,7 @@ use crate::domain::worker_part::Part;
 use crate::domain::worker_pick::{available_models, pick_worker, render_available_models, NoWorker, WorkerView};
 use kael_providers::application::provider_registry::Runtime;
 
-use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Mailbox, Pilot, Records, Scanner, WorkerPolicy, Worktrees};
+use super::ports::{Adapters, BoxFut, Checks, DelegateApi, DelegationLog, Judge, Liveness, Mailbox, Pilot, Records, Scanner, StepBoard, WorkerPolicy, Worktrees};
 use background::Task;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -117,6 +118,8 @@ pub struct Delegator {
     pilot_grace: Duration,
     /// How long the person is quiet before held messages restart a worker ([`piloted::QUIET`]).
     pilot_quiet: Duration,
+    /// The plan beside the chat, whose steps workers carry out; `None` when there is none.
+    steps: Option<Arc<dyn StepBoard>>,
     /// The messages between the planner and the workers; `None` gives workers no messaging.
     mailbox: Option<Arc<dyn Mailbox>>,
     /// The server and config directory a worker's messaging tools are attached from.
@@ -198,6 +201,7 @@ impl Delegator {
             pilot: None,
             pilot_grace: piloted::UNWATCHED_GRACE,
             pilot_quiet: piloted::QUIET,
+            steps: None,
             mailbox: None,
             worker_mcp: None,
             mcp_writer: None,

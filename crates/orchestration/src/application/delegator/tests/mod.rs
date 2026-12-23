@@ -48,6 +48,7 @@ mod worker_policy;
 mod delegate;
 mod persistence;
 mod review;
+mod steps;
 mod ids_and_logs;
 mod pilot;
 mod mailbox;

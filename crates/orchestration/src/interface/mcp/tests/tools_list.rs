@@ -35,7 +35,7 @@ async fn the_planner_lists_the_delegate_tools_and_the_messaging_tools() {
     let props = delegate["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(
         props.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["brief", "effort", "files", "messaging", "part", "read_only", "review"]
+        ["brief", "effort", "files", "messaging", "part", "read_only", "review", "step"]
     );
     assert_eq!(props["review"]["type"], "boolean");
     assert_eq!(props["effort"]["type"], "string");
