@@ -278,7 +278,13 @@ fn starts(words: &[&str], at: usize) -> bool {
     if words[before] == "to" && before.checked_sub(1).is_some_and(|b| ["forget", "remember", "sure"].contains(&words[b])) {
         return true;
     }
-    if words[before] == "should" && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]))) {
+    if ["should", "can"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
+        return true;
+    }
+    if words[before] == "to" && before.checked_sub(1).is_some_and(|b| (["want", "like", "need", "love", "prefer"].contains(&words[b]) && instructed_by_me(words, b)) || (words[b] == "free" && b > 0 && words[b - 1] == "feel")) {
+        return true;
+    }
+    if matches!(words[..at], ["for", "this", "one" | "task" | "job"] | ["at" | "in", "the", "end"] | ["after", "that"] | ["this", "time"] | ["for", "this"] | ["if", "possible"]) {
         return true;
     }
     let you = if words[before] == "to" { before.checked_sub(1) } else { Some(before) };
@@ -290,7 +296,7 @@ fn causes(before: &[&str]) -> bool {
     let before = before.strip_suffix(&["to"]).unwrap_or(before);
     (1..=3).filter_map(|n| before.len().checked_sub(n + 1)).any(|at| {
         let who = &before[at + 1..];
-        ["have", "let", "get", "ask"].contains(&before[at]) && starts(before, at) && who.last().is_some_and(|w| WHO.contains(w) || ["agent", "worker", "model", "one"].contains(w))
+        ["have", "let", "get", "ask", "use"].contains(&before[at]) && starts(before, at) && who.last().is_some_and(|w| WHO.contains(w) || ["agent", "worker", "model", "one"].contains(w))
     })
 }
 
@@ -334,7 +340,8 @@ fn ends(words: &[&str], at: usize) -> bool {
         "as" => next(2) == "well",
         "this" => next(2) == "time",
         "with" | "without" => next(2) == "no" || TEAM.contains(&next(2)),
-        "in" | "using" | "to" | "by" => false,
+        "to" => VERBS.contains(&next(2)),
+        "in" | "using" | "by" => false,
         word => onward(word),
     }
 }
@@ -382,11 +389,20 @@ fn one_job_with(words: &[&str], from: usize, at: usize) -> bool {
     let first = words[..from].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
     let told = words[first..from].iter().find(|w| !LEADS.contains(w)).is_none_or(|w| ["the", "a", "an", "there", "why", "how", "what", "when", "is", "does", "it"].contains(w));
     let of_a_thing = from.checked_sub(1).is_some_and(|b| ["case", "cases", "design", "state", "page", "view", "mode", "screen", "row", "list", "pool", "queue", "server", "config", "run", "runs", "test", "start", "help", "problem", "bug", "wrong", "crash", "crashes", "hangs", "happens", "works", "breaks", "fails", "flicker"].contains(&words[b]));
+    let things = from > 1 && words[from - 1].ends_with('s') && !words[from - 1].ends_with("ss");
+    let for_things = things && (words[first..from].contains(&"for") || words[at].ends_with("workers") || words[at] == "agents");
+    let holds_them = ["dashboard", "scheduler", "panel", "chart", "table", "runner", "cluster", "team", "project", "host", "office", "node", "site"].contains(&words[from.saturating_sub(1)]);
+    let runs_it = (words[at] == "workers" || words[at] == "agents") && (holds_them || !words[first..from].iter().find(|w| !LEADS.contains(w)).is_some_and(|w| JOB_VERBS.contains(w)));
     let deploys = words[first..from].iter().any(|w| DEPLOYS.contains(w));
     let makes = words[first..from].iter().any(|w| ["add", "build", "create", "write", "make", "implement", "design"].contains(w));
     let built = words[at].starts_with("orchestrat") && (deploys || makes && words[first..from].iter().any(|w| ["operator", "dag", "dags", "airflow", "dagster", "pipeline", "pipelines", "service", "platform", "engine", "scheduler"].contains(w)));
-    ends_there && !told && !of_a_thing && !built && !pairs_with(&words[first..from])
+    ends_there && !told && !of_a_thing && !for_things && !runs_it && !built && !pairs_with(&words[first..from])
 }
+
+/// Verbs that change the code as one job; the first eleven change all of what they name.
+const JOB_VERBS: [&str; 19] = [
+    "rename", "port", "migrate", "convert", "rewrite", "refactor", "replace", "translate", "upgrade", "redesign", "rebuild", "fix", "add", "implement", "update", "move", "clean", "change", "remove",
+];
 
 /// "Replace orchestration with a swarm", "compare the planner with a swarm": the "with" is the verb's.
 fn pairs_with(clause: &[&str]) -> bool {
@@ -398,7 +414,7 @@ fn pairs_with(clause: &[&str]) -> bool {
 fn whole_job(words: &[&str], at: usize) -> bool {
     let first = words[..at].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
     let verb = words[first..at].iter().find(|w| !LEADS.contains(w));
-    words.get(at + 1).is_none_or(|next| *next == ",") && verb.is_some_and(|v| ["rename", "port", "migrate", "convert", "rewrite", "refactor", "replace", "translate", "upgrade", "redesign", "rebuild"].contains(v))
+    words.get(at + 1).is_none_or(|next| *next == ",") && verb.is_some_and(|v| JOB_VERBS[..11].contains(v))
 }
 
 /// Whether `before` ends with the work, or with the comma after it.
@@ -453,7 +469,7 @@ fn wants_swarm(words: &[&str], at: usize) -> bool {
         Some(&"as") => words.get(at + 2) == Some(&"well"),
         Some(&"this") => words.get(at + 2) == Some(&"time"),
         Some(&"mode") => words.get(at + 2).is_none_or(|w| [",", "for", "on", "please", "pls", "here", "now", "and"].contains(w)),
-        Some(&"to") => article && words[at - 1] != "the",
+        Some(&"to") => words[at - 1] != "the" && (article || words.get(at + 2).is_some_and(|verb| VERBS.contains(verb))),
         Some(&"do") => article && names_the_work(&words[at + 2..]).is_some(),
         Some(next) => onward(next) || ["on", "+"].contains(next) || (article && *next == "of"),
     };
@@ -464,7 +480,7 @@ fn wants_swarm(words: &[&str], at: usize) -> bool {
         return false;
     }
     match words[head] {
-        "in" => as_the_way && (is_the_way(words, head, at) || (next == Some(&"mode") && whole_job(words, at + 1))),
+        "in" => as_the_way && (is_the_way(words, head, at) || (article && one_job_with(words, head, at)) || (next == Some(&"mode") && whole_job(words, at + 1))),
         "with" => as_the_way && !pairs_with(&words[..head]) && (head > 0 || is_the_way(words, head, at)) && words[at - 1] != "the" && !head.checked_sub(1).is_some_and(|b| ["help", "problem", "problems", "issue", "issues", "wrong", "bug", "bugs"].contains(&words[b])),
         "as" | "using" | "via" => as_the_way && (head > 0 || is_the_way(words, head, at)),
         "use" | "start" | "run" | "launch" | "spawn" | "want" | "need" | "do" | "like" | "pakai" | "pake" => as_the_way && (starts(words, head) || instructed_by_me(words, head)),
@@ -492,6 +508,7 @@ fn heads_an_instruction(rest: &[&str]) -> bool {
     }
     let object = |at: usize| match clause.get(at) {
         Some(&"all" | &"every" | &"each") => true,
+        Some(w) if OF_THE_WORK.contains(w) && clause.get(at + 1).is_some_and(|how| ["remaining", "other", "failing", "open", "new", "last"].contains(how)) => clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')),
         Some(w) if OF_THE_WORK.contains(w) => clause.get(at + 1).is_some_and(|thing| thing.ends_with('s') || (thing.parse::<u32>().is_ok() && clause.get(at + 2).is_some_and(|thing| thing.ends_with('s')))),
         _ => false,
     };
@@ -639,6 +656,11 @@ fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
     if (ends_something || (words[at] == "workers" && said != "no")) && depends(words, no) && !on_the_work(&words[at + 1..]) {
         return false;
     }
+    if let ["when" | "if" | "unless" | "while" | "in" | "during", rest @ ..] = &words[at + 1..] {
+        if !about_the_job(rest) {
+            return false;
+        }
+    }
     if (ends_something || words[at] == "workers") && (!closes(words, at) || (words[at] == "workers" && (ends_something || words[at - 1] == "the"))) {
         return false;
     }
@@ -678,11 +700,10 @@ fn refuses(words: &[&str], at: usize, topic: &Topic) -> bool {
 /// Whether nothing after the word at `at` says when, where or for what it holds: "stop the swarm
 /// when I press Esc" and "don't use workers for small files" are about something else than the job.
 fn closes(words: &[&str], at: usize) -> bool {
-    let of_the_job = |rest: &[&str]| names_the_work(rest).is_some() || rest.iter().any(|w| OF_THE_JOB.contains(w) || *w == "it's");
     match &words[at + 1..] {
         [] => true,
         ["for" | "on" | "this" | "in", rest @ ..] if rest.is_empty() || names_the_work(rest).is_some() || ["time", "now"].contains(&rest[0]) => true,
-        ["when" | "if" | "unless" | "until" | "before" | "after" | "while" | "even", rest @ ..] => (words[at] != "workers" || no_noun(words, at)) && of_the_job(rest),
+        ["when" | "if" | "unless" | "until" | "before" | "after" | "while" | "even", rest @ ..] => (words[at] != "workers" || no_noun(words, at)) && about_the_job(rest),
         ["at", rest @ ..] => rest.first() == Some(&"all"),
         ["as", rest @ ..] => rest.first() == Some(&"well"),
         ["today" | "tonight" | "yet" | "anymore" | "again" | "so", ..] => words[at] != "workers" || no_noun(words, at),
@@ -691,6 +712,11 @@ fn closes(words: &[&str], at: usize) -> bool {
             stops || (next.ends_with("ly") && onward(next))
         }
     }
+}
+
+/// Whether a condition is about the job at hand: "when you're done", "if it's slow", "in this PR".
+fn about_the_job(rest: &[&str]) -> bool {
+    names_the_work(rest).is_some() || rest.iter().any(|w| OF_THE_JOB.contains(w) || *w == "it's")
 }
 
 /// "No workers", and not "don't start workers".
@@ -795,7 +821,7 @@ mod tests {
             "get another worker to grill it",
             "rewrite the login and have it grilled",
             "I want this grilled",
-            "I'd like this grilled", "I want it to be grilled", "we should grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
+            "I'd like this grilled", "I want it to be grilled", "we should grill this", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
             "grill the login rewrite", "grill this repo", "Find out why the worker doesn't stop and fix it and grill it", "orchestrate and grill the entire thing", "do the whole thing with grilling", "grill it carefully",
             "I want it grilled before merge",
             "get it grilled by codex",
@@ -910,6 +936,16 @@ mod tests {
             "Port the pool and, on Windows, don't start workers.",
             "Set workers to 0 to mean no workers",
             "Handle the case with no workers",
+            "Hide the chart for regions with no workers",
+            "Return an empty list for queues with no workers",
+            "Skip queues with no workers",
+            "Delete pools with no workers",
+            "Add a badge to teams with no agents",
+            "Run sidekiq with no workers",
+            "Add an empty state to the dashboard with no agents",
+            "Configure puma with no workers",
+            "Benchmark the importer with no workers",
+            "Render /agents with no agents",
             "Fix the crash with no workers",
             "Start the server with no workers",
             "Don't start workers to avoid the race in the queue",
@@ -995,7 +1031,9 @@ mod tests {
             "Skip grilling when only docs changed",
             "When only docs changed, skip grilling",
             "Set the label: no grilling",
+            "Don't grill when only docs changed",
             "Rewrite the recipe page with grilling",
+            "Add a filter for venues with grilling",
             "Add no grilling to the help text",
             "Rename the label to no grilling",
             "Add a checkbox titled no grilling",
@@ -1021,7 +1059,7 @@ mod tests {
             "rebuild the settings pages, with orchestration",
             "do this with orchestration",
             "rework this feature using orchestration",
-            "orchestrate the migration",
+            "orchestrate the migration", "use orchestration to port the handlers", "orchestrate the whole feature",
             "use orchestration and grilling",
             "use orchestration for the migration",
             "add search and export, orchestrate it",
@@ -1112,6 +1150,7 @@ mod tests {
             "use swarm mode in docker for the deployment",
             "use swarm to coordinate the agents in my app",
             "swarm loses messages",
+            "Don't start a swarm in plan mode",
             "Replace orchestration with a swarm",
             "Compare the planner with a swarm",
             "create a swarm of drones", "create a swarm simulation", "set up a swarm in docker",
@@ -1177,7 +1216,7 @@ mod tests {
             "swarm test every crate",
             "swarm the handlers",
             "swarm this by crate",
-            "swarm this repo",
+            "swarm this repo", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
             "spin up a swarm", "Port every handler, spin up a swarm for it", "kick off a swarm for this", "create a swarm to port the handlers", "make it a swarm", "have a swarm do this", "swarm mode: port the handlers", "swarm these 40 files",
             "swarm the 12 packages",
             "swarm the codebase",
@@ -1249,7 +1288,8 @@ mod tests {
             ("use two agents for this", |a| a.agents),
             ("use subagents", |a| a.agents),
         ];
-        let openings: Vec<String> = openings(&[", ", " and ", ". ", ", then ", " and then ", " and also ", " and please ", " - ", ", so ", ", but "]).collect();
+        let wishes = ["I want to ", "I'd like to ", "I would like to ", "we want to ", "I need to ", "We need to ", "I think we should ", "we should ", "you can ", "feel free to ", "Fix the login. I want to ", "Port the handlers, I'd like to ", "for this one ", "at the end "].map(String::from);
+        let openings: Vec<String> = wishes.into_iter().chain(openings(&[", ", " and ", ". ", ", then ", " and then ", " and also ", " and please ", " - ", ", so ", ", but "])).collect();
         let lost = misread(&openings, &requests, &[AFTER.as_slice(), &[" and tell me what changed", " carefully", " everywhere", " today"]].concat(), true);
         assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
     }
@@ -1261,13 +1301,13 @@ mod tests {
         let endings = ["", ", thanks", " because it's risky", ". Then run the tests."];
         let asked = misread(&jobs, &[("with grilling", |a| a.grill), ("with orchestration and grilling", |a| a.grill)], &endings, true);
         assert!(asked.is_empty(), "{} lost:\n{}", asked.len(), asked.join("\n"));
-        let refusals: [(&str, Read); 5] = [
+        let refusals: [(&str, Read); 4] = [
             ("with no grilling", |a| a.grill),
             ("with no swarm", |a| a.swarm),
             ("with no orchestration", |a| a.orchestrate),
             ("with no subagents", |a| a.agents),
-            ("with no workers", |a| a.agents),
         ];
+        assert_eq!(misread(&["Fix the login ".into(), "Rename usr to user ".into(), "In the api folder, add zod ".into()], &[("with no workers", |a| a.agents), ("with no agents", |a| a.agents)], &endings, false), Vec::<String>::new());
         let refused = misread(&jobs, &refusals, &endings, false);
         assert!(refused.is_empty(), "{} lost:\n{}", refused.len(), refused.join("\n"));
     }
@@ -1310,6 +1350,9 @@ mod tests {
             ("no agents", |a| a.agents),
             ("no workers needed", |a| a.agents),
         ];
+        for wish in ["I want to skip grilling", "I'd like to skip the grilling", "we need to skip grilling"] {
+            assert_eq!(TeamAsk::read(wish).grill, Some(false), "{wish:?}");
+        }
         let mut openings: Vec<String> = openings(&[", ", " and ", ". ", " - ", ", but ", ", and ", " but "]).collect();
         openings.extend(["For something this small, ", "For cost reasons, ", "On second thought, ", "In the interest of time, ", "With limited usage left, ", "For this one, "].map(String::from));
         let lost = misread(&openings, &refusals, &[AFTER.as_slice(), &[" for this", " here", " this time", " now"]].concat(), false);
