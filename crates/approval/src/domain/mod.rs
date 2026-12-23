@@ -7,6 +7,7 @@ pub mod listing;
 pub mod mode;
 pub mod permission_request;
 pub mod permission_rule;
+pub mod plan_mode;
 pub mod profile;
 pub mod project_rename;
 pub mod question;

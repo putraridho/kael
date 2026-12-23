@@ -4,10 +4,17 @@ use tokio::process::Command;
 
 use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
-use crate::TurnRequest;
+use crate::{Backend, TurnRequest};
 
 /// Turns off Claude Code's background shells and monitors (see [`ClaudeBackend::build_command`]).
 pub(super) const NO_BACKGROUND_ENV: &str = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
+
+/// What Plan mode adds to the person's settings (`--settings`), so that every call that is not
+/// Claude Code's own reading tool reaches Kael, which refuses what changes something. An `ask`
+/// rule wins over any `allow` rule of the person's, also after the plan is shown and Claude Code
+/// leaves its plan mode; the other two keep it from answering for itself. `PowerShell` and
+/// `Monitor` run commands too.
+const PLAN_SETTINGS: &str = r#"{"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false},"permissions":{"ask":["Bash","PowerShell","Monitor","Edit","Write","NotebookEdit","mcp__*"]}}"#;
 
 impl ClaudeBackend {
     /// The user's tools plus the attached server when the mode permits auto-approval.
@@ -53,26 +60,31 @@ impl ClaudeBackend {
         if let Some(effort) = self.effort.filter(|_| self.provider == crate::ProviderId::Claude) {
             cmd.args(["--effort", effort.name()]);
         }
-        if self.interactive || self.steering || sends_image_blocks(self.provider, req) {
+        let planning = req.mode == kael_approval::domain::mode::Mode::Plan;
+        if planning {
+            cmd.args(["--settings", PLAN_SETTINGS]);
+        }
+        if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
             cmd.args(["--input-format", "stream-json"]);
         }
-        if self.steering && !self.interactive {
+        if self.steering || self.interactive {
             cmd.arg("--replay-user-messages");
         }
-        if self.interactive {
-            cmd.arg("--replay-user-messages");
+        if self.asks_host(req.mode) {
             cmd.args(["--permission-prompt-tool", "stdio"]);
             if !self.questions {
                 cmd.args(["--disallowedTools", "AskUserQuestion"]);
             }
+        }
+        if self.interactive {
             cmd.args(["--append-system-prompt", if self.questions { SESSION_NOTE_ASKING } else { SESSION_NOTE }]);
         }
-        if req.mode != kael_approval::domain::mode::Mode::Plan {
+        if !planning {
             if let Some(config) = &self.mcp_config {
                 cmd.arg("--mcp-config").arg(config);
             }
         }
-        if let Some(allowed) = self.allowed_tools_arg(req.mode) {
+        if let Some(allowed) = self.allowed_tools_arg(req.mode).filter(|_| !planning) {
             cmd.args(["--allowedTools", &allowed]);
         }
         for dir in &req.extra_dirs {

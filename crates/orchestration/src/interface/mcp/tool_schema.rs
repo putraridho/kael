@@ -12,7 +12,7 @@ ONCE and the worker runs in the background: start every independent piece first,
 collect the results. Give each call a COMPLETE, self-contained brief: the worker sees only the brief, not your conversation. Kael \
 picks the worker's provider and model for cost and load, the same for every planner; you cannot choose them. Pass optional \
 `effort` for harnesses that support it.\n\
-READ-ONLY pieces (read_only: true; research, finding code, explaining) run in your folder in plan mode, see your uncommitted edits, \
+READ-ONLY pieces (read_only: true; research, finding code, explaining) run in plan mode on your files as they are now, uncommitted edits included, \
 change nothing and return a report.\n\
 EDITING pieces run in their own private git worktree cut from the last commit, so they do NOT see your uncommitted edits: commit what \
 a worker needs first or put it in the brief. When the worker finishes, jev runs the project's tests in its worktree. When you call \

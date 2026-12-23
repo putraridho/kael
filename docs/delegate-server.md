@@ -57,8 +57,9 @@ decides whether it asks you before each tool call.
 - `brief`: the whole task. The worker sees nothing else: not the planner's conversation, not
   its uncommitted edits (an editing worker starts from the last commit).
 - `files`: paths to look at first. Hints, not limits.
-- `read_only`: `true` for research and lookups. The worker runs in your folder in plan mode
-  and changes nothing.
+- `read_only`: `true` for research and lookups. The worker runs in plan mode on the files
+  as they are now, uncommitted edits included, and changes nothing: Codex reads in your folder
+  behind its read-only sandbox, every other CLI in a copy that is thrown away.
 - `review`: `true` to get the diff to read even when the tests pass.
 - `part`: a short name for the piece (`tests for the empty case`), shown beside the worker.
 - `effort`: `low`, `medium` or `high`, for harnesses that support it.

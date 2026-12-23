@@ -9,7 +9,18 @@ use anyhow::{ bail, Context, Result };
 /// Run `git -C dir args`, optionally feeding `stdin`; stdout on success, a message with
 /// git's own words on failure.
 pub(super) fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
-    let mut child = Command::new("git")
+    run(Command::new("git"), dir, args, stdin)
+}
+
+/// [`git`] on the index file `index` instead of the repository's own.
+pub(super) fn git_with_index(dir: &Path, index: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
+    let mut command = Command::new("git");
+    command.env("GIT_INDEX_FILE", index);
+    run(command, dir, args, stdin)
+}
+
+fn run(mut command: Command, dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
+    let mut child = command
         .arg("-C")
         .arg(dir)
         .args(kael_shared::infrastructure::git_guard::no_repo_programs(dir))

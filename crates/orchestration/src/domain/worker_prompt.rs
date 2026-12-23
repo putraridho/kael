@@ -47,14 +47,15 @@ pub fn worker_prompt_with(brief: &str, files: &[String], read_only: bool, messag
     format!("{rules}\n\n{note}Task:\n{brief}{hints}")
 }
 
-/// Whether the provider's CLI is held to plan mode by the CLI itself, so a read-only worker
-/// can run in the user's own folder. Claude Code (and DeepSeek, which runs on it) has a real
-/// plan mode and Codex a read-only sandbox; Gemini and Grok only fall back to their default
-/// approval mode, which is not a guarantee, so their read-only workers get a worktree.
+/// Whether the provider's CLI cannot change a file in plan mode, so a read-only worker can run in
+/// the user's own folder. Only Codex, whose sandbox is read-only. Claude Code's plan mode (which
+/// DeepSeek and the uncensored hosts run on too) is an instruction to the model with a check of
+/// each call, and Gemini and Grok fall back to their default approval mode: their read-only
+/// workers get a worktree, where nothing they do reaches the user's files.
 pub fn plan_mode_enforced(provider: ProviderId) -> bool {
     match provider {
-        ProviderId::Claude | ProviderId::Codex | ProviderId::DeepSeek | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => true,
-        ProviderId::Gemini | ProviderId::Grok => false,
+        ProviderId::Codex => true,
+        ProviderId::Claude | ProviderId::DeepSeek | ProviderId::Gemini | ProviderId::Grok | ProviderId::Oathbreaker | ProviderId::NanoGpt | ProviderId::Uncensored => false,
     }
 }
 
@@ -99,8 +100,8 @@ mod tests {
     }
 
     #[test]
-    fn only_clis_with_a_real_plan_mode_read_in_place() {
+    fn only_a_cli_with_a_read_only_sandbox_reads_in_place() {
         let in_place: Vec<ProviderId> = PROVIDERS.into_iter().filter(|p| plan_mode_enforced(*p)).collect();
-        assert_eq!(in_place, [Claude, DeepSeek, Codex]);
+        assert_eq!(in_place, [Codex]);
     }
 }

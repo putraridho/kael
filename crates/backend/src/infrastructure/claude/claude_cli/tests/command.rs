@@ -12,6 +12,26 @@ fn plan_mode_is_read_only_even_when_nobody_can_be_asked() {
     assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]), "{args:?}");
 }
 
+/// Claude Code answers for itself in plan mode when a rule of the person's allows the call or its
+/// classifier finds it harmless, so every kind of run has Kael asked about each call.
+#[test]
+fn in_plan_mode_every_call_that_could_change_something_is_asked_to_kael() {
+    use kael_approval::domain::mode::Mode;
+    for b in [backend(), backend().steering_only(), backend().in_session()] {
+        let plan = TurnRequest { mode: Mode::Plan, ..req(None) };
+        let a = args(&b.command(&plan));
+        assert!(b.asks_host(Mode::Plan) && a.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--input-format", "stream-json"]) && b.stdin_payload(&plan).unwrap().starts_with('{'), "{a:?}");
+        let settings: Value = serde_json::from_str(&a[a.iter().position(|x| x == "--settings").unwrap() + 1]).unwrap();
+        assert_eq!(settings["useAutoModeDuringPlan"], false);
+        let asked: Vec<&str> = settings["permissions"]["ask"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(["Bash", "Edit", "Write", "NotebookEdit", "mcp__*"].iter().all(|t| asked.contains(t)), "{asked:?}");
+        let a = args(&b.command(&req(None)));
+        assert!(!a.iter().any(|x| x == "--settings"), "the other modes keep the person's settings as they are: {a:?}");
+    }
+    assert!(!backend().asks_host(Mode::Edit) && backend().in_session().asks_host(Mode::Edit));
+}
+
 #[test]
 fn partial_messages_are_requested_only_when_streaming() {
     let mut b = backend();
@@ -82,11 +102,11 @@ fn attached_mcp_config_is_passed_and_its_tools_allowed() {
     b.attach_mcp(&attachment());
     let a = args(&b.command(&req(None)));
     assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__kael");
-    for mode in [kael_approval::domain::mode::Mode::Ask, kael_approval::domain::mode::Mode::Plan] {
-        let a = args(&b.command(&TurnRequest { mode, ..req(None) }));
-        assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *)");
-        assert_eq!(a.iter().any(|x| x == "--mcp-config"), mode == kael_approval::domain::mode::Mode::Ask);
-    }
+    let a = args(&b.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Ask, ..req(None) }));
+    assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *)");
+    assert!(a.iter().any(|x| x == "--mcp-config"));
+    let a = args(&b.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Plan, ..req(None) }));
+    assert!(!a.iter().any(|x| x == "--allowedTools" || x == "--mcp-config"), "nothing is allowed ahead in plan mode: {a:?}");
     let a = args(&b.command(&TurnRequest { mode: kael_approval::domain::mode::Mode::Auto, ..req(None) }));
     assert_eq!(a[a.iter().position(|x| x == "--allowedTools").unwrap() + 1], "Bash(cargo *) mcp__kael");
     assert!(!args(&backend().command(&req(None))).iter().any(|x| x.contains("mcp")));

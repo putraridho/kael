@@ -22,8 +22,8 @@ pub(super) struct CreateSlot {
 /// `create`, then record the path in `slot`, all-or-nothing against a cancel: whichever of
 /// this and [`Reservation`]'s drop takes the slot lock second sees the other's work and
 /// removes the worktree, so none is ever left behind.
-pub(super) fn create_unless_cancelled(w: &dyn Worktrees, id: &str, slot: &Mutex<CreateSlot>) -> Result<Created> {
-    let created = w.create(id)?;
+pub(super) fn create_unless_cancelled(w: &dyn Worktrees, id: &str, read_only: bool, slot: &Mutex<CreateSlot>) -> Result<Created> {
+    let created = if read_only { w.create_for_reading(id) } else { w.create(id) }?;
     let mut s = lock(slot);
     if s.cancelled {
         drop(s);

@@ -258,7 +258,7 @@ async fn a_worker_that_changed_nothing_leaves_nothing_behind() {
 
 #[tokio::test]
 async fn a_read_only_worker_reads_the_main_tree_in_plan_mode_with_no_worktree() {
-    let (r, ran) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
+    let (r, ran) = tested(rig(&[Codex], TaskType::Feature), CheckRun::Passed);
     let res = r.d.delegate(DelegateRequest { read_only: true, ..brief("find the callers of retry") }).await;
     assert!(res.ok, "{:?}", res.error);
     assert_eq!(res.landing, Landing::Report { discarded: vec![] });
@@ -276,18 +276,21 @@ async fn a_read_only_worker_reads_the_main_tree_in_plan_mode_with_no_worktree() 
 }
 
 #[tokio::test]
-async fn a_read_only_worker_on_a_cli_without_real_plan_mode_gets_a_throwaway_worktree() {
-    let r = rig(&[Gemini], TaskType::Feature);
-    let res = r.d.delegate(DelegateRequest { read_only: true, ..brief("find the callers") }).await;
-    assert!(res.ok, "{:?}", res.error);
-    assert_eq!(res.provider, Some(Gemini));
-    let id = &res.worker_id;
-    assert_eq!(r.started.lock().unwrap()[0].2, r.wt.base.join(id), "not the user's folder");
-    assert_eq!(*r.modes.lock().unwrap(), [Mode::Plan], "asked for plan mode anyway");
-    assert_eq!(res.landing, Landing::Report { discarded: vec![format!("{id}.rs")] });
-    assert_eq!(*r.wt.removed.lock().unwrap(), [r.wt.base.join(id)]);
-    assert!(r.wt.applied.lock().unwrap().is_empty() && lock(&r.d.live).is_empty());
-    assert!(res.render().contains("they were thrown away"), "{}", res.render());
+async fn a_read_only_worker_on_a_cli_that_could_write_gets_a_throwaway_worktree() {
+    for provider in [Claude, Gemini] {
+        let r = rig(&[provider], TaskType::Feature);
+        let res = r.d.delegate(DelegateRequest { read_only: true, ..brief("find the callers") }).await;
+        assert!(res.ok, "{:?}", res.error);
+        assert_eq!(res.provider, Some(provider));
+        let id = &res.worker_id;
+        assert_eq!(r.started.lock().unwrap()[0].2, r.wt.base.join(id), "not the user's folder");
+        assert_eq!(*r.wt.for_reading.lock().unwrap(), [r.wt.base.join(id)], "with the uncommitted edits");
+        assert_eq!(*r.modes.lock().unwrap(), [Mode::Plan], "asked for plan mode anyway");
+        assert_eq!(res.landing, Landing::Report { discarded: vec![format!("{id}.rs")] });
+        assert_eq!(*r.wt.removed.lock().unwrap(), [r.wt.base.join(id)]);
+        assert!(r.wt.applied.lock().unwrap().is_empty() && lock(&r.d.live).is_empty());
+        assert!(res.render().contains("they were thrown away"), "{}", res.render());
+    }
 }
 
 #[tokio::test]

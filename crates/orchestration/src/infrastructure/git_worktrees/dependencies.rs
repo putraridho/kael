@@ -230,7 +230,7 @@ fn symlink(source: &Path, target: &Path, is_dir: bool) {
 }
 
 /// The worktree's private git directory (`.git/worktrees/<id>` of the main repository).
-fn own_git_dir(worktree: &Path) -> Option<PathBuf> {
+pub(super) fn own_git_dir(worktree: &Path) -> Option<PathBuf> {
     git(worktree, &["rev-parse", "--absolute-git-dir"], None)
         .ok()
         .map(|d| PathBuf::from(d.trim()))

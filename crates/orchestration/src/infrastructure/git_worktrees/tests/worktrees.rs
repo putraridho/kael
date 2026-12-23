@@ -168,3 +168,33 @@ fn nothing_is_made_outside_the_worktree_through_a_symlinked_folder_in_head() {
     assert!(std::fs::symlink_metadata(w.join("apps")).unwrap().file_type().is_symlink());
     assert!(!outside.join("web/node_modules").exists(), "no folder is made in the link's target");
 }
+
+#[test]
+fn a_reader_gets_the_files_as_they_are_now_and_only_its_own_changes_count() {
+    let repo = temp_repo();
+    std::fs::write(repo.join("gone.txt"), "old\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+    run_git(&repo, &["add", "-A"]);
+    run_git(&repo, &["commit", "-qm", "more"]);
+    std::fs::write(repo.join("f.txt"), "a\nEDITED\nc\nd\ne\n").unwrap();
+    std::fs::remove_file(repo.join("gone.txt")).unwrap();
+    std::fs::write(repo.join("staged.txt"), "staged\n").unwrap();
+    run_git(&repo, &["add", "staged.txt"]);
+    std::fs::create_dir(repo.join("odd [dir]")).unwrap();
+    std::fs::write(repo.join("odd [dir]/new *.txt"), "new\n").unwrap();
+    std::fs::write(repo.join("ignored.txt"), "secret\n").unwrap();
+    std::fs::write(repo.join("huge.bin"), vec![0u8; (2 << 20) + 1]).unwrap();
+    let before = run_git(&repo, &["status", "--porcelain"]);
+    let wt = GitWorktrees::new(&repo, temp_dir("wt-root")).unwrap();
+    let path = wt.create_for_reading("wr").unwrap().path;
+    let read = |name: &str| std::fs::read_to_string(path.join(name)).ok();
+    assert_eq!(read("f.txt").as_deref(), Some("a\nEDITED\nc\nd\ne\n"));
+    assert_eq!((read("staged.txt").as_deref(), read("odd [dir]/new *.txt").as_deref()), (Some("staged\n"), Some("new\n")));
+    assert!(!path.join("gone.txt").exists() && !path.join("ignored.txt").exists() && !path.join("huge.bin").exists());
+    assert!(run_git(&path, &["diff"]).contains("+EDITED"), "git diff there shows the uncommitted edits");
+    assert_eq!(wt.diff(&path).unwrap(), "", "what it was given is not its change");
+    std::fs::write(path.join("made.txt"), "x\n").unwrap();
+    assert_eq!(patch_paths(&wt.diff(&path).unwrap()), ["made.txt"]);
+    assert_eq!(run_git(&repo, &["status", "--porcelain"]), before, "the main tree and its index are as they were");
+    wt.remove(&path).unwrap();
+}

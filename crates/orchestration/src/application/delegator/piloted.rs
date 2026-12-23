@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kael_backend::{Approver, Decision, PermissionRequest};
+use kael_backend::{Approver, Decision, PermissionRequest, NO_ONE_TO_ASK};
 use tokio::sync::oneshot;
 
 use crate::application::delegator::Delegator;
@@ -67,7 +67,7 @@ impl Drop for Expected<'_> {
     }
 }
 
-/// The worker's rules first; what they refuse goes to the person when they are watching.
+/// The worker's rules first; what they refuse for want of someone to ask goes to the person when they are watching.
 pub(super) struct PilotedApprover {
     pub rules: Arc<dyn Approver>,
     pub pilot: Arc<dyn Pilot>,
@@ -126,7 +126,8 @@ impl Approver for PilotedApprover {
     fn decide<'a>(&'a self, req: &'a PermissionRequest) -> Pin<Box<dyn Future<Output = Decision> + Send + 'a>> {
         Box::pin(async move {
             let ruled = self.rules.decide(req).await;
-            if matches!(ruled, Decision::Deny { .. }) && self.off_thread(|pilot, id| pilot.watched(id)).await {
+            let open = matches!(&ruled, Decision::Deny { reason } if reason == NO_ONE_TO_ASK);
+            if open && self.off_thread(|pilot, id| pilot.watched(id)).await {
                 return self.ask(req, ruled).await;
             }
             ruled

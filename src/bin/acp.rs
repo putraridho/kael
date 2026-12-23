@@ -3,5 +3,7 @@
 #[tokio::main]
 async fn main() {
     kael::shared::infrastructure::env_file::apply_kael_names();
-    std::process::exit(kael::acp::interface::server::run().await);
+    let code = kael::acp::interface::server::run().await;
+    kael::backend::stops_ended().await;
+    std::process::exit(code);
 }

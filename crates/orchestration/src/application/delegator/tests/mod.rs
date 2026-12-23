@@ -89,6 +89,7 @@ const NO_KEY: &str = "printf 'FAIL:API key required\\n'";
 struct FakeWorktrees {
     base: PathBuf,
     created: Mutex<Vec<PathBuf>>,
+    for_reading: Mutex<Vec<PathBuf>>,
     removed: Mutex<Vec<PathBuf>>,
     applied: Mutex<Vec<String>>,
     unapplied: Mutex<Vec<String>>,
@@ -185,6 +186,11 @@ impl Worktrees for Arc<FakeWorktrees> {
         std::fs::create_dir_all(&p)?;
         self.created.lock().unwrap().push(p.clone());
         Ok(Created { path: p, dependency_note: self.dependency_note.lock().unwrap().clone() })
+    }
+    fn create_for_reading(&self, id: &str) -> Result<Created> {
+        let created = self.create(id)?;
+        self.for_reading.lock().unwrap().push(created.path.clone());
+        Ok(created)
     }
     fn diff(&self, path: &Path) -> Result<String> {
         if let Some(p) = self.patch.lock().unwrap().clone() {

@@ -174,6 +174,12 @@ impl Backend for ClaudeBackend {
         self.interactive
     }
 
+    /// Always in Plan mode: Claude Code's own plan mode runs shell commands that the person's
+    /// rules allow or that its classifier takes for harmless, so there Kael judges every one.
+    fn asks_host(&self, mode: crate::Mode) -> bool {
+        self.interactive || mode == crate::Mode::Plan
+    }
+
     fn steerable(&self) -> bool {
         self.interactive || self.steering
     }

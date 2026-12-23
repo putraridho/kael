@@ -14,8 +14,8 @@
 //! 3. maps Jev's judgment of the brief (its task type, via the catalog's chains) to the
 //!    first model that passes.
 //!
-//! A worktree starts from `HEAD`, so the planner's UNCOMMITTED edits are invisible to
-//! workers: the tool description tells the planner to commit what a worker needs or put
+//! An editing worker's worktree starts from `HEAD`, so the planner's UNCOMMITTED edits are
+//! invisible to it: the tool description tells the planner to commit what a worker needs or put
 //! it in the brief.
 //!
 //! Layout: [`pick_worker`] and the text helpers are pure; [`Worktrees`] is the only git
@@ -23,9 +23,9 @@
 //! worktree, run, retry, log; [`DelegateApi`] is what the MCP server sees.
 //!
 //! **Where a worker runs and how its work lands** ([`Landing`]). A read-only worker runs in
-//! the user's own folder in plan mode, when its provider enforces plan mode
-//! ([`plan_mode_enforced`]), and returns only a report; on a provider that does not, it runs
-//! in a worktree that is thrown away after. An editing worker gets its own worktree; when it
+//! the user's own folder when its CLI cannot write there ([`plan_mode_enforced`]), and returns
+//! only a report; on any other it runs in a worktree that holds the uncommitted edits too and is
+//! thrown away after. An editing worker gets its own worktree; when it
 //! finishes, jev runs the project's tests there ([`crate::infrastructure::worker_check`]) and, if they pass and
 //! the changes apply cleanly, merges them itself: the planner gets the report and the file
 //! list, not the diff, and `undo` takes them back out. When there is no test command, the

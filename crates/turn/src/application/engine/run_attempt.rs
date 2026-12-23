@@ -8,6 +8,7 @@ use kael_backend::{
     TurnRequest,
 };
 use kael_approval::domain::mode::{Mode, SharedMode};
+use kael_approval::domain::plan_mode::plans_folder;
 use kael_backend::domain::blocked_answer::{blocked_by, Evidence};
 use kael_routing::domain::warm_cache as cache;
 use kael_approval::application::extension_hooks as hooks;
@@ -149,6 +150,7 @@ impl Engine {
         let stream = self.stream_text;
         let started = Instant::now();
         let places = self.places();
+        let plans = plans_folder(self.host.env("CLAUDE_CONFIG_DIR"), self.host.home());
         let mode = SharedMode::new(self.mode);
         let scout = self.scout(asked, &chosen, effort, backend.capabilities().effort.is_supported(), backend.interactive());
         let mut moved = false;
@@ -156,7 +158,7 @@ impl Engine {
         let (saved_rule, said_no);
         let result = {
             let shared_ui: SharedUi = Mutex::new(&mut *ui);
-            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, saved_rule: Default::default(), said_no: Default::default() };
+            let approver = EngineApprover { ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, saved_rule: Default::default(), said_no: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
             let prepare = move |text: &str| {
@@ -246,6 +248,9 @@ impl Engine {
             said_no = approver.said_no.load(std::sync::atomic::Ordering::SeqCst);
             result
         };
+        if !matches!(result, Some(Ok(_))) {
+            backend::stops_ended().await;
+        }
         let cancelled = result.is_none();
         runtime.after_turn(provider);
         let mut result = result.unwrap_or_else(|| Err(TurnError::new(ErrorKind::Other, "cancelled by the user")));

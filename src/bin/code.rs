@@ -16,5 +16,6 @@ async fn main() {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
     let code = kael::tui::app::code::entry::run().await;
+    kael::backend::stops_ended().await;
     std::process::exit(code);
 }
