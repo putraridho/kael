@@ -40,8 +40,9 @@ const ONWARD: [&str; 51] = [
     "so", "well", "once", "if", "thoroughly", "for", "at", "since", "dulu", "ya",
 ];
 /// The words an instruction may start with before its verb.
-const LEADS: [&str; 29] = [
+const LEADS: [&str; 41] = [
     ",", "and", "then", "also", "please", "pls", "plz", "just", "now", "ok", "okay", "so", "but", "let's", "lets", "kael", "jev", "+", "actually", "still", "maybe", "yes", "tolong", "coba", "only", "always", "lastly", "finally", "done",
+    "hey", "hmm", "btw", "honestly", "tbh", "wait", "yeah", "oh", "well", "right", "alright", "sure",
 ];
 /// The verbs that make "you" a request ("can you grill this").
 const MODALS: [&str; 6] = ["can", "could", "would", "will", "want", "sure"];
@@ -158,7 +159,7 @@ impl TeamAsk {
             }
             if refuses(&words, at, &GRILL) {
                 self.grill = Some(false);
-            } else if wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || (team && joined(&words, at)) {
+            } else if wants(&words, at, &GRILL) && (!food || alone(&words, at)) || (by_way_of(&words, at, &GRILL) && !(food && words[at - 1] == "with")) || demands(&words, at, &GRILL) || to_be_grilled(&words, at) || waits_for_it(&words, at) || (team && joined(&words, at)) {
                 self.grill = Some(true);
             }
         }
@@ -218,8 +219,9 @@ fn onward(word: &str) -> bool {
     ONWARD.contains(&word) || (word.len() > 5 && word.ends_with("ly"))
 }
 
-/// `words` with a comma before a reason or a courtesy: "no swarm because it's small", "grill it to
-/// be safe", "no grilling thanks". What the message asks for ends there.
+/// `words` with a comma before a reason or a courtesy ("no swarm because it's small", "grill it to
+/// be safe", "no grilling thanks"), where what the message asks for ends, and before a suggestion
+/// ("it touches payments so why don't we grill it").
 fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
     let mut out: Vec<&str> = Vec::with_capacity(words.len() + 2);
     for (at, word) in words.iter().enumerate() {
@@ -228,6 +230,9 @@ fn paused<'w>(words: &[&'w str]) -> Vec<&'w str> {
             "because" | "since" | "cause" | "cuz" | "bc" => !["they", "the", "of"].contains(&next(1)) && !next(1).ends_with(|c: char| c.is_ascii_digit()),
             "thanks" | "thx" | "plz" | "cheers" | "asap" | "though" | "tho" | "given" => true,
             "just" => next(1) == "in" && next(2) == "case",
+            "why" => next(1) == "not" || (["don't", "dont"].contains(&next(1)) && ["we", "you", "i"].contains(&next(2))),
+            "don't" | "dont" => ["we", "you", "i"].contains(&next(1)) && ["need", "want", "think"].contains(&next(2)) && out.last() != Some(&"why"),
+            "shouldn't" | "can't" | "couldn't" | "won't" => ["we", "you", "i"].contains(&next(1)),
             "right" => ["away", "now"].contains(&next(1)),
             "as" => next(1) == "usual",
             "like" => ["before", "last", "always", "usual"].contains(&next(1)),
@@ -260,12 +265,19 @@ fn suggested(words: &mut Vec<&str>) {
         let at = from + words[from..].iter().take_while(|w| LEADS.contains(w)).count();
         let asks = match &words[at..] {
             ["why", "don't" | "dont", "we" | "you" | "i", ..] => 3,
-            ["why", "not", ..] => 2,
+            ["what", "if", "we" | "you", ..] | ["how", "about", "we" | "you", ..] => 3,
+            ["why", "not", ..] | ["shall", "we", ..] => 2,
             ["shouldn't" | "can't" | "couldn't" | "won't", "we" | "you" | "i", ..] => 2,
             ["don't" | "dont", "we" | "you" | "i", "need" | "want" | "think", ..] => 1,
             _ => 0,
         };
         words.drain(at..at + asks);
+        if let ["shouldn't", "this" | "it" | "that", ..] | ["doesn't", "this" | "it" | "that", "need", ..] = &words[at..] {
+            let asked = words.remove(at);
+            if asked == "shouldn't" {
+                words.insert(at + 1, "should");
+            }
+        }
         if asks > 0 && matches!(&words[at..], ["we" | "you" | "i", "need" | "want", "to", ..]) {
             words.drain(at..at + 3);
         }
@@ -302,7 +314,11 @@ fn starts(words: &[&str], at: usize) -> bool {
     if words[before] == "to" && before.checked_sub(1).is_some_and(|b| ["forget", "remember", "sure"].contains(&words[b])) {
         return true;
     }
-    if ["should", "can"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
+    let done_first = ["be safe", "be sure", "before merging", "we merge", "you merge", "it merges", "it's done", "you're done", "when done", "it's risky", "more thing", "last thing", "as well"];
+    if before > 0 && done_first.contains(&[words[before - 1], words[before]].join(" ").as_str()) {
+        return true;
+    }
+    if ["should", "can", "could"].contains(&words[before]) && before.checked_sub(1).is_some_and(|b| ["we", "you"].contains(&words[b]) && (b == 0 || LEADS.contains(&words[b - 1]) || words[b - 1] == "think")) {
         return true;
     }
     if words[before] == "to" && before.checked_sub(1).is_some_and(|b| (["want", "like", "need", "love", "prefer"].contains(&words[b]) && instructed_by_me(words, b)) || (words[b] == "free" && b > 0 && words[b - 1] == "feel")) {
@@ -567,6 +583,15 @@ fn to_be_grilled(words: &[&str], at: usize) -> bool {
         })
 }
 
+/// "Don't merge until it's grilled", "never ship it before you grill it".
+fn waits_for_it(words: &[&str], at: usize) -> bool {
+    let Some(until) = (at.saturating_sub(3)..at).rev().find(|n| ["until", "till", "unless", "before"].contains(&words[*n])) else { return false };
+    let clause = words[..until].iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1);
+    let lands = |w: &&str| ["merge", "ship", "land", "commit", "push", "release", "finish"].contains(w);
+    let it = words[at] == "grilled" || (words[at] == "grill" && on_the_work(&words[at + 1..]));
+    it && words[clause..until].iter().any(lands) && words[clause..until].iter().any(|w| ["don't", "dont", "not", "never"].contains(w))
+}
+
 /// "don't merge without grilling", "nothing lands without a swarm": two refusals that ask for it.
 fn demands(words: &[&str], at: usize, topic: &Topic) -> bool {
     topic.nouns.contains(&words[at]) && goes_on(words, at) && without(words, at).is_some_and(|w| refused_without(words, w) == Some(true))
@@ -617,7 +642,7 @@ fn wants_agents(words: &[&str], at: usize) -> bool {
         "workers" => {
             let counted = before.is_some_and(|b| COUNTS.contains(&b) || b.parse::<u8>().is_ok_and(|n| n > 1));
             let of_a_tool = words.iter().any(|w| ["jest", "vitest", "pytest", "playwright", "sidekiq", "celery", "gunicorn", "uvicorn", "puma", "nginx", "webpack", "pool", "queue", "server", "tests", "threads"].contains(w));
-            counted && at > 1 && words[at - 2] == "use" && starts(words, at - 2) && ends(words, at) && !of_a_tool
+            counted && at > 1 && ["use", "spawn"].contains(&words[at - 2]) && starts(words, at - 2) && ends(words, at) && !of_a_tool
         }
         "agent" => before.is_some_and(|b| one(b) || ROLES.contains(&b)),
         _ => false,
@@ -851,7 +876,7 @@ mod tests {
             "rewrite the login and have it grilled",
             "I want this grilled",
             "I'd like this grilled", "I want it to be grilled", "we should grill this", "Why don't we grill this? rewrite the token refresh", "rewrite the token refresh. Why don't you grill it too?", "why don't we grill it before merging", "don't you want to grill this?", "don't we need to grill this?",
-            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "Don't we need to grill this, it touches payments?", "Why don't we grill this, it touches money", "Shouldn't we grill this, it's risky?", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
+            "don't we need grilling for this?", "shouldn't we grill this?", "why not grill it", "Shouldn't this be grilled?", "hey grill this", "What if we grill it?", "how about we grill this", "shall we grill it", "to be safe grill it", "before merging grill it", "when it's done grill it", "one more thing grill it", "Doesn't this need grilling?", "don't merge until you grill it", "Do not merge until it's grilled", "Don't we need to grill this, it touches payments?", "Why don't we grill this, it touches money", "Shouldn't we grill this, it's risky?", "migrate the payments table. I want to grill this before it merges", "I'd like to have this grilled", "use codex to grill this", "turn grilling on", "enable grilling", "run grilling on this", "grill the changes in src/auth", "make sure it's grilled", "turn on grilling for this", "Rewrite the login with grilling", "grill it with another model", "grill my last commit", "grill the implementation",
             "grill the login rewrite", "grill this repo", "Find out why the worker doesn't stop and fix it and grill it", "orchestrate and grill the entire thing", "do the whole thing with grilling", "grill it carefully",
             "I want it grilled before merge",
             "get it grilled by codex",
@@ -877,6 +902,7 @@ mod tests {
             "use two agents for this",
             "use agents for this",
             "use 3 workers",
+            "spawn 3 workers to port the handlers",
             "Port the handlers to axum, use two workers for this",
             "use 10 agents",
             "Run multiple agents on the migration",
@@ -1002,7 +1028,7 @@ mod tests {
     fn refusing_grilling_counts() {
         for no in [
             "no grilling", "swarm this, no grilling", "rename the field everywhere, don't grill it", "do not grill this", "when the build is green, don't grill it", "On the settings page, add a toggle, no grilling", "In src/login.rs, rename usr to user, don't grill it",
-            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "can you not grill this?", "can we skip grilling?", "why don't we skip grilling", "disable grilling for this", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
+            "When the user logs out, clear the session, no grilling", "For the login page, no grilling", "On second thought, no grilling", "In the interest of time, skip grilling", "don't grill anything", "we shouldn't grill this", "can you not grill this?", "can we skip grilling?", "why don't we skip grilling", "don't you grill this", "This is a small one so why don't we skip grilling", "disable grilling for this", "Rename usr to user with no grilling", "this does not need grilling", "Please skip the grilling step", "Fix the typo, we should not grill this", "you shouldn't grill it",
             "If the change is small, skip grilling", "swarm this without grilling", "skip the grilling", "orchestrate this but no grill please",
             "I don't want you to grill this",
             "fix the login no grilling",
@@ -1252,7 +1278,7 @@ mod tests {
             "swarm test every crate",
             "swarm the handlers",
             "swarm this by crate",
-            "swarm this repo", "Rename usr to user everywhere. Why don't we swarm this?", "don't we need a swarm for this?", "why not use a swarm", "why not use a swarm, there are 40 files", "don't we need a swarm for this because it's huge?", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
+            "swarm this repo", "Rename usr to user everywhere. Why don't we swarm this?", "don't we need a swarm for this?", "why not use a swarm", "It's 40 files so don't we need a swarm?", "why not use a swarm, there are 40 files", "don't we need a swarm for this because it's huge?", "use swarm to port the handlers", "Fix all lint errors in a swarm", "swarm the remaining files",
             "spin up a swarm", "Port every handler, spin up a swarm for it", "kick off a swarm for this", "create a swarm to port the handlers", "make it a swarm", "have a swarm do this", "swarm mode: port the handlers", "swarm these 40 files",
             "swarm the 12 packages",
             "swarm the codebase",
@@ -1325,7 +1351,8 @@ mod tests {
             ("use subagents", |a| a.agents),
         ];
         let wishes = ["I want to ", "I'd like to ", "I would like to ", "we want to ", "I need to ", "We need to ", "I think we should ", "we should ", "you can ", "feel free to ", "Fix the login. I want to ", "Port the handlers, I'd like to ", "for this one ", "at the end "].map(String::from);
-        let suggests = ["Why don't we ", "why don't you ", "why not ", "Shouldn't we ", "don't we need to ", "don't you want to ", "Fix the login. Why don't we ", "Fix the login, don't we need to ", "why is the login slow, find out and fix it, ", "why does it crash on safari, fix it and ", "Why is the build failing - fix it, "].map(String::from);
+        let suggests = ["Why don't we ", "why don't you ", "why not ", "Shouldn't we ", "don't we need to ", "don't you want to ", "Fix the login. Why don't we ", "This touches payments so why don't we ", "Hey why don't we ", "Looks good but why don't you ", "Fix the login and why don't we ", "After that why don't you ", "It touches payments so don't we need to ", "hey don't you want to ",
+            "It touches payments so shouldn't we ", "Before we merge shouldn't we ", "Fix the login, don't we need to ", "why is the login slow, find out and fix it, ", "why does it crash on safari, fix it and ", "Why is the build failing - fix it, "].map(String::from);
         let openings: Vec<String> = suggests.into_iter().chain(wishes).chain(openings(&[", ", " and ", ". ", ", then ", " and then ", " and also ", " and please ", " - ", ", so ", ", but "])).collect();
         let lost = misread(&openings, &requests, &[AFTER.as_slice(), &[" and tell me what changed", " carefully", " everywhere", " today"]].concat(), true);
         assert!(lost.is_empty(), "{} lost:\n{}", lost.len(), lost.join("\n"));
