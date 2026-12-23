@@ -51,11 +51,30 @@ const MODALS: [&str; 6] = ["can", "could", "would", "will", "want", "sure"];
 /// Before a comma or colon, these make what follows somebody's words or a list of examples
 /// ("rename the button to: grill it"), not an instruction.
 const INTRODUCES: [&str; 15] = ["reproduce", "repro", "types", "typing", "to", "say", "says", "saying", "reads", "read", "called", "named", "titled", "like", "as"];
-/// What a colon after one of these gives the words of ("add a tooltip: grill this", "add to
-/// AGENTS.md: use subagents").
-const LABELS: [&str; 24] = [
-    "label", "text", "title", "tooltip", "line", "note", "sentence", "rule", "bullet", "placeholder", "caption", ".md", ".txt", "tweet", "message", "comment", "post", "entry", "option", "item", "command", "button", "menu", "heading",
+/// What a colon after one of these gives the words of, when it is written somewhere ("add a tooltip:
+/// grill this", "write a note: no swarm"). "Note: no grilling" by itself is said to Kael.
+const LABELS: [&str; 19] = [
+    "tooltip", "line", "note", "sentence", "rule", "bullet", "placeholder", "caption", "tweet", "message", "comment", "post", "entry", "option", "item", "command", "button", "menu", "heading",
 ];
+/// What has something written, before such a label.
+const WRITES: [&str; 18] = ["add", "write", "put", "append", "insert", "create", "set", "change", "rename", "give", "show", "display", "print", "update", "make", "draft", "post", "send"];
+
+/// `text` in lower case, with what a label gives the words of said as such: "add a tooltip reads:
+/// grill this".
+fn labelled(text: &str) -> String {
+    let read_line = |line: &str| {
+        let mut writes = false;
+        let words = line.split_whitespace().map(|word| {
+            let label = word.strip_suffix(':').map(|w| w.trim_start_matches(['(', '*', '_', '"']));
+            let names_words = label.is_some_and(|w| ["label", "text", "title", "headline", "typed", "types", "accept", "accepts", "detect", "translate"].contains(&w) || (writes && (LABELS.contains(&w) || w.ends_with(".md") || w.ends_with(".txt"))));
+            writes = !word.ends_with(['.', ',', ';', '!', '?', ':']) && (writes || WRITES.contains(&word));
+            if names_words { format!("{} reads:", word.trim_end_matches(':')) } else { word.to_string() }
+        });
+        words.collect::<Vec<_>>().join(" ")
+    };
+    text.to_lowercase().lines().map(read_line).collect::<Vec<_>>().join("\n")
+}
+
 /// A question that starts with one of these asks about something; it asks for nothing.
 const ASKS_ABOUT: [&str; 16] = ["why", "how", "what", "what's", "when", "where", "which", "who", "does", "did", "is", "are", "was", "has", "should", "kenapa"];
 /// With one of these in the message, "grill" is most likely about food.
@@ -66,7 +85,7 @@ const FOOD: [&str; 35] = ["halloumi", "corn", "slice", "cheese", "tofu", "shrimp
 const NOT: [&str; 18] = ["neither", "mustn't", "disable", "shouldn't", "doesn't", "doesnt", "don't", "dont", "never", "not", "wouldn't", "avoid", "skip", "stop", "off", "jangan", "tidak", "gak"];
 /// What may stand between a "no" and what it refuses ("don't [start a] swarm", "no [need to]
 /// grill this", "no swarm [or] grilling").
-const BRIDGES: [&str; 67] = ["both", "either", "into", "turn", "kick", "fire", "must", "ever", "want", "need", "you", "us", "me", "we", "i", "to", "a", "an", "the", "any", "use", "using", "start", "starting", "run", "running", "do", "doing", "have", "having", "make", "launch", "spawn", "spin", "spinning", "up", "hand",
+const BRIDGES: [&str; 76] = ["circumstances", "delegate", "give", "split", "across", "between", "among", "spawning", "launching", "both", "either", "into", "turn", "kick", "fire", "must", "ever", "want", "need", "you", "us", "me", "we", "i", "to", "a", "an", "the", "any", "use", "using", "start", "starting", "run", "running", "do", "doing", "have", "having", "make", "launch", "spawn", "spin", "spinning", "up", "hand",
     "bother", "with", "for", "or", "nor", "it", "this", "think", "really", "just", "be", "another", "pakai", "pake", "usah", "perlu", "even", "that",
     "two", "multiple", "several", "many", "other", "extra", "separate", "more", "additional", "sub", "parallel", "being",
 ];
@@ -126,7 +145,7 @@ impl TeamAsk {
         ask.orchestrate = headed(ORCHESTRATE.verb);
         ask.swarm = headed(SWARM.verb);
         ask.grill = headed(GRILL.verb);
-        let quoted = LABELS.iter().fold(prose.to_lowercase(), |text, noun| text.replace(&format!("{noun}:"), &format!("{noun} reads:")));
+        let quoted = labelled(&prose);
         let all = sentences(&quoted.replace('(', ", "));
         let food = all.iter().flat_map(|s| &s.words).any(|w| FOOD.contains(&w.as_str()));
         let mut asked = false;
@@ -140,6 +159,9 @@ impl TeamAsk {
     fn read_sentence(&mut self, sentence: &Sentence, food: bool, after_a_question: bool) {
         let spoken = |w: &&String| w.contains(|c: char| c.is_ascii()) || w.contains(char::is_alphanumeric);
         let mut words = paused(&sentence.words.iter().filter(spoken).flat_map(|w| apart(w)).collect::<Vec<_>>());
+        if let Some(reads) = words.windows(2).position(|two| two == ["reads", ","]) {
+            words.truncate(reads);
+        }
         suggested(&mut words);
         turned(&mut words);
         plain_names(&mut words);
@@ -399,6 +421,9 @@ fn turned(words: &mut [&str]) {
 /// swarm and the grilling, "skip the swarm and the grilling" and "no swarm/grilling" refuse both.
 /// "Skip the grilling and swarm this" refuses one and asks for the other.
 fn plain_names(words: &mut Vec<&str>) {
+    while let Some(leave) = words.windows(2).position(|two| two == ["leave", "out"]) {
+        words.splice(leave..leave + 2, ["skip"]);
+    }
     let mut at = 1;
     while at < words.len() {
         let no = words[..at].iter().rposition(|w| !["the", "a", "any", "use", "using", "both"].contains(w)).map(|no| words[no]);
@@ -585,6 +610,14 @@ fn by_contrast(words: &[&str], at: usize) -> bool {
 /// axum, swarm" has the job before it and nothing listed after it.
 fn in_a_list(words: &[&str], at: usize) -> bool {
     let to = words[at + 1..].iter().position(|w| *w == ",").map_or(words.len(), |cut| at + 1 + cut);
+    let run = words[at + 1..].iter().take_while(|w| TEAM.contains(w) || ["and", "or"].contains(w)).count();
+    let object = words.get(at + 1 + run).is_some_and(|w| OF_THE_WORK.contains(w) || WORK.contains(w));
+    if let [before @ .., name, ","] = &words[..at] {
+        let refused = before.iter().rev().take_while(|w| **w != ",").any(|w| NOT.contains(w) || *w == "no");
+        if TEAM.contains(name) && !refused && !object {
+            return true;
+        }
+    }
     let alone = words[at + 1..to].iter().all(|w| *w == "and" || *w == "or" || *w == "+" || TEAM.contains(w));
     let before = &words[..at];
     if !alone || before.iter().all(|w| LEADS.contains(w)) {
@@ -594,10 +627,24 @@ fn in_a_list(words: &[&str], at: usize) -> bool {
     let before = before.strip_suffix(&[","]).unwrap_or(before);
     let before = &before[before.iter().rposition(|w| *w == ",").map_or(0, |cut| cut + 1)..];
     let before = &before[before.iter().take_while(|w| LEADS.contains(w)).count()..];
-    let job = before.len() > 1 && before.first().is_some_and(|w| VERBS.contains(w) || JOB_VERBS.contains(w) || VERBS_OR_NAMES.contains(w)) && !before.iter().any(|w| LISTED.contains(w));
+    let together: Vec<&&str> = words[at..to].iter().filter(|w| TEAM.contains(w)).collect();
+    let names = before.last().is_some_and(|w| TEAM.contains(w)) || (together.contains(&&"swarm") && together.contains(&&"orchestrate"));
+    let job = !names && before.len() > 1 && before.first().is_some_and(|w| VERBS.contains(w) || JOB_VERBS.contains(w) || VERBS_OR_NAMES.contains(w)) && !before.last().is_some_and(|w| LISTED.contains(w));
     let next = words.get(to + 1..).unwrap_or_default().split(|w| *w == ",").next().unwrap_or_default();
-    let listed_on = !next.is_empty() && next.len() < 3 && !next.iter().any(|w| ["please", "pls", "thanks", "no", "ok"].contains(w));
+    let both = next == ["grill"] || next == ["grilling"];
+    let listed_on = !both && !next.is_empty() && next.len() < 3 && !next.iter().any(|w| ["please", "pls", "thanks", "no", "ok"].contains(w));
     !job || listed_on
+}
+
+/// Whether the word at `at` is the first of several names: "the README with swarm, orchestrate and
+/// grill".
+fn heads_a_list(words: &[&str], at: usize) -> bool {
+    let run = &words[at + 1..];
+    let run = &run[..run.iter().take_while(|w| TEAM.contains(w) || [",", "and", "or"].contains(w)).count()];
+    let alone = words.get(at + 1 + run.len()).is_none_or(|w| !OF_THE_WORK.contains(w) && !WORK.contains(w));
+    let named = run.iter().filter(|w| TEAM.contains(w)).count();
+    let both = words[at] == "swarm" && run.contains(&"orchestrate");
+    alone && named > 0 && (both || (at > 0 && words[at - 1] != "," && matches!(run, [",", name, ..] if TEAM.contains(name))))
 }
 
 /// What a message lists the kinds of, or their names.
@@ -619,7 +666,7 @@ fn alone(words: &[&str], at: usize) -> bool {
 /// "use orchestration", "do this with orchestration", ", with orchestration": the way to do the
 /// work. "build an operator with orchestration" says what to build, so it does not count.
 fn by_way_of(words: &[&str], at: usize, topic: &Topic) -> bool {
-    if !topic.nouns.contains(&words[at]) || words[at] == topic.verb || !ends(words, at) || at == 0 {
+    if !topic.nouns.contains(&words[at]) || words[at] == topic.verb || heads_a_list(words, at) || !ends(words, at) || at == 0 {
         return false;
     }
     match words[at - 1] {
@@ -767,6 +814,9 @@ fn wants_swarm(words: &[&str], at: usize) -> bool {
         return false;
     }
     let next = words.get(at + 1);
+    if heads_a_list(words, at) {
+        return false;
+    }
     if next == Some(&"of") && !words[at + 2..].iter().take(2).any(|w| ["agents", "workers", "subagents", "models"].contains(w) || WHO.contains(w)) {
         return false;
     }
@@ -889,7 +939,13 @@ fn waits_for_it(words: &[&str], at: usize) -> bool {
 }
 
 /// "don't merge without grilling", "nothing lands without a swarm": two refusals that ask for it.
+///
+/// "Don't skip the grilling" is another.
 fn demands(words: &[&str], at: usize, topic: &Topic) -> bool {
+    let before = words[..at].strip_suffix(&["the"]).unwrap_or(&words[..at]);
+    if let [first @ .., "don't" | "dont" | "never" | "not", "skip" | "forget"] = before {
+        return topic.nouns.contains(&words[at]) && goes_on(words, at) && first.last().is_none_or(|w| *w == "do" || LEADS.contains(w));
+    }
     topic.nouns.contains(&words[at]) && goes_on(words, at) && without(words, at).is_some_and(|w| refused_without(words, w) == Some(true))
 }
 
@@ -1013,7 +1069,8 @@ fn only_limits(words: &[&str], at: usize) -> bool {
 
 /// "swarm and grill", "use orchestration and grilling": grilling joined to the way to work.
 fn joined(words: &[&str], at: usize) -> bool {
-    ["grill", "grilling"].contains(&words[at]) && at > 0 && ["and", "+", "with"].contains(&words[at - 1]) && ends(words, at)
+    let by_itself = matches!(words[..at], [.., "swarm" | "orchestrate", ","]) && words.get(at + 1).is_none_or(|w| ["please", ","].contains(w));
+    ["grill", "grilling"].contains(&words[at]) && at > 0 && (by_itself || (["and", "+", "with"].contains(&words[at - 1]) && ends(words, at)))
 }
 
 /// Whether the comma at `at` is in a list of these words that an "or" closes ("no swarm, grilling,
@@ -1981,11 +2038,11 @@ mod tests {
         }
         for other in [
             "Add three toggles: swarm, grilling, orchestration", "Update the docs: swarm and grilling", "Two settings are missing: swarm and grilling", "Clean up the unused variants, Swarm and Grill", "Split team.rs into three modules: orchestrate, swarm, grill", "There are two modes: swarm and orchestrate",
-            "The dropdown should list solo, swarm and orchestrate", "Add to AGENTS.md: use subagents for research", "Add a line to AGENTS.md: always grill the changes", "Add a tooltip: grill this", "Add a menu entry: swarm this", "Write a tweet: use a swarm",
+            "The dropdown should list solo, swarm and orchestrate", "Add to AGENTS.md: use subagents for research", "Add a line to AGENTS.md: always grill the changes", "Add a tooltip: grill this", "Add a menu entry: swarm this", "Write a tweet: use a swarm", "The user typed: swarm this and nothing happened", "The parser should accept: swarm this, grill this, orchestrate this", "New headline: orchestrate everything",
         ] {
             assert_eq!(TeamAsk::read(other), TeamAsk::default(), "{other:?}");
         }
-        for yes in ["Port the handlers to axum, swarm", "Port the handlers: swarm", "Port the handlers to axum, swarm and grill", "swarm, please: port the handlers", "ok, swarm", "Rename usr to user, swarm, please"] {
+        for yes in ["Port the handlers to axum, swarm", "Port the handlers: swarm", "Port the handlers to axum, swarm and grill", "Port the handlers to axum, swarm, grill", "Port the handlers to axum. Swarm, grill.", "swarm, please: port the handlers", "ok, swarm", "Rename usr to user, swarm, please"] {
             assert_eq!(swarm(yes), Some(true), "{yes:?}");
         }
     }
@@ -2017,6 +2074,37 @@ mod tests {
     }
 
     #[test]
+    fn a_note_to_kael_is_heard_and_a_note_to_write_is_not() {
+        for (piece, asks) in PIECES {
+            for start in ["Note: ", "Please note: ", "Port the handlers. Note: ", "Quick note: ", "Rule: ", "Only one rule: ", "PS: ", "Guideline: ", "Context: ", "Port the handlers\n\nNotes:\n- ", "One more thing: ", "Side note: ", "Important: ", "Port the handlers (note: "] {
+                let ask = TeamAsk::read(&format!("{start}{piece}"));
+                let read = [ask.orchestrate, ask.swarm, ask.grill, ask.agents].map(|asked| asked.map_or(0, |yes| if yes { 1 } else { -1 }));
+                assert_eq!(read, asks, "{start}{piece}");
+            }
+            for start in ["Add a note: ", "Write a comment: ", "Add a line to AGENTS.md: ", "Put this in README.md: ", "Change the button text: ", "Add a rule: "] {
+                let message = format!("{start}{piece}");
+                assert_eq!(TeamAsk::read(&message), TeamAsk::default(), "{message:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn several_ways_to_work_named_together_are_a_list() {
+        for talk in ["Add icons for {}", "Update the README with {}", "Write unit tests for {}", "Fix the spacing between {}", "Add tests for {}", "Remove {} from the menu", "Document {}", "Rename {}", "Refactor {} into modules", "Explain {}", "The menu has {}"] {
+            for names in ["solo, swarm and orchestrate", "orchestrate, swarm and grill", "swarm, orchestrate and grill", "swarm, grill and orchestrate", "swarm, grill, and orchestrate", "orchestrate and swarm", "swarm and orchestrate", "grilling, swarm and orchestration", "swarm, grilling"] {
+                let message = talk.replace("{}", names);
+                assert_eq!(TeamAsk::read(&message), TeamAsk::default(), "{message:?}");
+            }
+        }
+        for (yes, read) in [("Port all modules to ESM, swarm, no grilling", WAYS[1].2), ("use a swarm instead of subagents", WAYS[1].2), ("use a swarm instead of 2 agents", WAYS[1].2), ("don't skip the grilling", WAYS[0].2), ("do not skip grilling", WAYS[0].2)] {
+            assert_eq!(read(&TeamAsk::read(yes)), Some(true), "{yes:?}");
+        }
+        for (no, read) in [("Don't split it across workers", WAYS[3].2), ("do it without spawning any subagents", WAYS[3].2), ("leave out the grilling", WAYS[0].2), ("this doesn't need grilling", WAYS[0].2), ("don't delegate this to workers", WAYS[3].2), ("under no circumstances use a swarm", WAYS[1].2), ("I would rather you didn't use a swarm", WAYS[1].2)] {
+            assert_eq!(read(&TeamAsk::read(no)), Some(false), "{no:?}");
+        }
+    }
+
+    #[test]
     fn one_way_to_work_rather_than_another_is_asked_for() {
         let ways: [(&str, &[&str], &[&str], Read); 3] = [
             ("swarm", &["swarm this", "swarm it", "use a swarm", "do it with a swarm"], &["a swarm", "swarming it", "using a swarm"], |a| a.swarm),
@@ -2038,7 +2126,7 @@ mod tests {
                 }
             }
         }
-        for (message, read) in [("don't swarm, orchestrate", WAYS[2].2), ("don't swarm it, just orchestrate", WAYS[2].2), ("no swarm, orchestrate instead", WAYS[2].2), ("Don't swarm, but do grill.", WAYS[0].2), ("swarm this real quick", WAYS[1].2), ("swarm this rather than using 2 agents", WAYS[1].2), ("swarm without grilling: port the handlers", WAYS[1].2)] {
+        for (message, read) in [("don't swarm, orchestrate", WAYS[2].2), ("don't swarm it, just orchestrate", WAYS[2].2), ("no swarm, orchestrate instead", WAYS[2].2), ("Port the handlers to axum, swarm, grill", WAYS[0].2), ("Don't swarm, but do grill.", WAYS[0].2), ("swarm this real quick", WAYS[1].2), ("swarm this rather than using 2 agents", WAYS[1].2), ("swarm without grilling: port the handlers", WAYS[1].2)] {
             assert_eq!(read(&TeamAsk::read(message)), Some(true), "{message:?}");
         }
     }

@@ -102,7 +102,8 @@ fn too_much(rest: &[&str]) -> bool {
 /// "Use orchestration instead of choreography" names what is built. "… instead of doing it
 /// yourself" and "… instead of one agent" say how to work.
 fn instead_of_another(rest: &[&str]) -> bool {
-    matches!(rest, ["instead", "of", other, ..] if !other.ends_with("ing") && !["one", "a", "an", "just", "the", "you", "orchestration", "grilling", "workers", "agents"].contains(other))
+    let another_way = |rest: &[&str]| rest.iter().take(3).any(|w| names_a_way(w));
+    matches!(rest, ["instead", "of", other, ..] if !other.ends_with("ing") && !["one", "a", "an", "just", "the", "you"].contains(other) && !another_way(&rest[2..]))
 }
 
 /// Whether what follows an "and" is a clause of its own: "skip the docs and do it with a swarm",
@@ -157,6 +158,7 @@ pub(super) fn declined(words: &[&str], at: usize, on_the_job: bool) -> bool {
         ["i" | "we" | "you", refused, what, ..] if no(refused) && ["think", "need", "want", "use", "have", "believe"].contains(what) => true,
         ["i" | "we" | "you", "shouldn't" | "needn't", ..] | ["not", "worth", ..] | ["it's" | "its", "not", "worth", ..] => true,
         ["i" | "we", "do", "not", "think" | "need" | "want" | "believe", ..] => true,
+        ["i" | "we", "would", "rather", "you", "didn't" | "don't", ..] => true,
         ["i'd" | "we'd", "prefer" | "rather", "not", ..] | ["i'd", "prefer", "no", ..] | ["i" | "we", "would", "prefer" | "rather", "not", ..] => true,
         ["this", "one", "shouldn't" | "doesn't", "be" | "need" | "require" | "have", ..] => true,
         ["this" | "it" | "that", "shouldn't" | "doesn't", "be" | "need" | "require" | "have", ..] | ["this" | "it" | "that", "should", "not", "be", ..] => true,
