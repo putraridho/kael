@@ -71,9 +71,10 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     } else {
         pipe_loop(&mut repl, &mut sigint).await
     };
-    if let Err(e) = repl.engine.save_now() {
+    if let Err(e) = repl.engine.save_between_turns() {
         console.err(&format!("  could not save the session: {e}"));
     }
+    repl.leave();
     code
 }
 

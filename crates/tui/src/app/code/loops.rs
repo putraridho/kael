@@ -41,6 +41,7 @@ pub(super) async fn edit_loop(repl: &mut Repl, term: &Term, console: &Console, s
     let mut guard = InterruptGuard::default();
     loop {
         settle_late_probes(repl);
+        repl.announce();
         shared_mode.set(repl.engine.mode());
         let label = views::prompt::prompt_label(repl.engine.pin(), repl.engine.enabled());
         let plain = views::prompt::plain_prompt(label.as_deref());
@@ -100,6 +101,7 @@ pub(super) async fn pipe_loop(repl: &mut Repl, sigint: &mut SigInt) -> i32 {
     use tokio::io::AsyncBufReadExt;
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     loop {
+        repl.announce();
         let next = tokio::select! {
             line = lines.next_line() => line,
             _ = sigint.wait() => return 130,

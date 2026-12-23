@@ -65,7 +65,7 @@ impl Engine {
 
     /// Save the session now and say why not on failure. A session with no turns is not
     /// written. Each session has its own key (see [`kael_session::application::ports::SessionStore::new_session_file`]), so
-    /// saving never touches an earlier session; the oldest beyond [`kael_session::infrastructure::session_file::SAVED_KEEP`] are deleted.
+    /// saving never touches an earlier session, and none is ever deleted to make room.
     /// A session another program saved since this one read it is not overwritten: this one
     /// continues under a new key.
     /// Turns save themselves best-effort; the binary calls this once more on exit.
@@ -86,10 +86,16 @@ impl Engine {
             current: self.routing.current.clone(),
         };
         let at = self.session_store.save_session(&state, &path, &saved, self.session_rev)?;
-        self.session_store.prune(&state, &self.dir, &at.key);
         self.session_file = Some(at.key);
         self.session_rev = Some(at.rev);
         Ok(())
+    }
+
+    /// [`Engine::save_now`] outside a turn: takes in what another program saved into the
+    /// session first, so closing one that was only open doesn't split it in two.
+    pub fn save_between_turns(&mut self) -> std::io::Result<()> {
+        let _ = self.follow();
+        self.save_now()
     }
 
     /// Catch up with turns another jev-code or Turnout saved into the session this one
@@ -131,6 +137,12 @@ impl Engine {
     pub fn resumable(&self) -> Result<Vec<SessionEntry>, ResumeError> {
         let state = self.persist.as_ref().ok_or(ResumeError::Disabled)?;
         Ok(self.session_store.list_sessions(state, &self.dir, (self.now)(), self.session_file.as_deref()))
+    }
+
+    /// The title of the first of [`Engine::resumable`] and when it was last saved, without
+    /// reading the sessions.
+    pub fn first_resumable(&self) -> Option<(String, u64)> {
+        self.session_store.first_listed(self.persist.as_ref()?, &self.dir, self.session_file.as_deref())
     }
 
     /// Resume the session saved in `path`, one of [`Engine::resumable`].

@@ -121,9 +121,9 @@ fn key_after_updates(app: &mut App, rx: &mut mpsc::UnboundedReceiver<FrontMsg>, 
 
 /// The folder's last saved session, for the welcome: its title and how long ago it was used.
 fn last_session(repl: &Repl) -> Option<(String, String)> {
-    let last = repl.engine.resumable().ok()?.into_iter().next()?;
-    let ago = crate::views::status_facts::startup::human_ago(kael_shared::infrastructure::jsonl_log::now_ms().saturating_sub(last.info.last_used_ms));
-    Some((last.title, ago))
+    let (title, saved_ms) = repl.engine.first_resumable()?;
+    let ago = crate::views::status_facts::startup::human_ago(kael_shared::infrastructure::jsonl_log::now_ms().saturating_sub(saved_ms));
+    Some((title, ago))
 }
 
 /// Run the interactive session until the person quits. Returns the exit code.
@@ -177,6 +177,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         if let Some((repl, _)) = idle.as_mut() {
             repl.engine.runtime.absorb_late();
             repl.console.flush_notices();
+            repl.announce();
             hooks = Some(repl.engine.hooks().clone());
             app.providers = provider_chips(repl);
             app.conversation = repl.engine.conversation_key();
@@ -378,9 +379,12 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         if app.mode != repl.engine.mode() {
             app.mode = repl.adopt_mode(app.mode);
         }
-        if let Err(e) = repl.engine.save_now() {
+        if let Err(e) = repl.engine.save_between_turns() {
             eprintln!("  could not save the session: {e}");
         }
+    }
+    if let Some(dir) = &state_dir {
+        kael_turn::infrastructure::presence::leave(dir);
     }
     code
 }

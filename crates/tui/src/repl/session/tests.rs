@@ -23,6 +23,7 @@ mod diff_tests;
 mod extension_tests;
 mod project_tests;
 mod session_tests;
+mod shared_tests;
 mod turn_tests;
 
 fn fake_cli(provider: ProviderId, script: &str) -> ScriptedCli {

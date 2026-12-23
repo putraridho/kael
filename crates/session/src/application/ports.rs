@@ -18,7 +18,7 @@ pub struct SavedAt {
     pub rev: u64,
 }
 
-/// Where saved sessions live and how they are read, listed, saved, pruned and marked.
+/// Where saved sessions live and how they are read, listed, saved and marked.
 pub trait SessionStore: Send + Sync {
     /// Render a session in the saved-session file format (exports).
     fn render_session(&self, saved: &SavedSession) -> String;
@@ -37,6 +37,9 @@ pub trait SessionStore: Send + Sync {
     fn load_latest(&self, state_dir: &Path, project_dir: &Path, now_ms: u64, current: Option<&Path>) -> Result<(PathBuf, SavedSession), ResumeError>;
     /// Every usable saved session of the project other than `current`, newest first.
     fn list_sessions(&self, state_dir: &Path, project_dir: &Path, now_ms: u64, current: Option<&Path>) -> Vec<SessionEntry>;
+    /// The title of the first of [`Self::list_sessions`] and when it was last saved, without
+    /// reading the sessions.
+    fn first_listed(&self, state_dir: &Path, project_dir: &Path, current: Option<&Path>) -> Option<(String, u64)>;
     /// Load one session of the project.
     fn load_path(&self, project_dir: &Path, path: &Path) -> Result<SavedSession, ResumeError>;
     /// Load the session under `path` whichever project it was saved in: one whose folder is
@@ -46,8 +49,6 @@ pub trait SessionStore: Send + Sync {
     fn scan_all(&self, state_dir: &Path) -> Vec<(PathBuf, SavedSession, u64)>;
     /// Delete the session under `key`; true when there was one.
     fn delete_session(&self, state_dir: &Path, key: &Path) -> bool;
-    /// Delete the oldest sessions of the project beyond the keep limit, never `current`.
-    fn prune(&self, state_dir: &Path, project_dir: &Path, current: &Path);
     /// The marks kept in `state_dir`.
     fn load_marks(&self, state_dir: &Path) -> MetaStore;
     /// Change the marks of `sessions` as they are now, all or none: what another program
