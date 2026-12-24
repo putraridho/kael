@@ -1,0 +1,118 @@
+//! Telling a key, or the example that stands for one, from the rest of a server's address and
+//! arguments. When in doubt it is a key: then it is kept out of git, and still works.
+
+use crate::infrastructure::mcp_project_file::McpSpec;
+
+/// Words that name a secret in a flag (`--api-key`), a variable (`GITHUB_TOKEN`) or a query
+/// (`?token=`).
+const NAMES: [&str; 17] = [
+    "key", "apikey", "token", "secret", "password", "passwd", "pwd", "pass", "passphrase", "pat", "auth", "authorization", "bearer", "credential", "credentials", "header", "h",
+];
+
+/// Last words of names that only sound like one: `--token-limit`, `--key-file`.
+const NOT_NAMES: [&str; 6] = ["limit", "file", "path", "count", "type", "id"];
+
+/// Whether `name` says that its value is a secret: one of its words is in [`NAMES`]. `apiKey`
+/// has the words `api` and `key`.
+fn names_a_secret(name: &str) -> bool {
+    let mut spaced = String::new();
+    let mut before = ' ';
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && before.is_ascii_lowercase() {
+            spaced.push(' ');
+        }
+        spaced.push(c.to_ascii_lowercase());
+        before = c;
+    }
+    let words: Vec<&str> = spaced.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let ends = |word: &str| ["apikey", "token", "secret", "password"].iter().any(|end| word.ends_with(end));
+    words.last().is_some_and(|last| !NOT_NAMES.contains(last)) && words.iter().any(|word| NAMES.contains(word) || ends(word))
+}
+
+/// Whether `value` is only a variable's name (`$KEY`, `${KEY}`), which is filled in when the
+/// server starts, or no value at all. A password may start with a `$` too, so a name without
+/// braces has capitals only.
+pub(super) fn is_a_reference(value: &str) -> bool {
+    let value = value.strip_prefix("Bearer ").unwrap_or(value);
+    let Some(name) = value.strip_prefix('$') else { return value.is_empty() };
+    let braced = name.strip_prefix('{').and_then(|n| n.strip_suffix('}'));
+    is_a_name(braced.unwrap_or(name)) && (braced.is_some() || !name.contains(|c: char| c.is_ascii_lowercase()))
+}
+
+fn is_a_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `text` holds a long run of letters and digits mixed, or a UUID, as keys do and words
+/// do not. A commit or an image's digest is neither.
+fn has_a_token(text: &str) -> bool {
+    let mixed = |run: &str| run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
+    let version = |run: &str| [40, 64].contains(&run.len()) && run.chars().all(|c| c.is_ascii_hexdigit()) && ["@", "sha256:", "#"].iter().any(|mark| text.contains(&format!("{mark}{run}")));
+    let uuid = |part: &str| part.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && part.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+    text.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| run.len() >= 16 && mixed(run) && !version(run))
+        || text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(uuid)
+}
+
+/// Whether `text` carries a password, as `user:pass@host` and `redis://:pass@host` do.
+/// `npm:name@1.0` does not.
+fn has_a_login(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let address = word.split_once("://");
+        let host = address.map_or(word, |(_, rest)| rest).split(['/', '?']).next().unwrap_or_default();
+        let login = host.rsplit_once('@').and_then(|(login, _)| login.split_once(':'));
+        login.is_some_and(|(user, password)| !is_a_reference(password) && (address.is_some() || !["npm", "jsr", "file", "workspace", ""].contains(&user)))
+    })
+}
+
+/// `text` cut where one setting in it ends: at spaces, quotes, brackets, and what separates
+/// the parts of a query or a connection string.
+fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "{}[]();,&?#".contains(c)).filter(|piece| !piece.is_empty())
+}
+
+/// Whether one of `words` names a secret and has its value after it: `--api-key abc`,
+/// `KEY=abc`, `{"key": "abc"}`, `Authorization: Bearer abc`.
+fn sets_a_secret(words: &[&str]) -> bool {
+    let unquoted: Vec<String> = words.iter().map(|word| word.replace(['"', '\''], "").replace("${", "$")).collect();
+    let pieces: Vec<&str> = unquoted.iter().flat_map(|word| pieces(word)).collect();
+    let secret = |value: &str| !is_a_reference(value) && !value.starts_with("--");
+    pieces.iter().enumerate().any(|(at, piece)| {
+        let parts: Vec<&str> = piece.split(['=', ':']).collect();
+        let inside = parts.windows(2).any(|pair| names_a_secret(pair[0]) && secret(pair[1]));
+        let open = parts.len() > 1 && parts.last() == Some(&"") && names_a_secret(parts[parts.len() - 2]);
+        let flag = parts.len() == 1 && piece.starts_with('-') && names_a_secret(piece);
+        inside || (open || flag) && pieces.get(at + 1).is_some_and(|value| secret(value))
+    })
+}
+
+fn words(spec: &McpSpec) -> Vec<&str> {
+    match spec {
+        McpSpec::Http { url } => vec![url],
+        McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).map(String::as_str).collect(),
+    }
+}
+
+/// Whether the address, the command or an argument of `spec` looks like it holds a key.
+pub(super) fn in_target(spec: &McpSpec) -> bool {
+    let words = words(spec);
+    sets_a_secret(&words) || words.iter().any(|word| has_a_login(word) || has_a_token(word))
+}
+
+/// Whether `value` is what a README has where the person's own value goes: `<your key>`,
+/// `YOUR_API_KEY`, `sk-xxxxxxxx`, or something that only an editor (`${input:key}`,
+/// `${workspaceFolder}`) or a shell (`$(cat key)`) fills in.
+pub(super) fn example_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let starts = |start: &str| lower.match_indices(start).any(|(at, _)| !lower[..at].ends_with(|c: char| c.is_ascii_alphanumeric()));
+    let bracketed = value.split_once('<').is_some_and(|(_, rest)| rest.contains('>'));
+    let filled_by_an_editor = value.split("${").skip(1).any(|rest| rest.split('}').next().is_some_and(|name| name.starts_with("workspace") || name.contains(':') && !name.contains(":-")));
+    bracketed || filled_by_an_editor || ["your_", "your-", "your ", "replace_me", "replace-me", "replace_with", "replace-with", "changeme"].iter().any(|s| starts(s)) || value.contains("$(") || value.contains('`') || ["xxxx", "****", "-here", "_here"].iter().any(|s| lower.ends_with(s)) || lower.ends_with("...") && !lower.contains('/')
+}
+
+/// The first address, command or argument of `spec` that is still an example.
+pub(super) fn example_in(spec: &McpSpec) -> Option<String> {
+    if matches!(spec, McpSpec::Stdio { command, .. } if ["sh", "bash", "zsh"].contains(&command.rsplit('/').next().unwrap_or_default())) {
+        return None;
+    }
+    words(spec).into_iter().flat_map(|word| word.split(['?', '&'])).find(|part| example_value(part)).map(str::to_string)
+}

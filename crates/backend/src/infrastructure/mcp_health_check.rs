@@ -67,6 +67,8 @@ fn claude_line(line: &str) -> Option<(String, McpHealth)> {
         McpHealth::NeedsApproval
     } else if lower.contains("disabled") {
         McpHealth::Disabled
+    } else if lower.starts_with("not checked") {
+        McpHealth::Unknown
     } else {
         McpHealth::Failed(words.to_string())
     };
@@ -353,7 +355,8 @@ plugin:playwright:playwright: npx @playwright/mcp@latest - ✔ Connected\n\
 posthog: https://mcp.posthog.com/mcp (HTTP) - \x1b[32m✔ Connected\x1b[0m\n\
 broken: https://x.example/mcp (HTTP) - ✗ Failed to connect\n\
 locked: https://y.example/mcp (HTTP) - ⚠ Needs authentication\n\
-fresh: node s.js - ⏸ Pending approval\n";
+fresh: node s.js - ⏸ Pending approval\n\
+mine: node m.js - ○ Not checked (folder not trusted; run `claude` here)\n";
 
     #[test]
     fn a_list_is_asked_outside_a_project_whose_servers_wait() {
@@ -373,6 +376,7 @@ fresh: node s.js - ⏸ Pending approval\n";
                 ("broken".to_string(), McpHealth::Failed("Failed to connect".into())),
                 ("locked".to_string(), McpHealth::NeedsLogin),
                 ("fresh".to_string(), McpHealth::NeedsApproval),
+                ("mine".to_string(), McpHealth::Unknown),
             ]
         );
     }

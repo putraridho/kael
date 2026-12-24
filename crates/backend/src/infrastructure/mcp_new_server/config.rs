@@ -1,0 +1,162 @@
+//! Reading the entries a README writes for a provider's settings file, in JSON or TOML.
+
+use serde_json::{Map, Value};
+
+use super::pasted::{for_claude, is_url, LAUNCHERS, speaks_sse, usable_name, Named};
+use super::NewServer;
+use crate::infrastructure::mcp_project_file::McpSpec;
+
+/// The keys the servers stand under, in the files of Claude and most others, VS Code,
+/// Codex and Zed.
+const LISTS: [&str; 4] = ["mcpServers", "servers", "mcp_servers", "context_servers"];
+
+/// Settings of other programs, or of when a server is used: leaving them out changes nothing
+/// about what runs.
+const LEFT_OUT: [&str; 20] = [
+    "disabled", "enabled", "autoApprove", "alwaysAllow", "trust", "description", "name", "timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec",
+    "tools", "enabled_tools", "disabled_tools", "enabledTools", "disabledTools", "includeTools", "excludeTools", "gallery", "source",
+];
+
+/// The servers of a JSON text: a whole settings file, its list, or one server with or without
+/// its name. Comments and commas before a closing bracket are fine.
+pub(super) fn json(text: &str) -> Result<Vec<Named>, String> {
+    let text = strict(text);
+    let text = text.trim().trim_end_matches(',');
+    let whole = if text.starts_with('"') { format!("{{{text}}}") } else { text.to_string() };
+    let value: Value = serde_json::from_str(&whole).map_err(|e| if e.is_eof() { "this JSON has no end: paste all of it".to_string() } else { format!("this JSON can't be read, near line {}", e.line()) })?;
+    servers(value)
+}
+
+/// `text` without the comments and the last commas that JSON does not have but READMEs do.
+fn strict(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_text = false;
+    while let Some(c) = chars.next() {
+        match (in_text, c, chars.peek().copied()) {
+            (true, '\\', Some(next)) => {
+                out.extend([c, next]);
+                chars.next();
+            }
+            (_, '"', _) => {
+                in_text = !in_text;
+                out.push(c);
+            }
+            (false, '/', Some('/')) => while chars.next_if(|c| *c != '\n').is_some() {},
+            (false, '/', Some('*')) => {
+                let mut last = ' ';
+                chars.next();
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            (false, '}' | ']', _) => {
+                let kept = out.trim_end();
+                if let Some(cut) = kept.strip_suffix(',').map(str::len) {
+                    out.truncate(cut);
+                }
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The servers of a `[mcp_servers.<name>]` text.
+pub(super) fn toml(text: &str) -> Result<Vec<Named>, String> {
+    let mut value: toml::Table = text.parse().map_err(|_| "this can't be read as TOML; paste all of it".to_string())?;
+    let list = value.remove("mcp_servers").ok_or("this TOML holds no server")?;
+    servers(serde_json::json!({ "mcp_servers": serde_json::to_value(list).map_err(|e| e.to_string())? }))
+}
+
+fn servers(value: Value) -> Result<Vec<Named>, String> {
+    let Value::Object(mut root) = value else { return Err("this JSON holds no server".into()) };
+    if let Some(Value::Object(inner)) = root.get("mcp").filter(|inner| inner.get("command").or_else(|| inner.get("url")).is_none_or(Value::is_object)) {
+        root = inner.clone();
+    }
+    if root.contains_key("command") || root.contains_key("url") {
+        let name = root.get("name").and_then(Value::as_str).map(usable_name);
+        return Ok(vec![Named { name, server: server("this server", root)? }]);
+    }
+    let list = LISTS.iter().find_map(|key| root.remove(*key));
+    let list = match list {
+        Some(Value::Object(list)) => list,
+        Some(_) => return Err("this JSON holds no server".into()),
+        None => root,
+    };
+    let found: Vec<Named> = list
+        .into_iter()
+        .map(|(name, entry)| match entry {
+            Value::Object(entry) => Ok(Named { server: server(&name, entry)?, name: Some(usable_name(&name)) }),
+            _ => Err("this JSON holds no server".to_string()),
+        })
+        .collect::<Result<_, String>>()?;
+    if found.is_empty() { Err("this JSON holds no server".into()) } else { Ok(found) }
+}
+
+/// One entry. A setting that changes what runs, and that Kael cannot save, refuses it.
+pub(super) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewServer, String> {
+    let mut take = |keys: &[&str]| keys.iter().find_map(|key| entry.remove(*key));
+    let transport = text(name, "type", take(&["type", "transport"]))?.map(|t| t.to_ascii_lowercase().replace(['-', '_'], ""));
+    let url = text(name, "url", take(&["url", "serverUrl", "httpUrl"]))?;
+    let mut command = match take(&["command"]) {
+        Some(Value::Array(words)) => texts(name, "command", words)?,
+        one => text(name, "command", one)?.into_iter().collect(),
+    };
+    match take(&["args"]) {
+        None => {}
+        Some(Value::Array(args)) => command.extend(texts(name, "args", args)?),
+        Some(_) => return Err(format!("{name}: `args` is not a list")),
+    }
+    let env = pairs(name, "env", take(&["env", "environment"]))?;
+    let headers = pairs(name, "headers", take(&["headers", "http_headers"]))?;
+    if let Some(key) = entry.keys().find(|key| !LEFT_OUT.contains(&key.as_str())) {
+        return Err(format!("{name} sets `{key}`, which /mcp add can't save yet"));
+    }
+    if let [line] = command.as_slice() {
+        let words = shlex::split(line).unwrap_or_default();
+        if words.len() > 1 && LAUNCHERS.contains(&words[0].as_str()) {
+            command = words;
+        }
+    }
+    let mut command = command.into_iter();
+    match (command.next(), url, transport.as_deref()) {
+        (Some(command_name), None, None | Some("stdio" | "local")) if headers.is_empty() && !command_name.trim().is_empty() => {
+            Ok(NewServer::from(McpSpec::Stdio { command: command_name, args: command.collect(), env }))
+        }
+        (None, Some(url), None | Some("http" | "streamablehttp" | "sse" | "remote")) if env.is_empty() => {
+            if !is_url(&url) {
+                return Err(format!("{name} has an address without https:// in front"));
+            }
+            let sse = transport.map_or_else(|| speaks_sse(&url), |t| t == "sse" || t == "remote" && speaks_sse(&url));
+            Ok(NewServer { headers, sse, ..McpSpec::Http { url }.into() })
+        }
+        _ => Err(format!("{name} is neither a command nor an http address that /mcp add can save")),
+    }
+}
+
+fn texts(name: &str, key: &str, list: Vec<Value>) -> Result<Vec<String>, String> {
+    list.into_iter().map(|item| text(name, key, Some(item)).map(Option::unwrap_or_default)).collect()
+}
+
+/// A text, with the numbers and switches people write bare.
+fn text(name: &str, key: &str, value: Option<Value>) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(for_claude(&s))),
+        Some(v @ (Value::Number(_) | Value::Bool(_))) => Ok(Some(v.to_string())),
+        Some(_) => Err(format!("{name}: `{key}` is not a text")),
+    }
+}
+
+fn pairs(name: &str, key: &str, value: Option<Value>) -> Result<Vec<(String, String)>, String> {
+    match value {
+        None => Ok(Vec::new()),
+        Some(Value::Object(map)) => map.into_iter().map(|(k, v)| Ok((k, text(name, key, Some(v))?.unwrap_or_default()))).collect(),
+        Some(_) => Err(format!("{name}: `{key}` is not a list of names and values")),
+    }
+}

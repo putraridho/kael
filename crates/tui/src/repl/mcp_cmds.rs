@@ -8,7 +8,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use kael_backend::infrastructure::mcp_discovery::{self, McpRow, McpScope};
-use kael_backend::infrastructure::mcp_project_file::McpSpec;
+use kael_backend::infrastructure::mcp_new_server::{self, NewServer};
 use kael_backend::infrastructure::mcp_project_servers::{self, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli, mcp_server};
 use kael_approval::domain::visible_text::visible;
@@ -62,10 +62,7 @@ impl Repl {
                 self.page_out(&std::iter::once(table).chain(waiting).collect::<Vec<_>>().join("\n"));
             }
             McpCmd::Login(server) => self.mcp_login(&server),
-            McpCmd::Add(Some((name, target))) => match McpSpec::parse(&target, Vec::new()) {
-                Some(spec) => self.mcp_add(&name, &spec),
-                None => self.say_dim("usage: /mcp add <name> <url | command…>"),
-            },
+            McpCmd::Add(Some(text)) => self.mcp_add_typed(&text),
             McpCmd::Add(None) => self.mcp_add_form(),
             McpCmd::Remove { server, place } => self.mcp_remove(&server, place.as_deref()),
             McpCmd::Approve(server) => self.mcp_approve(server.as_deref()),
@@ -179,20 +176,20 @@ impl Repl {
             return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&why)));
         }
         for scope in chosen {
-            self.mcp_remove_from(server, scope);
+            self.mcp_remove_from(server, scope, place == Some("all"));
         }
         self.project_servers_settled();
     }
 
     /// The project file is edited here; Claude and Codex remove from their own config.
-    fn mcp_remove_from(&mut self, server: &str, scope: McpScope) {
+    fn mcp_remove_from(&mut self, server: &str, scope: McpScope, every: bool) {
         let lk = Look::new(self.out_style());
         let shown = crate::render::clean(server);
         let dir = self.engine.dir().to_path_buf();
         let console = &mut self.console;
-        let result = mcp_provider_cli::remove(&dir, server, scope, |cmd| console.with_terminal(|| cmd.status()));
+        let result = mcp_provider_cli::remove_saying(&dir, server, scope, every, |cmd| console.with_terminal(|| cmd.status()));
         match result {
-            Ok(()) => self.console.out(&format!("{} {} {}", lk.added("✓"), lk.ink(&format!("removed {shown}")), lk.faint(&format!("· from {scope}")))),
+            Ok(from) => self.console.out(&format!("{} {} {}", lk.added("✓"), lk.ink(&format!("removed {shown}")), lk.faint(&format!("· from {from}")))),
             Err(e) => self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("not removed from {scope}: {e}")))),
         }
     }
@@ -201,27 +198,49 @@ impl Repl {
     /// one in a line.
     fn mcp_add_form(&mut self) {
         if !self.console.full_screen() {
-            return self.say_dim("usage: /mcp add <name> <url | command…>   (saved to this project's .mcp.json)");
+            return self.say_dim("usage: /mcp add <name> <url | command…>, or a README's JSON or `mcp add` line   (saved to this project's .mcp.json, with keys to Claude's own config)");
         }
-        let taken = mcp_server::group(&self.mcp_rows()).into_iter().map(|s| s.name).collect();
-        match self.console.view(McpAddForm::new(taken)) {
-            Some(Some(add)) => self.mcp_add(&add.name, &add.spec),
+        match self.console.view(McpAddForm::new(self.claude_servers())) {
+            Some(Some(add)) => self.mcp_add(&add.name, &add.server),
             _ => self.say_dim("No server added."),
+        }
+    }
+
+    /// The servers whose names a new one cannot take: it goes to the project's file or to Claude,
+    /// so one that only another provider has is no obstacle.
+    fn claude_servers(&self) -> Vec<String> {
+        self.mcp_rows().into_iter().filter(|row| matches!(row.scope, McpScope::Project | McpScope::Claude)).map(|row| row.name).collect()
+    }
+
+    /// `/mcp add <text>`: each server it holds; none of them when one cannot be added as it is.
+    fn mcp_add_typed(&mut self, text: &str) {
+        let lk = Look::new(self.out_style());
+        let taken = self.claude_servers();
+        let wrong = |(name, server): &(String, NewServer)| match server.example() {
+            Some(example) => Some(format!("{example} is only an example, or needs a shell: put the value itself in")),
+            None => taken.contains(name).then(|| format!("{name} is already configured")),
+        };
+        match mcp_new_server::named_in(text).and_then(|found| found.iter().find_map(wrong).map_or(Ok(found), Err)) {
+            Ok(found) => {
+                for (name, server) in found {
+                    self.mcp_add(&name, &server);
+                }
+            }
+            Err(why) => self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("not added: {}", crate::render::clean(&why))))),
         }
     }
 
     /// Save a server (to the project's `.mcp.json`, or Claude's local config when it carries
     /// keys) and say where.
-    fn mcp_add(&mut self, name: &str, spec: &McpSpec) {
+    fn mcp_add(&mut self, name: &str, server: &NewServer) {
         let lk = Look::new(self.out_style());
         let dir = self.engine.dir().to_path_buf();
         let console = &mut self.console;
-        match mcp_provider_cli::add(&dir, name, spec, |cmd| console.with_terminal(|| cmd.status())) {
+        match mcp_provider_cli::add_new(&dir, name, server, |cmd| console.with_terminal(|| cmd.status())) {
             Ok(added) => {
                 mcp_health_check::forget_checks();
-                let place = added.place(&dir);
-                let place = crate::render::clean(&place);
-                self.console.out(&format!("{} {} {}", lk.added("✓"), lk.ink(&format!("added {}", crate::render::clean(name))), lk.faint(&format!("· {} · {place} · /mcp checks it", spec.about()))));
+                let place = crate::render::clean(&added);
+                self.console.out(&format!("{} {} {}", lk.added("✓"), lk.ink(&format!("added {}", crate::render::clean(name))), lk.faint(&format!("· {} · {place} · /mcp checks it", server.spec.about()))));
             }
             Err(e) => self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("not added: {e}")))),
         }

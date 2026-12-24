@@ -97,9 +97,25 @@ fn json(path: &Path) -> Value {
 /// The servers in Claude Code's own config: the person's, and those only for `dir`, which it
 /// keeps under the repository's folder.
 pub(super) fn own_servers(dir: &Path) -> Entries {
+    own_config().map(|config| own_servers_of(&config, &repository_keys(dir))).unwrap_or_default()
+}
+
+fn own_config() -> Option<Value> {
     let older = claude_home().map(|home| home.join(".config.json")).filter(|file| file.is_file());
-    let config = older.or_else(|| Some(set("CLAUDE_CONFIG_DIR").or_else(|| set("HOME"))?.join(".claude.json")));
-    config.map(|file| own_servers_of(&json(&file), &repository_keys(dir))).unwrap_or_default()
+    let file = older.or_else(|| Some(set("CLAUDE_CONFIG_DIR").or_else(|| set("HOME"))?.join(".claude.json")))?;
+    Some(json(&file))
+}
+
+/// Where Claude Code's own config holds `server`, as its `--scope` names them, the one in force
+/// first: `local` (only for `dir`'s repository), then `user` (for every project).
+pub(in crate::infrastructure) fn scopes_of(dir: &Path, server: &str) -> Vec<&'static str> {
+    own_config().map(|config| scopes_in(&config, &repository_keys(dir), server)).unwrap_or_default()
+}
+
+pub(super) fn scopes_in(config: &Value, folders: &[String], server: &str) -> Vec<&'static str> {
+    let has = |held: &Value| held["mcpServers"].get(server).is_some();
+    let local = folders.iter().any(|folder| has(&config["projects"][folder]));
+    [("local", local), ("user", has(config))].into_iter().filter(|(_, held)| *held).map(|(scope, _)| scope).collect()
 }
 
 pub(super) fn own_servers_of(config: &Value, folders: &[String]) -> Entries {
