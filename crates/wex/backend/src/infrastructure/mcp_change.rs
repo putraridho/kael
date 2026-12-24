@@ -160,7 +160,7 @@ fn refused(dir: &Path, name: &str, server: Option<&NewServer>, provider: Provide
     if mcp_project_servers::kaels_own(name) {
         return Some(format!("can't call it {name}: Kael gives that name to servers of its own"));
     }
-    if provider == Provider::Grok && (!name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') || name.ends_with('_') || name.contains("__")) {
+    if provider == Provider::Grok && !name.is_empty() && (!name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') || name.ends_with('_') || name.contains("__")) {
         return Some("needs a name that starts with a letter, with no __ in it and no _ at its end".into());
     }
     if provider == Provider::Claude {

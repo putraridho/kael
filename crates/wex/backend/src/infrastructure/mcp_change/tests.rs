@@ -11,6 +11,7 @@ fn a_place_that_can_t_have_a_server_says_why() {
     let refused = |provider, place, name: &str| refused(Path::new("/p"), name, Some(&server("npx srv --api-key abc")), provider, place);
     assert!(refused(Provider::Codex, Place::Project, "x").is_some_and(|why| why.contains("shared in git")));
     assert_eq!((refused(Provider::Codex, Place::Everywhere, "x"), refused(Provider::Claude, Place::Project, "x")), (None, None));
+    assert_eq!(refused(Provider::Grok, Place::Everywhere, ""), None, "no name yet");
     assert!(["kael", "kaelplan", "kael__web"].iter().all(|name| refused(Provider::Claude, Place::Everywhere, name).is_some_and(|why| why.contains("of its own"))));
 }
 
