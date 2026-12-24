@@ -5,6 +5,7 @@ use gpui::{div, prelude::*, px, Context, Div, Hsla};
 use turnout_core::application::Canned;
 use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
 use turnout_core::domain::paths::relative;
+use turnout_core::domain::transcript::Edit;
 use turnout_core::infrastructure::diff::{diffs, Diffs};
 
 use crate::icon::Icon;
@@ -12,9 +13,10 @@ use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, pane_header, Button, Kind};
 use crate::window::{Centre, Workspace};
 
-/// "Commit 2 files".
+/// "Commit 2 files", or only "Commit" with none to.
 fn commit_label(n: usize) -> String {
     match n {
+        0 => "Commit".into(),
         1 => "Commit 1 file".into(),
         n => format!("Commit {n} files"),
     }
@@ -23,12 +25,13 @@ fn commit_label(n: usize) -> String {
 /// Lines shown per file before "Show N more lines".
 const FIRST_LINES: usize = 40;
 
-/// Where `path`'s diff is among the changes view's scrolled items: the diffs follow the
-/// notice, when one shows.
-fn diff_item(notice: bool, diffs: &[FileDiff], path: &str) -> Option<usize> {
+/// Where `path` is among the changes view's scrolled items: the diffs follow the notice, when
+/// one shows, and the files `outside` the repository come after them, all in one.
+fn diff_item(notice: bool, diffs: &[FileDiff], outside: &[String], path: &str) -> Option<usize> {
     diffs
         .iter()
         .position(|d| d.path == path)
+        .or_else(|| outside.iter().any(|o| o == path).then_some(diffs.len()))
         .map(|i| i + usize::from(notice))
 }
 
@@ -85,7 +88,9 @@ impl Workspace {
     /// Where `path`'s diff is among the changes view's scrolled items, when it shows one.
     fn diff_item(&self, path: &str) -> Option<usize> {
         match &self.diffs {
-            Some(Diffs::Files(d)) => diff_item(self.notice.is_some(), d, path),
+            Some(Diffs::Files { changed, outside }) => {
+                diff_item(self.notice.is_some(), changed, outside, path)
+            }
             _ => None,
         }
     }
@@ -99,7 +104,22 @@ impl Workspace {
 
     pub(crate) fn changes(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
         let files = self.changed_files();
+        // A commit here has none of the files outside the repository.
+        let outside = self.outside_files();
+        let to_commit = match &self.diffs {
+            // Nor can git commit what it can't read.
+            Some(Diffs::Unread) => 0,
+            _ => files.len().saturating_sub(outside.len()),
+        };
         let busy = self.session.busy();
+        // Why each button is grey, in the words its command has in the menu.
+        let unread = matches!(&self.diffs, Some(Diffs::Unread)).then_some("Git can't read the changes.");
+        let turn = |running: &'static str| busy.then_some(running);
+        let none = |none: bool, why: &'static str| none.then_some(why);
+        let no_undo = turn("Stop the running turn before you undo.")
+            .or(none(files.is_empty() || !self.session.undoable, "There's nothing to put back."));
+        let no_pr = turn("Wait for the running turn to finish first.").or(unread);
+        let no_commit = no_pr.or(none(to_commit == 0, "There's nothing to commit."));
         let who = self.asker();
         // In a narrow window the buttons go under the title as one row, rather than squeezing
         // the title until "Changes" breaks inside the word.
@@ -144,39 +164,33 @@ impl Workspace {
                 Button::new("undo", "Undo the last turn")
                     .icon(Icon::Rewind)
                     .kind(Kind::Danger)
-                    .disabled(busy || files.is_empty() || !self.session.undoable)
-                    .render(t)
-                    .tooltip(crate::tooltip::text(
-                        "Puts back the files the last turn changed",
-                    ))
+                    .disabled_for(no_undo)
+                    .tooltip("Puts back the files the last turn changed")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.put_files_back(cx);
-                    })),
+                    }))
+                    .render(t),
             )
             .child(
                 Button::new("pr", "Open PR")
                     .icon(Icon::Branch)
                     .kind(Kind::Secondary)
-                    .disabled(busy)
-                    .render(t)
-                    .tooltip(crate::tooltip::text(
-                        "The agent commits on a branch and opens a pull request with gh",
-                    ))
+                    .disabled_for(no_pr)
+                    .tooltip("The agent commits on a branch and opens a pull request with gh")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ask_canned(Canned::PullRequest, cx);
-                    })),
+                    }))
+                    .render(t),
             )
             .child(
-                Button::new("commit", commit_label(files.len()))
+                Button::new("commit", commit_label(to_commit))
                     .kind(Kind::Primary)
-                    .disabled(busy || files.is_empty())
-                    .render(t)
-                    .tooltip(crate::tooltip::text(
-                        "The agent commits in this repo's message style, without pushing",
-                    ))
+                    .disabled_for(no_commit)
+                    .tooltip("The agent commits in this repo's message style, without pushing")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ask_canned(Canned::Commit, cx);
-                    })),
+                    }))
+                    .render(t),
             );
         let head = div()
             .flex()
@@ -219,50 +233,27 @@ impl Workspace {
                         .child("Reading the changes…"),
                 )
             }
-            Some(Diffs::NotGit) => {
-                body = body.child(
-                    div()
-                        .text_size(t.small())
-                        .text_color(Palette::muted())
-                        .child(
-                            "This folder isn't in a git repository, so only the counts are shown.",
-                        ),
-                );
-                for f in &files {
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(t.len(10.0))
-                            .h(t.len(36.0))
-                            .border_b_1()
-                            .border_color(Palette::line())
-                            .child(Icon::FileText.view(t.icon(), Palette::text2()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis_start()
-                                    .font_family(face::MONO)
-                                    .text_size(t.mono())
-                                    .child(crate::details::relative_path(
-                                        &self.session.folder,
-                                        &f.path,
-                                    )),
-                            )
-                            .child(counts(f.added, f.removed, t)),
-                    );
-                }
+            Some(why @ (Diffs::NotGit | Diffs::Unread)) => {
+                let why = match why {
+                    Diffs::NotGit => "This folder isn't in a git repository, so only the counts are shown.",
+                    _ => "Git couldn't read the changes, so only the counts are shown.",
+                };
+                body = body.child(self.counted(why, &files, false, t));
             }
-            Some(Diffs::Files(diffs)) if diffs.is_empty() => {
+            Some(Diffs::Files { changed, .. }) if changed.is_empty() && outside.is_empty() => {
                 body = body.child(div().text_color(Palette::muted()).child("Git shows no difference from the last commit: the changes may be committed or undone already."));
             }
-            Some(Diffs::Files(diffs)) => {
-                for (i, d) in diffs.iter().enumerate() {
+            Some(Diffs::Files { changed, .. }) => {
+                for (i, d) in changed.iter().enumerate() {
                     body = body.child(self.file_diff(i, d, t, cx));
+                }
+                if !outside.is_empty() {
+                    body = body.child(self.counted(
+                        "Outside this project. Commit and Undo leave these out.",
+                        &outside,
+                        true,
+                        t,
+                    ));
                 }
             }
         }
@@ -282,6 +273,57 @@ impl Workspace {
                     .overflow_y_scroll()
                     .track_scroll(&self.changes_scroll),
             )
+    }
+
+    /// Files only the edits' own counts are known of, under a line that says why. Where a file
+    /// `opens`, it has the button for it.
+    fn counted(&self, why: &'static str, files: &[Edit], opens: bool, t: Type) -> Div {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .pb(t.len(8.0))
+                    .text_size(t.small())
+                    .text_color(Palette::muted())
+                    .child(why),
+            );
+        for (i, f) in files.iter().enumerate() {
+            let path = std::path::Path::new(&self.session.folder).join(&f.path);
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(t.len(10.0))
+                    .h(t.len(36.0))
+                    .border_b_1()
+                    .border_color(Palette::line())
+                    .child(Icon::FileText.view(t.icon(), Palette::text2()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .font_family(face::MONO)
+                            .text_size(t.mono())
+                            .child(crate::details::relative_path(&self.session.folder, &f.path)),
+                    )
+                    .child(counts(f.added, f.removed, t))
+                    .when(opens, |d| {
+                        d.child(
+                            Button::new(("open-outside", i), "Open in editor")
+                                .kind(Kind::Quiet)
+                                .on_click(move |_, _, _| open_in_editor(&path))
+                                .render(t),
+                        )
+                    }),
+            );
+        }
+        list
     }
 
     fn file_diff(&self, index: usize, d: &FileDiff, t: Type, cx: &mut Context<Self>) -> Div {
@@ -390,9 +432,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // A row brings its file's diff into view, when there are diffs to show.
-        let diffs_shown = matches!(&self.diffs, Some(Diffs::Files(d)) if !d.is_empty());
-        let files: Vec<(String, bool, u32, u32)> = match &self.diffs {
-            Some(Diffs::Files(d)) => d
+        let diffs_shown = matches!(&self.diffs, Some(Diffs::Files { .. }));
+        let mut files: Vec<(String, bool, u32, u32)> = match &self.diffs {
+            Some(Diffs::Files { changed, .. }) => changed
                 .iter()
                 .map(|f| (f.path.clone(), f.new_file, f.added, f.removed))
                 .collect(),
@@ -402,13 +444,28 @@ impl Workspace {
                 .map(|e| (e.path, false, e.added, e.removed))
                 .collect(),
         };
+        let inside = files.len();
+        let outside = self.outside_files().into_iter();
+        files.extend(outside.map(|e| (e.path, false, e.added, e.removed)));
         let mut list = div().flex().flex_col().gap(t.len(2.0)).p(t.len(8.0));
         for (i, (path, new, added, removed)) in files.iter().enumerate() {
-            let (dir, name) = match path.rsplit_once('/') {
-                Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
-                None => (String::new(), path.clone()),
+            let shown = crate::details::relative_path(&self.session.folder, path);
+            let (dir, name) = match shown.rsplit_once('/') {
+                Some((dir, name)) => (format!("{}/", crate::sessions::tilde(dir)), name.to_owned()),
+                None => (String::new(), shown.clone()),
             };
             let row_path = path.clone();
+            if i == inside {
+                list = list.child(
+                    div()
+                        .px(t.len(4.0))
+                        .pt(t.len(10.0))
+                        .pb(t.len(4.0))
+                        .text_size(t.small())
+                        .text_color(Palette::muted())
+                        .child("Outside this project"),
+                );
+            }
             list = list.child(
                 div()
                     .id(("changed-file", i))
@@ -439,7 +496,11 @@ impl Workspace {
                             } else {
                                 Palette::muted()
                             })
-                            .child(if *new { "A" } else { "M" }),
+                            .child(match () {
+                                () if i >= inside => "",
+                                () if *new => "A",
+                                () => "M",
+                            }),
                     )
                     .child(
                         div()
@@ -598,14 +659,18 @@ mod tests {
     #[test]
     fn a_file_scrolls_to_its_own_diff_after_the_notice() {
         let diffs = [file("a.txt"), file("src/new.txt")];
+        let outside = ["/home/me/note.md".to_owned()];
+        let diff_item = |notice, diffs: &[FileDiff], path| super::diff_item(notice, diffs, &outside, path);
         assert_eq!(diff_item(false, &diffs, "src/new.txt"), Some(1));
         assert_eq!(diff_item(true, &diffs, "src/new.txt"), Some(2), "the notice comes first");
         assert_eq!(diff_item(false, &diffs, "gone.txt"), None);
+        assert_eq!(diff_item(false, &diffs, "/home/me/note.md"), Some(2), "after the diffs");
     }
 
     #[test]
     fn the_commit_button_counts_files() {
         assert_eq!(commit_label(1), "Commit 1 file");
         assert_eq!(commit_label(3), "Commit 3 files");
+        assert_eq!(commit_label(0), "Commit");
     }
 }

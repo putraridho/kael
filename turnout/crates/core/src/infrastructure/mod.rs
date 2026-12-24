@@ -6,6 +6,7 @@ pub mod forms;
 pub mod history;
 pub mod plan;
 pub mod prefs;
+mod ready;
 pub mod rules;
 pub mod shell;
 pub mod system_motion;

@@ -1,7 +1,7 @@
 //! The planner's workers, in a card over the message box while a team works, as wide as the
 //! box: each worker's part, its model, what it's doing and for how long.
 
-use gpui::{div, prelude::*, Context, Div};
+use gpui::{div, prelude::*, Context, Div, Pixels};
 use turnout_core::domain::team::{summary, Worker, WorkerState};
 use turnout_core::infrastructure::engine::provider_name;
 
@@ -10,10 +10,41 @@ use crate::icon::{self, Icon};
 use crate::theme::{face, Palette, Radius, Type};
 use crate::window::Workspace;
 
-/// Rows shown before the panel scrolls.
-const ROWS: usize = 5;
+/// The most rows shown before the panel scrolls, in a window with room for them.
+const ROWS: f32 = 5.0;
+
+/// How high a row is, and the card with its rows folded away, its edges and the space under it
+/// with it.
+const ROW: f32 = 36.0;
+const HEAD: f32 = 50.0;
+
+/// How many rows show in a window `height` high before they scroll, so that the conversation and
+/// the message box keep their room: half of what is left when the plan's steps show too.
+fn most_rows(height: Pixels, with_plan: bool, asking: bool, t: Type) -> f32 {
+    let room = (height - t.len(crate::plan_panel::REST) - t.len(HEAD)) / t.len(ROW);
+    let room = if with_plan { room / 2.0 } else { room };
+    room.clamp(1.0, if asking { 2.0 } else { ROWS })
+}
 
 impl Workspace {
+    /// How high the card of workers is, with the space under it.
+    pub(crate) fn workers_height(&self, t: Type) -> Pixels {
+        match self.session.workers.len() {
+            0 => gpui::px(0.0),
+            _ if !self.workers_open => t.len(HEAD),
+            n => t.len(HEAD) + t.len(ROW) * self.worker_rows(t).min(n as f32) + t.len(8.0),
+        }
+    }
+
+    /// The least height of that card, with the space under it.
+    pub(crate) fn workers_least(&self, t: Type) -> Pixels {
+        if self.session.workers.is_empty() { gpui::px(0.0) } else { t.len(HEAD) }
+    }
+
+    fn worker_rows(&self, t: Type) -> f32 {
+        most_rows(self.window_height, self.plan_shows(), self.asking(), t)
+    }
+
     /// The workers panel, when the turn's planner has started any.
     pub(crate) fn workers_panel(&self, t: Type, cx: &mut Context<Self>) -> Option<Div> {
         let workers = &self.session.workers;
@@ -53,11 +84,12 @@ impl Workspace {
                 this.workers_open = !this.workers_open;
                 cx.notify();
             }));
-        // Its own card, never shrunk by the conversation above: every row it shows is whole.
+        // Its own card, never shrunk by the conversation above; its rows give way before the
+        // message box under it does.
         let mut panel = div()
             .flex()
             .flex_col()
-            .flex_none()
+            .min_h(t.len(HEAD - 8.0))
             .mb(t.len(8.0))
             .rounded(Radius::CARD)
             .overflow_hidden()
@@ -70,7 +102,8 @@ impl Workspace {
                 .id("workers-rows")
                 .flex()
                 .flex_col()
-                .max_h(t.len(36.0 * ROWS as f32 + 8.0))
+                .min_h_0()
+                .max_h(t.len(ROW) * self.worker_rows(t) + t.len(8.0))
                 .overflow_y_scroll()
                 .border_t_1()
                 .border_color(Palette::line())
@@ -114,7 +147,7 @@ fn row(w: &Worker, all: &[Worker], t: Type) -> Div {
         .flex_none()
         .items_center()
         .gap(t.len(12.0))
-        .h(t.len(36.0))
+        .h(t.len(ROW))
         .px(t.len(14.0))
         .child(
             div()

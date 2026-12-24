@@ -418,7 +418,8 @@ pub fn no_route_words(failed: &[Failed], skipped: usize) -> String {
     line
 }
 
-fn join_and(items: &[&str]) -> String {
+/// "Claude, Codex and Grok".
+pub(crate) fn join_and(items: &[&str]) -> String {
     match items {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -495,7 +496,7 @@ pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
 
 /// Whether `next` is another attempt at `turn`, which failed: see [`one_per_ask`].
 pub(super) fn goes_on(turn: &Turn, next: &Turn) -> bool {
-    matches!(turn.end, Some(TurnEnd::Failed(_)))
+    matches!(turn.end, Some(TurnEnd::Failed(_) | TurnEnd::NoRoute(_)))
         && if turn.asked_ms > 0 {
             turn.asked_ms == next.asked_ms
         } else {

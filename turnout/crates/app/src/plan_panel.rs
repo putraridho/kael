@@ -24,6 +24,12 @@ const ROW: f32 = 34.0;
 /// The most rows' worth of steps in view before they scroll, in a window with room for them.
 const ROWS: f32 = 8.0;
 
+/// How high the plan's card is with its steps folded away, its edges with it.
+const HEAD: f32 = 46.0;
+
+/// What the window needs besides the cards over the message box.
+pub(crate) const REST: f32 = 420.0;
+
 /// A step being written in its place.
 pub(crate) struct PlanEdit {
     /// The step it rewrites; `None` for a new one at the end.
@@ -86,11 +92,9 @@ impl Folded {
 }
 
 /// How high the steps may get in a window `height` high: they leave the conversation, or the
-/// card that waits on the person, most of a low one.
-fn most_height(height: Pixels, asking: bool, t: Type) -> Pixels {
-    /// What the window needs besides the steps.
-    const REST: f32 = 420.0;
-    let rows = (height - t.len(REST)) / t.len(ROW);
+/// card that waits on the person, most of a low one, and `beside` to the card under theirs.
+fn most_height(height: Pixels, asking: bool, beside: Pixels, t: Type) -> Pixels {
+    let rows = (height - t.len(REST) - beside) / t.len(ROW);
     let most = if asking { 3.0 } else { ROWS };
     t.len(ROW) * rows.clamp(2.0, most)
 }
@@ -102,11 +106,13 @@ impl Workspace {
         if plan.is_empty() && self.plan_edit.is_none() {
             return None;
         }
-        let shows = self.plan_folded.shows(plan.finished()) || self.plan_edit.is_some();
+        let shows = self.plan_shows();
         let mut card = div()
             .flex()
             .flex_col()
-            .flex_none()
+            // Its steps give way before the message box does; its head stays, and the step
+            // being written.
+            .min_h(self.plan_least(t) - t.len(8.0))
             .mb(t.len(8.0))
             .rounded(Radius::CARD)
             .overflow_hidden()
@@ -118,6 +124,21 @@ impl Workspace {
             card = card.child(self.plan_steps(plan, t, cx));
         }
         Some(card)
+    }
+
+    /// The least height of the plan's card, with the space under it; none without one.
+    pub(crate) fn plan_least(&self, t: Type) -> Pixels {
+        match self.plan_edit {
+            Some(_) => t.len(HEAD + ROW + 8.0),
+            None if self.session.plan.is_empty() => gpui::px(0.0),
+            None => t.len(HEAD + 8.0),
+        }
+    }
+
+    /// Whether the plan's steps are in view.
+    pub(crate) fn plan_shows(&self) -> bool {
+        let plan = &self.session.plan;
+        self.plan_edit.is_some() || !plan.is_empty() && self.plan_folded.shows(plan.finished())
     }
 
     fn plan_head(&self, plan: &Plan, shows: bool, t: Type, cx: &mut Context<Self>) -> Div {
@@ -211,7 +232,8 @@ impl Workspace {
             .id("plan-steps")
             .flex()
             .flex_col()
-            .max_h(most_height(self.window_height, self.asking(), t))
+            .min_h_0()
+            .max_h(most_height(self.window_height, self.asking(), self.workers_height(t), t))
             .overflow_y_scroll()
             .track_scroll(&self.plan_scroll)
             .border_t_1()
@@ -679,7 +701,7 @@ mod tests {
     #[test]
     fn the_steps_leave_a_low_window_its_room() {
         let t = Type::default();
-        let rows = |height: f32, asking| (most_height(px(height), asking, t) / t.len(ROW)).round();
+        let rows = |height: f32, asking| (most_height(px(height), asking, px(0.0), t) / t.len(ROW)).round();
         assert_eq!((rows(600.0, false), rows(1200.0, false)), (5.0, 8.0));
         assert_eq!((rows(400.0, false), rows(1200.0, true)), (2.0, 3.0));
     }
