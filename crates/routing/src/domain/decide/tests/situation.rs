@@ -9,7 +9,7 @@ fn quick_questions_go_to_a_good_enough_model_that_is_cheapest_per_task() {
     let f = Fixture::new(&PROVIDERS);
     let d = f.run(&mut RoutingState::default(), Some(&sig(TaskType::Explain)), NEW_TASK_WORDS).unwrap();
     assert_eq!(d.spec.id, "gpt-6.1-terra", "{}", d.reason);
-    assert!(d.reason.contains("tied on measured score for explain, cheaper per task"), "{}", d.reason);
+    assert!(d.reason.contains("tied on measured score for explain, cheaper per token"), "{}", d.reason);
 }
 
 #[test]

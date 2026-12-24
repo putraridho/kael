@@ -20,7 +20,7 @@ fn hold_steps_down_after_max_hold_and_upgrade_is_immediate() {
     assert_eq!(st.held, 0);
     let mut st = on("claude-sonnet-5-5");
     let d = f.run(&mut st, Some(&sig(TaskType::HardDebug)), 3).unwrap();
-    assert_eq!(d.spec.id, "claude-opus-5-5");
+    assert_eq!(d.spec.id, "claude-opus-5-6");
     assert!(d.reason.contains("upgrade"), "{}", d.reason);
     let mut st = on("claude-opus-5-5");
     f.run(&mut st, Some(&easy), 3).unwrap();
