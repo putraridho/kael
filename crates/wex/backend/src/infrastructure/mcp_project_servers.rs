@@ -20,6 +20,7 @@ mod for_claude;
 mod for_codex;
 
 pub use approvals::{approve, approve_by, forget, forget_by};
+pub(super) use for_claude::scopes_of as claude_scopes;
 pub use for_claude::{for_claude, ForClaude};
 pub use for_codex::{for_codex, ForCodex};
 
@@ -332,7 +333,7 @@ pub fn real_dir(dir: &Path) -> PathBuf {
 
 /// The folder under which Claude Code keeps what the person set for `dir` alone: the repository's
 /// root, for a worktree the main checkout too; each as given and with links resolved.
-fn repository_keys(dir: &Path) -> Vec<String> {
+pub(super) fn repository_keys(dir: &Path) -> Vec<String> {
     let mut keys = Vec::new();
     for start in [files::real(dir), files::plain(dir.to_path_buf())] {
         let root = files::up_to(&start, &[".git"]).pop().map(Path::to_path_buf);

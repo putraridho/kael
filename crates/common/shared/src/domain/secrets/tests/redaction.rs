@@ -4,6 +4,7 @@ use super::*;
 fn url_passwords_are_masked_without_changing_the_url() {
     assert_eq!(redact("visit https://alice:hunter2@example.com/path and postgres://bob:p@db:5432/x").text,
         "visit https://alice:[REDACTED:named-secret]@example.com/path and postgres://bob:[REDACTED:named-secret]@db:5432/x");
+    assert_eq!(redact("redis://:hunter2@db:6379").text, "redis://:[REDACTED:named-secret]@db:6379", "Redis has a password and no user");
     assert_eq!(redact("https://api-key:password@example.com").text, "https://api-key:[REDACTED:named-secret]@example.com");
     assert!(redact("visit https://example.com/path").is_clean());
 }

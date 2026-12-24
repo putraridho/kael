@@ -42,7 +42,7 @@ impl McpPicker {
             out.extend(crate::render::wrap_to_width(waiting, width).iter().map(|line| lk.paint(Role::Decide, line)));
         }
         out.push(String::new());
-        out.push(keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", "close"), ("/mcp add", "adds a server")], width, &lk));
+        out.push(keys(&[("↑↓", "move"), ("⏎", "open"), ("esc", "close")], width, &lk));
         out
     }
 
