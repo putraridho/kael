@@ -77,7 +77,9 @@ pub(super) fn refresh(app: &mut App, repl: &Repl) {
     app.context = repl.context_percent();
     app.session_name = repl.engine.sessions.name().map(String::from);
     app.providers = provider_chips(repl);
-    app.orchestrate = repl.engine.orchestrate();
+    if !app.switch_settles(std::time::Instant::now()) {
+        app.orchestrate = repl.engine.orchestrate();
+    }
     app.team_rule = Some(repl.team_rule());
     app.panel_pick.clone_from(&repl.panel);
     app.last_turn.clone_from(&repl.last_summary);

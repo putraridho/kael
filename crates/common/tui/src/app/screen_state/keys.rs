@@ -49,10 +49,10 @@ impl App {
             }
         }
         if self.menu.is_none() {
-            if let Some(actions) = self.agent_view_key(&k) {
+            if let Some(actions) = self.agent_view_key(&k, now) {
                 return actions;
             }
-            if let Some(actions) = self.worker_view_key(&k) {
+            if let Some(actions) = self.worker_view_key(&k, now) {
                 return actions;
             }
             if let Some(actions) = self.team_key(&k) {

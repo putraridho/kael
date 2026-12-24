@@ -9,7 +9,7 @@
 # and leaves your settings, API key, sessions and audit log alone. It needs no build.
 #
 # The delegate tool is installed as `kael-delegate-mcp` next to `kael`, which is where
-# `/orchestrate` looks for it (orchestrate::beside); JEV_DELEGATE_BIN overrides the path.
+# Kael looks for it (orchestrate::beside); JEV_DELEGATE_BIN overrides the path.
 #
 # Each program's older name (jev-code, jev-ask, jev-delegate-mcp, jev-chat, jev-gateway,
 # jev-claude) is a link to it, so scripts and habits from before the rename keep working.

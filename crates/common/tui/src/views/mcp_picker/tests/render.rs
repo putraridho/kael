@@ -101,7 +101,7 @@ fn a_card_says_what_to_do_about_a_server_it_cannot_change() {
     assert!(card(servers().remove(3)).contains("/mcp approve repotool") && card(servers().remove(3)).contains(".mcp.json"));
     assert!(card(one(Place::Plugin)).contains("/plugin") && !card(one(Place::Plugin)).contains("not added"));
     assert!(card(one(Place::ClaudeAi)).contains("claude.ai") && !card(one(Place::ClaudeAi)).contains("Log in"));
-    assert!(card(server("kael", Place::Kael, Vec::new())).contains("/agents turns it off"));
+    assert!(card(server("kael", Place::Kael, Vec::new())).contains("/agents off turns it off"));
     assert!(card(server("g", Place::Everywhere, vec![held(Grok, "x", McpHealth::Unknown)])).contains("~/.grok/config.toml"));
     let above = server("up", Place::Project, vec![Held { file: Some("/.mcp.json".into()), ..held(Claude, "x", McpHealth::Unknown) }]);
     assert!(card(above.clone()).contains("edit the file above") && !card(above).contains("/mcp remove"));

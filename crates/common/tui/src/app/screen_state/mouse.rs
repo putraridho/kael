@@ -41,8 +41,12 @@ impl App {
                 } else if let Some(sheet) = self.sheet.as_mut() {
                     sheet.scroll_by(-by);
                 } else if self.agents_have_keys() {
-                    let code = if by > 0 { KeyCode::Up } else { KeyCode::Down };
-                    self.agent_view_key(&KeyEvent::new(code, KeyModifiers::NONE));
+                    if self.screen_panes.len() > 1 && sel::pane_at(&self.screen_panes, cell).as_ref() == self.screen_panes.get(1) {
+                        self.agents_scroll(by);
+                    } else {
+                        let code = if by > 0 { KeyCode::Up } else { KeyCode::Down };
+                        self.agent_view_key(&KeyEvent::new(code, KeyModifiers::NONE), now);
+                    }
                 } else if let Some(view) = self.worker_view.as_mut() {
                     view.scroll = if by > 0 { view.scroll.saturating_add(by as usize) } else { view.scroll.saturating_sub(by.unsigned_abs()) };
                 } else {
@@ -119,7 +123,7 @@ impl App {
     /// A key while a worker is watched: Esc goes back to the chat, ← and → (on an empty box)
     /// go to the worker before or after it (← from the first goes back to the chat), the other
     /// arrows and pages scroll its steps. `None` lets the key through to the box.
-    pub(super) fn worker_view_key(&mut self, k: &KeyEvent) -> Option<Vec<Action>> {
+    pub(super) fn worker_view_key(&mut self, k: &KeyEvent, now: Instant) -> Option<Vec<Action>> {
         let page = self.pane_rows.max(2) - 1;
         let at = self.worker_view.as_ref().map(|v| self.workers.iter().position(|w| w.id == v.id))?;
         let switch = self.editor.is_empty() && k.modifiers.is_empty();
@@ -136,18 +140,18 @@ impl App {
                 self.open_worker(&id);
             }
             _ => {
-                let view = self.worker_view.as_mut()?;
-                if let (Some(q), KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N'))) = (&view.question, k.code) {
+                let asks = self.worker_view.as_ref().filter(|v| v.question.is_some()).map(|v| v.id.clone());
+                if let (Some(worker), KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N'))) = (asks, k.code) {
                     if self.editor.is_empty() && (k.modifiers - KeyModifiers::SHIFT).is_empty() {
-                        let number = q.number;
-                        let message = PilotMessage::Answer { question: number, allow: c.eq_ignore_ascii_case(&'y') };
-                        let worker = view.id.clone();
-                        view.question = None;
-                        view.answered = Some(number);
-                        self.agent_answered.insert(worker.clone(), number);
+                        let Some(q) = self.answerable(&worker, now) else { return Some(Vec::new()) };
+                        let message = PilotMessage::Answer { question: q.number, allow: c.eq_ignore_ascii_case(&'y') };
+                        self.worker_view.as_mut()?.question = None;
+                        self.question_since = None;
+                        self.agent_answered.insert(worker.clone(), q);
                         return Some(vec![Action::Pilot { worker, message }]);
                     }
                 }
+                let view = self.worker_view.as_mut()?;
                 match k.code {
                     KeyCode::Esc => self.leave_worker_view(),
                     KeyCode::Up => view.scroll += 1,
@@ -181,12 +185,12 @@ impl App {
                 self.open_worker(&id);
             }
             [] => self.notice = Some((format!("no worker {name} in this conversation: /agents lists its workers"), Instant::now())),
-            many => self.notice = Some((format!("{name} names {} workers here: /agents tells them apart", many.len()), Instant::now())),
+            many => self.notice = Some((format!("{name} names {} workers here: {}. Type the whole name", many.len(), many.join(", ")), Instant::now())),
         }
     }
 
-    /// This conversation's workers that `w` names: the one whose whole id it is, else every
-    /// one whose short id (`w3`) or number (`3`) it is.
+    /// This conversation's workers that `w` names: the one whose whole id it is, else the open one
+    /// with that short id (`w3`) or number (`3`), else every one that is over with it.
     fn workers_named(&self, w: &str) -> Vec<String> {
         let known = self
             .workers
@@ -197,8 +201,13 @@ impl App {
         if let Some(whole) = known.clone().find(|x| *x == w) {
             return vec![whole.to_string()];
         }
+        let short = |x: &str| short_worker_id(x) == w || x.ends_with(&format!("-{w}"));
+        let open: Vec<String> = self.workers.iter().filter(|x| short(&x.id)).map(|x| x.id.clone()).collect();
+        if !open.is_empty() {
+            return open;
+        }
         let mut found: Vec<String> = Vec::new();
-        for id in known.filter(|x| short_worker_id(x) == w || x.ends_with(&format!("-{w}"))) {
+        for id in known.filter(|x| short(x)) {
             if !found.iter().any(|f| f == id) {
                 found.push(id.to_string());
             }
@@ -211,7 +220,7 @@ impl App {
     /// closes the view and runs where its answer shows; `None` when this is not for the worker.
     pub(super) fn pilot_command(&mut self, text: &str) -> Option<Vec<Action>> {
         let view = self.worker_view.as_ref()?;
-        let short = short_worker_id(&view.id);
+        let short = self.worker_name(&view.id);
         let (head, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(h, r)| (h, r.trim()));
         if text.len() > MAX_MESSAGE_BYTES {
             self.editor.set(text);
@@ -275,6 +284,6 @@ impl App {
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == id) {
             w.away = None;
         }
-        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, answered: self.agent_answered.get(id).copied(), stop_asked: None });
+        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, stop_asked: None });
     }
 }

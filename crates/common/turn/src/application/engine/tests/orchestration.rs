@@ -172,7 +172,7 @@ async fn asking_for_two_agents_gets_the_delegate_tool_past_the_gate_but_not_past
     let mut off = rig(&[Claude, Codex]);
     off.engine = off.engine.with_orchestrate(false).with_orch_setup(Some(setup()));
     off.turn(prompt, want(TaskType::Feature)).await;
-    assert!(off.attached.lock().unwrap().is_empty(), "/orchestrate off is kept for a team");
+    assert!(off.attached.lock().unwrap().is_empty(), "/agents off is kept for a team");
 }
 
 #[tokio::test]

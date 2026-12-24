@@ -94,7 +94,7 @@ impl PilotedApprover {
 
     async fn ask(&self, req: &PermissionRequest, refused: Decision) -> Decision {
         let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        let detail = req.summary.lines().next().unwrap_or_default().to_string();
+        let detail = req.summary.lines().collect::<Vec<_>>().join(" ⏎ ");
         let question = PilotQuestion { number, tool: req.tool.clone(), detail };
         let (mut answer, _place) = self.answers.expect(number);
         self.note(format!("asked you: {}", question.summary()));

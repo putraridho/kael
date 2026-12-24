@@ -267,13 +267,7 @@ pub fn has_leftovers(state: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredWorker {
     pub id: String,
-    pub provider: String,
-    pub model: String,
-    /// Still working (its server has not seen it finish).
-    pub running: bool,
     pub created_ms: u64,
-    /// Files the planner has already merged back.
-    pub merged: Vec<String>,
 }
 
 /// The workers recorded under `state` that the conversation keyed `conversation` started, by id: the
@@ -284,7 +278,7 @@ pub fn stored_workers(state: &Path, conversation: &str) -> Vec<StoredWorker> {
         .load()
         .into_iter()
         .filter(|s| s.conversation.as_deref() == Some(conversation))
-        .map(|s| StoredWorker { id: s.worker_id, provider: s.provider, model: s.model, running: s.running, created_ms: s.created_ms, merged: s.merged.into_iter().collect() })
+        .map(|s| StoredWorker { id: s.worker_id, created_ms: s.created_ms })
         .collect()
 }
 

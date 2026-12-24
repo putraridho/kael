@@ -1,5 +1,5 @@
 //! The orchestration visuals: decision card, plan, phase ribbon, role badges, review
-//! loop, savings meter, flow diagram and the approve-plan card, one child module each.
+//! loop, savings meter and the approve-plan card, one child module each.
 
 pub mod decision;
 pub mod plan;

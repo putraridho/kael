@@ -10,14 +10,22 @@ const RETIRED: [(&str, &str); 3] = [
 
 /// The names `/agents` took over. They are in no menu and no help any more, and typing one still
 /// does what it did, on the one screen.
-const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview", "/orchestration", "/orchestrate"];
+pub const AGENTS: [&str; 6] = ["/worker", "/workers", "/workflows", "/agentview", "/orchestration", "/orchestrate"];
 
 /// The line to run in place of `line` when its command has another name now: `/orchestrate off`
-/// is `/agents off`, `/worker w1` is `/agents w1`, and the others are `/agents`.
+/// is `/agents off`, `/worker w1` is `/agents w1`, and other words were only for the screens that
+/// are gone, except after `/orchestrate`, where they were always wrong.
 pub fn renamed(line: &str) -> Option<String> {
     let (typed, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
     let old = AGENTS.iter().find(|name| typed.eq_ignore_ascii_case(name))?;
-    let rest = if matches!(*old, "/worker" | "/orchestrate") { rest.trim() } else { "" };
+    let rest = rest.trim();
+    let switch = rest.eq_ignore_ascii_case("on") || rest.eq_ignore_ascii_case("off");
+    let rest = match *old {
+        "/worker" => rest,
+        "/orchestrate" if !switch && !rest.is_empty() => "on|off only",
+        _ if switch => rest,
+        _ => "",
+    };
     Some(format!("/agents {rest}").trim_end().to_string())
 }
 
@@ -58,6 +66,10 @@ mod tests {
         assert_eq!(parse("/Orchestrate OFF"), Command::SetOrchestrate(false));
         assert_eq!(parse("/worker w3-1"), Command::Agents(Some("w3-1".into())));
         assert_eq!(parse("/agentview s:needs w:api"), Command::Agents(None), "its filters went with it");
+        assert_eq!(parse("/orchestration on"), Command::SetOrchestrate(true));
+        for wrong in ["/orchestrate maybe", "/orchestrate toggle now"] {
+            assert!(matches!(parse(wrong), Command::Invalid(_)), "{wrong} names no worker");
+        }
         for other in ["/agents", "/work", "/workers2", "worker", "orchestrate this", ""] {
             assert_eq!(renamed(other), None, "{other}");
         }

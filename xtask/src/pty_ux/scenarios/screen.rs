@@ -839,6 +839,7 @@ fn a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pil
     std::fs::write(path_in(&pilot, "w8-1.ask"), r#"{"n":1,"tool":"Bash","detail":"rm -rf target"}"#)?;
     p.expect("asks to run", 4, "the question card")?;
     p.expect("rm -rf target", 2, "what it asks to run")?;
+    p.settle(0.4)?;
     p.send("y")?;
     if !wait_until(&mut p, |_| inbox("w8-1").contains(r#""answer":1"#), 3)? {
         fail!("y should answer question 1, got {:?}", inbox("w8-1"));
@@ -863,6 +864,7 @@ fn a_running_workers_view_messages_answers_stops_and_restarts_it_through_its_pil
     p.expect("empty the box to answer", 4, "the stray y is in the box, so y and n type there")?;
     p.send("\x7f")?;
     p.expect("refuse", 4, "the answers, once the box is empty")?;
+    p.settle(0.4)?;
     p.send("n")?;
     if !wait_until(&mut p, |_| inbox("w8-1").contains(r#""answer":2"#), 3)? {
         fail!("n should answer question 2, got {:?}", inbox("w8-1"));
@@ -988,6 +990,7 @@ fn agents_answers_finds_stops_and_switches_without_leaving_the_list(w: &World) -
     if !wait_until(&mut p, |_| std::fs::metadata(&watch).is_ok(), 4)? {
         fail!("the question should keep waiting while the list is open");
     }
+    p.settle(0.4)?;
     p.send("y")?;
     if !wait_until(&mut p, |_| inbox("w8-2").contains(r#""answer":7"#) && inbox("w8-2").contains(r#""allow":true"#), 3)? {
         fail!("y should answer question 7, got {:?}", inbox("w8-2"));
@@ -997,9 +1000,10 @@ fn agents_answers_finds_stops_and_switches_without_leaving_the_list(w: &World) -
     p.send("/")?;
     p.expect("find a worker", 5, "the line to find with")?;
     p.send("importer\r")?;
-    p.expect("show all", 5, "Esc shows all again")?;
-    p.send("s")?;
-    p.expect("press s again", 5, "stopping asks once more")?;
+    on_screen(&mut p, "show all", 5, "Esc shows all again")?;
+    p.send("ss")?;
+    on_screen(&mut p, "press s again", 5, "stopping asks once more, also when the key is held down")?;
+    p.settle(0.8)?;
     p.send("s")?;
     if !wait_until(&mut p, |_| inbox("w8-1").contains(r#""stop":true"#), 3)? {
         fail!("s twice should stop the worker that was found, got {:?}", inbox("w8-1"));
@@ -1009,17 +1013,17 @@ fn agents_answers_finds_stops_and_switches_without_leaving_the_list(w: &World) -
     }
 
     p.send("\x1b[H")?;
-    p.expect("Workers are on", 5, "Home goes to the switch")?;
+    on_screen(&mut p, "Workers are on", 5, "Home goes to the switch")?;
     p.send("\r")?;
-    p.expect("Workers are off", 5, "Enter turns it off")?;
+    on_screen(&mut p, "Workers are off", 5, "Enter turns it off")?;
     let kept = path_in(&w.jev_state(), "orchestrate");
     if !wait_until(&mut p, |_| std::fs::read_to_string(&kept).is_ok_and(|t| t.trim() == "off"), 5)? {
         fail!("the choice should be kept for the next session");
     }
     p.send("\x1b")?;
-    p.expect("parser", 5, "the first Esc shows every worker again")?;
+    on_screen(&mut p, "parser", 5, "the first Esc shows every worker again")?;
     p.send("\x1b")?;
-    p.expect("ask anything", 5, "then the chat is back")?;
+    on_screen(&mut p, "ask anything", 5, "then the chat is back")?;
     p.send("\x04")?;
     let code = p.wait_exit(10)?;
     if code != 0 {
@@ -1065,7 +1069,7 @@ fn agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_en
     p.expect("running 0:", 10, "Enter opens the running worker live")?;
     p.expect("message it", 5, "the view takes messages")?;
     p.send("\x1b")?;
-    p.expect("open and message", 5, "Esc comes back to the list")?;
+    on_screen(&mut p, "find", 5, "Esc comes back to the list")?;
     p.send("\x1b")?;
     let fresh = redrawn(&mut p)?;
     if fresh.contains("while away") || fresh.contains("NEEDS YOU") {

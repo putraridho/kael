@@ -2,11 +2,16 @@
 //! lists and how it is drawn are in [`crate::views::agent_view`]; this only acts on a key.
 
 use super::*;
-use crate::views::agent_view::{At, Row, State};
+use crate::views::agent_view::{At, Group, Row, State};
 use kael_orchestration::domain::worker_pilot::PilotMessage;
 
-/// A second `s` this soon after the first stops the worker.
-const STOP_AGAIN_WITHIN: Duration = Duration::from_secs(10);
+/// A second `s` sooner than this after the last one is a key held down (or typing), not a yes.
+const HELD_KEY: Duration = Duration::from_millis(600);
+/// Enter does nothing to the switch for this long after the list opened: it may be the Enter that
+/// opened it, pressed twice.
+const SETTLES_IN: Duration = Duration::from_millis(500);
+/// How long the switch shows what the person set it to, while the session catches up.
+const SWITCH_SETTLES: Duration = Duration::from_secs(2);
 
 impl App {
     /// The `/agents` list is on screen and has the keys: no worker is open over it, and nothing
@@ -29,6 +34,7 @@ impl App {
         }
         let now = crate::command::retired::renamed(line);
         let crate::command::Command::Agents(worker) = crate::command::parse(line) else { return None };
+        self.notice = None;
         match worker {
             Some(name) => self.open_named_worker(&name),
             None => {
@@ -47,8 +53,10 @@ impl App {
         Some(Vec::new())
     }
 
-    /// A key while the list has the keys; `None` lets it through (Ctrl and Alt keys, and Shift-Tab).
-    pub(super) fn agent_view_key(&mut self, k: &KeyEvent) -> Option<Vec<Action>> {
+    /// A key at `now` while the list has the keys; `None` lets it through: Ctrl and Alt keys,
+    /// Shift-Tab, and a letter that does nothing here, which starts a message in the box (with the
+    /// `s` before it, when that was its first letter).
+    pub(super) fn agent_view_key(&mut self, k: &KeyEvent, now: Instant) -> Option<Vec<Action>> {
         if !self.agents_have_keys() || ctrl(k) || alt(k) || k.code == KeyCode::BackTab {
             return None;
         }
@@ -59,21 +67,23 @@ impl App {
         let rows = self.agent_view.as_ref()?.listed(&self.workers);
         let on = self.orchestrate;
         let view = self.agent_view.as_mut()?;
-        if !matches!(k.code, KeyCode::Char('s')) {
-            view.stop_asked = None;
+        let (runs, asks) = view.current(&rows).map_or((false, false), |r| (r.running, r.group == Group::NeedsYou));
+        let armed = k.code != KeyCode::Char('s') && view.stop_asked.take().is_some();
+        if armed {
+            self.notice = None;
         }
         match k.code {
-            KeyCode::Up | KeyCode::Char('k') => view.step(&rows, -1),
-            KeyCode::Down | KeyCode::Char('j') => view.step(&rows, 1),
+            KeyCode::Up => view.step(&rows, -1),
+            KeyCode::Down => view.step(&rows, 1),
             KeyCode::Home => view.step(&rows, isize::MIN),
             KeyCode::End => view.step(&rows, isize::MAX),
-            KeyCode::PageUp | KeyCode::PageDown => {
-                if let Some(peek) = view.peek.as_mut() {
-                    peek.scroll = if k.code == KeyCode::PageUp { peek.scroll + page } else { peek.scroll.saturating_sub(page) };
-                }
-            }
+            KeyCode::PageUp | KeyCode::PageDown => self.agents_scroll(if k.code == KeyCode::PageUp { page as isize } else { -(page as isize) }),
             KeyCode::Char('/') => view.finding = true,
             KeyCode::Enter | KeyCode::Char(' ') if view.at == At::Switch => {
+                if view.opened.is_some_and(|at| now.saturating_duration_since(at) < SETTLES_IN) {
+                    return Some(Vec::new());
+                }
+                view.switched = Some((!on, now));
                 self.orchestrate = !on;
                 return Some(vec![Action::Submit(if on { "/agents off" } else { "/agents on" }.into())]);
             }
@@ -82,13 +92,71 @@ impl App {
                     self.open_worker(&id);
                 }
             }
-            KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N')) => return Some(self.agents_answer(c.eq_ignore_ascii_case(&'y'))),
-            KeyCode::Char('s') => return Some(self.agents_stop(&rows)),
-            KeyCode::Esc if !view.find.is_empty() => view.find.clear(),
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('q') => self.close_agents(),
+            KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N')) if asks => return Some(self.agents_answer(c.eq_ignore_ascii_case(&'y'), now)),
+            KeyCode::Char('s') if runs => return Some(self.agents_stop(&rows, now)),
+            KeyCode::Char(' ') => {}
+            KeyCode::Esc if !view.find.is_empty() => {
+                view.find.clear();
+                let rows = view.listed(&self.workers);
+                view.found(&rows);
+            }
+            KeyCode::Esc | KeyCode::Left => self.close_agents(),
+            KeyCode::Char(_) => {
+                if armed {
+                    self.editor.insert_char('s');
+                }
+                return None;
+            }
             _ => {}
         }
         Some(Vec::new())
+    }
+
+    /// The details beside the list go `by` rows back (positive) or towards the newest step.
+    pub(super) fn agents_scroll(&mut self, by: isize) {
+        if let Some(peek) = self.agent_view.as_mut().and_then(|v| v.peek.as_mut()) {
+            peek.scroll = peek.scroll.saturating_add_signed(by);
+        }
+    }
+
+    /// Whether the switch was set here so shortly before `now` that the session may not say so yet.
+    pub fn switch_settles(&self, now: Instant) -> bool {
+        self.agent_view.as_ref().and_then(|v| v.switched).is_some_and(|(_, at)| now.saturating_duration_since(at) < SWITCH_SETTLES)
+    }
+
+    /// What the screen calls worker `id`: its short id, or the whole one where another worker the
+    /// person can see has the same.
+    pub fn worker_name(&self, id: &str) -> String {
+        let open: Vec<&str> = self.workers.iter().map(|w| w.id.as_str()).collect();
+        if let Some(i) = open.iter().position(|w| *w == id) {
+            return crate::render::text::worker_names(open.iter().copied()).swap_remove(i);
+        }
+        let earlier = self.agent_view.as_ref().and_then(|v| v.earlier.as_ref()).into_iter().flatten().map(|e| e.id.as_str()).filter(|e| !open.contains(e));
+        let past: Vec<&str> = earlier.clone().chain((!earlier.clone().any(|e| e == id)).then_some(id)).collect();
+        let at = past.iter().position(|p| *p == id).unwrap_or(0);
+        crate::render::text::past_names(&open, past.into_iter()).swap_remove(at)
+    }
+
+    /// Note at `now` which worker's question is on the screen with nothing over it, and since when.
+    pub fn note_question(&mut self, now: Instant) {
+        let covered = self.question_up() || self.desk_card().is_some() || self.confirm.is_some() || self.sheet.is_some() || self.view.is_some() || self.picker.is_some() || self.stop_menu.is_some();
+        let shown = match (&self.worker_view, &self.agent_view) {
+            _ if covered || !self.editor.is_empty() => None,
+            (Some(v), _) => v.question.as_ref().map(|q| (&v.id, q)),
+            (None, Some(v)) => v.peek.as_ref().filter(|p| v.at == At::Worker(p.id.clone())).and_then(|p| p.question.as_ref().map(|q| (&p.id, q))),
+            (None, None) => None,
+        };
+        let same = matches!((&shown, &self.question_since), (Some((id, q)), Some((was, asked, _))) if *id == was && *q == asked);
+        if !same {
+            self.question_since = shown.map(|(id, q)| (id.clone(), q.clone(), now));
+        }
+    }
+
+    /// The question of worker `id` that the person can answer at `now`: it has been on the screen
+    /// long enough that the key is meant for it.
+    pub(super) fn answerable(&self, id: &str, now: Instant) -> Option<kael_orchestration::domain::worker_pilot::PilotQuestion> {
+        let (worker, q, since) = self.question_since.as_ref()?;
+        (worker == id && now.saturating_duration_since(*since) >= CARD_GRACE).then(|| q.clone())
     }
 
     /// Close the list. It said what ran on or finished while the conversation was away, so that no
@@ -119,41 +187,44 @@ impl App {
             _ => {}
         }
         let rows = view.listed(&self.workers);
-        view.settle(&rows);
+        view.found(&rows);
         Vec::new()
     }
 
-    /// `y` allows and `n` refuses what the selected worker asks, as its details show it.
-    fn agents_answer(&mut self, allow: bool) -> Vec<Action> {
-        let peek = self.agent_view.as_mut().and_then(|v| {
-            let At::Worker(id) = &v.at else { return None };
-            v.peek.as_mut().filter(|p| p.id == *id)
-        });
-        let Some((worker, q)) = peek.and_then(|p| p.question.take().map(|q| (p.id.clone(), q))) else {
-            self.notice = Some(("this worker isn't asking anything".into(), Instant::now()));
-            return Vec::new();
-        };
-        self.agent_answered.insert(worker.clone(), q.number);
-        let short = short_worker_id(&worker);
-        self.notice = Some((format!("{short}: {}", if allow { "allowed, this once" } else { "refused" }), Instant::now()));
-        vec![Action::Pilot { worker, message: PilotMessage::Answer { question: q.number, allow } }]
-    }
-
-    /// `s` stops the selected worker, once it was pressed twice: its work is thrown away.
-    fn agents_stop(&mut self, rows: &[Row]) -> Vec<Action> {
-        let Some(view) = self.agent_view.as_mut() else { return Vec::new() };
-        let Some(row) = view.current(rows).filter(|r| r.running) else {
-            self.notice = Some(("only a worker that runs can be stopped".into(), Instant::now()));
-            return Vec::new();
-        };
-        let asked = view.stop_asked.take().is_some_and(|(id, at)| id == row.id && at.elapsed() < STOP_AGAIN_WITHIN);
-        if !asked {
-            view.stop_asked = Some((row.id.clone(), Instant::now()));
-            self.notice = Some((format!("stopping {} throws its work away: press s again to stop it", row.name), Instant::now()));
+    /// `y` allows and `n` refuses what the selected worker asks. A question that does not fit
+    /// beside the list opens instead, so nobody allows what they could not read.
+    fn agents_answer(&mut self, allow: bool, now: Instant) -> Vec<Action> {
+        let Some(At::Worker(worker)) = self.agent_view.as_ref().map(|v| v.at.clone()) else { return Vec::new() };
+        if self.question_cut {
+            self.open_worker(&worker);
+            self.notice = Some(("read all of it first: y allows it and n refuses it here".into(), now));
             return Vec::new();
         }
-        self.notice = Some((format!("stopping {}: its work will not be kept", row.name), Instant::now()));
-        vec![Action::Pilot { worker: row.id.clone(), message: PilotMessage::Stop }]
+        let Some(q) = self.answerable(&worker, now) else { return Vec::new() };
+        if let Some(peek) = self.agent_view.as_mut().and_then(|v| v.peek.as_mut()) {
+            peek.question = None;
+        }
+        self.question_since = None;
+        self.notice = Some((format!("{}: {}", self.worker_name(&worker), if allow { "allowed, this once" } else { "refused" }), now));
+        let question = q.number;
+        self.agent_answered.insert(worker.clone(), q);
+        vec![Action::Pilot { worker, message: PilotMessage::Answer { question, allow } }]
+    }
+
+    /// `s` stops the selected worker once it is pressed again, while the warning shows: its work is
+    /// thrown away. A key held down is one press.
+    fn agents_stop(&mut self, rows: &[Row], now: Instant) -> Vec<Action> {
+        let Some(view) = self.agent_view.as_mut() else { return Vec::new() };
+        let Some(row) = view.current(rows) else { return Vec::new() };
+        let since = view.stop_asked.as_ref().filter(|(id, _)| *id == row.id).map(|(_, at)| now.saturating_duration_since(*at));
+        if since.is_some_and(|since| since >= HELD_KEY && since < NOTICE_FOR) {
+            view.stop_asked = None;
+            self.notice = Some((format!("stopping {}: its work will not be kept", row.name), now));
+            return vec![Action::Pilot { worker: row.id.clone(), message: PilotMessage::Stop }];
+        }
+        view.stop_asked = Some((row.id.clone(), now));
+        self.notice = Some((format!("stopping {} throws its work away: press s again to stop it", row.name), now));
+        Vec::new()
     }
 
     /// A click on the list: the switch, or a worker's row, which opens it. `line` is the text of the
@@ -164,6 +235,9 @@ impl App {
             if let Some(view) = self.agent_view.as_mut() {
                 view.at = At::Switch;
             }
+            return Vec::new();
+        }
+        if line.starts_with('/') {
             return Vec::new();
         }
         let name = line.split_whitespace().nth(1).unwrap_or_default();

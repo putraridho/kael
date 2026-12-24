@@ -5,11 +5,11 @@
 
 use std::time::Instant;
 
-use kael_orchestration::domain::worker_part::WorkerState;
+use kael_orchestration::domain::{worker_part::WorkerState, worker_pilot::UNWATCHED_GRACE};
 
-use crate::app::screen_state::{Away, WorkerChip, WorkerView};
+use crate::app::screen_state::{Asked, Away, WorkerChip, WorkerView};
 use crate::render::look::{self, Look, Role};
-use crate::render::text::{elapsed_clock, human_duration, plural, worker_names};
+use crate::render::text::{elapsed_clock, human_duration, past_names, plural, worker_names};
 use crate::render::width::pad_to_width;
 use crate::render::{clean, display_width, truncate_to_width, wrap_to_width, Style};
 
@@ -74,11 +74,13 @@ pub struct Row {
     tone: Role,
     /// What it does now, or how it ended.
     pub says: String,
-    /// Flush right: how long it has run, or when it ended.
+    /// Flush right: how long it has run, when it ended, or how soon its rules answer for the
+    /// person.
     pub time: String,
     /// It takes messages and can be stopped.
     pub running: bool,
-    who: String,
+    /// The provider and the model.
+    pub who: String,
 }
 
 impl Row {
@@ -97,15 +99,19 @@ impl Row {
         let away = matches!(w.away, Some(Away::Finished)).then_some(" · while you were away").unwrap_or_default();
         Row {
             id: w.id.clone(),
-            name,
-            title: clean(w.role()).trim().to_string(),
+            name: one_line(&name),
+            title: one_line(w.role()),
             group,
             glyph,
             tone,
             says: format!("{}{away}", one_line(&says)),
-            time: if w.running { elapsed_clock(w.age_ms) } else { String::new() },
+            time: match (&w.asks, w.running) {
+                (Some(Asked { answers_in_ms: Some(ms), .. }), true) if (1000..UNWATCHED_GRACE.as_millis()).contains(&u128::from(*ms)) => format!("no in {}", elapsed_clock(*ms)),
+                (_, true) => elapsed_clock(w.age_ms),
+                (_, false) => String::new(),
+            },
             running: w.running,
-            who: format!("{} {}", w.provider, w.model).trim().to_string(),
+            who: one_line(&format!("{} {}", w.provider, w.model)),
         }
     }
 
@@ -116,11 +122,11 @@ impl Row {
             (false, Some(why)) => format!("failed after {took}: {why}"),
             (false, None) => format!("failed after {took}"),
         };
-        let who = format!("{} {}", e.provider, e.model).trim().to_string();
+        let who = one_line(&format!("{} {}", e.provider, e.model));
         Row {
             id: e.id.clone(),
-            name,
-            title: if e.part.is_empty() { who.clone() } else { clean(&e.part).trim().to_string() },
+            name: one_line(&name),
+            title: if e.part.is_empty() { who.clone() } else { one_line(&e.part) },
             group: Group::Earlier,
             glyph: if e.ok { "✓" } else { "✗" },
             tone: if e.ok { Role::Added } else { Role::Alert },
@@ -147,9 +153,9 @@ fn one_line(text: &str) -> String {
 pub fn rows(workers: &[WorkerChip], earlier: &[Earlier]) -> Vec<Row> {
     let earlier: Vec<&Earlier> = earlier.iter().filter(|e| !workers.iter().any(|w| w.id == e.id)).collect();
     let open = worker_names(workers.iter().map(|w| w.id.as_str()));
-    let past = worker_names(earlier.iter().map(|e| e.id.as_str()));
+    let past = past_names(&workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), earlier.iter().map(|e| e.id.as_str()));
     let mut out: Vec<Row> = workers.iter().zip(&open).map(|(w, name)| Row::of(w, name.clone())).collect();
-    out.extend(earlier.iter().zip(past).map(|(e, name)| Row::earlier(e, if open.contains(&name) { e.id.clone() } else { name })));
+    out.extend(earlier.iter().zip(past).map(|(e, name)| Row::earlier(e, name)));
     out.sort_by_key(|r| Group::ALL.iter().position(|g| *g == r.group));
     out
 }
@@ -176,6 +182,9 @@ pub enum At {
     Switch,
     /// The worker with this id.
     Worker(String),
+    /// Nothing: the selected worker left the list, or nothing matches. The next arrow selects
+    /// again, and until then no key reaches a worker the person did not choose.
+    Nothing,
 }
 
 /// The open screen: where the person is in it, and what was read for it.
@@ -190,15 +199,21 @@ pub struct State {
     pub stop_asked: Option<(String, Instant)>,
     /// The selected worker's steps and question, as last read.
     pub peek: Option<WorkerView>,
-    /// This conversation's earlier work, once it has been read.
+    /// This conversation's earlier work, once it has been read, and the open workers there were
+    /// then: it is read again when one of them is gone.
     pub earlier: Option<Vec<Earlier>>,
+    pub open: Vec<String>,
+    /// When the list opened: the Enter that opened it may come twice, and the switch is under it.
+    pub opened: Option<Instant>,
+    /// What the switch was last set to here, and when: the session says so only a moment later.
+    pub switched: Option<(bool, Instant)>,
 }
 
 impl State {
     /// Open on what needs the person first, else on what works, else on the switch.
     pub fn open(workers: &[WorkerChip]) -> State {
         let first = rows(workers, &[]).into_iter().next();
-        State { at: first.map_or(At::Switch, |r| At::Worker(r.id)), ..State::default() }
+        State { at: first.map_or(At::Switch, |r| At::Worker(r.id)), opened: Some(Instant::now()), ..State::default() }
     }
 
     /// The rows listed now.
@@ -214,29 +229,39 @@ impl State {
         rows.iter().find(|r| r.id == *id)
     }
 
-    /// Go `by` places down (negative is up): the switch, then the workers. A worker that left
-    /// the list counts as the first one.
+    /// Go `by` places down (negative is up): the switch, then the workers. From nothing, down is
+    /// the first worker and up the switch.
     pub fn step(&mut self, rows: &[Row], by: isize) {
         let now = match &self.at {
             At::Switch => 0,
-            At::Worker(id) => rows.iter().position(|r| r.id == *id).map_or(1.min(rows.len()), |i| i + 1),
+            At::Nothing => usize::from(by < 0),
+            At::Worker(id) => rows.iter().position(|r| r.id == *id).map_or(0, |i| i + 1),
         };
         let to = now.saturating_add_signed(by).min(rows.len());
         self.at = to.checked_sub(1).map_or(At::Switch, |i| At::Worker(rows[i].id.clone()));
     }
 
-    /// Keep the cursor on something listed after what is found changed.
+    /// Let go of a worker that is not listed any more.
     pub fn settle(&mut self, rows: &[Row]) {
-        if self.at != At::Switch && self.current(rows).is_none() {
-            self.at = rows.first().map_or(At::Switch, |r| At::Worker(r.id.clone()));
+        if matches!(self.at, At::Worker(_)) && self.current(rows).is_none() {
+            self.at = At::Nothing;
+        }
+    }
+
+    /// Put the cursor on the first worker found, after what is found changed.
+    pub fn found(&mut self, rows: &[Row]) {
+        if self.current(rows).is_none() {
+            self.at = rows.first().map_or(At::Nothing, |r| At::Worker(r.id.clone()));
         }
     }
 }
 
-/// The switch's row: `▸ Split big tasks across workers ── on`.
+/// The switch's row: `▸ Split big tasks across workers      on`.
 fn switch_row(on: bool, selected: bool, width: usize, lk: &Look) -> String {
-    let label = if selected { lk.strong(SWITCH) } else { lk.secondary(SWITCH) };
-    let state = if on { lk.added("● on") } else { lk.faint("○ off") };
+    let word = if on { "on" } else { "off" };
+    let label = truncate_to_width(SWITCH, width.saturating_sub(display_width(word) + 3));
+    let label = if selected { lk.strong(&label) } else { lk.secondary(&label) };
+    let state = if on { lk.ink(word) } else { lk.faint(word) };
     let left = format!("{}{label}", look::marker(selected));
     let gap = width.saturating_sub(display_width(&left) + display_width(&state));
     truncate_to_width(&format!("{left}{}{state}", " ".repeat(gap.max(1))), width)
@@ -266,7 +291,7 @@ fn worker_row(r: &Row, selected: bool, (name_w, title_w): (usize, usize), width:
 /// What the list says while it holds no worker.
 fn nobody(on: bool, finding: bool, width: usize, lk: &Look) -> Vec<String> {
     let text = match (finding, on) {
-        (true, _) => "Nothing matches.",
+        (true, _) => "No worker matches.",
         (_, true) => "No workers yet. Ask for something with several parts, like \"fix the importer, write its docs and test both\", and they show up here.",
         (_, false) => "No workers yet, and Kael won't start any by itself while the switch is off.",
     };
@@ -289,31 +314,61 @@ pub fn list_rows(rows: &[Row], state: &State, on: bool, width: usize, height: us
         out.push(look::input_line("/", &clean(&state.find), "find a worker", width, state.finding, lk)[0].clone());
     }
     let cols = columns(rows, width);
-    let (mut lines, mut selected) = (Vec::new(), 0);
+    let (mut lines, mut selected): (Vec<(String, bool)>, usize) = (Vec::new(), 0);
     for group in Group::ALL {
         let members: Vec<&Row> = rows.iter().filter(|r| r.group == group).collect();
         if members.is_empty() {
             continue;
         }
-        lines.push(String::new());
-        lines.push(look::section(group.title(), &members.len().to_string(), width, lk));
+        lines.push((String::new(), false));
+        lines.push((look::section(group.title(), &members.len().to_string(), width, lk), false));
         for r in members {
             let here = matches!(&state.at, At::Worker(id) if *id == r.id);
             if here {
                 selected = lines.len();
             }
-            lines.push(worker_row(r, here, cols, width, lk));
+            lines.push((worker_row(r, here, cols, width, lk), true));
         }
     }
     if rows.is_empty() {
-        lines.push(String::new());
-        lines.extend(nobody(on, !state.find.is_empty(), width, lk));
+        lines.push((String::new(), false));
+        lines.extend(nobody(on, !state.find.is_empty(), width, lk).into_iter().map(|l| (l, false)));
     }
     let room = height.saturating_sub(out.len());
-    let from = if selected < room { 0 } else { (selected + 1 - room + (room / 3)).min(lines.len().saturating_sub(room)) };
-    out.extend(lines.into_iter().skip(from).take(room));
+    out.extend(window(lines, selected, room, lk));
     out.resize(height, String::new());
     out
+}
+
+/// The `room` rows of `lines` (each with whether it is a worker) around the one at `selected`.
+/// Where workers are left out, the last row of that side says how many: `↓ 4 more`, and no title
+/// stands over nothing.
+fn window(lines: Vec<(String, bool)>, selected: usize, room: usize, lk: &Look) -> Vec<String> {
+    let all = lines.len();
+    if all <= room {
+        return lines.into_iter().map(|(l, _)| l).collect();
+    }
+    let edge = usize::from(room >= 4);
+    let last = room.saturating_sub(1 + edge);
+    let from = if selected <= last { 0 } else { (selected + room / 3 - last).min(all - room).min(selected - edge) };
+    let workers = |part: &[(String, bool)]| part.iter().filter(|(_, worker)| *worker).count();
+    let more = |arrow: &str, n: usize| if n == 0 { String::new() } else { format!("  {}", lk.faint(&format!("{arrow} {n} more"))) };
+    let mut shown: Vec<String> = lines[from..from + room].iter().map(|(l, _)| l.clone()).collect();
+    if edge == 0 {
+        return shown;
+    }
+    if from > 0 {
+        shown[0] = more("↑", workers(&lines[..=from]));
+    }
+    if from + room < all {
+        let mut end = from + room - 1;
+        while end > selected + 1 && !lines[end - 1].1 {
+            end -= 1;
+        }
+        shown.truncate(end - from);
+        shown.push(more("↓", workers(&lines[end..])));
+    }
+    shown
 }
 
 /// When Kael starts workers by itself, for the switch's words.
@@ -339,14 +394,14 @@ pub fn switch_rows(on: bool, rule: Option<&TeamRule>, width: usize, lk: &Look) -
         say("Each worker has its own copy of the project. Work that passes your tests is merged. The planner reviews the rest.", Role::Secondary);
         say("Everything else goes to one model, as usual.", Role::Secondary);
     } else {
-        say("Every message goes to one model.", Role::Ink);
-        say("Workers that already run go on.", Role::Secondary);
+        say("Every message goes to one model, unless it asks for workers.", Role::Ink);
+        say("Workers already running will finish.", Role::Secondary);
     }
-    say("\"orchestrate this\" in a message always asks for workers, and \"no workers\" refuses them.", Role::Secondary);
+    say("Either way, \"orchestrate this\" in a message asks for workers, and \"no workers\" refuses them.", Role::Secondary);
     say("Your choice is kept for the next session.", Role::Faint);
     if let Some(rule) = rule.filter(|_| on) {
-        let which = if rule.top_only { "Only work routed to a top model is split" } else { "Work for an everyday model is split too" };
-        say(&format!("{which}, from a score of {:.2} (KAEL_ORCH_TRIGGER_P).", rule.cutoff), Role::Faint);
+        let which = if rule.top_only { "Only work that is hard enough for a top model is split." } else { "Work for an everyday model is split too." };
+        say(&format!("{which} KAEL_ORCH_TRIGGER_P (now {:.2}) sets how sure Kael must be that it has several parts.", rule.cutoff), Role::Faint);
         if let Some(planner) = &rule.planner {
             say(&format!("The planner is a top model, like {planner}."), Role::Faint);
         }
@@ -356,36 +411,37 @@ pub fn switch_rows(on: bool, rule: Option<&TeamRule>, width: usize, lk: &Look) -
 }
 
 /// The keys that do something where the cursor is, as many as fit in `width`: moving and finding
-/// give way first, and the way out never does.
-pub fn keys_row(state: &State, rows: &[Row], on: bool, width: usize, lk: &Look) -> String {
-    let mut keys: Vec<(&str, &str)> = Vec::new();
+/// give way first, then stopping, and the way out never does. `question` is there while the
+/// selected worker asks something: whether it is on the screen to its last word. Else it is opened
+/// before it is answered.
+pub fn keys_row(state: &State, rows: &[Row], on: bool, question: Option<bool>, width: usize, lk: &Look) -> String {
     if state.finding {
         return look::keys(&[("⏎", "keep"), ("esc", "clear")], width, lk);
     }
+    let mut keys: Vec<(u8, &str, &str)> = Vec::new();
     match (&state.at, state.current(rows)) {
-        (At::Switch, _) => keys.push(("⏎", if on { "turn off" } else { "turn on" })),
+        (At::Switch, _) => keys.push((1, "⏎", if on { "turn off" } else { "turn on" })),
         (_, Some(r)) => {
-            if r.group == Group::NeedsYou {
-                keys.extend([("y", "allow"), ("n", "refuse")]);
+            if question == Some(true) {
+                keys.extend([(1, "y", "allow"), (1, "n", "refuse")]);
             }
-            keys.push(("⏎", if r.running { "open and message" } else { "open" }));
+            keys.push((2, "⏎", if question == Some(false) { "read it all" } else if r.running { "open" } else { "read" }));
             if r.running {
-                keys.push(("s", "stop"));
+                keys.push((3, "s", "stop"));
             }
         }
         _ => {}
     }
-    keys.push(("esc", if state.find.is_empty() { "close" } else { "show all" }));
-    if !rows.is_empty() || !state.find.is_empty() {
-        for extra in [("↑↓", "move"), ("/", "find")] {
-            let mut more = keys.clone();
-            more.insert(more.len() - 1, extra);
-            if more.iter().map(|(k, does)| display_width(k) + display_width(does) + 6).sum::<usize>() <= width + 3 {
-                keys = more;
-            }
-        }
+    if !rows.is_empty() {
+        keys.extend([(4, "↑↓", "move"), (5, "/", "find")]);
     }
-    look::keys(&keys, width, lk)
+    keys.push((0, "esc", if state.find.is_empty() { "close" } else { "show all" }));
+    let wide = |keys: &[(u8, &str, &str)]| keys.iter().map(|(_, k, does)| display_width(k) + display_width(does) + 6).sum::<usize>() > width + 3;
+    while keys.len() > 1 && wide(&keys) {
+        let first = keys.iter().map(|k| k.0).max().unwrap_or(0);
+        keys.retain(|k| k.0 != first);
+    }
+    look::keys(&keys.iter().map(|(_, k, does)| (*k, *does)).collect::<Vec<_>>(), width, lk)
 }
 
 /// `/agents` printed: the same list without a cursor, and the lines to type.
@@ -413,6 +469,10 @@ pub fn agents_text(workers: &[WorkerChip], earlier: &[Earlier], on: bool, width:
     out.push(String::new());
     let watch = rows.first().map(|r| format!("/agents {}", r.name));
     let mut typed: Vec<(&str, &str)> = watch.iter().map(|line| (line.as_str(), "shows what it did")).collect();
+    if rows.iter().any(|r| r.group == Group::NeedsYou) {
+        out.push(lk.faint("  Answering takes Kael's full screen; without it the worker's own rules say no."));
+        out.push(String::new());
+    }
     typed.push(if on { ("/agents off", "stops splitting tasks") } else { ("/agents on", "splits big tasks again") });
     out.push(look::keys(&typed, width, &lk));
     out.iter().map(|l| truncate_to_width(l, width).trim_end().to_string()).collect::<Vec<_>>().join("\n")

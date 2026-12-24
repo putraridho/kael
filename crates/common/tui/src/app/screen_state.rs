@@ -119,8 +119,6 @@ pub struct WorkerView {
     pub scroll: usize,
     /// The tool call the worker asks the person about, read again while it runs.
     pub question: Option<kael_orchestration::domain::worker_pilot::PilotQuestion>,
-    /// The question last answered here, kept off the screen until the worker takes it away.
-    pub answered: Option<u64>,
     /// When `/stop` was first typed here: a second one soon after stops the worker.
     pub stop_asked: Option<Instant>,
 }
@@ -527,7 +525,12 @@ pub struct App {
     pub agent_view: Option<crate::views::agent_view::State>,
     /// The question last answered for each worker, so it is not offered again before the worker
     /// takes it away.
-    pub agent_answered: HashMap<String, u64>,
+    pub agent_answered: HashMap<String, kael_orchestration::domain::worker_pilot::PilotQuestion>,
+    /// The worker's question on screen now, and since when: y and n count only a moment later, so
+    /// a key meant for what stood there before answers nothing.
+    pub question_since: Option<(String, kael_orchestration::domain::worker_pilot::PilotQuestion, Instant)>,
+    /// Part of that question does not fit beside the list, so it is opened before it is answered.
+    pub question_cut: bool,
     /// When Kael starts workers by itself, for the switch in `/agents`.
     pub team_rule: Option<crate::views::agent_view::TeamRule>,
     /// The last finished turn, how it was routed and the context it filled, for the side panel.
@@ -664,6 +667,7 @@ impl App {
         for w in workers.iter().filter(|w| !w.running && !w.collected) {
             self.ready_since.entry(w.id.clone()).or_insert(now);
         }
+        self.agent_answered.retain(|id, _| workers.iter().any(|w| w.id == *id && w.asks.is_some()));
         self.workers = workers;
         if self.team_focus.as_ref().is_some_and(|id| !self.workers.iter().any(|w| &w.id == id)) {
             self.team_focus = None;
@@ -754,6 +758,8 @@ impl App {
             worker_view: None,
             agent_view: None,
             agent_answered: HashMap::new(),
+            question_since: None,
+            question_cut: false,
             team_rule: None,
             last_turn: None,
             last_route: None,

@@ -65,7 +65,7 @@ pub fn agents_list_text(rows: &[AgentRow], home: Option<&Path>, style: Style, wi
         }
     }
     out.push(String::new());
-    out.push(lk.faint("to watch or steer one, resume its conversation: kael -c in its project, then open it from the side panel"));
+    out.push(lk.faint("to watch or steer one, resume its conversation: kael -c in its project, then /agents"));
     out.iter().map(|l| truncate_to_width(l, width)).collect::<Vec<_>>().join("\n")
 }
 

@@ -2,6 +2,7 @@
 //! the selected worker's steps and the question it waits on.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::app::screen_state::{App, WorkerChip, WorkerView};
 use crate::views::agent_view::{At, Earlier};
@@ -12,36 +13,43 @@ use kael_shared::infrastructure::jsonl_log as log;
 /// How much earlier work is listed: the newest.
 const EARLIER_ROWS: usize = 20;
 
-/// Read what the open list shows; nothing happens while it is closed.
-pub(super) fn read_agent_view(app: &mut App, state: Option<&Path>, project: &Path) {
+/// With no key for this long the person has walked away from the open list, and the workers' rules
+/// answer again.
+pub(super) const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// Read what the open list shows; nothing happens while it is closed. `here` says that the person
+/// pressed something lately.
+pub(super) fn read_agent_view(app: &mut App, state: Option<&Path>, project: &Path, here: bool) {
     if !app.agents_listed() {
         return;
     }
     let conversation = app.conversation.clone();
     let Some(view) = app.agent_view.as_mut() else { return };
-    if view.earlier.is_none() {
+    if view.earlier.is_none() || view.open.iter().any(|id| !app.workers.iter().any(|w| w.id == *id)) {
         view.earlier = Some(earlier(project, conversation.as_deref()));
     }
+    view.open = app.workers.iter().map(|w| w.id.clone()).collect();
     let rows = view.listed(&app.workers);
     view.settle(&rows);
-    if let Some(state) = state {
-        keep_asking(&app.workers, state);
+    if let Some(state) = state.filter(|_| here) {
+        keep_asking(&app.workers, &view.at, state);
     }
     let At::Worker(id) = view.at.clone() else {
         view.peek = None;
         return;
     };
     let Some(state) = state else { return };
-    let answered = app.agent_answered.get(&id).copied();
+    let answered = app.agent_answered.get(&id);
     let asks = app.workers.iter().any(|w| w.id == id && w.running);
-    let question = asks.then(|| worker_pilot_file::question(state, &id)).flatten().filter(|q| Some(q.number) != answered);
+    let question = asks.then(|| worker_pilot_file::question(state, &id)).flatten().filter(|q| Some(q) != answered);
     let scroll = view.peek.as_ref().filter(|p| p.id == id).map_or(0, |p| p.scroll);
-    view.peek = Some(WorkerView { steps: worker_file::worker_steps(state, &id), id, scroll, question, answered, stop_asked: None });
+    view.peek = Some(WorkerView { steps: worker_file::worker_steps(state, &id), id, scroll, question, stop_asked: None });
 }
 
-/// Somebody is here to answer, so what the workers already ask keeps waiting for them.
-fn keep_asking(workers: &[WorkerChip], state: &Path) {
-    for w in workers.iter().filter(|w| w.running && w.asks.is_some()) {
+/// Somebody is here to answer: what the workers already ask keeps waiting for them, and the worker
+/// they look at may ask, as when it is opened.
+fn keep_asking(workers: &[WorkerChip], at: &At, state: &Path) {
+    for w in workers.iter().filter(|w| w.running && (w.asks.is_some() || *at == At::Worker(w.id.clone()))) {
         worker_pilot_file::watching(state, &w.id);
     }
 }
@@ -49,11 +57,11 @@ fn keep_asking(workers: &[WorkerChip], state: &Path) {
 /// Read again at once when the cursor went to another worker, so its details never lag behind.
 pub(super) fn catch_up(app: &mut App, state: Option<&Path>, project: &Path) {
     let behind = app.agent_view.as_ref().is_some_and(|v| match &v.at {
-        At::Switch => v.peek.is_some() || v.earlier.is_none(),
+        At::Switch | At::Nothing => v.peek.is_some() || v.earlier.is_none(),
         At::Worker(id) => v.peek.as_ref().is_none_or(|p| p.id != *id),
     });
     if behind {
-        read_agent_view(app, state, project);
+        read_agent_view(app, state, project, true);
     }
 }
 

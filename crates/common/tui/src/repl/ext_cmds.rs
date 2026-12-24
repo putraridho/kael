@@ -148,15 +148,15 @@ impl Repl {
         let places = self.ext_places();
         match cmd {
             ExtCmd::List => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 let installed = places.user.as_deref().map(market::listing::list).unwrap_or_default();
                 let installed_title = crate::render::look::section("installed", &installed.len().to_string(), width, &lk);
                 let text = format!("{}\n\n{installed_title}\n{}", view::library_text(&lib, style, width), view::installed_text(&installed, style));
                 self.page_out(&text);
             }
-            ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::command_names()), style, width)),
+            ExtCmd::Recipes => self.page_out(&view::recipes_text(&Library::discover(&places, &crate::render::taken_names()), style, width)),
             ExtCmd::RunRecipe { name, args } => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 match lib.find(&name).filter(|e| e.kind == kael_approval::application::extension_library::Kind::Recipe) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
                     None => self.console.out(&failed(&format!("no recipe named {name}. {}", lk.faint("/recipe lists them")), &lk)),
@@ -164,14 +164,14 @@ impl Repl {
             }
             ExtCmd::Skills => return self.list_skills(&places, io).await,
             ExtCmd::RunSkill { name, args } => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
                     Some(entry) => return self.run_invocation(entry.invoke(&args), io).await,
                     None => self.console.out(&no_skill(&lib, &name, style)),
                 }
             }
             ExtCmd::ShowSkill(name) => {
-                let lib = Library::discover(&places, &crate::render::command_names());
+                let lib = Library::discover(&places, &crate::render::taken_names());
                 match lib.find(&name).filter(|e| e.kind == Kind::Skill) {
                     Some(entry) => self.page_out(&view::skill_text(entry, style, width)),
                     None => self.console.out(&no_skill(&lib, &name, style)),
@@ -179,7 +179,7 @@ impl Repl {
             }
             ExtCmd::AddSkill { query } => self.add_skill(query).await,
             ExtCmd::NewSkill { name, description } => {
-                let taken = Library::discover(&places, &crate::render::command_names()).find(&name).map(|e| format!("/{name} is already a {} ({})", e.kind.noun(), e.origin));
+                let taken = Library::discover(&places, &crate::render::taken_names()).find(&name).map(|e| format!("/{name} is already a {} ({})", e.kind.noun(), e.origin));
                 match taken.map_or_else(|| library::create_skill(&places, &name, &description), Err) {
                     Ok(path) => self.page_out(&skill_started(&name, &path, width, &lk).join("\n")),
                     Err(e) => self.console.out(&failed(&e, &lk)),
@@ -209,7 +209,7 @@ impl Repl {
     async fn list_skills(&mut self, places: &Places, io: &mut Io<'_>) -> Flow {
         let style = self.out_style();
         let width = self.console.width();
-        let lib = Library::discover(places, &crate::render::command_names());
+        let lib = Library::discover(places, &crate::render::taken_names());
         let local_only = self.engine.guards_and_settings().0.privacy.local_only();
         let client = skills_registry::client();
         let listed = match skills_registry::browsing_enabled() && !local_only {
@@ -354,7 +354,7 @@ impl Repl {
 
     /// `/<name> [arguments]` for a custom command, skill or recipe. `None`: no such entry.
     pub(super) async fn custom(&mut self, typed: &str, args: &str, io: &mut Io<'_>) -> Option<Flow> {
-        let lib = Library::discover(&self.ext_places(), &crate::render::command_names());
+        let lib = Library::discover(&self.ext_places(), &crate::render::taken_names());
         let entry = lib.find(typed.trim_start_matches('/'))?;
         Some(self.run_invocation(entry.invoke(args), io).await)
     }

@@ -102,7 +102,7 @@ async fn finished(task: &mut Option<JoinHandle<Done>>) -> Option<Done> {
 /// Read the workers again, and the one being watched: its steps, and while it runs, that the
 /// person is watching it and what it asks them. Both the idle loop and the timer call this, so
 /// whichever reads the workers also reads the view.
-fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &std::path::Path) {
+fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &std::path::Path, last_input: Instant) {
     app.background_pgids.retain(|b| kael_backend::process_group_alive(b.pgid));
     let (workers, collected) = worker_chips(state_dir, project, app.conversation.as_deref(), app.team_since_ms(), app.taken_up.as_ref());
     app.set_workers(workers, Instant::now());
@@ -117,10 +117,11 @@ fn read_workers(app: &mut App, state_dir: Option<&std::path::Path>, project: &st
         view.question = None;
         if running {
             kael_orchestration::infrastructure::worker_pilot_file::watching(state, &view.id);
-            view.question = kael_orchestration::infrastructure::worker_pilot_file::question(state, &view.id).filter(|q| Some(q.number) != view.answered);
+            view.question = kael_orchestration::infrastructure::worker_pilot_file::question(state, &view.id).filter(|q| app.agent_answered.get(&view.id) != Some(q));
         }
     }
-    read_agent_view(app, state_dir, project);
+    let here = last_input.elapsed() < agents::AWAY_AFTER;
+    read_agent_view(app, state_dir, project, here);
 }
 
 fn key_after_updates(app: &mut App, rx: &mut mpsc::UnboundedReceiver<FrontMsg>, key: crossterm::event::KeyEvent, now: Instant) -> Vec<Action> {
@@ -213,6 +214,9 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             if let Some(text) = call_back::left_behind(&mut app, state_dir.as_deref(), conversation.as_deref()) {
                 say(&mut screen, &mut app, &text, style);
             }
+            if app.conversation.is_some() && app.conversation != conversation {
+                app.agent_view = None;
+            }
             app.conversation = conversation;
             if let Some(key) = app.conversation.clone().filter(|k| !app.has_taken_up(k)) {
                 let left = repl.engine.session_path().and_then(status::modified_ms);
@@ -220,7 +224,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
             if workers_read.is_none_or(|at| at.elapsed() >= WORKERS_IDLE_EVERY) || !app.plan_panel.is_of(app.conversation.as_deref()) {
                 workers_read = Some(Instant::now());
-                read_workers(&mut app, state_dir.as_deref(), &project);
+                read_workers(&mut app, state_dir.as_deref(), &project, last_input);
             }
             app.mode_picked = None;
             if app.mode != repl.engine.mode() {
@@ -266,6 +270,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
             }
         }
         catch_up(&mut app, state_dir.as_deref(), &project);
+        app.note_question(Instant::now());
         app.plan_panel.note_mode(app.mode, Instant::now());
         app.checking = beside.checks();
         app.drop_withdrawn_cards();
@@ -359,7 +364,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                 app.step_scroll();
                 if workers_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                     workers_read = Some(Instant::now());
-                    read_workers(&mut app, state_dir.as_deref(), &project);
+                    read_workers(&mut app, state_dir.as_deref(), &project, last_input);
                 }
                 Vec::new()
             }
@@ -388,7 +393,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
                             beside.name(&repl);
                         }
                         workers_read = None;
-                        read_workers(&mut app, state_dir.as_deref(), &project);
+                        read_workers(&mut app, state_dir.as_deref(), &project, last_input);
                         let since = app.turn_started_ms.take();
                         let (turn_ran, answered) = (since.is_some(), matches!(flow, Flow::Continue) && repl.last_turn_answered());
                         app.note_plan_auto_turn(turn_ran, answered, repl.last_turn_stopped());
@@ -460,7 +465,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     } else {
         for text in late {
-            screen.print_above(&text, &view::Frame { rows: Vec::new(), cursor: None, panes: Vec::new() });
+            screen.print_above(&text, &view::Frame { rows: Vec::new(), cursor: None, panes: Vec::new(), question_cut: false });
         }
         screen.erase();
         drop(events);

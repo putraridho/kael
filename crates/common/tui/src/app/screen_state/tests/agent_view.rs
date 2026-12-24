@@ -19,8 +19,14 @@ fn send(a: &mut App, line: &str) -> Vec<Action> {
     a.on_key(key(KeyCode::Enter), Instant::now())
 }
 
+/// `code`, long enough after what is on screen that it is meant for it.
 fn press(a: &mut App, code: KeyCode) -> Vec<Action> {
-    a.on_key(key(code), Instant::now())
+    press_after(a, code, Duration::from_secs(1))
+}
+
+fn press_after(a: &mut App, code: KeyCode, wait: Duration) -> Vec<Action> {
+    a.note_question(Instant::now());
+    a.on_key(key(code), Instant::now() + wait)
 }
 
 fn at(a: &App) -> &At {
@@ -34,7 +40,7 @@ fn on(id: &str) -> At {
 /// What the loop reads for the selected worker.
 fn read(a: &mut App, id: &str, number: u64) {
     let question = Some(PilotQuestion { number, tool: "Bash".into(), detail: "rm -rf target".into() });
-    a.agent_view.as_mut().unwrap().peek = Some(WorkerView { id: id.into(), steps: Vec::new(), scroll: 0, question, answered: None, stop_asked: None });
+    a.agent_view.as_mut().unwrap().peek = Some(WorkerView { id: id.into(), steps: Vec::new(), scroll: 0, question, stop_asked: None });
 }
 
 fn said(a: &App, what: &str) -> bool {
@@ -61,6 +67,9 @@ fn the_names_it_took_over_open_it_and_say_its_name() {
         assert!(send(&mut a, old).is_empty(), "{old}");
         assert!(a.agent_view.is_some(), "{old}");
         assert!(said(&a, "is now /agents"), "{old}: {:?}", a.notice);
+        send(&mut a, "/worker zz");
+        send(&mut a, old);
+        assert!(said(&a, "is now /agents"), "{old}, also right after another note: {:?}", a.notice);
     }
     let mut a = app();
     a.fullscreen = true;
@@ -103,37 +112,92 @@ fn y_and_n_answer_the_question_on_screen_once() {
     let mut a = app();
     open(&mut a);
     assert!(press(&mut a, KeyCode::Char('y')).is_empty(), "its question is not on screen yet");
-    assert!(said(&a, "isn't asking"));
     read(&mut a, "w7-1", 4);
+    assert!(press_after(&mut a, KeyCode::Char('y'), Duration::from_millis(100)).is_empty(), "too soon to be meant for it");
     let out = press(&mut a, KeyCode::Char('n'));
     assert!(matches!(out.as_slice(), [Action::Pilot { worker, message: PilotMessage::Answer { question: 4, allow: false } }] if worker == "w7-1"), "{out:?}");
+    assert!(said(&a, "w1: refused"));
     assert!(press(&mut a, KeyCode::Char('y')).is_empty(), "it cannot be answered twice");
-    a.open_worker("w7-1");
-    assert_eq!(a.worker_view.as_ref().unwrap().answered, Some(4), "nor in the worker's own view");
+    assert!(a.agent_answered.contains_key("w7-1"), "and it is not read again while the worker still has it up");
+    let mut workers = a.workers.clone();
+    workers[0].asks = None;
+    a.set_workers(workers, Instant::now());
+    assert!(a.agent_answered.is_empty(), "a later question may have the same number");
 }
 
 #[test]
-fn y_never_answers_for_a_worker_that_is_not_selected() {
+fn y_answers_only_what_the_person_could_read_and_only_where_the_cursor_is() {
+    let mut a = app();
+    open(&mut a);
+    read(&mut a, "w7-1", 4);
+    a.question_cut = true;
+    assert!(press(&mut a, KeyCode::Char('y')).is_empty());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"), "it opens, to be read whole");
     let mut a = app();
     open(&mut a);
     read(&mut a, "w7-1", 4);
     press(&mut a, KeyCode::Down);
     assert!(press(&mut a, KeyCode::Char('y')).is_empty());
+    assert_eq!(a.editor.text(), "y", "a worker that asks nothing takes no answer");
 }
 
 #[test]
-fn s_stops_a_running_worker_when_it_is_pressed_twice_in_a_row() {
+fn a_key_meant_for_a_card_over_the_list_never_answers_a_worker() {
     let mut a = app();
     open(&mut a);
-    assert!(press(&mut a, KeyCode::Char('s')).is_empty());
-    assert!(said(&a, "press s again"));
+    read(&mut a, "w7-1", 4);
+    let (reply, _answer) = std::sync::mpsc::channel();
+    a.on_front(crate::console::front::FrontMsg::Confirm { question: "undo?".into(), reply });
+    a.note_question(Instant::now());
+    a.confirm = None;
+    assert!(press_after(&mut a, KeyCode::Char('y'), Duration::from_millis(150)).is_empty(), "the second of two quick presses");
+    assert_eq!(press(&mut a, KeyCode::Char('y')).len(), 1);
+}
+
+#[test]
+fn s_stops_a_running_worker_when_it_is_pressed_again_while_the_warning_shows() {
+    let mut a = app();
+    open(&mut a);
+    let s = |a: &mut App, at: Instant| a.on_key(key(KeyCode::Char('s')), at);
+    let t = Instant::now();
+    let ms = Duration::from_millis;
+    assert!(s(&mut a, t).is_empty() && said(&a, "press s again"));
+    for held in 1..40 {
+        assert!(s(&mut a, t + ms(held * 50)).is_empty(), "a key held down is one press");
+    }
+    assert!(s(&mut a, t + ms(1950) + NOTICE_FOR).is_empty(), "the warning is gone, so it asks again");
     press(&mut a, KeyCode::Down);
-    assert!(press(&mut a, KeyCode::Char('s')).is_empty(), "another worker asks again");
-    let out = press(&mut a, KeyCode::Char('s'));
+    assert!(a.notice.is_none(), "and so is what it was about");
+    assert!(s(&mut a, t + ms(10_000)).is_empty(), "another worker asks again");
+    let out = s(&mut a, t + ms(11_000));
     assert!(matches!(out.as_slice(), [Action::Pilot { worker, message: PilotMessage::Stop }] if worker == "w7-2"), "{out:?}");
-    press(&mut a, KeyCode::End);
-    press(&mut a, KeyCode::Char('s'));
-    assert!(press(&mut a, KeyCode::Char('s')).is_empty() && said(&a, "only a worker that runs"));
+}
+
+#[test]
+fn a_sentence_typed_on_the_list_is_a_message_and_reaches_no_worker() {
+    for line in ["use the class from main", "stop using the class", "please pass yes"] {
+        let mut a = app();
+        open(&mut a);
+        let mut at = Instant::now();
+        for c in line.chars() {
+            at += Duration::from_millis(120);
+            assert!(a.on_key(key(KeyCode::Char(c)), at).is_empty(), "{line}: {c}");
+        }
+        assert_eq!(a.editor.text(), line);
+        assert_eq!(submitted(&a.on_key(key(KeyCode::Enter), at)), Some(line));
+        assert!(a.agent_view.is_none(), "the chat shows the answer");
+    }
+}
+
+#[test]
+fn a_second_enter_after_the_one_that_opened_the_list_turns_nothing() {
+    let mut a = app();
+    a.fullscreen = true;
+    send(&mut a, "/agents");
+    assert_eq!(at(&a), &At::Switch);
+    assert!(press_after(&mut a, KeyCode::Enter, Duration::from_millis(150)).is_empty());
+    assert_eq!(submitted(&press(&mut a, KeyCode::Enter)), Some("/agents on"));
+    assert!(a.switch_settles(Instant::now()) && a.orchestrate, "the session may still say off for a moment");
 }
 
 #[test]
@@ -146,18 +210,21 @@ fn slash_finds_as_you_type_enter_keeps_it_and_esc_shows_all_before_it_closes() {
     assert!(a.editor.is_empty(), "none of it went to the box");
     press(&mut a, KeyCode::Enter);
     assert!(!a.agent_view.as_ref().unwrap().finding);
+    press(&mut a, KeyCode::Char('/'));
+    a.on_paste("zz\n");
+    assert_eq!((a.agent_view.as_ref().unwrap().find.as_str(), at(&a)), ("finishedzz", &At::Nothing));
+    assert!(press(&mut a, KeyCode::Enter).is_empty() && press(&mut a, KeyCode::Enter).is_empty(), "nothing is found, so Enter turns nothing");
     press(&mut a, KeyCode::Esc);
+    assert_eq!(at(&a), &on("w7-1"));
     assert_eq!(a.agent_view.as_ref().unwrap().listed(&a.workers).len(), 3);
     press(&mut a, KeyCode::Esc);
     assert!(a.agent_view.is_none());
 }
 
 #[test]
-fn letters_the_list_does_not_know_go_nowhere_and_a_paste_opens_the_box() {
+fn a_paste_opens_the_box() {
     let mut a = app();
     open(&mut a);
-    press(&mut a, KeyCode::Char('x'));
-    assert!(a.editor.is_empty() && a.agent_view.is_some());
     a.on_paste("fix the parser");
     assert!(!a.agents_have_keys(), "the box has the keys while something is in it");
     assert_eq!(submitted(&press(&mut a, KeyCode::Enter)), Some("fix the parser"));
@@ -202,4 +269,14 @@ fn closing_the_list_ends_what_it_said_about_the_time_away_but_not_a_question() {
     a.set_workers(workers, Instant::now());
     let left: Vec<&str> = a.needs_you().iter().map(|n| match n { Need::Asks(w, _) | Need::Away(w, _) => w.id.as_str() }).collect();
     assert_eq!(left, ["w7-1"]);
+}
+
+#[test]
+fn enter_on_the_start_of_an_old_name_runs_the_row_the_menu_shows() {
+    for typed_so_far in ["/work", "/orch", "/agentv"] {
+        let mut a = app();
+        a.fullscreen = true;
+        assert!(send(&mut a, typed_so_far).is_empty(), "{typed_so_far}");
+        assert!(a.agent_view.is_some(), "{typed_so_far}: {:?}", a.notice);
+    }
 }

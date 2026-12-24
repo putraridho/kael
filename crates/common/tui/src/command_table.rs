@@ -41,7 +41,7 @@ pub struct Cmd {
 pub const COMMANDS: [Cmd; 60] = [
     Cmd { name: "/model", args: "[target]", group: Group::Model, about: "Pin a model or provider, or `auto` to let the router choose", short: "Pin a model or provider", example: "/model codex:gpt-6.1-sol", hint: "auto|codex|claude:..." },
     Cmd { name: "/provider", args: "auto|off", group: Group::Model, about: "Route by task (auto), or by tier only (off)", short: "Route by task or by tier only", example: "/provider off", hint: "auto|off" },
-    Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them (orchestration)", short: "Your workers, and the on/off switch", example: "", hint: "" },
+    Cmd { name: "/agents", args: "", group: Group::Model, about: "Your workers on one screen: who is working, who needs you, what each one did, and the switch that lets Kael split big tasks across them. `/agents on|off` sets it without the screen, and `/agents w1` goes to one worker", short: "Your workers, and the on/off switch", example: "", hint: "" },
     Cmd { name: "/verify", args: "[off|auto|<command>]", group: Group::Model, about: "Check a turn's changes with a cheap project check (auto) or your command; accepted work then steers routing", short: "Check each turn's changes", example: "/verify auto", hint: "off|auto|<command>" },
     Cmd { name: "/effort", args: "[default|auto|low|medium|high]", group: Group::Model, about: "Set how hard the model thinks (a thinking budget or reasoning effort)", short: "How hard the model thinks", example: "/effort high", hint: "default|auto|low|medium|high" },
     Cmd { name: "/persistent", args: "[on|off]", group: Group::Model, about: "Codex persistent mode: let Codex work on one request for hours (`CODEX_PERSISTENT` sets the default)", short: "Let Codex work for hours", example: "/persistent on", hint: "on|off" },
@@ -141,6 +141,12 @@ pub(super) fn usage(c: &Cmd) -> String {
 /// parsing share.
 pub fn command_names() -> Vec<&'static str> {
     COMMANDS.iter().map(|c| c.name).collect()
+}
+
+/// The names no command, recipe or skill of the person's own can have: every command, and the names
+/// `/agents` took over, which still open it.
+pub fn taken_names() -> Vec<&'static str> {
+    command_names().into_iter().chain(crate::command::retired::AGENTS).collect()
 }
 
 /// `/diff [file]`: the command with its argument synopsis, or `None` for a name that is

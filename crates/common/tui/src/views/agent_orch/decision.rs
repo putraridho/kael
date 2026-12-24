@@ -57,7 +57,7 @@ impl Decision {
             Self::BelowCutoff => "it does not look like separate pieces, so one model does it",
             Self::Vetoed => "its steps depend on each other, so parallel workers would gain nothing",
             Self::SingleModelRoute => "the normal route is not a top model, so one model is cheaper",
-            Self::Off => "workers are off for this session (/agents turns them on)",
+            Self::Off => "workers are off for this session (/agents on turns them on)",
             Self::NoPlanner => "no ready provider can have the delegate tool attached, so it runs as one turn",
             Self::Asked => "you asked for workers, so a planner hands them the work",
             Self::Refused => "you asked for no workers, so one model does it",

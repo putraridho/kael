@@ -149,10 +149,12 @@ fn what_is_typed_in_a_running_workers_view_goes_to_that_worker() {
     a.on_key(key(KeyCode::Enter), now);
 
     a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 4, tool: "Bash".into(), detail: "rm -rf target".into() });
-    let out = a.on_key(key(KeyCode::Char('y')), now);
+    a.note_question(now);
+    assert!(a.on_key(key(KeyCode::Char('y')), now).is_empty() && a.editor.is_empty(), "a key pressed as it came up is not meant for it");
+    let out = a.on_key(key(KeyCode::Char('y')), now + CARD_GRACE);
     assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Answer { question: 4, allow: true }, .. }]), "{out:?}");
     assert!(a.worker_view.as_ref().unwrap().question.is_none());
-    assert_eq!(a.worker_view.as_ref().unwrap().answered, Some(4), "kept off the screen until the worker takes the question away");
+    assert_eq!(a.agent_answered.get("w7-1").map(|q| q.number), Some(4), "kept off the screen until the worker takes the question away");
 
     a.workers[0].running = false;
     typed(&mut a, "too late");
@@ -205,7 +207,8 @@ fn careless_typing_in_a_workers_view_still_does_what_was_meant() {
 
     a.open_worker("w7-1");
     a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 2, tool: "Bash".into(), detail: "rm -rf target".into() });
-    let out = a.on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), now);
+    a.note_question(now);
+    let out = a.on_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), now + CARD_GRACE);
     assert!(matches!(out.as_slice(), [Action::Pilot { message: PilotMessage::Answer { question: 2, allow: false }, .. }]), "caps or shift still answers: {out:?}");
 
     let paste = "x".repeat(40 * 1024);
@@ -243,6 +246,10 @@ fn agents_with_a_name_opens_only_this_conversations_workers() {
     typed(&mut a, "/agents w5-2");
     a.on_key(key(KeyCode::Enter), Instant::now());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w5-2"), "a collected worker of this conversation still opens");
+    a.collected = vec!["w5-1".into(), "w7-1".into()];
+    typed(&mut a, "/agents w1");
+    a.on_key(key(KeyCode::Enter), Instant::now());
+    assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"), "the open one is the w1 on screen");
 }
 
 #[test]
@@ -255,7 +262,7 @@ fn a_short_id_two_workers_share_opens_neither_and_their_whole_ids_still_open_eac
         typed(&mut a, &format!("/agents {name}"));
         a.on_key(key(KeyCode::Enter), Instant::now());
         assert!(a.worker_view.is_none(), "{name} is not guessed between two workers");
-        assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains(&format!("{name} names 2 workers here")) && n.contains("/agents")), "{:?}", a.notice);
+        assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains(&format!("{name} names 2 workers here: wa1_b2_0-1, wc3_d4_0-1"))), "{:?}", a.notice);
     }
     typed(&mut a, "/agents w2");
     a.on_key(key(KeyCode::Enter), Instant::now());

@@ -278,7 +278,7 @@ mod tests {
     use super::*;
 
     fn frame(rows: &[&str], cursor: Option<(usize, usize)>) -> Frame {
-        Frame { rows: rows.iter().map(|r| r.to_string()).collect(), cursor, panes: Vec::new() }
+        Frame { rows: rows.iter().map(|r| r.to_string()).collect(), cursor, panes: Vec::new(), question_cut: false }
     }
 
     fn written(s: Screen<Vec<u8>>) -> String {

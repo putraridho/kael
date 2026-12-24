@@ -61,8 +61,8 @@ pub struct Delegation {
 /// written before the log named the project are left out, as is anything unreadable.
 pub fn recent_delegations(log: &Path, repo: &Path, limit: usize) -> Vec<Delegation> {
     let key = handoff_key(repo);
-    let Ok(text) = std::fs::read_to_string(log) else { return Vec::new() };
-    let mut rows: Vec<Delegation> = text
+    let Ok(bytes) = std::fs::read(log) else { return Vec::new() };
+    let mut rows: Vec<Delegation> = String::from_utf8_lossy(&bytes)
         .lines()
         .filter_map(|l| serde_json::from_str::<Delegation>(l).ok())
         .filter(|d| d.kind.as_deref() == Some("delegate") && d.repo.as_deref() == Some(key.as_str()))

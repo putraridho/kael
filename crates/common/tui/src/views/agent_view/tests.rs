@@ -30,6 +30,9 @@ fn what_needs_the_person_comes_first_then_working_finished_and_earlier() {
     assert_eq!(rows[0].says, "asks · Bash rm -rf target");
     assert_eq!((rows[1].says.as_str(), rows[1].time.as_str()), ("Editing src/a.rs", "1:02"));
     assert_eq!(rows[3].says, "failed after 1m12s: quota");
+    let mut left = worker("w7-4", true, true);
+    left.asks.as_mut().unwrap().answers_in_ms = Some(24_000);
+    assert_eq!(super::rows(&[left], &[])[0].time, "no in 0:24", "its rules answer soon");
     assert_eq!(summary(&rows), "1 working · 1 needs you");
 }
 
@@ -38,6 +41,8 @@ fn a_worker_on_screen_keeps_its_short_name_and_is_not_listed_twice() {
     let rows = rows(&team(), &[past("w7-2", true), past("w5-2", true), past("w5-9", true)]);
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["w3", "w2", "w1", "w5-2", "w9"], "an older w2 goes by its whole id");
+    let same: Vec<String> = super::rows(&[worker("w7-1", true, false), worker("w8-1", true, false)], &[past("w6-1", true), past("w6-4", true), past("w5-4", true)]).into_iter().map(|r| r.name).collect();
+    assert_eq!(same, ["w7-1", "w8-1", "w6-1", "w4", "w5-4"], "one name never means two workers");
 }
 
 #[test]
@@ -73,14 +78,19 @@ fn it_opens_on_what_needs_the_person_and_the_switch_is_one_step_above_the_list()
 }
 
 #[test]
-fn a_worker_that_left_the_list_is_never_the_switch() {
+fn a_worker_that_left_the_list_leaves_nothing_selected_until_an_arrow() {
     let team = team();
     let mut state = State { at: At::Worker("gone".into()), ..State::default() };
     let rows = state.listed(&team);
     assert!(state.current(&rows).is_none());
-    assert!(!keys_row(&state, &rows, true, 200, &lk()).contains("turn off"));
+    assert!(!keys_row(&state, &rows, true, None, 200, &lk()).contains("turn off"));
     state.settle(&rows);
+    assert_eq!(state.at, At::Nothing, "never the worker that asks next");
+    state.step(&rows, 1);
     assert_eq!(state.at, At::Worker("w7-3".into()));
+    state.at = At::Nothing;
+    state.step(&rows, -1);
+    assert_eq!(state.at, At::Switch);
 }
 
 #[test]
@@ -102,8 +112,16 @@ fn the_list_shows_the_switch_and_scrolls_to_the_selected_worker() {
     for height in [1, 2, 3, 8, 20, 60] {
         let drawn = list_rows(&rows, &state, true, 60, height, &lk());
         assert_eq!(drawn.len(), height);
-        assert!(drawn[0].starts_with("  Split big tasks across workers") && drawn[0].ends_with("● on"), "{drawn:#?}");
+        assert!(drawn[0].starts_with("  Split big tasks across workers") && drawn[0].ends_with(" on"), "{drawn:#?}");
         assert!(height < 2 || drawn.iter().any(|r| r.starts_with("▸ ▶ w30")), "{height}: {drawn:#?}");
+        assert_eq!(drawn.iter().any(|r| r.starts_with("  ↑ ") && r.ends_with(" more")), height == 8 || height == 20, "{height}: {drawn:#?}");
+    }
+    for at in 0..=30 {
+        state.step(&rows, isize::MIN);
+        state.step(&rows, at);
+        let drawn = list_rows(&rows, &state, true, 60, 12, &lk());
+        assert!(drawn.iter().any(|r| r.starts_with('▸')), "{at}: {drawn:#?}");
+        assert!(at > 5 || drawn[11].starts_with("  ↓ "), "{at}: {drawn:#?}");
     }
     state.step(&rows, isize::MIN);
     assert!(list_rows(&rows, &state, false, 60, 8, &lk())[0].starts_with("▸ Split"));
@@ -120,7 +138,7 @@ fn rows_fit_every_width_with_and_without_colour() {
             let lk = Look::new(style);
             let mut drawn = list_rows(&rows, &state, true, width, 20, &lk);
             drawn.extend(switch_rows(true, Some(&rule), width, &lk));
-            drawn.push(keys_row(&state, &rows, true, width, &lk));
+            drawn.push(keys_row(&state, &rows, true, None, width, &lk));
             drawn.extend(agents_text(&team, &[past("w7-0", true)], false, width, style).lines().map(String::from));
             for row in drawn {
                 assert!(display_width(&row) <= width, "{width}: {:?}", strip_ansi(&row));
@@ -134,9 +152,9 @@ fn an_empty_list_says_how_workers_come_or_that_they_are_off() {
     let state = State::default();
     let text = |on| list_rows(&[], &state, on, 60, 12, &lk()).join("\n");
     assert!(text(true).contains("Ask for something with several"), "{}", text(true));
-    assert!(text(false).contains("○ off") && text(false).contains("the switch is off"), "{}", text(false));
+    assert!(text(false).contains("  off") && text(false).contains("the switch is off"), "{}", text(false));
     let find = State { find: "x".into(), ..State::default() };
-    assert!(list_rows(&[], &find, true, 60, 12, &lk()).join("\n").contains("Nothing matches."));
+    assert!(list_rows(&[], &find, true, 60, 12, &lk()).join("\n").contains("No worker matches."));
 }
 
 #[test]
@@ -144,21 +162,24 @@ fn the_keys_are_the_ones_that_work_and_the_way_out_always_fits() {
     let team = team();
     let mut state = State::open(&team);
     let rows = state.listed(&team);
-    assert_eq!(keys_row(&state, &rows, true, 200, &lk()), "[y] allow   [n] refuse   [⏎] open and message   [s] stop   [↑↓] move   [/] find   [esc] close");
-    let narrow = keys_row(&state, &rows, true, 79, &lk());
-    assert!(narrow.contains("[esc] close") && !narrow.contains("find"), "{narrow}");
+    assert_eq!(keys_row(&state, &rows, true, Some(true), 200, &lk()), "[y] allow   [n] refuse   [⏎] open   [s] stop   [↑↓] move   [/] find   [esc] close");
+    assert_eq!(keys_row(&state, &rows, true, Some(false), 60, &lk()), "[⏎] read it all   [s] stop   [↑↓] move   [esc] close", "no answer before it was read");
+    for (width, last) in [(65, "[s] stop   [esc] close"), (52, "[⏎] open   [esc] close"), (12, "[esc] close")] {
+        let narrow = keys_row(&state, &rows, true, Some(true), width, &lk());
+        assert!(narrow.ends_with(last), "{width}: {narrow}");
+    }
     state.step(&rows, isize::MAX);
-    assert_eq!(keys_row(&state, &rows, true, 200, &lk()), "[⏎] open   [↑↓] move   [/] find   [esc] close");
+    assert_eq!(keys_row(&state, &rows, true, None, 200, &lk()), "[⏎] read   [↑↓] move   [/] find   [esc] close");
     state.at = At::Switch;
-    assert!(keys_row(&state, &rows, true, 200, &lk()).starts_with("[⏎] turn off"));
-    assert!(keys_row(&state, &rows, false, 200, &lk()).starts_with("[⏎] turn on"));
+    assert!(keys_row(&state, &rows, true, None, 200, &lk()).starts_with("[⏎] turn off"));
+    assert!(keys_row(&state, &rows, false, None, 200, &lk()).starts_with("[⏎] turn on"));
 }
 
 #[test]
 fn printed_it_lists_the_workers_and_the_lines_to_type() {
     let text = agents_text(&team(), &[past("w7-0", true)], true, 80, Style::off());
     assert!(text.starts_with("━━ AGENTS ─") && text.lines().next().unwrap().ends_with("1 working · 1 needs you"), "{text}");
-    for part in ["● on", "NEEDS YOU ─", "WORKING ─", "FINISHED ─", "EARLIER ─", "✓ w0", "done in 1m12s · 2 files", "/agents w3 shows what it did", "/agents off stops splitting tasks"] {
+    for part in ["  Split big tasks across workers                                              on\n", "NEEDS YOU ─", "WORKING ─", "FINISHED ─", "EARLIER ─", "✓ w0", "done in 1m12s · 2 files", "/agents w3 shows what it did", "/agents off stops splitting tasks"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains('▸'), "nothing is selected on paper: {text}");
