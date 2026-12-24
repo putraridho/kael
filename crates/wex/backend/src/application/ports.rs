@@ -162,7 +162,8 @@ pub trait Backend: Send + Sync {
 
     /// Whether [`Backend::attach_mcp`] works for this CLI. Orchestration only picks a
     /// planner among providers that say yes: a planner that cannot call the delegate
-    /// tool could not delegate anything. Gemini CLI and Grok say no in this version.
+    /// tool could not delegate anything. Gemini CLI says no, and so does a Grok
+    /// that runs without a person to ask: it ends the run at a call that needs a yes.
     fn supports_mcp(&self) -> bool {
         false
     }

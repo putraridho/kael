@@ -101,11 +101,13 @@ impl Acp {
 /// The `<server>__<tool>` that Grok asks about: a tool of a server that Grok started from its own
 /// settings. Grok calls each one through its `use_tool`, and says so in what it adds to the call
 /// itself, which the model does not write. A server that has the name of one of Kael's own is
-/// not judged as that one.
+/// not judged as that one. Input that is only text, as when Grok cuts it or can't read it, may
+/// hide a path from the rules, and a longer title says more than the name, such as why a hook
+/// asks: neither is taken for a plain call.
 fn groks_tool(call: &Value) -> Option<&str> {
     let named = groks_call(&call["rawInput"])?;
     let title = call["title"].as_str()?;
-    let by_grok = call["_meta"]["x.ai/tool"]["name"] == "use_tool" && title.strip_prefix(named).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+    let by_grok = call["_meta"]["x.ai/tool"]["name"] == "use_tool" && title == named && call["rawInput"]["tool_input"].is_object();
     (by_grok && !kaels_own(named) && named.split("__").all(is_mcp_tool_name)).then_some(named)
 }
 

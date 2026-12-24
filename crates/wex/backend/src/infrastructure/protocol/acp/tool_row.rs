@@ -16,14 +16,15 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
     let raw = &call["rawInput"];
     let short = |s: &str| s.chars().take(100).collect::<String>();
     let name = call["name"].as_str().or(call["title"].as_str()).unwrap_or("tool");
-    if let Some(command) = raw["command"].as_str().or(raw["CommandLine"].as_str()).filter(|c| !c.trim().is_empty()) {
-        return Some(format!("Bash {}", short(command)));
-    }
-    if let Some(tool) = groks_call(raw).filter(|_| call["title"] == "use_tool" || raw["variant"] == "UseTool") {
+    let title = call["title"].as_str().unwrap_or_default();
+    if let Some(tool) = groks_call(raw).filter(|tool| title == "use_tool" || title.split(' ').next() == Some(*tool)) {
         return Some(format!("mcp__{tool} {}", telling_arg(&raw["tool_input"]).map(short).unwrap_or_default()).trim_end().to_string());
     }
-    if call["title"] == "use_tool" {
+    if title == "use_tool" {
         return None;
+    }
+    if let Some(command) = raw["command"].as_str().or(raw["CommandLine"].as_str()).filter(|c| !c.trim().is_empty()) {
+        return Some(format!("Bash {}", short(command)));
     }
     if let Some((server, tool)) = connected_tool(raw) {
         let args = raw.get("Arguments").or_else(|| raw.get("arguments")).unwrap_or(&Value::Null);
@@ -111,7 +112,8 @@ fn named_file(call: &Value) -> Option<&str> {
 
 /// What a finished call returned, and a command's exit code when the agent gives one: the
 /// text blocks of its ACP `content` (a diff is shown apart), else its `rawOutput` (a string, or
-/// the first text field an agent names its output by). Empty when it returned nothing.
+/// the first text field an agent names its output by, for an MCP tool in Grok one level down).
+/// Empty when it returned nothing.
 pub(super) fn tool_row_output(call: &Value) -> (String, Option<i32>) {
     let blocks: Vec<&str> = call["content"]
         .as_array()
@@ -124,6 +126,7 @@ pub(super) fn tool_row_output(call: &Value) -> (String, Option<i32>) {
     let text = if blocks.is_empty() {
         raw.as_str()
             .or_else(|| ["output", "stdout", "result", "content", "error", "message"].iter().find_map(|k| raw[*k].as_str()))
+            .or_else(|| ["OkayOutput", "Error"].iter().find_map(|k| raw["output"][*k].as_str()))
             .unwrap_or_default()
             .to_string()
     } else {

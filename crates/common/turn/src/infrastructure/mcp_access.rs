@@ -10,9 +10,10 @@ use kael_shared::ProviderId;
 
 /// Every server configured for `dir`, with the providers that can use it. One that is off, that
 /// another takes the place of, or that waits for the person's yes is not there for that provider.
+/// A plugin's is left out: its name (`plugin:<plugin>:<server>`) is no word of a prompt.
 pub fn discover(dir: &Path) -> Vec<McpAccess> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    access(&mcp_list::read(dir, home.as_deref(), &mcp_project_servers::read(dir, &[]), false).servers)
+    access(&mcp_list::read_without_plugins(dir, home.as_deref(), &mcp_project_servers::read(dir, &[])).servers)
 }
 
 /// The providers that read what `provider` has in its settings.

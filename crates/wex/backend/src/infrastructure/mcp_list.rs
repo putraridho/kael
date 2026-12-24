@@ -13,7 +13,7 @@ mod read;
 #[cfg(test)]
 mod tests;
 
-pub use read::{read, Read};
+pub use read::{read, read_without_plugins, Read};
 
 /// A provider that takes MCP servers, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

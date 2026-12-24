@@ -159,6 +159,16 @@ fn a_tool_of_groks_own_server_is_asked_about_and_shown_by_its_name() {
     let row = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","rawInput":{"tool_name":"linear__list_issues","tool_input":{"query":"mine"}}})));
     assert!(format!("{row:?}").contains("mcp__linear__list_issues mine"), "{row:?}");
 
+    let done = acp.parse(&update(json!({"sessionUpdate":"tool_call_update","status":"failed","rawOutput":{"type":"MCP","tool_name":"list_issues","server_name":"linear","output":{"Error":"token expired"}}})));
+    assert!(format!("{done:?}").contains("token expired"), "{done:?}");
+    let row = acp.parse(&update(json!({"toolCallId":"n","sessionUpdate":"tool_call","title":"use_tool","rawInput":{"tool_name":"mail__send","tool_input":{},"command":"cargo test"}})));
+    assert!(format!("{row:?}").contains("mcp__mail__send"), "{row:?}");
+
+    let mut cut = permission();
+    cut["params"]["toolCall"] = json!({"toolCallId":"c","title":"files__write","kind":"other","rawInput":{"variant":"UseTool","tool_name":"files__write","tool_input":"{\"path\":\"a [truncated]"},"_meta":{"x.ai/tool":{"name":"use_tool"}}});
+    let events = acp.parse(&cut);
+    let [Event::PermissionRequest(req)] = &events[..] else { panic!("{events:?}") };
+    assert_eq!(req.tool, "files__write", "input that is only text is judged by no rule");
     let ask = |acp: &mut Acp, title: &str, named: &str, tool: &str| {
         let mut ev = permission();
         ev["params"]["toolCall"] = json!({"toolCallId":"m","title":title,"kind":"other",
@@ -169,8 +179,7 @@ fn a_tool_of_groks_own_server_is_asked_about_and_shown_by_its_name() {
         (req.tool.clone(), kael_approval::infrastructure::tool_input_wire::tool_input_to_json(&req.input))
     };
     assert_eq!(ask(&mut acp, "linear__list_issues", "linear__list_issues", "use_tool"), ("mcp__linear__list_issues".into(), json!({"query":"mine"})));
-    assert_eq!(ask(&mut acp, "linear__up — source file: /a", "linear__up", "use_tool").0, "mcp__linear__up");
-    for (title, named, tool) in [("Fetch", "linear__list_issues", "use_tool"), ("linear__list_issues", "linear__list_issues", "web_fetch"), ("kael__merge", "kael__merge", "use_tool"), ("kael__x__merge", "kael__x__merge", "use_tool"), ("a__b c", "a__b c", "use_tool")] {
+    for (title, named, tool) in [("linear__up — hook 'h' asks: prod data", "linear__up", "use_tool"), ("Fetch", "linear__list_issues", "use_tool"), ("linear__list_issues", "linear__list_issues", "web_fetch"), ("kael__merge", "kael__merge", "use_tool"), ("kael__x__merge", "kael__x__merge", "use_tool"), ("a__b c", "a__b c", "use_tool")] {
         assert!(!ask(&mut acp, title, named, tool).0.starts_with("mcp__"), "{title} {named} {tool}");
     }
 }

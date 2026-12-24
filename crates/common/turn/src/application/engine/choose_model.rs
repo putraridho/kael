@@ -142,7 +142,10 @@ impl Engine {
             !self.asked.rules_out(provider, model) && self.reaches_session_dirs(provider) && self.sees_attached(provider, model)
                 && self.quality.retry_floor.is_none_or(|floor| find(provider, model).is_some_and(|m| m.tier >= floor))
         });
-        let named_servers = crate::domain::mcp_access::named_in((self.mcp_discovery)(&self.dir), prompt);
+        let mut named_servers = crate::domain::mcp_access::named_in((self.mcp_discovery)(&self.dir), prompt);
+        if named_servers.iter().any(|server| server.providers.contains(&ProviderId::Grok)) && !(self.backend_factory)(ProviderId::Grok).supports_mcp() {
+            named_servers.iter_mut().for_each(|server| server.providers.retain(|provider| *provider != ProviderId::Grok));
+        }
         self.named_mcp = named_servers.iter().map(|s| s.name.clone()).collect();
         let user_pinned = pin_origin == PinOrigin::User && !matches!(pin, Pin::Auto);
         if pin_origin == PinOrigin::User {
