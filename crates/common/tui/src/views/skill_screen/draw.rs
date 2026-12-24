@@ -268,10 +268,16 @@ fn reading(screen: &SkillScreen, title: &str, text: &str, room: usize, width: us
     std::iter::once(section(title, &place, width, lk)).chain(shown).collect()
 }
 
+/// What Enter does now.
+fn enter(screen: &SkillScreen) -> Option<String> {
+    let does = verb(*screen.buttons().get(screen.button)?);
+    Some(if screen.again { format!("press again to {does}") } else { does.to_string() })
+}
+
 /// The keys of a page with a text and buttons; Enter says what the chosen one does.
 fn page_keys(screen: &SkillScreen, width: usize, lk: &Look) -> String {
     let all = screen.buttons();
-    let does = all.get(screen.button).map(|a| if screen.again { format!("press again to {}", verb(*a)) } else { verb(*a).to_string() });
+    let does = enter(screen);
     let mut hints: Vec<(&str, &str)> = does.iter().map(|does| ("⏎", does.as_str())).collect();
     hints.extend([("esc", "back"), ("↑↓", "scroll")]);
     if all.len() > 1 {
@@ -357,8 +363,8 @@ fn delete(screen: &SkillScreen, file: &std::path::Path, width: usize, lk: &Look)
     head.extend(wrapped(&visible(&screen.host.deletes(file)), width, |l| lk.ink(l)));
     head.push(String::new());
     head.extend(buttons(screen, true, width, lk));
-    let does = screen.buttons().get(screen.button).map_or("", |a| verb(*a));
-    Parts { head, keys: keys(&[("⏎", does), ("←→", "choose"), ("esc", "back")], width, lk), ..Parts::default() }
+    let does = enter(screen).unwrap_or_default();
+    Parts { head, keys: keys(&[("⏎", &does), ("←→", "choose"), ("esc", "back")], width, lk), ..Parts::default() }
 }
 
 fn write(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Parts {

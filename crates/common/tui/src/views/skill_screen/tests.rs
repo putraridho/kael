@@ -246,8 +246,8 @@ fn an_enter_held_down_neither_adds_nor_runs() {
 
     // One of the person's own, from the list and after a delete: held for a second and a half.
     let hold = |rig: &mut Rig| {
-        for _ in 0..3 {
-            rig.screen.changed = rig.screen.changed.and_then(|at| at.checked_sub(Duration::from_millis(500)));
+        for since in [500, 100, 100, 100] {
+            rig.screen.changed = rig.screen.changed.and_then(|at| at.checked_sub(Duration::from_millis(since)));
             rig.press_at_once(Enter);
         }
         assert_eq!(rig.left.take(), None, "nothing ran");
@@ -256,6 +256,13 @@ fn an_enter_held_down_neither_adds_nor_runs() {
     rig.press_at_once(Enter);
     hold(&mut rig);
     rig.shows(&["━━ RELEASE ─", "[⏎] press again to run"]);
+    let mut twice = open(fake(), home());
+    twice.press_at_once(Enter);
+    for since in [300, 300] {
+        twice.screen.changed = twice.screen.changed.and_then(|at| at.checked_sub(Duration::from_millis(since)));
+        twice.press_at_once(Enter);
+    }
+    assert!(matches!(twice.left.take(), Some(Some(Leave::Run { .. }))), "pressed again at a normal pace, it runs");
     rig.press(&[Right, Right, Right, Enter, Right, Enter]).shows(&["✓ deleted release"]);
     rig.press_at_once(Enter);
     hold(&mut rig);

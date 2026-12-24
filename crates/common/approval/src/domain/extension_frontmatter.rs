@@ -51,7 +51,6 @@ pub fn parse(text: &str) -> Result<Document, String> {
     let mut meta = Meta::default();
     let mut consumed = 0;
     let mut closed = false;
-    let mut keys_at = None;
     let mut lines = rest.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         consumed += line.len();
@@ -60,17 +59,14 @@ pub fn parse(text: &str) -> Result<Document, String> {
             closed = true;
             break;
         }
-        // The first key says how far in the keys stand. A line further in belongs to the key
-        // above it: more of its text, or a key of its own (`metadata:`), which is not one of these.
-        if line.trim().is_empty() || indent(line) > *keys_at.get_or_insert(indent(line)) {
-            continue;
-        }
         let Some((key, value)) = line.split_once(':') else { continue };
         let mut value = value.trim().to_string();
-        if !value.is_empty() {
+        if !value.is_empty() && key.trim() != "mode" {
             let block = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
             let mut text = vec![if block { "" } else { value.as_str() }];
-            while let Some(more) = lines.next_if(|l| Some(indent(l)) > keys_at || l.trim().is_empty()) {
+            // Outside a block, a line with a key or a comment is never text: a `mode` must not get lost.
+            let goes_on = |l: &str| l.trim().is_empty() || (indent(l) > indent(line) && (block || !l.contains(':') && !l.trim_start().starts_with('#')));
+            while let Some(more) = lines.next_if(|l| goes_on(l)) {
                 consumed += more.len();
                 text.push(more.trim());
             }
@@ -108,16 +104,16 @@ mod tests {
         let d = parse("---\r\ndescription: |\r\n  One.\r\n\r\n  Two.\r\n---\r\nDo it.").unwrap();
         assert_eq!((d.meta.description.as_str(), d.body.as_str()), ("One. Two.", "Do it."));
         assert_eq!(parse("---\ndescription: >\n---\nDo it.").unwrap().body, "Do it.");
-        let d = parse("---\ndescription: Mine\nmetadata:\n  description: other\n  mode: fast\n---\nDo it.").unwrap();
-        assert_eq!(d.meta, Meta { description: "Mine".into(), ..Meta::default() });
         let d = parse("---\ndescription: \"Merge PDFs\n  and split them.\"\nhint: [file]\n---\nDo it.").unwrap();
         assert_eq!((d.meta.description.as_str(), d.meta.hint.as_str()), ("Merge PDFs and split them.", "[file]"));
     }
 
     #[test]
-    fn a_header_that_is_indented_as_a_whole_keeps_its_mode() {
-        let d = parse("---\n  description: Look\n  mode: plan\n---\nLook only.").unwrap();
-        assert_eq!((d.meta.description.as_str(), d.meta.mode), ("Look", Some(Mode::Plan)));
+    fn a_mode_is_read_wherever_it_stands_in_the_header() {
+        for header in ["  description: Look\n  mode: plan", "# note\n  description: Look\n  mode: plan", "description: Look\n mode: plan", "mode: plan\n  # read only\ndescription: Look", "hint:\n  mode: plan\ndescription: Look", "mode: plan\n  more\ndescription: Look"] {
+            let d = parse(&format!("---\n{header}\n---\nLook only.")).unwrap();
+            assert_eq!((d.meta.description.as_str(), d.meta.mode), ("Look", Some(Mode::Plan)), "{header}");
+        }
     }
 
     #[test]

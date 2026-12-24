@@ -144,9 +144,11 @@ const DOORS: usize = 2;
 /// How long typing rests before skills.sh is asked.
 const REST: Duration = Duration::from_millis(250);
 /// How long a page with buttons stands before Enter presses one: longer than a key held down
-/// takes to repeat, and each early Enter starts it again. A held Enter then never adds or runs
-/// what nobody has read.
+/// takes to repeat the first time. After an early Enter it takes a pause of [`PAUSE`], longer
+/// than between later repeats and shorter than between two presses. A held Enter then never
+/// adds or runs what nobody has read, and pressing it again does.
 const LET_GO: Duration = Duration::from_millis(800);
+const PAUSE: Duration = Duration::from_millis(200);
 /// The fewest letters skills.sh searches for.
 const FEWEST: usize = 2;
 
@@ -273,11 +275,15 @@ impl SkillScreen {
             Door::Find(text) => screen.go_find(&text),
             Door::Write { name, text } => {
                 // One half-written stays: it is on nobody's disk yet.
-                if !name.is_empty() && screen.text.text().trim().is_empty() {
+                let half_written = !screen.text.text().trim().is_empty();
+                if !name.is_empty() && !half_written {
                     screen.name.set(&name);
                     screen.text.set(&text);
                 }
                 screen.go_write();
+                if !name.is_empty() && half_written {
+                    screen.said = Some(Err("finish this one first, or clear it to start another".into()));
+                }
             }
             Door::Skill(name) => match screen.shelf.iter().find(|s| s.name == name) {
                 Some(s) => screen.go(Page::Skill(s.file.clone())),
@@ -584,7 +590,7 @@ impl SkillScreen {
 
     /// Whether this Enter came before the page could be read ([`LET_GO`]).
     fn too_soon(&mut self) -> bool {
-        let soon = self.changed.is_some_and(|at| at.elapsed() < LET_GO);
+        let soon = self.changed.is_some_and(|at| at.elapsed() < if self.again { PAUSE } else { LET_GO });
         if soon {
             self.changed = Some(Instant::now());
             self.again = true;
