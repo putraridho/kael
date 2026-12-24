@@ -421,7 +421,10 @@ impl Engine {
     /// The folders besides [`Engine::dir`] a turn is given: the project's own (`/add-dir`),
     /// then the session's other repositories, each once.
     pub fn extra_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs = self.remembered_rules.extra_directories(&self.dir);
+        self.with_session_dirs(self.remembered_rules.folders(&self.dir).0)
+    }
+
+    fn with_session_dirs(&self, mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
         for dir in &self.session_dirs {
             if !dirs.contains(dir) {
                 dirs.push(dir.clone());
@@ -433,13 +436,14 @@ impl Engine {
     /// The folders that files of the project ask for and that no turn is given, until the person
     /// says yes to them.
     pub fn folders_waiting(&self) -> Vec<WaitingFolder> {
-        self.remembered_rules.folders_waiting(&self.dir)
+        self.remembered_rules.folders(&self.dir).1
     }
 
     /// What to tell the person of [`Engine::folders_waiting`], once for each folder. `at` comes
     /// before the command that says yes.
     pub fn folder_news(&mut self, at: &str) -> Option<String> {
-        let waiting = self.folders_waiting();
+        let (given, waiting) = self.remembered_rules.folders(&self.dir);
+        self.next_folders = Some(self.with_session_dirs(given));
         let now: std::collections::BTreeSet<PathBuf> = waiting.iter().filter_map(|w| w.folder.clone()).collect();
         let news = !now.is_subset(&self.folders_told);
         self.folders_told = now;

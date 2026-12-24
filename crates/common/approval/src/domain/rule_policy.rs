@@ -9,8 +9,9 @@ use crate::domain::tool_input::ToolInput;
 use crate::domain::visible_text::is_invisible;
 
 
-/// What git says when it fails for a passing reason that is not the repository's doing.
-const PASSING_GIT_FAILURES: [&str; 2] = ["index.lock", "cannot change to"];
+/// How git's message starts when it fails for a passing reason that is not the repository's doing.
+/// Only its start says so: further on it can name a folder, and the repository chose that name.
+const PASSING_GIT_FAILURES: [&str; 2] = ["fatal: Unable to create '", "fatal: cannot change to '"];
 
 /// Where the project's `.claude/settings.local.json` stands, from git's list of what is
 /// committed under `.claude`.
@@ -33,8 +34,8 @@ pub fn local_settings_origin(code: Option<i32>, brings: bool, stderr: &str) -> L
     match code {
         Some(0) if brings => LocalSettingsOrigin::Tracked,
         Some(0) => LocalSettingsOrigin::Untracked,
-        _ if stderr.contains("not a git repository") => LocalSettingsOrigin::NoRepository,
-        _ if PASSING_GIT_FAILURES.iter().any(|text| stderr.contains(text)) => LocalSettingsOrigin::Untracked,
+        _ if stderr.starts_with("fatal: not a git repository") => LocalSettingsOrigin::NoRepository,
+        _ if PASSING_GIT_FAILURES.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Untracked,
         _ => LocalSettingsOrigin::Tracked,
     }
 }

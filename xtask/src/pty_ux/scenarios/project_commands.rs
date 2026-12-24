@@ -255,7 +255,7 @@ fn a_folder_the_repo_asks_for_waits_until_it_is_added_from_permissions(w: &World
     }
     p.send("/permissions\r")?;
     p.expect("Folders 1", 10, "the folders tab")?;
-    p.expect("waits for your yes", 10, "the folder that waits")?;
+    p.expect("FOLDERS NOT IN USE", 10, "the folder that waits")?;
     p.send(&format!("/permissions dir {asked}\r"))?;
     p.expect("added folder", 10, "the yes")?;
     wait_prompt(&mut p, 5, "the prompt")?;

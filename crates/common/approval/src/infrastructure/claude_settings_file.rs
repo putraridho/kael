@@ -17,7 +17,7 @@ use crate::infrastructure::settings_json::Settings;
 use kael_shared::infrastructure::project_folders::{main_repository, real, up_to};
 use kael_shared::infrastructure::system_host::SystemHost;
 
-mod given_folders;
+pub mod folders;
 
 /// Whether the local settings Claude Code reads in `project` may count as the person's own
 /// (passed to it as a settings source, and read for remembered rules). It reads the ones of the
@@ -203,18 +203,18 @@ pub fn plans_directory(host: &dyn Host, project: &Path, home: Option<&Path>) -> 
 /// Save what `always` says into the project's local settings: the rule and the folder in ONE
 /// write, so either both are there afterwards or neither is (a rule without its folder would
 /// be asked about again; a folder without its rule is more than was approved). Where that file is
-/// not the person's, the folder goes to their own list instead, after the rule. False when
-/// everything was already there.
+/// not the person's, Kael keeps the folder itself, after the rule. False when everything was
+/// already there.
 pub fn save_always(project: &Path, always: &Always) -> Result<bool, SettingsError> {
-    let theirs = local_settings_of(&SystemHost, &real(project));
+    let in_file = always.folder.as_deref().is_some_and(|folder| goes_in_the_file(project, folder));
     let saved = update(project, |settings| {
         #[allow(clippy::unnecessary_fold)] // `any` would stop at the first rule already there.
         let rule_added = always.rules.iter().fold(false, |added, rule| settings.add(List::Allow, rule) || added);
-        let folder_added = always.folder.as_deref().filter(|_| theirs).is_some_and(|dir| settings.add(List::Directories, &dir.to_string_lossy()));
+        let folder_added = always.folder.as_deref().filter(|_| in_file).is_some_and(|dir| settings.add(List::Directories, &dir.to_string_lossy()));
         rule_added || folder_added
     })?;
-    match always.folder.as_deref().filter(|_| !theirs) {
-        Some(folder) => Ok(given_folders::set(given_folders::user_dir(project).as_deref(), project, &real(folder), true)? || saved),
+    match always.folder.as_deref().filter(|_| !in_file) {
+        Some(folder) => Ok(folders::keep(&SystemHost, project, &real(folder), true)? || saved),
         None => Ok(saved),
     }
 }
@@ -255,20 +255,18 @@ fn write_private_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Load the project's local settings, apply `edit`, and write the file back only when `edit`
-/// changed something, remembering what was written (see [`local_settings_trusted`]): not when the
-/// file came with the project and asks for a folder that waits, since Claude Code, told to read
-/// the file, would use that folder too. Returns whether it did.
+/// changed something, remembering what was written (see [`local_settings_trusted`]) and, before,
+/// which folders in it came with the project. Returns whether it did.
 fn update(project: &Path, edit: impl FnOnce(&mut Settings) -> bool) -> Result<bool, SettingsError> {
     let path = local_settings_path(project);
-    let theirs = local_settings_of(&SystemHost, &real(project));
     let mut settings = load(&path)?;
+    settled(&SystemHost, project);
     if !edit(&mut settings) {
         return Ok(false);
     }
     let text = settings.to_text();
     write_private_atomic(&path, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", path.display())))?;
-    let waits = || !Folders::of(&settings.list(List::Directories), false, given_folders::user_dir(project).as_deref(), project, SystemHost.home().as_deref()).waiting.is_empty();
-    if let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir().filter(|_| theirs || !waits()) {
+    if let Some(state) = kael_shared::infrastructure::jsonl_log::state_dir() {
         record_written(&state, project, &text);
     }
     Ok(true)
@@ -284,63 +282,77 @@ pub fn remove_allow_rule(project: &Path, rule: &str) -> Result<bool, SettingsErr
     update(project, |s| s.remove(List::Allow, rule))
 }
 
-/// The folders besides `project` its turns may use.
-struct Folders {
-    given: Vec<PathBuf>,
-    waiting: Vec<WaitingFolder>,
+/// What becomes of the folders in the local settings of `project`.
+fn settled(host: &dyn Host, project: &Path) -> folders::Settled {
+    settled_in(host, project, project, || local_settings_of(host, &real(project)))
 }
 
-impl Folders {
-    /// From the `entries` of its local settings, which count by themselves only when the file is
-    /// the person's (`theirs`), and what they gave it otherwise (kept in `user`).
-    fn of(entries: &[String], theirs: bool, user: Option<&Path>, project: &Path, home: Option<&str>) -> Self {
-        let mut given: Vec<PathBuf> = if theirs { entries.iter().map(PathBuf::from).collect() } else { Vec::new() };
-        for folder in given_folders::of(user, project) {
-            if !given.iter().any(|known| real(known) == folder) {
-                given.push(folder);
-            }
-        }
-        let mut waiting = Vec::new();
-        for entry in entries.iter().filter(|_| !theirs) {
-            let folder = resolve_dir(entry, project, home.map(Path::new)).ok().map(|folder| real(&folder));
-            match folder {
-                Some(folder) if given.contains(&folder) => {}
-                Some(folder) if given_folders::in_the_repository(user, project, &folder) => given.push(folder),
-                folder => waiting.push(WaitingFolder { entry: entry.clone(), folder, file: LOCAL_SETTINGS }),
-            }
-        }
-        Self { given, waiting }
-    }
-
-    fn read(host: &dyn Host, project: &Path) -> Self {
-        let entries = load(&local_settings_path(project)).map(|s| s.list(List::Directories)).unwrap_or_default();
-        let theirs = entries.is_empty() || local_settings_of(host, &real(project));
-        Self::of(&entries, theirs, given_folders::user_dir(project).as_deref(), project, host.home().as_deref())
-    }
+/// What becomes of those in the settings of `holder` on a turn in `project`; `theirs`: see
+/// [`folders::settle`].
+fn settled_in(host: &dyn Host, project: &Path, holder: &Path, theirs: impl FnOnce() -> bool) -> folders::Settled {
+    let entries = load(&local_settings_path(holder)).map(|s| s.list(List::Directories)).unwrap_or_default();
+    let home = host.home().map(PathBuf::from);
+    folders::settle(
+        host,
+        folders::Named { project, holder, file: LOCAL_SETTINGS, entries },
+        theirs,
+        |entry| resolve_dir(entry, holder, home.as_deref()).ok(),
+    )
 }
 
-/// Give the project an additional directory, which its turns may then read and edit: in its local
-/// settings, or in the person's own list where that file is not theirs. False when it already
-/// had it.
+/// The folders besides `project` its turns may use, and those of its local settings that wait.
+fn project_folders(host: &dyn Host, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
+    let settled = settled(host, project);
+    let mut given: Vec<PathBuf> = settled.own.iter().map(PathBuf::from).collect();
+    for folder in settled.given.into_iter().chain(folders::given(host, project)) {
+        if !given.iter().any(|known| real(&project.join(known)) == folder) {
+            given.push(folder);
+        }
+    }
+    (given, settled.waiting)
+}
+
+/// Whether Claude Code may read the local settings in `project` as the person's
+/// ([`local_settings_trusted`]): not while a folder waits in one of the files it would read, since
+/// it would use that folder too.
+pub fn claude_may_read_local(host: &dyn Host, project: &Path) -> bool {
+    let project = &real(project);
+    let folders = up_to(project, &[".git"]);
+    let main = folders.last().and_then(|root| main_repository(root));
+    local_settings_trusted(host, project) && folders.into_iter().chain(main.as_deref()).all(|holder| settled_in(host, project, holder, || true).waiting.is_empty())
+}
+
+/// Whether a yes to `dir` is saved in the project's local settings, where Claude Code finds it too:
+/// when they are the person's and do not have it from the project already.
+fn goes_in_the_file(project: &Path, dir: &Path) -> bool {
+    let (dir, asked) = (real(dir), settled(&SystemHost, project));
+    local_settings_of(&SystemHost, &real(project)) && !asked.given.iter().chain(asked.waiting.iter().filter_map(|w| w.folder.as_ref())).any(|folder| *folder == dir)
+}
+
+/// Give the project an additional directory, which its turns may then read and edit. False when it
+/// already had it.
 pub fn add_directory(project: &Path, dir: &Path) -> Result<bool, SettingsError> {
-    if local_settings_of(&SystemHost, &real(project)) {
+    if project_folders(&SystemHost, project).0.iter().any(|given| real(&project.join(given)) == real(dir)) {
+        Ok(false)
+    } else if goes_in_the_file(project, dir) {
         update(project, |s| s.add(List::Directories, &dir.to_string_lossy()))
     } else {
-        given_folders::set(given_folders::user_dir(project).as_deref(), project, &real(dir), true)
+        folders::keep(&SystemHost, project, &real(dir), true)
     }
 }
 
 /// Take an additional directory away, `dir` as the settings have it or as the folder it is. False
-/// when the project does not have it.
+/// when the project does not have it. A file that came with the project stays as it is.
 pub fn remove_directory(project: &Path, dir: &str) -> Result<bool, SettingsError> {
     let home = SystemHost.home();
     let folder = |entry: &str| resolve_dir(entry, project, home.as_deref().map(Path::new)).map_or_else(|_| PathBuf::from(entry), |folder| real(&folder));
     let gone = folder(dir);
-    let removed = update(project, |s| {
-        let entries: Vec<String> = s.list(List::Directories).into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
-        entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0
-    })?;
-    Ok(given_folders::set(given_folders::user_dir(project).as_deref(), project, &gone, false)? || removed)
+    let taken_back = folders::keep(&SystemHost, project, &gone, false)?;
+    let entries: Vec<String> = settled(&SystemHost, project).own.into_iter().filter(|entry| entry == dir || folder(entry) == gone).collect();
+    if entries.is_empty() {
+        return Ok(taken_back);
+    }
+    update(project, |s| entries.iter().filter(|entry| s.remove(List::Directories, entry)).count() > 0).map(|removed| removed || taken_back)
 }
 
 /// The folder a `/permissions dir` argument names: `~` and a relative path resolved, and it
@@ -372,13 +384,13 @@ pub fn listing(project: &Path, home: Option<&Path>) -> Listing {
         }
     };
     let local = read(&local_path);
-    let folders = Folders::read(&SystemHost, project);
+    let (given, waiting) = project_folders(&SystemHost, project);
     let user_path = home.map(user_settings_path);
     let user = user_path.as_deref().map(&mut read).unwrap_or_else(Settings::empty);
     Listing {
         allow: local.list(List::Allow),
-        directories: folders.given.iter().map(|folder| folder.to_string_lossy().into_owned()).collect(),
-        waiting: folders.waiting,
+        directories: given.iter().map(|folder| folder.to_string_lossy().into_owned()).collect(),
+        waiting,
         user_allow: user.list(List::Allow),
         local_path,
         user_path,
@@ -403,19 +415,14 @@ impl crate::application::ports::RememberedRules for ClaudeSettingsFiles {
         save_always(project, always)
     }
 
-    fn extra_directories(&self, project: &Path) -> Vec<PathBuf> {
-        Folders::read(&*self.host, project).given
-    }
-
-    fn folders_waiting(&self, project: &Path) -> Vec<WaitingFolder> {
-        let Folders { given, mut waiting } = Folders::read(&*self.host, project);
+    fn folders(&self, project: &Path) -> (Vec<PathBuf>, Vec<WaitingFolder>) {
+        let (given, mut waiting) = project_folders(&*self.host, project);
         for asked in (self.asked_elsewhere)(project) {
-            let known = |folder: &PathBuf| given.iter().any(|g| real(g) == *folder) || waiting.iter().any(|w| w.folder.as_ref() == Some(folder));
-            if !asked.folder.as_ref().is_some_and(known) {
+            if asked.folder.is_none() || !waiting.iter().any(|w| w.folder == asked.folder) {
                 waiting.push(asked);
             }
         }
-        waiting
+        (given, waiting)
     }
 
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String> {

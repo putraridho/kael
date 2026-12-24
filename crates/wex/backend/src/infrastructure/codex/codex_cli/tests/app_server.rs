@@ -183,3 +183,18 @@ fn a_message_typed_during_the_turn_is_steered_into_it_once_the_turn_has_an_id() 
     let events = b.parse_line(&json!({"id": id, "error": {"code": -32600, "message": "no active turn"}}).to_string());
     assert!(events.is_empty(), "a refused message is not reported, so it runs as the next turn: {events:?}");
 }
+
+#[test]
+fn a_resumed_thread_that_can_still_write_to_a_folder_not_given_is_refused() {
+    let answer = |session: Option<&str>, given: &[&str], roots: Value| {
+        let b = backend();
+        b.stdin_payload(&TurnRequest { extra_dirs: given.iter().map(Into::into).collect(), ..req(session) });
+        b.parse_line(r#"{"id":1,"result":{}}"#);
+        let events = b.parse_line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "sandbox": {"type": "workspaceWrite", "writableRoots": roots}}}).to_string());
+        (events, b.take_responses().iter().any(|line| line.contains("turn/start")))
+    };
+    let refused = (vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }], false);
+    assert_eq!(answer(Some("t"), &["/given"], json!(["/given", "/old"])), refused);
+    assert_eq!(answer(Some("t"), &["/given"], json!(["/given"])).0, []);
+    assert!(answer(Some("t"), &[], json!([])).1 && answer(None, &[], json!(["/any"])).1);
+}

@@ -86,6 +86,14 @@ impl Repl {
         }
     }
 
+    fn why_not_removed(&self, entry: &str) -> String {
+        let asked = self.engine.folders_waiting().into_iter().find(|w| w.entry == entry || w.shown() == visible(entry));
+        match asked {
+            Some(folder) => format!("{} is not in use: it is only asked for, in {}", folder.shown(), folder.file),
+            None => format!("{} is not among the project's rules or folders (see /permissions)", visible(entry)),
+        }
+    }
+
     /// `/permissions`: the rules of this project, and changing them. Claude Code reads the
     /// file itself, so a change counts from the next tool call.
     pub(super) fn permissions(&mut self, cmd: PermissionsCmd) {
@@ -102,13 +110,13 @@ impl Repl {
             PermissionsCmd::Remove(entry) => match claude_settings_file::remove_allow_rule(&dir, &entry) {
                 Ok(true) => Ok(Some(saved(&format!("removed {entry}")))),
                 Ok(false) => claude_settings_file::remove_directory(&dir, &entry)
-                    .map(|removed| Some(if removed { done(&format!("removed folder {}", visible(&entry))) } else { format!("  {}", style.dim(&format!("{} is not among the project's rules or folders (see /permissions)", visible(&entry)))) }))
+                    .map(|removed| Some(if removed { done(&format!("removed folder {}", visible(&entry))) } else { format!("  {}", style.dim(&self.why_not_removed(&entry))) }))
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             },
             PermissionsCmd::Dir(arg) => claude_settings_file::resolve_dir(&arg, &dir, home).and_then(|path| {
                 claude_settings_file::add_directory(&dir, &path)
-                    .map(|added| Some(if added { done(&format!("added folder {} · the model may read and edit it from your next message", path.display())) } else { format!("  {}", style.dim(&format!("{} is already there", path.display()))) }))
+                    .map(|added| Some(if added { done(&format!("added folder {} · the model may read and edit it from your next message", visible(&path.display().to_string()))) } else { format!("  {}", style.dim(&format!("{} is already there", path.display()))) }))
                     .map_err(|e| e.to_string())
             }),
         };

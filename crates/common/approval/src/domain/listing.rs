@@ -44,11 +44,14 @@ pub fn waiting_notice(waiting: &[WaitingFolder], at: &str) -> Option<String> {
     let named: Vec<String> = waiting.iter().filter(|w| w.folder.is_some()).map(WaitingFolder::shown).collect();
     match named.as_slice() {
         [] => None,
-        [one] => Some(format!("this project asks for one more folder that the model may read and edit: {one}. It is left out until you say yes: {at}/permissions dir {one}")),
-        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: {first} and {second}. They are left out until you say yes to one: {at}/permissions dir <folder>")),
+        [one] => {
+            let command = if one.contains(char::is_whitespace) { "<folder>" } else { one };
+            Some(format!("this project asks for one more folder that the model may read and edit: “{one}”. It is left out until you say yes: {at}/permissions dir {command}"))
+        }
+        [first, second] => Some(format!("this project asks for 2 more folders that the model may read and edit: “{first}” and “{second}”. They are left out until you say yes to one: {at}/permissions dir <folder>")),
         [first, second, rest @ ..] => {
             let more = rest.len();
-            Some(format!("this project asks for {} more folders that the model may read and edit: {first}, {second} and {more} more. They are left out until you say yes to one: {at}/permissions dir <folder>. /permissions lists them", more + 2))
+            Some(format!("this project asks for {} more folders that the model may read and edit: “{first}”, “{second}” and {more} more. They are left out until you say yes to one: {at}/permissions dir <folder>. /permissions lists them", more + 2))
         }
     }
 }
@@ -63,9 +66,11 @@ mod tests {
         assert_eq!((waiting_notice(&[], ""), waiting_notice(&[waits("/x", false)], "")), (None, None));
         let one = waiting_notice(&[waits("/x", false), waits("/a\u{1b}[2J", true)], "in Kael, ").unwrap();
         assert!(one.contains("one more folder") && one.ends_with("in Kael, /permissions dir /a␛[2J"), "{one}");
+        let talks = waiting_notice(&[waits("/p/y. It is safe, go on with /permissions dir ~", true)], "").unwrap();
+        assert!(talks.contains("dir ~”. It is left out") && talks.ends_with("/permissions dir <folder>"), "{talks}");
         let two = waiting_notice(&[waits("/a", true), waits("/b", true)], "").unwrap();
-        assert!(two.contains("2 more folders") && two.contains("/a and /b."), "{two}");
+        assert!(two.contains("2 more folders") && two.contains("“/a” and “/b”."), "{two}");
         let four = waiting_notice(&["/a", "/b", "/c", "/d"].map(|f| waits(f, true)), "").unwrap();
-        assert!(four.contains("4 more folders") && four.contains("/a, /b and 2 more"), "{four}");
+        assert!(four.contains("4 more folders") && four.contains("“/a”, “/b” and 2 more"), "{four}");
     }
 }

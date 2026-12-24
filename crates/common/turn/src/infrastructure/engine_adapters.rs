@@ -27,7 +27,7 @@ pub fn real() -> Adapters {
         path_facts: Arc::new(kael_approval::infrastructure::path_facts::SystemPathFacts),
         remembered_rules: Arc::new(kael_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles {
             host: Arc::new(SystemHost),
-            asked_elsewhere: |dir| kael_backend::infrastructure::mcp_project_servers::writable_roots(dir).asked,
+            asked_elsewhere: |dir| kael_backend::infrastructure::mcp_project_servers::writable_roots(dir).waiting,
         }),
         privacy_audit: Arc::new(super::privacy_audit::FilePrivacyAudit),
     }

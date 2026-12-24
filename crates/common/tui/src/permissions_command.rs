@@ -11,7 +11,7 @@ pub enum PermissionsCmd {
     Dir(String),
 }
 
-pub const USAGE: &str = "usage: /permissions [allow <rule> | remove <rule> | dir <path>]";
+pub const USAGE: &str = "usage: /permissions [allow <rule> | remove <rule or folder> | dir <path>]";
 
 /// The text after `/permissions`. A rule has spaces in it (`Bash(cargo test:*)`), so the
 /// rest of the line is the rule.

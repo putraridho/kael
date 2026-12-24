@@ -1,6 +1,8 @@
 //! The `codex app-server` command line of one turn, the settings its thread opens with
 //! (effort, sandbox, MCP), and the approval policy and sandbox each jev mode runs Codex with.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
@@ -125,8 +127,8 @@ impl CodexBackend {
             }
         }
         let configs = mcp_project_servers::writable_roots(&req.dir);
-        if !dirs.is_empty() || !configs.asked.is_empty() {
-            for dir in configs.own {
+        if !dirs.is_empty() || !configs.waiting.is_empty() {
+            for dir in configs.allowed {
                 if !dirs.contains(&dir) {
                     dirs.push(dir);
                 }
@@ -135,6 +137,20 @@ impl CodexBackend {
             sandbox.insert("writable_roots".into(), json!(roots));
         }
         sandbox
+    }
+
+    /// Whether the `sandbox` a resumed thread answered with may write to a folder this turn is not
+    /// given. FOUND with codex 0.180.0 (2026-12-24): a thread keeps the roots it once had, whatever
+    /// `thread/resume` and `turn/start` say.
+    pub(super) fn has_roots_besides(&self, req: &TurnRequest, sandbox: &Value) -> bool {
+        let config = self.workspace_write_config(req);
+        let sent: Vec<PathBuf> = match config.get("writable_roots").and_then(Value::as_array) {
+            Some(roots) => roots.iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
+            None => mcp_project_servers::writable_roots(&req.dir).allowed,
+        };
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let sent: Vec<PathBuf> = sent.iter().map(|root| real(root)).collect();
+        sandbox["writableRoots"].as_array().is_some_and(|roots| roots.iter().filter_map(Value::as_str).any(|root| !sent.contains(&real(Path::new(root)))))
     }
 
     /// The sandbox of this turn: read-only in plan mode (so `/review` and `/compact` cannot

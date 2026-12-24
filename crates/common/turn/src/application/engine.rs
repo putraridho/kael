@@ -184,6 +184,8 @@ pub struct Engine {
     /// The session's other repositories (a multi-repo session): every turn may read and edit
     /// them besides `dir`, and only providers that can reach them are routed to.
     session_dirs: Vec<PathBuf>,
+    /// What [`Engine::extra_dirs`] is for the attempt that starts next, once the turn has looked.
+    next_folders: Option<Vec<PathBuf>>,
     /// The folders the project asks for that the person was told of ([`Engine::folder_news`]).
     folders_told: std::collections::BTreeSet<PathBuf>,
     /// What the tools of the turn in progress did (all attempts), to tell its changes from
@@ -266,6 +268,7 @@ pub struct SummaryContext<'a> {
     images: Vec<PathBuf>,
     persist: Option<PathBuf>,
     track_changes: bool,
+    folders_told: std::collections::BTreeSet<PathBuf>,
 }
 
 impl Drop for SummaryContext<'_> {
@@ -280,6 +283,7 @@ impl Drop for SummaryContext<'_> {
         self.engine.persist = self.persist.take();
         self.engine.take_back_mode();
         self.engine.track_changes = self.track_changes;
+        self.engine.folders_told = std::mem::take(&mut self.folders_told);
     }
 }
 
@@ -297,6 +301,7 @@ impl Engine {
             last_changes: self.last_changes.take(),
             images: std::mem::take(&mut self.images),
             persist: self.persist.take(),
+            folders_told: self.folders_told.clone(),
             track_changes: std::mem::replace(&mut self.track_changes, false),
             engine: self,
         }

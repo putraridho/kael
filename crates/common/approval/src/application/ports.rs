@@ -19,10 +19,9 @@ pub trait RememberedRules: Send + Sync {
     /// write. False when everything was already there.
     fn save_always(&self, project: &Path, always: &Always) -> Result<bool, SettingsError>;
     /// The extra folders the person gave this project (`/permissions dir`), the one list every
-    /// provider's turn is given.
-    fn extra_directories(&self, project: &Path) -> Vec<std::path::PathBuf>;
-    /// The folders that files of the project ask for besides, which no turn is given.
-    fn folders_waiting(&self, project: &Path) -> Vec<WaitingFolder>;
+    /// provider's turn is given, and those that files of the project ask for besides, which no
+    /// turn is given.
+    fn folders(&self, project: &Path) -> (Vec<std::path::PathBuf>, Vec<WaitingFolder>);
     /// Claude Code's `plansDirectory` setting, from the files it reads as the person's own.
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String>;
 }

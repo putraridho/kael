@@ -286,12 +286,14 @@ async fn a_folder_the_project_asks_for_is_told_about_once_and_given_by_a_yes() {
     send(&mut r, "hello").await;
     assert!(!r.out.text().contains("one more folder"), "said once: {}", r.out.text());
     run(&mut r, "/permissions").await;
-    assert!(r.out.text().contains("waits for your yes"), "{}", r.out.text());
+    assert!(r.out.text().contains("FOLDERS NOT IN USE"), "{}", r.out.text());
     run(&mut r, &format!("/permissions dir {}", asked.display())).await;
     assert_eq!(r.repl.engine.extra_dirs(), std::slice::from_ref(&asked));
     r.out.clear();
     run(&mut r, &format!("/permissions remove {}", asked.display())).await;
     assert!(r.out.text().contains("removed folder"), "{}", r.out.text());
-    assert!(r.repl.engine.extra_dirs().is_empty() && r.repl.engine.folders_waiting().is_empty());
+    assert!(r.repl.engine.extra_dirs().is_empty() && r.repl.engine.folders_waiting().len() == 1, "the project's file is left as it is");
+    run(&mut r, &format!("/permissions remove {}", asked.display())).await;
+    assert!(r.out.text().contains("not in use: it is only asked for, in .claude/settings.local.json"), "{}", r.out.text());
     let _ = std::fs::remove_dir_all(asked);
 }
