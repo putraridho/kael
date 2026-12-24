@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::screen_state::{Away, Need};
 use crate::views::agent_view::At;
 use kael_orchestration::domain::worker_pilot::{PilotMessage, PilotQuestion};
 
@@ -185,4 +186,20 @@ fn a_card_takes_the_keys_from_the_list() {
     a.on_front(crate::console::front::FrontMsg::Confirm { question: "undo?".into(), reply });
     press(&mut a, KeyCode::Down);
     assert_eq!(at(&a), &on("w7-1"));
+}
+
+#[test]
+fn closing_the_list_ends_what_it_said_about_the_time_away_but_not_a_question() {
+    let mut a = app();
+    open(&mut a);
+    let mut workers = a.workers.clone();
+    for w in &mut workers {
+        w.away = Some(if w.running { Away::KeptRunning } else { Away::Finished });
+    }
+    a.set_workers(workers.clone(), Instant::now());
+    assert_eq!(a.needs_you().len(), 3, "the list still marks them while it is open");
+    press(&mut a, KeyCode::Esc);
+    a.set_workers(workers, Instant::now());
+    let left: Vec<&str> = a.needs_you().iter().map(|n| match n { Need::Asks(w, _) | Need::Away(w, _) => w.id.as_str() }).collect();
+    assert_eq!(left, ["w7-1"]);
 }

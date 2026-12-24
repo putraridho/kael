@@ -255,7 +255,7 @@ impl Repl {
             return format!("no worker {name} in this conversation: /agents lists its workers");
         }
         let steps = kael_orchestration::infrastructure::worker_file::worker_steps(&state, &id);
-        crate::views::frontend_view::worker_log_text(&id, &steps, self.console.width(), style)
+        crate::views::frontend_view::worker_log_text(name, &steps, self.console.width(), style)
     }
 
     /// The id of the newest worker whose short name (`w1`) `name` is, an open one before one whose

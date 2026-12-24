@@ -85,10 +85,21 @@ impl App {
             KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N')) => return Some(self.agents_answer(c.eq_ignore_ascii_case(&'y'))),
             KeyCode::Char('s') => return Some(self.agents_stop(&rows)),
             KeyCode::Esc if !view.find.is_empty() => view.find.clear(),
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('q') => self.agent_view = None,
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('q') => self.close_agents(),
             _ => {}
         }
         Some(Vec::new())
+    }
+
+    /// Close the list. It said what ran on or finished while the conversation was away, so that no
+    /// longer waits on the person.
+    pub(super) fn close_agents(&mut self) {
+        self.agent_view = None;
+        for w in &mut self.workers {
+            if w.away.take().is_some() {
+                self.away_seen.insert(w.id.clone());
+            }
+        }
     }
 
     /// A key while `/` finds: text narrows the list at once, Enter keeps what was typed, Esc drops

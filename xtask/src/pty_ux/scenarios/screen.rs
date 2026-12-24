@@ -65,7 +65,7 @@ fn full_screen_draws_header_chat_and_box_and_leaves_the_terminal_clean(w: &World
         ("\x1b[?1002h", "mouse drags (selection)"),
         ("\x1b[?1006h", "SGR mouse encoding"),
         ("\x1b[1;1H", "rows drawn in place"),
-        ("orchestrate on", "the header row"),
+        ("workers on", "the header row"),
     ] {
         if !raw.contains(needle) {
             fail!("full screen should use {what} ({needle:?}):\n{}", p.tail());
@@ -1068,8 +1068,8 @@ fn agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_en
     p.expect("open and message", 5, "Esc comes back to the list")?;
     p.send("\x1b")?;
     let fresh = redrawn(&mut p)?;
-    if fresh.contains("ran on while away") || !fresh.contains("finished while away") {
-        fail!("opening a worker should clear its mark and only its mark:\n{fresh}");
+    if fresh.contains("while away") || fresh.contains("NEEDS YOU") {
+        fail!("the list said what happened while away, so nothing waits any more:\n{fresh}");
     }
 
     for id in ["w5-3", "w3"] {
@@ -1081,7 +1081,7 @@ fn agents_lists_only_this_conversations_workers_marks_what_ran_while_away_and_en
     p.send("\x1b")?;
     let fresh = redrawn(&mut p)?;
     if fresh.contains("while away") || fresh.contains("NEEDS YOU") || !fresh.contains("w2 codex") {
-        fail!("every mark is gone once each worker was opened:\n{fresh}");
+        fail!("the marks stay gone and the worker stays listed:\n{fresh}");
     }
     if p.printed().contains("elsewhere") {
         fail!("another conversation's worker should not show anywhere:\n{}", p.screen_tail());

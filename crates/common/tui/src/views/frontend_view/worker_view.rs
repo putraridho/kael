@@ -140,7 +140,8 @@ fn question_rows(short: &str, q: &kael_orchestration::domain::worker_pilot::Pilo
     out
 }
 
-/// A worker's steps as printed text (`/agents w1` outside the full screen).
+/// A worker's steps as printed text (`/agents w1` outside the full screen), under the name
+/// the person typed.
 pub fn worker_log_text(id: &str, steps: &[WorkerStep], width: usize, style: Style) -> String {
     let lk = Look::new(style);
     let width = width.saturating_sub(1).max(20);
