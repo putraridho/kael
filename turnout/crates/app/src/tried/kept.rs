@@ -115,6 +115,24 @@ fn the_menu_of_checks_takes_the_keys_and_nothing_is_sent() -> Result<()> {
     w.look(|w, _, _| w.menu = Some(Menu::Session))?;
     w.keys("up enter")?;
     assert_eq!((sent(), w.typed()?), (1, "/verify ".to_owned()));
+    assert_eq!(lit()?.0, None);
+    Ok(())
+}
+
+#[test]
+fn what_is_typed_over_the_menu_of_checks_picks_none() -> Result<()> {
+    let w = Tried::with(vec![])?;
+    w.types("/verify");
+    w.keys("enter")?;
+    let now = || w.look(|w, _, _| (w.menu.clone(), w.session.check.clone()));
+    assert_eq!(now()?, (Some(Menu::Check), Check::Auto));
+    w.keys("down")?;
+    w.types("fix it");
+    assert_eq!((w.typed()?, now()?), ("fix it".to_owned(), (None, Check::Auto)));
+    w.look(|w, _, _| w.menu = Some(Menu::Check))?;
+    w.keys("ctrl-,")?;
+    w.pass(50);
+    assert_eq!(w.look(|w, _, _| (w.centre, w.menu.clone()))?, (Centre::Settings, None));
     Ok(())
 }
 

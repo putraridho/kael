@@ -116,6 +116,10 @@ impl Workspace {
     /// Before each frame, whatever it shows: a page starts at its top, however it was opened, and
     /// nothing of one that was left stays open.
     pub(crate) fn settings_frame(&mut self, cx: &mut Context<Self>) {
+        if self.centre != Centre::Conversation {
+            // It shows only over a chat, and would take keys unseen.
+            self.shut_session_menu();
+        }
         let on = !self.welcome && self.centre == Centre::Settings;
         let shows = on.then(|| (self.settings_page, self.session.folder.clone()));
         if shows == self.prefs.shown {
@@ -182,7 +186,7 @@ impl Workspace {
         }
         let body = match self.settings_page {
             Page::Appearance => self.appearance(t, cx).into_any_element(),
-            Page::Shared => shared(self.prefs.local_only, t).into_any_element(),
+            Page::Shared => shared(&self.prefs.local_only, t).into_any_element(),
             Page::Allowed => self.always_allowed(t, cx).into_any_element(),
             Page::Shortcuts => keys::shortcuts(t, cx).into_any_element(),
             Page::Commands => commands(t).into_any_element(),
@@ -275,20 +279,21 @@ fn note_of(text: String, t: Type) -> Div {
         .child(text)
 }
 
-fn row(title: &'static str, body: &'static str, t: Type) -> Div {
+fn row(title: &'static str, body: impl Into<String>, t: Type) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(t.len(2.0))
         .child(heading(title))
-        .child(note(body, t))
+        .child(note_of(body.into(), t))
 }
 
-fn shared(local_only: LocalOnly, t: Type) -> impl IntoElement {
+fn shared(local_only: &LocalOnly, t: Type) -> impl IntoElement {
     let local_only = match local_only {
-        LocalOnly::On => "It is on: nothing you write leaves this computer.",
-        LocalOnly::AfterRestart => "It is off now, and on once you start Turnout again.",
-        LocalOnly::Off => "It is off now. Turnout can't switch it for you.",
+        LocalOnly::On => "It is on: nothing you write leaves this computer.".to_owned(),
+        LocalOnly::AfterRestart => "It is off now, and on once you start Turnout again.".to_owned(),
+        LocalOnly::Kept(why) => format!("Nothing you write leaves this computer for now. {}.", why.trim_end_matches('.')),
+        LocalOnly::Off => "It is off now. Turnout can't switch it for you.".to_owned(),
     };
     div()
         .flex()

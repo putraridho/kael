@@ -95,11 +95,13 @@ impl AllowedPort for SettingsFiles {
 }
 
 /// Whether what the person writes stays on this computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum LocalOnly {
     On,
     /// The settings files say so since Turnout started, which is when it reads them.
     AfterRestart,
+    /// Nothing leaves this computer because part of the settings doesn't count, for this reason.
+    Kept(String),
     #[default]
     Off,
 }
@@ -109,7 +111,8 @@ pub fn local_only(folder: &Path) -> LocalOnly {
     match engine::start::why_local_only(folder) {
         Some(why) if why.contains("(KAEL_LOCAL_ONLY in ") => LocalOnly::AfterRestart,
         Some(why) if why.contains("mode is on (") => LocalOnly::On,
-        _ => LocalOnly::Off,
+        Some(why) => LocalOnly::Kept(why),
+        None => LocalOnly::Off,
     }
 }
 

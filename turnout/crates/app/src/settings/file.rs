@@ -53,6 +53,8 @@ fn wait_for(lock: &std::fs::File) -> std::io::Result<()> {
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            // A disk without locks. Two windows may still undo each other there, as anywhere before.
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
             Err(e) => return Err(e.into()),
         }
     }

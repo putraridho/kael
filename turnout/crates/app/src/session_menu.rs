@@ -359,11 +359,14 @@ impl Workspace {
     }
 
     /// A key pressed anywhere in the window. True when the menu behind "…", or the one of checks,
-    /// took it: the message box behind it must not go to an older message by it, or send one.
+    /// took it: the message box behind it must not go to an older message by it, or send one. What
+    /// types goes to the box, and shuts the menu ([`Self::shut_session_menu`]).
     pub(crate) fn session_menu_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let checks = self.menu == Some(Menu::Check);
-        let on_box = self.composer.read(cx).focus_handle(cx).is_focused(window);
-        if key.modifiers.modified() || !(checks || self.menu == Some(Menu::Session) && on_box) {
+        let open = checks || self.menu == Some(Menu::Session);
+        let composer = self.composer.read(cx);
+        let empty = composer.text().is_empty();
+        if !open || key.modifiers.modified() || !composer.focus_handle(cx).is_focused(window) {
             return false;
         }
         let last = self.check_rows().len() - 1;
@@ -372,13 +375,18 @@ impl Workspace {
             ("down", Some(at)) => (at + 1).min(last),
             ("home" | "down", _) => 0,
             ("end" | "up", _) => last,
-            ("enter" | "space", at) => {
-                let at = at.filter(|_| checks && !self.steer_view.is_held());
-                if let Some(at) = at {
+            ("enter", _) if !checks => {
+                self.shut_session_menu();
+                cx.notify();
+                return true;
+            }
+            ("space", None) => return false,
+            ("enter" | "space", at) if key.key == "enter" || empty => {
+                if let Some(at) = at.filter(|_| !self.steer_view.is_held()) {
                     self.pick_check_row(at, window, cx);
-                    self.menu = None;
+                    self.shut_session_menu();
                 }
-                return checks || key.key == "enter";
+                return true;
             }
             _ => return false,
         };
@@ -387,6 +395,13 @@ impl Workspace {
             cx.notify();
         }
         true
+    }
+
+    /// Shuts the menu behind "…" and the one of checks.
+    pub(crate) fn shut_session_menu(&mut self) {
+        if matches!(self.menu, Some(Menu::Session | Menu::Check)) {
+            self.menu = None;
+        }
     }
 
     /// The person's own checks: the one this chat has, the one new chats have, and the one they used

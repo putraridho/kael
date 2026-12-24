@@ -488,6 +488,9 @@ impl Workspace {
                         this.selection_menu = None;
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
+                        if !text.is_empty() {
+                            this.shut_session_menu();
+                        }
                         this.steer_typed(&text, cx);
                         let recalled = this.composer.read(cx).recalled();
                         this.commands_typed(&text, recalled);
