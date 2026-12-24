@@ -272,6 +272,22 @@ async fn always_runs_the_call_and_saves_the_rule_in_the_project() {
 }
 
 #[tokio::test]
+async fn a_rule_taken_back_is_asked_about_again_in_the_next_turn_of_the_same_chat() {
+    let (mut engine, dir) = ask_engine("always-back");
+    let asked = |answer: Decision| Asked { answers: [Some(answer)].into(), ..Asked::default() };
+    let mut ui = asked(Decision::AllowAlways);
+    ask_turn(&mut engine, &mut ui).await;
+    let mut ui = asked(Decision::Allow);
+    ask_turn(&mut engine, &mut ui).await;
+    assert!(ui.questions.is_empty(), "the rule answers: {:?}", ui.questions);
+    assert_eq!(claude_settings_file::remove_allow_rule(&dir, "Bash(cargo test:*)"), Ok(true));
+    let mut ui = asked(Decision::Allow);
+    ask_turn(&mut engine, &mut ui).await;
+    assert_eq!(ui.questions.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn the_rule_always_saves_is_not_a_change_of_the_turn_so_undo_keeps_it() {
     let script = r#"read p; echo "ASK:Bash:cargo test --quiet"; read ans; echo made > made.txt; echo "FIN:ran""#;
     let (engine, dir) = ask_engine_running("always-undo", Box::new(move |_| Box::new(AskFake(script))));

@@ -9,6 +9,9 @@
 /// Call first thing in `main`: an agent may start the program as its question tool's server.
 pub use kael_embed::serve_question_tool_if_asked;
 
+/// The version of Kael that turns run on.
+pub use kael_embed::VERSION as KAEL_VERSION;
+
 /// Call first thing in `main` too: an agent may start the program as its plan tool's server.
 pub use kael_embed::plan::serve_if_asked as serve_plan_tool_if_asked;
 

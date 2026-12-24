@@ -40,9 +40,16 @@ pub fn always_words(label: &str) -> String {
 }
 
 /// One rule in plain words.
-fn rule_words(rule: &str) -> String {
+pub fn rule_words(rule: &str) -> String {
     let Some((tool, arg)) = rule.strip_suffix(')').and_then(|r| r.split_once('(')) else {
-        return rule.to_owned();
+        let all = match rule {
+            "Bash" => "every command",
+            "Edit" | "Write" => "every change to a file",
+            "Read" => "reading every file",
+            "WebFetch" => "fetching from every site",
+            _ => rule,
+        };
+        return all.to_owned();
     };
     // A path rule is written with a leading "//" for an absolute path.
     let path = |p: &str| {
@@ -115,6 +122,8 @@ mod tests {
         );
         assert_eq!(always_words("folder /tmp/x"), "the folder /tmp/x");
         assert_eq!(always_words("mcp__srv__tool"), "mcp__srv__tool");
+        assert_eq!(rule_words("Bash"), "every command");
+        assert_eq!(rule_words("Bash(git add a, b)"), "“git add a, b”");
     }
 
     #[test]
