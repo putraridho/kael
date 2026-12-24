@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use kael_catalog::domain::model_table::MODEL_STRONG;
-use crate::application::app_state::{App, Orch};
+use crate::application::app_state::{App, KeptHere, Orch};
 use crate::application::session_state::Sessions;
 use kael_judgment::application::judge::Router;
 use kael_judgment::domain::thresholds::{CODE_STRONG_THRESHOLD, TOP_THRESHOLD};
@@ -114,6 +114,10 @@ impl Rig {
     }
 
     pub(super) async fn with_upstream(name: &str, jev: fn(&str) -> (u16, &'static str, String), reply: fn(&str) -> (u16, &'static str, String)) -> Self {
+        Self::keeping_here(name, jev, reply, Box::new(|_| None)).await
+    }
+
+    pub(super) async fn keeping_here(name: &str, jev: fn(&str) -> (u16, &'static str, String), reply: fn(&str) -> (u16, &'static str, String), kept_here: KeptHere) -> Self {
         static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("jev-golden-gateway-{name}-{}-{n}", std::process::id()));
@@ -123,6 +127,7 @@ impl Rig {
         let (jev_url, _) = fake_server(jev).await;
         let (upstream_url, upstream) = fake_server(reply).await;
         let app = Arc::new(App {
+            kept_here,
             router: Router::new(TypeSafe::with_url("k", &format!("{jev_url}/v1/systemone")), 1.0)
                 .with_strong_threshold(CODE_STRONG_THRESHOLD)
                 .with_top_threshold(Some(TOP_THRESHOLD)),

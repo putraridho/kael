@@ -1,6 +1,7 @@
 //! Golden: what the gateway records and forwards, driven through `forward`.
 
 use axum::extract::{Json, State};
+use axum::http::HeaderMap;
 
 use super::check_handlers::{orchestrate_check, OrchCheck};
 use super::golden_rig::{jev_answers, jev_down, masked_line, Rig, GOLDEN_MASK};
@@ -35,7 +36,7 @@ async fn scenarios() -> Vec<Ran> {
 
     let rig = Rig::new("full", jev_answers).await;
     let check = OrchCheck { prompt: "add a login page, a settings page and tests for both".into(), context: "earlier answer".into(), session: "s-full".into() };
-    let _ = orchestrate_check(State(rig.app.clone()), Json(check)).await;
+    let _ = orchestrate_check(State(rig.app.clone()), HeaderMap::new(), Json(check)).await;
     let system = r#""system":[{"type":"text","text":"Primary working directory: /work/proj\nrules"}]"#;
     rig.send("s-full", Some("p1"), "main", &format!(r#"{{ "model": "jev-code", "zeta": 1e2, "stream": true, "max_tokens": 10, {system}, {USER_ONE} }}"#)).await;
     let second = r#""messages": [{"role":"user","content":"fix the login bug"},{"role":"assistant","content":[{"type":"text","text":"Done."}]},{"role":"user","content":"now make the button blue"}]"#;
@@ -103,7 +104,7 @@ async fn golden_gateway_check_record() {
     for (name, jev) in [("jev_answers", jev_answers as fn(&str) -> (u16, &'static str, String)), ("jev_down", jev_down)] {
         let rig = Rig::new(name, jev).await;
         let check = OrchCheck { prompt: "add a login page, a settings page and tests for both".into(), context: "earlier answer".into(), session: "s-check".into() };
-        let Json(response) = orchestrate_check(State(rig.app.clone()), Json(check)).await;
+        let Json(response) = orchestrate_check(State(rig.app.clone()), HeaderMap::new(), Json(check)).await;
         actual.push_str(&format!("=== {name}\n{}{}\n", rig.log("orch.jsonl"), masked_line(&response.to_string())));
     }
     compare_golden(GOLDEN, &actual);

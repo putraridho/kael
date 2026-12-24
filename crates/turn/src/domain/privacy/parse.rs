@@ -50,6 +50,11 @@ impl Policy {
                 }
                 if let Some(warning) = warning { return Err(warning); }
             }
+            _ if kael_shared::domain::switch::means_local_only(line) => {
+                self.local_only = true;
+                self.local_only_locked = true;
+                return Err(format!("`{line}` counts as `local-only on`"));
+            }
             _ => return Err(format!("not a rule: `{line}` (see /privacy for the syntax)")),
         }
         Ok(())

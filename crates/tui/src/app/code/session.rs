@@ -15,13 +15,13 @@ use crate::repl::session::Repl;
 use crate::render as uifmt;
 use crate::views::status_facts as views;
 use super::loops::{edit_loop, pipe_loop};
-use super::setup::{engine_for, jev_client, router_for, start_runtime, PastOutcomes, ProbeMode};
+use super::setup::{engine_for, jev_client, router_for, start_runtime, stay_here_when_unsure, PastOutcomes, ProbeMode};
 use super::term::Term;
 
 /// The front end's end of the channel from the session.
 pub(super) type FrontRx = tokio::sync::mpsc::UnboundedReceiver<FrontMsg>;
 
-pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Console, state_dir: Option<PathBuf>, front_rx: Option<FrontRx>) -> i32 {
+pub(super) async fn session(args: &Args, dir: &Path, slip: Option<&str>, term: &Term, console: Console, state_dir: Option<PathBuf>, front_rx: Option<FrontRx>) -> i32 {
     let past = PastOutcomes::start();
     if term.interactive() && term.out_style.enabled {
         let mut out = std::io::stdout();
@@ -46,6 +46,7 @@ pub(super) async fn session(args: &Args, dir: &Path, term: &Term, console: Conso
     });
     repl.enforce_team_limit();
     timeline.time(Phase::Banner, || startup(&mut repl, args, term, &console, state_dir.as_deref(), home.as_deref()));
+    stay_here_when_unsure(&mut repl.engine.guards, slip, &console);
     if args.startup_profile {
         console.out(&timeline.report());
         return 0;

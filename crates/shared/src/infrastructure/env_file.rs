@@ -371,8 +371,12 @@ pub fn from_env(name: &str) -> Option<String> {
 /// The first value for any of `names` in the key files ([`key_files_with`]); `None` when they
 /// are missing or have none of them.
 pub fn from_file_any(names: &[&str]) -> Option<String> {
-    let files = key_files_with(env_file_override(), std::env::var("HOME").ok(), &|p| p.is_file());
-    files.iter().find_map(|path| parse_any_with_kael(&std::fs::read_to_string(path).ok()?, names))
+    key_files().iter().find_map(|path| parse_any_with_kael(&std::fs::read_to_string(path).ok()?, names))
+}
+
+/// The key files of this person ([`key_files_with`]).
+pub fn key_files() -> Vec<PathBuf> {
+    key_files_with(env_file_override(), std::env::var("HOME").ok(), &|p| p.is_file())
 }
 
 /// The key files to read, in order: the override alone when one is set; else `~/.kael.env`,

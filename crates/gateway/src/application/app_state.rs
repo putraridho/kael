@@ -1,6 +1,8 @@
 //! The gateway's shared state: its router, upstream client, sessions, log paths and
 //! orchestrate settings.
 
+use std::path::Path;
+
 use reqwest::Client;
 use tokio::sync::Mutex;
 
@@ -8,7 +10,12 @@ use crate::application::session_state::Sessions;
 use crate::domain::auxiliary_cooldown::AuxiliaryCooldown;
 use kael_judgment::application::judge::Router;
 
+/// Why nothing may leave this computer from a project folder (from no project in particular when
+/// there is none), or `None` when it may. The binary supplies it: the settings live outside this context.
+pub type KeptHere = Box<dyn Fn(Option<&Path>) -> Option<String> + Send + Sync>;
+
 pub struct App {
+    pub kept_here: KeptHere,
     pub router: Router,
     pub http: Client,
     pub upstream: String,

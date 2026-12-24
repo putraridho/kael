@@ -4,11 +4,12 @@
 use axum::body::Bytes;
 
 use crate::application::app_state::App;
+use super::kept_here::FOLDER_HEADER;
 use crate::domain::haiku_adaptation::without_long_context;
 
-/// Hop-by-hop and recomputed headers that must not be copied across the proxy.
+/// Hop-by-hop and recomputed headers that must not be copied across the proxy, and `kael-claude`'s own.
 pub(super) const SKIP_HEADERS: &[&str] =
-    &["host", "content-length", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer"];
+    &["host", "content-length", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", FOLDER_HEADER];
 
 /// Pauses before each retry of a connection that could not be established.
 const CONNECT_RETRY_DELAYS_MS: [u64; 2] = [250, 1000];

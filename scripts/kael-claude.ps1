@@ -12,6 +12,19 @@ $oldState = Join-Path $stateRoot 'jev-router'
 if (-not (Test-Path $state) -and (Test-Path $oldState)) { $state = $oldState }
 New-Item -ItemType Directory -Force -Path $state | Out-Null
 
+$gateway = Get-Command kael-gateway -ErrorAction SilentlyContinue
+if (-not $gateway) { $gateway = Get-Command jev-gateway -ErrorAction SilentlyContinue }
+$gatewayPath = if ($gateway) { $gateway.Source } else { 'kael-gateway' }
+# Claude Code only answers online, so with local-only mode on it doesn't start. The gateway says why
+# on its own error stream, which Windows PowerShell would turn into an error if it were read here.
+if ($gateway) {
+    & $gatewayPath --may-send | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        [Console]::Error.WriteLine('kael-claude: Claude Code was not started')
+        exit 1
+    }
+}
+
 function Test-GatewayUp {
     try {
         Invoke-WebRequest -Uri "http://$addr/healthz" -UseBasicParsing -TimeoutSec 1 | Out-Null
@@ -24,9 +37,6 @@ function Test-GatewayUp {
 if (-not (Test-GatewayUp)) {
     $env:KAEL_GATEWAY_ADDR = $addr
     $env:JEV_GATEWAY_ADDR = $addr
-    $gateway = Get-Command kael-gateway -ErrorAction SilentlyContinue
-    if (-not $gateway) { $gateway = Get-Command jev-gateway -ErrorAction SilentlyContinue }
-    $gatewayPath = if ($gateway) { $gateway.Source } else { 'kael-gateway' }
     Start-Process -FilePath $gatewayPath -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $state 'gateway.out') `
         -RedirectStandardError (Join-Path $state 'gateway.err')
@@ -42,6 +52,10 @@ if (-not (Test-GatewayUp)) {
 
 $env:ANTHROPIC_BASE_URL = "http://$addr"
 $env:CLAUDE_CODE_GATEWAY_HINT_HEADERS = '1'
+# The folder, in hex, for the gateway alone, as scripts/kael-claude explains.
+$env:KAEL_FOLDER = -join ([System.Text.Encoding]::UTF8.GetBytes($PWD.ProviderPath) | ForEach-Object { $_.ToString('x2') })
+$otherHeaders = @("$env:ANTHROPIC_CUSTOM_HEADERS" -split "`n" | Where-Object { $_ -and $_ -notlike 'x-kael-folder:*' })
+$env:ANTHROPIC_CUSTOM_HEADERS = ($otherHeaders + "x-kael-folder: $env:KAEL_FOLDER") -join "`n"
 $env:ANTHROPIC_CUSTOM_MODEL_OPTION = 'kael[1m]'
 $env:ANTHROPIC_CUSTOM_MODEL_OPTION_NAME = 'Kael'
 $env:ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION = 'Routes each turn: Sonnet, or Opus for hard and security work'

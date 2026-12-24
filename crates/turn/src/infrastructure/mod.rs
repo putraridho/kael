@@ -4,6 +4,7 @@ pub mod plan_tool;
 pub mod privacy_audit;
 pub mod git_status;
 pub mod inflight;
+pub mod local_only;
 pub mod presence;
 pub mod ask_files;
 pub mod ask_review;

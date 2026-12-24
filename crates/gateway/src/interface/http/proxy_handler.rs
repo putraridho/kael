@@ -26,6 +26,7 @@ use crate::infrastructure::request_signals::{find_cwd, request_params};
 use kael_shared::infrastructure::jsonl_log as log;
 
 use super::choose_model::{choose_model, Meta};
+use super::kept_here;
 use super::upstream::{error_chain, send_upstream, SKIP_HEADERS};
 
 pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -50,6 +51,10 @@ pub(super) async fn forward(app: &Arc<App>, req: Request) -> Result<Response<Bod
     let mut bytes = to_bytes(body, MAX_BODY).await.context("read request body")?;
     let started = Instant::now();
     let ts_ms = log::now_ms();
+    let json: Option<Value> = serde_json::from_slice(&bytes).ok();
+    if let Some(why) = kept_here::why(app, &parts.headers, header(&parts.headers, "x-claude-code-session-id"), json.as_ref()).await {
+        return kept_here::refused(&why);
+    }
 
     let mut tap = None;
     let mut for_haiku = false;
@@ -59,7 +64,6 @@ pub(super) async fn forward(app: &Arc<App>, req: Request) -> Result<Response<Bod
     if should_route_messages(&parts.method, parts.uri.path(), &parts.headers) {
         let meta = Meta::from_headers(&parts.headers);
         let tracking = app.sessions.lock().await.entry(&meta.session, &app.turns_path).tracking.clone();
-        let json: Option<Value> = serde_json::from_slice(&bytes).ok();
         let requested = json.as_ref().and_then(|j| j.get("model")).and_then(Value::as_str).unwrap_or("").to_string();
         if let Some(j) = &json {
             let prompt = last_user_prompt(j);

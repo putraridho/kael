@@ -136,8 +136,7 @@ impl CodexBackend {
     /// tool run without a question each call (VERIFIED against codex 0.169.0 on 2026-11-17:
     /// the tool then runs); in ask mode it is asked about like any other MCP tool. It applies
     /// to this one server, and in every mode for a quiet one, which has nothing to ask about.
-    /// Codex starts a server with a few variables only, so the one that says where Kael keeps its
-    /// files goes along: Kael's reads the person's mode there.
+    /// Codex starts a server with a few variables only, so [`GO_ALONG`] go along.
     pub(super) fn mcp_config(&self, mode: Mode) -> Option<Value> {
         let servers = self.mcp.iter().map(|m| {
             let mut server = json!({
@@ -145,8 +144,9 @@ impl CodexBackend {
                 "args": m.args,
                 "tool_timeout_sec": MCP_TOOL_TIMEOUT_SECS,
             });
-            if let Ok(state) = std::env::var("XDG_STATE_HOME") {
-                server["env"] = json!({ "XDG_STATE_HOME": state });
+            let along: Map<String, Value> = GO_ALONG.iter().filter_map(|&name| Some((name.to_string(), json!(std::env::var(name).ok()?)))).collect();
+            if !along.is_empty() {
+                server["env"] = Value::Object(along);
             }
             if m.quiet.is_some() || matches!(mode, Mode::Edit | Mode::Auto) {
                 server["default_tools_approval_mode"] = json!("approve");
@@ -157,6 +157,11 @@ impl CodexBackend {
         (!servers.is_empty()).then_some(Value::Object(servers))
     }
 }
+
+/// What Kael's own servers need of the environment: where Kael keeps its files and its settings, as
+/// they read the person's mode there, and whether local-only mode is on or off here, whatever the
+/// files say.
+pub(super) const GO_ALONG: [&str; 5] = ["XDG_STATE_HOME", "XDG_CONFIG_HOME", "KAEL_CONFIG_DIR", "JEV_PROFILE", "JEV_LOCAL_ONLY"];
 
 /// Codex's approval policy for a turn in `mode`. Codex asks jev (and jev its approver) whenever
 /// the policy calls for a person: an edit or command the sandbox would block, the network, an

@@ -94,7 +94,7 @@ fn loads(files: &[(&str, &str)]) -> crate::application::guards::Guards {
 #[test]
 fn malformed_files_never_silently_loosen() {
     let mut bad = vec![];
-    for t in ["local-only on\n", "local-only on\r\n", "\u{feff}local-only on\n", "local-only On\n", "local-only: on\n", "local-only true\n", "Local-only on", "local-only on;", "local-only=on", "local-only"] {
+    for t in ["local-only on\n", "local-only on\r\n", "\u{feff}local-only on\n", "local-only On\n", "local-only: on\n", "local-only true\n", "Local-only on", "local-only on;", "local-only=on", "local-only", "local_only on", "local only on", "- local-only on", "KAEL_LOCAL_ONLY=1", "export KAEL_LOCAL_ONLY=1", "localonly on", "local\u{2013}only on"] {
         let g = loads(&[("privacy.rules", t)]);
         if !g.privacy.local_only() { bad.push(format!("privacy {t:?} problems={:?}", g.problems)); }
     }

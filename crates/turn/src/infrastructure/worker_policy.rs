@@ -26,18 +26,24 @@ pub struct GuardedWorkers {
     guards: Mutex<Guards>,
     /// The state folder and the project whose settings files the guards came from.
     files: Option<(PathBuf, PathBuf)>,
+    kept_here: Option<KeptHere>,
 }
+
+type KeptHere = fn(&Path) -> Option<String>;
 
 impl GuardedWorkers {
     /// Wraps the user's [`Guards`] with synchronized worker admission.
     pub fn new(guards: Guards) -> Self {
-        Self { guards: Mutex::new(guards), files: None }
+        Self { guards: Mutex::new(guards), files: None, kept_here: None }
     }
 
     /// Go by what the settings files of `state` and `project` say each time a piece is handed out:
     /// one of these serves a conversation for as long as it is open, and a limit set meanwhile holds
     /// for its next worker too.
-    pub fn following(mut self, state: &Path, project: &Path) -> Self {
+    ///
+    /// `kept_here` says why nothing may leave from a project, whatever its rules.
+    pub fn following(mut self, state: &Path, project: &Path, kept_here: KeptHere) -> Self {
+        self.kept_here = Some(kept_here);
         self.files = Some((state.to_path_buf(), project.to_path_buf()));
         self
     }
@@ -58,6 +64,9 @@ impl GuardedWorkers {
 
 impl WorkerPolicy for GuardedWorkers {
     fn screen(&self, repo: &Path, outgoing_text: &str, brief: &str) -> Screen {
+        if let Some(refusal) = self.files.as_ref().zip(self.kept_here).and_then(|((_, project), why)| why(project)) {
+            return Screen { permitted: Vec::new(), refusal, judge_prompt: None };
+        }
         let guards = self.guards_now();
         let verdict = guards.privacy.check(repo, outgoing_text, &[], guards.home.as_deref());
         let permitted = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| verdict.permits(*p)).collect();
@@ -232,7 +241,7 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let host = kael_shared::infrastructure::system_host::SystemHost;
         let guards = Guards::load(&host, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&base), &base);
-        let policy = GuardedWorkers::new(guards).following(&base, &base);
+        let policy = GuardedWorkers::new(guards).following(&base, &base, |_| None);
         assert!(policy.admits(ProviderId::DeepSeek, "deepseek-flash", 1) && !policy.screen(&base, "a", "a").permitted.is_empty());
         std::fs::write(base.join("failover"), "paid-fallback off").unwrap();
         std::fs::write(base.join("privacy.rules"), "local-only on").unwrap();

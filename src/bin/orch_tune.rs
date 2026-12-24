@@ -56,6 +56,11 @@ fn trigger_score(j: &Orchestration) -> f64 {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    kael::shared::infrastructure::platform::ensure_home();
+    kael::shared::infrastructure::env_file::apply_kael_names();
+    if let Some(why) = kael::turn::infrastructure::local_only::why(&std::env::current_dir().unwrap_or_default()) {
+        anyhow::bail!("nothing was sent: {why}");
+    }
     let path = match std::env::args().nth(1) {
         Some(p) => p,
         None => log::path_from_env("JEV_GATEWAY_LOG", "gateway.jsonl").context("no state dir")?,

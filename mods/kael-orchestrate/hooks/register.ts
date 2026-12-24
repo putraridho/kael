@@ -91,6 +91,13 @@ async function gatewayUrl($: EngineInterface): Promise<string> {
   return base.replace(/\/+$/, '')
 }
 
+/// The folder `kael-claude` started this session in goes along, as the gateway keeps what is written in
+/// a folder with local-only mode on from Jev as well.
+async function gatewayHeaders($: EngineInterface): Promise<Record<string, string>> {
+  const folder = await $.env.get('KAEL_FOLDER')
+  return { 'content-type': 'application/json', ...(folder ? { 'x-kael-folder': folder } : {}) }
+}
+
 /// Whether the gateway says to orchestrate this prompt. False on any error or timeout.
 async function shouldOrchestrate($: EngineInterface, prompt: string): Promise<boolean> {
   const check = (async () => {
@@ -98,7 +105,7 @@ async function shouldOrchestrate($: EngineInterface, prompt: string): Promise<bo
     const context = await $.session.messages({ as: 'api' }).then(recentContext, () => '')
     const res = await $.http.fetch(`${await gatewayUrl($)}/kael/orchestrate`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: await gatewayHeaders($),
       body: JSON.stringify({ prompt, context, session: await $.session.id() }),
     })
     if (!res.ok) return false
@@ -119,7 +126,7 @@ async function workerModel($: EngineInterface, prompt: string, toolUseId: string
   const ask = (async () => {
     const res = await $.http.fetch(`${await gatewayUrl($)}/kael/worker`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: await gatewayHeaders($),
       body: JSON.stringify({ prompt, session: await $.session.id(), tool_use_id: toolUseId }),
     })
     if (!res.ok) return undefined

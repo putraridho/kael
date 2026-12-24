@@ -4,6 +4,7 @@ mod check_handlers;
 mod choose_model;
 pub mod compose;
 mod guard;
+mod kept_here;
 mod proxy_handler;
 mod upstream;
 
@@ -15,6 +16,8 @@ mod golden_rig;
 mod latency_bench;
 #[cfg(test)]
 mod golden_tests;
+#[cfg(test)]
+mod local_only_tests;
 #[cfg(test)]
 mod reroute_tests;
 #[cfg(test)]
