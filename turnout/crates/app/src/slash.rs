@@ -243,7 +243,7 @@ impl Workspace {
 
     /// The menu over the composer, or nothing while it's shut.
     pub(crate) fn command_menu(&self, t: Type, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let Asked { entries, why_not, .. } = self.commands(cx)?;
+        let Asked { entries, arg, why_not } = self.commands(cx)?;
         let at = self.highlighted(&entries, cx);
         // Under the window's edge, with the message box it is typed in still in sight.
         let room = (self.slash.window - t.len(180.0) - px(18.0)).max(t.len(120.0));
@@ -292,7 +292,7 @@ impl Workspace {
                     .px(t.len(8.0))
                     .py(t.len(10.0))
                     .text_size(t.small())
-                    .text_color(Palette::muted())
+                    .text_color(Palette::text2())
                     .children(why_not),
             );
         }
@@ -309,6 +309,7 @@ impl Workspace {
         let does = match (entries.is_empty(), takes) {
             (true, _) => "Esc, then Enter, sends it to the AI as it is.".into(),
             _ if picks => "Enter runs a command typed by its name. Pick another with".into(),
+            (false, _) if arg != Arg::None => with_words(&arg, entries[0].action).into(),
             (_, Some(entry)) => format!("/{} also takes {}.", entry.slug, entry.takes),
             _ => String::from("Compact, commit and pull request ask the AI."),
         };
@@ -427,3 +428,15 @@ impl Workspace {
     }
 }
 
+
+/// What Enter does with the words after a command, where that isn't plain from the words.
+fn with_words(arg: &Arg, action: Action) -> &'static str {
+    match (arg, action) {
+        (Arg::Mode(mode), _) => mode.meaning(),
+        (Arg::Text(_), Action::New) => "Enter puts these words in the new chat's box, not sent.",
+        (Arg::Text(_), Action::Stop) => "Enter stops the turn and leaves these words here.",
+        (Arg::Text(_), Action::Commit | Action::Compact) => "Enter asks the AI, with these words.",
+        (Arg::Message(_), _) => "Enter opens a copy that ends with the answer to that message.",
+        _ => "Enter does it with these words.",
+    }
+}
