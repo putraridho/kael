@@ -146,3 +146,32 @@ use crate::domain::reset_time::cooldowns::Cooldowns;
         assert!(rt.cooldown_left(Claude, now).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn cool_down_falls_back_to_exhausted_plan_reset_time() {
+        use kael_backend::domain::plan_usage::{PlanUsage, PlanWindow};
+
+        let mut rt = runtime();
+        let now = rt.host.now_ms();
+        let short_s = now / 1000 + 2 * 3600 + 600;
+        let long_s = now / 1000 + 3 * 86_400;
+        rt.note_plan(Claude, PlanUsage::single("five_hour", 1.0, Some(short_s)));
+
+        rt.cool_down(Claude, None, now);
+        let left = rt.cooldown_left(Claude, now).expect("cooldown active");
+        assert!((2 * 3_600_000 + 598_000..=2 * 3_600_000 + 600_000).contains(&left), "missing reset text falls back to the exhausted window's reset, got {left}");
+
+        rt.cool_down(Claude, Some("2:10pm (PST)"), now);
+        let left = rt.cooldown_left(Claude, now).expect("cooldown active");
+        assert!((2 * 3_600_000 + 598_000..=2 * 3_600_000 + 600_000).contains(&left), "unreadable reset text falls back to the exhausted plan, got {left}");
+
+        rt.note_plan(Claude, PlanUsage {
+            window: "five_hour".into(),
+            utilization: 1.01,
+            resets_at: Some(short_s),
+            other: Some(PlanWindow { window: "seven_day".into(), utilization: 1.0, resets_at: Some(long_s) }),
+        });
+        rt.cool_down(Claude, None, now);
+        let left = rt.cooldown_left(Claude, now).expect("cooldown active");
+        assert!((3 * 86_400_000 - 2_000..=3 * 86_400_000).contains(&left), "with both windows exhausted the later reset wins, got {left}");
+    }

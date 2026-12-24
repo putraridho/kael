@@ -343,7 +343,10 @@ impl Runtime {
     /// The plan window's reading (which window, how much is used), if one exists and its
     /// window has not reset since.
     pub fn plan_usage(&self, p: ProviderId) -> Option<PlanUsage> {
-        let now_s = self.host.now_ms() / 1000;
+        self.plan_reading_at(p, self.host.now_ms() / 1000)
+    }
+
+    pub(super) fn plan_reading_at(&self, p: ProviderId, now_s: u64) -> Option<PlanUsage> {
         let fresh = match p {
             ProviderId::Gemini => self.gemini_plan.reading(),
             ProviderId::Codex => self.codex_plan.stamped_reading().filter(|(_, at)| *at >= self.codex_noted_ms).map(|(plan, _)| plan),
