@@ -28,6 +28,9 @@ struct Session {
     engine: tokio::sync::Mutex<Engine>,
     mode: Mutex<Mode>,
     running: Mutex<Vec<Cancel>>,
+    /// What of the settings files doesn't count, until the conversation has said so.
+    problems: Mutex<Vec<String>>,
+    unsure: bool,
 }
 
 impl Session {
@@ -42,6 +45,10 @@ impl Session {
 struct Sessions {
     open: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     next: Arc<AtomicU64>,
+    /// What of the settings files doesn't count, and why.
+    problems: Arc<Vec<String>>,
+    /// Local-only mode may be in that.
+    unsure: bool,
 }
 
 impl Sessions {
@@ -50,8 +57,10 @@ impl Sessions {
     }
 }
 
-/// Serve the editor on stdin and stdout until it closes the stream. The exit code.
-pub async fn run() -> i32 {
+/// Serve the editor on stdin and stdout until it closes the stream. The exit code. Each conversation
+/// says first which of the `problems` with the person's settings files there are. When local-only
+/// mode may be among them it is `unsure`, and keeps the first message here.
+pub async fn run(problems: Vec<String>, unsure: bool) -> i32 {
     let (out, mut lines_out) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -63,7 +72,8 @@ pub async fn run() -> i32 {
         }
     });
     let peer = Peer::new(out);
-    let sessions = Sessions::default();
+    let own = problems.into_iter().filter(|why| !why.starts_with(".kael")).collect();
+    let sessions = Sessions { problems: Arc::new(own), unsure, ..Sessions::default() };
     let mut work = JoinSet::new();
     let mut stdin = BufReader::new(tokio::io::stdin());
     let mut bytes = Vec::new();
@@ -143,7 +153,7 @@ fn open(id: Id, new: NewSession, peer: Peer, sessions: Sessions, work: &mut Join
         let built = build_desktop_engine(dir.clone(), Mode::Ask, false, Pin::Auto, true).await;
         let engine = built.engine.with_surface(Surface::Acp);
         let session_id = format!("kael-{}-{}", std::process::id(), sessions.next.fetch_add(1, Ordering::Relaxed));
-        let session = Session { dir, engine: tokio::sync::Mutex::new(engine), mode: Mutex::new(Mode::Ask), running: Mutex::default() };
+        let session = Session { dir, engine: tokio::sync::Mutex::new(engine), mode: Mutex::new(Mode::Ask), running: Mutex::default(), problems: Mutex::new(sessions.problems.to_vec()), unsure: sessions.unsure };
         sessions.open.lock().unwrap_or_else(PoisonError::into_inner).insert(session_id.clone(), Arc::new(session));
         let available_modes = MODES.iter().map(|&(_, id, name, description)| ModeInfo { id, name, description }).collect();
         peer.reply(id, SessionStarted { session_id, modes: Modes { current_mode_id: "ask", available_modes } });
@@ -213,6 +223,12 @@ async fn run_prompt(session: Arc<Session>, session_id: String, typed: String, wh
     engine.set_mode(mode);
     engine.read_prompt_route(&typed);
     let mut ui = AcpUi::new(peer, session_id, session.dir.clone(), mode);
+    let problems = std::mem::take(&mut *session.problems.lock().unwrap_or_else(PoisonError::into_inner));
+    ui.settings_problems(&problems);
+    if session.unsure && !problems.is_empty() {
+        ui.kept_here();
+        return StopReason::EndTurn;
+    }
     ui.rolled_back(&engine.notice_rollback());
     if mode == Mode::Auto {
         ui.auto_mode();

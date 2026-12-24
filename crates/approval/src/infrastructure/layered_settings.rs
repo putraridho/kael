@@ -81,14 +81,19 @@ fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && !key.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// `KEY=VALUE` lines: `#` comments, a leading `export `, one layer of quotes.
+/// `KEY=VALUE` lines: `#` comments, a leading `export `, one layer of quotes. What stands in another
+/// line isn't shown, as it may be a key.
 fn parse_pairs(text: &str) -> Vec<Result<(String, String), String>> {
     text.lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|line| {
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+        .map(|(at, line)| {
             let line = line.strip_prefix("export ").unwrap_or(line).trim();
-            let (key, value) = line.split_once('=').ok_or_else(|| format!("not KEY=VALUE: {line}"))?;
+            let (key, value) = line.split_once('=').ok_or_else(|| {
+                let about = if line.to_ascii_lowercase().replace('-', "_").contains(LOCAL_ONLY) { ", so it doesn't turn local-only mode on" } else { "" };
+                format!("line {} is not KEY=VALUE{about}", at + 1)
+            })?;
             let key = key.trim();
             if !valid_key(key) {
                 return Err(format!("`{key}` is not a setting name (UPPER_CASE letters, digits, _)"));
@@ -233,6 +238,21 @@ pub struct Applied {
     pub problems: Vec<String>,
 }
 
+impl Applied {
+    /// Whether local-only mode may be set in what doesn't count, and isn't on without it: then
+    /// nothing should leave before the person knows.
+    pub fn may_hide_local_only(&self) -> bool {
+        let hides = |why: &String| {
+            let why = why.to_ascii_lowercase().replace('-', "_");
+            [LOCAL_ONLY, "could not read", "no profile"].iter().any(|sign| why.contains(sign))
+        };
+        std::env::var_os("JEV_LOCAL_ONLY").is_none() && self.problems.iter().any(hides)
+    }
+}
+
+/// How the files' lines about local-only mode are known, in lower case.
+const LOCAL_ONLY: &str = "local_only";
+
 /// The setting that names the profile.
 const PROFILE: &str = "JEV_PROFILE";
 
@@ -277,9 +297,20 @@ mod tests {
         assert_eq!(get(&l, "JEV_BELL").map(|g| g.0), Some("off"));
         assert!(get(&l, "JEV_API_KEY").is_none() && get(&l, "SOME_TOKEN").is_none() && get(&l, "JEV_DELEGATE_BIN").is_none());
         let all = l.problems.join("\n");
-        for needle in ["JEV_API_KEY is a secret", "SOME_TOKEN is a secret", "JEV_CHAINS may not be set by a project", "JEV_DELEGATE_BIN may not", "not KEY=VALUE: broken line", "`1X`"] {
+        for needle in ["JEV_API_KEY is a secret", "SOME_TOKEN is a secret", "JEV_CHAINS may not be set by a project", "JEV_DELEGATE_BIN may not", "line 4 is not KEY=VALUE", "`1X`"] {
             assert!(all.contains(needle), "{needle} in {all}");
         }
+    }
+
+    #[test]
+    fn what_may_hide_local_only_mode_is_known_from_what_does_not_count() {
+        let hides = |text: &str| Applied { names: Vec::new(), problems: Layered::merge(&[(Source::User, text)]).problems }.may_hide_local_only();
+        for slip in ["KAEL_LOCAL_ONLY: on", "local-only on", "kael_local_only=1"] {
+            assert!(hides(slip), "{slip}");
+        }
+        assert!(!hides("sk-pasted\nKAEL_PROVIDERS=off\nKAEL_LOCAL_ONLY=0"));
+        let told = |why: &str| Applied { names: Vec::new(), problems: vec![why.into()] }.may_hide_local_only();
+        assert!(told("could not read /c/config.env: stream did not contain valid UTF-8") && told("no profile named work"));
     }
 
     #[test]

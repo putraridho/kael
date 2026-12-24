@@ -321,6 +321,49 @@ fn basics_steps(editor: &mut Editor, world: &World) -> Result<()> {
     Ok(())
 }
 
+/// An editor with the settings files of a world where `config.env` says `config`.
+fn with_config(binary: &Path, url: &str, name: &str, config: &[u8], steps: impl FnOnce(&mut Editor, &World) -> Result<()>) -> Result<()> {
+    let world = World::new(url, name)?;
+    let folder = PathBuf::from(world.env().get("HOME").context("no HOME")?).join(".config/kael");
+    std::fs::create_dir_all(folder.join("profiles"))?;
+    std::fs::write(folder.join("config.env"), config)?;
+    std::fs::write(folder.join("profiles/private.env"), "KAEL_LOCAL_ONLY=1\n")?;
+    let mut editor = Editor::start(binary, &world)?;
+    let result = editor.request("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}})).and_then(|_| steps(&mut editor, &world));
+    editor.finish();
+    result
+}
+
+/// What the person set in `config.env` counts in an editor too: with local-only mode on, neither
+/// Jev nor a CLI gets a prompt. A part of the file that doesn't count is said once.
+fn local_only_steps(editor: &mut Editor, world: &World) -> Result<()> {
+    let session = new_session(editor, &world.repo())?;
+    for first in [true, false] {
+        let turn = editor.prompt(&session, "explain this file", None)?;
+        let text = said(&turn.updates);
+        ensure!(text.contains("local-only mode is on"), "{text}");
+        ensure!(text.contains("doesn't count: config.env: line 2 is not KEY=VALUE") == first, "said once: {text}");
+        ensure!(thoughts(&turn.updates).contains("[jev] not asked"), "{}", thoughts(&turn.updates));
+        ensure!(world.pid_file("prompt.txt").is_empty(), "a CLI got the prompt: {}", world.pid_file("prompt.txt"));
+    }
+    ensure!(editor.close()? == Some(0), "kael-acp did not exit 0");
+    Ok(())
+}
+
+/// A `config.env` that can't be read may say local-only: the first message stays here, and only
+/// the person sending it again lets it go.
+fn unread_steps(editor: &mut Editor, world: &World) -> Result<()> {
+    let session = new_session(editor, &world.repo())?;
+    let turn = editor.prompt(&session, "explain this file", None)?;
+    let text = said(&turn.updates);
+    ensure!(text.contains("could not read") && text.contains("nothing was sent"), "{text}");
+    ensure!(turn.reply["result"]["stopReason"] == "end_turn", "{}", turn.reply);
+    ensure!(world.pid_file("prompt.txt").is_empty(), "a CLI got the prompt: {}", world.pid_file("prompt.txt"));
+    let turn = editor.prompt(&session, "explain this file", None)?;
+    ensure!(said(&turn.updates).contains(fakes::ANSWER), "{}", said(&turn.updates));
+    Ok(())
+}
+
 pub fn main(_args: &[String]) -> Result<i32> {
     let binary = crate::util::root().join("target").join("debug").join("kael-acp");
     if !binary.exists() {
@@ -329,6 +372,8 @@ pub fn main(_args: &[String]) -> Result<i32> {
     let jev = fakes::start_jev().map_err(|e| anyhow::anyhow!("{e}"))?;
     basics(&binary, &jev.url())?;
     acceptance(&binary, &jev.url())?;
+    with_config(&binary, &jev.url(), "acp-files", b"KAEL_PROFILE=private\nnot a setting\n", local_only_steps)?;
+    with_config(&binary, &jev.url(), "acp-unread", b"\xff\xfeK\0", unread_steps)?;
     println!("acp-test ok");
     Ok(0)
 }

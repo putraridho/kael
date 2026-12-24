@@ -24,9 +24,10 @@ for the next session.
   project's `.kael/config.env` (only `KAEL_BELL`, `DOWNGRADE_AFTER` and `CODE_STRONG_THRESHOLD`).
   These win over `~/.kael.env`, and the shell wins over them. Keys never go in them.
   `config.env` may name the profile too, with a `KAEL_PROFILE=<name>` line.
-  `/config` shows the effective settings and the file each one came from. Turnout reads these
-  files when it starts, so restart it after a change; opened from a menu, it does not see what
-  your shell exports, so what must hold there belongs in `config.env`.
+  `/config` shows the effective settings and the file each one came from. Turnout and `kael-acp`
+  (Kael in an editor) read these files when they start, so restart them after a change. For
+  `kael-acp` the project is the folder the editor starts it in. Opened from a menu, they may not
+  see what your shell exports, so what must hold there belongs in `config.env`.
 - **Older folders**: on Linux and macOS, the first start moves `~/.config/jev-code` to
   `~/.config/kael` and `~/.local/state/jev-router` to `~/.local/state/kael`, leaving a link at
   each old name so older versions still find them. On Windows they stay where they are. A

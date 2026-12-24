@@ -176,6 +176,18 @@ impl AcpUi {
         Some(format!("{provider} sends the editor no approval questions: in {} mode its {what} run inside its own sandbox without asking you", self.mode.name()))
     }
 
+    /// What of the person's settings files doesn't count: a limit they set may be in it.
+    pub fn settings_problems(&mut self, problems: &[String]) {
+        for why in problems {
+            self.say(&format!("part of Kael's settings doesn't count: {why}"));
+        }
+    }
+
+    /// The message wasn't sent, as local-only mode may be in what doesn't count.
+    pub fn kept_here(&mut self) {
+        self.say("nothing was sent, as local-only mode may be set in that part. Fix it and restart Kael in your editor, or send the message again to go on without it");
+    }
+
     /// The editor set auto mode: say once per turn that nobody is asked.
     pub fn auto_mode(&mut self) {
         self.say("auto mode: tool requests run without asking anyone; switch to Ask to approve them yourself");
