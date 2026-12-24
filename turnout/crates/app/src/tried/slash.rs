@@ -68,6 +68,11 @@ fn is<R>(w: &Tried, of: impl FnOnce(&Workspace) -> R) -> Result<R> {
     w.look(|w, _, _| of(w))
 }
 
+/// The theme picked. What shows is one for all windows, so for all the tests that run now.
+fn theme(w: &Tried) -> Result<Theme> {
+    w.look(|_, _, cx| Workspace::t(cx).theme)
+}
+
 /// The middle of the Send button.
 fn send(w: &Tried) -> Result<gpui::Point<gpui::Pixels>> {
     let frame = is(w, |w| w.slash.message_box.get())?;
@@ -78,7 +83,7 @@ fn send(w: &Tried) -> Result<gpui::Point<gpui::Pixels>> {
 fn words_a_command_does_not_take_run_nothing_and_stay() -> Result<()> {
     let (w, engine) = ready()?;
     let shown = is(&w, |w| (w.sessions_shown(), w.details_shown()))?;
-    let light = is(&w, |_| crate::theme::light())?;
+    let was = theme(&w)?;
     for line in [
         "/undo the last line only", "/pr 123 is broken, why?", "/pull origin main", "/summarize the readme",
         "/branch off", "/copy that", "/archive this", "/sessions parser", "/details please", "/diff a.txt",
@@ -93,7 +98,7 @@ fn words_a_command_does_not_take_run_nothing_and_stay() -> Result<()> {
     assert!(sent(&w, engine).is_empty());
     assert!(!is(&w, |w| w.session.busy())?);
     assert_eq!(is(&w, |w| (w.sessions_shown(), w.details_shown()))?, shown);
-    assert_eq!(is(&w, |_| crate::theme::light())?, light);
+    assert_eq!(theme(&w)?, was);
     assert_eq!(is(&w, |w| (w.session.mode, w.session.effort, w.centre))?, (Mode::Ask, Effort::Default, Centre::Conversation));
     assert_eq!((w.on_screen()?.as_str(), w.saved.archived("Port the gateway")), ("Port the gateway", Some(false)));
     Ok(())
@@ -113,6 +118,15 @@ fn more_lines_after_a_command_are_words_too() -> Result<()> {
     w.keys("up")?;
     w.types("x");
     assert_eq!(w.typed()?, "/copy\nx\nand explain it");
+    // Also through those of one that takes them.
+    w.look(|w, _, _| w.diffs = None)?;
+    w.keys("ctrl-a backspace")?;
+    w.types("/commit one");
+    w.keys("shift-enter")?;
+    w.types("two");
+    w.keys("up")?;
+    w.types("x");
+    assert_eq!(w.typed()?.lines().next(), Some("/coxmmit one"));
     Ok(())
 }
 
@@ -139,7 +153,6 @@ fn a_command_is_set_by_the_words_after_it() -> Result<()> {
         assert_eq!(kept(&w, engine).map(|s| s.orchestrate), Some(on), "{line}");
     }
 
-    let theme = |w: &Tried| w.look(|_, _, cx| Workspace::t(cx).theme);
     for (line, to) in [("/theme dark", Theme::Dark), ("/theme dark", Theme::Dark), ("/theme light", Theme::Light), ("/theme system", Theme::System)] {
         enters(&w, line)?;
         assert_eq!(theme(&w)?, to, "{line}");
@@ -197,6 +210,7 @@ fn what_is_said_about_a_commit_or_a_summary_goes_with_it() -> Result<()> {
     w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
     enters(&w, "/compact keep the API")?;
     assert!(told(&w, engine, |c| matches!(c, Command::Compact { focus: Some(focus) } if focus == "keep the API")));
+    assert!(is(&w, |w| w.session.turns.last().is_some_and(|t| t.sums_up))?, "it is no message to fork from");
     w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
     w.look(|w, _, cx| w.composer.update(cx, |a, cx| a.set_text(&format!("/compact {}", "word ".repeat(900)), cx)))?;
     assert_eq!(why(&w)?, "That is more than /compact can pass on. Shorten it.");
@@ -215,14 +229,12 @@ fn a_new_chat_starts_with_the_words_not_sent() -> Result<()> {
     w.click(w.row("Port the gateway")?);
     assert_eq!((w.typed()?.as_str(), is(&w, |w| w.attachments.len())?), ("", 0));
     // Over a draft that waits in the empty chat, with a file it has already.
-    enters(&w, "/new again")?;
-    w.keys("ctrl-a backspace")?;
-    w.types("a draft");
-    w.look(|w, _, _| w.attachments = vec!["/w/a.png".into()])?;
-    w.look(|w, window, cx| {
-        let words = turnout_core::domain::palette::Arg::Text("first".into());
-        w.run_command(turnout_core::domain::palette::Action::New, words, window, cx);
-    })?;
+    enters(&w, "/new a draft")?;
+    let attach = |w: &Tried| w.look(|w, _, _| w.attachments = vec!["/w/a.png".into()]);
+    attach(&w)?;
+    w.click(w.row("Port the gateway")?);
+    attach(&w)?;
+    enters(&w, "/new first")?;
     assert_eq!((w.typed()?.as_str(), is(&w, |w| w.attachments.len())?), ("first\n\na draft", 1));
     w.keys("ctrl-a backspace")?;
     w.click(w.row("Port the gateway")?);
@@ -261,6 +273,9 @@ fn stop_is_no_answer_to_a_card() -> Result<()> {
     assert!(told(&w, engine, |c| matches!(c, Command::Stop)));
     assert!(!told(&w, engine, |c| matches!(c, Command::Approve { .. })));
     assert_eq!(w.typed()?, "not that one");
+    w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Stopped)));
+    w.keys("ctrl-a backspace up")?;
+    assert_eq!(w.typed()?, "/stop, not that one", "Up brings it back");
     Ok(())
 }
 
@@ -403,7 +418,7 @@ fn a_click_elsewhere_makes_no_message_of_a_command() -> Result<()> {
     w.keys("enter")?;
     assert_eq!((w.typed()?.as_str(), notice(&w)?.as_str()), ("", "Copied the last answer."));
     // What doesn't run has the menu back, to be seen.
-    for line in ["/co", "/und", "/undo it all", "/xyzzy"] {
+    for line in ["/co", "/cop", "/und", "/undo it all", "/xyzzy"] {
         w.keys("ctrl-a backspace")?;
         w.types(line);
         away(&w)?;
@@ -526,5 +541,53 @@ fn unpin_never_pins() -> Result<()> {
     enters(&w, "/unpin")?;
     w.pass(100);
     assert!(!pinned(&w)?);
+    Ok(())
+}
+
+#[test]
+fn a_line_brought_back_is_read_anew_though_it_reads_the_same() -> Result<()> {
+    let (w, engine) = ready()?;
+    enters(&w, "/copy")?;
+    w.types("/copy");
+    w.keys("escape up")?;
+    assert_eq!((w.typed()?.as_str(), slash(&w)?), ("/copy", Some(vec!["copy"])));
+    w.keys("enter")?;
+    assert!(sent(&w, engine).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_careful_command_left_alone_is_not_lit() -> Result<()> {
+    let (w, _) = ready()?;
+    w.look(|w, _, _| w.session.undoable = true)?;
+    // "/unpin" starts so too, but there is nothing to unpin.
+    enters(&w, "/un")?;
+    assert_eq!((w.typed()?.as_str(), slash(&w)?), ("/un", Some(vec!["undo"])));
+    Ok(())
+}
+
+#[test]
+fn the_row_enter_runs_is_in_sight() -> Result<()> {
+    let (w, _) = ready()?;
+    let down = |w: &Tried| is(w, |w| -f32::from(w.slash.scroll.offset().y));
+    w.types("/th");
+    w.settle();
+    assert!(down(&w)? > 0.0, "/theme is far down among the labels with a \"th\"");
+    w.keys("backspace backspace")?;
+    w.settle();
+    assert!(down(&w)? < 10.0, "and with none lit it starts at the top");
+    Ok(())
+}
+
+#[test]
+fn a_number_waits_for_the_first_messages_of_a_long_chat() -> Result<()> {
+    let (w, _) = ready()?;
+    w.look(|w, _, _| {
+        let held = w.session.turns.iter().cloned().collect();
+        w.session.turns = turnout_core::domain::turns::Turns::newest(5, held);
+    })?;
+    enters(&w, "/fork 1")?;
+    assert_eq!(w.typed()?, "/fork 1");
+    assert!(why(&w)?.contains("still coming in"), "{}", why(&w)?);
     Ok(())
 }

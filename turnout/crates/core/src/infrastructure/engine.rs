@@ -409,11 +409,14 @@ impl Host {
                     text,
                     attachments,
                     steer,
-                } => self.send(guard, text, None, attachments, steer, cancel),
+                } => {
+                    let folder = guard.as_ref().map(|eng| eng.dir()).unwrap_or(Path::new(""));
+                    let ask = Ask::written(text, attachments, folder);
+                    self.send(guard, ask, steer, cancel);
+                }
                 Command::Canned { ask, words, steer } => {
-                    let prompt = canned(guard.as_ref(), ask, words.as_deref());
-                    let label = ask.shown(words.as_deref());
-                    self.send(guard, label, Some(prompt), Vec::new(), steer, cancel);
+                    let ask = Ask::canned(ask, words.as_deref(), guard.as_ref());
+                    self.send(guard, ask, steer, cancel);
                 }
                 Command::Compact { focus } => self.compact(guard, focus, cancel),
                 Command::Shell { command } => self.shell(guard, command, cancel),
@@ -734,12 +737,11 @@ impl Host {
     fn send(
         &self,
         mut guard: OwnedMutexGuard<Option<engine::Engine>>,
-        text: String,
-        prompt: Option<String>,
-        attachments: Vec<String>,
+        ask: Ask,
         steer: Steer,
         cancel: engine::Cancel,
     ) {
+        let Ask { shown: text, prompt, attachments } = ask;
         let host = self.clone();
         let updates = self.updates.clone();
         let waits = self.waits.clone();
@@ -808,7 +810,6 @@ impl Host {
                 .filter(|p| is_image(p))
                 .collect();
             eng.attach_images(images);
-            let prompt = prompt.unwrap_or_else(|| written(&text, &attachments, eng.dir()));
             let prompt = match lock(&carry).take() {
                 Some(note) => format!("{note}{CARRIED}{prompt}"),
                 None => prompt,
@@ -1381,9 +1382,26 @@ fn is_image(path: &Path) -> bool {
     })
 }
 
-/// The prompt for a message the person wrote, with the files it came with.
-fn written(text: &str, attachments: &[String], folder: &Path) -> String {
-    with_files(&plainly(text, folder), attachments)
+/// What a turn asks the AI.
+struct Ask {
+    /// The person's message, as the chat shows it.
+    shown: String,
+    /// What the model reads.
+    prompt: String,
+    attachments: Vec<String>,
+}
+
+impl Ask {
+    /// What the person wrote in the chat of `folder`, with the files it came with.
+    fn written(text: String, attachments: Vec<String>, folder: &Path) -> Self {
+        let prompt = with_files(&plainly(&text, folder), &attachments);
+        Self { shown: text, prompt, attachments }
+    }
+
+    /// A commit or a pull request in the folder `eng` has open.
+    fn canned(ask: Canned, words: Option<&str>, eng: Option<&engine::Engine>) -> Self {
+        Self { shown: ask.shown(words), prompt: canned(eng, ask, words), attachments: Vec::new() }
+    }
 }
 
 /// The prompt with the attached files that aren't images named, so the model reads them.
@@ -2443,9 +2461,10 @@ mod tests {
 
     #[test]
     fn a_commit_is_asked_for_with_the_persons_words() {
-        let prompt = canned(None, Canned::Commit, Some("only a.txt, not the rest"));
-        assert!(prompt.contains("only a.txt, not the rest"), "{prompt}");
-        assert_eq!(shown_prompt(prompt), Canned::Commit.shown(Some("only a.txt, not the rest")));
+        let ask = Ask::canned(Canned::Commit, Some("only a.txt, not the rest"), None);
+        assert_eq!(ask.shown, "Commit the changes: only a.txt, not the rest");
+        assert!(ask.prompt.contains("only a.txt, not the rest"), "{}", ask.prompt);
+        assert_eq!(shown_prompt(ask.prompt), ask.shown);
         for words in ["one\n\n---\n\ntwo", "The person says about the change: x.", "only a.txt...", "é"] {
             let prompt = canned(None, Canned::Commit, Some(words));
             let shown = Canned::Commit.shown(Some(words));
@@ -2465,7 +2484,8 @@ mod tests {
             "",
         ] {
             assert_eq!(shown_prompt(words.to_owned()), words);
-            assert_eq!(shown_prompt(written(words, &[], Path::new("/"))), words, "as it went out");
+            let ask = Ask::written(words.to_owned(), Vec::new(), Path::new("/"));
+            assert_eq!((shown_prompt(ask.prompt).as_str(), ask.shown.as_str()), (words, words), "as it went out");
         }
         assert_eq!(common_start("abcd", "abxy"), "ab");
         assert_eq!(common_end("xé.", "yé."), "é.");
@@ -2766,8 +2786,9 @@ mod tests {
         assert_eq!(prompt, "look\n\nAttached files:\n- /a/notes.md");
         assert_eq!(with_files("look", &[]), "look");
         // Claude would clear the chat it keeps, and answer nothing.
-        assert_eq!(written("/clear", &[], Path::new("/")), " /clear");
-        assert!(written("/clear", &["/a/notes.md".into()], Path::new("/")).starts_with(" /clear\n"));
+        let prompt = |files| Ask::written("/clear".into(), files, Path::new("/")).prompt;
+        assert_eq!(prompt(Vec::new()), " /clear");
+        assert!(prompt(vec!["/a/notes.md".into()]).starts_with(" /clear\n"));
     }
 
     #[test]
