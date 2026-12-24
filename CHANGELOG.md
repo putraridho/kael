@@ -23,6 +23,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **Kael no longer makes Codex trust a folder for good.** A turn that could edit did that before. The trust now ends with the turn.
 - **A repo can't pass its settings off as yours.** `.claude/settings.local.json` counts as your own file unless the repo has it committed. Kael missed some ways of committing it, and hooks in it could then run without your yes. The clearest case was working in a folder below the repo's root.
 - **`/mcp add` reaches Claude.** A server without keys was saved to `.mcp.json`, but Kael started Claude without that file until you ran `/hooks trust`. Adding one is now enough.
+- **Paste a README's MCP setup into `/mcp add`.** Its JSON or TOML, or a `claude mcp add` line, fills the form in. Before, it was saved as one long command that never ran.
+- **`/mcp add` keeps keys out of git.** A header, a key in front of the command, or anything in it that looks like a key now goes to Claude's own config, like the form's ENV field. Before, it went to `.mcp.json`. A variable's name, like `${API_KEY}`, still goes there, as it is no key.
+- **`/mcp remove` works when Claude has a server twice.** The one for this project goes first, and Kael says if one for all your projects is left. `/mcp remove <server> all` removes both.
+- **`/mcp` no longer shows a server as failed when Claude didn't check it.** It says "not checked".
 
 ## 1.70.0
 

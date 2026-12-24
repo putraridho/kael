@@ -37,7 +37,13 @@ fn simple_commands() {
     assert!(matches!(parse("/mcp login a b"), Command::Invalid(_)));
     assert!(matches!(parse("/mcp nope"), Command::Invalid(_)));
     assert_eq!(parse("/mcp add"), Command::Mcp(McpCmd::Add(None)));
-    assert_eq!(parse("/mcp add linear npx -y @linear/mcp-server"), Command::Mcp(McpCmd::Add(Some(("linear".into(), "npx -y @linear/mcp-server".into())))));
+    assert_eq!(parse("/mcp add linear npx -y @linear/mcp-server"), Command::Mcp(McpCmd::Add(Some("linear npx -y @linear/mcp-server".into()))));
+    assert_eq!(parse("/mcp add {\"a\":1}"), Command::Mcp(McpCmd::Add(Some("{\"a\":1}".into()))));
+    assert_eq!(without_a_servers_key("/mcp add x npx srv --api-key abc"), Some("/mcp add"));
+    assert_eq!(without_a_servers_key("/MCP  add x npx srv redis://:pw@host"), Some("/mcp add"));
+    assert_eq!(without_a_servers_key("/mcp add x KEY='abc"), Some("/mcp add"), "nor one that cannot be read");
+    assert_eq!((without_a_servers_key("/mcp add x npx srv"), without_a_servers_key("/mcp add"), without_a_servers_key("KEY=abc")), (None, None, None));
+    assert_eq!(parse("/mcp add https://x.example/mcp"), Command::Mcp(McpCmd::Add(Some("https://x.example/mcp".into()))));
     assert!(matches!(parse("/mcp add linear"), Command::Invalid(_)));
     assert_eq!(parse("/mcp remove linear"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: None }));
     assert_eq!(parse("/mcp rm linear codex"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some("codex".into()) }));
