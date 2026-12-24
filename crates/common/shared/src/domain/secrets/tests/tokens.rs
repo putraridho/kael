@@ -91,7 +91,6 @@ fn a_name_in_a_path_that_starts_like_a_token_stays() {
     ] {
         assert!(redact(text).is_clean(), "{}", redact(text).text);
     }
-    // Made up, and put together here: a scanner for real keys would stop at them whole.
     let deepseek = format!("sk-{}", "0123456789abcdef".repeat(2));
     let hugging_face = format!("/w/hf_{}", "AbCdEfGhIjKlMnOpQ".repeat(2));
     for text in [format!("+{deepseek}"), format!("https://x/v1/{deepseek}/models"), format!("a/sk_live_{}", "51HabcDEF234567890abcd"), hugging_face] {

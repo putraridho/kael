@@ -27,12 +27,12 @@ fn pass_name(name: &str) -> bool {
     (name.ends_with("_PASS") || name.ends_with("_PWD")) && !name.contains(|c: char| c.is_ascii_lowercase())
 }
 
-/// `/home/me`, and not a password that only starts with a slash.
+/// `HOST_PWD=/home/me`, and not a password that only starts with a slash.
 fn folder(value: &str) -> bool {
     value.strip_prefix('/').is_some_and(|rest| rest.contains('/'))
 }
 
-/// `0x0B96`.
+/// A constant of a graphics card: `STENCIL_PASS_DEPTH_PASS: 0x0B96`.
 fn hex_number(value: &str) -> bool {
     value.strip_prefix("0x").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_hexdigit()))
 }
@@ -78,7 +78,6 @@ pub(super) fn named_secrets(text: &str, urls: &[Finding]) -> Vec<Finding> {
         let value = &text[v..end];
         let counter = lower.contains("token") && ["tokens", "count", "limit", "used", "total", "max", "budget", "len", "length"].iter().any(|w| lower.ends_with(w));
         let long_enough = value.len() >= MIN_SECRET_VALUE || value.len() >= SHORT_SECRET_VALUE && value.chars().any(|c| c.is_ascii_digit());
-        // A folder (`HOST_PWD`) or a constant of a graphics card (`STENCIL_..._PASS`).
         let folder_or_number = pass_name(name) && (folder(value) || hex_number(value));
         if long_enough && !folder_or_number && looks_like_a_literal(value) && !(counter && value.chars().all(|c| c.is_ascii_digit())) {
             out.push(Finding { kind: SecretKind::NamedSecret, range: v..end });

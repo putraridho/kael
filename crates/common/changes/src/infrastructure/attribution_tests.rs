@@ -131,7 +131,6 @@ fn what_a_command_changed_in_a_turn_that_commits_is_listed_and_never_undone() {
     };
     assert_eq!(listed("Bash ./fix.sh && git commit -qam fix"), ["a.txt"]);
     assert_eq!(listed("Read a.txt"), Vec::<String>::new(), "someone else committed");
-    // Without a commit it is what the turn changed.
     let s = repo();
     let before = snapshot(s.path()).unwrap();
     s.write("a.txt", "one\nTWO\nthree\n");

@@ -225,7 +225,8 @@ mod tests {
 
     #[test]
     fn half_a_secret_in_a_title_goes_too() {
-        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        // A made-up token, put together here: a scanner for real ones would stop at it whole.
+        let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{0}.{0}", "AbCdEf123".repeat(4));
         let asked = format!("use {jwt}");
         let cut = title_from(&asked);
         assert!(redact(&cut).contains("eyJhbG"), "cut, it isn't known for one: {cut}");
