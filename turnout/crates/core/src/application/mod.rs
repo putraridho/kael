@@ -10,6 +10,7 @@ use crate::domain::session::{
 };
 use crate::domain::palette::find::Hit;
 use crate::domain::plan::{Plan, PlanChange};
+pub use crate::domain::transcript::Canned;
 use crate::domain::transcript::{Turn, TurnEvent};
 use crate::domain::turns::Older;
 
@@ -48,29 +49,6 @@ impl Steer {
             SteerPart::Reasoning => self.reasoning = other.reasoning,
             SteerPart::Check => self.check.clone_from(&other.check),
         }
-    }
-}
-
-/// Git work the agent does with jev-code's own `/commit` and `/pr` prompts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Canned {
-    Commit,
-    PullRequest,
-}
-
-impl Canned {
-    /// What the turn shows as the person's message.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Commit => "Commit the changes",
-            Self::PullRequest => "Open a pull request",
-        }
-    }
-
-    /// The same with what the person said about it.
-    #[must_use]
-    pub fn shown(self, words: Option<&str>) -> String {
-        words.map_or_else(|| self.label().to_owned(), |words| format!("{}: {words}", self.label()))
     }
 }
 

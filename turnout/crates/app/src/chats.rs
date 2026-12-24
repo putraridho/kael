@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Provider, Steer, SteerPart, Update};
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
+use turnout_core::domain::paths::in_full;
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::session::{Check, Mode, Session, Status};
-use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
+use turnout_core::domain::transcript::{Changed, Step, StepState, Turn, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::choices::Choices;
@@ -402,9 +404,40 @@ impl Workspace {
         out
     }
 
+    /// What commands of the last turn of chat `id` changed, without what another chat that worked
+    /// in the folder meanwhile says it edited. Commands of that one may have changed some of the
+    /// rest.
+    fn without_others(&self, id: ChatId, mut changed: Changed) -> Changed {
+        let behind = self.chats.behind.iter().map(|c| (c.id, &c.session));
+        let all = || behind.clone().chain([(self.chats.here, &self.session)]);
+        let ours = all().find(|(chat, _)| *chat == id).and_then(|(_, session)| session.turns.last());
+        let since = ours.map_or(0, |t| t.asked_ms);
+        let meanwhile = |t: &&Turn| t.running() || t.asked_ms.saturating_add(t.took_ms.unwrap_or(0)) >= since;
+        let here = Path::new(&changed.folder);
+        for (_, other) in all().filter(|(chat, _)| *chat != id) {
+            let there = Path::new(&other.folder);
+            if !(here.starts_with(there) || there.starts_with(here)) {
+                continue;
+            }
+            for turn in other.turns.iter().filter(meanwhile).filter(|t| !t.steps.is_empty()) {
+                changed.shared = true;
+                let edits = turn.steps.iter().filter_map(Step::changed);
+                let edits: HashSet<PathBuf> = edits.map(|e| in_full(&other.folder, &e.path)).collect();
+                changed.files.retain(|f| !edits.contains(&in_full(&changed.folder, &f.path)));
+            }
+        }
+        changed
+    }
+
     /// Takes in what chat `id`'s engine said, wherever the chat is. The window is drawn again
     /// for one behind only when its row in the list reads differently, not for each word.
     fn take_for(&mut self, id: ChatId, update: Update, cx: &mut Context<Self>) {
+        let update = match update {
+            Update::Turn(TurnEvent::Changed(changed)) => {
+                Update::Turn(TurnEvent::Changed(self.without_others(id, changed)))
+            }
+            update => update,
+        };
         // What is the same for all chats is taken in as it is, with the one on screen in place.
         let of_all = matches!(
             update,

@@ -740,7 +740,7 @@ impl Workspace {
         let files = turn.files();
         if !files.is_empty() && !running && !revealing {
             let mut chips = div().flex().flex_wrap().gap(t.len(6.0));
-            for (k, f) in files.iter().enumerate() {
+            for (k, f) in files.iter().take(chips_shown(files.len())).enumerate() {
                 let path = f.path.clone();
                 chips = chips.child(
                     file_chip(&f.path, f.added, f.removed, t)
@@ -753,6 +753,26 @@ impl Workspace {
                         ),
                 );
             }
+            let more = files.len() - chips_shown(files.len());
+            if more > 0 {
+                let and_more = if turn.changed_more > 0 { "and more".to_owned() } else { format!("and {more} more") };
+                chips = chips.child(
+                    div()
+                        .id(("more-files", index))
+                        .flex()
+                        .items_center()
+                        .h(t.control())
+                        .px(t.len(10.0))
+                        .rounded(Radius::CONTROL)
+                        .text_size(t.small())
+                        .text_color(Palette::text2())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Palette::hover()))
+                        .tooltip(crate::tooltip::text("Show all in Changes"))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)))
+                        .child(and_more),
+                );
+            }
             let shown = self.moving.borrow_mut().fold(Piece::Files(index), true, first);
             col = col.children(shown.map(|s| unfold(s, gap, chips)));
         }
@@ -760,7 +780,7 @@ impl Workspace {
         // How it ended, when that needs saying. Its files can be put back only while the
         // engine still keeps them (once, for a turn run in this window).
         let last = self.session.turns.last_number() == Some(index);
-        let undo = !files.is_empty() && self.session.undoable;
+        let undo = turn.can_put_back() && self.session.undoable;
         match &turn.end {
             Some(TurnEnd::Failed(why)) => {
                 col = col.child(
@@ -1799,6 +1819,13 @@ fn plain(why: &str) -> String {
     why.strip_prefix("[error] ").unwrap_or(why).to_owned()
 }
 
+/// How many of the `files` a turn changed are named under its answer: a formatter may change
+/// hundreds, and one that would be left alone out is named too.
+fn chips_shown(files: usize) -> usize {
+    const MOST: usize = 12;
+    if files <= MOST + 1 { files } else { MOST }
+}
+
 /// A file's chip: its icon, path and +/- counts; the whole path in a tooltip when cut.
 pub fn file_chip(path: &str, added: u32, removed: u32, t: Type) -> Div {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
@@ -2471,6 +2498,11 @@ fn image_card(label: &str, t: Type) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_turn_that_changed_many_files_names_the_first_ones() {
+        assert_eq!([0, 3, 13, 14, 200].map(super::chips_shown), [0, 3, 13, 12, 12]);
+    }
+
     #[test]
     fn a_failed_step_shows_its_last_lines_without_the_runner_headings() {
         let out = "Command exited with code 128.\n\nCommand output:\nfatal: Needed a single revision\n";

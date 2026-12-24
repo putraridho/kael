@@ -1,7 +1,7 @@
 use super::{Finding, SecretKind};
 
 /// Words in a variable name that say its value is a secret.
-const SECRET_NAME_WORDS: [&str; 10] = ["secret", "token", "password", "passwd", "api_key", "api-key", "apikey", "private_key", "access_key", "credentials"];
+const SECRET_NAME_WORDS: [&str; 11] = ["passphrase", "secret", "token", "password", "passwd", "api_key", "api-key", "apikey", "private_key", "access_key", "credentials"];
 /// A value shorter than this is a flag, a placeholder or a type name (`password: String`),
 /// not a credential.
 pub(super) const MIN_SECRET_VALUE: usize = 8;
@@ -21,6 +21,22 @@ fn key_name(name: &str) -> bool {
     env_style && (lower.ends_with("_key") || lower.ends_with("-key") || says_credential) || says_credential
 }
 
+/// `DB_PASS`, `MYSQL_PWD`, `config.DB_PASS`: only in capitals, for code has a `first_pass` too.
+fn pass_name(name: &str) -> bool {
+    let name = name.rsplit('.').next().unwrap_or(name);
+    (name.ends_with("_PASS") || name.ends_with("_PWD")) && !name.contains(|c: char| c.is_ascii_lowercase())
+}
+
+/// `HOST_PWD=/home/me`, and not a password that only starts with a slash.
+fn folder(value: &str) -> bool {
+    value.strip_prefix('/').is_some_and(|rest| rest.contains('/'))
+}
+
+/// A constant of a graphics card: `STENCIL_PASS_DEPTH_PASS: 0x0B96`.
+fn hex_number(value: &str) -> bool {
+    value.strip_prefix("0x").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// `NAME=value`, `NAME: value`, `"name": "value"` where NAME says it holds a secret.
 pub(super) fn named_secrets(text: &str, urls: &[Finding]) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -34,7 +50,7 @@ pub(super) fn named_secrets(text: &str, urls: &[Finding]) -> Vec<Finding> {
         }
         let name = name_before(&text[..i]);
         let lower = name.to_ascii_lowercase();
-        if name.is_empty() || !(key_name(name) || SECRET_NAME_WORDS.iter().any(|w| lower.contains(w))) {
+        if name.is_empty() || !(key_name(name) || pass_name(name) || SECRET_NAME_WORDS.iter().any(|w| lower.contains(w))) {
             continue;
         }
         let mut v = i + 1;
@@ -62,7 +78,8 @@ pub(super) fn named_secrets(text: &str, urls: &[Finding]) -> Vec<Finding> {
         let value = &text[v..end];
         let counter = lower.contains("token") && ["tokens", "count", "limit", "used", "total", "max", "budget", "len", "length"].iter().any(|w| lower.ends_with(w));
         let long_enough = value.len() >= MIN_SECRET_VALUE || value.len() >= SHORT_SECRET_VALUE && value.chars().any(|c| c.is_ascii_digit());
-        if long_enough && looks_like_a_literal(value) && !(counter && value.chars().all(|c| c.is_ascii_digit())) {
+        let folder_or_number = pass_name(name) && (folder(value) || hex_number(value));
+        if long_enough && !folder_or_number && looks_like_a_literal(value) && !(counter && value.chars().all(|c| c.is_ascii_digit())) {
             out.push(Finding { kind: SecretKind::NamedSecret, range: v..end });
         }
     }

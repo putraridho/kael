@@ -454,7 +454,7 @@ impl Workspace {
             pane = pane.child(self.fold(
                 "Files",
                 false,
-                format!("{} changed", files.len()),
+                format!("{} changed", crate::changes::number(files.len(), self.more_changed() > 0)),
                 list,
                 t,
                 cx,
@@ -479,7 +479,10 @@ impl Workspace {
                         Button::new("compact", "Compact")
                             .icon(Icon::Layers)
                             .kind(Kind::Secondary)
-                            .disabled_for(self.session.busy().then_some("Wait for the running turn to finish first."))
+                            .disabled_for(match self.session.busy() {
+                                true => Some("Wait for the running turn to finish first."),
+                                false => (!self.can_compact()).then_some("Nothing new to compact yet."),
+                            })
                             .tooltip("Summarizes the chat; your next message starts fresh from the summary")
                             .on_click(cx.listener(|this, _, _, cx| this.compact(None, cx)))
                             .render(t),

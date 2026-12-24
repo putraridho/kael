@@ -66,6 +66,18 @@ impl ChangeSummary {
         self.files.is_empty() && self.outside.is_empty()
     }
 
+    /// The files the turn may have changed, for a list and never for an undo. After a commit or a
+    /// switch of branches in it, what a command of the turn changed is among [`Self::outside`],
+    /// with the files that other conversations claimed at the end.
+    pub fn may_be_its(&self) -> &[FileChange] {
+        let others = &self.outside;
+        let own = others.files.len().saturating_sub(others.by_conversations);
+        match others.files.get(..own) {
+            Some(files) if others.moved.is_some() && others.uncertain => files,
+            _ => &self.files,
+        }
+    }
+
     /// Total lines (added, removed) over all files.
     pub fn totals(&self) -> (u32, u32) {
         self.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed))
@@ -113,5 +125,5 @@ pub(in crate) fn attribute(files: Vec<FileChange>, written: &HashSet<String>, op
         return (files, OutsideChanges { files: Vec::new(), moved: None, uncertain, by_conversations: 0 });
     }
     let (mine, outside): (Vec<FileChange>, Vec<FileChange>) = if opaque { (Vec::new(), files) } else { files.into_iter().partition(named) };
-    (mine, OutsideChanges { files: outside, moved, uncertain: false, by_conversations: 0 })
+    (mine, OutsideChanges { files: outside, moved, uncertain: opaque, by_conversations: 0 })
 }

@@ -1,6 +1,8 @@
 //! A session's conversation as Turnout shows it: each turn with what was sent, where it was
 //! routed and why, its tool steps, the answer as it streams and how it ended.
 
+use super::paths::in_full;
+
 /// Where the engine sent a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Route {
@@ -266,6 +268,8 @@ pub enum TurnEvent {
     Moved,
     /// A step changed a file.
     Edited(Edit),
+    /// Every file that differs from before the turn, also those a shell command changed.
+    Changed(Changed),
     /// Answer text, added as it streams.
     Text(String),
     /// How full the context is after the turn: tokens used and the window.
@@ -427,13 +431,57 @@ pub(crate) fn join_and(items: &[&str]) -> String {
     }
 }
 
+/// The files a turn changed, as the engine found them by looking before and after it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changed {
+    /// The chat's folder, which the paths of a turn's own edits may be relative to.
+    pub folder: String,
+    pub files: Vec<Edit>,
+    /// How many more there are than `files` has.
+    pub more: usize,
+    /// Another chat worked in the folder meanwhile, so some may be its.
+    pub shared: bool,
+}
+
+/// Git work the agent does with jev-code's own `/commit` and `/pr` prompts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Canned {
+    Commit,
+    PullRequest,
+}
+
+impl Canned {
+    /// What the turn shows as the person's message.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Commit => "Commit the changes",
+            Self::PullRequest => "Open a pull request",
+        }
+    }
+
+    /// The same with what the person said about it.
+    #[must_use]
+    pub fn shown(self, words: Option<&str>) -> String {
+        words.map_or_else(|| self.label().to_owned(), |words| format!("{}: {words}", self.label()))
+    }
+}
+
+/// What a turn ran in place of a message, with what the person said about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    /// `/compact`, and what to keep above all.
+    Compact(Option<String>),
+    /// `/commit` or `/pr`.
+    Git(Canned, Option<String>),
+}
+
 /// One turn: what the person sent and everything the engine did with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Turn {
     /// What the person typed.
     pub prompt: String,
-    /// Whether it only sums up the chat (`/compact`), which is no turn of it.
-    pub sums_up: bool,
+    /// The command it ran, when `prompt` only names one.
+    pub ran: Option<Ran>,
     /// Files sent with it, by name.
     pub attachments: Vec<String>,
     /// Where it ran.
@@ -454,6 +502,12 @@ pub struct Turn {
     pub heard_ms: u64,
     /// Tool steps, in order.
     pub steps: Vec<Step>,
+    /// The files it changed that no step says it edited (a shell command did), and how many more
+    /// there are than fit.
+    pub changed: Vec<Edit>,
+    pub changed_more: usize,
+    /// Whether some of them may be another chat's.
+    pub changed_shared: bool,
     /// The answer so far.
     pub answer: String,
     /// How it ended; `None` while it runs.
@@ -477,6 +531,9 @@ pub struct Turn {
     /// The context it filled when it ended and the window, when its provider said.
     pub context: Option<(u64, u64)>,
 }
+
+/// What a turn says when it may list files of another chat.
+const SHARED_FOLDER: &str = "Another chat worked in this folder at the same time, so some of the files that commands changed may be its.";
 
 /// How the message opens that Kael sends by itself once its helpers are done.
 const HELPERS_DONE: &str = "[workers] Every task";
@@ -543,6 +600,11 @@ impl Turn {
     /// Whether the turn is still running.
     pub fn running(&self) -> bool {
         self.end.is_none()
+    }
+
+    /// Whether it only sums up the chat (`/compact`), which is no turn of it.
+    pub fn sums_up(&self) -> bool {
+        matches!(self.ran, Some(Ran::Compact(_)))
     }
 
     /// What the running turn is doing, in one word, the same in the conversation header and the
@@ -633,6 +695,16 @@ impl Turn {
                 self.next_paragraph();
             }
             TurnEvent::Edited(edit) => self.record_edit(edit),
+            TurnEvent::Changed(Changed { folder, mut files, more, shared }) => {
+                let named = self.steps.iter().filter_map(Step::changed);
+                let named: Vec<_> = named.map(|e| in_full(&folder, &e.path)).collect();
+                files.retain(|f| !named.contains(&in_full(&folder, &f.path)));
+                self.changed_shared = shared && !files.is_empty();
+                if self.changed_shared {
+                    self.notes.push(SHARED_FOLDER.into());
+                }
+                (self.changed, self.changed_more) = (files, more);
+            }
             TurnEvent::Text(text) => {
                 self.thinking = false;
                 self.answer.push_str(&text);
@@ -735,7 +807,7 @@ impl Turn {
     /// The files this turn changed, each once, with its lines added and removed summed.
     pub fn files(&self) -> Vec<Edit> {
         let mut files: Vec<Edit> = Vec::new();
-        for edit in self.steps.iter().filter_map(Step::changed) {
+        for edit in self.steps.iter().filter_map(Step::changed).chain(&self.changed) {
             match files.iter_mut().find(|f| f.path == edit.path) {
                 Some(file) => {
                     file.added = file.added.saturating_add(edit.added);
@@ -745,6 +817,11 @@ impl Turn {
             }
         }
         files
+    }
+
+    /// Whether putting its files back leaves the work of other chats alone, as far as is known.
+    pub fn can_put_back(&self) -> bool {
+        !self.changed_shared && !self.files().is_empty() || self.steps.iter().any(|s| s.changed().is_some())
     }
 
     /// Whether the turn moved past a failed step: a later step finished. Its output then
@@ -1444,5 +1521,30 @@ mod tests {
         let s = &turn.switches[0];
         assert_eq!(s.at_ms, 38_000);
         assert_eq!(s.to.as_ref().map(|r| r.provider.as_str()), Some("DeepSeek"));
+    }
+
+    #[test]
+    fn a_turn_counts_the_files_that_no_step_named_once() {
+        let edit = |path: &str| Edit { path: path.into(), added: 1, removed: 0 };
+        let mut turn = Turn::new("go", vec![], 1);
+        for (path, ok) in [("src/a.rs", true), ("/w/b.rs", true), ("c.rs", false)] {
+            turn.apply(TurnEvent::StepStarted(format!("Edit {path}")), 2);
+            turn.apply(TurnEvent::Edited(edit(path)), 2);
+            turn.apply(TurnEvent::StepFinished { ok, output: String::new() }, 2);
+        }
+        let files = ["/w/src/a.rs", "/w/b.rs", "/w/c.rs", "/w/a.rs"].map(edit).to_vec();
+        turn.apply(TurnEvent::Changed(Changed { folder: "/w".into(), files, more: 4, shared: true }), 3);
+        let paths: Vec<String> = turn.files().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["src/a.rs", "/w/b.rs", "/w/c.rs", "/w/a.rs"], "an edit that failed names nothing");
+        assert_eq!((turn.changed_more, turn.changed_shared, turn.notes.len()), (4, true, 1));
+        assert!(turn.can_put_back(), "it has edits of its own");
+        turn.steps.clear();
+        assert!(!turn.can_put_back());
+        let none = Changed { folder: "/w".into(), files: vec![], more: 0, shared: true };
+        let mut alone = Turn::default();
+        alone.apply(TurnEvent::Changed(none), 4);
+        assert!(!alone.changed_shared && alone.notes.is_empty(), "nothing is listed");
+        turn.changed_shared = false;
+        assert!(turn.can_put_back());
     }
 }

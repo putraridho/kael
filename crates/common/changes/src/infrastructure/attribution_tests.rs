@@ -115,6 +115,30 @@ fn after_a_shell_command_every_change_is_kept_but_marked_uncertain() {
 }
 
 #[test]
+fn what_a_command_changed_in_a_turn_that_commits_is_listed_and_never_undone() {
+    let s = repo();
+    let before = snapshot(s.path()).unwrap();
+    s.write("a.txt", "one\nTWO\nthree\n");
+    s.write("theirs.txt", "of another conversation\n");
+    run_git(s.path(), &["commit", "-q", "-am", "the turn commits"]);
+    let after = snapshot(s.path()).unwrap();
+    let listed = |tool: &str| {
+        let mut activity = tools(&[tool]);
+        activity.others = vec![s.path().join("theirs.txt").display().to_string()];
+        let sum = summarize_turn(s.path(), &before, &after, &activity).unwrap();
+        assert!(sum.files.is_empty(), "undo would take back the commit");
+        sum.may_be_its().iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(listed("Bash ./fix.sh && git commit -qam fix"), ["a.txt"]);
+    assert_eq!(listed("Read a.txt"), Vec::<String>::new(), "someone else committed");
+    let s = repo();
+    let before = snapshot(s.path()).unwrap();
+    s.write("a.txt", "one\nTWO\nthree\n");
+    let sum = summarize_turn(s.path(), &before, &snapshot(s.path()).unwrap(), &tools(&["Bash ./fix.sh"])).unwrap();
+    assert_eq!(sum.may_be_its(), sum.files);
+}
+
+#[test]
 fn undo_refuses_when_the_branch_changed_after_the_turn() {
     let s = repo();
     let before = snapshot(s.path()).unwrap();

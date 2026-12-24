@@ -25,7 +25,7 @@ use turnout_core::domain::live::ChatId;
 use turnout_core::domain::palette::typed::stop_words;
 use turnout_core::domain::session::{Mode, Session, SessionRow, Status, Submitted};
 use turnout_core::domain::reveal::Reveal;
-use turnout_core::domain::transcript::TurnEvent;
+use turnout_core::domain::transcript::{shell_command, Ran, Turn, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::chats::{pump, Chats, StartEngine};
@@ -807,11 +807,13 @@ impl Workspace {
                 self.session.key = None;
                 self.session.context = None;
                 self.session.undoable = false;
+                // Another program that has the chat open is in the session before this one.
+                self.session.elsewhere = Default::default();
                 self.refresh_diffs(cx);
                 let noun = if turns == 1 { "turn" } else { "turns" };
-                self.notice = Some(format!(
-                    "Compacted {turns} {noun}. Your next message starts a fresh chat from this summary."
-                ));
+                // One that waited goes at once.
+                let next = if self.session.queue.is_empty() { " Your next message starts a fresh chat from this summary." } else { "" };
+                self.notice = Some(format!("Compacted {turns} {noun}.{next}"));
             }
             Update::Workers(w) => self.session.workers = w,
             Update::Plan(plan) => self.take_plan(plan),
@@ -1121,7 +1123,7 @@ impl Workspace {
     /// What starts a turn for `text`: a `!command` runs in a shell, anything else is sent to the
     /// AI.
     pub(crate) fn start_command(&self, text: String, attachments: Vec<String>) -> Command {
-        match turnout_core::domain::transcript::shell_command(&text) {
+        match shell_command(&text) {
             Some(command) => Command::Shell {
                 command: command.to_owned(),
             },
@@ -1179,6 +1181,7 @@ impl Workspace {
     ) {
         self.run_canned(
             &ask.shown(words.as_deref()),
+            Ran::Git(ask, words.clone()),
             Command::Canned {
                 ask,
                 words,
@@ -1191,29 +1194,35 @@ impl Workspace {
     /// Summarises the session so the next message starts fresh from the summary, which keeps
     /// what `focus` says above all.
     pub(crate) fn compact(&mut self, focus: Option<String>, cx: &mut Context<Self>) {
-        if self.session.turns.is_empty() {
-            self.notice = Some("Nothing to compact yet.".into());
+        if !self.can_compact() {
+            self.notice = Some("Nothing new to compact yet.".into());
             return;
         }
-        self.run_canned(&compacts(focus.as_deref()), Command::Compact { focus }, cx);
-        if let Some(turn) = self.session.turns.last_mut().filter(|t| t.running()) {
-            turn.sums_up = true;
-        }
+        let ran = Ran::Compact(focus.clone());
+        self.run_canned(&compacts(focus.as_deref()), ran, Command::Compact { focus }, cx);
     }
 
-    fn run_canned(&mut self, label: &str, command: Command, cx: &mut Context<Self>) {
+    /// Whether the chat has a turn that no summary has yet. A `!command` is none: what it printed
+    /// goes with the next message. Nor is a message that no model took.
+    pub(crate) fn can_compact(&self) -> bool {
+        let taken = |t: &Turn| t.route.is_some() || !t.answer.is_empty() || !t.steps.is_empty();
+        let to_sum_up = |t: &Turn| !t.sums_up() && shell_command(&t.prompt).is_none() && taken(t);
+        self.session.turns.iter().any(to_sum_up)
+    }
+
+    fn run_canned(&mut self, label: &str, ran: Ran, command: Command, cx: &mut Context<Self>) {
         if self.session.busy() {
             self.notice = Some("Wait for the running turn to finish first.".into());
             return;
         }
+        if let Some(there) = &self.session.elsewhere.turn {
+            self.notice = Some(format!("Wait for the turn that runs {} to finish first.", there.place.phrase()));
+            return;
+        }
         self.unarchive_sent(cx);
-        self.session
-            .turns
-            .push(turnout_core::domain::transcript::Turn::new(
-                label,
-                vec![],
-                now_ms(),
-            ));
+        let mut turn = Turn::new(label, vec![], now_ms());
+        turn.ran = Some(ran);
+        self.session.turns.push(turn);
         self.host.send(command);
         self.start_tick(cx);
         self.centre = Centre::Conversation;
@@ -1222,11 +1231,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Sends the last turn's message again.
+    /// Sends the last turn's message again, or runs its command again: the words that a commit
+    /// shows are not what the AI was asked.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
         let Some(last) = self.session.turns.last() else {
             return;
         };
+        match last.ran.clone() {
+            Some(Ran::Compact(focus)) => return self.compact(focus, cx),
+            Some(Ran::Git(ask, words)) => return self.ask_canned(ask, words, cx),
+            None => {}
+        }
         let (text, attachments) = (last.prompt.clone(), last.attachments.clone());
         if let Submitted::Started(text) = self.session.submit(&text, attachments.clone(), now_ms())
         {
@@ -2144,11 +2159,7 @@ impl Workspace {
                         .tab_index(0)
                         .focus_visible(crate::ui::focus_ring)
                         .child(Icon::Changes.view(t.icon(), Palette::text2()))
-                        .child(format!(
-                            "{} {}",
-                            files.len(),
-                            if files.len() == 1 { "file" } else { "files" }
-                        ))
+                        .child(self.how_many(files.len()))
                         .child(counts(added, removed, t))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.centre == Centre::Changes {
@@ -2386,6 +2397,24 @@ impl Workspace {
     }
 
     /// The files the session's turns edited, each once, with the edits' counts summed.
+    /// "3 files", or "200+ files" when commands changed more than a turn lists.
+    pub(crate) fn how_many(&self, files: usize) -> String {
+        crate::changes::how_many(files, self.more_changed() > 0)
+    }
+
+    /// How many files commands changed that are in no list, as far as git still shows any.
+    pub(crate) fn more_changed(&self) -> usize {
+        use turnout_core::infrastructure::diff::Diffs;
+        let changed: Option<HashSet<&str>> = match &self.diffs {
+            Some(Diffs::Files { changed, .. }) => Some(changed.iter().map(|f| f.path.as_str()).collect()),
+            _ => None,
+        };
+        let folder = &self.session.folder;
+        self.session.turns.more_changed(|path| {
+            changed.as_ref().is_none_or(|all| all.contains(turnout_core::domain::paths::relative(folder, path).as_str()))
+        })
+    }
+
     pub(crate) fn edited_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
         self.session.turns.edited()
     }

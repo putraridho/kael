@@ -28,7 +28,7 @@ struct Cut {
 
 /// Whether a turn is one that a model gets, and the store keeps.
 fn asks_ai(turn: &Turn) -> bool {
-    shell_command(&turn.prompt).is_none() && !turn.sums_up
+    shell_command(&turn.prompt).is_none() && !turn.sums_up()
 }
 
 /// The end of a copy whose last turn is `index`; `None` when it isn't known when the next was

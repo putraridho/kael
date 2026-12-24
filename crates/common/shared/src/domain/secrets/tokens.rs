@@ -27,6 +27,8 @@ pub(super) fn tokens(text: &str) -> Vec<Finding> {
             out.push(Finding { kind, range: begin..begin + len });
         } else if after_auth && token.len() >= MIN_SECRET_VALUE && looks_like_a_literal(token) {
             out.push(Finding { kind: SecretKind::BearerToken, range: from..to });
+        } else if let Some((kind, at, len)) = inside(token) {
+            out.push(Finding { kind, range: from + at..from + at + len });
         }
         *prev = Some((from, to));
     };
@@ -44,6 +46,38 @@ pub(super) fn tokens(text: &str) -> Vec<Finding> {
         flush(s, text.len(), &mut out, &mut previous_word);
     }
     out
+}
+
+/// A token with something else around it in one run of token characters, and where it is:
+/// `//ghp_...` of a URL, `/tmp/sk-ant-...`, `_sk-ant-..._` in Markdown, `+sk-ant-...` in a diff.
+fn inside(run: &str) -> Option<(SecretKind, usize, usize)> {
+    let mut at = 0;
+    for piece in run.split_inclusive(['/', '+', '=']) {
+        let bare = piece.trim_end_matches(['/', '+', '=']);
+        let token = bare.trim_start_matches(['_', '-']);
+        let begin = at + bare.len() - token.len();
+        at += piece.len();
+        let token = token.trim_end_matches(['_', '-', '.']);
+        if let Some((kind, len)) = token_kind(token).filter(|_| !may_be_a_name(token)) {
+            return Some((kind, begin, len));
+        }
+    }
+    None
+}
+
+/// Whether `token` may be the name of a file, a branch or a package, which start like some tokens
+/// do: `src/sk_live_payments_handler.rs`, `hf_Llama-3.1-8B-Instruct`. A token has a very
+/// long run with no mark in it, or a long one and digits; GitLab's, which is short, may have a
+/// mark, but has digits and capitals.
+fn may_be_a_name(token: &str) -> bool {
+    const LONG_RUN: usize = 16;
+    const VERY_LONG_RUN: usize = 30;
+    let words = ["sk-", "sk_", "rk_", "xai-", "glpat-", "hf_", "npm_", "ya29.", "gh", "github_pat_"];
+    let digit = token.contains(|c: char| c.is_ascii_digit());
+    let run = token.split(|c: char| !c.is_ascii_alphanumeric()).map(str::len).max().unwrap_or(0);
+    let mixed = token.starts_with("glpat-") && token.contains(|c: char| c.is_ascii_uppercase());
+    let random = run >= VERY_LONG_RUN || digit && (run >= LONG_RUN || mixed);
+    words.iter().any(|w| token.starts_with(w)) && !random
 }
 
 fn token_kind(t: &str) -> Option<(SecretKind, usize)> {

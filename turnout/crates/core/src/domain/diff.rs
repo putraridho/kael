@@ -22,6 +22,15 @@ pub struct DiffLine {
     pub text: String,
 }
 
+/// Why a file that changed has no lines to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unshown {
+    /// It isn't text.
+    Binary,
+    /// It is new and too large to read: its size in bytes.
+    Large(u64),
+}
+
 /// One file's diff.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FileDiff {
@@ -34,6 +43,7 @@ pub struct FileDiff {
     pub added: u32,
     pub removed: u32,
     pub lines: Vec<DiffLine>,
+    pub unshown: Option<Unshown>,
 }
 
 /// Most line pairs compared to count an edit's changed lines exactly; a bigger edit counts
@@ -89,43 +99,35 @@ fn longest_common<S: AsRef<str>>(a: &[S], b: &[S]) -> usize {
     row[b.len()]
 }
 
-/// Reads `git diff` output (one or more files) into files and lines.
+/// Reads `git diff` output (one or more files, no renames) into files and lines.
 pub fn parse_unified(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let (mut old, mut new) = (0u32, 0u32);
+    // The first "@@" of a file ends its headers. From there on "--- x" is a line "-- x" that was
+    // taken out, and "+++ x" one that came in: only the next file's "diff --git" is no line.
+    let mut in_lines = false;
     for line in text.lines() {
-        if line.starts_with("diff --git ") {
-            files.push(FileDiff::default());
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            files.push(FileDiff { path: same_name(names).unwrap_or_default(), ..FileDiff::default() });
+            in_lines = false;
             continue;
         }
         let Some(file) = files.last_mut() else {
             continue;
         };
-        if line.starts_with("new file mode") {
-            file.new_file = true;
-        } else if line.starts_with("deleted file mode") {
-            file.deleted = true;
-        } else if let Some(path) = line.strip_prefix("+++ ") {
-            if path != "/dev/null" {
-                file.path = strip_side(path);
-            }
-        } else if let Some(path) = line.strip_prefix("--- ") {
-            if path != "/dev/null" && file.path.is_empty() {
-                file.path = strip_side(path);
-            }
-            if path == "/dev/null" {
-                file.new_file = true;
-            }
-        } else if let Some(rest) = line.strip_prefix("@@ ") {
+        if let Some(rest) = line.strip_prefix("@@ ") {
             let (o, n, context) = hunk_header(rest);
             old = o;
             new = n;
+            in_lines = true;
             file.lines.push(DiffLine {
                 kind: LineKind::Hunk,
                 old: None,
                 new: None,
                 text: context,
             });
+        } else if !in_lines {
+            header(file, line);
         } else if let Some(text) = line.strip_prefix('+') {
             file.added += 1;
             file.lines.push(DiffLine {
@@ -144,21 +146,12 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
                 text: text.to_owned(),
             });
             old += 1;
-        } else if let Some(text) = line.strip_prefix(' ') {
+        } else if line.is_empty() || line.starts_with(' ') {
             file.lines.push(DiffLine {
                 kind: LineKind::Context,
                 old: Some(old),
                 new: Some(new),
-                text: text.to_owned(),
-            });
-            old += 1;
-            new += 1;
-        } else if line.is_empty() && !file.lines.is_empty() {
-            file.lines.push(DiffLine {
-                kind: LineKind::Context,
-                old: Some(old),
-                new: Some(new),
-                text: String::new(),
+                text: line.get(1..).unwrap_or_default().to_owned(),
             });
             old += 1;
             new += 1;
@@ -168,13 +161,81 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
     files
 }
 
+/// Takes in one line of what `git diff` says of a file ahead of its lines.
+fn header(file: &mut FileDiff, line: &str) {
+    if line.starts_with("new file mode") {
+        file.new_file = true;
+    } else if line.starts_with("deleted file mode") {
+        file.deleted = true;
+    } else if line.starts_with("Binary files ") {
+        file.unshown = Some(Unshown::Binary);
+    } else if let Some(path) = line.strip_prefix("+++ ") {
+        if path != "/dev/null" {
+            file.path = strip_side(path);
+        }
+    } else if let Some(path) = line.strip_prefix("--- ") {
+        if path == "/dev/null" {
+            file.new_file = true;
+        } else if file.path.is_empty() {
+            file.path = strip_side(path);
+        }
+    }
+}
+
+/// The one name in `a/src/x.rs b/src/x.rs`. A file with no lines (not text, empty, or changed in
+/// its mode only) is named nowhere else.
+fn same_name(names: &str) -> Option<String> {
+    let half = names.len().checked_sub(1)? / 2;
+    let (old, new) = (names.get(..half)?, names.get(half + 1..)?);
+    let (old, new) = (unquoted(old), unquoted(new));
+    let name = new.strip_prefix("b/")?;
+    (old.strip_prefix("a/")? == name).then(|| name.to_owned())
+}
+
 /// `b/src/x.rs` → `src/x.rs`.
 fn strip_side(path: &str) -> String {
-    let path = path.split('\t').next().unwrap_or(path);
+    let path = unquoted(path.split('\t').next().unwrap_or(path));
     path.strip_prefix("a/")
         .or_else(|| path.strip_prefix("b/"))
-        .unwrap_or(path)
+        .unwrap_or(&path)
         .to_owned()
+}
+
+/// A path as it is: git puts one with a quote, a backslash or a control character in it in
+/// quotes, those written as in C.
+fn unquoted(path: &str) -> String {
+    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
+        return path.to_owned();
+    };
+    let mut bytes = inner.bytes().peekable();
+    let mut out = Vec::with_capacity(inner.len());
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        match bytes.next() {
+            Some(b'n') => out.push(b'\n'),
+            Some(b'a') => out.push(7),
+            Some(b'b') => out.push(8),
+            Some(b'v') => out.push(11),
+            Some(b'f') => out.push(12),
+            Some(b't') => out.push(b'\t'),
+            Some(b'r') => out.push(b'\r'),
+            Some(digit @ b'0'..=b'7') => {
+                let mut code = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    if let Some(next) = bytes.next_if(|b| (b'0'..=b'7').contains(b)) {
+                        code = code * 8 + u32::from(next - b'0');
+                    }
+                }
+                out.push(u8::try_from(code).unwrap_or(b'?'));
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `-41,5 +41,8 @@ fn parse(…)` → (41, 41, "fn parse(…)").
@@ -279,6 +340,65 @@ new file mode 100644
         assert_eq!(empty.path, "tests/empty.rs");
         assert!(empty.new_file);
         assert_eq!(empty.added, 2);
+    }
+
+    #[test]
+    fn lines_that_look_like_headers_are_lines() {
+        let text = "diff --git a/q.sql b/q.sql
+--- a/q.sql
++++ b/q.sql
+@@ -1,4 +1,3 @@
+--- drop the old table
++++ a plus line
+ select 1;
+---
+-diff --git a/x b/x
+@@ -9 +8 @@
+--- /dev/null
+\\ No newline at end of file
++++ /dev/null
+diff --git a/b.txt b/b.txt
+--- a/b.txt
++++ b/b.txt
+@@ -1 +1 @@
+-one
++two
+";
+        let files = parse_unified(text);
+        let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.new_file, f.added, f.removed)).collect();
+        assert_eq!(seen, [("q.sql", false, 2, 4), ("b.txt", false, 1, 1)]);
+        let line = |i: usize| (files[0].lines[i].kind, files[0].lines[i].text.as_str());
+        assert_eq!(line(1), (LineKind::Removed, "-- drop the old table"));
+        assert_eq!(line(2), (LineKind::Added, "++ a plus line"));
+        assert_eq!(line(4), (LineKind::Removed, "--"));
+        assert_eq!(line(7), (LineKind::Removed, "-- /dev/null"));
+    }
+
+    #[test]
+    fn a_file_without_lines_is_still_named() {
+        let text = "diff --git a/my pic.bin b/my pic.bin
+index 1..2 100644
+Binary files a/my pic.bin and b/my pic.bin differ
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/empty b/empty
+new file mode 100644
+index 0000000..e69de29
+diff --git \"a/say \\\"hi\\\"\\303\\251\\a\" \"b/say \\\"hi\\\"\\303\\251\\a\"
+deleted file mode 100644
+";
+        let files = parse_unified(text);
+        let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.unshown, f.new_file, f.deleted)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("my pic.bin", Some(Unshown::Binary), false, false),
+                ("run.sh", None, false, false),
+                ("empty", None, true, false),
+                ("say \"hi\"é\u{7}", None, false, true),
+            ]
+        );
     }
 
     #[test]

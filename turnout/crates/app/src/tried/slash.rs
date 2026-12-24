@@ -5,7 +5,7 @@ use gpui::{point, px, Result};
 use turnout_core::application::{Canned, Command, Provider, Steer, Update};
 use turnout_core::domain::asks::Approval;
 use turnout_core::domain::session::{Effort, Mode, Pick};
-use turnout_core::domain::transcript::{TurnEnd, TurnEvent};
+use turnout_core::domain::transcript::{TurnEnd, TurnEvent, Ran};
 
 use super::commands::slash;
 use super::palette::some;
@@ -219,7 +219,7 @@ fn what_is_said_about_a_commit_or_a_summary_goes_with_it() -> Result<()> {
     w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
     enters(&w, "/compact keep the API")?;
     assert!(told(&w, engine, |c| matches!(c, Command::Compact { focus: Some(focus) } if focus == "keep the API")));
-    assert!(is(&w, |w| w.session.turns.last().is_some_and(|t| t.sums_up))?, "it is no message to fork from");
+    assert!(is(&w, |w| w.session.turns.last().is_some_and(|t| t.sums_up()))?, "it is no message to fork from");
     w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
     w.look(|w, _, cx| w.composer.update(cx, |a, cx| a.set_text(&format!("/compact {}", "word ".repeat(900)), cx)))?;
     assert_eq!(why(&w)?, "That is more than /compact can pass on. Shorten it.");
@@ -514,9 +514,9 @@ fn a_copy_ends_with_the_message_that_was_named() -> Result<()> {
         w.look(|w, _, _| w.session.turns.last_mut().map(|t| t.prompt = not_one.into()))?;
         assert!(is(&w, |w| w.message_to_fork(2))?.is_err(), "{not_one}");
     }
-    w.look(|w, _, _| w.session.turns.last_mut().map(|t| (t.prompt, t.sums_up) = ("Compact the chat".into(), true)))?;
+    w.look(|w, _, _| w.session.turns.last_mut().map(|t| (t.prompt, t.ran) = ("Compact the chat".into(), Some(Ran::Compact(None)))))?;
     assert!(is(&w, |w| w.message_to_fork(2))?.is_err());
-    w.look(|w, _, _| w.session.turns.last_mut().map(|t| (t.prompt, t.sums_up) = ("Compact the chat: why?".into(), false)))?;
+    w.look(|w, _, _| w.session.turns.last_mut().map(|t| (t.prompt, t.ran) = ("Compact the chat: why?".into(), None)))?;
     assert_eq!(is(&w, |w| w.message_to_fork(2))?, Ok(1), "asked by the person, it is one");
     Ok(())
 }

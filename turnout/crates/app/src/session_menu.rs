@@ -115,7 +115,7 @@ impl Workspace {
         let pct = self.session.context_percent();
         let mut row = MenuRow::new("session-compact", "Compact the chat")
             .lead(Icon::Layers.view(t.icon(), Palette::text2()))
-            .off(self.session.turns.is_empty() || self.session.busy());
+            .off(self.session.busy() || !self.can_compact());
         if let Some(p) = pct {
             row = row.hint(format!("{p}% full"));
         }
