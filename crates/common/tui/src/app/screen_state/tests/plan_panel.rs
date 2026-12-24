@@ -312,6 +312,21 @@ fn plan_auto_and_fly_and_stop_commands_control_auto_build() {
 }
 
 #[test]
+fn auto_build_stops_when_plan_mode_is_picked_meanwhile_and_stays_in_it() {
+    let mut a = with_plan(&["one", "two"]);
+    a.mode = Mode::Plan;
+    a.plan_panel.note_mode(Mode::Plan, Instant::now());
+    assert!(matches!(alt(&mut a, 'g').as_slice(), [Action::AutoBuildPlan(mode)] if *mode != Mode::Plan), "it starts in one that builds");
+    a.mode = Mode::Auto;
+    a.on_front(FrontMsg::TurnStarted);
+    a.mode = Mode::Plan;
+    a.on_front(FrontMsg::TurnEnded);
+    a.note_plan_auto_turn(true, true, false);
+    assert_eq!((a.advance_plan_auto(), a.mode, a.plan_auto), (None, Mode::Plan, false));
+    assert!(a.notice.as_ref().is_some_and(|(n, _)| n.contains("plan mode")), "{:?}", a.notice);
+}
+
+#[test]
 fn auto_build_continues_on_progress_and_stops_on_completion_or_failed_only() {
     let mut a = with_plan(&["one", "two"]);
     assert!(matches!(alt(&mut a, 'g').as_slice(), [Action::AutoBuildPlan(_)]));

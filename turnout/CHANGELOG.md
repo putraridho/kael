@@ -5,6 +5,9 @@ sign-ins and settings, so the terminal and the window work on the same things.
 
 ## Unreleased
 
+- **Full auto asks before it touches protected files.** Files that hold keys or run by themselves, such as `.ssh`, `.envrc`, `.npmrc`, `.mcp.json` and git hooks, now get a question in every mode. Everything else in Full auto still runs without one.
+- **An answer that a failure cut off is still there when you open the chat again.** It used to be gone, with only the reason left. Now you see what was written, and why it ended there.
+- **A project's MCP servers wait for your yes.** They are commands that run on your computer, so an AI no longer gets the ones a project brings along until you approve them. For now you do that in the terminal, with `/mcp approve`.
 - **No key says yes to something you can't see.** With Settings, Changes or a picture open over a question, Ctrl+Enter ran the command it asked about. Now nothing there answers it, and Settings and Changes say which chat waits for you, with a button that shows it.
 - **Local-only and profiles count in Turnout.** `KAEL_LOCAL_ONLY` in your shell, `config.env` and the profile it names were left to the terminal, so Turnout could send a message online that you had kept on your computer. Turnout now reads them when it starts, and tells you about a part that doesn't count. Opened from a menu it can't see your shell, so put it in `config.env`.
 - **More ways to write local-only count.** In `privacy.rules`, `local_only on` and `KAEL_LOCAL_ONLY=1` turn it on too, and `KAEL_LOCAL_ONLY="0" # at home` in `config.env` is off, as it says.

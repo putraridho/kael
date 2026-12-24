@@ -51,8 +51,11 @@ fn reason(why: &str) -> String {
     if why.starts_with("you turned it off") {
         return "turned off in the terminal".to_owned();
     }
-    if why.starts_with("paused by its circuit breaker") || why.starts_with("being tried") {
+    if why.starts_with("paused after repeated errors") || why.starts_with("being tried") {
         return "failed several times, so Kael waits a while before the next try".to_owned();
+    }
+    if why.starts_with("transient network error") {
+        return "couldn't be reached, so Kael waits a moment before the next try".to_owned();
     }
     if why.starts_with("below the ") {
         return "not ready to take a turn yet".to_owned();
@@ -464,6 +467,10 @@ mod tests {
             "the login failed"
         );
         assert_eq!(reason("below the entitled rung it needs"), "not ready to take a turn yet");
+        let paused = reason("paused after repeated errors (retrying in 9m)");
+        assert_eq!(paused, "failed several times, so Kael waits a while before the next try");
+        let unreached = reason("transient network error (retrying in 25s)");
+        assert_eq!(unreached, "couldn't be reached, so Kael waits a moment before the next try");
         assert_eq!(reason("not logged in (log in to Claude again, then /providers refresh)"), "not logged in (log in to Claude again)");
     }
 }

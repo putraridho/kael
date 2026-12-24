@@ -27,7 +27,7 @@ const CHOICES: [(Mode, &str, &str); 3] = [
     (
         Mode::Auto,
         "Full auto",
-        "Runs everything without asking. Shown in amber",
+        "Runs everything, asks only about protected files. Shown in amber",
     ),
 ];
 

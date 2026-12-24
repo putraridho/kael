@@ -1728,7 +1728,8 @@ pub(crate) fn shown_turns(saved: Vec<engine::SavedTurn>) -> Vec<Turn> {
 /// A turn the session saved, as the window shows it: each step named by its tool summary, as
 /// it was named while it ran, with what a failed step returned under it. A turn the person
 /// stopped reads as stopped, with the answer it had been writing gone (only the engine's note
-/// that it was stopped was kept). A turn that got no answer shows why, as the engine saved it.
+/// that it was stopped was kept). A turn that got no answer shows why, as the engine saved it,
+/// after what had been written until then.
 /// When and how long, and the tokens and context, are unknown for turns saved before the
 /// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
@@ -1748,11 +1749,12 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
             step.state = StepState::Stopped;
         }
     }
-    let reason = (!t.stopped && !t.ok)
-        .then(|| no_answer_reason(&t.reply))
+    let ended = (!t.stopped && !t.ok)
+        .then(|| no_answer(&t.reply))
         .flatten();
+    let reason = ended.map(|(_, why)| in_the_window(why));
     // A limit reads as it did when the turn hit it.
-    let limit = reason.as_ref().and_then(|_| limit_said(&t.reply));
+    let limit = ended.and_then(|(_, why)| limit_said(why));
     let end = if t.stopped {
         TurnEnd::Stopped
     } else if t.ok {
@@ -1760,17 +1762,17 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
     } else if limit.is_some() {
         TurnEnd::NoRoute(String::new())
     } else {
-        TurnEnd::Failed(reason.clone().unwrap_or_default())
+        TurnEnd::Failed(reason.unwrap_or_default())
     };
     let limit = limit.map(|back| Switch {
         model: t.model.clone(),
         back,
         ..limit_switch(provider_name(t.provider.as_str()), "hit its usage limit")
     });
-    let answer = if t.stopped || reason.is_some() {
-        String::new()
-    } else {
-        t.reply
+    let answer = match ended {
+        Some((written, _)) => written.to_owned(),
+        None if t.stopped => String::new(),
+        None => t.reply,
     };
     let tokens = t.shown.tokens;
     let window = tokens
@@ -1828,11 +1830,15 @@ fn saved_reasoning(thinking: &str) -> String {
     out.trim().to_owned()
 }
 
-/// Why a turn got no answer, from the note the engine saved in place of one
-/// (`(no answer: why)`), empty when it gave no reason; `None` when the reply is something else.
-fn no_answer_reason(reply: &str) -> Option<String> {
-    let why = reply.strip_prefix("(no answer: ")?.strip_suffix(')')?;
-    Some(in_the_window(why.trim()))
+/// A turn that got no whole answer, from what the engine saved in place of one: what had been
+/// written until then, and why it ended there, empty when it gave no reason. The engine saves
+/// `(no answer: why)`, on its own or on a line after what was written; `None` when the reply is
+/// something else.
+fn no_answer(reply: &str) -> Option<(&str, &str)> {
+    const NOTE: &str = "(no answer: ";
+    let at = reply.rfind(&format!("\n{NOTE}")).map_or(0, |line| line + 1);
+    let why = reply[at..].strip_prefix(NOTE)?.strip_suffix(')')?;
+    Some((reply[..at].trim_end(), why.trim()))
 }
 
 /// One saved step: `summary` names it, as [`TurnEvent::StepStarted`] did while it ran; `shown`
@@ -2912,6 +2918,25 @@ mod tests {
         assert_eq!(
             failed.answer, "",
             "nothing to say, so the card says nothing more"
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_that_had_begun_its_answer_reopens_with_both() {
+        let failed = |reply: &str| {
+            let turn = saved_turn(engine::SavedTurn { reply: reply.into(), ..saved(&[], vec![], false, false) });
+            let backs: Vec<_> = turn.switches.iter().map(|s| s.back.clone()).collect();
+            (turn.answer, turn.end, backs)
+        };
+        let begun = "I looked at the parser and\n\nits usage limit check";
+        assert_eq!(
+            failed(&format!("{begun}\n(no answer: Claude AI usage limit reached|1798095514)")),
+            (begun.to_owned(), Some(TurnEnd::NoRoute(String::new())), vec![Some("1798095514".to_owned())])
+        );
+        assert_eq!(
+            failed(&format!("{begun}\n(no answer: connection reset)")),
+            (begun.to_owned(), Some(TurnEnd::Failed("connection reset".into())), vec![]),
+            "a limit the answer is about is not why it ended"
         );
     }
 

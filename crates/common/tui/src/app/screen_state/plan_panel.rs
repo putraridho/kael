@@ -315,6 +315,13 @@ impl App {
             self.clear_plan_auto();
             return None;
         }
+        // The run started in a mode that builds, so the person picked this one since, here or in
+        // another window that has the conversation open.
+        if self.mode == Mode::Plan {
+            self.clear_plan_auto();
+            self.plan_notice("auto-build stopped: this conversation is in plan mode now");
+            return None;
+        }
         if self.plan_auto_turns >= PLAN_AUTO_MAX_TURNS {
             self.clear_plan_auto();
             self.plan_notice(&format!("auto-build stopped: reached {PLAN_AUTO_MAX_TURNS}-turn limit"));
@@ -340,9 +347,6 @@ impl App {
             }
         }
         self.plan_auto_turns += 1;
-        if self.mode == Mode::Plan {
-            self.mode = self.plan_panel.build_mode(self.mode);
-        }
         Some(kael_turn::domain::plan_notes::BUILD.to_string())
     }
 

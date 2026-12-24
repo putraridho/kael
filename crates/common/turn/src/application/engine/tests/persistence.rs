@@ -492,6 +492,26 @@ async fn a_mode_taken_over_from_another_program_is_not_saved_over_a_later_pick_t
     assert_eq!(left(), Some(Mode::Plan), "a pick here is saved");
 }
 
+#[tokio::test]
+async fn forking_leaves_the_conversation_in_the_mode_picked_last_in_another_program() {
+    let (repo, state) = (Repo::new("fork-mode-elsewhere", false), StateDir::new("fork-mode-elsewhere"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.engine = here.engine.with_mode(Mode::Auto).with_saved_mode();
+    here.turn("one", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    let mut there = persisting(&repo, &state, &[Claude]);
+    there.engine = there.engine.with_saved_mode();
+    there.engine.resume_from(&key).unwrap();
+    there.engine.set_mode(Mode::Ask);
+    let picked = here.engine.mode_left_elsewhere().unwrap();
+    here.engine.take_over_mode(picked);
+    there.engine.set_mode(Mode::Auto);
+    there.turn("two", want(TaskType::Feature)).await;
+    here.engine.fork(None, Some("copy")).unwrap();
+    assert_eq!(session_file::left_in(&key), Some(Mode::Auto));
+    assert_eq!(here.engine.persons_mode(), Mode::Ask, "the copy goes on as this one was");
+}
+
 /// Shift+Tab while a `!command` runs: a copy hears it, and the engine once that has ended.
 #[tokio::test]
 async fn a_mode_a_copy_saved_leaves_the_engine_open_to_what_is_picked_elsewhere_after() {

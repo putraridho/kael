@@ -152,7 +152,7 @@ impl Engine {
         if theirs.zip(self.session_rev).is_none_or(|(theirs, mine)| theirs <= mine) {
             return self.save_now();
         }
-        if self.saves_mode && !self.only_opened && self.saved_mode != Some(self.persons_mode()) {
+        if self.saves_mode && !self.only_opened && !self.mode_saved && self.saved_mode != Some(self.persons_mode()) {
             self.save_mode();
         }
         Ok(())
