@@ -101,9 +101,14 @@ impl McpAddForm {
         };
         let choices = self.choices();
         let ticks: Vec<String> = choices.iter().enumerate().map(shown).collect();
+        let ticked = self.ticked();
         let refused: Refused = choices.into_iter().filter_map(|(provider, why)| Some((provider, why?))).filter(|(_, why)| known || *why == Refusal::NotInstalled).collect();
-        for reason in in_words(&refused) {
-            why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)));
+        let mut reasons = in_words(&refused);
+        if self.unticked.contains(&Provider::Grok) && ticked.contains(&Provider::Claude) {
+            reasons.push("grok also reads what claude has".into());
+        }
+        for reason in reasons {
+            why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)).into_iter().enumerate());
         }
         rows.push(Row(5, String::new(), None));
         rows.push(Row(3, lk.faint(&look::caps("use in")), None));
@@ -115,7 +120,7 @@ impl McpAddForm {
             lines.extend(if display_width(&both) <= width { vec![both] } else { vec![line, tick.clone()] });
         }
         rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(line, width), None)));
-        rows.extend(why.iter().map(|line| Row(2, format!("  {}", lk.faint(line)), None)));
+        rows.extend(why.iter().map(|(at, line)| Row(if *at == 0 { 2 } else { 3 }, format!("  {}", lk.faint(line)), None)));
     }
 
     fn save_for(&self, width: usize, lk: &Look, rows: &mut Vec<Row>) {
@@ -130,10 +135,14 @@ impl McpAddForm {
         rows.push(Row(if self.field == Field::SaveFor { 0 } else { MORE }, truncate_to_width(&[(Place::Everywhere, "all my projects"), (Place::Project, "this project")].map(shown).join(" "), width), None));
     }
 
+    fn ticked(&self) -> Vec<Provider> {
+        self.choices().into_iter().filter(|(provider, why)| why.is_none() && !self.unticked.contains(provider)).map(|(provider, _)| provider).collect()
+    }
+
     /// Where it ends up, in words.
     fn where_to(&self) -> String {
         let keyed = self.server().map_or(!self.values.text().trim().is_empty(), |server| server.private());
-        let ticked: Vec<Provider> = self.choices().into_iter().filter(|(provider, why)| why.is_none() && !self.unticked.contains(provider)).map(|(provider, _)| provider).collect();
+        let ticked = self.ticked();
         let files: Vec<String> = ticked.iter().map(|provider| provider.project_file().to_string()).collect();
         match self.place() {
             Place::Project if keyed && ticked.contains(&Provider::Claude) => "has keys: saved to your own Claude settings, for this project only".into(),

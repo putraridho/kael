@@ -39,11 +39,10 @@ impl McpAddLine {
                     }
                     let wrong = |name: &str| format!("--in takes claude, codex, antigravity or grok, or several as claude,codex, not `{name}`");
                     for name in names.split(',') {
-                        let provider = Provider::ALL.into_iter().find(|provider| provider.name() == name || provider.command().1 == name);
-                        line.providers.push(provider.ok_or_else(|| wrong(names))?);
+                        line.providers.push(Provider::named(name).ok_or_else(|| wrong(names))?);
                     }
                     let mut next = rest.split_whitespace();
-                    if next.next().is_some_and(|word| Provider::ALL.iter().any(|provider| provider.name() == word)) && next.next() != Some("mcp") {
+                    if next.next().is_some_and(|word| Provider::named(word).is_some()) && next.next() != Some("mcp") {
                         return Err(wrong(&format!("{names} {}", rest.split_whitespace().next().unwrap_or_default())));
                     }
                 }
@@ -131,6 +130,7 @@ mod tests {
             ("--there x npx srv", "can't save what `--there`"),
             ("--in claude, codex x npx srv", "several as claude,codex"),
             ("--in claude codex x npx srv", "several as claude,codex"),
+            ("--in claude agy x npx srv", "several as claude,codex"),
             ("x npx srv --here", "put --here before the name"),
             ("x --here npx srv", "put --here before the name"),
             ("x.example/mcp", "https:// in front"),

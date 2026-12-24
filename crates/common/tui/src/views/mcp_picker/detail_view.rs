@@ -119,6 +119,9 @@ impl McpPicker {
         if !silent.is_empty() {
             lines.push(format!("{} {} tell Kael how a server is doing", silent.join(" and "), if silent.len() > 1 { "don't" } else { "doesn't" }));
         }
+        if s.place == Place::Project && s.by(Provider::Grok).is_some() {
+            lines.push("Grok starts it only in a folder that you trust in Grok".into());
+        }
         lines
     }
 }

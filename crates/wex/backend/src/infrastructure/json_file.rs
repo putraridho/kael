@@ -143,6 +143,9 @@ impl<'de> Visitor<'de> for JsonVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
         let mut entries = IndexMap::new();
         while let Some((k, v)) = map.next_entry::<String, Json>()? {
+            if entries.contains_key(&k) {
+                return Err(de::Error::custom(format!("{k} is in it twice")));
+            }
             entries.insert(k, v);
         }
         Ok(Json::Object(entries))

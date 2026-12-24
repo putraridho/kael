@@ -14,6 +14,7 @@ use kael_backend::infrastructure::mcp_project_servers::{self, Owner, ProjectFile
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli};
 use kael_approval::domain::visible_text::visible;
+use crate::views::mcp_picker::in_a_row;
 use crate::views::mcp_picker::session::{self, Servers, Start};
 use crate::views::mcp_picker::{AndThen, Change, Said};
 use crate::views::project_servers;
@@ -183,11 +184,11 @@ impl Repl {
                 _ => format!("`{shown}` is only in {}, which Kael can't change: take it out there", list.iter().flat_map(|listed| &listed.held).filter_map(shown_in).collect::<Vec<_>>().join(" and ")),
             }
         } else if from.is_empty() {
-            format!("`{shown}` is not there, only in {}", found.join(" and "))
+            format!("`{shown}` is not there, only in {}", in_a_row(&found))
         } else if place.is_none() && self.on_a_terminal() {
             return self.mcp_session(&Start::Delete(server.to_string()));
         } else if place.is_none() && from.len() > 1 {
-            format!("`{shown}` is in {}: say which, as in `/mcp remove {} {}`, or `all`", found.join(" and "), visible(&as_typed(server)), from[0].1.provider.name())
+            format!("`{shown}` is in {}: say which, as in `/mcp remove {} {}`, or `all`", in_a_row(&found), visible(&as_typed(server)), from[0].1.provider.name())
         } else {
             let and = if place == Some("all") { AndThen::TakeThatToo } else { AndThen::Tell };
             return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, and }, &Stop::default()));

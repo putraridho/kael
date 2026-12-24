@@ -9,8 +9,23 @@ use crate::infrastructure::mcp_project_file::McpSpec;
 
 const NO_SSE: &str = "can't use a server of the older SSE kind";
 
-/// The entry Grok reads for `server`. It fills `${NAME}` in, wherever it stands.
-pub(super) fn of_grok(server: &NewServer) -> Map<String, Value> {
+/// What `server` holds that a provider may fill variables in, each with what to call it.
+fn texts(server: &NewServer) -> Vec<(String, &str)> {
+    let words: Vec<&String> = match &server.spec {
+        McpSpec::Http { url } => vec![url],
+        McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).collect(),
+    };
+    let values = server.values().iter().map(|(name, value)| (name.clone(), value.as_str()));
+    values.chain(words.into_iter().map(|word| (text_without_keys(word), word.as_str()))).collect()
+}
+
+/// The entry Grok reads for `server`. It fills `${NAME}` in, wherever it stands, and also `$NAME`
+/// and `$$`, which the others leave as they are.
+pub(super) fn of_grok(server: &NewServer) -> Result<Map<String, Value>, String> {
+    let is_filled = |text: &str| text.contains("$$") || text.split('$').skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));
+    if let Some((name, _)) = texts(server).iter().find(|(_, text)| is_filled(text)) {
+        return Err(format!("would change the $ in {name}, which it reads as a variable: write ${{NAME}} if it is one"));
+    }
     let values: Map<String, Value> = server.values().iter().map(|(name, value)| (name.clone(), value.as_str().into())).collect();
     let mut entry = Map::new();
     let of_values = match &server.spec {
@@ -32,21 +47,16 @@ pub(super) fn of_grok(server: &NewServer) -> Map<String, Value> {
     if !values.is_empty() {
         entry.insert(of_values.into(), values.into());
     }
-    entry
+    Ok(entry)
 }
 
 /// The entry Antigravity reads for `server`. Its docs name no way to fill a `${NAME}` in.
 pub(super) fn of_antigravity(server: &NewServer) -> Result<Json, String> {
-    if let Some((name, _)) = server.values().iter().find(|(_, value)| value.contains("${")) {
+    if let Some((name, _)) = texts(server).iter().find(|(_, text)| text.contains("${")) {
         return Err(not_filled(name));
     }
-    let words: Vec<&String> = match &server.spec {
-        McpSpec::Http { .. } if server.sse => return Err(NO_SSE.into()),
-        McpSpec::Http { url } => vec![url],
-        McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).collect(),
-    };
-    if let Some(word) = words.iter().find(|word| word.contains("${")) {
-        return Err(not_filled(&text_without_keys(word)));
+    if server.sse && matches!(server.spec, McpSpec::Http { .. }) {
+        return Err(NO_SSE.into());
     }
     let McpSpec::Http { url } = &server.spec else { return Ok(server.to_json()) };
     let mut entry = vec![("serverUrl", Json::from(url.as_str()))];
@@ -130,7 +140,7 @@ mod tests {
 
     #[test]
     fn grok_and_antigravity_get_an_entry_they_can_read() {
-        let of = |text: &str| (Value::from(of_grok(&server(text))), of_antigravity(&server(text)).map(|entry| serde_json::to_value(entry).unwrap()));
+        let of = |text: &str| (Value::from(of_grok(&server(text)).unwrap()), of_antigravity(&server(text)).map(|entry| serde_json::to_value(entry).unwrap()));
         let local = json!({"command": "npx", "args": ["srv"], "env": {"K": "v"}});
         assert_eq!(of("x K=v npx srv"), (local.clone(), Ok(local)));
         let remote = r#"{"x": {"url": "https://x.example/mcp", "headers": {"A": "b"}}}"#;
@@ -141,6 +151,12 @@ mod tests {
         assert_eq!(grok, json!({"command": "npx", "env": {"K": "${K}"}}));
         assert!(antigravity.unwrap_err().contains("${…} in K"));
         assert!(of("x npx srv '${DIR}/a'").1.unwrap_err().contains("${DIR}/a"));
+        for text in ["x 'K=pa$$w' npx srv", "x K=a$HOME npx srv", "x npx srv '$_x'", "x K=a$$$ npx srv"] {
+            assert!(of_grok(&server(text)).unwrap_err().contains("would change the $"), "{text}");
+        }
+        for text in ["x K=pa$ npx srv", "x K=5$-$9 npx srv", "x K=${A:-b}$ npx srv"] {
+            assert!(of_grok(&server(text)).is_ok(), "{text}");
+        }
     }
 
     #[test]

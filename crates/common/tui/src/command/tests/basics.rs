@@ -58,6 +58,10 @@ fn simple_commands() {
     assert_eq!(parse("/mcp rm linear codex"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some("codex".into()) }));
     assert_eq!(parse("/mcp delete linear all"), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some("all".into()) }));
     assert!(matches!(parse("/mcp remove"), Command::Invalid(_)));
+    for (typed, place) in [("antigravity", "antigravity"), ("agy", "antigravity"), ("grok", "grok"), ("project", "project"), ("all", "all")] {
+        assert_eq!(parse(&format!("/mcp remove linear {typed}")), Command::Mcp(McpCmd::Remove { server: "linear".into(), place: Some(place.into()) }));
+    }
+    assert!(matches!(parse("/mcp remove linear gemini"), Command::Invalid(_)));
     assert_eq!(parse("/mcp reload"), Command::Mcp(McpCmd::Reload));
     assert!(matches!(parse("/mcp reload now"), Command::Invalid(_)));
     assert!(matches!(parse("/mcp remove linear nowhere"), Command::Invalid(_)));

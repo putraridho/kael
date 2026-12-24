@@ -8,19 +8,18 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::codex::codex_plan::codex_home;
 use super::mcp_health_check::run_command;
 pub use super::mcp_health_check::Stop;
 use super::mcp_list::{Held, Listed, Place, Provider};
-use super::grok::grok_cli::key_home::real_home;
 use super::mcp_new_server::NewServer;
 use super::mcp_project_file::{self, valid_name};
-use super::mcp_project_servers::{self, claude_config_file, claude_scopes, real_dir, ProjectFile};
+use super::mcp_project_servers::{self, claude_scopes, real_dir, ProjectFile};
 use super::mcp_provider_cli;
 use super::{mcp_claude_approval, toml_tables};
 use kael_shared::infrastructure::settings_file;
 
 mod entries;
+pub(super) mod files;
 
 /// Claude Code waits for others to finish with its config.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -143,18 +142,6 @@ impl Takers {
     }
 }
 
-/// The file that `provider` reads the person's own servers from.
-fn own_file(provider: Provider) -> Option<PathBuf> {
-    let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let home = variable("HOME").map(PathBuf::from);
-    match provider {
-        Provider::Claude => claude_config_file(),
-        Provider::Codex => codex_home().map(|home| home.join("config.toml")),
-        Provider::Antigravity => home.map(|home| home.join(".gemini/config/mcp_config.json")),
-        Provider::Grok => real_home(&variable, home.as_deref()).map(|home| home.join("config.toml")),
-    }
-}
-
 /// Why `provider` cannot keep such a server in `place`; `None` when it can.
 fn refused(dir: &Path, name: &str, server: Option<&NewServer>, provider: Provider, place: Place) -> Option<String> {
     if mcp_project_servers::kaels_own(name) {
@@ -167,18 +154,25 @@ fn refused(dir: &Path, name: &str, server: Option<&NewServer>, provider: Provide
         return None;
     }
     let is_home = || std::env::var_os("HOME").is_some_and(|home| real_dir(Path::new(&home)) == real_dir(dir));
-    let is_own = || own_file(provider).is_some_and(|own| real_dir(&own) == real_dir(&dir.join(provider.project_file())));
+    let own = files::own_file(provider);
+    let projects = dir.join(provider.project_file());
+    let is_own = || own.as_deref().is_some_and(|own| files::same_file(own, &projects));
     if place == Place::Project && (is_own() || provider == Provider::Antigravity && is_home()) {
         return Some("this folder's settings are the ones for all your projects: save it for those".into());
     }
+    let file = if place == Place::Project { &projects } else { own.as_ref()? };
+    if let Some(why) = files::by_hand(provider, file, place != Place::Project) {
+        return Some(files::shown(&why, file, dir));
+    }
     let server = server?;
     if place == Place::Project && server.private() {
-        return Some("its file for one project is shared in git, so a key can't go there".into());
+        return Some("its file for one project is shared in git, so a key can't go there: save it for all your projects".into());
     }
     match provider {
         Provider::Codex => entries::of_codex(server).err(),
         Provider::Antigravity => entries::of_antigravity(server).err(),
-        Provider::Claude | Provider::Grok => None,
+        Provider::Grok => entries::of_grok(server).err().or_else(|| own.and_then(|own| files::with_it_on(&own, name).err().map(|why| files::shown(&why, &own, dir)))),
+        Provider::Claude => None,
     }
 }
 
@@ -220,16 +214,15 @@ pub fn add(dir: &Path, name: &str, server: &NewServer, provider: Provider, place
             Ok(file)
         }
         _ => {
-            let own = own_file(provider).ok_or("there is no home folder")?;
+            let own = files::own_file(provider).ok_or("there is no home folder")?;
             let file = if place == Place::Project { dir.join(provider.project_file()) } else { own.clone() };
             match provider {
-                Provider::Antigravity => {
-                    can_keep_all(&file)?;
-                    mcp_project_file::put(&file, place != Place::Project, name, entries::of_antigravity(server)?)?;
-                }
+                Provider::Antigravity => mcp_project_file::put(&file, place != Place::Project, name, entries::of_antigravity(server)?)?,
                 Provider::Grok => {
-                    put_table(&file, place != Place::Project, name, &entries::of_grok(server))?;
-                    switched_on_in_grok(&own, name).map_err(|why| half(format!("it is in the file, but still switched off: {why}")))?;
+                    put_table(&file, place != Place::Project, name, &entries::of_grok(server)?)?;
+                    if files::with_it_on(&own, name).is_ok_and(|on| on.is_some()) {
+                        change(&own, true, |text| toml_tables::without(text, "disabled_mcp_servers", name)).map_err(|why| half(format!("it is in the file, but still switched off: {why}")))?;
+                    }
                 }
                 Provider::Claude | Provider::Codex => put_table(&file, true, name, &entries::of_codex(server)?)?,
             }
@@ -242,21 +235,6 @@ fn put_table(file: &Path, own: bool, name: &str, entry: &serde_json::Map<String,
     change(file, own, |text| toml_tables::put(text, "mcp_servers", name, entry))
 }
 
-/// Grok keeps the names of the servers it has switched off in the person's settings, and one that
-/// was off before stays off.
-fn switched_on_in_grok(own: &Path, name: &str) -> Result<(), String> {
-    const OFF: &str = "disabled_mcp_servers";
-    let text = mcp_project_servers::settings_text(own, true)?.unwrap_or_default();
-    if toml_tables::without(&text, OFF, name)? == text { Ok(()) } else { change(own, true, |text| toml_tables::without(text, OFF, name)) }
-}
-
-/// Antigravity's file may have comments, which would be lost.
-fn can_keep_all(file: &Path) -> Result<(), String> {
-    let text = mcp_project_servers::settings_text(file, true)?.unwrap_or_default();
-    let is_json = |text: &str| serde_json::from_str::<serde_json::Value>(text).is_ok();
-    if is_json(&text) || !is_json(&super::mcp_new_server::without_comments(&text)) { Ok(()) } else { Err(format!("{} has comments, which Kael can't keep: change it by hand", file.display())) }
-}
-
 /// Takes the server `name`, as `held` in `place`, out of its provider's settings.
 pub fn remove(dir: &Path, name: &str, held: &Held, place: Place, stop: &Stop) -> Result<(), Failure> {
     if stop.load(Ordering::Relaxed) {
@@ -267,6 +245,9 @@ pub fn remove(dir: &Path, name: &str, held: &Held, place: Place, stop: &Stop) ->
     let folder = is_shared.then(|| file.ancestors().nth(Path::new(held.provider.project_file()).components().count())).flatten();
     if folder.is_some_and(|folder| leads_out(file, folder)) {
         return Err("it is behind a link that leads out of the project: change it by hand".into());
+    }
+    if let Some(why) = files::by_hand(held.provider, file, folder.is_none()) {
+        return Err(why.into());
     }
     match (held.provider, folder) {
         (Provider::Claude, Some(folder)) => {
@@ -283,10 +264,7 @@ pub fn remove(dir: &Path, name: &str, held: &Held, place: Place, stop: &Stop) ->
                 return Err(format!("claude says it is gone, but it is still in {}", file.display()).into());
             }
         }
-        (Provider::Antigravity, _) => {
-            can_keep_all(file)?;
-            mcp_project_file::take(file, folder.is_none(), name)?;
-        }
+        (Provider::Antigravity, _) => mcp_project_file::take(file, folder.is_none(), name)?,
         (Provider::Codex | Provider::Grok, _) => change(file, folder.is_none(), |text| toml_tables::take(text, "mcp_servers", name))?,
     }
     let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|shared| shared.name() == held.provider.project_file());
@@ -318,7 +296,7 @@ fn run(command: Command, input: Option<String>, stop: &Stop) -> Result<String, S
 /// A server with a key goes through a pipe, because others on the computer can read a command
 /// line. Only a Claude Code that is known to be too old for that gets it in its arguments.
 fn add_to_claude(dir: &Path, name: &str, server: &NewServer, scope: &str, stop: &Stop) -> Result<PathBuf, Failure> {
-    let file = claude_config_file().ok_or("there is no home folder")?;
+    let file = files::own_file(Provider::Claude).ok_or("there is no home folder")?;
     if claude_scopes(dir, name).contains(&scope) {
         return Err(format!("`{name}` is already in {}", file.display()).into());
     }

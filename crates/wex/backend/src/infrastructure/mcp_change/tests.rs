@@ -41,20 +41,23 @@ case "$2 $5$6" in
 esac
 "#;
 
-/// Runs its own copy, whose settings are in a folder of the test.
-#[test]
-fn a_server_is_added_and_removed_in_the_settings_of_claude_and_codex() {
-    let home = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("kael-mcp-change-{}", std::process::id()));
+/// Runs `test` in a process of its own, whose settings are in a folder of the test.
+fn in_a_home(test: &str, grok_home: Option<&str>) {
+    let home = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("kael-{test}-{}", std::process::id()));
     std::fs::create_dir_all(home.join("project/.git")).unwrap();
     std::fs::write(home.join("claude"), CLAUDE).unwrap();
     assert!(Command::new("chmod").arg("+x").arg(home.join("claude")).status().unwrap().success());
-    let ran = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "infrastructure::mcp_change::tests::changes_the_settings_in_its_home", "--ignored", "--nocapture"])
+    let mut own = Command::new(std::env::current_exe().unwrap());
+    match grok_home {
+        Some(folder) => own.env("GROK_HOME", home.join(folder)),
+        None => own.env_remove("GROK_HOME"),
+    };
+    let ran = own
+        .args(["--exact", &format!("infrastructure::mcp_change::tests::{test}"), "--ignored", "--nocapture"])
         .env("KAEL_TEST_HOME", &home)
         .env("HOME", &home)
         .env("CLAUDE_CONFIG_DIR", &home)
         .env("CODEX_HOME", home.join("codex"))
-        .env_remove("GROK_HOME")
         .env("KAEL_CONFIG_DIR", home.join("kael"))
         .env("CLAUDE_BIN", home.join("claude"))
         .output()
@@ -64,7 +67,60 @@ fn a_server_is_added_and_removed_in_the_settings_of_claude_and_codex() {
 }
 
 #[test]
-#[ignore = "run by a_server_is_added_and_removed_in_the_settings_of_claude_and_codex"]
+fn a_server_is_added_and_removed_in_the_settings_of_every_provider() {
+    in_a_home("changes_the_settings_in_its_home", None);
+}
+
+#[test]
+fn grok_keeps_its_settings_where_its_variable_says() {
+    in_a_home("changes_groks_settings_elsewhere", Some("g"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by grok_keeps_its_settings_where_its_variable_says"]
+fn changes_groks_settings_elsewhere() {
+    let home = PathBuf::from(std::env::var("KAEL_TEST_HOME").unwrap());
+    let (dir, own) = (home.join("project"), home.join("g/config.toml"));
+    let plain = server("npx srv");
+    let add = |dir: &Path, provider, place| super::add(dir, "x", &plain, provider, place, &Stop::default()).map_err(|failure| failure.why);
+    let list = |dir: &Path| read(dir, Some(&home), &mcp_project_servers::read(dir, &[]), false).servers;
+    let mode = |file: &Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(file).unwrap().permissions()) & 0o077;
+
+    assert_eq!(add(&dir, Provider::Grok, Place::Everywhere), Ok(own.clone()));
+    add(&dir, Provider::Antigravity, Place::Everywhere).unwrap();
+    assert_eq!((mode(&own), mode(&home.join(".gemini/config/mcp_config.json"))), (0, 0), "only the person reads them");
+
+    std::fs::write(&own, "disabled_mcp_servers = [\"x\"]\n").unwrap();
+    add(&dir, Provider::Grok, Place::Project).unwrap();
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "disabled_mcp_servers = []\n", "one that was off is on again");
+    std::fs::remove_dir_all(dir.join(".grok")).unwrap();
+    for (theirs, why) in [("a = ", "is not valid TOML"), ("disabled_mcp_servers = [\"x\"] # mine\n", "by hand")] {
+        std::fs::write(&own, theirs).unwrap();
+        assert!(add(&dir, Provider::Grok, Place::Project).unwrap_err().starts_with("~/g/config.toml: ") && add(&dir, Provider::Grok, Place::Project).unwrap_err().contains(why), "{:?}", add(&dir, Provider::Grok, Place::Project));
+        assert!(!dir.join(".grok/config.toml").exists(), "nothing is written when it would stay off");
+    }
+    std::fs::remove_file(&own).unwrap();
+
+    assert_eq!(add(&home, Provider::Grok, Place::Project), Ok(home.join(".grok/config.toml")), "in the home folder it is the project's here");
+    assert!(list(&home).iter().any(|s| s.name == "x" && s.place == Place::Project && s.by(Provider::Grok).is_some()), "{:?}", list(&home));
+    std::fs::create_dir(home.join(".git")).unwrap();
+    std::fs::create_dir_all(home.join("plain")).unwrap();
+    assert!(!list(&home.join("plain")).iter().any(|s| s.by(Provider::Grok).is_some()), "a home folder is no repository to Grok");
+
+    std::os::unix::fs::symlink(&home, home.join("link")).unwrap();
+    std::fs::create_dir_all(dir.join(".codex")).unwrap();
+    assert!(files::same_file(&home.join("link/project/.codex/config.toml"), &dir.join(".codex/config.toml")) && files::same_file(&home.join("link/none/a"), &home.join("none/a")), "though the file is not there yet");
+    for provider in [Provider::Grok, Provider::Antigravity] {
+        let folder = dir.join(Path::new(provider.project_file()).parent().unwrap());
+        let _ = std::fs::remove_dir_all(&folder);
+        std::os::unix::fs::symlink(&home, folder).unwrap();
+        assert!(add(&dir, provider, Place::Project).unwrap_err().contains("leads out of the project"));
+    }
+}
+
+#[test]
+#[ignore = "run by a_server_is_added_and_removed_in_the_settings_of_every_provider"]
 fn changes_the_settings_in_its_home() {
     let home = PathBuf::from(std::env::var("KAEL_TEST_HOME").unwrap());
     let dir = home.join("project");
@@ -141,8 +197,11 @@ fn changes_the_settings_in_its_home() {
     std::fs::write(home.join(".gemini/config/mcp_config.json"), antigravitys).unwrap();
     assert!(add("y", &plain, Provider::Antigravity, Place::Everywhere).unwrap_err().contains("has comments"));
     let commented = of(&list(), Place::Everywhere);
+    assert!(!commented.can_remove(&commented.held[0], &dir));
     assert!(remove(&dir, "x", &commented.held[0], Place::Everywhere, &Stop::default()).unwrap_err().why.contains("has comments"));
     assert_eq!(text(".gemini/config/mcp_config.json"), antigravitys);
+    std::fs::write(home.join(".gemini/config/mcp_config.json"), r#"{"mcpServers": {"a": {}}, "mcpServers": {}}"#).unwrap();
+    assert!(add("y", &plain, Provider::Antigravity, Place::Everywhere).unwrap_err().contains("mcpServers is in it twice"), "none is lost");
     std::fs::remove_file(home.join(".gemini/config/mcp_config.json")).unwrap();
     assert!(refused(&home, "x", Some(&plain), Provider::Antigravity, Place::Project).is_some_and(|why| why.contains("for all your projects")));
 

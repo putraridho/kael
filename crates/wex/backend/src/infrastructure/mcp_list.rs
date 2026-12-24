@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::mcp_change::files::by_hand;
 use super::mcp_project_servers::{folders_of_the_repository, real_dir};
 use super::mcp_server::McpHealth;
 
@@ -33,6 +34,11 @@ impl Provider {
             Self::Antigravity => "antigravity",
             Self::Grok => "grok",
         }
+    }
+
+    /// The provider that the person calls `word`: by its name or its command.
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.name() == word || provider.command().1 == word)
     }
 
     /// The file in a project that it reads servers from. It is shared in git.
@@ -124,12 +130,14 @@ impl Listed {
     }
 
     /// Whether Kael can take `held` out of the file it is in: one of the person's, or the
-    /// project's in `dir` or a folder above it in the same repository.
+    /// project's in `dir` or a folder above it in the same repository, unless it has what Kael
+    /// can't keep.
     pub fn can_remove(&self, held: &Held, dir: &Path) -> bool {
         let Some(file) = held.file.as_deref().filter(|_| self.place.is_a_file()) else { return false };
         let project = held.provider.project_file();
         let shared = self.place == Place::Project && file.ends_with(project);
-        !shared || std::iter::once(dir.to_path_buf()).chain(folders_of_the_repository(dir)).any(|folder| folder.join(project) == file)
+        let near = || std::iter::once(dir.to_path_buf()).chain(folders_of_the_repository(dir)).any(|folder| folder.join(project) == file);
+        (!shared || near()) && by_hand(held.provider, file, !shared).is_none()
     }
 }
 
