@@ -24,12 +24,269 @@ if command -v "$GATEWAY" >/dev/null 2>&1 && ! why="$("$GATEWAY" --may-send 2>&1 
   echo "kael-claude: Claude Code was not started: ${why:-kael-gateway could not run}" >&2
   exit 1
 fi
+is_loopback_addr() {
+  local lower host a b c d extra oct
+  lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    localhost|localhost:*|\[::1\]|\[::1\]:*) return 0 ;;
+  esac
+  host="${lower%%:*}"
+  case "$host" in
+    127.[0-9]*.[0-9]*.[0-9]*)
+      IFS=. read -r a b c d extra <<< "$host"
+      [ -z "${extra:-}" ] || return 1
+      for oct in "$a" "$b" "$c" "$d"; do
+        case "$oct" in ""|*[!0-9]*) return 1 ;; esac
+        [ "$oct" -le 255 ] || return 1
+      done
+      return 0
+      ;;
+  esac
+  return 1
+}
+healthz_json() { curl -fsS --max-time 1 "http://$ADDR/healthz" 2>/dev/null || true; }
+healthz_version() {
+  printf '%s' "$1" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+}
 up() { curl -fsS --max-time 1 "http://$ADDR/healthz" >/dev/null 2>&1; }
-if ! up; then
-  KAEL_GATEWAY_ADDR="$ADDR" JEV_GATEWAY_ADDR="$ADDR" nohup "$GATEWAY" >>"$STATE/gateway.out" 2>&1 &
-  for _ in $(seq 1 30); do up && break; sleep 0.1; done
-  up || { echo "kael-claude: kael-gateway didn't start; see $STATE/gateway.out" >&2; exit 1; }
+
+INSTALLED_VERSION="$("$GATEWAY" --version 2>/dev/null | awk '{print $NF}' || true)"
+ALLOW_REMOTE="${KAEL_GATEWAY_ALLOW_REMOTE:-${JEV_GATEWAY_ALLOW_REMOTE:-0}}"
+TOKEN="${KAEL_GATEWAY_TOKEN:-${JEV_GATEWAY_TOKEN:-}}"
+TOKEN_FILE="$STATE/gateway.token"
+LOCK_PATH="$STATE/gateway.lock"
+PID_FILE="$STATE/gateway.pid"
+OUT_LOG="$STATE/gateway.out"
+MAX_LOG_BYTES="${KAEL_GATEWAY_LOG_MAX_BYTES:-1048576}"
+
+lock_acquired=0
+reclaim_acquired=0
+release_lock() {
+  if [ "$reclaim_acquired" = 1 ]; then
+    if [ -d "$LOCK_PATH.reclaim" ] && [ ! -L "$LOCK_PATH.reclaim" ] && [ "$( { tr -cd '0-9' <"$LOCK_PATH.reclaim/pid"; } 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$LOCK_PATH.reclaim" 2>/dev/null || true
+    fi
+    reclaim_acquired=0
+  fi
+  if [ "$lock_acquired" = 1 ]; then
+    if [ -d "$LOCK_PATH" ] && [ ! -L "$LOCK_PATH" ] && [ "$( { tr -cd '0-9' <"$LOCK_PATH/pid"; } 2>/dev/null || true)" = "$$" ]; then
+      rm -rf "$LOCK_PATH" 2>/dev/null || true
+    fi
+    lock_acquired=0
+  fi
+}
+trap release_lock EXIT
+
+reclaim_empty_seen=0
+reclaim_stale_lock() {
+  local allow_empty="${1:-0}"
+  local reclaim="$LOCK_PATH.reclaim"
+  if ! mkdir "$reclaim" 2>/dev/null; then
+    if [ -L "$reclaim" ] || { [ -e "$reclaim" ] && [ ! -d "$reclaim" ]; }; then
+      rm -f "$reclaim" 2>/dev/null || true
+      reclaim_empty_seen=0
+    elif [ -d "$reclaim" ]; then
+      local rholder
+      rholder="$( { tr -cd '0-9' <"$reclaim/pid"; } 2>/dev/null || true)"
+      if [ -n "$rholder" ]; then
+        reclaim_empty_seen=0
+        if ! kill -0 "$rholder" 2>/dev/null; then
+          rm -rf "$reclaim" 2>/dev/null || true
+        fi
+      else
+        reclaim_empty_seen=$((reclaim_empty_seen + 1))
+        if [ "$reclaim_empty_seen" -ge 5 ]; then
+          rm -rf "$reclaim" 2>/dev/null || true
+          reclaim_empty_seen=0
+        fi
+      fi
+    fi
+    return 1
+  fi
+  reclaim_empty_seen=0
+  reclaim_acquired=1
+  (umask 077; printf '%s\n' "$$" >"$reclaim/pid")
+  local holder=""
+  if [ -L "$LOCK_PATH" ]; then
+    holder="$(readlink "$LOCK_PATH" 2>/dev/null || true)"
+    case "$holder" in
+      ""|*[!0-9]*)
+        rm -f "$LOCK_PATH" 2>/dev/null || true
+        ;;
+      *)
+        if ! kill -0 "$holder" 2>/dev/null; then
+          rm -f "$LOCK_PATH" 2>/dev/null || true
+        fi
+        ;;
+    esac
+  elif [ -d "$LOCK_PATH" ]; then
+    holder="$( { tr -cd '0-9' <"$LOCK_PATH/pid"; } 2>/dev/null || true)"
+    if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || { [ -z "$holder" ] && [ "$allow_empty" = 1 ]; }; then
+      rm -rf "$LOCK_PATH" 2>/dev/null || true
+    fi
+  elif [ -e "$LOCK_PATH" ]; then
+    rm -f "$LOCK_PATH" 2>/dev/null || true
+  fi
+  rm -rf "$reclaim" 2>/dev/null || true
+  reclaim_acquired=0
+  return 0
+}
+
+acquire_lock() {
+  local corrupt_seen=0
+  for _ in $(seq 1 50); do
+    if mkdir "$LOCK_PATH" 2>/dev/null; then
+      (umask 077; printf '%s\n' "$$" >"$LOCK_PATH/pid")
+      lock_acquired=1
+      return 0
+    fi
+    if [ -L "$LOCK_PATH" ]; then
+      holder="$(readlink "$LOCK_PATH" 2>/dev/null || true)"
+      case "$holder" in
+        ""|*[!0-9]*)
+          reclaim_stale_lock 0 && continue
+          ;;
+        *)
+          if ! kill -0 "$holder" 2>/dev/null; then
+            reclaim_stale_lock 0 && continue
+          fi
+          ;;
+      esac
+    elif [ -d "$LOCK_PATH" ]; then
+      holder="$( { tr -cd '0-9' <"$LOCK_PATH/pid"; } 2>/dev/null || true)"
+      if [ -n "$holder" ]; then
+        corrupt_seen=0
+        if ! kill -0 "$holder" 2>/dev/null; then
+          reclaim_stale_lock 0 && continue
+        fi
+      else
+        corrupt_seen=$((corrupt_seen + 1))
+        if [ "$corrupt_seen" -ge 5 ]; then
+          reclaim_stale_lock 1 && { corrupt_seen=0; continue; }
+        fi
+      fi
+    elif [ -e "$LOCK_PATH" ]; then
+      reclaim_stale_lock 0 && continue
+    fi
+    sleep 0.1
+  done
+  echo "kael-claude: timed out waiting for gateway startup lock ($LOCK_PATH)" >&2
+  exit 1
+}
+
+append_custom_header() {
+  local header_line="X-Kael-Gateway-Token: $1"
+  local filtered=""
+  if [ -n "${ANTHROPIC_CUSTOM_HEADERS:-}" ]; then
+    local line lower
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -z "$line" ] && continue
+      lower="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
+      case "$lower" in
+        x-kael-gateway-token:*) continue ;;
+      esac
+      filtered="${filtered:+$filtered$'\n'}$line"
+    done <<< "$ANTHROPIC_CUSTOM_HEADERS"
+  fi
+  export ANTHROPIC_CUSTOM_HEADERS="${filtered:+$filtered$'\n'}$header_line"
+}
+
+rotate_log() {
+  if [ -f "$OUT_LOG" ]; then
+    size="$(wc -c <"$OUT_LOG" 2>/dev/null | tr -d ' ' || echo 0)"
+    if [ "${size:-0}" -ge "$MAX_LOG_BYTES" ]; then
+      mv -f "$OUT_LOG" "$OUT_LOG.1"
+    fi
+  fi
+  (umask 077; : >>"$OUT_LOG")
+}
+
+stop_gateway() {
+  if [ -f "$PID_FILE" ]; then
+    old_pid="$(tr -cd '0-9' <"$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+      cmd="$(ps -p "$old_pid" -o args= 2>/dev/null || ps -p "$old_pid" -o comm= 2>/dev/null || true)"
+      case "$cmd" in
+        *gateway*)
+          kill "$old_pid" 2>/dev/null || true
+          for _ in $(seq 1 20); do
+            kill -0 "$old_pid" 2>/dev/null || break
+            sleep 0.1
+          done
+          if kill -0 "$old_pid" 2>/dev/null; then
+            kill -9 "$old_pid" 2>/dev/null || true
+          fi
+          ;;
+      esac
+    fi
+    rm -f "$PID_FILE"
+  fi
+  if up; then
+    pkill -x kael-gateway 2>/dev/null || true
+    pkill -x jev-gateway 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      up || break
+      sleep 0.1
+    done
+  fi
+}
+
+ensure_token() {
+  if [ -n "$TOKEN" ]; then
+    return 0
+  fi
+  if ! is_loopback_addr "$ADDR" || [ "$ALLOW_REMOTE" = 1 ]; then
+    if [ -s "$TOKEN_FILE" ]; then
+      TOKEN="$(tr -d '\r\n' <"$TOKEN_FILE")"
+    else
+      TOKEN="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+      local tmp_token="$TOKEN_FILE.tmp.$$"
+      (umask 077; printf '%s\n' "$TOKEN" >"$tmp_token")
+      mv -f "$tmp_token" "$TOKEN_FILE"
+    fi
+  fi
+}
+
+acquire_lock
+hz="$(healthz_json)"
+stopped=0
+if [ -n "$hz" ] && [ -n "$INSTALLED_VERSION" ]; then
+  running_version="$(healthz_version "$hz")"
+  if [ "$running_version" != "$INSTALLED_VERSION" ]; then
+    stop_gateway
+    stopped=1
+    hz=""
+  fi
 fi
+if [ -z "$hz" ]; then
+  if [ "$stopped" = 0 ]; then
+    stop_gateway
+  fi
+  ensure_token
+  rotate_log
+  if [ -n "$TOKEN" ]; then
+    KAEL_GATEWAY_ADDR="$ADDR" JEV_GATEWAY_ADDR="$ADDR" \
+      KAEL_GATEWAY_TOKEN="$TOKEN" JEV_GATEWAY_TOKEN="$TOKEN" \
+      KAEL_GATEWAY_ALLOW_REMOTE="$ALLOW_REMOTE" JEV_GATEWAY_ALLOW_REMOTE="$ALLOW_REMOTE" \
+      nohup "$GATEWAY" >>"$OUT_LOG" 2>&1 &
+  else
+    KAEL_GATEWAY_ADDR="$ADDR" JEV_GATEWAY_ADDR="$ADDR" \
+      KAEL_GATEWAY_ALLOW_REMOTE="$ALLOW_REMOTE" JEV_GATEWAY_ALLOW_REMOTE="$ALLOW_REMOTE" \
+      nohup "$GATEWAY" >>"$OUT_LOG" 2>&1 &
+  fi
+  gw_pid=$!
+  (umask 077; printf '%s\n' "$gw_pid" >"$PID_FILE")
+  for _ in $(seq 1 30); do up && break; sleep 0.1; done
+  up || { echo "kael-claude: kael-gateway didn't start; see $OUT_LOG" >&2; exit 1; }
+elif [ -z "$TOKEN" ] && { ! is_loopback_addr "$ADDR" || [ "$ALLOW_REMOTE" = 1 ]; } && [ -s "$TOKEN_FILE" ]; then
+  TOKEN="$(tr -d '\r\n' <"$TOKEN_FILE")"
+fi
+if [ -n "$TOKEN" ]; then
+  export KAEL_GATEWAY_TOKEN="$TOKEN"
+  export JEV_GATEWAY_TOKEN="$TOKEN"
+  append_custom_header "$TOKEN"
+fi
+release_lock
 export ANTHROPIC_BASE_URL="http://$ADDR"
 export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1
 # The gateway goes by the settings of this folder, for local-only mode turned on later too, and not

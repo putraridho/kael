@@ -58,7 +58,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       replace: ${{ steps.tag.outputs.replace }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: tag
         name: The tag, from Cargo.toml
         shell: bash
@@ -115,21 +115,21 @@ jobs:
           - { os: windows-latest, platform: windows-x86_64, target: x86_64-pc-windows-msvc }
           - { os: windows-latest, platform: windows-i686, target: i686-pc-windows-msvc }
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
           components: clippy
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
       - name: Runner cores
         run: |
           getconf _NPROCESSORS_ONLN || nproc || sysctl -n hw.ncpu
           rustc -vV
-      # Pull requests and pushes to main build and lint on Linux only, so this is where code that
-      # only macOS or Windows compiles, tests included, is checked. A failure stops the release.
+      # Pull requests and pushes touching code build and lint on Linux and macOS (Intel); this is
+      # where Apple Silicon release macOS and Windows targets are checked. A failure stops the release.
       - name: Lint the macOS and Windows code
         if: runner.os == 'Windows' || matrix.platform == 'macos-aarch64'
         run: cargo clippy --locked --all-targets --target "$TARGET" -- -D warnings
@@ -137,22 +137,22 @@ jobs:
         env:
           # Marks the binary as a downloaded release: `/update` then updates from releases.
           JEV_RELEASE_BUILD: "1"
-        run: cargo build --release --locked --timings --target "$TARGET" --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp
+        run: cargo build --release --locked --timings --target "$TARGET" --bin code --bin ask --bin chat --bin gateway --bin delegate_mcp --bin kael-grep
       - name: Keep the build timings
         if: ${{ inputs.dry_run }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: timings-${{ matrix.platform }}
           path: target/cargo-timings/cargo-timing.html
       - name: The programs start on Ubuntu 24.04's glibc
         if: runner.os == 'Linux'
         run: |
-          scripts/check-glibc.sh target/"$TARGET"/release/{code,ask,chat,gateway,delegate_mcp}
+          scripts/check-glibc.sh target/"$TARGET"/release/{code,ask,chat,gateway,delegate_mcp,kael-grep}
       - name: The macOS programs are built for their platform
         if: runner.os == 'macOS'
         run: |
           case "$TARGET" in aarch64-*) want=arm64 ;; *) want=x86_64 ;; esac
-          for b in code ask chat gateway delegate_mcp; do
+          for b in code ask chat gateway delegate_mcp kael-grep; do
             got="$(lipo -archs "target/$TARGET/release/$b")"
             echo "$b: $got"
             [ "$got" = "$want" ] || { echo "::error::$b is $got, not $want"; exit 1; }
@@ -175,7 +175,7 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          for b in code ask chat gateway delegate_mcp; do
+          for b in code ask chat gateway delegate_mcp kael-grep; do
             codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "target/$TARGET/release/$b"
           done
       - name: Package the archive
@@ -209,12 +209,12 @@ jobs:
           $p = Start-Process msiexec -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$unpacked`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /a failed ($($p.ExitCode))" }
           Get-ChildItem -Recurse -File $unpacked | ForEach-Object { '{0,10}  {1}' -f $_.Length, $_.FullName.Substring($unpacked.Length) }
-          foreach ($f in 'kael.exe', 'kael-gateway.exe', 'kael-claude.cmd', 'jev-code.exe', 'package', 'plugin.json') {
+          foreach ($f in 'kael.exe', 'kael-gateway.exe', 'kael-claude.cmd', 'kael-grep.exe', 'jev-code.exe', 'jev-grep.exe', 'package', 'LICENSE', 'NOTICE', 'plugin.json') {
             if (-not (Get-ChildItem -Recurse -File $unpacked -Filter $f)) { throw "the MSI does not hold $f" }
           }
       - name: List what was built
         run: ls -la dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kael-${{ matrix.platform }}
           path: dist/*
@@ -226,8 +226,8 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -253,14 +253,14 @@ jobs:
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Builds start immediately so they overlap with main's CI; only publishing waits for
       # main's CI to be green on this commit, and for every platform's build and lint above.
       - name: ci passed on this commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/require-ci-green.sh --wait "$GITHUB_SHA"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true

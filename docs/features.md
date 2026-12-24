@@ -1,7 +1,7 @@
 # Feature map
 
 Every user-facing slash command in Kael, in one place. The command table
-`crates/tui/src/command_table.rs` is the source of truth; `kael check feature-map`
+`crates/common/tui/src/command_table.rs` is the source of truth; `kael check feature-map`
 (`cargo xtask feature-map` in the gate) fails the build when a command is missing here or a name here is absent from the
 table, so this map cannot go stale unnoticed.
 
@@ -31,6 +31,7 @@ not-yet-asserted proof).
 | `/clear` | Clear the screen, new session | `clear_starts_a_new_session_without_the_old_title` |
 | `/rename` | Name this session | `rename_names_the_session_in_the_header_and_in_resume` |
 | `/resume` | Resume a session | `continue_resumes_the_saved_session` |
+| `/fork` | Go on in a copy of this chat | `fork_goes_on_in_a_copy_and_resume_brings_the_first_chat_back` |
 | `/sessions` | Saved sessions of every project | `sessions_lists_the_saved_session_with_its_turns` |
 | `/project` | Project map, checks and notes | `project_reports_the_folder_it_has_no_checks_for_and_keeps_a_note` |
 | `/edit` | Write the message in your editor | `edit_sends_what_the_editor_wrote` |
@@ -38,7 +39,7 @@ not-yet-asserted proof).
 | `/undo` | Undo the last turn's file changes | `diff_and_undo_review_what_a_turn_changed` |
 | `/rewind` | Go back to before an earlier turn | `rewind_asks_before_putting_files_back` |
 | `/mode` | How much the agent may do unasked | `the_permission_mode_carries_over_to_the_next_session` |
-| `/plan` | The plan beside the chat: change it, start its build | `a_plan_is_written_by_hand_built_and_still_there_after_a_restart` |
+| `/plan` | The plan beside the chat: change it, start its build, or auto-build across turns | `a_plan_is_written_by_hand_built_and_still_there_after_a_restart` |
 | `/panel` | Pick the side panel: the built-in one or a program of yours | `panel_lists_picks_draws_and_sets_aside_a_panel_of_your_own` |
 | `/permissions` | Tool calls allowed without asking | `permissions_command_lists_adds_and_removes_rules` |
 | `/quit` | Quit | `piped_stdin_still_works_line_by_line` |
@@ -89,7 +90,7 @@ not-yet-asserted proof).
 | `/scoreboard` | How each provider did | `scoreboard_counts_answers_per_provider` |
 | `/config` | Effective settings | `config_shows_the_effective_settings_without_the_key_value` |
 | `/providers` | Providers and what was detected | `the_banner_is_one_line_naming_the_ready_providers` |
-| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in` |
+| `/mcp` | MCP servers | `mcp_picker_shows_health_opens_a_card_and_logs_in`, `a_projects_mcp_server_waits_for_a_yes` |
 | `/tips` | Tips | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |
 | `/keys` | Key cheat sheet | `help_lists_every_command_and_the_keys` |
 | `/whatsnew` | What changed in this version | `help_search_tips_cheat_sheet_and_whatsnew_teach_the_tool` |

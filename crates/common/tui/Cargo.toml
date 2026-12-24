@@ -1,0 +1,55 @@
+[package]
+name = "kael-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers other crates' tests use.
+testing = ["kael-approval/testing", "kael-backend/testing", "kael-catalog/testing", "kael-changes/testing", "kael-doctor/testing", "kael-judgment/testing", "kael-orchestration/testing", "kael-providers/testing", "kael-routing/testing", "kael-session/testing", "kael-shared/testing", "kael-turn/testing"]
+
+[dependencies]
+kael-approval = { path = "../../common/approval" }
+kael-backend = { path = "../../wex/backend" }
+kael-catalog = { path = "../../quas/catalog" }
+kael-changes = { path = "../../common/changes" }
+kael-checks = { path = "../../common/checks" }
+kael-doctor = { path = "../../common/doctor" }
+kael-judgment = { path = "../../quas/judgment" }
+kael-orchestration = { path = "../../wex/orchestration" }
+kael-providers = { path = "../../quas/providers" }
+kael-routing = { path = "../../quas/routing" }
+kael-session = { path = "../../common/session" }
+kael-shared = { path = "../../common/shared" }
+kael-turn = { path = "../../common/turn" }
+crossterm = { workspace = true }
+futures-util = { workspace = true }
+rustyline = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+kael-testkit = { path = "../../common/testkit" }
+tokio = { workspace = true, features = ["net"] }
+kael-approval = { path = "../../common/approval", features = ["testing"] }
+kael-backend = { path = "../../wex/backend", features = ["testing"] }
+kael-catalog = { path = "../../quas/catalog", features = ["testing"] }
+kael-changes = { path = "../../common/changes", features = ["testing"] }
+kael-doctor = { path = "../../common/doctor", features = ["testing"] }
+kael-judgment = { path = "../../quas/judgment", features = ["testing"] }
+kael-orchestration = { path = "../../wex/orchestration", features = ["testing"] }
+kael-providers = { path = "../../quas/providers", features = ["testing"] }
+kael-routing = { path = "../../quas/routing", features = ["testing"] }
+kael-session = { path = "../../common/session", features = ["testing"] }
+kael-shared = { path = "../../common/shared", features = ["testing"] }
+kael-turn = { path = "../../common/turn", features = ["testing"] }

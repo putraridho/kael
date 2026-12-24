@@ -9,6 +9,10 @@ fn layer_rank(name: &str) -> Option<u8> {
     match name { "domain" => Some(0), "application" => Some(1), "infrastructure" | "interface" => Some(2), _ => None }
 }
 
+/// Codebase-only crate groups under `crates/`: Quas (router), Wex (workers), Exort (bridges),
+/// and common (shared across the three). Every crate under `crates/` must sit in one of these.
+const GROUPS: &[&str] = &["quas", "wex", "exort", "common"];
+
 const EDGES: &[(&str, &[&str])] = &[
     ("shared", &[]), ("checks", &[]), ("catalog", &["shared"]), ("approval", &["shared"]),
     ("changes", &["shared"]), ("judgment", &["catalog", "shared"]),
@@ -20,10 +24,9 @@ const EDGES: &[(&str, &[&str])] = &[
     ("turn", &["shared", "catalog", "approval", "changes", "judgment", "backend", "routing", "providers", "session", "orchestration"]),
     ("gateway", &["orchestration", "routing", "judgment", "catalog", "shared"]),
     ("tui", &["turn", "doctor", "providers", "backend", "approval", "changes", "checks", "session", "routing", "judgment", "catalog", "orchestration", "shared"]),
-    ("calibration", &["gateway", "routing", "judgment", "catalog", "shared"]),
     ("embed", &["turn", "providers", "backend", "approval", "routing", "changes", "session", "shared"]),
     ("acp", &["embed"]),
-    ("cli", &["tui", "gateway", "orchestration", "backend", "chat", "calibration", "acp", "shared"]),
+    ("cli", &["tui", "gateway", "orchestration", "backend", "chat", "acp", "shared"]),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,15 +308,21 @@ fn test_module_files(file: &Path, tokens: &[Token]) -> Vec<PathBuf> {
     result
 }
 
-/// `crates/<ctx>/src/a/b.rs` as the module path `[ctx, a, b]`; a crate's `lib.rs` is `[ctx]`.
+/// `crates/<group>/<ctx>/src/a/b.rs` as the module path `[ctx, a, b]`; a crate's `lib.rs` is `[ctx]`.
 fn module_path(path: &Path) -> Vec<String> {
     let relative = path.strip_prefix("crates").unwrap();
     let mut parts: Vec<String> = relative.iter().map(|part| part.to_string_lossy().into_owned()).collect();
-    assert_eq!(parts.get(1).map(String::as_str), Some("src"), "{} is not under crates/<context>/src", path.display());
+    assert!(GROUPS.contains(&parts.first().map(String::as_str).unwrap_or("")), "{} is not under crates/{{quas,wex,exort,common}}/<context>/src", path.display());
+    parts.remove(0);
+    assert_eq!(parts.get(1).map(String::as_str), Some("src"), "{} is not under crates/<group>/<context>/src", path.display());
     parts.remove(1);
     let last = parts.pop().unwrap();
     if !matches!(last.as_str(), "mod.rs" | "lib.rs") { parts.push(last.trim_end_matches(".rs").to_owned()); }
     parts
+}
+
+fn crate_dir(root: &Path, context: &str) -> Option<PathBuf> {
+    GROUPS.iter().map(|group| root.join("crates").join(group).join(context)).find(|p| p.is_dir())
 }
 
 /// The tokens of a file in context `ctx` with every path made absolute the way the rules read
@@ -342,14 +351,20 @@ fn normalize(tokens: Vec<Token>, ctx: &str) -> Vec<Token> {
 /// Every context crate's sources: `(context, files)`, the shared test kit left out.
 fn context_files(root: &Path) -> Vec<(String, Vec<PathBuf>)> {
     let mut contexts = Vec::new();
-    for entry in fs::read_dir(root.join("crates")).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "testkit" || !path.join("src").is_dir() { continue; }
-        let mut files = Vec::new();
-        source_files(&path.join("src"), &mut files);
-        files.sort();
-        contexts.push((name, files));
+    for group_entry in fs::read_dir(root.join("crates")).unwrap() {
+        let group_path = group_entry.unwrap().path();
+        let group_name = group_path.file_name().unwrap().to_string_lossy().into_owned();
+        if group_name.starts_with('.') { continue; }
+        assert!(group_path.is_dir() && GROUPS.contains(&group_name.as_str()), "crates/{group_name} sits outside {{quas, wex, exort, common}}");
+        for entry in fs::read_dir(&group_path).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "testkit" || !path.join("src").is_dir() { continue; }
+            let mut files = Vec::new();
+            source_files(&path.join("src"), &mut files);
+            files.sort();
+            contexts.push((name, files));
+        }
     }
     contexts.sort();
     contexts
@@ -393,7 +408,8 @@ fn pub_items(source: &str) -> Vec<String> {
 fn front_doors(root: &Path) -> BTreeMap<String, BTreeMap<String, Origin>> {
     let mut doors = BTreeMap::new();
     for (context, _) in EDGES {
-        let Ok(text) = fs::read_to_string(root.join("crates").join(context).join("src").join("lib.rs")) else { continue };
+        let Some(dir) = crate_dir(root, context) else { continue };
+        let Ok(text) = fs::read_to_string(dir.join("src").join("lib.rs")) else { continue };
         let tokens = without_tests(&normalize(lex(&text), context));
         let mut table: BTreeMap<String, Origin> = BTreeMap::new();
         let mut index = 0;
@@ -417,7 +433,8 @@ fn front_doors(root: &Path) -> BTreeMap<String, BTreeMap<String, Origin>> {
                         let Some(first) = rest.first() else { continue };
                         if glob {
                             if layer_rank(first).is_none() { continue; }
-                            let file = root.join("crates").join(&origin_context).join("src").join(format!("{}.rs", rest.join("/")));
+                            let Some(origin_dir) = crate_dir(root, &origin_context) else { continue };
+                            let file = origin_dir.join("src").join(format!("{}.rs", rest.join("/")));
                             for name in fs::read_to_string(file).map(|text| pub_items(&text)).unwrap_or_default() {
                                 table.entry(name).or_insert(Origin::Layer(first.clone()));
                             }
@@ -451,12 +468,12 @@ fn door_layer(doors: &BTreeMap<String, BTreeMap<String, Origin>>, context: &str,
     }
 }
 
-/// What a domain file may not use (T3), found in its code tokens: the `serde` crates, the `std`
-/// modules that do IO (also inside a `use std::{..}` group), and the `Path` methods that ask
-/// the disk (called with no arguments, as `Path`'s are; an injected port of the same name
-/// takes the path as an argument).
+/// What a domain file may not use (T3), found in its code tokens: `serde`, `serde_json`,
+/// `tokio`, the `std` modules that do IO (also inside a `use std::{..}` group), and the `Path`
+/// methods that ask the disk (called with no arguments, as `Path`'s are; an injected port of
+/// the same name takes the path as an argument).
 fn impure_uses(tokens: &[Token]) -> Vec<(String, usize)> {
-    const CRATES: &[&str] = &["serde", "serde_json"];
+    const CRATES: &[&str] = &["serde", "serde_json", "tokio"];
     const STD_IO: &[&str] = &["fs", "env", "process", "net"];
     const DISK_METHODS: &[&str] = &["canonicalize", "is_dir", "is_file", "exists", "symlink_metadata", "read_dir", "metadata"];
     let mut out = Vec::new();
@@ -625,9 +642,9 @@ fn collects_bare_imported_modules_and_test_files() {
 
 #[test]
 fn finds_what_domain_code_may_not_use() {
-    let source = "use serde::Serialize; use std::{collections::HashMap, fs}; fn f(p: &Path) { std::env::var(\"X\"); p.is_dir(); facts.is_dir(p); p.join(\"a\"); my::serde::x(); }";
+    let source = "use serde::Serialize; use std::{collections::HashMap, fs}; fn f(p: &Path) { std::env::var(\"X\"); tokio::time::sleep(d); p.is_dir(); facts.is_dir(p); p.join(\"a\"); my::serde::x(); }";
     let found: Vec<String> = impure_uses(&lex(source)).into_iter().map(|(what, _)| what).collect();
-    assert_eq!(found, ["serde", "std::fs", "std::env", ".is_dir()"]);
+    assert_eq!(found, ["serde", "std::fs", "std::env", "tokio", ".is_dir()"]);
     assert!(impure_uses(&without_tests(&lex("#[cfg(test)] mod tests { use std::fs; }"))).is_empty(), "test code may");
 }
 
@@ -635,18 +652,41 @@ fn finds_what_domain_code_may_not_use() {
 fn crate_dependencies_follow_the_context_map() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (context, _) in context_files(root) {
-        let manifest = fs::read_to_string(root.join("crates").join(&context).join("Cargo.toml")).unwrap();
-        let allowed = EDGES.iter().find(|(name, _)| *name == context).unwrap_or_else(|| panic!("crates/{context} is no context of the map")).1;
+        let dir = crate_dir(root, &context).unwrap_or_else(|| panic!("crate {context} not found under crates/{{quas,wex,exort,common}}"));
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        let allowed = EDGES.iter().find(|(name, _)| *name == context).unwrap_or_else(|| panic!("{} is no context of the map", dir.display())).1;
         let mut section = String::new();
         for line in manifest.lines().map(str::trim) {
             if line.starts_with('[') { section = line.to_owned(); continue; }
             let Some(dep) = line.split_whitespace().next().and_then(|word| word.strip_prefix("kael-")) else { continue };
             if section == "[dependencies]" {
-                assert!(allowed.contains(&dep), "crates/{context}/Cargo.toml depends on kael-{dep}, which the context map does not allow");
+                assert!(allowed.contains(&dep), "{}/Cargo.toml depends on kael-{dep}, which the context map does not allow", dir.display());
             } else if section == "[dev-dependencies]" {
-                assert!(dep == "testkit" || allowed.contains(&dep), "crates/{context}/Cargo.toml dev-depends on kael-{dep}, which the context map does not allow");
+                assert!(dep == "testkit" || allowed.contains(&dep), "{}/Cargo.toml dev-depends on kael-{dep}, which the context map does not allow", dir.display());
             }
         }
+    }
+}
+
+#[test]
+fn crates_live_inside_quas_wex_exort_or_common() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut seen_groups = BTreeSet::new();
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.starts_with('.') { continue; }
+        assert!(path.is_dir(), "unexpected file directly under crates/: {name}");
+        assert!(GROUPS.contains(&name.as_str()), "crates/{name} must live inside one of quas, wex, exort, or common");
+        seen_groups.insert(name);
+        for member in fs::read_dir(&path).unwrap() {
+            let member_path = member.unwrap().path();
+            if member_path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
+            assert!(member_path.is_dir() && member_path.join("Cargo.toml").is_file(), "expected crate with Cargo.toml at {}", member_path.display());
+        }
+    }
+    for group in GROUPS {
+        assert!(seen_groups.contains(*group), "missing crate group crates/{group}");
     }
 }
 

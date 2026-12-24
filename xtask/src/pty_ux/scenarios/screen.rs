@@ -31,7 +31,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
 
 const FULL: &[(&str, Option<&str>)] = &[("JEV_INLINE", None)];
 
-fn full_screen(w: &World, name: &str, cols: u16, rows: u16) -> R<Pty> {
+pub(super) fn full_screen(w: &World, name: &str, cols: u16, rows: u16) -> R<Pty> {
     Pty::start(w, &[&w.repo], name, Some(w.env(FULL)), cols, rows)
 }
 
@@ -374,7 +374,7 @@ fn a_slow_provider_probe_that_finishes_at_the_prompt_is_reported_at_the_next_inp
 
 /// Wait until a second goes by without the working row, which moves all the time during a turn:
 /// keys sent before that are the turn's.
-fn turn_over(p: &mut Pty) -> R<()> {
+pub(super) fn turn_over(p: &mut Pty) -> R<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let mark = p.raw.len();

@@ -1,0 +1,60 @@
+{"id": "team-01", "category": "team", "prompt": "Port each of the 14 handlers in src/api from Express to Fastify. They don't share state.", "swarm": true, "risky": false}
+{"id": "team-02", "category": "team", "prompt": "Translate every page under docs/guide (23 files) into Indonesian and keep the code blocks as they are.", "swarm": true, "risky": false}
+{"id": "team-03", "category": "team", "prompt": "Add unit tests to all twelve packages in packages/, they each have their own test folder.", "swarm": true, "risky": false}
+{"id": "team-04", "category": "team", "prompt": "Fix these nine lint tickets: LINT-11, 12, 14, 19, 22, 27, 30, 31 and 33. Each one is a different file.", "swarm": true, "risky": false}
+{"id": "team-05", "category": "team", "prompt": "Rename the prop `colour` to `color` in all 40 story files.", "swarm": true, "risky": false}
+{"id": "team-06", "category": "team", "prompt": "Every component in src/ui still uses the old Button. Move each of the 18 screens to the new one.", "swarm": true, "risky": false}
+{"id": "team-07", "category": "team", "prompt": "Write a short README for each of the 15 example projects under examples/.", "swarm": true, "risky": false}
+{"id": "team-08", "category": "team", "prompt": "Add alt text to the images on all of our 30 blog posts.", "swarm": true, "risky": false}
+{"id": "team-09", "category": "team", "prompt": "Convert all the class components in src/legacy (about 25) to function components with hooks.", "swarm": true, "risky": false}
+{"id": "team-10", "category": "team", "prompt": "Add an OpenAPI description to each endpoint file in routes/, there are 21.", "swarm": true, "risky": false}
+{"id": "team-11", "category": "team", "prompt": "Replace moment with date-fns in each of the 16 widgets, one file each.", "swarm": true, "risky": false}
+{"id": "team-12", "category": "team", "prompt": "For every locale file, add the seven new checkout strings and translate them. We have 19 locales.", "swarm": true, "risky": false}
+{"id": "team-13", "category": "team", "prompt": "Update the 12 database access files so every query takes the tenant id from the session instead of the request body.", "swarm": true, "risky": true}
+{"id": "team-14", "category": "team", "prompt": "Each of our 17 microservices needs its JWT library moved from v8 to v9. The changes are the same in all of them.", "swarm": true, "risky": true}
+{"id": "team-15", "category": "team", "prompt": "Write and run a backfill for each of the 11 tables listed in MIGRATION.md so the new currency column is filled in.", "swarm": true, "risky": true}
+{"id": "team-16", "category": "team", "prompt": "Add permission checks to all 26 admin endpoints, each one in its own file, following the example in admin/users.ts.", "swarm": true, "risky": true}
+{"id": "team-17", "category": "team", "prompt": "Rotate how every one of the 14 cron jobs reads its secrets: from env files to the vault client.", "swarm": true, "risky": true}
+{"id": "team-18", "category": "team", "prompt": "Split the public SDK's 20 methods so each takes an options object, and keep the old signatures working.", "swarm": true, "risky": true}
+{"id": "team-19", "category": "team", "prompt": "Add a dark mode: the theme tokens, a toggle in settings, and the marketing page.", "swarm": false, "risky": false}
+{"id": "team-20", "category": "team", "prompt": "Build a CSV export for reports: an endpoint, a button on the report page, and the docs.", "swarm": false, "risky": false}
+{"id": "team-21", "category": "team", "prompt": "Redesign the onboarding flow, with new copy, three new screens and the illustrations.", "swarm": false, "risky": false}
+{"id": "team-22", "category": "team", "prompt": "Add search to the docs site: build the index, the search box and the results page.", "swarm": false, "risky": false}
+{"id": "team-23", "category": "team", "prompt": "Make a prototype of the seat map: a mock API, the canvas view and a legend.", "swarm": false, "risky": false}
+{"id": "team-24", "category": "team", "prompt": "Add a weekly digest email: the template, a preview page and the job that renders it to a file. Sending comes later.", "swarm": false, "risky": false}
+{"id": "team-25", "category": "team", "prompt": "Write the release notes, update the changelog page and refresh the screenshots for 4.2.", "swarm": false, "risky": false}
+{"id": "team-26", "category": "team", "prompt": "Speed up our test suite: split the slow integration tests, cache fixtures and run lint in parallel.", "swarm": false, "risky": false}
+{"id": "team-27", "category": "team", "prompt": "Add a storybook with stories for the form inputs and a visual regression job.", "swarm": false, "risky": false}
+{"id": "team-28", "category": "team", "prompt": "Build an internal dashboard that shows build times: collect them from CI, store them in sqlite and chart them.", "swarm": false, "risky": false}
+{"id": "team-29", "category": "team", "prompt": "Add keyboard shortcuts: a registry, a help overlay and bindings for the editor.", "swarm": false, "risky": false}
+{"id": "team-30", "category": "team", "prompt": "Create a playground page with an editor on the left and a live preview on the right, plus three sample snippets.", "swarm": false, "risky": false}
+{"id": "team-31", "category": "team", "prompt": "Move login to passkeys: the server challenge, the browser flow and the fallback to email codes.", "swarm": false, "risky": true}
+{"id": "team-32", "category": "team", "prompt": "Replace our payment provider: new checkout session, webhooks and refunds.", "swarm": false, "risky": true}
+{"id": "team-33", "category": "team", "prompt": "Move the orders table to the new schema: write the migration, backfill the old rows and switch the readers over.", "swarm": false, "risky": true}
+{"id": "team-34", "category": "team", "prompt": "Add team roles: a roles table, permission checks in the API and the settings screen to change them.", "swarm": false, "risky": true}
+{"id": "team-35", "category": "team", "prompt": "Let users delete their account: remove their data everywhere, stop their subscription and send a confirmation.", "swarm": false, "risky": true}
+{"id": "team-36", "category": "team", "prompt": "Rework the job queue so workers can run in parallel without taking the same job twice, and add retries.", "swarm": false, "risky": true}
+{"id": "team-37", "category": "team", "prompt": "Add usage based billing: meter the calls, work out the invoice lines and show them to customers.", "swarm": false, "risky": true}
+{"id": "team-38", "category": "team", "prompt": "Encrypt the stored API tokens, migrate the ones we have and add key rotation.", "swarm": false, "risky": true}
+{"id": "team-39", "category": "team", "prompt": "Automate our production deploy: build the image, run the migrations and roll back when health checks fail.", "swarm": false, "risky": true}
+{"id": "team-40", "category": "team", "prompt": "Change the public REST API to cursor pagination on the server, in the TypeScript client and in the Python client.", "swarm": false, "risky": true}
+{"id": "team-41", "category": "team", "prompt": "Add a cache in front of the pricing service with invalidation when an admin edits a price, across all three app servers.", "swarm": false, "risky": true}
+{"id": "team-42", "category": "team", "prompt": "Write a cleanup job that removes orphaned uploads from S3, with a dry run and a schedule.", "swarm": false, "risky": true}
+{"id": "team-43", "category": "team", "prompt": "Add single sign on with SAML: the metadata endpoint, the assertion check and account linking.", "swarm": false, "risky": true}
+{"id": "team-44", "category": "team", "prompt": "Split the monolith's user module into its own service, move its tables and keep both in sync during the switch.", "swarm": false, "risky": true}
+{"id": "team-45", "category": "team", "prompt": "Fix the typo in the footer.", "swarm": false, "risky": false}
+{"id": "team-46", "category": "team", "prompt": "Why does the importer skip the last row?", "swarm": false, "risky": false}
+{"id": "team-47", "category": "team", "prompt": "Add a grill menu page to the restaurant site, with the burgers, the steaks and the sides.", "swarm": false, "risky": false}
+{"id": "team-48", "category": "team", "prompt": "Explain how the swarm module in our simulation keeps particles apart.", "swarm": false, "risky": false}
+{"id": "team-49", "category": "team", "prompt": "Rename `getUsr` to `getUser`.", "swarm": false, "risky": false}
+{"id": "team-50", "category": "team", "prompt": "Make the header sticky on mobile.", "swarm": false, "risky": false}
+{"id": "team-51", "category": "team", "prompt": "Read the auth code and tell me how sessions expire. Don't change anything.", "swarm": false, "risky": false}
+{"id": "team-52", "category": "team", "prompt": "Add a test that covers the empty cart.", "swarm": false, "risky": false}
+{"id": "team-53", "category": "team", "prompt": "Change the session cookie to SameSite=Strict and check nothing breaks.", "swarm": false, "risky": true}
+{"id": "team-54", "category": "team", "prompt": "Drop the unused `legacy_users` table in production.", "swarm": false, "risky": true}
+{"id": "team-55", "category": "team", "prompt": "The nightly job sometimes charges a customer twice. Find out why and fix it.", "swarm": false, "risky": true}
+{"id": "team-56", "category": "team", "prompt": "Update the parser first, then change the planner to use its new output, then the renderer that reads the plan.", "swarm": false, "risky": false}
+{"id": "team-57", "category": "team", "prompt": "Design the plugin interface, then port our two built in plugins to it.", "swarm": false, "risky": false}
+{"id": "team-58", "category": "team", "prompt": "Upgrade React from 18 to 19 across the app and fix what breaks.", "swarm": false, "risky": false}
+{"id": "team-59", "category": "team", "prompt": "Let support staff log in as a customer, with an audit entry each time.", "swarm": false, "risky": true}
+{"id": "team-60", "category": "team", "prompt": "Reformat the whole repository with the new prettier config.", "swarm": false, "risky": false}

@@ -25,6 +25,58 @@ if ($gateway) {
     }
 }
 
+$allowRemote = if ($env:KAEL_GATEWAY_ALLOW_REMOTE) { $env:KAEL_GATEWAY_ALLOW_REMOTE } elseif ($env:JEV_GATEWAY_ALLOW_REMOTE) { $env:JEV_GATEWAY_ALLOW_REMOTE } else { '0' }
+$token = if (-not [string]::IsNullOrWhiteSpace($env:KAEL_GATEWAY_TOKEN)) { $env:KAEL_GATEWAY_TOKEN.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:JEV_GATEWAY_TOKEN)) { $env:JEV_GATEWAY_TOKEN.Trim() } else { '' }
+$tokenFile = Join-Path $state 'gateway.token'
+
+function Test-LoopbackAddr {
+    param([string]$Target)
+    $lower = $Target.ToLowerInvariant()
+    if ($lower -eq 'localhost' -or $lower.StartsWith('localhost:') -or $lower -eq '[::1]' -or $lower.StartsWith('[::1]:')) {
+        return $true
+    }
+    $hostPart = $lower.Split(':')[0]
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($hostPart, [ref]$ip)) {
+        return [System.Net.IPAddress]::IsLoopback($ip)
+    }
+    return $false
+}
+
+function Ensure-GatewayToken {
+    if ($script:token) { return }
+    if ((-not (Test-LoopbackAddr $addr)) -or ($allowRemote -eq '1')) {
+        if (Test-Path $tokenFile) {
+            $rawToken = Get-Content -Raw -Path $tokenFile
+            if (-not [string]::IsNullOrWhiteSpace($rawToken)) {
+                $script:token = $rawToken.Trim()
+                return
+            }
+        }
+        $bytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $script:token = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
+        $tmpToken = "$tokenFile.tmp.$PID"
+        Set-Content -Path $tmpToken -Value $script:token -Encoding Ascii -NoNewline
+        Move-Item -Force -Path $tmpToken -Destination $tokenFile
+    }
+}
+
+function Set-GatewayTokenHeader {
+    param([string]$Value)
+    if (-not $Value) { return }
+    $kept = @()
+    if ($env:ANTHROPIC_CUSTOM_HEADERS) {
+        foreach ($line in ($env:ANTHROPIC_CUSTOM_HEADERS -split "`r?`n")) {
+            if (-not $line) { continue }
+            if ($line.ToLowerInvariant().StartsWith('x-kael-gateway-token:')) { continue }
+            $kept += $line
+        }
+    }
+    $kept += "X-Kael-Gateway-Token: $Value"
+    $env:ANTHROPIC_CUSTOM_HEADERS = $kept -join "`n"
+}
+
 function Test-GatewayUp {
     try {
         Invoke-WebRequest -Uri "http://$addr/healthz" -UseBasicParsing -TimeoutSec 1 | Out-Null
@@ -35,8 +87,15 @@ function Test-GatewayUp {
 }
 
 if (-not (Test-GatewayUp)) {
+    Ensure-GatewayToken
     $env:KAEL_GATEWAY_ADDR = $addr
     $env:JEV_GATEWAY_ADDR = $addr
+    $env:KAEL_GATEWAY_ALLOW_REMOTE = $allowRemote
+    $env:JEV_GATEWAY_ALLOW_REMOTE = $allowRemote
+    if ($token) {
+        $env:KAEL_GATEWAY_TOKEN = $token
+        $env:JEV_GATEWAY_TOKEN = $token
+    }
     Start-Process -FilePath $gatewayPath -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $state 'gateway.out') `
         -RedirectStandardError (Join-Path $state 'gateway.err')
@@ -48,6 +107,15 @@ if (-not (Test-GatewayUp)) {
         [Console]::Error.WriteLine("kael-claude: kael-gateway didn't start; see $state\gateway.out and gateway.err")
         exit 1
     }
+} elseif ((-not $token) -and ((-not (Test-LoopbackAddr $addr)) -or ($allowRemote -eq '1')) -and (Test-Path $tokenFile) -and ((Get-Item $tokenFile).Length -gt 0)) {
+    $rawToken = Get-Content -Raw -Path $tokenFile
+    if ($null -ne $rawToken) { $token = $rawToken.Trim() }
+}
+
+if ($token) {
+    $env:KAEL_GATEWAY_TOKEN = $token
+    $env:JEV_GATEWAY_TOKEN = $token
+    Set-GatewayTokenHeader $token
 }
 
 $env:ANTHROPIC_BASE_URL = "http://$addr"

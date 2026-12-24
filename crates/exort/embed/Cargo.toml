@@ -1,0 +1,19 @@
+[package]
+name = "kael-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The engine's one stable surface for other programs: re-exports only."
+
+[lib]
+doctest = false
+
+[dependencies]
+kael-approval = { path = "../../common/approval" }
+kael-backend = { path = "../../wex/backend" }
+kael-providers = { path = "../../quas/providers" }
+kael-routing = { path = "../../quas/routing" }
+kael-session = { path = "../../common/session" }
+kael-shared = { path = "../../common/shared" }
+kael-turn = { path = "../../common/turn" }

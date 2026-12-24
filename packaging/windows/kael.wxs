@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The Kael MSI (WiX Toolset 5), built by scripts/package-msi.ps1 for x64 and x86 from the
-  release zip's folder (bound as `release`). It installs every file of the zip into
+  release zip's folder (bound as `release`, including the binaries, `kael-orchestrate` mod,
+  `LICENSE`, and `NOTICE`). It installs every file of the zip into
   Program Files\Kael (Program Files (x86) for the 32-bit package on 64-bit Windows), adds that
   folder to the system PATH, and replaces any earlier MSI of either architecture: both share one
   UpgradeCode, so there is only ever one Kael on PATH. The UpgradeCode is the one the jev-code MSI

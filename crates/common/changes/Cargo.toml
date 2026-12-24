@@ -1,0 +1,22 @@
+[package]
+name = "kael-changes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers other crates' tests use.
+testing = ["kael-shared/testing"]
+
+[dependencies]
+kael-shared = { path = "../../common/shared" }
+tokio = { workspace = true }
+
+[dev-dependencies]
+kael-testkit = { path = "../../common/testkit" }
+tokio = { workspace = true, features = ["net"] }
+kael-shared = { path = "../../common/shared", features = ["testing"] }

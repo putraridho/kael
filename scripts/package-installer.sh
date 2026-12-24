@@ -16,14 +16,14 @@
 #                                1.58 and earlier looks for on macOS.
 # Windows installers are built by scripts/package-msi.ps1.
 #
-# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway and kael-claude, and
+# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway, kael-claude and kael-grep, and
 # each older jev-* name is a link to its program, so scripts from before the rename keep working.
 # The .deb and .rpm are the package `kael`, which takes the place of the older `jev-code` package
 # when installed over it. The macOS package keeps its identifier dev.jev.code, so an install
 # from before the rename and its update share one receipt (`pkgutil --forget dev.jev.code`).
 #
 # Each package also installs <prefix>/share/kael/package naming its kind, so `/update`
-# leaves a package-owned copy to the package manager (crates/tui/src/app/release_update.rs).
+# leaves a package-owned copy to the package manager (crates/common/tui/src/app/release_update.rs).
 #
 # macOS signing is optional and driven by the environment: with APPLE_INSTALLER_SIGNING_IDENTITY
 # set (a "Developer ID Installer" identity in the default keychain) the .pkg is signed, and with
@@ -46,8 +46,8 @@ version="${version//-/\~}"
 summary="Terminal coding agent that routes each turn across Claude, Codex, Gemini, Grok and DeepSeek"
 homepage="https://github.com/putraridho/kael"
 maintainer="putraridho <putraridho@users.noreply.github.com>"
-programs=(kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude)
-old_programs=(jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude)
+programs=(kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude kael-grep)
+old_programs=(jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude jev-grep)
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -76,10 +76,13 @@ stage() {
   chmod 644 "$root$prefix/share/kael/package"
   install -m644 README.md "$root$prefix/share/doc/kael/README.md"
   install -m644 CHANGELOG.md "$root$prefix/share/doc/kael/CHANGELOG.md"
+  install -m644 "$src/LICENSE" "$root$prefix/share/doc/kael/LICENSE"
+  install -m644 "$src/NOTICE" "$root$prefix/share/doc/kael/NOTICE"
   cat > "$root$prefix/share/doc/kael/copyright" <<EOF
 Kael $tag (formerly jev-code)
 Source: $homepage
-Copyright: the Kael authors. All rights reserved; no open-source license is granted.
+Copyright: 2026 Ridho (putraridho)
+License: Apache-2.0
 EOF
   chmod 644 "$root$prefix/share/doc/kael/copyright"
 }
@@ -132,7 +135,7 @@ EOF
   out="$name.deb"
   dpkg-deb --root-owner-group -Zxz --build "$root" "$dist/$out" >/dev/null
   dpkg-deb --info "$dist/$out"
-  dpkg-deb --contents "$dist/$out" | awk '{print $NF}' | grep -E '/(bin/|share/kael/package)' || true
+  dpkg-deb --contents "$dist/$out" | awk '{print $NF}' | grep -E '/(bin/|share/kael/package|share/doc/kael/(LICENSE|NOTICE))' || true
   checksum "$out"
 }
 
@@ -152,7 +155,7 @@ Release:        1
 Provides:       jev-code = $version-1
 Obsoletes:      jev-code < $version-1
 Summary:        $summary
-License:        Proprietary
+License:        Apache-2.0
 URL:            $homepage
 Packager:       $maintainer
 BuildArch:      $arch
@@ -181,12 +184,14 @@ pkill -x jev-gateway 2>/dev/null || true
 %attr(0755,root,root) /usr/bin/kael-chat
 %attr(0755,root,root) /usr/bin/kael-gateway
 %attr(0755,root,root) /usr/bin/kael-claude
+%attr(0755,root,root) /usr/bin/kael-grep
 /usr/bin/jev-code
 /usr/bin/jev-ask
 /usr/bin/jev-delegate-mcp
 /usr/bin/jev-chat
 /usr/bin/jev-gateway
 /usr/bin/jev-claude
+/usr/bin/jev-grep
 /usr/share/kael
 %doc /usr/share/doc/kael
 EOF
@@ -194,7 +199,7 @@ EOF
   out="$name.rpm"
   mv "$top"/RPMS/*/kael-*.rpm "$dist/$out"
   rpm -qip "$dist/$out"
-  rpm -qlp "$dist/$out" | grep -E '/(bin/|share/kael/package)' || true
+  rpm -qlp "$dist/$out" | grep -E '/(bin/|share/kael/package|share/doc/kael/(LICENSE|NOTICE))' || true
   checksum "$out"
 }
 
@@ -247,7 +252,7 @@ EOF
   elif [ ${#sign[@]} -eq 0 ]; then
     echo "note: $out is unsigned (no APPLE_INSTALLER_SIGNING_IDENTITY); macOS asks to allow it in System Settings > Privacy & Security"
   fi
-  pkgutil --payload-files "$work/pkg/kael-component.pkg" | grep -E '/(bin/|share/kael/package)' || true
+  pkgutil --payload-files "$work/pkg/kael-component.pkg" | grep -E '/(bin/|share/kael/package|share/doc/kael/(LICENSE|NOTICE))' || true
   checksum "$out"
   cp "$dist/$out" "$dist/$old_name.pkg"
   checksum "$old_name.pkg"

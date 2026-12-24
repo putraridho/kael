@@ -31,5 +31,4 @@ pub use kael_chat as chat;
 pub use kael_turn as turn;
 pub use kael_gateway as gateway;
 pub use kael_tui as tui;
-pub use kael_calibration as calibration;
 pub use kael_acp as acp;

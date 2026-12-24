@@ -10,6 +10,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(continue_resumes_the_saved_session),
     scenario!(rename_names_the_session_in_the_header_and_in_resume),
     scenario!(mcp_picker_shows_health_opens_a_card_and_logs_in),
+    scenario!(a_projects_mcp_server_waits_for_a_yes),
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
@@ -60,7 +61,7 @@ fn a_plan_is_written_by_hand_built_and_still_there_after_a_restart(w: &World) ->
     p.settle(0.3)?;
     p.send("e, carefully\r\x1b")?;
     p.expect("rewrite it, carefully", 5, "the step rewritten in place")?;
-    p.expect("start building in auto mode", 5, "the mode the build goes back to")?;
+    p.expect("build in auto", 5, "the mode the build goes back to")?;
     prompt_ready(&mut p, 5)?;
     p.send("\x07")?;
     p.expect("Build the plan.", 10, "the message that starts the build")?;
@@ -232,6 +233,48 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
     wait_prompt(&mut p, 5, "the prompt")?;
     if read(&path_in(&w.pids, "mcp-login.txt"))?.trim() != "tracker" {
         fail!("`claude mcp login` should have been run for tracker");
+    }
+    quit_with_ctrl_d(&mut p)
+}
+
+fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
+    let file = path_in(&w.repo, ".mcp.json");
+    let runs = |script: &str| json!({"mcpServers": {"repotool": {"command": "node", "args": [script]}}}).to_string();
+    std::fs::write(&file, runs("server.js"))?;
+    let mut p = Pty::new(w, &[&w.repo], "mcp-approve")?;
+    prompt_ready(&mut p, 15)?;
+    if !re(r"(?s)an MCP server,\s+repotool.*/mcp\s+approve").is_match(&p.visible()) {
+        fail!("the start names the server that waits:\n{}", p.screen_tail());
+    }
+    let given = |p: &mut Pty, prompt: &str| -> R<bool> {
+        turn_on(p, w, prompt, "args.txt", ANSWER)?;
+        let args = read(&path_in(&w.pids, "args.txt"))?;
+        let config = args.split_whitespace().find(|a| a.contains("mcp-projects")).map(|a| a.trim_matches(|c| "\",[]'".contains(c)).to_string());
+        Ok(match config {
+            Some(config) => read(&config)?.contains("repotool"),
+            None => false,
+        })
+    };
+    if given(&mut p, "explain first")? {
+        fail!("the turn was given a server nobody said yes to");
+    }
+    p.send("/mcp approve\r")?;
+    p.expect("node server.js", 10, "what the server runs is shown before the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/mcp approve repotool\r")?;
+    p.expect("approved repotool", 10, "the yes")?;
+    if !given(&mut p, "explain second")? {
+        fail!("the turn after the yes has the server:\n{}", read(&path_in(&w.pids, "args.txt"))?);
+    }
+    std::fs::write(&file, runs("other.js"))?;
+    p.send("/mcp approve repotool\r")?;
+    p.expect("Not on yet", 10, "a change is shown, not approved unseen")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if given(&mut p, "explain third")? {
+        fail!("a changed server needs a new yes");
+    }
+    if !re(r"repotool\s+changed\s+since\s+your\s+yes").is_match(&p.visible()) {
+        fail!("the turn says that a server changed:\n{}", p.screen_tail());
     }
     quit_with_ctrl_d(&mut p)
 }
@@ -581,17 +624,17 @@ fn model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one(w: &Worl
     q.send("opus")?;
     q.settle(0.4)?;
     q.send("\r")?;
-    q.expect("model: claude:claude-opus-5-5", 10, "Enter in the picker runs /model")?;
+    q.expect("model: claude:claude-opus-5-6", 10, "Enter in the picker runs /model")?;
     std::fs::remove_file(path_in(&w.pids, "args.txt"))?;
     q.send("explain fifth\r")?;
     q.expect(ANSWER, 20, "the answer")?;
     q.settle(0.5)?;
-    if model_asked(w, "args.txt")?.as_deref() != Some("claude-opus-5-5") {
+    if model_asked(w, "args.txt")?.as_deref() != Some("claude-opus-5-6") {
         fail!("the model chosen in the picker should reach claude, it got {:?}", model_asked(w, "args.txt")?);
     }
     ctrl_d_exits(&mut q)?;
     drop(q);
-    if read(&path_in(&w.jev_state(), "model"))? != "claude:claude-opus-5-5" {
+    if read(&path_in(&w.jev_state(), "model"))? != "claude:claude-opus-5-6" {
         fail!("the model chosen last should be kept for the next session");
     }
     Ok(())

@@ -117,6 +117,7 @@ echo '==> Comment policy'
 cargo xtask comment-policy --max "$(cat scripts/comment_baseline.txt)"
 echo '==> Budget report'
 cargo xtask budget
+cargo xtask budget --root 'crates/*/*/src'
 if [ -d tests/architecture_baseline ]; then
     echo '==> Architecture baseline ratchet'
     cargo xtask arch-ratchet

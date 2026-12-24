@@ -143,7 +143,7 @@ fn a_typed_prompt_runs_a_turn_with_tools_answer_and_summary(w: &World) -> R {
     p.expect("✓ claude", 15, "the turn summary")?;
     let summary = wait_prompt(&mut p, 15, "the next prompt")?;
     let line = summary.split('\n').rfind(|l| l.contains("✓ claude")).unwrap_or("").to_string();
-    if !summary.contains("→ route  claude · claude-sonnet-5-5") {
+    if !summary.contains("→ route  claude · claude-sonnet-5-6") {
         fail!("the route row should lead the turn with the provider and model:\n{}", p.screen_tail());
     }
     for part in ["in 15", "out 3"] {
@@ -157,9 +157,13 @@ fn a_typed_prompt_runs_a_turn_with_tools_answer_and_summary(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-/// The five-dot working meters drawn in `turn` (each dot told apart by colour sequences).
+/// The five-dot working meters drawn in `turn` (each dot told apart by colour sequences or glyph).
 pub(super) fn meters_in(turn: &str) -> BTreeSet<String> {
-    re("●(?:\x1b\\[[0-9;]*m|●)*").find_iter(turn).map(|m| m.as_str().to_string()).filter(|m| m.matches('●').count() == 5).collect()
+    re("[●○](?:\x1b\\[[0-9;]*m|[●○])*")
+        .find_iter(turn)
+        .map(|m| m.as_str().to_string())
+        .filter(|m| m.matches(['●', '○']).count() == 5)
+        .collect()
 }
 
 fn status_line_shows_during_a_slow_turn_and_is_erased_after(w: &World) -> R {
@@ -167,9 +171,9 @@ fn status_line_shows_during_a_slow_turn_and_is_erased_after(w: &World) -> R {
     prompt_ready(&mut p, 15)?;
     let start = p.raw.len();
     p.send("slow work please\r")?;
-    let meter = "●".repeat(5);
+    let meter = re("[●○]{5}");
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !strip_known_escapes(&text(&p.raw[start..])).contains(&meter) {
+    while !meter.is_match(&strip_known_escapes(&text(&p.raw[start..]))) {
         if Instant::now() > deadline {
             fail!("no working row appeared during a slow turn:\n{}", p.tail());
         }
@@ -178,7 +182,7 @@ fn status_line_shows_during_a_slow_turn_and_is_erased_after(w: &World) -> R {
     p.expect("✓ claude", 20, "the end of the slow turn")?;
     wait_prompt(&mut p, 10, "the next prompt")?;
     let turn = text(&p.raw[start..]);
-    let frames = strip_known_escapes(&turn).matches(&meter).count();
+    let frames = meter.find_iter(&strip_known_escapes(&turn)).count();
     if frames < 5 {
         fail!("the working row should be redrawn about every 100 ms (saw {frames} frames in a 3 s turn)");
     }

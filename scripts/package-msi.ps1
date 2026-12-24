@@ -6,7 +6,7 @@
 # Needs the WiX Toolset 5 command line (`dotnet tool install --global wix --version 5.0.2`).
 # Writes <Dist>\kael-<tag>-<platform>.msi and the same name + .sha256. The MSI holds exactly
 # the zip's files plus a `package` file saying `msi`, so `/update` leaves the install to the MSI
-# (crates/tui/src/app/release_update.rs). The package is described in packaging/windows/kael.wxs.
+# (crates/common/tui/src/app/release_update.rs). The package is described in packaging/windows/kael.wxs.
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
     [Parameter(Mandatory = $true)][ValidateSet('windows-x86_64', 'windows-i686')][string]$Platform,
@@ -28,6 +28,10 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Expand-Archive -Path $zip -DestinationPath $work
     $release = Join-Path $work $name
+    foreach ($doc in 'LICENSE', 'NOTICE') {
+        $dst = Join-Path $release $doc
+        if (-not (Test-Path $dst)) { Copy-Item (Join-Path $root $doc) $dst -Force }
+    }
     Set-Content -Path (Join-Path $release 'package') -Value 'msi' -Encoding ascii -NoNewline
     $out = Join-Path $Dist "$name.msi"
     & wix build (Join-Path $root 'packaging\windows\kael.wxs') -arch $arch -d "Version=$version" `

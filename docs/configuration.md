@@ -3,7 +3,7 @@
 Every setting Kael and its tools read, grouped by what it changes. You need none of them to
 start: [`.kael.env.example`](../.kael.env.example) has the keys, and `kael doctor`
 says what is ready and what is missing. Everyday choices are not settings: change them inside
-Kael with `/provider`, `/orchestrate`, `/verify` and `/mode` (or Shift-Tab), and each is kept
+Kael with `/provider`, `/orchestrate`, `/settings grilling`, `/verify` and `/mode` (or Shift-Tab), and each is kept
 for the next session.
 
 ## Where settings live
@@ -182,6 +182,7 @@ carried out, leave the mode first.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `GEMINI_BIN`, `AGY_BIN`, `DSH_BIN` | found on `PATH` | Paths, only if a tool is not on your `PATH`. |
+| `KAEL_GEMINI_CLI`, `GEMINI_FLAVOR` | automatic (`agy` when installed, else `gemini` if configured) | Overrides which Gemini CLI runs: `gemini` (`gemini-cli`) or `agy` (`antigravity`). `KAEL_GEMINI_CLI` wins when both are set. |
 | `PAGER` | `less -R` | What `/diff` pipes long output through on a terminal. |
 | `VISUAL`, `EDITOR` | `vi` | The editor of `/edit` and `/memory`. `VISUAL` wins over `EDITOR`. |
 | `KAEL_UPDATE_CHECK` | `on` | Says at startup when a newer Kael is on main (checked at most once a day). `off` disables it. |
@@ -215,7 +216,7 @@ shell; a line in the file alone has no effect.
 | `KAEL_THEME` | `light` or `dark` palette (default: the terminal's background); `mono` for no colour. |
 | `NO_COLOR` | Set to turn colours off. |
 | `KAEL_REDUCED_MOTION`, `REDUCE_MOTION` | `1` keeps the screen still (no animated meter, blink or eased scroll). |
-| `KAEL_VIM` | `1` for vim keys in the input box (Esc, then h j k l; i, a or o to type again). |
+| `KAEL_VIM` | `1` for vim keys in the input box (Esc enters normal mode for h j k l; i, a or o to type again; while a turn is running, Esc still stops the turn). |
 | `KAEL_INLINE` | `1` keeps the conversation in the terminal's scrollback with no side panel (easier for screen readers). |
 | `KAEL_CLASSIC_UI` | Set to anything to use the plain line-by-line interface instead of the full screen. MCP forms can't be answered there. |
 | `KAEL_SHOW_THINKING` | `1` prints the model's whole reasoning at start. `/thinking` changes it in a session. |
@@ -236,6 +237,7 @@ The Claude mod starts with orchestrate mode off unless `KAEL_ORCH_DEFAULT` is on
 | --- | --- | --- |
 | `KAEL_GATEWAY_ADDR` | `127.0.0.1:18780` | The address the gateway listens on. |
 | `KAEL_GATEWAY_ALLOW_REMOTE` | `0` | Only `1` permits a non-loopback bind. Keep it off unless exposure is intentional. |
+| `KAEL_GATEWAY_TOKEN`, `JEV_GATEWAY_TOKEN` | generated on non-loopback bind | Bearer token required by the gateway (except `/healthz`). When unset on a remote/non-loopback bind, a random token is generated and saved to `gateway.token` in the state directory. `KAEL_GATEWAY_TOKEN` wins over `JEV_GATEWAY_TOKEN`. |
 | `KAEL_GATEWAY_MAX_INFLIGHT` | `32` | Most requests in flight at once. |
 | `KAEL_GATEWAY_UPSTREAM` | `https://api.anthropic.com` | Where the gateway forwards requests. |
 | `KAEL_DELEGATE` | `on` | `off` starts `kael-claude` without the delegate tool (the MCP server `kael`). |

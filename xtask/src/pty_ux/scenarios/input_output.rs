@@ -81,7 +81,7 @@ fn reduced_motion_keeps_the_working_row_still(w: &World) -> R {
         fail!("the working meter should keep still with JEV_REDUCED_MOTION, drawn {} ways: {meters:?}", meters.len());
     }
     let still = meters.pop_first().unwrap_or_default();
-    if !re(r"^●●●\x1b\[[0-9;]*m(?:\x1b\[[0-9;]*m)*●●(?:\x1b|$)").is_match(&still) {
+    if !re(r"^●●●\x1b\[[0-9;]*m(?:\x1b\[[0-9;]*m)*○○(?:\x1b|$)").is_match(&still) {
         fail!("the still meter should be three filled dots then two empty ones: {still:?}");
     }
     quit_with_ctrl_d(&mut p)

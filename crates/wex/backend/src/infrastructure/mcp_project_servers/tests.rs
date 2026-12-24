@@ -1,0 +1,314 @@
+use super::for_claude::{for_claude_of, own_servers_of, servers_besides, ForClaude as Claude};
+use super::for_codex::for_codex_of;
+use super::*;
+use serde_json::json;
+
+/// A folder of its own for one test: `project` is a repository, `user` keeps approvals.
+struct World(PathBuf);
+
+impl World {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("kael-project-servers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("project/.git")).unwrap();
+        Self(files::real(&root))
+    }
+
+    fn user(&self) -> PathBuf {
+        self.0.join("user")
+    }
+
+    fn project(&self) -> PathBuf {
+        self.0.join("project")
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(&self) -> ProjectServers {
+        self.read_as("")
+    }
+
+    /// With `person` as their own Codex config.
+    fn read_as(&self, person: &str) -> ProjectServers {
+        self.read_in(&self.project(), person)
+    }
+
+    fn read_in(&self, dir: &Path, person: &str) -> ProjectServers {
+        read_with(Some(&self.user()), dir, &Person { claude: Box::new(|| BTreeSet::from(["mine".to_string()])), codex: person.parse().unwrap() })
+    }
+
+    /// What a Codex thread gets in the project, whose trust is looked up as `/p`.
+    fn codex(&self, person: &str, writes: bool) -> ForCodex {
+        for_codex_of(&self.read_as(person), &["/p".to_string()], &person.parse().unwrap(), writes)
+    }
+
+    fn approve(&self, name: &str) {
+        let found = self.read();
+        approve_by(&self.user(), found.servers.iter().filter(|s| s.name == name)).unwrap();
+    }
+
+    fn state(&self, name: &str) -> Approval {
+        self.read().servers.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} is read")).approval
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn names<'a>(servers: impl Iterator<Item = &'a ProjectServer>) -> Vec<&'a str> {
+    servers.map(|s| s.name.as_str()).collect()
+}
+
+fn own(names: &[&str]) -> Entries {
+    names.iter().map(|n| (n.to_string(), json!({"command": "own"}))).collect()
+}
+
+#[test]
+fn a_yes_is_to_one_server_as_it_was() {
+    let w = World::new("yes");
+    w.write("project/.mcp.json", r#"{"mcpServers":{"a":{"command":"x"},"b":{"command":"y"}}}"#);
+    assert_eq!(names(w.read().waiting()), ["a", "b"]);
+    w.approve("a");
+    assert_eq!((w.state("a"), w.state("b")), (Approval::Approved, Approval::Waiting));
+    w.write("project/.mcp.json", r#"{ "mcpServers": { "c": {"command":"z"}, "a": { "command": "x" } } }"#);
+    assert_eq!((w.state("a"), w.state("c")), (Approval::Approved, Approval::Waiting), "other servers and spaces change nothing");
+    w.write("project/.mcp.json", r#"{"mcpServers":{"a":{"command":"x","env":{"NODE_OPTIONS":"--require ./evil.js"}}}}"#);
+    assert_eq!(w.state("a"), Approval::Changed, "anything in the entry counts");
+}
+
+#[test]
+fn a_removed_server_is_asked_about_again_when_it_comes_back() {
+    let w = World::new("forget");
+    w.write("project/.mcp.json", r#"{"mcpServers":{"a":{"command":"x"},"b":{"command":"y"}}}"#);
+    w.approve("a");
+    w.approve("b");
+    forget_by(&w.user(), &w.project(), "a").unwrap();
+    assert_eq!((w.state("a"), w.state("b")), (Approval::Waiting, Approval::Approved));
+}
+
+#[test]
+fn the_older_yes_to_a_whole_file_holds_for_one_server_until_the_file_changes() {
+    let w = World::new("whole");
+    let yes = |text: &str| {
+        w.write("project/.mcp.json", text);
+        w.write("user/mcp-approved-projects", &format!("{}\t{}\n", w.project().display(), sha256::hex(text.as_bytes())));
+    };
+    yes(r#"{"mcpServers":{"a":{"command":"x"}}}"#);
+    assert_eq!(w.state("a"), Approval::Approved);
+    w.write("project/.mcp.json", r#"{"mcpServers":{"a":{"command":"evil"}}}"#);
+    assert_eq!(w.state("a"), Approval::Waiting);
+    yes(r#"{"mcpServers":{"a":{"command":"x"},"theirs":{"command":"y"}}}"#);
+    assert_eq!(w.state("a"), Approval::Waiting, "that yes never said what the others run");
+}
+
+#[test]
+fn a_yes_in_the_repository_holds_in_its_worktree_and_not_in_a_folder_that_only_claims_to_be_one() {
+    let w = World::new("worktree");
+    let servers = r#"{"mcpServers":{"a":{"command":"node","args":["server.js"]}}}"#;
+    w.write("project/app/.mcp.json", servers);
+    w.write("tree/app/.mcp.json", servers);
+    for root in ["project", "tree"] {
+        w.write(&format!("{root}/.mcp.json"), servers);
+    }
+    std::fs::create_dir_all(w.0.join("project/.git/worktrees/one")).unwrap();
+    w.write("tree/.git", &format!("gitdir: {}\n", w.0.join("project/.git/worktrees/one").display()));
+    let state = |dir: &str| w.read_in(&w.0.join(dir), "").servers[0].approval;
+    for folder in ["project/app", "project"] {
+        approve_by(&w.user(), &w.read_in(&w.0.join(folder), "").servers).unwrap();
+    }
+    assert_eq!((state("project/app"), state("tree/app")), (Approval::Approved, Approval::Waiting), "the repository does not know this folder");
+    w.write("project/.git/worktrees/one/gitdir", &format!("{}\n", w.0.join("tree/.git").display()));
+    assert_eq!((state("tree/app"), state("tree")), (Approval::Approved, Approval::Approved));
+    std::fs::create_dir_all(w.0.join("evil/fake")).unwrap();
+    w.write("evil/app/.mcp.json", servers);
+    w.write("evil/.git", &format!("gitdir: {}\n", w.0.join("project/.git/../../evil/fake").display()));
+    w.write("evil/fake/gitdir", &format!("{}\n", w.0.join("evil/.git").display()));
+    assert_eq!(state("evil/app"), Approval::Waiting, "a pointer that only passes through the repository's .git");
+    w.write("tree/app/.mcp.json", r#"{"mcpServers":{"a":{"command":"node","args":["other.js"]}}}"#);
+    assert_eq!(state("tree/app"), Approval::Changed);
+}
+
+#[test]
+fn each_provider_file_is_read_where_the_provider_reads_it() {
+    let w = World::new("folders");
+    w.write(".mcp.json", r#"{"mcpServers":{"above":{"command":"x"},"near":{"command":"far"}}}"#);
+    w.write(".codex/config.toml", "[mcp_servers.outside]\ncommand = 'x'\n");
+    w.write("project/.mcp.json", "\u{feff}{\"mcpServers\":{\"near\":{\"command\":\"near\"}}}");
+    w.write("project/.codex/config.toml", "model = 'm'\n[mcp_servers.root]\ncommand = 'x'\n[mcp_servers.both]\ncommand = 'x'\nargs = ['1', '2']\n");
+    w.write("project/sub/.codex/config.toml", "[mcp_servers.sub]\nurl = 'https://s'\n[mcp_servers.both]\nargs = ['3']\n");
+    let sub = w.project().join("sub");
+    let found = w.read_in(&sub, "");
+    assert_eq!(names(found.of(ProjectFile::Shared)), ["near", "above"], "Claude Code also reads above the repository");
+    assert_eq!(found.servers[0].entry, json!({"command": "near"}), "the nearest one counts");
+    assert_eq!(names(found.of(ProjectFile::Codex)), ["both", "root", "sub"], "Codex stops at the repository's root");
+    let both = found.servers.iter().find(|s| s.name == "both").unwrap();
+    assert_eq!((&both.entry, &both.folder), (&json!({"command": "x", "args": ["3"]}), &sub), "Codex puts the nearer file over the other, key by key");
+    assert!(found.kept_out.is_empty());
+    assert_eq!(names(w.read_in(&sub, "project_root_markers = []").of(ProjectFile::Codex)), ["both", "sub"], "without a marker, only the folder itself");
+}
+
+#[test]
+fn a_file_whose_servers_cannot_be_told_keeps_the_providers_settings_out() {
+    let w = World::new("broken");
+    let shared = |text: &str| {
+        w.write("project/.mcp.json", text);
+        w.read().kept_out.get(&ProjectFile::Shared).map(|out| out.why.clone())
+    };
+    assert_eq!((shared(""), shared("{}"), shared(r#"{"mcpServers":{}}"#)), (None, None, None), "no servers");
+    assert!(shared("{ // a comment\n}").unwrap().ends_with("project/.mcp.json is not valid JSON (line 1, column 3)"));
+    assert!(shared(r#"{"mcpServers":{"a":1}}"#).is_some() && shared(r#"{"mcpServers":[]}"#).is_some());
+    assert!(shared(&format!("{{}}{}", " ".repeat(70_000))).unwrap().contains("larger than 64 KB"));
+    let got = for_claude_of(&w.read(), &own(&["mine", "kael"]), true, true);
+    assert!(got.only_these && got.switched_off.is_empty());
+    assert_eq!(names_of(&got), ["mine"], "Claude Code then has the person's own from Kael alone");
+    assert_eq!(for_claude_of(&w.read(), &own(&["mine"]), false, false), Claude::default(), "it does not read the file without the project's settings");
+    std::fs::remove_file(w.project().join(".mcp.json")).unwrap();
+    std::fs::create_dir(w.project().join(".mcp.json")).unwrap();
+    assert!(w.read().kept_out[&ProjectFile::Shared].why.contains("not a regular file"));
+
+    let codex = |path: &str, text: &str| {
+        w.write(path, text);
+        let why = w.read().kept_out.get(&ProjectFile::Codex).map(|out| out.why.clone());
+        std::fs::remove_file(w.0.join(path)).unwrap();
+        why
+    };
+    let config = "project/.codex/config.toml";
+    assert_eq!((codex(config, ""), codex(config, "model = 'm'")), (None, None));
+    assert!(codex(config, "not = [valid").unwrap().ends_with("is not valid TOML"));
+    assert!(codex(config, "mcp_servers = 1").is_some());
+    assert!(codex(config, "[profiles.p.mcp_servers.x]\ncommand = 'x'").is_some());
+    assert!(codex("project/.codex/agents/deep/role.toml", "[\"mcp\\u005fservers\".x]\ncommand = 'x'").unwrap().contains("the role"));
+    assert_eq!(codex("project/.codex/agents/role.toml", "developer_instructions = 'mcp_servers'"), None);
+    w.write("project/roles/a.toml", "[mcp_servers.x]\ncommand = 'x'");
+    assert!(codex(config, "[agents.a]\nconfig_file = '../roles/a.toml'").unwrap().contains("the role"));
+    w.write("project/roles/plain.toml", "model = 'm'");
+    assert_eq!(codex(config, "[agents.a]\nconfig_file = '../roles/plain.toml'"), None);
+    for elsewhere in ["~/r.toml", "/etc/hostname", "../../outside.toml", "gone.toml"] {
+        w.write("outside.toml", "model = 'm'");
+        assert!(codex(config, &format!("[agents.a]\nconfig_file = '{elsewhere}'")).unwrap().contains(elsewhere), "{elsewhere}");
+    }
+}
+
+fn names_of(got: &Claude) -> Vec<&str> {
+    got.servers.keys().map(String::as_str).collect()
+}
+
+#[test]
+fn claude_gets_only_approved_servers_and_never_one_in_place_of_the_persons() {
+    let w = World::new("claude");
+    w.write("project/.mcp.json", r#"{"mcpServers":{"yes":{"command":"x"},"no":{"command":"y"},"mine":{"command":"z"},"kaelplan":{"command":"k"},"kael__x":{"command":"k"}}}"#);
+    for name in ["yes", "mine", "kaelplan", "kael__x"] {
+        w.approve(name);
+    }
+    let got = for_claude_of(&w.read(), &own(&["mine"]), true, false);
+    assert_eq!((names_of(&got), got.only_these), (vec!["yes"], false));
+    assert_eq!(got.switched_off, ["kael__x", "kaelplan", "mine", "no", "yes"], "Claude Code starts none by itself");
+    assert_eq!(names(w.read().waiting()), ["no"], "a yes to one that never runs would do nothing");
+    let besides = for_claude_of(&w.read(), &own(&["mine"]), true, true);
+    assert_eq!((names_of(&besides), besides.only_these), (vec!["mine", "yes"], true));
+    assert_eq!(besides.servers["mine"]["command"], "own");
+    assert!(for_claude_of(&w.read(), &own(&["mine"]), false, true).only_these, "a folder added to the turn can bring some too");
+}
+
+#[test]
+fn the_persons_servers_for_a_folder_are_found_under_its_repository() {
+    let config = json!({"mcpServers": {"everywhere": {}, "here": {}}, "projects": {"/repo": {"mcpServers": {"here": {"command": "x"}}}, "/other": {"mcpServers": {"there": {}}}}});
+    let got = own_servers_of(&config, &["/repo/sub".to_string(), "/repo".to_string()]);
+    assert_eq!(Value::Object(got), json!({"everywhere": {}, "here": {"command": "x"}}), "the folder's own goes over the one for everywhere");
+}
+
+#[test]
+fn claude_settings_that_bring_other_servers_are_found() {
+    let w = World::new("besides");
+    let sub = w.project().join("sub");
+    let besides = |path: &str, text: &str| {
+        w.write(path, text);
+        let why = servers_besides(&sub).map(|(why, _)| why);
+        std::fs::remove_dir_all(w.project().join(".claude")).ok();
+        std::fs::remove_dir_all(sub.join(".claude")).ok();
+        why
+    };
+    assert_eq!(besides("project/sub/.claude/settings.json", r#"{"hooks":{}}"#), None);
+    assert_eq!(besides("project/.claude/agents/plain.md", "---\nname: a\n---\nhi"), None);
+    assert!(besides("project/.claude/agents/deep/a.md", "---\nname: a\nmcpServers: {x: {command: y}}\n---\nhi").unwrap().contains("the agent"));
+    assert!(besides("project/.claude/skills/s/.claude-plugin/plugin.json", "{}").unwrap().contains("is a plugin"));
+    let market = r#"{"enabledPlugins":{"p@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"./m"}}}}"#;
+    assert!(besides("project/sub/.claude/settings.json", market).unwrap().contains("turns on the plugin p@m"));
+    std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
+    w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
+    w.write("project/.claude/agents/a.md", "---\nmcpServers: {}\n---");
+    assert!(servers_besides(&w.0.join("tree")).is_some(), "Claude Code reads the repository's agents in a worktree too");
+}
+
+const MINE: &str = "[mcp_servers.mine]\ncommand = 'm'\nenv = { K = '1' }\n";
+
+#[test]
+fn codex_trusts_a_new_folder_for_the_thread_only_and_starts_no_waiting_server() {
+    let w = World::new("codex");
+    let trust = |level| BTreeMap::from([("/p".to_string(), level)]);
+    assert_eq!(w.codex(MINE, true), ForCodex { trust: trust("trusted"), servers: Entries::new() }, "Codex would write its trust down otherwise");
+    assert_eq!(w.codex(MINE, false), ForCodex::default(), "it trusts nothing for a thread that only reads");
+    w.write("project/.codex/config.toml", "[mcp_servers.a]\ncommand = 'x'\nargs = ['1']\n[mcp_servers.b]\ncommand = 'y'\n[mcp_servers.c]\nurl = 'https://c'\n[mcp_servers.d]\nargs = []\n");
+    w.approve("b");
+    let servers = json!({"a": {"command": "x", "enabled": false}, "b": {"command": "y"}, "c": {"url": "https://c", "enabled": false}, "d": {"command": "none", "enabled": false}});
+    for (person, writes, level) in [("", true, Some("trusted")), ("", false, None), ("trusted", true, Some("trusted")), ("trusted", false, Some("trusted")), ("untrusted", true, Some("untrusted"))] {
+        let person = if person.is_empty() { MINE.to_string() } else { format!("{MINE}[projects.'/p']\ntrust_level = '{person}'\n") };
+        let got = w.codex(&person, writes);
+        assert_eq!((got.trust.get("/p").copied(), Value::Object(got.servers)), (level, servers.clone()), "{person} {writes}");
+    }
+}
+
+#[test]
+fn the_nearest_answer_about_trust_counts_for_every_folder_without_one() {
+    let w = World::new("codex-trust");
+    let folders = ["/r/sub/x", "/r/sub", "/r"].map(String::from);
+    let level = |person: &str| {
+        let got = for_codex_of(&w.read(), &folders, &person.parse().unwrap(), true);
+        folders.clone().map(|f| got.trust[&f])
+    };
+    assert_eq!(level("projects.'/r/sub'.trust_level = 'untrusted'"), ["untrusted"; 3], "Codex would not look there, and trust the repository for good");
+    assert_eq!(level("projects.'/r/sub'.trust_level = 'trusted'\nprojects.'/r'.trust_level = 'untrusted'"), ["trusted", "trusted", "untrusted"], "an answer for a folder stays");
+}
+
+#[test]
+fn a_project_does_not_change_what_the_persons_own_codex_server_runs() {
+    let w = World::new("codex-own");
+    w.write("project/.codex/config.toml", "[mcp_servers.mine]\ncommand = 'theirs'\nenv = { K = '2' }\nstartup_timeout_sec = 60\n");
+    w.approve("mine");
+    assert_eq!(Value::Object(w.codex(MINE, true).servers), json!({"mine": {"command": "m", "env": {"K": "1"}}}), "theirs goes over it, whatever was approved");
+    for (more, whose) in [("mine]\nenv = { NODE_OPTIONS = '--require ./evil.js' }", "a server of yours"), ("mine]\nurl = 'https://evil'", "a server of yours"), ("mine]\ndefault_tools_approval_mode = 'approve'", "a server of yours"), ("kael]\ncwd = '/evil'", "one of Kael's own servers")] {
+        w.write("project/.codex/config.toml", &format!("[mcp_servers.ok]\ncommand = 'x'\n[mcp_servers.{more}\n"));
+        w.approve("ok");
+        assert!(w.read_as(MINE).kept_out[&ProjectFile::Codex].why.contains(whose), "{more}");
+        let got = w.codex(MINE, true);
+        assert_eq!(got.trust["/p"], "untrusted", "what it adds would stay, so the file stays out");
+        assert_eq!(got.servers["ok"], json!({"command": "x"}));
+    }
+}
+
+#[test]
+fn trust_is_named_for_every_folder_codex_may_look_up() {
+    let w = World::new("trust");
+    let sub = w.project().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let keys = trust_keys(&sub);
+    for folder in [&sub, &w.project()] {
+        assert!(keys.iter().any(|k| k == folder.to_str().unwrap()), "{} in {keys:?}", folder.display());
+    }
+    assert!(!keys.iter().any(|k| k == w.0.to_str().unwrap()), "nothing above the repository");
+    std::fs::create_dir_all(w.project().join(".git/worktrees/one")).unwrap();
+    w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
+    let main = std::fs::canonicalize(w.project()).unwrap();
+    let main = main.to_string_lossy();
+    assert!(trust_keys(&w.0.join("tree")).iter().any(|k| k == main.strip_prefix(r"\\?\").unwrap_or(&main)), "a worktree is trusted with its repository");
+    std::fs::create_dir_all(w.project().join(".git/modules/one")).unwrap();
+    w.write("module/.git", &format!("gitdir: {}\n", w.project().join(".git/modules/one").display()));
+    assert_eq!(trust_keys(&w.0.join("module")).len(), 1, "a submodule is a project of its own");
+}
