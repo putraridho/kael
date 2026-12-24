@@ -48,11 +48,11 @@ fn settings_names_the_file_each_value_came_from(w: &World) -> R {
 }
 
 fn audit_lists_each_turn_with_its_model(w: &World) -> R {
-    session(w, "audit", 1, |p| sheet(p, "/audit", &["Audit log: the last 1 of 1 entries", "Answered · claude · claude-sonnet-5-5", "explain quick"]))
+    session(w, "audit", 1, |p| sheet(p, "/audit", &["Audit log: the last 1 of 1 entries", "Answered · claude · claude-sonnet-5-6", "explain quick"]))
 }
 
 fn history_counts_the_turns_and_tokens_of_the_day(w: &World) -> R {
-    session(w, "history", 2, |p| sheet(p, "/history", &["Usage history", "2 turns (0 failed)", "30 in / 6 out tokens", "claude-sonnet-5-5 x2"]))
+    session(w, "history", 2, |p| sheet(p, "/history", &["Usage history", "2 turns (0 failed)", "30 in / 6 out tokens", "claude-sonnet-5-6 x2"]))
 }
 
 fn health_sums_up_the_last_day_per_provider(w: &World) -> R {
@@ -63,7 +63,7 @@ fn bench_ranks_nothing_until_three_turns_are_recorded(w: &World) -> R {
     session(w, "bench-two", 2, |p| sheet(p, "/bench", &["No ranking yet: a model needs 3 recorded turns", "33% of input read from cache"]))?;
     session(w, "bench-three", 1, |p| {
         let mark = p.raw.len();
-        sheet(p, "/bench", &["claude-sonnet-5-5"])?;
+        sheet(p, "/bench", &["claude-sonnet-5-6"])?;
         if p.printed_since(mark).contains("No ranking yet") {
             fail!("after 3 recorded turns /bench should rank the model:\n{}", p.tail());
         }
@@ -72,7 +72,7 @@ fn bench_ranks_nothing_until_three_turns_are_recorded(w: &World) -> R {
 }
 
 fn cost_adds_up_the_session_by_model_and_cache(w: &World) -> R {
-    session(w, "cost", 2, |p| sheet(p, "/cost", &["COST THIS SESSION", "2 turns", "claude · claude-sonnet-5-5       2", "30 / 6", "33%", "CACHE BY PROVIDER"]))
+    session(w, "cost", 2, |p| sheet(p, "/cost", &["COST THIS SESSION", "2 turns", "claude · claude-sonnet-5-6       2", "30 / 6", "33%", "CACHE BY PROVIDER"]))
 }
 
 fn cost_counts_this_conversations_workers_and_no_others(w: &World) -> R {

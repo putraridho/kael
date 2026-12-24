@@ -581,17 +581,17 @@ fn model_switches_reach_the_next_turn_even_after_a_backend_rerouted_one(w: &Worl
     q.send("opus")?;
     q.settle(0.4)?;
     q.send("\r")?;
-    q.expect("model: claude:claude-opus-5-5", 10, "Enter in the picker runs /model")?;
+    q.expect("model: claude:claude-opus-5-6", 10, "Enter in the picker runs /model")?;
     std::fs::remove_file(path_in(&w.pids, "args.txt"))?;
     q.send("explain fifth\r")?;
     q.expect(ANSWER, 20, "the answer")?;
     q.settle(0.5)?;
-    if model_asked(w, "args.txt")?.as_deref() != Some("claude-opus-5-5") {
+    if model_asked(w, "args.txt")?.as_deref() != Some("claude-opus-5-6") {
         fail!("the model chosen in the picker should reach claude, it got {:?}", model_asked(w, "args.txt")?);
     }
     ctrl_d_exits(&mut q)?;
     drop(q);
-    if read(&path_in(&w.jev_state(), "model"))? != "claude:claude-opus-5-5" {
+    if read(&path_in(&w.jev_state(), "model"))? != "claude:claude-opus-5-6" {
         fail!("the model chosen last should be kept for the next session");
     }
     Ok(())

@@ -143,7 +143,7 @@ fn a_typed_prompt_runs_a_turn_with_tools_answer_and_summary(w: &World) -> R {
     p.expect("✓ claude", 15, "the turn summary")?;
     let summary = wait_prompt(&mut p, 15, "the next prompt")?;
     let line = summary.split('\n').rfind(|l| l.contains("✓ claude")).unwrap_or("").to_string();
-    if !summary.contains("→ route  claude · claude-sonnet-5-5") {
+    if !summary.contains("→ route  claude · claude-sonnet-5-6") {
         fail!("the route row should lead the turn with the provider and model:\n{}", p.screen_tail());
     }
     for part in ["in 15", "out 3"] {
