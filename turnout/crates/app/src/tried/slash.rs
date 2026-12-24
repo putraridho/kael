@@ -176,6 +176,8 @@ fn a_model_is_picked_by_its_name_when_it_can_be_used() -> Result<()> {
         back_ms: None,
         guess: false,
         set_up: ready,
+        off: false,
+        sign_in: None,
     };
     w.says(engine, Update::Providers(vec![provider("claude", "Claude", true), provider("codex", "Codex", false)]));
     assert_eq!(why(&w)?, "Codex isn\u{2019}t set up here.", "it says so as it learns it");

@@ -521,9 +521,11 @@ impl Workspace {
             }
             Spot::Provider(id) => {
                 let on = self.picked_provider() == Some(id);
-                let ready = self.providers.iter().any(|p| p.id == *id && p.ready);
+                let known = self.providers.iter().find(|p| p.id == *id);
+                let ready = known.is_some_and(|p| p.ready);
                 let hint = match &self.session.pick {
                     // The reason is in the submenu, which has room for it.
+                    _ if known.is_some_and(|p| p.off) => does("Off"),
                     _ if !ready => does("Not ready"),
                     Pick::Model { model, .. } if on => value(on_row(id, model)),
                     _ if on => value("Any model"),
@@ -601,7 +603,10 @@ impl Workspace {
             .providers
             .iter()
             .find(|p| p.id == *id && !p.ready && !p.detail.is_empty())
-            .map(|p| format!("Not ready: {}", p.detail));
+            .map(|p| match p.off {
+                true => format!("Turned off. /providers {id} on lets it take turns again."),
+                false => format!("Not ready: {}", p.detail),
+            });
         let free = width - (edge(t) + t.len(ROW_PAD)) * 2.0;
         let line = t.len(18.0).round();
         let under = why.as_ref().map_or(px(0.0), |why| {

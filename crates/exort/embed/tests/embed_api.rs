@@ -45,6 +45,16 @@ fn the_session_marks_and_workspace_exports_keep_their_signatures() {
 }
 
 #[test]
+fn the_always_allowed_exports_keep_their_signatures() {
+    use kael_embed::workspace;
+    let _: fn(&std::path::Path, Option<&std::path::Path>) -> workspace::PermissionListing = workspace::permission_listing;
+    let _: fn(&std::path::Path) -> bool = workspace::project_settings_trusted;
+    let shared = workspace::load_settings(std::path::Path::new("/no/such/settings.json"));
+    assert!(shared.is_ok_and(|file| file.list(workspace::SettingsList::Allow).is_empty()));
+    assert!(!kael_embed::VERSION.is_empty());
+}
+
+#[test]
 fn an_mcp_question_can_be_read_and_answered_from_outside() {
     let field = kael_embed::ElicitationField {
         name: "n".into(), title: "N".into(), description: String::new(), required: true,

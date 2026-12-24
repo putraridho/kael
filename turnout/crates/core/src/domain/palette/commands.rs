@@ -47,6 +47,10 @@ pub enum Action {
     Effort,
     /// Turn helpers on or off.
     Orchestrate,
+    /// Show every AI and whether it can take turns, in the details pane; or turn one on or off.
+    Providers,
+    /// Show how each turn's changes are checked.
+    Check,
     /// Show why this model, in the details pane.
     Why,
     /// Show every changed file.
@@ -75,6 +79,10 @@ pub enum Action {
     SmallerText,
     /// Open settings.
     Settings,
+    /// Show what is always allowed, in settings.
+    Allowed,
+    /// Show how to keep every message on this computer, in settings.
+    Privacy,
     /// Show every command and what it takes.
     Help,
 }
@@ -306,9 +314,10 @@ impl Entry {
             Action::Mode(Mode::Edit) => "lets the AI change files, and ask before some commands",
             Action::Mode(Mode::Plan) => "has the AI plan only, and change nothing",
             Action::Mode(Mode::Auto) => "lets the AI run everything, and ask only about protected files",
-            Action::Modes | Action::Model | Action::Effort => "shows the choices",
+            Action::Modes | Action::Model | Action::Effort | Action::Check => "shows the choices",
             Action::Orchestrate => "changes it from the next turn on",
             Action::Why => "shows it in Details",
+            Action::Providers => "shows them in Details",
             Action::Diff => "shows the changed files",
             Action::Undo => "puts back the files the last turn changed",
             Action::Commit | Action::PullRequest => "asks the AI to do it",
@@ -321,6 +330,8 @@ impl Entry {
                 "changes it for every window"
             }
             Action::Settings => "opens them",
+            Action::Allowed => "shows it in Settings",
+            Action::Privacy => "shows how, in Settings",
             Action::Help => "shows them all",
         }
     }

@@ -1,5 +1,6 @@
 //! Adapters onto jev-code: its engine and its saved sessions.
 
+pub mod allowed;
 pub mod diff;
 pub mod engine;
 pub mod export;

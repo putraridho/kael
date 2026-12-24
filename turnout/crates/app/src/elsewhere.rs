@@ -103,8 +103,26 @@ pub fn two_places(place: Place, t: Type) -> Div {
 }
 
 /// Opens a terminal window in `folder` running `kael -c`, which takes up the folder's latest
-/// session. Uses `$TERMINAL` when set, then the common terminals in turn.
+/// session.
 pub fn open_terminal(folder: &str) -> Result<(), String> {
+    run_in_terminal(folder, &["kael", "-c"])
+}
+
+/// Opens a terminal window running `command`, one that signs in to an AI, and leaves it open with
+/// what that said.
+pub fn sign_in_terminal(command: &'static str) -> Result<(), String> {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
+    let home = home.map_err(|_| "your home folder can't be found")?;
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        return run_in_terminal(&home, &command.split(' ').collect::<Vec<_>>());
+    }
+    // Here a terminal shuts with what it ran.
+    run_in_terminal(&home, &["sh", "-c", &format!("{command}; exec \"${{SHELL:-sh}}\"")])
+}
+
+/// Opens a terminal window in `folder` running `command`. Uses `$TERMINAL` when set, then the
+/// common terminals in turn.
+fn run_in_terminal(folder: &str, command: &[&str]) -> Result<(), String> {
     use std::process::Command;
     let dir = std::path::Path::new(folder);
     if !dir.is_dir() {
@@ -112,7 +130,7 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
     }
     let spawned = if cfg!(target_os = "macos") {
         let quoted = format!("'{}'", folder.replace('\'', r"'\''"));
-        let script = format!("cd {quoted} && kael -c")
+        let script = format!("cd {quoted} && {}", command.join(" "))
             .replace('\\', r"\\")
             .replace('"', "\\\"");
         Command::new("osascript")
@@ -124,9 +142,8 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
             ])
             .spawn()
     } else if cfg!(target_os = "windows") {
-        plain(Command::new("cmd").args([
-            "/C", "start", "", "/D", folder, "cmd", "/K", "kael", "-c",
-        ]))
+        let start = ["/C", "start", "", "/D", folder, "cmd", "/K"];
+        plain(Command::new("cmd").args(start).args(command))
         .spawn()
     } else {
         let named = std::env::var("TERMINAL")
@@ -153,7 +170,7 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
         plain(
             Command::new(pick.0)
                 .args(pick.1)
-                .args(["kael", "-c"])
+                .args(command)
                 .current_dir(dir),
         )
         .spawn()

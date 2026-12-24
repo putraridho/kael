@@ -1,6 +1,7 @@
 //! Turnout: jev-code in a desktop window. Sessions, the engine and its settings are jev-code's
 //! own, so the terminal and this window share them.
 
+mod ais;
 mod answers;
 mod attachments;
 mod card_body;
@@ -9,6 +10,7 @@ mod changes;
 mod chats;
 mod choices;
 mod closing;
+mod code_face;
 mod commands;
 mod composer;
 mod conversation;
@@ -23,6 +25,7 @@ mod follow;
 mod forks;
 mod icon;
 mod input;
+mod left_as;
 mod mark;
 mod motion;
 mod page;
@@ -37,6 +40,7 @@ mod selection;
 mod session_menu;
 mod sessions;
 mod settings;
+mod shortcuts;
 mod slash;
 mod status;
 mod steer_draw;
@@ -83,11 +87,24 @@ const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/InstrumentSerif-Regular.ttf"),
 ];
 
+/// The bundled faces, and the code face at the sizes it has inside a sentence.
+fn fonts() -> Vec<Cow<'static, [u8]>> {
+    let bundled = FONTS.iter().map(|b| Cow::Borrowed(*b));
+    bundled.chain(code_face::all()).collect()
+}
+
 fn folder() -> String {
+    use std::io::IsTerminal;
+    let here = || {
+        let last = left_as::load().folder.map(std::path::PathBuf::from);
+        let typed = std::io::stdin().is_terminal();
+        let here = std::env::current_dir().ok().map(|here| here.canonicalize().unwrap_or(here));
+        left_as::starts_in(here, left_as::home().as_deref(), typed, last)
+    };
     std::env::args()
         .nth(1)
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
+        .or_else(here)
         .and_then(|p| p.canonicalize().ok().or(Some(p)))
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| ".".into())
@@ -115,6 +132,11 @@ fn quit_when_told(runtime: &tokio::runtime::Handle, cx: &mut App) {
 
 #[cfg(not(unix))]
 fn quit_when_told(_: &tokio::runtime::Handle, _: &mut App) {}
+
+/// How large the window opens, and whether it fills the screen: as it was left.
+fn how_left(cx: &App) -> (gpui::Size<gpui::Pixels>, bool) {
+    left_as::load().window(cx.primary_display().map(|d| d.bounds().size))
+}
 
 fn main() {
     let started = std::time::Instant::now();
@@ -144,14 +166,12 @@ fn main() {
         .run(move |cx: &mut App| {
             if let Err(e) = cx
                 .text_system()
-                .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
+                .add_fonts(fonts())
             {
                 eprintln!("Turnout couldn't load its fonts: {e}");
             }
             cx.set_global(settings::load());
-            input::bind_keys(cx);
-            window::bind_keys(cx);
-            focus::bind_keys(cx);
+            shortcuts::bind_all(cx);
             #[cfg(feature = "demo")]
             let scene = demo::scene();
             #[cfg(feature = "demo")]
@@ -174,16 +194,19 @@ fn main() {
                 });
             }
             #[cfg(feature = "demo")]
-            let width = if scene.as_deref() == Some("narrow") {
-                1000.0
-            } else {
-                1280.0
+            let left = match scene.as_deref() {
+                Some("narrow") => (size(px(1000.0), px(820.0)), false),
+                Some(_) => (size(px(1280.0), px(820.0)), false),
+                None => how_left(cx),
             };
             #[cfg(not(feature = "demo"))]
-            let width = 1280.0;
-            let bounds = Bounds::centered(None, size(px(width), px(820.0)), cx);
+            let left = how_left(cx);
+            let bounds = Bounds::centered(None, left.0, cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(match left.1 {
+                    true => WindowBounds::Maximized(bounds),
+                    false => WindowBounds::Windowed(bounds),
+                }),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Turnout".into()),
                     ..Default::default()

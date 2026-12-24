@@ -56,6 +56,22 @@ pub(crate) fn above(
     )
 }
 
+/// Where a menu of `size` goes for a `button` in the middle of a page: under it, their right edges
+/// in line, or over it where the window ends before. It is always wholly inside the window.
+pub(crate) fn dropped(
+    button: Bounds<Pixels>,
+    size: Size<Pixels>,
+    window: Size<Pixels>,
+) -> Point<Pixels> {
+    let under = button.bottom() + GAP;
+    let over = button.top() - GAP - size.height;
+    let last = window.height - MARGIN - size.height;
+    let y = if under > last && over >= MARGIN { over } else { under };
+    let y = y.min(last).max(MARGIN);
+    let far = (window.width - MARGIN - size.width).max(MARGIN);
+    point((button.right() - size.width).clamp(MARGIN, far), y)
+}
+
 /// How wide a submenu of the menu spanning `menu` (left, right) is, and whether it lies over the
 /// menu: `most`, or what the roomier side has. With less than `least` there it goes over the
 /// menu, from `names`, where the rows' names end, on.
@@ -297,6 +313,22 @@ mod tests {
         // Too low a one: against the top.
         let low = rect(300.0, 200.0, 120.0, 28.0);
         assert_eq!(above(low, menu, wide).y, MARGIN);
+    }
+
+    #[test]
+    fn a_menu_drops_under_its_button_wherever_the_window_has_room() {
+        let menu = size(px(200.0), px(150.0));
+        let window = size(px(800.0), px(600.0));
+        let at = |x, y| dropped(rect(x, y, 120.0, 28.0), menu, window);
+        assert_eq!(at(600.0, 300.0), point(px(520.0), px(334.0)));
+        assert_eq!(at(600.0, 500.0), point(px(520.0), px(344.0)), "over it");
+        assert_eq!(at(20.0, 300.0).x, MARGIN);
+        for y in [-40.0, 20.0, 120.0, 400.0, 560.0, 620.0] {
+            for tall in [150.0, 330.0, 580.0] {
+                let at = dropped(rect(600.0, y, 120.0, 28.0), size(px(200.0), px(tall)), window);
+                assert!(at.y >= MARGIN && at.y + px(tall) <= window.height - MARGIN, "{y} {tall}: {at:?}");
+            }
+        }
     }
 
     #[test]

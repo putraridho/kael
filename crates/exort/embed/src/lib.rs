@@ -1,6 +1,9 @@
 //! The engine's stable surface for other programs (docs/architecture/DDD.md 4.4).
 //! Re-exports only; `tests/embed_api.rs` pins every name and signature.
 
+/// Kael's version, for a program that shows it beside its own.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use kael_approval::domain::always_plan::{Offer, Settled};
 pub use kael_approval::domain::mode::Mode;
 pub use kael_approval::domain::question::{
@@ -92,7 +95,8 @@ pub mod prefs {
 /// `config.env` or in a profile. Without them a person's local-only mode goes unheard.
 pub mod start {
     pub use kael_approval::infrastructure::layered_settings::{apply_files, Applied};
-    pub use kael_shared::infrastructure::env_file::apply_kael_names;
+    pub use kael_shared::infrastructure::env_file::{apply_kael_names, lookup};
+    pub use kael_turn::infrastructure::local_only::why as why_local_only;
     pub use kael_shared::infrastructure::platform::ensure_home;
 }
 
@@ -137,11 +141,14 @@ pub mod workspace {
         Entry as LibraryEntry, Kind as LibraryKind, Library, Origin as LibraryOrigin, SkillTarget,
     };
     pub use kael_approval::application::extensions::Places;
+    pub use kael_approval::application::extension_hooks::trust::project_settings_trusted;
     pub use kael_approval::domain::listing::Listing as PermissionListing;
+    pub use kael_approval::domain::permission_rule::split_rules;
     pub use kael_approval::domain::rule_policy::{compose_rule, RuleRequest};
+    pub use kael_approval::domain::settings_document::List as SettingsList;
     pub use kael_approval::infrastructure::claude_settings_file::{
-        add_allow_rule, add_directory, listing as permission_listing, remove_allow_rule,
-        remove_directory, resolve_dir,
+        add_allow_rule, add_directory, listing as permission_listing, load as load_settings,
+        local_settings_trusted, remove_allow_rule, remove_directory, resolve_dir,
     };
     pub use kael_approval::infrastructure::skill_source::{self, FoundSkill};
     pub use kael_backend::infrastructure::mcp_discovery::{

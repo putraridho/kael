@@ -211,7 +211,7 @@ fn a_command_leads_to_the_open_chat_in_the_list() -> Result<()> {
 #[test]
 fn tab_reaches_every_choice_in_settings() -> Result<()> {
     let mut reached = std::collections::BTreeSet::new();
-    for stop in 1..=24 {
+    for stop in 1..=26 {
         let w = Tried::with(some())?;
         w.keys("ctrl-,")?;
         let look = |w: &Tried| {
@@ -237,7 +237,7 @@ fn tab_reaches_every_choice_in_settings() -> Result<()> {
     }
     let kinds = |kind: &str| reached.iter().filter(|r| r.starts_with(kind)).count();
     let all = ["page", "size", "theme", "spacing", "motion"].map(kinds);
-    assert_eq!(all, [5, 3, 2, 1, 2], "all but the one that is on: {reached:?}");
+    assert_eq!(all, [6, 3, 2, 1, 2], "all but the one that is on: {reached:?}");
     Ok(())
 }
 

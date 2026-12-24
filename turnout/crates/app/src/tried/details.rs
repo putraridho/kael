@@ -165,6 +165,8 @@ fn two(back_ms: Option<u64>) -> Vec<Provider> {
         back_ms,
         guess: false,
         set_up: ready,
+        off: false,
+        sign_in: None,
     };
     vec![
         ai("claude", "Claude", true, "max", back_ms),

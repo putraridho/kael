@@ -29,7 +29,7 @@ fn the_command_opens_a_copy_with_the_choices_of_the_chat_and_leaves_the_chat() -
     w.look(|w, _, cx| {
         w.pick_mode(Mode::Plan, cx);
         w.session.effort = Effort::High;
-        w.keep_steer(cx);
+        w.keep_steer(turnout_core::application::SteerPart::Effort, cx);
     })?;
     w.types("half a thought");
     run(&w, "fork this chat")?;

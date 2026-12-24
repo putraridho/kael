@@ -168,6 +168,11 @@ impl Workspace {
     /// window itself has it, for its keys (Esc to go back). While Cmd-K is open its field does.
     pub(crate) fn keep_typing_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.welcome {
+            // Nothing there takes typing; the window hears its keys, until Tab goes to a button.
+            let (composer, own) = (self.composer.read(cx).focus_handle(cx), self.focus_handle(cx));
+            if window.focused(cx).is_none_or(|f| f == composer) {
+                window.focus(&own, cx);
+            }
             return;
         }
         if let Some(field) = self.palette_field(cx) {

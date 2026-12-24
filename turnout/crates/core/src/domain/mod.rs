@@ -1,5 +1,6 @@
 //! Pure model: no files, processes or clocks (time comes in as an argument).
 
+pub mod allowed;
 pub mod asks;
 pub mod attachment;
 pub mod changelog;

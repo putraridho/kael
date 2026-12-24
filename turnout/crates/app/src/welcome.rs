@@ -9,8 +9,17 @@ use crate::conversation::state_words;
 use crate::icon::{self, Icon};
 use crate::sessions::{folder_name, tilde};
 use crate::theme::{face, Palette, Radius, TextSize, Type};
-use crate::ui::{cmd, kbd, menu, Button, Kind, MenuRow};
+use crate::ui::{cmd, kbd, menu, rich, Button, Kind, MenuRow};
 use crate::window::{Menu, Workspace};
+
+/// The name of a folder as the button that opens it has room for.
+fn short(name: &str) -> String {
+    const MOST: usize = 24;
+    match name.chars().count() > MOST {
+        true => name.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
+        false => name.to_owned(),
+    }
+}
 
 /// The three choices shown, each one of jev-code's modes.
 const CHOICES: [(Mode, &str, &str); 3] = [
@@ -89,6 +98,7 @@ fn card(t: Type) -> Div {
 
 fn foot(text: &'static str, t: Type) -> Div {
     div()
+        .max_w_full()
         .text_size(t.small())
         .text_color(Palette::muted())
         .child(text)
@@ -101,27 +111,17 @@ impl Workspace {
 
         // 1. Models.
         let found = self.providers.iter().filter(|p| p.set_up).count();
+        let found_any = found > 0;
         let mut models = card(t);
         for (i, p) in self.providers.iter().enumerate() {
-            let right: Div = if p.ready {
-                let plan = if p.detail.is_empty() {
-                    "from Kael".to_owned()
-                } else {
-                    format!("{} \u{b7} from Kael", p.detail)
-                };
-                div()
-                    .text_size(t.small())
-                    .text_color(Palette::text2())
-                    .child(plan)
-            } else if p.set_up {
-                // Signed in, and kept from turns by something signing in wouldn't change.
-                div().text_size(t.small()).text_color(Palette::muted()).child(state_words(p, now_ms()))
-            } else {
-                div()
-                    .text_size(t.small())
-                    .text_color(Palette::muted())
-                    .child(format!("{}. Sign in from Kael", p.detail))
+            // Signed in, one may still be kept from turns by something signing in wouldn't change.
+            let words = match p.ready {
+                true if p.detail.is_empty() => "from Kael".to_owned(),
+                true => format!("{} \u{b7} from Kael", p.detail),
+                false => state_words(p, now_ms()),
             };
+            let color = if p.ready { Palette::text2() } else { Palette::muted() };
+            let right = div().min_w_0().text_size(t.small()).text_color(color).child(rich(&words));
             let mark = if p.ready {
                 icon::provider(&p.id, t.icon(), Palette::text()).into_any_element()
             } else {
@@ -144,7 +144,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(t.len(10.0))
-                    .h(t.len(44.0))
+                    .min_h(t.len(44.0))
+                    .py(t.len(6.0))
                     .px(t.len(14.0))
                     .when(i > 0, |d| d.border_t_1().border_color(Palette::line()))
                     .child(mark)
@@ -158,13 +159,20 @@ impl Workspace {
                             })
                             .child(p.name.clone()),
                     )
-                    .child(right),
+                    .child(right)
+                    .children(self.ai_help("welcome", p, &self.settings_scroll, t, cx)),
             );
         }
+        let again = self.look_again_button("welcome", &self.settings_scroll, t, cx);
         let found = match found {
-            0 => "No sign-ins found in Kael yet".to_owned(),
-            1 => "Found 1 sign-in from Kael".to_owned(),
-            n => format!("Found {n} sign-ins from Kael"),
+            0 => "None is ready yet".to_owned(),
+            1 => "Found 1 that Kael uses".to_owned(),
+            n => format!("Found {n} that Kael uses"),
+        };
+
+        let tip = match found_any {
+            true => "You can sign in to the rest later. Work goes to whichever is ready.",
+            false => "Turnout works with an AI you have. Install Claude Code or Codex, sign in to it, and look again.",
         };
 
         // 2. Folder.
@@ -205,9 +213,12 @@ impl Workspace {
                     )
                 })
                 .child(
-                    Button::new("welcome-folder", "Choose\u{2026}")
-                        .kind(Kind::Secondary)
-                        .render(t)
+                    self.revealing(
+                        Button::new("welcome-folder", "Choose\u{2026}").kind(Kind::Secondary).render(t),
+                        "welcome-folder-tab",
+                        &self.settings_scroll,
+                        cx,
+                    )
                         .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                 ),
         );
@@ -225,8 +236,12 @@ impl Workspace {
                 Palette::line().into()
             };
             choices = choices.child(
-                div()
-                    .id(("welcome-mode", mode as usize))
+                self.revealing(
+                    div().id(("welcome-mode", mode as usize)).relative().focus_visible(crate::ui::focus_ring),
+                    ("welcome-mode-tab", mode as usize),
+                    &self.settings_scroll,
+                    cx,
+                )
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -305,11 +320,14 @@ impl Workspace {
         }
         let footer = div()
             .flex()
+            // In a narrow window with large text the button goes under the rest.
+            .flex_wrap()
             .items_center()
             .gap(t.len(8.0))
-            .pt(t.len(20.0))
-            .border_t_1()
-            .border_color(Palette::line())
+            .w_full()
+            .max_w(t.len(660.0))
+            .px(t.len(24.0))
+            .py(t.len(14.0))
             .text_size(t.small())
             .text_color(Palette::muted())
             .child("Text size")
@@ -334,14 +352,21 @@ impl Workspace {
             .child("anytime")
             .child(div().flex_1())
             .child(
-                Button::new("welcome-open", format!("Open {name}"))
-                    .icon(Icon::Send)
-                    .kind(Kind::Primary)
-                    .render(t)
+                self.revealing(
+                    Button::new("welcome-open", format!("Open {}", short(&name)))
+                        .icon(Icon::Send)
+                        .kind(Kind::Primary)
+                        .key("\u{21b5}")
+                        .render(t),
+                    "welcome-open-tab",
+                    &self.settings_scroll,
+                    cx,
+                )
                     .on_click(cx.listener(|this, _, window, cx| this.finish_welcome(window, cx))),
             );
 
-        div().id("welcome").flex().flex_1().min_h_0().items_start().justify_center().overflow_y_scroll().child(
+        // The way in stays in sight however low the window is.
+        let page = div().id("welcome").track_scroll(&self.settings_scroll).flex().flex_1().min_h_0().w_full().items_start().justify_center().overflow_y_scroll().child(
             div()
                 .flex()
                 .flex_col()
@@ -364,10 +389,24 @@ impl Workspace {
                     "1",
                     "Models",
                     Some(found),
-                    div().flex().flex_col().gap(t.len(10.0)).child(models).child(foot(
-                        "You can add the rest later. Work goes to whichever model you're signed in to.",
-                        t,
-                    )),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.len(10.0))
+                        .child(models)
+                        .children(self.notice.clone().map(|notice| {
+                            div().text_size(t.small()).text_color(Palette::text2()).child(notice)
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(t.len(4.0))
+                                .items_center()
+                                .justify_between()
+                                .child(foot(tip, t))
+                                .children(again),
+                        ),
                     t,
                 ))
                 .child(step("2", "Folder", None, folder_row, t))
@@ -386,9 +425,45 @@ impl Workspace {
                         .child(choices)
                         .child(foot("Questions from the AI always wait for you, whichever you pick.", t)),
                     t,
-                ))
-                .child(footer),
-        )
+                )),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(page)
+                    .child(crate::settings::more::edges(&self.settings_scroll, Default::default(), t)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(Palette::line())
+                    .bg(Palette::bg())
+                    .child(footer),
+            )
+    }
+
+    /// Enter goes in, while the keyboard is on none of the buttons.
+    pub(crate) fn welcome_key(&mut self, key: &gpui::Keystroke, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        let ours = self.welcome && key.key == "enter" && !key.modifiers.modified();
+        let goes = ours && self.focus_handle(cx).is_focused(window);
+        if goes {
+            self.finish_welcome(window, cx);
+        }
+        goes
     }
 
     /// Leaves the welcome: remembers the text size, which also marks the welcome as seen.

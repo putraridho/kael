@@ -18,7 +18,7 @@ use gpui::{
     SharedString, Subscription, Task, Window, WindowAppearance,
 };
 use turnout_core::application::{
-    Canned, Command, EnginePort, HistoryPort, PlanRow, Provider, Steer, Update,
+    Canned, Command, EnginePort, HistoryPort, PlanRow, Provider, Steer, SteerPart, Update,
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::live::ChatId;
@@ -267,6 +267,17 @@ pub struct Workspace {
     pub(crate) draft_file: crate::draft_file::DraftFile,
     /// The look picked last couldn't be saved.
     pub(crate) look_unsaved: bool,
+    /// The look on file, as this window knows it.
+    look_saved: Option<Type>,
+    pub(crate) left: crate::left_as::Left,
+    /// The AIs are being asked again whether they can take turns.
+    pub(crate) asking_ais: bool,
+    /// The person went off to sign in to one: it is asked again once they are back.
+    pub(crate) signing_in: Option<crate::ais::SigningIn>,
+    /// The row of the menu of checks that is under the keyboard.
+    pub(crate) check_lit: Option<usize>,
+    /// The check of the person's own that they used last, still offered once another is picked.
+    pub(crate) own_check: Option<String>,
     /// Whether the last frame had nothing over a card that asks for an OK or an answer.
     card_was_up: bool,
     /// The question whether to close, while it shows.
@@ -358,7 +369,8 @@ pub struct Workspace {
     pub(crate) changes_scroll: ScrollHandle,
     /// The settings page's scroll, for Page Up and Page Down.
     pub(crate) settings_scroll: ScrollHandle,
-    /// Where the session menu and its "Check each turn's changes" row were last drawn (their
+    pub(crate) prefs: crate::settings::State,
+    /// Where the session menu and its "Check each turn's work" row were last drawn (their
     /// tops), so the row's submenu opens level with it.
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
     /// Whether the person follows the conversation's end, so the view keeps it in sight.
@@ -444,7 +456,10 @@ impl Workspace {
                             // Nothing behind it hears a key.
                             Some(took) => took,
                             None => {
-                                this.panel_key(&key, window, cx)
+                                this.welcome_key(&key, window, cx)
+                                    || this.session_menu_key(&key, window, cx)
+                                    || this.code_size_key(&key, window, cx)
+                                    || this.panel_key(&key, window, cx)
                                     || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                                     || this.card_key(&key, window, cx)
                             }
@@ -473,6 +488,9 @@ impl Workspace {
                         this.selection_menu = None;
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
+                        if !text.is_empty() {
+                            this.shut_session_menu();
+                        }
                         this.steer_typed(&text, cx);
                         let recalled = this.composer.read(cx).recalled();
                         this.commands_typed(&text, recalled);
@@ -491,6 +509,10 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.ask_system_motion(cx);
+                    this.back_from_signing_in(cx);
+                    if this.centre == Centre::Settings && this.settings_page == crate::settings::Page::Allowed {
+                        this.read_allowed(cx);
+                    }
                 }
             }),
         ];
@@ -509,6 +531,7 @@ impl Workspace {
             }
             false
         });
+        let left = crate::left_as::Left::usual();
         let mut session = Session::new(folder);
         session.starting = true;
         let mut this = Self {
@@ -524,10 +547,10 @@ impl Workspace {
             attachments: Vec::new(),
             left_open: true,
             left_narrow: false,
-            right_open: true,
+            right_open: left.was().details,
             right_narrow: false,
             left_width: default_panel_width(PanelSide::Left),
-            right_width: default_panel_width(PanelSide::Right),
+            right_width: left.was().details_width,
             settings_width: default_panel_width(PanelSide::Settings),
             resizing: None,
             sliding: Default::default(),
@@ -551,6 +574,12 @@ impl Workspace {
             drafts: crate::drafts::Drafts::default(),
             draft_file: crate::draft_file::DraftFile::usual(),
             look_unsaved: false,
+            look_saved: Some(Self::t(cx)),
+            asking_ais: false,
+            signing_in: None,
+            check_lit: None,
+            own_check: crate::settings::file::own_check(),
+            left,
             card_was_up: false,
             closing: None,
             title_edit: None,
@@ -590,6 +619,7 @@ impl Workspace {
             reveal_focus: std::rc::Rc::default(),
             changes_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            prefs: crate::settings::State::default(),
             check_at: std::rc::Rc::default(),
             follow: crate::follow::Follow::default(),
             over: HashSet::new(),
@@ -619,6 +649,7 @@ impl Workspace {
         if let Some(why) = wrong.filter(|_| this.notice.is_none()) {
             this.notice = Some(format!("Part of Kael's settings doesn't count: {why}"));
         }
+        this.also_say(crate::settings::file::problem());
         this.reload_saved(cx);
         this.ask_system_motion(cx);
         this._watch = Some(this.watch_saved(cx));
@@ -730,6 +761,8 @@ impl Workspace {
                 self.reload_saved(cx);
             }
             Update::Providers(p) => {
+                self.asking_ais = false;
+                self.signed_in(&p);
                 if std::mem::replace(&mut self.providers, p).is_empty() {
                     self.steer_loaded();
                 }
@@ -900,7 +933,7 @@ impl Workspace {
     /// follows it again.
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
         let scroll = match self.centre {
-            _ if self.welcome => return,
+            _ if self.welcome => &self.settings_scroll,
             // A card that asks comes first: what it holds is to be read before it's answered.
             Centre::Conversation if self.asking() && self.card_scroll.scrolls() => {
                 &self.card_scroll.handle
@@ -1125,21 +1158,16 @@ impl Workspace {
         self.session.mode_picked = true;
         self.session.picks = self.session.picks.saturating_add(1);
         self.host.send(Command::Mode(mode));
-        self.keep_steer_in(mode, cx);
+        self.keep_steer(SteerPart::Mode, cx);
         cx.notify();
     }
 
-    /// Keep the model, effort and helpers for this chat, and for the next new one here and in
-    /// jev-code. The mode the chat is in stays its own: only one the person picks is their usual.
-    pub(crate) fn keep_steer(&mut self, cx: &mut Context<Self>) {
-        let usual = self.chats.usual_mode().unwrap_or(self.session.mode);
-        self.keep_steer_in(usual, cx);
-    }
-
-    fn keep_steer_in(&mut self, usual: Mode, cx: &mut Context<Self>) {
-        let steer = Steer { mode: usual, ..self.steer() };
-        let keeps = self.chats.keep(steer.clone());
-        self.host.send(Command::Keep { steer, keeps });
+    /// Keep `choice`, which the person just picked, for this chat, and for the next new one here and
+    /// in jev-code. The chat's other choices stay its own: they may be old, and others picked since.
+    pub(crate) fn keep_steer(&mut self, choice: SteerPart, cx: &mut Context<Self>) {
+        let steer = self.steer();
+        let keeps = self.chats.keep(&steer, choice);
+        self.host.send(Command::Keep { steer, choice, keeps });
         self.keep_choices(true, cx);
     }
 
@@ -1655,6 +1683,9 @@ impl Workspace {
     }
 
     fn settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome {
+            return;
+        }
         self.centre = if self.centre == Centre::Settings {
             Centre::Conversation
         } else {
@@ -1681,7 +1712,16 @@ impl Workspace {
     /// Remembers the look, or says that it won't last: in the chat, and in Settings, where the
     /// chat can't be seen.
     pub(crate) fn save_look(&mut self, look: Type) {
-        self.look_unsaved = crate::settings::save(look).is_err();
+        // The first window is over once its button is pressed, which a settings file stands for.
+        if self.welcome {
+            return;
+        }
+        let saved = crate::settings::file::save(self.look_saved, look);
+        self.look_unsaved = saved.is_err();
+        if let Ok(aside) = saved {
+            self.look_saved = Some(look);
+            self.notice = aside.or(self.notice.take());
+        }
         let says = "Couldn't save this setting. It lasts until you close Turnout.";
         if self.look_unsaved {
             self.notice.get_or_insert_with(|| says.into());
@@ -1703,6 +1743,7 @@ impl Render for Workspace {
         let t = Self::t(cx);
         let still = t.motion.still(self.system_still);
         crate::theme::set_still(still);
+        crate::theme::set_code_face(t);
         cx.set_reduce_motion(still);
         self.watch_turn();
         // One whose turn went, as after Compact, shows nothing and must not hold the keys.
@@ -1728,6 +1769,8 @@ impl Render for Workspace {
             // Its button went away with the message box.
             self.shut_steer(cx);
         }
+        self.settings_frame(cx);
+        self.note_left(window, cx);
         crate::tooltip::set_menu_open(
             self.menu.is_some()
                 || self.panel.menu.is_some()

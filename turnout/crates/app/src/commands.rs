@@ -5,9 +5,9 @@
 use std::path::PathBuf;
 
 use gpui::{App, ClipboardItem, Context, Window};
-use turnout_core::application::Canned;
+use turnout_core::application::{Canned, SteerPart};
 use turnout_core::domain::palette::{unavailable, Action, Arg, Shade, State};
-use turnout_core::domain::session::{Effort, Mode, Pick, SessionMark};
+use turnout_core::domain::session::{Check, Effort, Mode, Pick, SessionMark};
 use turnout_core::infrastructure::diff::Diffs;
 use turnout_core::infrastructure::engine::provider_name;
 use turnout_core::infrastructure::export::{export, Exported};
@@ -120,6 +120,11 @@ impl Workspace {
             Action::Orchestrate => {
                 self.set_helpers(!self.session.orchestrate, cx);
             }
+            Action::Providers => {
+                self.look_at_ais_again(cx);
+                self.check_models(cx);
+            }
+            Action::Check => self.open_check_menu(),
             Action::Why => {
                 self.folds.insert("Why this model");
                 self.show_details();
@@ -135,12 +140,16 @@ impl Workspace {
             Action::LargerText => self.set_text_size(Self::t(cx).size.larger(), cx),
             Action::SmallerText => self.set_text_size(Self::t(cx).size.smaller(), cx),
             Action::Settings => self.centre = Centre::Settings,
-            Action::Help => {
-                self.settings_page = Page::Commands;
-                self.centre = Centre::Settings;
-            }
+            Action::Allowed => self.open_settings_at(Page::Allowed),
+            Action::Privacy => self.open_settings_at(Page::Shared),
+            Action::Help => self.open_settings_at(Page::Commands),
         }
         self.command_ran(cx);
+    }
+
+    fn open_settings_at(&mut self, page: Page) {
+        self.settings_page = page;
+        self.centre = Centre::Settings;
     }
 
     fn command_ran(&mut self, cx: &mut Context<Self>) {
@@ -169,10 +178,18 @@ impl Workspace {
             }
             Arg::Effort(effort) => {
                 self.session.effort = effort;
-                self.keep_steer(cx);
+                self.keep_steer(SteerPart::Effort, cx);
                 self.notice = Some(effort_line(effort));
             }
             Arg::Helpers(on) => self.set_helpers(on, cx),
+            Arg::Switch(name, on) => match self.ai_called(&name) {
+                Ok(id) => self.switch_ai(id, on, cx),
+                Err(why) => self.notice = Some(why),
+            },
+            Arg::Check(check) => {
+                self.notice = Some(check_line(&check));
+                self.pick_check(check, cx);
+            }
             Arg::Theme(shade) => {
                 let theme = match shade {
                     Shade::Dark => Theme::Dark,
@@ -189,7 +206,7 @@ impl Workspace {
                 Ok(pick) => {
                     self.notice = Some(pick_line(&pick));
                     self.session.pick = pick;
-                    self.keep_steer(cx);
+                    self.keep_steer(SteerPart::Model, cx);
                 }
                 Err(why) => self.notice = Some(why),
             },
@@ -200,7 +217,7 @@ impl Workspace {
 
     fn set_helpers(&mut self, on: bool, cx: &mut Context<Self>) {
         self.session.orchestrate = on;
-        self.keep_steer(cx);
+        self.keep_steer(SteerPart::Helpers, cx);
         let now = if on { "on" } else { "off" };
         self.notice = Some(format!("Helpers are {now} for the next turn."));
     }
@@ -281,6 +298,15 @@ fn mode_line(mode: Mode) -> String {
 /// The same for how hard the model thinks.
 fn effort_line(effort: Effort) -> String {
     format!("Effort is {} from the next turn on.", effort.label())
+}
+
+/// And for the check after a turn.
+fn check_line(check: &Check) -> String {
+    match check {
+        Check::Auto => "After a turn that changes files, the project's cheapest check runs.".into(),
+        Check::Off => "No check runs after a turn.".into(),
+        Check::Command(command) => format!("After a turn that changes files, this runs: {command}"),
+    }
 }
 
 /// And for the model.
