@@ -5,7 +5,11 @@
 //! and Kael's internal worker delegation tool (`delegate_mcp`).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::mcp_project_servers::own_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpScope {
@@ -150,22 +154,22 @@ struct ClaudeConfigFile {
     connectors: Vec<String>,
 }
 
+fn json(path: &Path) -> Option<Value> {
+    own_text(path).and_then(|text| serde_json::from_str(&text).ok())
+}
+
 /// The servers a plugin brings: its `.mcp.json` (under `mcpServers` or at the top level) and
 /// the `mcpServers` of its `.claude-plugin/plugin.json` (inline, or a path to a file).
-fn plugin_servers(dir: &Path) -> BTreeMap<String, McpRawEntry> {
-    let json = |path: &Path| std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-    let entries = |mut file: serde_json::Value| {
-        let servers = match file.get_mut("mcpServers") {
-            Some(servers) => servers.take(),
-            None => file,
-        };
-        serde_json::from_value::<BTreeMap<String, McpRawEntry>>(servers).unwrap_or_default()
+fn plugin_servers(dir: &Path) -> BTreeMap<String, Value> {
+    let entries = |mut file: Value| -> BTreeMap<String, Value> {
+        let servers = file.get_mut("mcpServers").map(Value::take).unwrap_or(file);
+        servers.as_object().into_iter().flatten().filter(|(_, entry)| entry.is_object()).map(|(name, entry)| (name.clone(), entry.clone())).collect()
     };
     let mut out = json(&dir.join(".mcp.json")).map(entries).unwrap_or_default();
     if let Some(manifest) = json(&dir.join(".claude-plugin/plugin.json")) {
         let declared = match &manifest["mcpServers"] {
-            serde_json::Value::String(path) => json(&dir.join(path.trim_start_matches("./"))).map(entries).unwrap_or_default(),
-            serde_json::Value::Object(_) => entries(serde_json::json!({ "mcpServers": manifest["mcpServers"].clone() })),
+            Value::String(path) => json(&dir.join(path.trim_start_matches("./"))).map(entries).unwrap_or_default(),
+            Value::Object(_) => entries(serde_json::json!({ "mcpServers": manifest["mcpServers"].clone() })),
             _ => BTreeMap::new(),
         };
         for (name, entry) in declared {
@@ -175,12 +179,12 @@ fn plugin_servers(dir: &Path) -> BTreeMap<String, McpRawEntry> {
     out
 }
 
-/// Which plugins are switched on: the user's `~/.claude/settings.json`, then the project's
-/// `.claude/settings.json` and `.claude/settings.local.json`, later files winning.
-fn enabled_plugins(project_dir: &Path, claude_home: &Path) -> BTreeMap<String, bool> {
+/// Which plugins are switched on: the user's `~/.claude/settings.json`, then the settings `of`
+/// the project, later files winning.
+fn enabled_plugins(claude_home: &Path, of: &[PathBuf]) -> BTreeMap<String, bool> {
     let mut on = BTreeMap::new();
-    for file in [claude_home.join("settings.json"), project_dir.join(".claude/settings.json"), project_dir.join(".claude/settings.local.json")] {
-        let Some(settings) = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { continue };
+    for file in std::iter::once(&claude_home.join("settings.json")).chain(of) {
+        let Some(settings) = json(file) else { continue };
         for (id, value) in settings["enabledPlugins"].as_object().into_iter().flatten() {
             if let Some(v) = value.as_bool() {
                 on.insert(id.clone(), v);
@@ -191,31 +195,39 @@ fn enabled_plugins(project_dir: &Path, claude_home: &Path) -> BTreeMap<String, b
 }
 
 /// The servers of the plugins switched on for this project, named as `claude mcp list` names
-/// them (`plugin:<plugin>:<server>`).
-fn claude_plugin_rows(project_dir: &Path, home: &Path) -> Vec<McpRow> {
-    let claude = home.join(".claude");
-    let Some(installed) = std::fs::read_to_string(claude.join("plugins/installed_plugins.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { return Vec::new() };
-    let enabled = enabled_plugins(project_dir, &claude);
-    let mut rows = Vec::new();
+/// them (`plugin:<plugin>:<server>`), each with its entry. `claude`: the person's own folder of
+/// Claude Code settings; `settings`: those of the project that count.
+pub(super) fn claude_plugins(project_dir: &Path, claude: &Path, settings: &[PathBuf]) -> Vec<(String, Value)> {
+    let installed = json(&claude.join("plugins/installed_plugins.json")).unwrap_or_default();
+    let enabled = enabled_plugins(claude, settings);
+    let mut servers = Vec::new();
     for (id, installs) in installed["plugins"].as_object().into_iter().flatten() {
         if enabled.get(id) != Some(&true) {
             continue;
         }
-        let here = |i: &&serde_json::Value| i["projectPath"].as_str().is_none_or(|p| Path::new(p) == project_dir);
+        let here = |i: &&Value| i["projectPath"].as_str().is_none_or(|p| Path::new(p) == project_dir);
         let Some(dir) = installs.as_array().and_then(|a| a.iter().find(here)).and_then(|i| i["installPath"].as_str()) else { continue };
         let plugin = id.split('@').next().unwrap_or(id);
-        for (name, entry) in plugin_servers(Path::new(dir)) {
-            rows.push(McpRow { origin: McpOrigin::Plugin, ..entry.row(format!("plugin:{plugin}:{name}"), McpScope::Claude) });
-        }
+        servers.extend(plugin_servers(Path::new(dir)).into_iter().map(|(name, entry)| (format!("plugin:{plugin}:{name}"), entry)));
     }
-    rows
+    servers
+}
+
+/// Claude Code's settings files of a project, the one that wins last.
+pub(super) fn settings_files(project_dir: &Path) -> [PathBuf; 2] {
+    ["settings.json", "settings.local.json"].map(|file| project_dir.join(".claude").join(file))
+}
+
+/// [`claude_plugins`] as rows.
+fn claude_plugin_rows(project_dir: &Path, home: &Path) -> Vec<McpRow> {
+    let row = |(name, entry)| Some(McpRow { origin: McpOrigin::Plugin, ..serde_json::from_value::<McpRawEntry>(entry).ok()?.row(name, McpScope::Claude) });
+    claude_plugins(project_dir, &home.join(".claude"), &settings_files(project_dir)).into_iter().filter_map(row).collect()
 }
 
 /// The servers of an `{"mcpServers": {…}}` file as rows of `scope`; nothing when it is missing
 /// or not valid.
 fn config_file_rows(path: &Path, scope: McpScope) -> Vec<McpRow> {
-    std::fs::read_to_string(path)
-        .ok()
+    own_text(path)
         .and_then(|content| serde_json::from_str::<McpConfigFile>(&content).ok())
         .map(|cfg| cfg.mcp_servers.into_iter().map(|(name, entry)| entry.row(name, scope)).collect())
         .unwrap_or_default()
@@ -255,7 +267,7 @@ pub fn discover(project_dir: &Path, home: Option<&Path>, orchestrate_on: bool) -
     rows.extend(config_file_rows(&project_dir.join(".agents/mcp_config.json"), McpScope::Gemini));
 
     let Some(home) = home else { return rows };
-    let claude_json = std::fs::read_to_string(home.join(".claude.json")).ok().and_then(|c| serde_json::from_str::<ClaudeConfigFile>(&c).ok());
+    let claude_json = own_text(&home.join(".claude.json")).and_then(|c| serde_json::from_str::<ClaudeConfigFile>(&c).ok());
     if let Some(cfg) = claude_json {
         let mut keys = super::mcp_project_servers::repository_keys(project_dir);
         keys.push(project_dir.to_string_lossy().into_owned());
@@ -277,7 +289,7 @@ pub fn discover(project_dir: &Path, home: Option<&Path>, orchestrate_on: bool) -
     }
     rows.extend(claude_plugin_rows(project_dir, home));
 
-    if let Ok(content) = std::fs::read_to_string(home.join(".codex/config.toml")) {
+    if let Some(content) = own_text(&home.join(".codex/config.toml")) {
         rows.extend(parse_codex_toml(&content));
     }
     rows.extend(config_file_rows(&home.join(".gemini/config/mcp_config.json"), McpScope::Gemini));

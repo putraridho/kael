@@ -4,9 +4,11 @@
 
 mod cli_line;
 mod config;
+mod masked;
 mod pasted;
 mod secrets;
 
+pub use masked::{text_without_keys, without_keys};
 pub use pasted::{named_in, read, typed, Named};
 
 use super::json_file::Json;
