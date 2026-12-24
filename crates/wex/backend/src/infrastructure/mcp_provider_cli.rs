@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 use super::mcp_discovery::McpScope;
+use super::mcp_new_server::NewServer;
 use super::mcp_project_file::{self, McpSpec};
 use super::mcp_project_servers::{self, Approval, ProjectFile, ProjectServer};
 use kael_shared::infrastructure::env_file;
@@ -40,7 +41,17 @@ fn plain_name(bin: &str, server: &str) -> Result<(), String> {
 }
 
 /// `<provider> mcp remove <server>`, run in the project folder (where its local servers are).
+/// Claude refuses a name that it holds twice, so the one in force is named.
 pub fn remove_command(scope: McpScope, project_dir: &Path, server: &str) -> Result<Command, String> {
+    remove_command_of(scope, project_dir, server, held(scope, project_dir, server).first())
+}
+
+/// Where Claude's own config holds `server`: see [`mcp_project_servers::claude_scopes`].
+fn held(scope: McpScope, project_dir: &Path, server: &str) -> Vec<&'static str> {
+    if scope == McpScope::Claude { mcp_project_servers::claude_scopes(project_dir, server) } else { Vec::new() }
+}
+
+fn remove_command_of(scope: McpScope, project_dir: &Path, server: &str, held: Option<&&str>) -> Result<Command, String> {
     if let Some(why) = no_remove(scope) {
         return Err(why.to_string());
     }
@@ -54,6 +65,9 @@ pub fn remove_command(scope: McpScope, project_dir: &Path, server: &str) -> Resu
     plain_name(&bin, server)?;
     let mut cmd = Command::new(&bin);
     cmd.args(["mcp", "remove", server]).current_dir(project_dir);
+    if let Some(held) = held {
+        cmd.args(["--scope", held]);
+    }
     Ok(cmd)
 }
 
@@ -91,7 +105,7 @@ impl Added {
     pub fn place(&self, project_dir: &Path) -> String {
         match self {
             Self::ProjectFile(path) => format!("saved to {}", path.strip_prefix(project_dir).unwrap_or(path).display()),
-            Self::ClaudeLocal => "saved to Claude's local config for this folder (its keys stay out of .mcp.json)".to_string(),
+            Self::ClaudeLocal => "saved to Claude's local config for this project (its keys stay out of .mcp.json)".to_string(),
         }
     }
 }
@@ -99,22 +113,36 @@ impl Added {
 /// `claude mcp add --scope local <server> -e KEY=value … -- <command> <args…>`, run in the
 /// project folder: Claude keeps local servers per folder in its own config, never in the project.
 pub fn add_local_command(project_dir: &Path, server: &str, spec: &McpSpec) -> Result<Command, String> {
-    let McpSpec::Stdio { command, args, env } = spec else {
-        return Err("only a command takes environment values".to_string());
-    };
+    claude_command(project_dir, server, &spec.clone().into())
+}
+
+/// [`add_local_command`], or `--scope user` for every project, with a URL's transport and
+/// headers: `… --transport http <server> <url> --header "Name: value" …`.
+fn claude_command(project_dir: &Path, server: &str, new: &NewServer) -> Result<Command, String> {
     let bin = provider_bin(McpScope::Claude).unwrap_or_else(|| "claude".into());
     plain_name(&bin, server)?;
     let mut cmd = Command::new(&bin);
-    cmd.args(["mcp", "add", "--scope", "local", server]);
-    for (key, value) in env {
-        cmd.arg("-e").arg(format!("{key}={value}"));
+    cmd.args(["mcp", "add", "--scope", if new.all_projects { "user" } else { "local" }]).current_dir(project_dir);
+    match &new.spec {
+        McpSpec::Http { url } => {
+            cmd.args(["--transport", if new.sse { "sse" } else { "http" }, server, url]);
+            for (name, value) in &new.headers {
+                cmd.arg("--header").arg(format!("{name}: {value}"));
+            }
+        }
+        McpSpec::Stdio { command, args, env } => {
+            cmd.arg(server);
+            for (key, value) in env {
+                cmd.arg("-e").arg(format!("{key}={value}"));
+            }
+            cmd.arg("--").arg(command).args(args);
+        }
     }
-    cmd.arg("--").arg(command).args(args).current_dir(project_dir);
     Ok(cmd)
 }
 
-/// Adds `server`: to the project's `.mcp.json`, or, when it carries environment values (keys,
-/// tokens), to Claude's local config through `run`, so no secret is written into the project.
+/// Adds `server`: to the project's `.mcp.json`, or, when it holds a key (see
+/// [`NewServer::private`]), to Claude's local config through `run`, so no secret is written into the project.
 /// The person's approvals are kept in their Kael folder. On failure nothing changes.
 pub fn add(
     project_dir: &Path,
@@ -124,6 +152,19 @@ pub fn add(
 ) -> Result<Added, String> {
     let user = kael_approval::application::extensions::Places::from_env(project_dir).user;
     add_in(project_dir, server, spec, user.as_deref(), run)
+}
+
+/// [`add`], for a server that may have headers or be meant for every project. Where it was saved,
+/// in words.
+pub fn add_new(
+    project_dir: &Path,
+    server: &str,
+    new: &NewServer,
+    run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>,
+) -> Result<String, String> {
+    let user = kael_approval::application::extensions::Places::from_env(project_dir).user;
+    let added = add_new_in(project_dir, server, new, user.as_deref(), run)?;
+    Ok(if new.all_projects { "saved to Claude's own config, for all your projects".into() } else { added.place(project_dir) })
 }
 
 /// [`add`], keeping approvals in `user` (none: Kael's turns go without the new server until it
@@ -136,41 +177,57 @@ pub fn add_in(
     user: Option<&Path>,
     run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>,
 ) -> Result<Added, String> {
+    add_new_in(project_dir, server, &spec.clone().into(), user, run)
+}
+
+fn add_new_in(
+    project_dir: &Path,
+    server: &str,
+    new: &NewServer,
+    user: Option<&Path>,
+    run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>,
+) -> Result<Added, String> {
     if !mcp_project_file::valid_name(server) {
         return Err(format!("`{server}` is not a usable name (letters, digits, - and _)"));
     }
-    match spec {
-        McpSpec::Stdio { env, .. } if !env.is_empty() => {
-            let mut cmd = add_local_command(project_dir, server, spec)?;
-            let status = run(&mut cmd);
-            command_result(&cmd, "add", status)
-                .map_err(|e| format!("{e} (a server with keys is added through Claude so they stay out of .mcp.json)"))?;
-            Ok(Added::ClaudeLocal)
-        }
-        _ => {
-            let approved = |s: &ProjectServer| s.approval == Approval::Approved;
-            let before = mcp_project_servers::read_by(user, project_dir);
-            let path = mcp_project_file::add(project_dir, server, spec)?;
-            super::mcp_claude_approval::approve(project_dir, server)?;
-            if let Some(user) = user {
-                let after = mcp_project_servers::read_by(Some(user), project_dir);
-                let added = after.of(ProjectFile::Shared).filter(|s| s.name == server && s.is_in(project_dir));
-                mcp_project_servers::approve_by(user, before.servers.iter().filter(|s| approved(s)).chain(added))?;
-            }
-            Ok(Added::ProjectFile(path))
-        }
+    if new.for_claude() {
+        let mut cmd = claude_command(project_dir, server, new)?;
+        let status = run(&mut cmd);
+        let why = if new.private() { " (a server with keys is added through Claude so they stay out of .mcp.json)" } else { "" };
+        command_result(&cmd, "add", status).map_err(|e| format!("{e}{why}"))?;
+        return Ok(Added::ClaudeLocal);
     }
+    let approved = |s: &ProjectServer| s.approval == Approval::Approved;
+    let before = mcp_project_servers::read_by(user, project_dir);
+    let path = mcp_project_file::add_entry(project_dir, server, new.to_json())?;
+    if let Err(why) = super::mcp_claude_approval::approve(project_dir, server) {
+        mcp_project_file::remove(project_dir, server)?;
+        return Err(why);
+    }
+    if let Some(user) = user {
+        let after = mcp_project_servers::read_by(Some(user), project_dir);
+        let added = after.of(ProjectFile::Shared).filter(|s| s.name == server && s.is_in(project_dir));
+        mcp_project_servers::approve_by(user, before.servers.iter().filter(|s| approved(s)).chain(added))?;
+    }
+    Ok(Added::ProjectFile(path))
 }
 
 /// Removes `server` from `scope`: from the project's `.mcp.json` here, else with the
 /// provider's command, which `run` starts (the terminal hands it the screen; the desktop
-/// runs it without one). On failure nothing changes.
+/// runs it without one). An error when `scope` still has it, as Claude can hold a name twice.
 pub fn remove(
     project_dir: &Path,
     server: &str,
     scope: McpScope,
     run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>,
 ) -> Result<(), String> {
+    remove_one(project_dir, server, scope, run)?;
+    if held(scope, project_dir, server).is_empty() { Ok(()) } else { Err(ONE_LEFT.to_string()) }
+}
+
+const ONE_LEFT: &str = "the one for this project is gone, but another is set up for all your projects: remove it again to take that one too";
+
+fn remove_one(project_dir: &Path, server: &str, scope: McpScope, run: impl FnOnce(&mut Command) -> std::io::Result<ExitStatus>) -> Result<(), String> {
     if scope == McpScope::Project {
         mcp_project_file::remove(project_dir, server)?;
         return mcp_project_servers::forget(project_dir, server);
@@ -178,6 +235,29 @@ pub fn remove(
     let mut cmd = remove_command(scope, project_dir, server)?;
     let status = run(&mut cmd);
     command_result(&cmd, "remove", status)
+}
+
+/// [`remove`], with what came of it in words: from where it went, and whether another one is
+/// left. `every` takes that one too.
+pub fn remove_saying(
+    project_dir: &Path,
+    server: &str,
+    scope: McpScope,
+    every: bool,
+    mut run: impl FnMut(&mut Command) -> std::io::Result<ExitStatus>,
+) -> Result<String, String> {
+    let before = held(scope, project_dir, server);
+    remove_one(project_dir, server, scope, &mut run)?;
+    if before.len() > 1 && every {
+        remove_one(project_dir, server, scope, &mut run).map_err(|e| format!("{e}; the one for this project is gone, the one for all your projects is not"))?;
+    }
+    Ok(match before.as_slice() {
+        [] => scope.to_string(),
+        ["user"] => format!("{scope}, for all your projects"),
+        ["local"] => format!("{scope}, for this project"),
+        _ if every => format!("{scope}, for this project and for all your projects"),
+        _ => format!("{scope}, for this project only. Another one is set up for all your projects: enter the same line again to remove it"),
+    })
 }
 
 #[cfg(test)]
@@ -193,8 +273,9 @@ mod tests {
         assert_eq!(args, ["mcp", "login", "luna"]);
         assert!(remove_command(McpScope::Orchestrate, Path::new("/"), "kael").unwrap_err().contains("built in"));
         assert!(remove_command(McpScope::Gemini, Path::new("/"), "g").unwrap_err().contains("gemini"));
-        let rm = remove_command(McpScope::Claude, Path::new("/tmp"), "luna").unwrap();
+        let rm = remove_command_of(McpScope::Claude, Path::new("/tmp"), "luna", Some(&"local")).unwrap();
         assert_eq!(rm.get_current_dir(), Some(Path::new("/tmp")));
+        assert_eq!(rm.get_args().collect::<Vec<_>>(), ["mcp", "remove", "luna", "--scope", "local"], "the one in force is named");
     }
 
     #[test]
@@ -223,6 +304,40 @@ mod tests {
         assert!(!super::super::mcp_health_check::project_trusted_by(&other, &dir), "adding one does not approve starting someone else's");
         let failed = add_in(&dir, "linear2", &keyed, Some(&user), |_| Err(std::io::Error::other("no claude")));
         assert!(failed.unwrap_err().contains("stay out of .mcp.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_anywhere_in_a_server_keeps_it_out_of_the_project_file() {
+        let dir = std::env::temp_dir().join(format!("jev-mcp-add-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |new: &NewServer| {
+            let mut seen = Vec::new();
+            let added = add_new_in(&dir, "api", new, Some(&dir.join("user")), |cmd| {
+                seen = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+                Ok(ExitStatus::default())
+            });
+            (added.unwrap(), seen)
+        };
+        let url = McpSpec::Http { url: "https://x.example/mcp".into() };
+        let headers = NewServer { headers: vec![("Authorization".into(), "Bearer abc".into())], ..url.clone().into() };
+        let (added, seen) = run(&headers);
+        assert_eq!(added, Added::ClaudeLocal);
+        assert_eq!(seen, ["mcp", "add", "--scope", "local", "--transport", "http", "api", "https://x.example/mcp", "--header", "Authorization: Bearer abc"]);
+        let argument = McpSpec::parse("npx srv --api-key abc", vec![]).unwrap();
+        assert_eq!(run(&argument.into()).0, Added::ClaudeLocal);
+        let (_, seen) = run(&NewServer { all_projects: true, ..url.clone().into() });
+        assert_eq!(seen[..4], ["mcp", "add", "--scope", "user"]);
+        assert!(!mcp_project_file::path(&dir).exists());
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        std::fs::write(super::super::mcp_claude_approval::path(&dir), "[1]").unwrap();
+        assert!(add_new_in(&dir, "api", &url.clone().into(), None, |_| panic!("no command")).is_err());
+        assert!(mcp_project_file::names(&dir).is_empty(), "nothing changes on failure");
+        std::fs::remove_dir_all(dir.join(".claude")).unwrap();
+        assert!(matches!(run(&NewServer { sse: true, ..url.clone().into() }).0, Added::ProjectFile(_)));
+        let saved = std::fs::read_to_string(mcp_project_file::path(&dir)).unwrap();
+        assert!(saved.contains("\"sse\"") && saved.contains("https://x.example/mcp"), "{saved}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

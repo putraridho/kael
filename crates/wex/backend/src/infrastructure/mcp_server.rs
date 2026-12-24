@@ -129,8 +129,13 @@ pub fn group(rows: &[McpRow]) -> Vec<McpServer> {
 }
 
 /// After a check, the claude.ai connectors Claude did not list: Claude's config remembers every
-/// connector ever connected, and one removed since stays there. Each is left out.
+/// connector ever connected, and one removed since stays there. Each is left out, unless Claude
+/// said nothing of any server, as in a folder it does not trust.
 pub fn without_unlisted_connectors(servers: Vec<McpServer>) -> Vec<McpServer> {
+    let of_claude = |s: &McpServer| s.presences.iter().any(|p| p.scope == McpScope::Claude && p.health != McpHealth::Unknown);
+    if !servers.iter().any(of_claude) {
+        return servers;
+    }
     servers.into_iter().filter(|s| !(s.origin == McpOrigin::Connector && *s.health() == McpHealth::Unknown)).collect()
 }
 
@@ -165,11 +170,14 @@ mod tests {
     fn a_disabled_server_starts_disabled_and_unlisted_connectors_go_after_a_check() {
         let off = McpRow { disabled: true, ..row("off", McpScope::Gemini, McpTransport::Http) };
         let gone = McpRow { origin: McpOrigin::Connector, ..row("claude.ai Old", McpScope::Claude, McpTransport::Http) };
-        let mut servers = group(&[off, gone]);
+        let mut servers = group(&[off, gone, row("luna", McpScope::Claude, McpTransport::Http)]);
         assert_eq!(servers[0].health(), &McpHealth::Disabled);
         servers[1].set_health(McpScope::Claude, McpHealth::Unknown);
-        let names: Vec<String> = without_unlisted_connectors(servers).into_iter().map(|s| s.name).collect();
-        assert_eq!(names, ["off"]);
+        let names = |servers: &[McpServer]| -> Vec<String> { without_unlisted_connectors(servers.to_vec()).into_iter().map(|s| s.name).collect() };
+        servers[2].set_health(McpScope::Claude, McpHealth::Unknown);
+        assert_eq!(names(&servers), ["off", "claude.ai Old", "luna"], "Claude checked nothing");
+        servers[2].set_health(McpScope::Claude, McpHealth::Connected);
+        assert_eq!(names(&servers), ["off", "luna"]);
     }
 
     #[test]

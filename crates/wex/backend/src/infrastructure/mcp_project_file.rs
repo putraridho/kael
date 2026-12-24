@@ -37,7 +37,9 @@ impl McpSpec {
                 parts.get(parts.len().saturating_sub(2)).copied().unwrap_or(host).to_string()
             }
             Self::Stdio { command, args, .. } => {
-                let pkg = args.iter().rev().find(|a| !a.starts_with('-')).unwrap_or(command);
+                let words = || args.iter().filter(|a| !a.starts_with('-'));
+                let package = words().find(|a| a.contains('/') || a.contains("mcp"));
+                let pkg = package.or_else(|| words().next_back()).unwrap_or(command);
                 let pkg = pkg.trim_start_matches('@');
                 let scope = pkg.split('/').next().unwrap_or(pkg);
                 let last = pkg.rsplit('/').next().unwrap_or(pkg);
@@ -59,7 +61,7 @@ impl McpSpec {
     }
 
     /// The entry `.mcp.json` holds for this server, keys in the order Claude's docs write them.
-    fn to_json(&self) -> Json {
+    pub(super) fn to_json(&self) -> Json {
         match self {
             Self::Http { url } => Json::from_iter([("type", Json::from("http")), ("url", Json::from(url.as_str()))]),
             Self::Stdio { command, args, env } => {
@@ -76,14 +78,47 @@ impl McpSpec {
     }
 }
 
-/// `KEY=value` pairs separated by spaces; a word without `=` is an error.
+/// `KEY=value` pairs separated by spaces, a value with spaces in quotes; a word without `=` is
+/// an error.
 pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, String> {
-    text.split_whitespace()
+    quoted_words(text)?
+        .iter()
         .map(|w| match w.split_once('=') {
             Some((k, v)) if !k.is_empty() => Ok((k.to_string(), v.to_string())),
             _ => Err(format!("`{w}` is not KEY=value")),
         })
         .collect()
+}
+
+/// `text` split at its spaces, but for those in quotes. A `\` is only itself, as in a path.
+pub(super) fn quoted_words(text: &str) -> Result<Vec<String>, String> {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in text.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    if quote.is_some() { Err("a quote is not closed".into()) } else { Ok(words) }
+}
+
+/// `pairs` written so that [`parse_env`] reads them back.
+pub fn write_env(pairs: &[(String, String)]) -> String {
+    pairs.iter().map(|(key, value)| format!("{key}={}", if value.is_empty() { String::new() } else { quoted(value) })).collect::<Vec<_>>().join(" ")
+}
+
+/// `word` in quotes when [`quoted_words`] would split it.
+pub(super) fn quoted(word: &str) -> String {
+    if !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        return word.to_string();
+    }
+    word.split('"').map(|part| format!("\"{part}\"")).collect::<Vec<_>>().join("'\"'")
 }
 
 /// Whether `name` can name a server: letters, digits, `-` and `_`.
@@ -108,6 +143,11 @@ pub fn names(project_dir: &Path) -> Vec<String> {
 /// Add `name` to the project's `.mcp.json`, creating it if needed. Refuses a name already in
 /// the file and a file that is not a JSON object; on failure nothing changes.
 pub fn add(project_dir: &Path, name: &str, spec: &McpSpec) -> Result<PathBuf, String> {
+    add_entry(project_dir, name, spec.to_json())
+}
+
+/// [`add`] with the entry as the file will hold it.
+pub(super) fn add_entry(project_dir: &Path, name: &str, entry: Json) -> Result<PathBuf, String> {
     if !valid_name(name) {
         return Err(format!("`{name}` is not a usable name (letters, digits, - and _)"));
     }
@@ -119,7 +159,7 @@ pub fn add(project_dir: &Path, name: &str, spec: &McpSpec) -> Result<PathBuf, St
     if servers.contains_key(name) {
         return Err(format!("`{name}` is already in {}", file.display()));
     }
-    servers.insert(name.to_string(), spec.to_json());
+    servers.insert(name.to_string(), entry);
     json_file::write(&file, &root)?;
     Ok(file)
 }

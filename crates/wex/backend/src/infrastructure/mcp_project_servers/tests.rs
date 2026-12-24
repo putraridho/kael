@@ -1,4 +1,4 @@
-use super::for_claude::{for_claude_of, own_servers_of, servers_besides, ForClaude as Claude};
+use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
 use super::for_codex::for_codex_of;
 use super::*;
 use serde_json::json;
@@ -222,6 +222,9 @@ fn the_persons_servers_for_a_folder_are_found_under_its_repository() {
     let config = json!({"mcpServers": {"everywhere": {}, "here": {}}, "projects": {"/repo": {"mcpServers": {"here": {"command": "x"}}}, "/other": {"mcpServers": {"there": {}}}}});
     let got = own_servers_of(&config, &["/repo/sub".to_string(), "/repo".to_string()]);
     assert_eq!(Value::Object(got), json!({"everywhere": {}, "here": {"command": "x"}}), "the folder's own goes over the one for everywhere");
+    let twice = json!({"mcpServers": {"both": {}, "all": {}}, "projects": {"/repo": {"mcpServers": {"both": {}, "here": {}}}}});
+    let scopes = |name| scopes_in(&twice, &["/repo".to_string()], name);
+    assert_eq!((scopes("both"), scopes("all"), scopes("here"), scopes("no")), (vec!["local", "user"], vec!["user"], vec!["local"], vec![]), "the one in force first");
 }
 
 #[test]

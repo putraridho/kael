@@ -47,7 +47,7 @@ fn the_list_opens_under_a_bright_rule_with_a_filter_and_the_selected_server_belo
     let rule = lines.iter().position(|l| l.starts_with('┄')).expect("dashed rule");
     assert!(lines[rule + 1].starts_with("luna  https://luna.example/mcp · http"), "{lines:?}");
     assert_eq!(lines[rule + 2], "via claude connected · codex connected");
-    assert_eq!(lines.last().unwrap(), "[↑↓] move   [⏎] open   [esc] close   /mcp add adds a server");
+    assert_eq!(lines.last().unwrap(), "[↑↓] move   [⏎] open   [esc] close");
 }
 
 #[test]

@@ -35,9 +35,10 @@ fn restrict(path: &Path) {
     let _ = path;
 }
 
-/// Add `line` to the history and write it to the file. Blank lines are not kept.
+/// Add `line` to the history and write it to the file. Blank lines are not kept, nor
+/// one with an MCP server's key.
 pub fn remember(editor: &mut LineEditor, line: &str, history: Option<&Path>) {
-    if line.trim().is_empty() {
+    if line.trim().is_empty() || crate::command::without_a_servers_key(line).is_some() {
         return;
     }
     if editor.add_history_entry(line).unwrap_or(false) {

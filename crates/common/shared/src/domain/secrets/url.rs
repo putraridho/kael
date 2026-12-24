@@ -14,7 +14,7 @@ pub(super) fn url_passwords(text: &str) -> Vec<Finding> {
         if let Some((userinfo, host)) = authority.rsplit_once('@') {
             if !host.is_empty() {
                 if let Some((user, password)) = userinfo.split_once(':') {
-                    if !user.is_empty() && !password.is_empty() {
+                    if !password.is_empty() {
                         let from = start + user.len() + 1;
                         out.push(Finding { kind: SecretKind::NamedSecret, range: from..from + password.len() });
                     }
