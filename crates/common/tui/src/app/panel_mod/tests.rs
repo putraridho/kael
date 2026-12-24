@@ -135,12 +135,17 @@ mod running {
         def(dir, &[&format!("./{name}")])
     }
 
+    /// Whether `pid` runs no more. One that ended is listed until its parent asks after it, which
+    /// may be while this looks: where there is a `/proc`, one with no file in it is gone.
     fn gone(pid: i32) -> bool {
         // SAFETY: signal 0 only asks whether the process exists.
         if unsafe { libc::kill(pid, 0) } != 0 {
             return true;
         }
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with(['Z', 'X'])),
+            Err(_) => Path::new("/proc/self/stat").exists(),
+        }
     }
 
     #[test]
