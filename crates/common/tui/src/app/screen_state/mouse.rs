@@ -47,6 +47,7 @@ impl App {
                         let code = if by > 0 { KeyCode::Up } else { KeyCode::Down };
                         self.agent_view_key(&KeyEvent::new(code, KeyModifiers::NONE), now);
                     }
+                } else if self.scroll_question(-by) {
                 } else if let Some(view) = self.worker_view.as_mut() {
                     view.scroll = if by > 0 { view.scroll.saturating_add(by as usize) } else { view.scroll.saturating_sub(by.unsigned_abs()) };
                 } else {
@@ -144,12 +145,28 @@ impl App {
                 if let (Some(worker), KeyCode::Char(c @ ('y' | 'n' | 'Y' | 'N'))) = (asks, k.code) {
                     if self.editor.is_empty() && (k.modifiers - KeyModifiers::SHIFT).is_empty() {
                         let Some(q) = self.answerable(&worker, now) else { return Some(Vec::new()) };
-                        let message = PilotMessage::Answer { question: q.number, allow: c.eq_ignore_ascii_case(&'y') };
+                        let allow = c.eq_ignore_ascii_case(&'y');
+                        if allow && self.question_room.cut && !self.asking_worker.as_ref().is_some_and(|a| a.read) {
+                            self.notice = Some(("read all of it first: ↓ or page down to its end".into(), now));
+                            return Some(Vec::new());
+                        }
+                        let message = PilotMessage::Answer { question: q.number, allow };
                         self.worker_view.as_mut()?.question = None;
-                        self.question_since = None;
+                        self.asking_worker = None;
                         self.agent_answered.insert(worker.clone(), q);
                         return Some(vec![Action::Pilot { worker, message }]);
                     }
+                }
+                let shown = self.question_room.page.max(1) as isize;
+                let by = match k.code {
+                    KeyCode::Up => -1,
+                    KeyCode::Down => 1,
+                    KeyCode::PageUp => -shown,
+                    KeyCode::PageDown => shown,
+                    _ => 0,
+                };
+                if by != 0 && self.scroll_question(by) {
+                    return Some(Vec::new());
                 }
                 let view = self.worker_view.as_mut()?;
                 match k.code {
@@ -280,6 +297,7 @@ impl App {
     /// Watch worker `id` in the chat pane's place.
     pub fn open_worker(&mut self, id: &str) {
         self.selection = None;
+        self.asking_worker = None;
         self.away_seen.insert(id.to_string());
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == id) {
             w.away = None;

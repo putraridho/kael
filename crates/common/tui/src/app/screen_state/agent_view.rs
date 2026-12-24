@@ -154,17 +154,39 @@ impl App {
             (None, Some(v)) => v.peek.as_ref().filter(|p| v.at == At::Worker(p.id.clone())).and_then(|p| p.question.as_ref().map(|q| (&p.id, q))),
             (None, None) => None,
         };
-        let same = matches!((&shown, &self.question_since), (Some((id, q)), Some((was, asked, _))) if *id == was && *q == asked);
+        let same = matches!((&shown, &self.asking_worker), (Some((id, q)), Some(was)) if **id == was.worker && **q == was.question);
         if !same {
-            self.question_since = shown.map(|(id, q)| (id.clone(), q.clone(), now));
+            self.asking_worker = shown.map(|(id, q)| WorkerAsks { worker: id.clone(), question: q.clone(), since: now, from: 0, read: false });
         }
     }
 
-    /// The question of worker `id` that the person can answer at `now`: it has been on the screen
-    /// long enough that the key is meant for it.
-    pub(super) fn answerable(&self, id: &str, now: Instant) -> Option<kael_orchestration::domain::worker_pilot::PilotQuestion> {
-        let (worker, q, since) = self.question_since.as_ref()?;
-        (worker == id && now.saturating_duration_since(*since) >= CARD_GRACE).then(|| q.clone())
+    /// The last frame showed a worker's question in `room`.
+    pub fn question_drawn(&mut self, room: QuestionRoom) {
+        self.question_room = room;
+        if let Some(asks) = self.asking_worker.as_mut() {
+            asks.read |= room.cut && room.below == 0;
+        }
+    }
+
+    /// Scroll a question that does not fit the opened worker by `by` rows (down is positive).
+    /// False when there is none, so the steps scroll.
+    pub(super) fn scroll_question(&mut self, by: isize) -> bool {
+        let room = self.question_room;
+        let Some(asks) = self.asking_worker.as_mut().filter(|_| room.cut && self.worker_view.is_some()) else { return false };
+        asks.from = asks.from.saturating_add_signed(by.min(room.below as isize));
+        self.question_room.below = room.below.saturating_add_signed(-by);
+        true
+    }
+
+    /// The question of worker `id` that the person answers with a key at `now`: it has been on the
+    /// screen long enough that the key is meant for it.
+    pub(super) fn answerable(&mut self, id: &str, now: Instant) -> Option<kael_orchestration::domain::worker_pilot::PilotQuestion> {
+        let asks = self.asking_worker.as_mut().filter(|a| a.worker == id)?;
+        if now.saturating_duration_since(asks.since) < CARD_GRACE {
+            asks.since = now;
+            return None;
+        }
+        Some(asks.question.clone())
     }
 
     /// Close the list. It said what ran on or finished while the conversation was away, so that no
@@ -203,16 +225,16 @@ impl App {
     /// beside the list opens instead, so nobody allows what they could not read.
     fn agents_answer(&mut self, allow: bool, now: Instant) -> Vec<Action> {
         let Some(At::Worker(worker)) = self.agent_view.as_ref().map(|v| v.at.clone()) else { return Vec::new() };
-        if self.question_cut {
+        if self.question_room.cut {
             self.open_worker(&worker);
-            self.notice = Some(("read all of it first: y allows it and n refuses it here".into(), now));
+            self.notice = Some(("read all of it first, then y allows it".into(), now));
             return Vec::new();
         }
         let Some(q) = self.answerable(&worker, now) else { return Vec::new() };
         if let Some(peek) = self.agent_view.as_mut().and_then(|v| v.peek.as_mut()) {
             peek.question = None;
         }
-        self.question_since = None;
+        self.asking_worker = None;
         self.notice = Some((format!("{}: {}", self.worker_name(&worker), if allow { "allowed, this once" } else { "refused" }), now));
         let question = q.number;
         self.agent_answered.insert(worker.clone(), q);

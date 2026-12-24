@@ -63,8 +63,8 @@ pub struct Frame {
     /// The panes standing side by side in `rows` (the chat and the side panel), for the mouse:
     /// a selection stays inside one. Empty when the rows are one column of text.
     pub panes: Vec<crate::views::screen_selection::Pane>,
-    /// The question a worker asks beside the `/agents` list does not fit whole.
-    pub question_cut: bool,
+    /// How the question fits that a worker asks beside the `/agents` list or in its own view.
+    pub question: crate::app::screen_state::QuestionRoom,
 }
 
 /// Where the live area is drawn.
@@ -199,7 +199,7 @@ fn live(app: &App, width: usize, budget: usize, now: Instant, style: Style, plac
         rows.extend(box_rows);
         rows.push(if app.question_up() || app.desk_card().is_some() { question_waits(w, style) } else if app.desk_waits() { desk_waits(app, w, style) } else { footer(app, w, now, &th) });
     }
-    Frame { rows, cursor, panes: Vec::new(), question_cut: false }
+    Frame { rows, cursor, panes: Vec::new(), question: Default::default() }
 }
 
 /// The whole terminal, `cols` by `height`: the header pinned on top, the chat under it, and
@@ -236,10 +236,11 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
         Some(view) => worker_view::worker_rows(app, view, width, chat_h, style),
         None => chat_rows(app, width, chat_h, now, style),
     };
-    let (mut panes, mut question_cut) = (Vec::new(), false);
-    if let Some((body, body_panes, cut)) = agent_screen::body(app, w, rows.len(), chat_h, style) {
+    let mut panes = Vec::new();
+    let mut question = app.worker_view.as_ref().map(|v| worker_view::question_room(app, v, true, cw, chat_h)).unwrap_or_default();
+    if let Some((body, body_panes, room)) = agent_screen::body(app, w, rows.len(), chat_h, style) {
         rows.extend(body);
-        (panes, question_cut) = (body_panes, cut);
+        (panes, question) = (body_panes, room);
     } else if wide || fold.is_some() {
         let mut chat = draw_chat(cw);
         chat.resize(chat_h, String::new());
@@ -288,7 +289,7 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
     if app.sheet.is_some() || app.stop_menu.is_some() || app.view.is_some() || app.picker.is_some() {
         panes.clear();
     }
-    (Frame { rows, cursor, panes, question_cut }, chat_h)
+    (Frame { rows, cursor, panes, question }, chat_h)
 }
 
 /// The fewest chat rows that leave room for the narrow terminal's strips.

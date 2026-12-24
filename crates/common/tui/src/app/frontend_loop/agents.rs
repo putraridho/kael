@@ -31,6 +31,9 @@ pub(super) fn read_agent_view(app: &mut App, state: Option<&Path>, project: &Pat
     view.open = app.workers.iter().map(|w| w.id.clone()).collect();
     let rows = view.listed(&app.workers);
     view.settle(&rows);
+    if view.stop_asked.take_if(|(id, _)| !rows.iter().any(|r| r.id == *id && r.running)).is_some() {
+        app.notice = None;
+    }
     if let Some(state) = state.filter(|_| here) {
         keep_asking(&app.workers, &view.at, state);
     }

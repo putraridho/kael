@@ -110,7 +110,7 @@ fn frame(app: &mut App, style: Style) -> view::Frame {
         }
         app.screen_rows.clone_from(&frame.rows);
         app.set_screen_panes(&frame.panes);
-        app.question_cut = frame.question_cut;
+        app.question_drawn(frame.question);
         if let Some(sel) = &app.selection {
             crate::views::screen_selection::highlight(&mut frame.rows, sel);
         }

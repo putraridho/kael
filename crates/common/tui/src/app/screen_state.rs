@@ -123,6 +123,30 @@ pub struct WorkerView {
     pub stop_asked: Option<Instant>,
 }
 
+/// A worker's question on the screen with nothing over it.
+#[derive(Debug, Clone)]
+pub struct WorkerAsks {
+    pub worker: String,
+    pub question: kael_orchestration::domain::worker_pilot::PilotQuestion,
+    /// Since when; a key that is ignored for coming too soon starts it again, so a key held down
+    /// never answers.
+    pub since: Instant,
+    /// In the opened worker: how many of its rows are scrolled away above.
+    pub from: usize,
+    /// Its last row has been on the screen, and with it every row before.
+    pub read: bool,
+}
+
+/// How a worker's question fits the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuestionRoom {
+    /// It does not fit whole.
+    pub cut: bool,
+    /// Rows of it that are still below, and how many show at once.
+    pub below: usize,
+    pub page: usize,
+}
+
 /// A tool call waiting for the person: the card that replaces the input box.
 #[derive(Debug)]
 pub struct Approval {
@@ -528,9 +552,9 @@ pub struct App {
     pub agent_answered: HashMap<String, kael_orchestration::domain::worker_pilot::PilotQuestion>,
     /// The worker's question on screen now, and since when: y and n count only a moment later, so
     /// a key meant for what stood there before answers nothing.
-    pub question_since: Option<(String, kael_orchestration::domain::worker_pilot::PilotQuestion, Instant)>,
-    /// Part of that question does not fit beside the list, so it is opened before it is answered.
-    pub question_cut: bool,
+    pub asking_worker: Option<WorkerAsks>,
+    /// How much of that question the last frame showed.
+    pub question_room: QuestionRoom,
     /// When Kael starts workers by itself, for the switch in `/agents`.
     pub team_rule: Option<crate::views::agent_view::TeamRule>,
     /// The last finished turn, how it was routed and the context it filled, for the side panel.
@@ -758,8 +782,8 @@ impl App {
             worker_view: None,
             agent_view: None,
             agent_answered: HashMap::new(),
-            question_since: None,
-            question_cut: false,
+            asking_worker: None,
+            question_room: QuestionRoom::default(),
             team_rule: None,
             last_turn: None,
             last_route: None,

@@ -465,7 +465,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         }
     } else {
         for text in late {
-            screen.print_above(&text, &view::Frame { rows: Vec::new(), cursor: None, panes: Vec::new(), question_cut: false });
+            screen.print_above(&text, &view::Frame { rows: Vec::new(), cursor: None, panes: Vec::new(), question: Default::default() });
         }
         screen.erase();
         drop(events);

@@ -4,7 +4,7 @@
 use kael_orchestration::domain::worker_step::WorkerStep;
 use kael_orchestration::domain::worker_pilot::PilotQuestion;
 
-use crate::app::screen_state::{App, WorkerView};
+use crate::app::screen_state::{App, QuestionRoom, WorkerView};
 use crate::render::look::{gutter, keys, titled, Line, Look, GUTTER};
 use crate::render::wrap::wrap_to_width;
 use crate::render::{clean, display_width, truncate_to_width, Style};
@@ -62,7 +62,7 @@ fn rows(app: &App, view: &WorkerView, open: bool, row: Option<&Row>, width: usiz
     let head = vec![title_row(&format!("{short}{who}"), &if open { neighbours(app, at) } else { String::new() }, width, &lk), truncate_to_width(&spread(&status, &back, width), width), String::new()];
 
     let body = step_lines(&short, &view.steps, width, &lk);
-    let card = view.question.as_ref().map(|q| question_rows(&short, q, open, !app.editor.is_empty(), width, height, &lk)).unwrap_or_default();
+    let card = view.question.as_ref().map(|q| question_rows(app, &short, view, q, open, (width, height), &lk)).unwrap_or_default();
     let mut out: Vec<String> = head.into_iter().take(if card.is_empty() { usize::MAX } else { height.saturating_sub(card.len()) }).collect();
     let room = height.saturating_sub(out.len() + card.len() + usize::from(!open && !card.is_empty()));
     let scrolled = view.scroll.min(body.len().saturating_sub(room));
@@ -72,7 +72,7 @@ fn rows(app: &App, view: &WorkerView, open: bool, row: Option<&Row>, width: usiz
         out.extend(crate::render::wrap_to_width(if chip.is_some_and(|c| c.running) { "No steps yet." } else { "Its steps are not kept any more." }, width.max(1)).iter().map(|l| lk.faint(l)));
     }
     out.extend(body[start..end].iter().cloned());
-    if !open && !card.is_empty() {
+    if !open && !card.is_empty() && out.len() + card.len() < height {
         out.push(String::new());
     }
     while open && out.len() + card.len() < height && !card.is_empty() {
@@ -146,29 +146,40 @@ fn worker_keys(app: &App, at: Option<usize>) -> Vec<(&'static str, &'static str)
 /// to run and the two answers. While something is typed in the box, y and n type, so the card
 /// says to empty it first.
 ///
-/// All of it shows where it fits in `height` rows. Else the middle gives way, so its end shows too,
-/// and beside the list the answers wait until the worker is `open`.
-fn question_rows(short: &str, q: &PilotQuestion, open: bool, typing: bool, width: usize, height: usize, lk: &Look) -> Vec<String> {
-    let mut out = vec![titled(&lk.decide(&format!("{short} asks to run")), "", Line::SECTION, width, lk)];
-    let (lines, room) = (question_lines(q, width), height.saturating_sub(2).max(1));
-    let cut = lines.len() > room;
-    if cut {
-        let (first, last) = (room / 2, (room - 1) / 2);
-        let left_out = lines.len() - first - last;
-        out.extend(lines[..first].iter().map(|l| format!("  {}", lk.ink(l))));
-        out.push(format!("  {}", lk.alert(&format!("… {} left out: this terminal is too small", crate::render::text::plural(left_out, "row", "rows")))));
-        out.extend(lines[lines.len() - last..].iter().map(|l| format!("  {}", lk.ink(l))));
+/// Where it does not fit in `height` rows, the answers wait: beside the list until the worker is
+/// `open`, and there until the person has scrolled to its end. No is never held back there.
+fn question_rows(app: &App, short: &str, view: &WorkerView, q: &PilotQuestion, open: bool, (width, height): (usize, usize), lk: &Look) -> Vec<String> {
+    let lines = question_lines(q, width);
+    let room = question_room(app, view, open, width, height);
+    let asks = app.asking_worker.as_ref().filter(|a| a.worker == view.id);
+    let to = lines.len() - room.below;
+    let from = to.saturating_sub(room.page);
+    let place = if room.cut && open { format!("rows {}-{to} of {}", from + 1, lines.len()) } else { String::new() };
+    let mut out = vec![titled(&lk.decide(&format!("{short} asks to run")), &lk.faint(&place), Line::SECTION, width, lk)];
+    out.extend(lines[from..to].iter().map(|l| format!("  {}", lk.ink(l))));
+    let refused = lk.faint("its rules would refuse it");
+    let keys = if room.cut && !open {
+        lk.faint("⏎ opens the worker, to read all of it before you answer")
+    } else if !app.editor.is_empty() {
+        lk.faint("empty the box to answer with y or n; its rules would refuse it")
+    } else if room.cut && !asks.is_some_and(|a| a.read) {
+        format!("{} read on, then y allows   {} refuse   {refused}", lk.keycap("↓"), lk.keycap("n"))
     } else {
-        out.extend(lines.iter().map(|l| format!("  {}", lk.ink(l))));
-    }
-    if cut && !open {
-        out.push(format!("  {}", lk.faint("⏎ opens the worker, to read all of it before you answer")));
-    } else if typing {
-        out.push(format!("  {}", lk.faint("empty the box to answer with y or n; its rules would refuse it")));
-    } else {
-        out.push(format!("  {} allow   {} refuse   {}", lk.keycap("y"), lk.keycap("n"), lk.faint("its rules would refuse it")));
-    }
+        format!("{} allow   {} refuse   {refused}", lk.keycap("y"), lk.keycap("n"))
+    };
+    out.push(truncate_to_width(&format!("  {keys}"), width));
     out
+}
+
+/// How the question of `view` fits in `height` rows: the part from where the person scrolled to.
+pub(super) fn question_room(app: &App, view: &WorkerView, open: bool, width: usize, height: usize) -> QuestionRoom {
+    let Some(q) = &view.question else { return QuestionRoom::default() };
+    let (all, page) = (question_lines(q, width).len(), height.saturating_sub(2).max(1));
+    if all <= page {
+        return QuestionRoom { cut: false, below: 0, page: all };
+    }
+    let from = app.asking_worker.as_ref().filter(|a| open && a.worker == view.id).map_or(0, |a| a.from).min(all - page);
+    QuestionRoom { cut: true, below: all - page - from, page }
 }
 
 /// A worker's steps as printed text (`/agents w1` outside the full screen), under the name
@@ -272,8 +283,8 @@ mod tests {
         long.question.as_mut().unwrap().detail = format!("echo {}&& rm -rf ~", "word ".repeat(400));
         let rows = worker_rows(&app, &long, 70, 14, Style::off());
         assert_eq!(rows.len(), 14);
-        assert!(rows[0].starts_with("w1 asks to run") && rows[1].contains("Bash echo word"), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("rows left out")) && rows[12].contains("-rf ~") && rows[13].contains("allow"), "its end shows too: {rows:#?}");
+        assert!(rows[0].starts_with("w1 asks to run") && rows[0].ends_with("rows 1-12 of 32") && rows[1].contains("Bash echo word"), "{rows:#?}");
+        assert!(!rows[13].contains("allow   ") && rows[13].contains("read on") && rows[13].contains("[n] refuse"), "{rows:#?}");
 
         app.editor.set("y");
         let rows = worker_rows(&app, &view, 70, 14, Style::off());

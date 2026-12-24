@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use super::{desk_waits, question_waits, side_panel, theme::Theme, worker_view};
-use crate::app::screen_state::App;
+use crate::app::screen_state::{App, QuestionRoom};
 use crate::render::look::{dashed, menu_top, rule, Look};
 use crate::render::truncate_to_width;
 use crate::views::agent_view::{self, At, Row, State};
@@ -16,8 +16,9 @@ const BESIDE_MIN: usize = 116;
 const LIST_W: std::ops::RangeInclusive<usize> = 48..=78;
 /// The fewest rows the details get under the list; with fewer the list has them all.
 const DETAILS_MIN: usize = 6;
-/// The fewest rows the list keeps when a question needs the rest: the switch and the worker.
-const LIST_MIN: usize = 4;
+/// The fewest rows the list keeps when a question needs the rest: the switch, the worker, and how
+/// many more there are.
+const LIST_MIN: usize = 5;
 
 /// What the selected worker does (its steps, and its question at the bottom), or what the switch
 /// does: at most `height` rows.
@@ -32,9 +33,8 @@ fn details(app: &App, view: &State, row: Option<&Row>, width: usize, height: usi
 }
 
 /// The body of the screen (`h` rows from row `top`, `cols` wide) while the list is open, with the
-/// panes the mouse selects within, the list first, and whether a question the selected worker asks
-/// does not fit whole.
-pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::render::Style) -> Option<(Vec<String>, Vec<Pane>, bool)> {
+/// panes the mouse selects within, the list first, and how the selected worker's question fits.
+pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::render::Style) -> Option<(Vec<String>, Vec<Pane>, QuestionRoom)> {
     let view = app.agent_view.as_ref().filter(|_| app.agents_listed())?;
     let lk = Look::new(style);
     let rows = view.listed(&app.workers);
@@ -51,7 +51,7 @@ pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::r
         let side_w = cols.saturating_sub(list_w + side_panel::GAP);
         let side = details(app, view, row, side_w, room, style);
         out.extend(side_panel::beside(list, &side, list_w, &lk));
-        return Some((out, side_panel::panes(from, room, list_w).into(), card(side_w) > room));
+        return Some((out, side_panel::panes(from, room, list_w).into(), QuestionRoom { cut: card(side_w) > room, ..Default::default() }));
     }
     let shared = agent_view::list_height(&rows, view).min(room * 3 / 5);
     let card = card(cols);
@@ -62,7 +62,7 @@ pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::r
     } else {
         shared
     };
-    let cut = card > 0 && room.saturating_sub(list_h + 1) < card;
+    let question = QuestionRoom { cut: card > 0 && room.saturating_sub(list_h + 1) < card, ..Default::default() };
     out.extend(agent_view::list_rows(&rows, view, app.orchestrate, cols, list_h, &lk));
     let mut panes = vec![Pane { top: from, bottom: from + list_h, left: 0, right: usize::MAX }];
     if list_h < room {
@@ -72,7 +72,7 @@ pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::r
         out.extend(under);
         panes.push(Pane { top: from + list_h + 1, bottom: from + room, left: 0, right: usize::MAX });
     }
-    Some((out, panes, cut))
+    Some((out, panes, question))
 }
 
 /// The two rows under the list, where the box stands otherwise: a rule (or that Kael has a
@@ -91,7 +91,7 @@ pub(super) fn footer(app: &App, w: usize, now: Instant, th: &Theme) -> Vec<Strin
     let last = match (said, app.agent_view.as_ref()) {
         (Some((text, _)), _) => crate::views::screen_selection::paint_copy_notice(text, &lk).unwrap_or_else(|| truncate_to_width(&th.warning(text), w)),
         (None, Some(view)) => {
-            let question = app.question_since.as_ref().filter(|(id, _, _)| view.at == At::Worker(id.clone())).map(|_| !app.question_cut);
+            let question = app.asking_worker.as_ref().filter(|a| view.at == At::Worker(a.worker.clone())).map(|_| !app.question_room.cut);
             agent_view::keys_row(view, &view.listed(&app.workers), app.orchestrate, question, w, &lk)
         },
         _ => String::new(),
