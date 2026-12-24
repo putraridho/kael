@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use super::mcp_discovery::McpScope;
+use super::mcp_project_servers::{self, ProjectFile};
 use super::mcp_server::{McpHealth, McpServer};
 use kael_shared::infrastructure::env_file;
 
@@ -256,90 +257,34 @@ fn check_reusing(scope: McpScope, dir: Option<PathBuf>) -> Result<Said, String> 
     Ok(said)
 }
 
-/// Where Claude's list is asked. In the project it also connects to the project's `.mcp.json`
-/// servers, which starts their commands; that is only done once the person trusted the
-/// project (`/hooks trust`). Otherwise it is asked in `neutral`, where only their own servers
-/// are seen and the project's stay unchecked.
-fn claude_list_dir(has_project_servers: bool, project_trusted: bool, neutral: &Path) -> Option<PathBuf> {
-    (has_project_servers && !project_trusted).then(|| neutral.to_path_buf())
+/// Claude Code keeps approvals of its own, for when it is run without Kael: one it still waits
+/// for says nothing about Kael's turns.
+fn unless_claudes_own(health: McpHealth) -> McpHealth {
+    if health == McpHealth::NeedsApproval { McpHealth::Unknown } else { health }
 }
 
-/// Whether the project's servers may be started to check them: the person trusted the project
-/// with `/hooks trust`, or approved its `.mcp.json` as it is now ([`approve_project_servers`]).
+/// Where a CLI's list is asked. In the project it also connects to the project's servers, which
+/// starts their commands. Until each has a yes it is asked elsewhere, where it sees only the
+/// person's own.
+fn list_dir(project_dir: &Path, settled: bool) -> PathBuf {
+    if settled { project_dir.to_path_buf() } else { std::env::temp_dir() }
+}
+
+/// Whether the project's servers may be started to check them: the person said yes to each one
+/// as it is now (see [`mcp_project_servers`]).
 pub fn project_trusted(dir: &Path) -> bool {
-    kael_approval::application::extensions::Places::from_env(dir).user.is_some_and(|user| project_trusted_by(&user, dir))
+    mcp_project_servers::read(dir, &[]).settled_for(ProjectFile::Shared)
 }
 
 /// [`project_trusted`] with the approvals kept in `user`.
 pub fn project_trusted_by(user: &Path, dir: &Path) -> bool {
-    kael_approval::application::extension_hooks::trust::is_trusted(user, dir) || approved::is_approved(user, dir)
+    mcp_project_servers::read_by(Some(user), dir).settled_for(ProjectFile::Shared)
 }
 
-/// Approve checking the project's servers as its `.mcp.json` stands now. A later change to the
-/// file (a server added by someone else, a command changed) needs approving again.
-pub fn approve_project_servers(dir: &Path) -> Result<(), String> {
-    let user = kael_approval::application::extensions::Places::from_env(dir).user.ok_or("no user folder to keep the approval in")?;
-    approve_project_servers_by(&user, dir)
-}
-
-/// [`approve_project_servers`] with the approvals kept in `user`.
+/// Say yes to every server of `dir`'s own `.mcp.json` as it stands now, with the approvals
+/// kept in `user`. One that is added or changed later needs its own yes.
 pub fn approve_project_servers_by(user: &Path, dir: &Path) -> Result<(), String> {
-    approved::approve(user, dir).map_err(|e| format!("could not save the approval: {e}"))
-}
-
-/// The `mcp-approved-projects` file: `path<TAB>sha256 of .mcp.json`, one line per project.
-mod approved {
-    use std::path::{Path, PathBuf};
-
-    fn file(user: &Path) -> PathBuf {
-        user.join("mcp-approved-projects")
-    }
-
-    fn hash(dir: &Path) -> String {
-        kael_shared::domain::sha256::hex(&std::fs::read(super::super::mcp_project_file::path(dir)).unwrap_or_default())
-    }
-
-    pub fn is_approved(user: &Path, dir: &Path) -> bool {
-        let want = format!("{}\t{}", dir.display(), hash(dir));
-        std::fs::read_to_string(file(user)).is_ok_and(|t| t.lines().any(|l| l == want))
-    }
-
-    pub fn approve(user: &Path, dir: &Path) -> std::io::Result<()> {
-        let path = dir.to_str().filter(|p| !p.contains(['\t', '\n', '\r'])).ok_or_else(|| std::io::Error::other("folder path cannot be stored"))?;
-        let kept: Vec<String> = std::fs::read_to_string(file(user))
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| l.split_once('\t').is_none_or(|(p, _)| p != path))
-            .map(str::to_string)
-            .collect();
-        std::fs::create_dir_all(user)?;
-        let mut text = kept.join("\n");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&format!("{path}\t{}\n", hash(dir)));
-        std::fs::write(file(user), text)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        #[test]
-        fn an_approval_holds_until_the_file_changes() {
-            let root = std::env::temp_dir().join(format!("jev-mcp-approved-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            let (user, dir) = (root.join("user"), root.join("project"));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(".mcp.json"), "{}").unwrap();
-            assert!(!super::is_approved(&user, &dir));
-            super::approve(&user, &dir).unwrap();
-            assert!(super::is_approved(&user, &dir));
-            super::approve(&user, &dir).unwrap();
-            assert_eq!(std::fs::read_to_string(super::file(&user)).unwrap().lines().count(), 1, "one line per project");
-            std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
-            assert!(!super::is_approved(&user, &dir), "a changed file needs approving again");
-            let _ = std::fs::remove_dir_all(&root);
-        }
-    }
+    mcp_project_servers::approve_by(user, mcp_project_servers::read_by(Some(user), dir).of(ProjectFile::Shared).filter(|s| s.is_in(dir)))
 }
 
 /// Drop the kept answers, so the next check asks again (after a login, say).
@@ -367,12 +312,11 @@ pub fn check_in_background(servers: &[McpServer]) -> std::sync::mpsc::Receiver<A
 /// checks run there.
 pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> std::sync::mpsc::Receiver<Answer> {
     let (tx, rx) = std::sync::mpsc::channel::<Answer>();
-    let has_project = servers.iter().any(|s| s.presences.iter().any(|p| p.scope == McpScope::Project));
-    let claude_dir = claude_list_dir(has_project, has_project && project_trusted(project_dir), &std::env::temp_dir())
-        .or_else(|| Some(project_dir.to_path_buf()));
+    let project = mcp_project_servers::read(project_dir, &[]);
+    let waiting: Vec<String> = project.waiting().filter(|s| s.file == ProjectFile::Shared).map(|s| s.name.clone()).collect();
     let checks: [(McpScope, &[McpScope], Option<PathBuf>); 2] = [
-        (McpScope::Claude, &[McpScope::Claude, McpScope::Project], claude_dir),
-        (McpScope::Codex, &[McpScope::Codex], Some(project_dir.to_path_buf())),
+        (McpScope::Claude, &[McpScope::Claude, McpScope::Project], Some(list_dir(project_dir, mcp_project_servers::claude_may_list(project_dir)))),
+        (McpScope::Codex, &[McpScope::Codex], Some(list_dir(project_dir, project.settled_for(ProjectFile::Codex)))),
     ];
     for (cli, covers, dir) in checks {
         let wanted: Vec<(String, McpScope)> =
@@ -381,13 +325,16 @@ pub fn check_in_background_in(servers: &[McpServer], project_dir: &Path) -> std:
             continue;
         }
         let tx = tx.clone();
+        let waiting = waiting.clone();
         std::thread::spawn(move || {
             let said = check_reusing(cli, dir);
             for (name, scope) in wanted {
                 let health = match &said {
+                    _ if scope == McpScope::Project && waiting.contains(&name) => McpHealth::NeedsApproval,
                     Ok(said) => said.of(&name),
                     Err(why) => McpHealth::Failed(why.clone()),
                 };
+                let health = if scope == McpScope::Project && !waiting.contains(&name) { unless_claudes_own(health) } else { health };
                 if tx.send((name, scope, health)).is_err() {
                     return;
                 }
@@ -409,11 +356,10 @@ locked: https://y.example/mcp (HTTP) - ⚠ Needs authentication\n\
 fresh: node s.js - ⏸ Pending approval\n";
 
     #[test]
-    fn claude_is_asked_outside_an_untrusted_project_with_its_own_servers() {
-        let neutral = Path::new("/tmp");
-        assert_eq!(claude_list_dir(true, false, neutral).as_deref(), Some(neutral), "untrusted .mcp.json servers are never started");
-        assert_eq!(claude_list_dir(true, true, neutral), None);
-        assert_eq!(claude_list_dir(false, false, neutral), None, "no project servers: the project folder is safe");
+    fn a_list_is_asked_outside_a_project_whose_servers_wait() {
+        let project = Path::new("/some/project");
+        assert_eq!(list_dir(project, true), project);
+        assert!(!list_dir(project, false).starts_with(project), "servers without a yes are never started");
     }
 
     #[test]

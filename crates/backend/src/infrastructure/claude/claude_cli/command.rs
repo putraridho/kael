@@ -4,6 +4,7 @@ use tokio::process::Command;
 
 use super::{ClaudeBackend, SESSION_NOTE, SESSION_NOTE_ASKING, THINKING_ENV};
 use super::stream_input::sends_image_blocks;
+use crate::infrastructure::mcp_project_servers;
 use crate::{Backend, TurnRequest};
 use kael_approval::domain::mode::Mode;
 
@@ -57,6 +58,7 @@ impl ClaudeBackend {
         if let Some(id) = &req.session_id {
             cmd.args(["--resume", id]);
         }
+        let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings);
         let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         if let Some(tools) = self.builtin_tools.arg(req.mode, self.questions) {
@@ -66,8 +68,8 @@ impl ClaudeBackend {
             cmd.args(["--effort", effort.name()]);
         }
         let planning = req.mode == Mode::Plan;
-        if planning {
-            cmd.args(["--settings", PLAN_SETTINGS]);
+        if let Some(settings) = settings_arg(planning, &project.switched_off) {
+            cmd.args(["--settings", &settings]);
         }
         if self.asks_host(req.mode) || self.steering || sends_image_blocks(self.provider, req) {
             cmd.args(["--input-format", "stream-json"]);
@@ -84,11 +86,12 @@ impl ClaudeBackend {
         if self.interactive {
             cmd.args(["--append-system-prompt", if self.questions { SESSION_NOTE_ASKING } else { SESSION_NOTE }]);
         }
-        for (n, config) in self.mcp_configs(req.mode).enumerate() {
-            if n == 0 {
-                cmd.arg("--mcp-config");
-            }
-            cmd.arg(config);
+        let configs: Vec<std::ffi::OsString> = self.mcp_configs(req.mode).map(Into::into).chain(project.config(&req.dir)).collect();
+        if !configs.is_empty() {
+            cmd.arg("--mcp-config").args(configs);
+        }
+        if project.only_these {
+            cmd.arg("--strict-mcp-config");
         }
         if let Some(allowed) = self.allowed_tools_arg(req.mode).filter(|_| !planning) {
             cmd.args(["--allowedTools", &allowed]);
@@ -98,6 +101,22 @@ impl ClaudeBackend {
         }
         cmd
     }
+}
+
+/// The one `--settings` value of a turn (Claude Code keeps only the last one it is given): what
+/// Plan mode adds, and the project's `.mcp.json` servers switched off, since Claude Code starts
+/// all of them without a question once the project's settings are read. VERIFIED against
+/// 2.1.357 (2026-12-24): a switched-off name stays off even when the project's own settings
+/// enable it, the person's server of that name still runs, and so does one of that name from
+/// `--mcp-config`, with the sign-in saved for it.
+pub(super) fn settings_arg(planning: bool, switched_off: &[String]) -> Option<String> {
+    if switched_off.is_empty() {
+        return planning.then(|| PLAN_SETTINGS.to_string());
+    }
+    let base = if planning { PLAN_SETTINGS } else { "{}" };
+    let mut settings: serde_json::Value = serde_json::from_str(base).unwrap_or_default();
+    settings["disabledMcpjsonServers"] = switched_off.into();
+    Some(settings.to_string())
 }
 
 /// Claude settings sources permitted for this project.

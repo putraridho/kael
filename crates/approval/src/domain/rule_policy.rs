@@ -12,8 +12,8 @@ use crate::domain::visible_text::is_invisible;
 /// What git says when it fails for a passing reason that is not the repository's doing.
 const PASSING_GIT_FAILURES: [&str; 2] = ["index.lock", "cannot change to"];
 
-/// Where the project's `.claude/settings.local.json` stands, from git's answer to
-/// `ls-files --error-unmatch`.
+/// Where the project's `.claude/settings.local.json` stands, from git's list of what is
+/// committed under `.claude`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSettingsOrigin {
     /// Committed to the repository, or git failed in a way the repository could cause (a
@@ -27,11 +27,12 @@ pub enum LocalSettingsOrigin {
     NoRepository,
 }
 
-/// The [`LocalSettingsOrigin`] from git's exit code and what it said.
-pub fn local_settings_origin(code: Option<i32>, stderr: &str) -> LocalSettingsOrigin {
+/// The [`LocalSettingsOrigin`] from git's exit code when it listed what is committed, whether
+/// that `brings` the file, and what git said.
+pub fn local_settings_origin(code: Option<i32>, brings: bool, stderr: &str) -> LocalSettingsOrigin {
     match code {
-        Some(0) => LocalSettingsOrigin::Tracked,
-        Some(1) => LocalSettingsOrigin::Untracked,
+        Some(0) if brings => LocalSettingsOrigin::Tracked,
+        Some(0) => LocalSettingsOrigin::Untracked,
         _ if stderr.contains("not a git repository") => LocalSettingsOrigin::NoRepository,
         _ if PASSING_GIT_FAILURES.iter().any(|text| stderr.contains(text)) => LocalSettingsOrigin::Untracked,
         _ => LocalSettingsOrigin::Tracked,

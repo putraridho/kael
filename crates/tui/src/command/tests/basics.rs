@@ -25,6 +25,11 @@ fn simple_commands() {
     assert!(matches!(parse("/providers codex off now"), Command::Invalid(_)));
     assert!(matches!(parse("/providers nobody off"), Command::Invalid(m) if m.contains("unknown provider")));
     assert_eq!(parse("/mcp"), Command::Mcp(McpCmd::Browse));
+    assert_eq!(parse("/mcp approve"), Command::Mcp(McpCmd::Approve(None)));
+    assert_eq!(parse("/mcp approve db"), Command::Mcp(McpCmd::Approve(Some("db".into()))));
+    for typed in ["/mcp approve my db", "/mcp approve \"my db\"", "/mcp approve 'my db'"] {
+        assert_eq!(parse(typed), Command::Mcp(McpCmd::Approve(Some("my db".into()))), "{typed}");
+    }
     assert_eq!(parse("/mcp list"), Command::Mcp(McpCmd::List));
     assert_eq!(parse("/mcp login my-server"), Command::Mcp(McpCmd::Login("my-server".into())));
     assert_eq!(parse("/mcp auth my-server"), Command::Mcp(McpCmd::Login("my-server".into())));

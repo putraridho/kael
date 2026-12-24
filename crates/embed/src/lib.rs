@@ -63,6 +63,7 @@ pub mod workspace {
     pub use kael_backend::infrastructure::mcp_project_file::{
         self as mcp_project_file, parse_env as mcp_parse_env, McpSpec,
     };
+    pub use kael_backend::infrastructure::mcp_project_servers;
     pub use kael_backend::infrastructure::mcp_claude_approval;
     pub use kael_backend::infrastructure::mcp_provider_cli;
     pub use kael_backend::infrastructure::mcp_server::{

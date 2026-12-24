@@ -13,7 +13,7 @@ use super::*;
         set.set_effort(crate::Effort::High);
         for session in [None, Some("thread")] {
             assert_eq!(config(&set, &req(session))["model_reasoning_effort"], "high");
-            assert_eq!(config(&backend(), &req(session)), serde_json::Value::Null, "nothing to set, no config");
+            assert_eq!(config(&backend(), &req(session)).get("model_reasoning_effort"), None, "not set, not sent");
         }
     }
 

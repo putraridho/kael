@@ -7,7 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-
 use crate::domain::always_plan::Always;
 use crate::domain::grantable::Places;
 use crate::domain::listing::Listing;
@@ -15,29 +14,97 @@ use crate::domain::rule_policy::rules_for;
 use kael_shared::application::host::Host;
 use crate::domain::settings_document::{local_settings_path, user_settings_path, List, SettingsError};
 use crate::infrastructure::settings_json::Settings;
+use kael_shared::infrastructure::project_folders::{main_repository, real, up_to};
 
-/// Whether the project's local settings may be read as the person's own (passed to Claude
-/// Code as a settings source, and read for remembered rules). Not when the file is committed
-/// to the repository, or git failed in a way that could be the repository's doing (a folder
-/// owned by someone else, "dubious ownership", a damaged index). Outside a git repository
-/// (or with no git program) only when Kael wrote the file as it is now, since a file
-/// shipped in a zip or tarball looks just like the person's own there
-/// (`domain::rule_policy::local_settings_trusted`).
+/// Whether the local settings Claude Code reads in `project` may count as the person's own
+/// (passed to it as a settings source, and read for remembered rules). It reads the ones of the
+/// folder it runs in, of the repository's root and, in a worktree, of the main checkout, all as
+/// one source, so each of them has to be the person's.
 pub fn local_settings_trusted(host: &dyn Host, project: &Path) -> bool {
+    let project = &real(project);
+    let folders = up_to(project, &[".git"]);
+    let main = folders.last().and_then(|root| main_repository(root));
+    let elsewhere = folders.iter().skip(1).copied().chain(main.as_deref()).filter(|folder| local_settings_path(folder).symlink_metadata().is_ok());
+    std::iter::once(project.as_path()).chain(elsewhere).all(|folder| local_settings_of(host, folder))
+}
+
+/// Whether the local settings of this one folder are the person's own. Not when the file is
+/// committed, also as a link, nor in a folder that installing packages fills, nor when a committed
+/// `.claude` leads somewhere that something else fills. Outside a git repository (or with no git
+/// program) only when Kael wrote the file as it is now, since a file shipped in a zip or tarball
+/// looks just like the person's own there (`domain::rule_policy::local_settings_trusted`).
+fn local_settings_of(host: &dyn Host, folder: &Path) -> bool {
+    use crate::domain::rule_policy::{local_settings_trusted, LocalSettingsOrigin};
+    if local_settings_path(folder).symlink_metadata().is_err() {
+        return true;
+    }
+    let repository = |path: &Path| up_to(path, &[".git"]).pop().filter(|root| root.join(".git").exists()).map(Path::to_path_buf);
+    let (claude, holder) = (folder.join(".claude"), real(&folder.join(".claude")));
+    if holder.components().any(|part| part.as_os_str().eq_ignore_ascii_case("node_modules")) {
+        return false;
+    }
+    let same_repository = repository(&holder) == repository(folder);
+    if claude.is_symlink() || !same_repository {
+        match committed(host, &claude, ".claude") {
+            LocalSettingsOrigin::Untracked if !same_repository => return true,
+            LocalSettingsOrigin::Tracked if claude.is_symlink() && repository(&holder).is_some() && !is_a_projects(host, &holder) => return false,
+            _ => {}
+        }
+    }
+    let origin = committed(host, &local_settings_path(folder).file_name().map(|name| holder.join(name)).unwrap_or_default(), "*etting*.local.j*on");
+    local_settings_trusted(origin, || host.state_dir().is_some_and(|state| written_by_jev(&state, folder)))
+}
+
+/// Whether `path` is committed to the repository its folder is in, as the entry it is: a link
+/// is one itself. `pattern` matches its name in any letter case (`s` can also be written `ſ`).
+/// Also yes when git failed in a way that could be the repository's doing (a folder owned by
+/// someone else, "dubious ownership", a damaged index, committed files that pass for a
+/// repository).
+fn committed(host: &dyn Host, path: &Path, pattern: &str) -> crate::domain::rule_policy::LocalSettingsOrigin {
     use crate::domain::rule_policy::{local_settings_origin, LocalSettingsOrigin};
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(project)
-        .args(host.no_repo_programs(project))
-        .args(["ls-files", "--error-unmatch", "--", crate::domain::settings_document::LOCAL_SETTINGS])
-        .env("LC_ALL", "C")
-        .stdout(std::process::Stdio::null())
-        .output();
-    let origin = match output {
-        Ok(out) => local_settings_origin(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+    let Some(folder) = path.parent() else { return LocalSettingsOrigin::Tracked };
+    match git_in(host, folder, &["ls-files", "-z", "--", &format!(":(top,icase,glob)**/{pattern}")]) {
+        Ok(out) => {
+            let mut listed = out.stdout.split(|b| *b == 0).filter(|path| !path.is_empty()).map(|path| folder.join(String::from_utf8_lossy(path).as_ref()));
+            local_settings_origin(out.status.code(), listed.any(|listed| same_entry(&listed, path)), &String::from_utf8_lossy(&out.stderr))
+        }
         Err(_) => LocalSettingsOrigin::NoRepository,
+    }
+}
+
+/// Whether `folder` is a part of its repository, with something committed in it, and not one that
+/// is ignored there, which something else fills. Its parent is asked about that: from inside it
+/// a pattern for what it holds (`.claude/*`) would count too.
+fn is_a_projects(host: &dyn Host, folder: &Path) -> bool {
+    let holds_committed = || git_in(host, folder, &["ls-files", "-z", "--", "."]).is_ok_and(|out| out.status.success() && !out.stdout.is_empty());
+    let ignored = || {
+        let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else { return false };
+        let name = Path::new(".").join(name).to_string_lossy().into_owned();
+        !folder.join(".git").exists() && !git_in(host, parent, &["check-ignore", "-q", "--no-index", "--", &name]).is_ok_and(|out| out.status.code() == Some(1))
     };
-    crate::domain::rule_policy::local_settings_trusted(origin, || host.state_dir().is_some_and(|state| written_by_jev(&state, project)))
+    holds_committed() && !ignored()
+}
+
+fn git_in(host: &dyn Host, folder: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(host.no_repo_programs(folder))
+        .args(["-c", "safe.bareRepository=explicit"])
+        .args(args)
+        .env("LC_ALL", "C")
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .output()
+}
+
+/// Whether two paths name the same entry on disk, a link being one itself. The names alone do
+/// not say so: on a disk that ignores case, a clone puts `pkg/.claude` into a folder `Pkg`.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    let id = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| (std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)));
+    #[cfg(not(unix))]
+    let id = |path: &Path| Some((path.symlink_metadata().ok()?.is_symlink(), path.parent()?.canonicalize().ok()?, path.canonicalize().ok()));
+    id(a).is_some_and(|a| Some(a) == id(b))
 }
 
 /// The folder in the state folder that remembers, one small file per project, the hash of

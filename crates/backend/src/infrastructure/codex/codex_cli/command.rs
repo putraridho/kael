@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
 use super::CodexBackend;
+use crate::infrastructure::mcp_project_servers;
 use crate::TurnRequest;
 use kael_approval::domain::mode::Mode;
 
@@ -60,7 +61,8 @@ impl CodexBackend {
 
     /// The `config` object of `thread/start` and `thread/resume`: the settings that have no
     /// field of their own in the protocol (reasoning effort, sandbox network and writable
-    /// roots, jev's delegate MCP server), as nested TOML keys in JSON. `None` when there is
+    /// roots, jev's delegate MCP server, the project's servers and trust, see
+    /// [`mcp_project_servers::for_codex`]), as nested TOML keys in JSON. `None` when there is
     /// nothing to set. Codex 0.175.0 deprecated `-c`, which carried these before, and fails
     /// a run on a `-c` key it does not know. VERIFIED against codex 0.175.0 (2026-12-11):
     /// effort, network access, writable roots and an MCP server set here all apply, on a
@@ -76,8 +78,15 @@ impl CodexBackend {
         if !sandbox.is_empty() {
             config.insert("sandbox_workspace_write".into(), Value::Object(sandbox));
         }
-        if let Some(server) = self.mcp_config(req.mode) {
-            config.insert("mcp_servers".into(), server);
+        let project = mcp_project_servers::for_codex(&req.dir, self.sandbox_for(req) == "workspace-write");
+        if !project.trust.is_empty() {
+            let trust: Map<String, Value> = project.trust.into_iter().map(|(folder, level)| (folder, json!({ "trust_level": level }))).collect();
+            config.insert("projects".into(), Value::Object(trust));
+        }
+        let mut servers = project.servers;
+        servers.extend(self.mcp_config(req.mode));
+        if !servers.is_empty() {
+            config.insert("mcp_servers".into(), Value::Object(servers));
         }
         (!config.is_empty()).then_some(Value::Object(config))
     }
@@ -138,7 +147,7 @@ impl CodexBackend {
     /// to this one server, and in every mode for a quiet one, which has nothing to ask about.
     /// Codex starts a server with a few variables only, so the one that says where Kael keeps its
     /// files goes along: Kael's reads the person's mode there.
-    pub(super) fn mcp_config(&self, mode: Mode) -> Option<Value> {
+    pub(super) fn mcp_config(&self, mode: Mode) -> Map<String, Value> {
         let servers = self.mcp.iter().map(|m| {
             let mut server = json!({
                 "command": m.command.to_string_lossy(),
@@ -153,8 +162,7 @@ impl CodexBackend {
             }
             (m.name.clone(), server)
         });
-        let servers: Map<String, Value> = servers.collect();
-        (!servers.is_empty()).then_some(Value::Object(servers))
+        servers.collect()
     }
 }
 

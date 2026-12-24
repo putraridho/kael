@@ -8,7 +8,7 @@
 //! `saved_session.rs` and `undo.rs`.
 
 use crate::console::terminal_ui::Console;
-use crate::repl::library_cmds;
+use crate::repl::{library_cmds, mcp_cmds};
 use kael_shared::infrastructure::jsonl_log as log;
 use crate::render as uifmt;
 use crate::render::Style;
@@ -55,6 +55,7 @@ pub struct Before {
     library: crate::repl::library_cmds::LibraryState,
     panel: crate::app::panel_mod::PanelPick,
     name: Option<String>,
+    project_servers: mcp_cmds::ProjectServersSeen,
 }
 
 pub struct Repl {
@@ -84,11 +85,13 @@ pub struct Repl {
     pub(in crate::repl) mode_by_flag: bool,
     /// The mode to go back to for the next conversation, while one was reopened in its own.
     pub(in crate::repl) mode_before_chat: Option<kael_approval::domain::mode::Mode>,
+    /// What the person was told and shown of the project's MCP servers.
+    pub(in crate::repl) project_servers: mcp_cmds::ProjectServersSeen,
 }
 
 impl Repl {
     pub fn new(engine: Engine, console: Console, home: Option<String>, paging: bool) -> Self {
-        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, mode_by_flag: false, mode_before_chat: None }
+        Self { engine, console, home, paging, last_summary: None, log: SessionLog::default(), carry: Vec::new(), state_dir: None, library: Default::default(), plan_before: Vec::new(), panel: Default::default(), before_plan: None, naming_due: false, mode_by_flag: false, mode_before_chat: None, project_servers: Default::default() }
     }
 
     /// A copy that runs commands while this session runs a turn ([`Engine::beside`]): it shows
@@ -110,6 +113,7 @@ impl Repl {
             naming_due: false,
             mode_by_flag: self.mode_by_flag,
             mode_before_chat: self.mode_before_chat,
+            project_servers: self.project_servers.clone(),
         }
     }
 
@@ -131,11 +135,14 @@ impl Repl {
         if copy.panel != before.panel {
             self.panel = copy.panel;
         }
+        if copy.project_servers != before.project_servers {
+            self.project_servers = copy.project_servers;
+        }
     }
 
     /// What is set now, for [`Repl::take_in`].
     pub fn before(&self) -> Before {
-        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from) }
+        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from), project_servers: self.project_servers.clone() }
     }
 
     /// Take in what a command that only shows something found out on a copy: the providers it
