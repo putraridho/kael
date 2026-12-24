@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Add and delete MCP servers from the `/mcp` list.** `a` adds one to Claude and Codex at once and `d` deletes one from both, after it asks. A server is now saved for all your projects; choose "this project" in the form, or `/mcp add --here`, for one that only this project has. Before, `/mcp add` saved it to the project's `.mcp.json`, and only for Claude. `--in codex` adds it to one of them.
+- **What you delete stays out.** `/mcp remove` also takes your yes back, so a server that a pull brings back asks again. `/mcp remove <server> project` takes out only what this project has.
+- **`/mcp add` stops at more examples and never uses a key as a name.** `{API_KEY}` in an address or `/path/to/dir` is taken out with the cursor in its place. It also reads lines copied with their shell prompt, and names a timeout that it can't save.
+
 ## 1.71.0
 
 - **Adaptive multi-reviewer grilling and live worker panel pruning.** Grilling now runs an adaptive M-to-N reviewer pool (1 reviewer for small diffs, scaling up to multiple parallel reviewers by diff size/risk or override, with findings batched into one fix pass and verified by a fresh sign-off reviewer, coordinating via `send_message`/`read_messages`/`peers`). The live worker panel no longer re-hydrates already-collected workers, ages out orphaned failed attempts after 60s, and lets you dismiss non-running rows with `d`/`x` while keeping full worker history on disk via `/worker <id>`.
@@ -26,10 +30,9 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **A repo can't pass its settings off as yours.** `.claude/settings.local.json` counts as your own file unless the repo has it committed. Kael missed some ways of committing it, and hooks in it could then run without your yes. The clearest case was working in a folder below the repo's root.
 - **`/mcp add` reaches Claude.** A server without keys was saved to `.mcp.json`, but Kael started Claude without that file until you ran `/hooks trust`. Adding one is now enough.
 - **Paste a README's MCP setup into `/mcp add`.** Its JSON or TOML, or a `claude mcp add` line, fills the form in. Before, it was saved as one long command that never ran.
-- **`/mcp add` keeps keys out of git.** A header, a key in front of the command, or anything in it that looks like a key now only goes to your own settings, like the form's ENV field. Before, it went to `.mcp.json`. A variable's name, like `${API_KEY}`, is no key.
-- **`/mcp remove` works when Claude has a server twice,** once for this project and once for all of them. `/mcp remove <server> project` takes out only the first.
+- **`/mcp add` keeps keys out of git.** A header, a key in front of the command, or anything in it that looks like a key now goes to Claude's own config, like the form's ENV field. Before, it went to `.mcp.json`. A variable's name, like `${API_KEY}`, still goes there, as it is no key.
+- **`/mcp remove` works when Claude has a server twice.** The one for this project goes first, and Kael says if one for all your projects is left. `/mcp remove <server> all` removes both.
 - **`/mcp` lists the servers of all four providers.** Antigravity's and Grok's were missing. Each server now has one row for each place it is set up in, with a mark for each provider, and its card says which file each has it in and why one failed. Marks fill in while Claude checks, `/` finds a server, and what looks like a key is hidden.
-- **Add and delete MCP servers from the `/mcp` list.** `a` adds one to Claude and Codex at once and `d` deletes one from both, after it asks. A server is now saved for all your projects; choose "this project" in the form, or `/mcp add --here`, for one that only this project has. Before, `/mcp add` saved it to the project's `.mcp.json`, and only for Claude. `--in codex` adds it to one of them.
 - **`/mcp login <server> codex`** signs in with the provider you name.
 - **`/mcp` no longer shows a server as failed when nobody checked it.** It says "set up", and when Claude couldn't check at all, `/mcp` says why.
 - **`/mcp` can't be frozen by a repo.** A link to a device in place of an MCP settings file made Kael hang.
