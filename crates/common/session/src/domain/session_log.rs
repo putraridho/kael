@@ -2,6 +2,7 @@
 //! (tokens and time by model), `/export` (the conversation as Markdown) and `/copy` (the
 //! last answer). Pure data and formatting; the REPL fills it after every turn.
 
+use super::plan_text::whole_markdown;
 use kael_backend::Usage;
 use crate::domain::turn_status::TurnStatus;
 
@@ -51,13 +52,13 @@ impl SessionLog {
     /// The log of a resumed session, from its saved transcript. The notes that stand in for
     /// an undo are not turns; a turn stopped before it answered reads as stopped.
     pub fn resumed(records: &[crate::domain::turn_record::TurnRecord]) -> Self {
-        use crate::domain::turn_record::{INTERRUPTED_NOTE, UNDO_NOTE};
+        use crate::domain::turn_record::UNDO_NOTE;
         let turns: Vec<TurnRecord> = records
             .iter()
             .enumerate()
             .filter(|(i, r)| r.reply != UNDO_NOTE && (r.moved().is_none() || i + 1 == records.len()))
             .map(|(_, r)| {
-                let status = match (r.ok, r.reply == INTERRUPTED_NOTE || r.moved().is_some()) {
+                let status = match (r.ok, r.written().is_some()) {
                     (true, _) => TurnStatus::Answered,
                     (false, true) => TurnStatus::Cancelled,
                     (false, false) => TurnStatus::Failed,
@@ -65,7 +66,7 @@ impl SessionLog {
                 let model = if r.model.is_empty() { r.provider.to_string() } else { format!("{} · {}", r.provider, r.model) };
                 TurnRecord {
                     prompt: if r.is_call_back() { super::turn_record::CALL_BACK_LABEL.into() } else { r.prompt.clone() },
-                    answer: if r.ok { r.reply.clone() } else { String::new() },
+                    answer: if r.ok { r.reply.clone() } else { r.written().unwrap_or_default().to_string() },
                     status,
                     model,
                     route: Some((r.provider, r.model.clone())),
@@ -98,9 +99,9 @@ impl SessionLog {
         &self.turns
     }
 
-    /// The newest answer, for `/copy`.
+    /// The newest whole answer, for `/copy`: not one that was stopped halfway.
     pub fn last_answer(&self) -> Option<&str> {
-        self.turns.iter().rev().map(|t| t.answer.as_str()).find(|a| !a.trim().is_empty())
+        self.turns.iter().rev().filter(|t| t.status != TurnStatus::Cancelled).map(|t| t.answer.as_str()).find(|a| !a.trim().is_empty())
     }
 
     /// Tokens and time per model, in the order each was first used, then the sum of all.
@@ -143,7 +144,8 @@ impl SessionLog {
             out.push_str(&format!("\n### {who}\n\n"));
             let body = match t.status {
                 TurnStatus::Answered => t.answer.trim_end().to_string(),
-                TurnStatus::Cancelled => "_(stopped)_".to_string(),
+                TurnStatus::Cancelled if t.answer.trim().is_empty() => "_(stopped)_".to_string(),
+                TurnStatus::Cancelled => format!("{}\n\n_(stopped)_", whole_markdown(&t.answer)),
                 TurnStatus::Failed => "_(the turn failed)_".to_string(),
                 TurnStatus::NoRoute => "_(no model could take the turn)_".to_string(),
             };
@@ -230,6 +232,14 @@ mod tests {
         assert_eq!((log.turns()[0].status, log.turns()[0].model.as_str(), log.turns()[0].tool_calls), (TurnStatus::Answered, "claude · sonnet", 1));
         assert_eq!((log.turns()[1].status, log.turns()[1].answer.as_str()), (TurnStatus::Cancelled, ""));
         assert_eq!(log.last_answer(), Some("the answer"));
+        let half = SessionLog::resumed(&[saved("first", "the answer", true), saved("second", &format!("Half of\n{INTERRUPTED_NOTE}"), false)]);
+        assert_eq!((half.turns()[1].status, half.turns()[1].answer.as_str()), (TurnStatus::Cancelled, "Half of"));
+        assert_eq!(half.last_answer(), Some("the answer"), "/copy takes a whole one");
+        assert!(half.to_markdown("/p", "now").contains("Half of\n\n_(stopped)_"));
+        let listed = "* ```sh\n  ls\n  ```\n```\nshort";
+        assert!(SessionLog::resumed(&[saved("first", listed, true)]).to_markdown("/p", "now").ends_with(&format!("{listed}\n")), "a whole answer is as it was written");
+        let code = SessionLog::resumed(&[saved("second", &format!("So:\n```rust\nfn a\n{INTERRUPTED_NOTE}"), false)]);
+        assert!(code.to_markdown("/p", "now").contains("fn a\n```\n\n_(stopped)_"), "what follows is no code");
         let md = log.to_markdown("/p", "now");
         assert!(md.contains("> first") && md.contains("the answer") && md.contains("_(stopped)_"), "{md}");
         assert_eq!(log.totals().1.turns, 0, "resumed turns were paid for in another run");

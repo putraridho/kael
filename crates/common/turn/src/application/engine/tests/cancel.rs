@@ -51,7 +51,6 @@ async fn cancelling_a_running_turn_returns_quickly_without_retry_or_an_answer() 
     let text = r.engine.sessions.catch_up(b, "", 10_000).expect("recorded");
     assert!(text.contains("add a retry to the client") && text.contains("FAILED"), "{text}");
     assert!(text.contains("interrupted by the user before it finished; files may be partly changed"), "{text}");
-    assert!(!text.contains("half an answer"));
     let row: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().next().unwrap()).unwrap();
     assert_eq!((row["ok"].clone(), row["error_kind"].clone(), row["cancelled"].clone()), (json!(false), json!("cancelled"), json!(true)));
     let _ = std::fs::remove_file(&log);
@@ -85,6 +84,25 @@ async fn the_provider_that_ran_a_cancelled_turn_is_told_about_it_on_its_next_pro
 }
 
 #[tokio::test]
+async fn a_stopped_answer_is_kept_and_the_next_model_reads_it() {
+    let mut r = rig(&[Codex]);
+    r.script(Codex, "printf 'TEXT:First I look at the client.\\nTEXT:It needs a ret\\nTOOL:Read a.rs\\n'; sleep 30");
+    let cancel = Cancel::new();
+    r.ui.cancel_on_tool = Some(cancel.clone());
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    let report = r.engine.run_judged_cancellable("explain the client", judged, &mut r.ui, &cancel).await;
+    assert_eq!(report.status, TurnStatus::Cancelled);
+    let saved = r.engine.sessions.log().last().unwrap().clone();
+    assert_eq!(saved.stopped(), Some("First I look at the client.\n\nIt needs a ret"));
+
+    r.ui.cancel_on_tool = None;
+    r.script(Codex, OK);
+    r.turn("go on", want(TaskType::Feature)).await;
+    let prompt = &r.started()[1].prompt;
+    assert!(prompt.contains("It needs a ret\n(interrupted by the user before it finished"), "{prompt}");
+}
+
+#[tokio::test]
 async fn a_cancel_between_attempts_keeps_the_real_failure_and_adds_the_interruption() {
     let ready = [Claude, Codex];
     let mut r = rig(&ready);
@@ -103,6 +121,37 @@ async fn a_cancel_between_attempts_keeps_the_real_failure_and_adds_the_interrupt
     assert!(text.contains("usage limit reached"), "the real error is kept: {text}");
     assert!(text.contains("interrupted by the user"), "{text}");
     assert!(text.find("usage limit reached") < text.find("interrupted by the user"), "failure first: {text}");
+}
+
+#[tokio::test]
+async fn a_stop_in_the_middle_of_a_key_hides_nothing_of_the_next_message() {
+    let mut r = rig(&[Codex]);
+    r.script(Codex, "printf 'TEXT:Here it is: -----BEGIN RSA PRIV%s KEY-----|MIIEabc|Kq7xKq7x\\nTOOL:Read a.rs\\n' ATE; sleep 30");
+    let cancel = Cancel::new();
+    r.ui.cancel_on_tool = Some(cancel.clone());
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    r.engine.run_judged_cancellable("show it", judged, &mut r.ui, &cancel).await;
+    r.ui.cancel_on_tool = None;
+    r.script(Codex, OK);
+    r.turn("what colour is grass", want(TaskType::Feature)).await;
+    let prompt = &r.started()[1].prompt;
+    assert!(prompt.contains("Here it is: [REDACTED]") && prompt.contains("(interrupted by the user"), "{prompt}");
+    assert!(asked(prompt).contains("what colour is grass") && !prompt.contains("MIIE"), "{prompt}");
+}
+
+#[tokio::test]
+async fn what_a_failed_attempt_wrote_is_not_kept_a_second_time_by_a_stop_after_it() {
+    let ready = [Claude, Codex];
+    let mut r = rig(&ready);
+    r.script(first_choice(TaskType::Feature, &ready), "printf 'TEXT:half of it\\nFAIL:usage limit reached|1794853451\\n'");
+    let cancel = Cancel::new();
+    r.ui.cancel_on_note = Some(cancel.clone());
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    r.engine.run_judged_cancellable("add a retry", judged, &mut r.ui, &cancel).await;
+    let log = r.engine.sessions.log();
+    assert_eq!(log.len(), 2);
+    assert!(log[0].reply.contains("half of it"), "{}", log[0].reply);
+    assert_eq!(log[1].stopped(), Some(""));
 }
 
 #[tokio::test]

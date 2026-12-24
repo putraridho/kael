@@ -88,3 +88,16 @@ fn pinned_come_first_archived_hide_and_tags_filter() {
     mark(&DbSessions, &state, &docs, &Mark::Untag("docs".into())).unwrap();
     assert!(run("tag:docs").is_empty());
 }
+
+#[test]
+fn a_search_reads_what_a_stopped_turn_wrote_and_not_the_note_for_the_models() {
+    let state = temp("stopped");
+    let proj = state.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let reply = format!("Half (of) it\n{}", crate::domain::turn_record::INTERRUPTED_NOTE);
+    let stopped = crate::domain::turn_record::TurnRecord { ok: false, ..turn(ProviderId::Claude, "go", &reply, &[]) };
+    put(&state, &proj, 1, vec![stopped]);
+    let find = |word: &str| search(scan_all(&DbSessions, &state), &Query::parse(word).unwrap(), NOW);
+    assert!(find("half")[0].snippet.as_deref().unwrap().contains("Half (of) it"));
+    assert!(find("interrupted").is_empty());
+}

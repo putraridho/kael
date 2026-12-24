@@ -44,7 +44,7 @@ pub struct SavedTurn {
     pub prompt: String,
     pub provider: ProviderId,
     pub model: String,
-    /// The reply, whole.
+    /// The reply, whole; of one that was stopped or moved on, what had been written until then.
     pub reply: String,
     /// Tool summaries, in order.
     pub tools: Vec<String>,
@@ -348,14 +348,15 @@ fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
 }
 
 fn owned_turn(r: kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
+    let written = r.written().map(str::to_owned);
     SavedTurn {
         note: r.is_note(),
         moved: r.moved().is_some(),
-        stopped: r.reply == kael_session::domain::turn_record::INTERRUPTED_NOTE,
+        stopped: r.stopped().is_some(),
         prompt: r.prompt,
         provider: r.provider,
         model: r.model,
-        reply: r.reply,
+        reply: written.unwrap_or(r.reply),
         tools: r.tools,
         ok: r.ok,
         shown: r.shown,
@@ -411,6 +412,17 @@ mod tests {
         let hits = search_page_in(state.path(), "flaky", None, 10);
         assert_eq!(hits.chats.len(), 1);
         assert_eq!(hits.next, None);
+    }
+
+    #[test]
+    fn a_stopped_turn_gives_what_was_written_without_the_note_for_the_models() {
+        let mut sessions = Sessions::new();
+        sessions.record_interrupted("explain it", ProviderId::Claude, "m", "It starts with", vec![], Default::default());
+        let turn = saved_turn(sessions.log().last().unwrap());
+        assert_eq!((turn.stopped, turn.moved, turn.ok, turn.reply.as_str()), (true, false, false, "It starts with"));
+        let moved = TurnRecord { reply: format!("It starts with\n{}", kael_session::domain::turn_record::MOVED_NOTE), ..sessions.log()[0].clone() };
+        let turn = saved_turn(&moved);
+        assert_eq!((turn.stopped, turn.moved, turn.reply.as_str()), (false, true, "It starts with"));
     }
 
     #[test]

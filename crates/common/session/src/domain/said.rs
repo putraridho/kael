@@ -289,7 +289,7 @@ fn unmarked(word: &str) -> String {
 
 /// The texts of a turn that are searched: what was asked, what was answered, the tools.
 fn texts(turn: &TurnRecord) -> impl Iterator<Item = &str> {
-    [turn.prompt.as_str(), turn.reply.as_str()].into_iter().chain(turn.tools.iter().map(String::as_str))
+    [turn.prompt.as_str(), turn.written().unwrap_or(&turn.reply)].into_iter().chain(turn.tools.iter().map(String::as_str))
 }
 
 #[cfg(test)]
@@ -334,6 +334,14 @@ mod tests {
         assert_eq!(marked("src/main.rs", "in src/main.rs, not src/lib.rs"), "in [src/main.rs], not src/lib.rs");
         assert_eq!(marked("C++ !!", "C++ and css"), "[C]++ and [css]", "marks alone look for nothing");
         assert!(Sought::of("!! ++").is_empty());
+    }
+
+    #[test]
+    fn the_note_for_the_models_is_nothing_that_was_said() {
+        let reply = format!("Half of it\n{}", crate::domain::turn_record::INTERRUPTED_NOTE);
+        let log = [TurnRecord { ok: false, ..turn(1, "go", &reply, &[]) }];
+        assert!(Sought::of("half").said_in(&log).is_some());
+        assert!(Sought::of("interrupted").said_in(&log).is_none());
     }
 
     #[test]

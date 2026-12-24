@@ -210,6 +210,41 @@ fn fence_of(bare: &str) -> Option<String> {
     (run.len() >= FENCE.len() && !inline).then_some(run)
 }
 
+/// `answer`, which was stopped halfway, with the code block closed that it leaves open: what
+/// comes after it in a file would be part of the block.
+pub fn whole_markdown(answer: &str) -> String {
+    let answer = answer.trim_end();
+    let mut open: Option<String> = None;
+    let (mut items, mut at) = (Vec::new(), 0);
+    for line in answer.lines().filter(|line| !line.trim().is_empty()) {
+        let indent = line.len() - line.trim_start().len();
+        while items.pop_if(|text| indent < *text).is_some() {
+            open = None;
+        }
+        let (mut from, mut bare) = (indent, line.trim());
+        while let (None, Some(mark)) = (&open, item_mark(bare)) {
+            from += mark;
+            bare = bare[mark..].trim_end();
+            items.push(from);
+        }
+        open = match open {
+            Some(fence) if closes(bare, &fence) => None,
+            None => fence_of(bare).inspect(|_| at = from),
+            still => still,
+        };
+    }
+    open.map_or_else(|| answer.to_string(), |fence| format!("{answer}\n{}{fence}", " ".repeat(at)))
+}
+
+/// How long the mark is that makes `bare` an item of a list, with the spaces after it.
+fn item_mark(bare: &str) -> Option<usize> {
+    let digits = bare.bytes().take_while(u8::is_ascii_digit).count();
+    let marks: &[char] = if digits > 0 { &['.', ')'] } else { &['-', '*', '+'] };
+    let text = bare[digits..].strip_prefix(marks)?;
+    let spaces = text.len() - text.trim_start().len();
+    (spaces > 0).then_some(digits + 1 + spaces)
+}
+
 fn closes(bare: &str, open: &str) -> bool {
     bare.starts_with(open) && bare.chars().all(|c| open.starts_with(c))
 }
@@ -281,6 +316,20 @@ mod tests {
             PlanRow { text: "test".into(), state: StepState::Failed, note: Some("no cargo".into()), ..PlanRow::default() },
         ]);
         plan
+    }
+
+    #[test]
+    fn a_block_an_answer_leaves_open_is_closed_as_it_was_opened() {
+        assert_eq!(whole_markdown("So:\n```rust\nfn a() {\n"), "So:\n```rust\nfn a() {\n```");
+        assert_eq!(whole_markdown("- ```sh\n  ls"), "- ```sh\n  ls\n  ```");
+        assert_eq!(whole_markdown("* 12) ```sh\n      ls\n"), "* 12) ```sh\n      ls\n      ```");
+        assert_eq!(whole_markdown("1. a\n  ```\nls"), "1. a\n  ```\nls\n  ```", "beside the list, not in it");
+        assert_eq!(whole_markdown("- a\n  - b\n\n  ```\n  ls"), "- a\n  - b\n\n  ```\n  ls\n  ```");
+        assert_eq!(whole_markdown("```\n- a\nb"), "```\n- a\nb\n```", "a line of code, not an item");
+        assert_eq!(whole_markdown("1. So:\n   ~~~~\n   ```\n   a\n   ~~~"), "1. So:\n   ~~~~\n   ```\n   a\n   ~~~\n   ~~~~");
+        for whole in ["", "Done.", "```\na\n```\nDone.", "Use ```x``` here", "-```sh", "- ```sh\n  ls\n  ```\nDone.", "- a\n  - ```sh\n    ls\nleft the list", "**bold** text", "2026 was", "```\na\n````"] {
+            assert_eq!(whole_markdown(whole), whole);
+        }
     }
 
     #[test]

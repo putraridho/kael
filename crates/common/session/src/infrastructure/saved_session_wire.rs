@@ -7,7 +7,6 @@ use std::ops::Range;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::domain::catch_up::truncate_chars;
 use crate::domain::saved_session::{SavedSession, SAVED_REPLY_CHARS};
 use crate::domain::session::Sessions;
 use crate::domain::session_name::NameSource;
@@ -157,7 +156,7 @@ fn sessions_wire(sessions: &Sessions, reply_cap: Option<usize>) -> SessionsWire<
                 prompt: &r.prompt,
                 provider: r.provider.as_str(),
                 model: &r.model,
-                reply: reply_cap.map_or(Cow::Borrowed(r.reply.as_str()), |cap| Cow::Owned(truncate_chars(&r.reply, cap))),
+                reply: reply_cap.map_or(Cow::Borrowed(r.reply.as_str()), |cap| Cow::Owned(r.reply_within(cap))),
                 tools: &r.tools,
                 ok: r.ok,
             })
@@ -377,6 +376,7 @@ pub fn render_full(saved: &SavedSession) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::catch_up::truncate_chars;
     use serde_json::json;
 
     fn sessions_to_json(sessions: &Sessions, reply_cap: Option<usize>) -> Value {
@@ -428,6 +428,14 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn a_long_answer_that_was_stopped_still_says_so_when_it_is_cut() {
+        let mut s = Sessions::new();
+        s.record_interrupted("q", ProviderId::Claude, "m", &"é".repeat(SAVED_REPLY_CHARS + 9), vec![], Default::default());
+        let saved = SavedSession { project: "/p".into(), saved_ms: 0, sessions: s, current: None, mode: None };
+        assert!(render(&saved).contains(crate::domain::turn_record::INTERRUPTED_NOTE));
+    }
 
     fn rec(provider: ProviderId, prompt: &str, reply: &str, tools: &[&str], ok: bool) -> TurnRecord {
         TurnRecord {
