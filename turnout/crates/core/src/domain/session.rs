@@ -76,7 +76,7 @@ impl Mode {
             Mode::Ask => "Asks before every change",
             Mode::Edit => "Edits files, asks before some commands",
             Mode::Plan => "Plans only, changes nothing",
-            Mode::Auto => "Runs everything, asks only about protected files",
+            Mode::Auto => "Asks only about protected files",
         }
     }
 }
