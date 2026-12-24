@@ -36,6 +36,13 @@ impl SettingsFiles {
         }
     }
 
+    /// What Kael's own setting allows, read as the engine reads it.
+    fn setting() -> Group {
+        let list = engine::start::lookup("CODE_ALLOWED_TOOLS").unwrap_or_default();
+        let what = workspace::split_rules(&list).into_iter().map(What::Rule).collect();
+        Group { place: Place::Setting, file: "config.env".into(), what, counts: true, problem: None }
+    }
+
     /// What `file` allows, for `place`.
     fn read_only(place: Place, file: &Path, counts: bool) -> Group {
         let (what, problem) = match workspace::load_settings(file) {
@@ -68,6 +75,7 @@ impl AllowedPort for SettingsFiles {
         let mut groups = vec![Self::own(folder)];
         groups.extend(shared);
         groups.extend(everywhere);
+        groups.push(Self::setting());
         groups.extend(others.iter().map(|other| Self::own(other)));
         groups.retain(Group::says_something);
         groups
@@ -170,11 +178,10 @@ mod tests {
     }
 
     #[test]
-    fn every_ai_but_grok_asks_before_it_acts() {
+    fn every_ai_asks_before_it_acts() {
         let asks_first = |id: &str| id.parse().map(engine::ProviderId::asks_host_approvals);
-        for id in ["claude", "deepseek", "codex", "antigravity", "oathbreaker", "nanogpt"] {
-            assert_eq!(asks_first(id), Ok(true), "{id}");
+        for id in ["claude", "deepseek", "codex", "antigravity", "grok", "oathbreaker", "nanogpt"] {
+            assert_eq!(asks_first(id), Ok(true), "{id}: Settings says so under Always allowed");
         }
-        assert_eq!(asks_first("grok"), Ok(false), "Settings says so under Always allowed");
     }
 }

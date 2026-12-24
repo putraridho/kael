@@ -20,6 +20,8 @@ pub enum Place {
     Project(String),
     /// The person's file for every folder.
     Everywhere,
+    /// Kael's own setting `KAEL_ALLOWED_TOOLS`, in the settings files or the shell.
+    Setting,
 }
 
 /// What one file allows.

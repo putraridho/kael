@@ -5,10 +5,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{div, prelude::*, Context, Div, FontWeight, SharedString};
+use gpui::{div, prelude::*, ClickEvent, Context, Div, FontWeight, SharedString};
 use turnout_core::application::AllowedPort;
 use turnout_core::domain::allowed::{others, Group, Place, What};
+use turnout_core::domain::asks::click_counts;
 use turnout_core::infrastructure::allowed::SettingsFiles;
+use turnout_core::infrastructure::engine::now_ms;
 use turnout_core::infrastructure::rules::rule_words;
 
 use super::{note, note_of};
@@ -29,6 +31,8 @@ pub(crate) struct AllowedView {
     taking: Option<Taking>,
     /// What couldn't be taken back, and why.
     failed: Option<(Taking, String)>,
+    /// When the rows last changed places: a second press of a double click would hit the next one.
+    moved_ms: u64,
 }
 
 /// A test's window reads none of the files of who runs it, but those the test gives it.
@@ -41,6 +45,7 @@ impl Default for AllowedView {
             asked: 0,
             taking: None,
             failed: None,
+            moved_ms: 0,
         }
     }
 }
@@ -74,7 +79,11 @@ fn about(group: &Group) -> (String, String) {
         }
         Place::Folder(folder) => (
             folder_name(folder).to_owned(),
-            format!("These don't count: {file} came with the project, or another program changed it. To take one out, edit that file."),
+            match group.what.iter().any(|what| matches!(what, What::Folder(_))) {
+                // What the engine does with a file like that: no rule of it, but each folder.
+                true => format!("The rules here don't count, but the AI may work in the folders: {file} came with the project, or another program changed it. To take one out, edit that file."),
+                false => format!("These don't count: {file} came with the project, or another program changed it. To take one out, edit that file."),
+            },
         ),
         Place::Project(folder) if group.counts => (
             format!("{}, for everyone who works on it", folder_name(folder)),
@@ -88,12 +97,16 @@ fn about(group: &Group) -> (String, String) {
             "Every folder".to_owned(),
             format!("Kept in {file}, your settings for Claude Code. To take one out, edit that file."),
         ),
+        Place::Setting => (
+            "Every folder and every AI, by a setting of Kael's".to_owned(),
+            format!("Kept in KAEL_ALLOWED_TOOLS, in {file} or your shell. To take one out, change it there and start Turnout again."),
+        ),
     }
 }
 
 impl Workspace {
     /// Reads what is allowed again.
-    pub(super) fn read_allowed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_allowed(&mut self, cx: &mut Context<Self>) {
         let view = &mut self.prefs.allowed;
         view.asked += 1;
         let (asked, files) = (view.asked, view.files.clone());
@@ -107,6 +120,9 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 let view = &mut this.prefs.allowed;
                 if view.asked == asked {
+                    if view.groups.as_ref().is_some_and(|was| *was != groups) {
+                        view.moved_ms = now_ms();
+                    }
                     view.groups = Some(groups);
                     cx.notify();
                 }
@@ -157,7 +173,7 @@ impl Workspace {
                 "What the AI does without asking, because you picked “Always allow” here or in the terminal. Remove one, and it asks again from your next message on, also in a chat that is open.",
                 t,
             ))
-            .child(note(NOT_ALL, t));
+            .child(note(FOR_WHOM, t));
         let Some(groups) = &self.prefs.allowed.groups else {
             return page.child(note("Reading what you allowed\u{2026}", t));
         };
@@ -216,7 +232,12 @@ impl Workspace {
             let what = what.clone();
             let id = SharedString::from(format!("take-back-{}-{}", at.0, at.1));
             let button = Button::new(id.clone(), "Remove").disabled(view.taking.is_some()).on_click(
-                cx.listener(move |this, _, _, cx| this.take_back(folder.clone(), what.clone(), cx)),
+                cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    let meant = e.click_count() < 2 && click_counts(this.prefs.allowed.moved_ms, now_ms());
+                    if e.is_keyboard() || meant {
+                        this.take_back(folder.clone(), what.clone(), cx);
+                    }
+                }),
             );
             self.revealing(button.render(t).relative(), id, &self.page_scroll(t), cx)
         });
@@ -254,9 +275,10 @@ impl Workspace {
     }
 }
 
-/// Who goes by the rules. Every AI but Grok asks Kael before it acts, and Kael goes by them for
-/// each (see `ProviderId::asks_host_approvals`, which a test of `turnout-core` holds this to).
-const NOT_ALL: &str = "They count for every AI but Grok. Grok never asks, so for it they change nothing.";
+/// Who goes by the rules. Every AI asks Kael before it acts, and Kael goes by the ones it would
+/// write itself for each (see `ProviderId::asks_host_approvals`, which a test of
+/// `turnout-core` holds this to). Any other rule is read by Claude Code alone.
+const FOR_WHOM: &str = "What you picked counts for every AI. A wider rule, written by hand or by Claude Code, counts only for an AI that runs in Claude Code.";
 
 fn failure(why: String, t: Type) -> Div {
     div().text_size(t.small()).text_color(Palette::failed()).child(why)

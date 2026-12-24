@@ -88,7 +88,7 @@ pub mod prefs {
 /// `config.env` or in a profile. Without them a person's local-only mode goes unheard.
 pub mod start {
     pub use kael_approval::infrastructure::layered_settings::{apply_files, Applied};
-    pub use kael_shared::infrastructure::env_file::apply_kael_names;
+    pub use kael_shared::infrastructure::env_file::{apply_kael_names, lookup};
     pub use kael_shared::infrastructure::platform::ensure_home;
 }
 
@@ -135,6 +135,7 @@ pub mod workspace {
     pub use kael_approval::application::extensions::Places;
     pub use kael_approval::application::extension_hooks::trust::project_settings_trusted;
     pub use kael_approval::domain::listing::Listing as PermissionListing;
+    pub use kael_approval::domain::permission_rule::split_rules;
     pub use kael_approval::domain::rule_policy::{compose_rule, RuleRequest};
     pub use kael_approval::domain::settings_document::List as SettingsList;
     pub use kael_approval::infrastructure::claude_settings_file::{
