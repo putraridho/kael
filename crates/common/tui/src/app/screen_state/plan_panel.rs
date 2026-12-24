@@ -298,6 +298,8 @@ impl App {
     }
 
     /// If auto-build is active and safe to continue, queue the next build turn; otherwise stop.
+    /// Plan mode stops it: a run starts in a mode that builds, so the person picked plan since, here
+    /// or in another window that has the conversation open.
     pub(crate) fn advance_plan_auto(&mut self) -> Option<String> {
         if !self.plan_auto {
             return None;
@@ -315,8 +317,6 @@ impl App {
             self.clear_plan_auto();
             return None;
         }
-        // The run started in a mode that builds, so the person picked this one since, here or in
-        // another window that has the conversation open.
         if self.mode == Mode::Plan {
             self.clear_plan_auto();
             self.plan_notice("auto-build stopped: this conversation is in plan mode now");

@@ -15,7 +15,7 @@ const PATIENT: Duration = Duration::from_secs(30);
 async fn start_returns_at_once_and_the_work_lands_only_when_waited_for() {
     let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
     r.scripts.lock().unwrap().insert(Claude, SLOW);
-    let (d, wt) = (Arc::new(r.d), r.wt);
+    let (d, wt) = (Arc::new(r.d.with_idle_timeout(PATIENT)), r.wt);
     let begun = Instant::now();
     let id = d.start(brief("add a retry"));
     assert_eq!(id, "t1");
@@ -96,7 +96,7 @@ async fn a_task_that_dies_is_reported_as_failed() {
 async fn a_detached_wait_dropped_while_it_waits_takes_nothing() {
     let (r, _) = tested(rig(&[Claude], TaskType::Feature), CheckRun::Passed);
     r.scripts.lock().unwrap().insert(Claude, SLOW);
-    let (d, wt) = (Arc::new(r.d), r.wt);
+    let (d, wt) = (Arc::new(r.d.with_idle_timeout(PATIENT)), r.wt);
     let id = d.start(brief("add a retry"));
     let waiting = tokio::spawn(Arc::clone(&d).wait_detached(None, None, false));
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -200,7 +200,7 @@ async fn a_planner_that_is_called_back_collects_what_ended_and_is_told_to_leave_
     let r = rig(&[Claude, Codex], TaskType::Feature);
     r.scripts.lock().unwrap().insert(Codex, SLOW);
     let noted = Arc::new(Noted::default());
-    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
+    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())).with_idle_timeout(PATIENT));
     let now = || {
         let (conversation, tasks) = noted.0.lock().unwrap().last().cloned().unwrap();
         (conversation, tasks.running, tasks.ended, tasks.ready())
@@ -253,7 +253,7 @@ async fn stopping_everything_ends_the_running_workers_and_collects_nothing() {
     let (r, wt) = { let r = rig(&[Claude, Codex], TaskType::Feature); let wt = r.wt.clone(); (r, wt) };
     r.scripts.lock().unwrap().insert(Codex, SLOW);
     let noted = Arc::new(Noted::default());
-    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())));
+    let d = Arc::new(r.d.with_records(noted.clone()).with_session(Some("conv".into())).with_idle_timeout(PATIENT));
     let (fast, _slow) = (d.start(brief("one")), d.start(brief("two")));
     ended(&d, &fast).await;
     noted.1.store(true, Ordering::SeqCst);
