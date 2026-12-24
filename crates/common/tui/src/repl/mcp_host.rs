@@ -145,12 +145,13 @@ impl Servers for McpHost {
             },
             Change::Add(add) => add,
         };
-        let (mut to, mut not) = (Vec::new(), Vec::new());
+        let (mut to, mut changed, mut not) = (Vec::new(), Vec::new(), Vec::new());
         let mut failed: Vec<(Vec<String>, Failure)> = Vec::new();
         for (provider, result) in add.run(&self.dir, stop) {
             match result {
                 Ok(file) => {
-                    to.push(format!("{} ({})", provider.name(), self.shown(&file)));
+                    let there = format!("{} ({})", provider.name(), self.shown(&file));
+                    if add.of(provider).is_some() { changed.push(there) } else { to.push(there) }
                     if let Some(repository) = mcp_change::repository_of(&file).filter(|_| add.server.private()) {
                         let whose = match self.shown(&repository) {
                             here if here.is_empty() => "this project's git repository".to_string(),
@@ -165,11 +166,17 @@ impl Servers for McpHost {
                 },
             }
         }
-        not.extend(failed.into_iter().map(|(providers, failure)| self.not_done("added to", &in_a_row(&providers), failure)));
+        let what = if add.was.is_empty() { "added to" } else { "changed in" };
+        not.extend(failed.into_iter().map(|(providers, failure)| self.not_done(what, &in_a_row(&providers), failure)));
         let shared = add.place == Place::Project && !add.server.private();
         let trust = if shared && add.providers.contains(&Provider::Grok) && to.iter().any(|to| to.starts_with("grok")) { ". Grok starts it only in a folder that you trust in Grok" } else { "" };
         let place = if shared { "this project, shared in git" } else { in_place(add.place) };
+        let change = (!changed.is_empty()).then(|| {
+            let signs_in = add.of(Provider::Claude).is_some_and(|was| was.held.remote && !shared) && changed.iter().any(|there| there.starts_with("claude"));
+            let again = if signs_in { ". Claude may ask you to sign in to it again" } else { "" };
+            Said { done: true, text: format!("changed {} for {} · {} · in {}{again}", visible(&add.name), in_place(add.place), add.server.spec.about(), in_a_row(&changed)) }
+        });
         let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
-        done.into_iter().chain(not).collect()
+        change.into_iter().chain(done).chain(not).collect()
     }
 }

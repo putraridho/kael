@@ -74,8 +74,7 @@ fn back_left_and_esc_return_to_the_list_where_it_was() {
         assert!(text(&p).contains("▸ posthog"), "{}", text(&p));
     }
     p.press(Key::Enter);
-    p.press(Key::Down);
-    p.press(Key::Down);
+    (0..3).for_each(|_| { p.press(Key::Down); });
     assert_eq!(p.press(Key::Enter), Outcome::Continue, "Back");
     assert!(text(&p).contains("▸ posthog"));
     p.press(Key::Enter);

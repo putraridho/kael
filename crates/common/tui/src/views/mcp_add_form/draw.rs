@@ -1,10 +1,10 @@
-use super::{Field, McpAddForm};
+use super::{Field, McpAddForm, Was};
 use crate::render::look::{self, Look};
 use crate::render::{display_width, truncate_to_width, wrap_to_width};
 use crate::views::interactive::Drawn;
-use crate::views::mcp_picker::{in_a_row, in_rows};
+use crate::views::mcp_picker::{in_a_row, in_rows, title};
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_change::{in_words, Refusal, Refused};
+use kael_backend::infrastructure::mcp_change::{in_words, Entry, Refusal, Refused};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::text_without_keys;
 
@@ -28,9 +28,14 @@ impl McpAddForm {
     pub fn draw(&self, width: usize, most: usize, lk: &Look) -> Drawn {
         let width = width.min(FORM_MAX);
         let right = if self.of > 1 { format!("{} of {}", self.of - self.waiting.len(), self.of) } else { "/mcp add".into() };
-        let mut rows = vec![Row(0, look::menu_top("add an mcp server", &right, width, lk), None)];
+        let top = match &self.was {
+            Some(was) => look::menu_top(&format!("edit {}", visible(&was.name)), title(was.place), width, lk),
+            None => look::menu_top("add an mcp server", &right, width, lk),
+        };
+        let mut rows = vec![Row(0, top, None)];
         self.field(Field::Target, width, lk, &mut rows);
         match self.found() {
+            Some(found) if self.was.is_some() && self.pasted_now().is_some() => rows.push(Row(40, truncate_to_width(&lk.secondary(&visible(&found.spec.about())), width), None)),
             Some(found) => {
                 let how = if self.pasted_now().is_some() { "✓ read what you pasted:" } else { "✓ found" };
                 rows.push(Row(40, truncate_to_width(&format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&visible(&found.spec.about()))), width), None));
@@ -40,12 +45,15 @@ impl McpAddForm {
             }
             None => rows.push(Row(40, truncate_to_width(&lk.secondary("Paste a URL, a command, or the JSON from a README."), width), None)),
         }
-        for field in [Field::Name, Field::Values] {
+        let fields: &[Field] = if self.was.is_some() { &[Field::Values] } else { &[Field::Name, Field::Values] };
+        for &field in fields {
             rows.push(Row(50, String::new(), None));
             self.field(field, width, lk, &mut rows);
         }
         self.use_in(width, lk, &mut rows);
-        self.save_for(width, lk, &mut rows);
+        if self.was.is_none() {
+            self.save_for(width, lk, &mut rows);
+        }
         rows.push(Row(50, String::new(), None));
         if let Some(problem) = &self.problem {
             let lines = wrap_to_width(&format!("✗ {}", visible(problem)), width);
@@ -54,8 +62,11 @@ impl McpAddForm {
         rows.extend(wrap_to_width(&self.where_to(), width).iter().enumerate().map(|(at, line)| Row(later(30, at), lk.faint(line), None)));
         let leave = if self.waiting.is_empty() { "cancel" } else { "skip this one" };
         let on_ticks = matches!(self.field, Field::UseIn(_) | Field::SaveFor);
-        let keys: &[(&str, &str)] = if on_ticks { &[("⏎", "Add"), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)] } else { &[("⏎", "Add"), ("tab", "next field"), ("esc", leave)] };
-        rows.extend(look::key_rows(keys, width, lk).into_iter().map(|row| Row(MORE, row, None)));
+        let mut keys = vec![("⏎", if self.was.is_some() { "Save" } else { "Add" }), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)];
+        if !on_ticks {
+            keys.remove(1);
+        }
+        rows.extend(look::key_rows(&keys, width, lk).into_iter().map(|row| Row(MORE, row, None)));
         if let Some(leave) = rows.last_mut() {
             leave.0 = 0;
         }
@@ -83,14 +94,15 @@ impl McpAddForm {
             rows.push(Row(30, lk.faint(&look::caps(label)), None));
         }
         let focused = self.field == field;
+        let whole = focused && (self.was.is_none() || self.open.contains(&field));
         let shown = match field {
-            _ if focused => editor.text().to_string(),
+            _ if whole => editor.text().to_string(),
             Field::Name => self.name(),
             Field::Values if editor.text().trim().is_empty() => String::new(),
             Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
             _ => text_without_keys(editor.text()),
         };
-        let before = if focused { visible(&editor.text()[..editor.cursor()]) } else { String::new() };
+        let before = if whole { visible(&editor.text()[..editor.cursor()]) } else if focused { visible(&shown) } else { String::new() };
         let (text, column) = look::in_view(&visible(&shown), &before, width);
         let [line, under] = look::input_line("›", &text, placeholder, width, focused, lk);
         rows.push(Row(if focused { 0 } else { MORE }, line, focused.then_some(column)));
@@ -114,6 +126,10 @@ impl McpAddForm {
         let mut reasons = in_words(&refused);
         if self.unticked.contains(&Provider::Grok) && ticked.contains(&Provider::Claude) {
             reasons.push("grok also reads what claude has".into());
+        }
+        let other = |entry: &(Provider, Result<Entry, String>)| self.unticked.contains(&entry.0) && entry.1.as_ref().is_ok_and(|entry| self.pasted.as_ref().is_some_and(|first| !entry.is(&first.server)));
+        for (provider, _) in self.was.iter().flat_map(|was| &was.entries).filter(|entry| other(entry)) {
+            reasons.push(format!("{} has it in another way: tick it to make it the same", provider.name()));
         }
         for reason in reasons {
             why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)).into_iter().enumerate());
@@ -147,8 +163,35 @@ impl McpAddForm {
         self.choices().into_iter().filter(|(provider, why)| why.is_none() && !self.unticked.contains(provider)).map(|(provider, _)| provider).collect()
     }
 
+    /// `changes claude and codex · adds it to grok`
+    fn what_changes(&self, was: &Was) -> String {
+        let server = self.server().ok();
+        let names = |providers: Vec<Provider>| in_a_row(&providers.iter().map(|provider| provider.name().to_string()).collect::<Vec<_>>());
+        let has = |provider: &Provider| was.entries.iter().find(|(of, _)| of == provider).and_then(|(_, entry)| entry.as_ref().ok());
+        let (there, new): (Vec<Provider>, Vec<Provider>) = self.ticked().into_iter().partition(|provider| has(provider).is_some());
+        let other: Vec<Provider> = there.into_iter().filter(|provider| !server.as_ref().is_some_and(|server| has(provider).is_some_and(|entry| entry.is(server)))).collect();
+        let stays: Vec<Provider> = was.entries.iter().map(|(provider, _)| *provider).filter(|provider| self.unticked.contains(provider)).collect();
+        let mut said = Vec::new();
+        if !other.is_empty() {
+            said.push(format!("changes {}", names(other)));
+        }
+        if !new.is_empty() {
+            said.push(format!("adds it to {}", names(new)));
+        }
+        if said.is_empty() {
+            said.push("nothing is changed yet".into());
+        }
+        if !stays.is_empty() {
+            said.push(format!("{} {} it as it is", names(stays.clone()), if stays.len() > 1 { "keep" } else { "keeps" }));
+        }
+        said.join(" · ")
+    }
+
     /// Where it ends up, in words.
     fn where_to(&self) -> String {
+        if let Some(was) = &self.was {
+            return self.what_changes(was);
+        }
         let keyed = self.server().map_or(!self.values.text().trim().is_empty(), |server| server.private());
         let ticked = self.ticked();
         let files: Vec<String> = ticked.iter().map(|provider| provider.project_file().to_string()).collect();

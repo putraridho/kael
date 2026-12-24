@@ -10,6 +10,7 @@ mod pasted;
 mod secrets;
 
 pub(super) use config::strict as without_comments;
+pub(super) use config::server as entry_of;
 pub use masked::{text_without_keys, without_keys};
 pub(super) use name::suggested as suggested_name;
 pub use pasted::{is_url, named_in, read, typed, Named};
@@ -61,6 +62,12 @@ impl NewServer {
     /// shared in git. One that only looks like a key is kept private too, and says so.
     pub fn private(&self) -> bool {
         self.values().iter().any(|(_, value)| !secrets::is_a_reference(value)) || secrets::in_target(&self.spec)
+    }
+
+    /// Whether it has something that looks like a key and that `old` has not.
+    pub(super) fn adds_a_key(&self, old: &Self) -> bool {
+        let is_new = |value: &&(String, String)| !secrets::is_a_reference(&value.1) && !old.values().contains(value);
+        self.values().iter().any(|value| is_new(&value)) || self.target() != old.target() && secrets::in_target(&self.spec)
     }
 
     /// Whether a part of it is still a README's example (`YOUR_API_KEY`), and which.

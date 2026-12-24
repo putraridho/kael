@@ -4,6 +4,9 @@
 
 use serde_json::{Map, Value};
 
+mod set;
+pub use set::set;
+
 /// `text` with the table `[<list>.<name>]` added at its end.
 pub fn put(text: &str, list: &str, name: &str, entry: &Map<String, Value>) -> Result<String, String> {
     let mut wanted = parsed(text)?;
@@ -112,6 +115,7 @@ fn inline(value: &Value) -> String {
     match value {
         Value::String(text) => quoted(text),
         Value::Array(items) => format!("[{}]", items.iter().map(inline).collect::<Vec<_>>().join(", ")),
+        Value::Object(values) => format!("{{ {} }}", values.iter().map(|(name, value)| format!("{} = {}", key(name), inline(value))).collect::<Vec<_>>().join(", ")),
         plain => plain.to_string(),
     }
 }

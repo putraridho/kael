@@ -7,7 +7,7 @@ use kael_backend::infrastructure::mcp_server::McpHealth;
 /// How wide the state's column of a card is: its longest word.
 const STATE: usize = 14;
 
-pub(super) fn title(place: Place) -> &'static str {
+pub fn title(place: Place) -> &'static str {
     match place {
         Place::Everywhere => "all my projects",
         Place::Project => "this project",
@@ -41,6 +41,7 @@ impl McpPicker {
         for (i, a) in self.actions(s).iter().enumerate() {
             let text = match a {
                 Action::Login(provider) => format!("Log in with {}", provider.name()),
+                Action::Edit => "Edit, or add it to more providers".to_string(),
                 Action::Delete => "Delete".to_string(),
                 Action::Back => "Back".to_string(),
             };

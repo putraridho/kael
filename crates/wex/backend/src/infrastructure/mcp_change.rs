@@ -18,6 +18,9 @@ use super::mcp_provider_cli;
 use super::{mcp_claude_approval, toml_tables};
 use kael_shared::infrastructure::settings_file;
 
+pub use edit::Entry;
+
+mod edit;
 mod entries;
 pub(super) mod files;
 
@@ -50,19 +53,30 @@ fn waits(why: String) -> Failure {
 }
 
 /// A server to add, and to what.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Adding {
     pub name: String,
     pub server: NewServer,
     pub place: Place,
     pub providers: Vec<Provider>,
+    /// What those of them that have it already have, which it takes the place of.
+    pub was: Vec<Entry>,
 }
 
 impl Adding {
     /// Adds it to each of its providers: the file it is in then, or why it is not. One that fails
     /// leaves the others as they are.
     pub fn run(&self, dir: &Path, stop: &Stop) -> Vec<(Provider, Result<PathBuf, Failure>)> {
-        self.providers.iter().map(|provider| (*provider, add(dir, &self.name, &self.server, *provider, self.place, stop))).collect()
+        let one = |provider: &Provider| match self.of(*provider) {
+            Some(entry) => entry.change(dir, &self.name, &self.server, stop),
+            None => add(dir, &self.name, &self.server, *provider, self.place, stop),
+        };
+        self.providers.iter().map(|provider| (*provider, one(provider))).collect()
+    }
+
+    /// What `provider` has of it already.
+    pub fn of(&self, provider: Provider) -> Option<&Entry> {
+        self.was.iter().find(|entry| entry.held.provider == provider)
     }
 }
 

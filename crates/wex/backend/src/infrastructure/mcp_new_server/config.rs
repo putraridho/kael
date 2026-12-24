@@ -115,7 +115,7 @@ fn servers(value: Value) -> Result<Vec<Named>, String> {
 }
 
 /// One entry. A setting that changes what runs, and that Kael cannot save, refuses it.
-pub(super) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewServer, String> {
+pub(in crate::infrastructure) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewServer, String> {
     let mut take = |keys: &[&str]| keys.iter().find_map(|key| entry.remove(*key));
     let transport = text(name, "type", take(&["type", "transport"]))?.map(|t| t.to_ascii_lowercase().replace(['-', '_'], ""));
     let url = text(name, "url", take(&["url", "serverUrl", "httpUrl"]))?;

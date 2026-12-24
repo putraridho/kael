@@ -1,4 +1,5 @@
-//! The form for a new MCP server: `a` in the `/mcp` list, or `/mcp add`.
+//! The form for a new MCP server, `a` in the `/mcp` list or `/mcp add`, and for changing one, `e`
+//! or `/mcp edit`: that has no name and no place to choose, and hides a key until it is typed in.
 //!
 //! ```text
 //! ━━ ADD AN MCP SERVER ────────────────────────────── /mcp add
@@ -34,7 +35,7 @@ mod draw;
 mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent};
-use kael_backend::infrastructure::mcp_change::{Adding, Refusal, Takers};
+use kael_backend::infrastructure::mcp_change::{Adding, Entry, Refusal, Takers};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::{self, Example, Named, NewServer};
 use kael_backend::infrastructure::mcp_project_file::{parse_env, valid_name, write_env, McpSpec};
@@ -71,7 +72,24 @@ struct Doubted {
     example: Example,
 }
 
+/// The server that is changed.
+pub struct Was {
+    pub name: String,
+    pub place: Place,
+    /// What each provider that has it has, or why Kael can't read that.
+    pub entries: Vec<(Provider, Result<Entry, String>)>,
+}
+
+impl Was {
+    fn of(&self, provider: Provider) -> Option<&Result<Entry, String>> {
+        self.entries.iter().find(|(of, _)| *of == provider).map(|(_, entry)| entry)
+    }
+}
+
 pub struct McpAddForm {
+    was: Option<Was>,
+    /// The fields of a server that is changed whose keys show, because the person typed in them.
+    open: Vec<Field>,
     target: Editor,
     name: Editor,
     values: Editor,
@@ -94,6 +112,8 @@ pub struct McpAddForm {
 impl McpAddForm {
     pub fn new(takers: Takers) -> Self {
         Self {
+            was: None,
+            open: Vec::new(),
             target: Editor::default(),
             name: Editor::default(),
             values: Editor::default(),
@@ -108,6 +128,18 @@ impl McpAddForm {
             waiting: Vec::new(),
             of: 1,
         }
+    }
+
+    /// The form to change a server, filled in with what the first provider that has it has.
+    pub fn edit(takers: Takers, was: Was) -> Result<Self, String> {
+        let first = was.entries.iter().find_map(|(_, entry)| entry.as_ref().ok()).map(|entry| entry.server.clone());
+        let Some(first) = first else { return Err(was.entries.iter().find_map(|(_, entry)| entry.as_ref().err().cloned()).unwrap_or_default()) };
+        let same = |provider: &Provider| was.of(*provider).is_some_and(|entry| entry.as_ref().is_ok_and(|entry| entry.is(&first)));
+        let unticked = Provider::ALL.into_iter().filter(|provider| !same(provider)).collect();
+        let mut form = Self { was: Some(was), unticked, ..Self::new(takers) };
+        form.fill(None, &first);
+        form.target.set(&first.target());
+        Ok(form)
     }
 
     /// The form for the next server of the same paste, with the ticks and the place as they were.
@@ -161,15 +193,23 @@ impl McpAddForm {
 
     /// Where it is saved: as chosen, or as the pasted line has it.
     fn place(&self) -> Place {
-        self.place.or(self.pasted.as_ref().and_then(|pasted| pasted.server.place)).unwrap_or(Place::Everywhere)
+        self.was.as_ref().map(|was| was.place).or(self.place).or(self.pasted.as_ref().and_then(|pasted| pasted.server.place)).unwrap_or(Place::Everywhere)
     }
 
-    /// The installed providers, or all of them when none is, each with why it cannot take this
-    /// server.
+    /// The installed providers, or all of them when none is, and those that have it, each with why
+    /// it cannot take this server.
     fn choices(&self) -> Vec<(Provider, Option<Refusal>)> {
         let (name, server, place) = (self.name(), self.server().ok(), self.place());
-        let none = self.takers.installed.is_empty();
-        Provider::ALL.into_iter().filter(|provider| none || self.takers.installed.contains(provider)).map(|provider| (provider, self.takers.refused(provider, &name, server.as_ref(), place))).collect()
+        let none = self.takers.installed.is_empty() && self.was.is_none();
+        let has = |provider: Provider| self.was.as_ref().and_then(|was| was.of(provider));
+        let refused = |provider: Provider| match (has(provider), &server) {
+            (Some(Err(why)), _) => Some(Refusal::Cannot(why.clone())),
+            (Some(Ok(entry)), Some(server)) if !entry.is(server) => entry.refused(&self.takers.dir, &name, server).map(Refusal::Cannot),
+            (Some(Ok(_)), _) => None,
+            (None, _) => self.takers.refused(provider, &name, server.as_ref(), place),
+        };
+        let shown = |provider: &Provider| none || has(*provider).is_some() || self.takers.installed.contains(provider);
+        Provider::ALL.into_iter().filter(shown).map(|provider| (provider, refused(provider))).collect()
     }
 
     /// Fill the fields in from a README's JSON or `mcp add` line. Whether `text` was one.
@@ -179,6 +219,9 @@ impl McpAddForm {
             Some(Err(why)) => {
                 self.clear();
                 self.problem = Some(why);
+            }
+            Some(Ok(found)) if self.was.is_some() && found.len() > 1 => {
+                self.problem = Some(format!("That has {} servers: paste only the one for {}", found.len(), self.name()));
             }
             Some(Ok(found)) => {
                 self.clear();
@@ -197,7 +240,8 @@ impl McpAddForm {
     /// and the others of an earlier paste still wait.
     fn clear(&mut self) {
         let (unticked, waiting) = (std::mem::take(&mut self.unticked), std::mem::take(&mut self.waiting));
-        *self = Self { unticked, waiting, of: self.of, place: self.place, ..Self::new(std::mem::take(&mut self.takers)) };
+        let was = self.was.take();
+        *self = Self { was, unticked, waiting, open: vec![Field::Target, Field::Values], of: self.of, place: self.place, ..Self::new(std::mem::take(&mut self.takers)) };
     }
 
     fn fill(&mut self, name: Option<String>, server: &NewServer) {
@@ -215,7 +259,9 @@ impl McpAddForm {
 
     /// The name: typed, or made from what was pasted.
     fn name(&self) -> String {
-        if self.name_typed {
+        if let Some(was) = &self.was {
+            was.name.clone()
+        } else if self.name_typed {
             self.name.text().trim().to_string()
         } else {
             self.found().map(|s| s.spec.suggested_name()).unwrap_or_default()
@@ -223,7 +269,7 @@ impl McpAddForm {
     }
 
     fn step_field(&mut self, forward: bool) {
-        let fields = [Field::Target, Field::Name, Field::Values, Field::UseIn(0), Field::SaveFor];
+        let fields: &[Field] = if self.was.is_some() { &[Field::Target, Field::Values, Field::UseIn(0)] } else { &[Field::Target, Field::Name, Field::Values, Field::UseIn(0), Field::SaveFor] };
         let same = |field: &Field| std::mem::discriminant(field) == std::mem::discriminant(&self.field);
         let at = fields.iter().position(same).unwrap_or(0);
         let n = fields.len();
@@ -242,15 +288,16 @@ impl McpAddForm {
         }
     }
 
-    /// Enter: what to add to which providers, or why it cannot be added yet.
-    fn save(&mut self) -> Result<Adding, String> {
+    /// Enter: what to add to which providers, nothing when all of them have it like this, or why
+    /// it cannot be added yet.
+    fn save(&mut self) -> Result<Option<Adding>, String> {
         if let Some(Doubted { before, .. }) = self.doubted.as_ref().filter(|doubted| doubted.after == self.typed()) {
             self.target.set(&before.0);
             self.values.set(&before.1);
         }
         let server = self.server()?;
         let name = self.name();
-        if !valid_name(&name) {
+        if self.was.is_none() && !valid_name(&name) {
             return Err(format!("name: `{name}` is not usable (letters, digits, - and _)"));
         }
         let now = self.typed();
@@ -268,12 +315,19 @@ impl McpAddForm {
             self.doubted = Some(Doubted { before: now, after: self.typed(), example });
             return Err(asks);
         }
-        let ticked: Vec<Provider> = self.choices().into_iter().map(|(provider, _)| provider).filter(|provider| !self.unticked.contains(provider)).collect();
-        if ticked.is_empty() {
-            return Err("tick a provider to use it in".into());
+        let (mut can, mut cannot) = (Vec::new(), Vec::new());
+        for (provider, why) in self.choices().into_iter().filter(|(provider, _)| !self.unticked.contains(provider)) {
+            match why {
+                None => can.push(provider),
+                Some(why) => cannot.push((provider, why)),
+            }
         }
-        let (providers, _) = self.takers.split(&ticked, &name, &server, self.place())?;
-        Ok(Adding { name, server, place: self.place(), providers })
+        if can.is_empty() {
+            return Err(if cannot.is_empty() { "tick a provider to use it in".into() } else { Takers::advice(&cannot) });
+        }
+        let was: Vec<Entry> = self.was.iter().flat_map(|was| &was.entries).filter_map(|(_, entry)| entry.clone().ok()).collect();
+        can.retain(|provider| !was.iter().any(|entry| entry.held.provider == *provider && entry.is(&server)));
+        Ok((!can.is_empty()).then(|| Adding { name, server, place: self.place(), providers: can, was }))
     }
 
     fn typed(&self) -> (String, String) {
@@ -344,7 +398,7 @@ impl McpAddForm {
                 }
                 if self.pasted_now().is_some() || !self.read_in(&text) {
                     match self.save() {
-                        Ok(add) => return Step::Done(Some(add)),
+                        Ok(add) => return Step::Done(add),
                         Err(e) => self.problem = Some(e),
                     }
                 }
@@ -354,6 +408,7 @@ impl McpAddForm {
             KeyCode::BackTab | KeyCode::Up => self.step_field(false),
             _ => {
                 self.problem = None;
+                self.open.push(self.field);
                 if !self.choose(k) && self.editor().is_some_and(|editor| field_key(editor, k)) {
                     self.edited();
                 }
@@ -384,11 +439,13 @@ impl McpAddForm {
         if a_server && self.read_in(text) {
             return;
         }
-        if self.field == Field::Target && self.target.cursor() == 0 && self.pasted_now().is_some() {
+        let untouched = if self.was.is_some() { !self.open.contains(&Field::Target) } else { self.target.cursor() == 0 };
+        if self.field == Field::Target && untouched && self.pasted_now().is_some() {
             self.clear();
         }
         let text = &if self.field == Field::Values && text.trim().contains('\n') { settings_of(text) } else { text.to_string() };
         let mut one_line = text.replace("\\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        self.open.push(self.field);
         if let Some(editor) = self.editor() {
             if text.starts_with(char::is_whitespace) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
                 one_line.insert(0, ' ');

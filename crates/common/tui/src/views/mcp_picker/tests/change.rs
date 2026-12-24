@@ -103,8 +103,7 @@ fn a_card_deletes_too_and_a_name_in_two_places_is_one_question() {
     list.push(server("luna", Place::Project, vec![Held { file: Some("/p/.mcp.json".into()), ..held(Claude, "npx luna", McpHealth::Checking) }]));
     let mut p = McpPicker::new(list, around(None));
     p.press(Key::Enter);
-    p.press(Key::Down);
-    p.press(Key::Down);
+    (0..3).for_each(|_| { p.press(Key::Down); });
     assert!(text(&p).contains("▸ Delete"));
     p.press(Key::Enter);
     let t = text(&p);
@@ -113,6 +112,36 @@ fn a_card_deletes_too_and_a_name_in_two_places_is_one_question() {
     let t = text(&p);
     assert!(t.contains("in more than one place") && t.contains("goes from .mcp.json") && t.contains("shared in git") && t.contains("[y] delete from 3"), "{t}");
     p.ask_to_delete("nobody");
+}
+
+#[test]
+fn e_opens_the_form_with_what_is_there_and_a_card_where_nothing_can_be_changed() {
+    let dir = std::env::temp_dir().join(format!("kael-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    std::fs::write(&file, "[mcp_servers.luna]\nurl = \"https://luna.example/mcp\"\n").unwrap();
+    let mut list = servers();
+    list[0].held = vec![Held { file: Some(file.clone()), ..held(Codex, "https://luna.example/mcp", McpHealth::Unknown) }];
+    for card in [false, true] {
+        let mut p = McpPicker::new(list.clone(), around(None));
+        if card {
+            p.press(Key::Enter);
+            p.press(Key::Char('e'));
+        } else {
+            p.press(Key::Char('e'));
+        }
+        assert!(p.is_adding() && p.draw(77, Style::off()).rows.concat().contains("EDIT LUNA"));
+        assert_eq!(p.take(event(KeyCode::Enter)), Outcome::Continue, "nothing was changed");
+        assert!(text(&p).contains("▸ luna"));
+    }
+    std::fs::write(&file, "[mcp_servers.other]\n").unwrap();
+    let mut p = McpPicker::new(list, around(None));
+    p.press(Key::Char('e'));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text(&p).contains("✗ luna is not there any more"), "{}", text(&p));
+    let mut p = McpPicker::new(vec![server("tools", Place::Plugin, vec![Held { file: None, ..held(Claude, "x", McpHealth::Connected) }])], around(None));
+    p.press(Key::Char('e'));
+    assert!(text(&p).contains("Turn it off with its plugin"));
 }
 
 #[test]

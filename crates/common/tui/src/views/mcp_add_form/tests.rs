@@ -5,6 +5,7 @@ use crate::views::interactive::plain;
 use crossterm::event::KeyModifiers;
 use kael_backend::infrastructure::mcp_list::{Held, Listed};
 use kael_backend::infrastructure::mcp_server::McpHealth;
+use kael_backend::infrastructure::mcp_new_server::named_in;
 
 fn has(name: &str, provider: Provider) -> Listed {
     let held = Held { provider, file: None, target: "x".into(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
@@ -94,7 +95,7 @@ fn tab_moves_between_fields_and_enter_adds() {
     press(&mut f, &[KeyCode::Backspace; 3]);
     type_in(&mut f, "mine");
     let server = McpSpec::Stdio { command: "npx".into(), args: vec!["srv".into()], env: vec![("TOKEN".into(), "abc".into())] }.into();
-    assert_eq!(press(&mut f, &[KeyCode::Enter]), Some(Adding { name: "mine".into(), server, place: Place::Everywhere, providers: BOTH.into() }));
+    assert_eq!(press(&mut f, &[KeyCode::Enter]), Some(Adding { name: "mine".into(), server, place: Place::Everywhere, providers: BOTH.into(), was: Vec::new() }));
 }
 
 #[test]
@@ -145,7 +146,7 @@ fn a_readme_s_json_fills_the_fields_in() {
     }
     let env = vec![("LINEAR_API_KEY".to_string(), "lin_abc".to_string())];
     let server = McpSpec::Stdio { command: "npx".into(), args: vec!["-y".into(), "@linear/mcp-server".into()], env }.into();
-    assert_eq!(press(&mut f, &[KeyCode::Enter]), Some(Adding { name: "linear".into(), server, place: Place::Everywhere, providers: BOTH.into() }));
+    assert_eq!(press(&mut f, &[KeyCode::Enter]), Some(Adding { name: "linear".into(), server, place: Place::Everywhere, providers: BOTH.into(), was: Vec::new() }));
     f.failed("claude: no".into());
     assert!(shows(&f, "✗ claude: no") && shows(&f, "› linear"), "it can be tried again");
 }
@@ -193,7 +194,7 @@ fn what_cannot_be_read_stays_out_of_the_form() {
     press(&mut f, &[KeyCode::End]);
     press(&mut f, &["YOUR_KEY"; 8].map(|_| KeyCode::Backspace));
     type_in(&mut f, "abc");
-    let add = f.save().unwrap();
+    let add = f.save().unwrap().unwrap();
     assert!(add.place == Place::Everywhere && add.server.target() == "npx srv --api-key abc", "{add:?}");
     f.field = Field::Values;
     f.paste("# mine\nexport A_KEY=1\nB=2");
@@ -322,6 +323,49 @@ fn the_others_of_a_paste_wait_while_one_is_changed() {
     f.paste("claude mcp add a -- npx a@2");
     assert!(shows(&f, "1 of 2") && press(&mut f, &[KeyCode::Enter]).is_some());
     assert!(f.next(Takers::default()) && f.name() == "b");
+}
+
+/// The form for `x`, which each of `has` has.
+fn editing(place: Place, has: &[(Provider, &str)]) -> McpAddForm {
+    let entry = |(provider, text): &(Provider, &str)| {
+        let held = Held { provider: *provider, file: Some("/none/config.toml".into()), target: String::new(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
+        (*provider, Ok(Entry { held, place, server: named_in(&format!("x {text}")).unwrap().remove(0).1 }))
+    };
+    let takers = Takers { dir: "/p".into(), installed: vec![Provider::Claude, Provider::Codex, Provider::Grok], list: Vec::new() };
+    McpAddForm::edit(takers, Was { name: "x".into(), place, entries: has.iter().map(entry).collect() }).ok().unwrap()
+}
+
+#[test]
+fn a_server_is_changed_where_it_is_ticked_and_a_key_shows_once_it_is_typed_in() {
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "KEY=abc npx srv --api-key sek"), (Provider::Codex, "npx other")]);
+    assert!(shows(&f, "━━ EDIT X ─") && shows(&f, "all my projects") && shows(&f, "› npx srv --api-key ••••") && shows(&f, "KEY=••••"), "{:#?}", rows(&f));
+    assert!(shows(&f, "✓ claude   ○ codex   ○ grok") && shows(&f, "codex has it in another way: tick it to make it the same"), "{:#?}", rows(&f));
+    assert!(shows(&f, "nothing is changed yet · codex keeps it as it is") && !shows(&f, "SAVE FOR") && !shows(&f, "NAME"), "{:#?}", rows(&f));
+    press(&mut f, &[KeyCode::Tab]);
+    assert!(!shows(&f, "abc"), "to go there shows nothing");
+    type_in(&mut f, "d");
+    assert!(shows(&f, "KEY=abcd") && !shows(&f, "sek") && shows(&f, "changes claude · codex keeps it as it is"), "{:#?}", rows(&f));
+    press(&mut f, &[KeyCode::Tab, KeyCode::Right, KeyCode::Char(' '), KeyCode::Right, KeyCode::Char(' ')]);
+    assert!(shows(&f, "changes claude and codex · adds it to grok"), "{:#?}", rows(&f));
+    let add = press(&mut f, &[KeyCode::Enter]).unwrap();
+    assert_eq!((add.name.as_str(), add.providers.as_slice(), add.server.values()), ("x", &[Provider::Claude, Provider::Codex, Provider::Grok][..], &[("KEY".to_string(), "abcd".to_string())][..]));
+    assert!(add.of(Provider::Codex).is_some() && add.of(Provider::Grok).is_none());
+}
+
+#[test]
+fn what_is_pasted_takes_the_place_of_what_was_there_but_not_its_name() {
+    let mut f = editing(Place::Project, &[(Provider::Claude, "npx srv")]);
+    assert_eq!(f.key(&crate::views::interactive::plain(KeyCode::Enter)), Step::Done(None), "nothing was changed");
+    f.paste("https://x.example/mcp");
+    assert!(shows(&f, "› https://x.example/mcp") && !shows(&f, "npx"), "{:#?}", rows(&f));
+    f.paste(r#"{"a": {"command": "a"}, "b": {"command": "b"}}"#);
+    assert!(shows(&f, "That has 2 servers: paste only the one for x"), "{:#?}", rows(&f));
+    f.paste(r#"{"mine": {"command": "npx", "args": ["new"], "env": {"K": "secret-value"}}}"#);
+    assert!(shows(&f, "━━ EDIT X ─") && shows(&f, "this project") && shows(&f, "› npx new"), "{:#?}", rows(&f));
+    assert!(shows(&f, "claude: its file") || shows(&f, "changes claude"), "{:#?}", rows(&f));
+    let mut f = editing(Place::Everywhere, &[(Provider::Codex, "npx srv")]);
+    press(&mut f, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Right, KeyCode::Char(' '), KeyCode::Enter]);
+    assert!(shows(&f, "tick a provider"), "{:#?}", rows(&f));
 }
 
 #[test]

@@ -14,7 +14,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_projects_mcp_server_waits_for_a_yes),
     scenario!(a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git),
     scenario!(an_mcp_server_is_added_and_deleted_from_the_list),
-    scenario!(an_mcp_server_goes_to_antigravity_and_grok_too),
+    scenario!(an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited),
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
@@ -414,7 +414,7 @@ fn an_mcp_server_is_added_and_deleted_from_the_list(w: &World) -> R {
     quit_with_ctrl_d(&mut p)
 }
 
-fn an_mcp_server_goes_to_antigravity_and_grok_too(w: &World) -> R {
+fn an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited(w: &World) -> R {
     w.add_silent(&["agy", "grok"])?;
     let files = [path_in(&w.home, ".gemini/config/mcp_config.json"), path_in(&w.home, ".grok/config.toml")];
     std::fs::create_dir_all(path_in(&w.home, ".grok"))?;
@@ -426,6 +426,16 @@ fn an_mcp_server_goes_to_antigravity_and_grok_too(w: &World) -> R {
     wait_prompt(&mut p, 5, "the prompt after the command")?;
     if !read(&files[0])?.contains("docs-mcp") || !read(&files[1])?.starts_with("# mine\n[ui]\ntheme = \"dark\"\n") || !read(&files[1])?.contains("docs-mcp") {
         fail!("both files have it, and what was there:\n{}\n{}", read(&files[0])?, read(&files[1])?);
+    }
+    p.settle(0.5)?;
+    p.send("/mcp edit docs\r")?;
+    p.expect("EDIT DOCS", 10, "the form has what is there")?;
+    p.expect("K=••••", 5, "with its key hidden")?;
+    p.send(" --more\r")?;
+    p.expect("changed docs", 10, "Enter saves it")?;
+    wait_prompt(&mut p, 5, "the prompt after the form")?;
+    if !read(&files[0])?.contains("--more") || !read(&files[1])?.contains("--more") {
+        fail!("both files have the change:\n{}\n{}", read(&files[0])?, read(&files[1])?);
     }
     p.settle(0.5)?;
     p.send("/mcp remove docs\r")?;
