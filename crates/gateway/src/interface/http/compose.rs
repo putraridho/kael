@@ -9,7 +9,7 @@ use axum::Router as Http;
 use tokio::sync::{Mutex, Semaphore};
 
 use kael_catalog::domain::model_table::MODEL_STRONG;
-use crate::application::app_state::{App, Orch};
+use crate::application::app_state::{App, KeptHere, Orch};
 use crate::application::session_state::Sessions;
 use crate::domain::model_choice::ALIAS;
 use kael_judgment::application::judge::Router;
@@ -26,11 +26,23 @@ fn env_f64(key: &str, default: f64) -> f64 {
 }
 
 
-pub async fn run() -> Result<()> {
+/// What `kael-gateway --may-send` exits with when nothing may leave this computer. `kael-claude` asks
+/// before it starts Claude Code; a gateway from before this option exits with 0.
+const KEPT_HERE: i32 = 3;
+
+/// `kept_here` is asked for each request, as one gateway serves every terminal for days.
+pub async fn run(kept_here: KeptHere) -> Result<()> {
     if let Some(a) = std::env::args().nth(1) {
         match a.as_str() {
             "-V" | "--version" => {
                 println!("kael-gateway {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--may-send" => {
+                if let Some(why) = kept_here(std::env::current_dir().ok().as_deref()) {
+                    eprintln!("{why}");
+                    std::process::exit(KEPT_HERE);
+                }
                 return Ok(());
             }
             _ => {
@@ -55,6 +67,7 @@ pub async fn run() -> Result<()> {
     };
     anyhow::ensure!(max_inflight > 0 && max_inflight <= Semaphore::MAX_PERMITS, "JEV_GATEWAY_MAX_INFLIGHT is out of range");
     let app = Arc::new(App {
+        kept_here,
         router: Router::new(TypeSafe::from_env().unwrap_or_else(|_| TypeSafe::unconfigured()).masking(), 1.0).with_jev_timeout_from(&kael_shared::infrastructure::system_host::SystemHost).with_strong_threshold(env_f64("CODE_STRONG_THRESHOLD", CODE_STRONG_THRESHOLD))
             .with_worker_cheap(std::env::var("WORKER_CHEAP_P").ok().and_then(|v| v.parse().ok()))
             .with_top_threshold(std::env::var("JEV_FABLE").map_or(true, |v| v != "off").then(|| env_f64("FABLE_THRESHOLD", TOP_THRESHOLD))),

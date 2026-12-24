@@ -300,6 +300,45 @@ async fn a_restart_with_no_message_starts_over_from_the_brief_even_on_a_steerabl
     assert!(pilot.cleared.load(Ordering::SeqCst) >= 1, "a question the cut run left is taken down");
 }
 
+/// Lets the first look through and nothing after it, as when the person turns local-only mode on.
+#[derive(Default)]
+struct KeptSince(std::sync::atomic::AtomicBool);
+
+impl WorkerPolicy for KeptSince {
+    fn screen(&self, repo: &Path, outgoing: &str, brief: &str) -> Screen {
+        if self.0.swap(true, Ordering::SeqCst) {
+            return Screen { permitted: Vec::new(), refusal: "local-only mode is on".into(), judge_prompt: None };
+        }
+        OpenPolicy.screen(repo, outgoing, brief)
+    }
+
+    fn outgoing(&self, prompt: &str, provider: ProviderId, model: &str, now_ms: u64) -> String {
+        OpenPolicy.outgoing(prompt, provider, model, now_ms)
+    }
+
+    fn request(&self, dir: &Path, model: &str, prompt: String, read_only: bool, leave: Leave) -> kael_backend::TurnRequest {
+        OpenPolicy.request(dir, model, prompt, read_only, leave)
+    }
+
+    fn approver(&self, dir: &Path, read_only: bool, repo: &Path, leave: LeaveNow) -> Arc<dyn kael_backend::Approver> {
+        OpenPolicy.approver(dir, read_only, repo, leave)
+    }
+}
+
+#[tokio::test]
+async fn a_restart_is_not_sent_once_the_person_keeps_everything_here() {
+    let (script, marker) = hangs_once("kept-since");
+    let pilot = Arc::new(FakePilot::default());
+    pilot.queued.lock().unwrap().push_back(PilotMessage::Restart);
+    let mut r = piloted(rig(&[Grok], TaskType::Feature), &pilot);
+    r.d.policy = Arc::new(KeptSince::default());
+    r.scripts.lock().unwrap().insert(Grok, script);
+    let out = r.d.delegate(brief("fix the importer")).await;
+    let _ = std::fs::remove_file(&marker);
+    assert!(!out.ok && out.error.as_deref().is_some_and(|e| e.contains("local-only mode is on")), "{:?}", out.error);
+    assert_eq!(r.started.lock().unwrap().len(), 1);
+}
+
 /// Lets every brief through, and keeps any message that mentions a secret from every provider.
 struct NoSecrets;
 

@@ -26,5 +26,5 @@
 async fn main() -> anyhow::Result<()> {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
-    kael::gateway::interface::http::compose::run().await
+    kael::gateway::interface::http::compose::run(Box::new(kael::turn::infrastructure::local_only::why_for_everyone)).await
 }

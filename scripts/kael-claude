@@ -17,15 +17,28 @@ clear_screen() {
   case "${TERM:-}" in ""|dumb) return 0 ;; esac
   printf '\033[H\033[2J\033[3J'
 }
+# Claude Code only answers online, so with local-only mode on it doesn't start. A gateway from
+# before --may-send exits with 0. Without a gateway program one may still run, and it looks itself.
+GATEWAY="$(command -v kael-gateway || command -v jev-gateway || echo kael-gateway)"
+if command -v "$GATEWAY" >/dev/null 2>&1 && ! why="$("$GATEWAY" --may-send 2>&1 >/dev/null)"; then
+  echo "kael-claude: Claude Code was not started: ${why:-kael-gateway could not run}" >&2
+  exit 1
+fi
 up() { curl -fsS --max-time 1 "http://$ADDR/healthz" >/dev/null 2>&1; }
 if ! up; then
-  GATEWAY="$(command -v kael-gateway || command -v jev-gateway || echo kael-gateway)"
   KAEL_GATEWAY_ADDR="$ADDR" JEV_GATEWAY_ADDR="$ADDR" nohup "$GATEWAY" >>"$STATE/gateway.out" 2>&1 &
   for _ in $(seq 1 30); do up && break; sleep 0.1; done
   up || { echo "kael-claude: kael-gateway didn't start; see $STATE/gateway.out" >&2; exit 1; }
 fi
 export ANTHROPIC_BASE_URL="http://$ADDR"
 export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1
+# The gateway goes by the settings of this folder, for local-only mode turned on later too, and not
+# every request names it. In hex, as a header takes no accents. It never leaves the gateway.
+if KAEL_FOLDER="$(printf %s "$PWD" | od -An -v -tx1 2>/dev/null | tr -d ' \n')" && [ -n "$KAEL_FOLDER" ]; then
+  export KAEL_FOLDER
+  export ANTHROPIC_CUSTOM_HEADERS="${ANTHROPIC_CUSTOM_HEADERS:+$ANTHROPIC_CUSTOM_HEADERS
+}x-kael-folder: $KAEL_FOLDER"
+fi
 export ANTHROPIC_CUSTOM_MODEL_OPTION="kael[1m]"
 export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="Kael"
 export ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION="Routes each turn: Sonnet, or Opus for hard and security work"

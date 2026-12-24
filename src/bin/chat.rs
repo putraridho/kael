@@ -11,6 +11,7 @@ use kael::chat::infrastructure::claude_print_cli::{Anthropic, MODEL_CHEAP, MODEL
 use kael::judgment::application::judge::Router;
 use kael::chat::domain::transcript::Transcript;
 use kael::judgment::infrastructure::typesafe_http::TypeSafe;
+use kael::turn::infrastructure::local_only;
 
 const HELP: &str = "kael-chat: Q&A chat with per-turn model routing (Haiku for simple, Sonnet by default, Opus for hard or security questions)
 
@@ -70,6 +71,10 @@ async fn main() -> Result<()> {
         env!("CARGO_PKG_VERSION"), threshold, strong
     );
     let _ = (MODEL_CHEAP, MODEL_STRONG);
+    let project = std::env::current_dir().unwrap_or_default();
+    if let Some(why) = local_only::why(&project) {
+        eprintln!("  [local-only] nothing you write here will be sent: {why}\n");
+    }
     let stdin = io::stdin();
     loop {
         print!("> ");
@@ -91,6 +96,10 @@ async fn main() -> Result<()> {
             _ => {}
         }
 
+        if let Some(why) = local_only::why(&project) {
+            eprintln!("  [local-only] nothing was sent: {why}\n");
+            continue;
+        }
         let (model, label) = match router.route_turn(prompt, &tx.recent_context(6), prev_model).await {
             Ok(d) => (d.model, format!("{} ({}, conf {:.2}) — {}", d.model, d.kind, d.confidence, d.reason)),
             Err(e) => (MODEL_MID, format!("{MODEL_MID} — jev unavailable ({e:#}), using the fallback")),

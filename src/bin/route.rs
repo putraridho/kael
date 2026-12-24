@@ -146,6 +146,11 @@ fn env_or(key: &str, default: f64) -> f64 {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    kael::shared::infrastructure::platform::ensure_home();
+    kael::shared::infrastructure::env_file::apply_kael_names();
+    if let Some(why) = kael::turn::infrastructure::local_only::why(&std::env::current_dir().unwrap_or_default()) {
+        anyhow::bail!("nothing was sent: {why}");
+    }
     let path = std::env::args().nth(1).context("usage: route <prompts file>")?;
     let threshold: f64 = std::env::var("CHEAP_THRESHOLD")
         .ok()

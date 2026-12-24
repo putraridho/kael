@@ -9,7 +9,7 @@ use kael_shared::infrastructure::jsonl_log as log;
 use crate::repl::session::turn_race::SigInt;
 use crate::repl::session::Repl;
 use crate::views::status_facts as views;
-use super::setup::{engine_for, jev_client, router_for, start_runtime, PastOutcomes, ProbeMode};
+use super::setup::{engine_for, jev_client, router_for, start_runtime, stay_here_when_unsure, PastOutcomes, ProbeMode};
 
 
 /// `kael doctor`: the report on stdout; exit 1 when something is a Problem.
@@ -26,7 +26,7 @@ pub(super) async fn doctor(dir: &Path, console: &Console) -> i32 {
 
 
 /// `kael -p`: one turn. The answer alone on stdout; exit 0 answered, 1 failed, 130 stopped.
-pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, console: Console, state_dir: Option<PathBuf>) -> i32 {
+pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, slip: Option<&str>, console: Console, state_dir: Option<PathBuf>) -> i32 {
     let past = PastOutcomes::start();
     let prompt = match source {
         PromptSource::Text(t) => t.clone(),
@@ -52,6 +52,7 @@ pub(super) async fn print_mode(args: &Args, source: &PromptSource, dir: &Path, c
     let engine = engine_for(args, runtime, router, dir.to_path_buf(), &console, None, past).with_persistence_and_settings(persist, state_dir.as_deref());
     let mut repl = Repl::new(engine, console.clone(), std::env::var("HOME").ok(), false);
     repl.enforce_team_limit();
+    stay_here_when_unsure(&mut repl.engine.guards, slip, &console);
     if args.resume {
         resume_quietly(&mut repl, &console);
     }

@@ -1,6 +1,7 @@
 //! The `codex` command lines, sandbox, MCP overrides and images.
 
 use super::*;
+use crate::infrastructure::codex::codex_cli::command::GO_ALONG;
 
     /// The `config` object a turn's thread opens with, or `Null` when it sends none.
     fn config(b: &CodexBackend, request: &TurnRequest) -> serde_json::Value {
@@ -121,7 +122,8 @@ use super::*;
         ]
         .concat();
         let version = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
-        let state = std::env::var("XDG_STATE_HOME").map(|dir| format!("\"env\":{},", serde_json::json!({ "XDG_STATE_HOME": dir }))).unwrap_or_default();
+        let along: serde_json::Map<String, serde_json::Value> = GO_ALONG.iter().filter_map(|&name| Some((name.to_string(), std::env::var(name).ok()?.into()))).collect();
+        let state = if along.is_empty() { String::new() } else { format!("\"env\":{},", serde_json::json!(along)) };
         let mut masks = vec![(version.as_str(), "\"<version>\"")];
         masks.extend((!state.is_empty()).then_some((state.as_str(), "")));
         let actual = kael_testkit::golden::mask(&actual, &masks);

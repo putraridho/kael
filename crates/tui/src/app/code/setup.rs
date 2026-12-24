@@ -208,6 +208,18 @@ impl PastOutcomes {
     }
 }
 
+/// When a `slip` in the settings may hide local-only mode, nothing leaves until the person knows: the
+/// mode is on for this session, and they are told why and how to go on.
+pub(super) fn stay_here_when_unsure(guards: &mut kael_turn::application::guards::Guards, slip: Option<&str>, console: &Console) {
+    let Some(slip) = slip else { return };
+    if guards.privacy.local_only() || guards.privacy.set_local_only(true).is_err() {
+        return;
+    }
+    let why = kael_turn::infrastructure::local_only::may_be_on(&crate::render::clean(slip));
+    let said = format!("{why}. Nothing is sent until you correct it and start Kael again, or start it with KAEL_LOCAL_ONLY=0");
+    console.err(&crate::render::notice(crate::render::Notice::NeedsYou, &said, console.err_style()));
+}
+
 /// Settings come from the environment or `~/.kael.env`, like every other setting.
 /// `console`: whether it can put an approval question to a person ([`Console::can_ask`];
 /// otherwise the CLIs run without the host prompt protocol) and whether it can also show the

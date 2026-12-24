@@ -55,7 +55,7 @@ pub async fn run() -> i32 {
             return 2;
         }
     };
-    apply_layered_settings(&args, &dir);
+    let slip = apply_layered_settings(&args, &dir);
     let asks = term.interactive() && term.out_style.enabled && !args.startup_profile && !matches!(args.action, Action::Doctor | Action::Print(_));
     crate::tty::background_query::resolve_background(asks);
     if let Some(code) = crate::app::key_setup::first_start(matches!(args.action, Action::Session) && term.interactive() && !args.startup_profile, term.err_style).await {
@@ -73,18 +73,19 @@ pub async fn run() -> i32 {
     let console = console_for(&term, &dir, !matches!(args.action, Action::Print(_)), front);
     match &args.action {
         Action::Doctor => doctor(&dir, &console).await,
-        Action::Print(source) => print_mode(&args, source, &dir, console, state_dir).await,
-        _ => session(&args, &dir, &term, console, state_dir, front_rx).await,
+        Action::Print(source) => print_mode(&args, source, &dir, slip.as_deref(), console, state_dir).await,
+        _ => session(&args, &dir, slip.as_deref(), &term, console, state_dir, front_rx).await,
     }
 }
 
 /// Settings from the config files and the chosen profile reach the process environment
-/// before anything reads one (`/settings` shows them). Problems are shown there, not here.
-pub(super) fn apply_layered_settings(args: &Args, dir: &Path) {
+/// before anything reads one (`/settings` shows them). Problems are shown there, not here,
+/// but for one that may hide local-only mode: that is returned.
+pub(super) fn apply_layered_settings(args: &Args, dir: &Path) -> Option<String> {
     if let Some(profile) = &args.profile {
         std::env::set_var("JEV_PROFILE", profile);
     }
-    let _shown_in_settings = kael_approval::infrastructure::layered_settings::apply_files(dir);
+    kael_approval::infrastructure::layered_settings::apply_files(dir).hidden_local_only
 }
 
 /// The project directory, or the message that says why it cannot be used.

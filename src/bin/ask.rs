@@ -3,7 +3,7 @@
 //!   echo "prompt" | ask <provider> <model> <dir>
 //!
 //! Prints exactly one JSON line (see `turnlog::ask_json`) and exits 0 even when
-//! the model failed (the JSON says so); a non-zero exit means a usage error.
+//! the model failed or local-only mode kept the prompt here (the JSON says so); a non-zero exit means a usage error.
 //! `ASK_IDLE_SECS` (default 600) cuts off a CLI that goes quiet. Pass a snapshot
 //! directory as `<dir>`: the turn is meant to be read-only.
 
@@ -15,6 +15,7 @@ use tokio::io::AsyncReadExt;
 
 use kael::backend::{self, ProviderId, TurnRequest};
 use kael::backend::infrastructure::outcome_wire as turnlog;
+use kael::turn::infrastructure::local_only;
 
 const DEFAULT_IDLE_SECS: u64 = 600;
 
@@ -48,7 +49,10 @@ async fn main() -> ExitCode {
     let full_dir = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
     let req = TurnRequest { dir: full_dir.clone(), model: model.clone(), prompt, images: vec![], session_id: None, mode: Default::default(), trust_project_settings: kael::approval::application::extension_hooks::trust::project_settings_trusted(&full_dir), extra_dirs: vec![] };
     let started = Instant::now();
-    let result = backend::run_turn(&*kael::providers::infrastructure::backend_factory::backend_for(id), &req, idle_from_env(), &mut |_| {}).await;
+    let result = match local_only::why(&full_dir) {
+        Some(why) => Err(backend::TurnError::new(backend::ErrorKind::Other, format!("nothing was sent: {why}"))),
+        None => backend::run_turn(&*kael::providers::infrastructure::backend_factory::backend_for(id), &req, idle_from_env(), &mut |_| {}).await,
+    };
     let wall_ms = started.elapsed().as_millis() as u64;
     println!("{}", turnlog::ask_json(id.as_str(), model, &result, wall_ms));
     ExitCode::SUCCESS

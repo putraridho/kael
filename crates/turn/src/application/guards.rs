@@ -109,8 +109,8 @@ impl Files {
 /// Whether the `KAEL_LOCAL_ONLY` setting turns local-only mode on. Anything but a plain "off" does:
 /// a value with a slip in it must not send online what the person meant to keep here. A note after it,
 /// as in `0 # at home`, is no part of it.
-fn says_local_only(setting: Option<&str>) -> bool {
-    let setting = setting.map(|value| value.split(" #").next().unwrap_or(value));
+pub(crate) fn says_local_only(setting: Option<&str>) -> bool {
+    let setting = setting.map(kael_shared::domain::switch::without_note);
     setting.is_some_and(|value| !value.trim().is_empty()) && !kael_shared::domain::switch::switched_off(setting)
 }
 

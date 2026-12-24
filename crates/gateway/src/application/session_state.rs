@@ -29,6 +29,8 @@ pub struct SessionState {
     /// The planner model of the current turn when it is orchestrated, else `None`: a
     /// worker may be Opus only when this is Fable.
     pub orch_planner: Option<&'static str>,
+    /// The folder of a request that stayed here: later requests may not name it.
+    pub kept_folder: Option<String>,
 }
 
 pub struct SessionTracking {
@@ -60,6 +62,7 @@ impl Sessions {
             decision: None,
             orch_check: None,
             orch_planner: None,
+            kept_folder: None,
         });
         state.touched = Instant::now();
         state

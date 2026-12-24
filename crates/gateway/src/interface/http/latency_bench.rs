@@ -68,6 +68,7 @@ async fn latency_bench_added_time_on_a_1_5_mb_stream() {
     let (jev_url, _) = fake_server(jev_answers).await;
     let upstream = sse_upstream().await;
     let app = Arc::new(App {
+        kept_here: Box::new(|_| None),
         router: Router::new(TypeSafe::with_url("k", &format!("{jev_url}/v1/systemone")), 1.0),
         http: reqwest::Client::new(),
         upstream: upstream.clone(),

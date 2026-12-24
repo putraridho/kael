@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Json, State};
+use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
 use kael_catalog::domain::model_table::MODEL_TOP;
@@ -14,6 +15,8 @@ use crate::domain::stop_source::StopSource;
 use kael_judgment::domain::orchestration::Orchestration;
 use kael_orchestration::domain::orchestration_gate::{orch_gate, Gate};
 use kael_shared::infrastructure::jsonl_log as log;
+
+use super::kept_here;
 
 #[derive(serde::Deserialize)]
 pub(super) struct OrchCheck {
@@ -27,11 +30,14 @@ pub(super) struct OrchCheck {
 /// `POST /kael/orchestrate`, called by the kael-orchestrate mod as a prompt is
 /// submitted: should this prompt be orchestrated? Never fails the caller: if Jev is
 /// down the answer is no.
-pub(super) async fn orchestrate_check(State(app): State<Arc<App>>, Json(c): Json<OrchCheck>) -> Json<Value> {
+pub(super) async fn orchestrate_check(State(app): State<Arc<App>>, headers: HeaderMap, Json(c): Json<OrchCheck>) -> Json<Value> {
     let words = if is_harness_message(&c.prompt) { None } else { user_words(&c.prompt) };
     let Some(words) = words else {
         return Json(json!({ "trigger": false, "skipped": "not typed" }));
     };
+    if let Some(why) = kept_here::why(&app, &headers, Some(&c.session), None).await {
+        return Json(json!({ "trigger": false, "skipped": why }));
+    }
     let check = app.router.orchestration_p(&words, &c.context);
     let judgment = match tokio::time::timeout(std::time::Duration::from_secs(10), check).await {
         Ok(Ok(j)) => {
@@ -110,12 +116,15 @@ pub(super) struct WorkerCheck {
 /// `POST /kael/worker`, called by the mod as the planner spawns a worker: which model
 /// does this worker's task need? `model` is null (leave the planner's choice) when
 /// Jev is down. Never fails the caller.
-pub(super) async fn worker_check(State(app): State<Arc<App>>, Json(c): Json<WorkerCheck>) -> Json<Value> {
+pub(super) async fn worker_check(State(app): State<Arc<App>>, headers: HeaderMap, Json(c): Json<WorkerCheck>) -> Json<Value> {
     let (planner, prompt_id) = {
         let mut sessions = app.sessions.lock().await;
         let st = sessions.get(&c.session);
         (st.and_then(|s| s.orch_planner), st.and_then(|s| s.prompt_id.clone()))
     };
+    if let Some(why) = kept_here::why(&app, &headers, Some(&c.session), None).await {
+        return Json(json!({ "model": null, "reason": why }));
+    }
     let allow_opus = planner == Some(MODEL_TOP);
     let judged = tokio::time::timeout(std::time::Duration::from_secs(10), app.router.worker_want(&c.prompt, allow_opus)).await.ok().flatten();
     let (model, reason, signals) = match judged {

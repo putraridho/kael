@@ -149,7 +149,13 @@ impl Delegator {
                                     Some(Leg::Restart(_)) => Leg::Restart((!left.is_empty()).then(|| left.join("\n\n"))),
                                     Some(_) => Leg::Ended(result),
                                     None if left.is_empty() => Leg::Ended(result),
-                                    None if result.is_ok() => Leg::Continue(left.join("\n\n")),
+                                    None if result.is_ok() => match self.kept_since(&repo, &brief_prompt, spec) {
+                                        None => Leg::Continue(left.join("\n\n")),
+                                        Some(why) => {
+                                            step(WorkerStep::Note(format!("your message was not sent: {why}")));
+                                            Leg::Ended(result)
+                                        }
+                                    },
                                     None => {
                                         step(WorkerStep::Note("it ended before it could read your message".into()));
                                         Leg::Ended(result)
@@ -189,8 +195,16 @@ impl Delegator {
             if let (Leg::Restart(_) | Leg::Continue(_), Some(pilot)) = (&leg, &self.pilot) {
                 pilot.clear_question(id);
             }
+            let denied = matches!(&leg, Leg::Ended(Err(err)) if err.kind == kael_backend::ErrorKind::ToolDenied && !recovered_denial);
+            if denied || matches!(leg, Leg::Restart(_)) {
+                if let Some(why) = self.kept_since(&repo, &brief_prompt, spec) {
+                    let why = format!("not sent again: {why}");
+                    step(WorkerStep::Note(why.clone()));
+                    break Ran::Turn(Box::new(Err(kael_backend::TurnError::new(kael_backend::ErrorKind::Other, why))));
+                }
+            }
             match leg {
-                Leg::Ended(Err(err)) if err.kind == kael_backend::ErrorKind::ToolDenied && !recovered_denial => {
+                Leg::Ended(_) if denied => {
                     recovered_denial = true;
                     step(WorkerStep::Note("a tool call was denied and the CLI stopped without answering; asking it to finish without that call".into()));
                     let recap = tool_denied_recovery_prompt(&brief_prompt, &lock(&history));
@@ -214,6 +228,13 @@ impl Delegator {
             }
         };
         (ran, tools)
+    }
+
+    /// Why the brief may no longer go to the worker that has it: the person may have kept it here, or
+    /// from its provider, since it was sent.
+    fn kept_since(&self, repo: &Path, brief: &str, spec: &ModelSpec) -> Option<String> {
+        let screen = self.policy.screen(repo, brief, brief);
+        (!screen.permitted.contains(&spec.provider)).then(|| if screen.refusal.is_empty() { format!("{} may not have it", spec.provider) } else { screen.refusal })
     }
 
     /// What the person sent the worker since the last look, acted on: answers handed to the
