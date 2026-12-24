@@ -4,6 +4,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Folders that a repo's settings ask for wait for your yes.** `.claude/settings.local.json`, or `.codex/config.toml` on Codex, could name folders outside the project, and the model could then read and edit them without a question. Now each one waits. Kael says so at the start, `/permissions` lists them, and `/permissions dir <folder>` says yes. A folder that Kael saw waiting goes on waiting, also when the file later looks like yours, such as after `git init` on an unpacked zip.
+  - Folders you added yourself keep working. Kael asks once more where it can't tell that they are yours: in a settings file that is committed or staged, in a repo that another user owns, and outside git in a file that something other than Kael changed last or in any `.codex/config.toml`.
+  - A Codex conversation keeps every folder it once had. When one of them waits, or you took it back, Kael goes on in a new Codex thread, and the model gets a summary of the conversation so far.
+- **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
 - **Add and delete MCP servers from the `/mcp` list.** `a` adds one to Claude and Codex at once and `d` deletes one from both, after it asks. A server is now saved for all your projects; choose "this project" in the form, or `/mcp add --here`, for one that only this project has. Before, `/mcp add` saved it to the project's `.mcp.json`, and only for Claude. `--in codex` adds it to one of them.
 - **What you delete stays out.** `/mcp remove` also takes your yes back, so a server that a pull brings back asks again. `/mcp remove <server> project` takes out only what this project has.
 - **`/mcp add` stops at more examples and never uses a key as a name.** `{API_KEY}` in an address or `/path/to/dir` is taken out with the cursor in its place. It also reads lines copied with their shell prompt, and names a timeout that it can't save.

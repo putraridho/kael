@@ -122,7 +122,7 @@ pub enum Command {
     Rename(Option<String>),
     /// `/workflows` (also `/workers`): what orchestration is doing in this project.
     Workflows,
-    /// `/permissions [allow <rule> | remove <rule> | dir <path>]`.
+    /// `/permissions [allow <rule> | remove <rule or folder> | dir <path>]`.
     Permissions(PermissionsCmd),
     /// `/plan`: the plan beside the chat.
     Plan(PlanCmd),

@@ -24,7 +24,7 @@ pub use approvals::{approve, approve_by, forget, forget_by};
 pub(super) use files::{own_text, settings, settings_text};
 pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
-pub use for_codex::{for_codex, ForCodex};
+pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
 
 /// The file a project server is written in, which decides who reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

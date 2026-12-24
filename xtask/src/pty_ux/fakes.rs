@@ -263,7 +263,7 @@ impl World {
         write_executable(&link, &format!("#!/bin/sh\nsleep {seconds}\nexec '{}' \"$@\"\n", program.display()))
     }
 
-    fn git(&self, args: &[&str]) -> R<()> {
+    pub(crate) fn git(&self, args: &[&str]) -> R<()> {
         let status = Command::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t"])
             .args(args)

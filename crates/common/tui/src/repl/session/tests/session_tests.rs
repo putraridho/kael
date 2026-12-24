@@ -199,7 +199,7 @@ async fn permissions_lists_adds_removes_and_adds_folders() {
     run(&mut r, "/permissions remove Bash(cargo test:*)").await;
     run(&mut r, "/permissions remove Bash(cargo test:*)").await;
     let o = r.out.text();
-    assert!(o.contains("✓ removed Bash(cargo test:*)") && o.contains("is not in the project's rules"), "{o}");
+    assert!(o.contains("✓ removed Bash(cargo test:*)") && o.contains("is not among the project's rules or folders"), "{o}");
     r.out.clear();
 
     run(&mut r, "/permissions allow nonsense(").await;

@@ -59,7 +59,7 @@ impl ClaudeBackend {
             cmd.args(["--resume", id]);
         }
         let project = mcp_project_servers::for_claude(&req.dir, &req.extra_dirs, req.trust_project_settings);
-        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::local_settings_trusted(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
+        let sources = setting_sources(kael_approval::infrastructure::claude_settings_file::claude_may_read_local(&kael_shared::infrastructure::system_host::SystemHost, &req.dir), req.trust_project_settings);
         cmd.args(["--setting-sources", sources, "--permission-mode", req.mode.claude_flag()]);
         let has_mcp = self.mcp_configs(req.mode).next().is_some();
         if let Some(tools) = self.builtin_tools.arg_for(req.mode, self.questions, has_mcp) {

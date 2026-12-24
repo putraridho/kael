@@ -45,6 +45,12 @@ impl Sessions {
         self.ids.insert(p, id);
     }
 
+    /// Go on with `p` in a new conversation of its CLI, which is owed the whole log.
+    pub fn start_anew(&mut self, p: ProviderId) {
+        self.ids.remove(&p);
+        self.seen.remove(&p);
+    }
+
     /// Append a turn. The provider that ran it lived it, so it is marked as having
     /// seen everything up to and including this turn. This relies on the caller
     /// having caught the provider up (see [`Sessions::mark_seen`]) before running it.

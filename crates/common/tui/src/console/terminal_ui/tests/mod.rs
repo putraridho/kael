@@ -109,7 +109,7 @@ fn settle_like_the_engine(c: &mut Console, req: &PermissionRequest, offer: &Offe
         return answer;
     }
     let project = c.lock().cfg.project.clone();
-    let settled = kael_turn::application::ports::settle(&kael_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { host: std::sync::Arc::new(kael_shared::infrastructure::system_host::SystemHost) }, answer, offer, &project);
+    let settled = kael_turn::application::ports::settle(&kael_approval::infrastructure::claude_settings_file::ClaudeSettingsFiles { asked_elsewhere: |_| Vec::new(), host: std::sync::Arc::new(kael_shared::infrastructure::system_host::SystemHost) }, answer, offer, &project);
     c.permission_settled(req, &settled);
     kael_turn::application::ports::settled_decision(&settled)
 }
