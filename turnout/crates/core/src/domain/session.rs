@@ -19,7 +19,8 @@ pub enum Mode {
     Edit,
     /// Plans only, changes nothing.
     Plan,
-    /// Does everything without asking. Shown in amber.
+    /// Does everything without asking, but for files that hold keys or run by themselves (`.ssh`,
+    /// `.envrc`, git hooks). Shown in amber.
     Auto,
 }
 
@@ -75,7 +76,7 @@ impl Mode {
             Mode::Ask => "Asks before every change",
             Mode::Edit => "Edits files, asks before some commands",
             Mode::Plan => "Plans only, changes nothing",
-            Mode::Auto => "Runs everything without asking",
+            Mode::Auto => "Asks only about protected files",
         }
     }
 }

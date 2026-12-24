@@ -13,19 +13,23 @@
 //! handshake is instant. Stdout is the protocol channel: this binary prints nothing else
 //! there. The protocol lives in `src/orchestration/interface/mcp/`.
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
-    let served = kael::orchestration::interface::mcp::compose::run(
-        Box::new(|state, dir| {
-            let mut guards = kael::turn::application::guards::Guards::load(&kael::shared::infrastructure::system_host::SystemHost, std::sync::Arc::new(kael::turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(state), dir);
-            guards.set_fundings(kael::providers::infrastructure::funding_probe::detect(&kael::providers::infrastructure::funding_probe::SystemAccountFacts));
-            std::sync::Arc::new(kael::turn::infrastructure::worker_policy::GuardedWorkers::new(guards).following(state, dir, kael::turn::infrastructure::local_only::why))
-        }),
-        Box::new(|state, conversation| std::sync::Arc::new(kael::turn::infrastructure::plan_steps::PlanSteps::new(state, conversation))),
-    )
-    .await;
-    kael::backend::stops_ended().await;
-    served
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let served = kael::orchestration::interface::mcp::compose::run(
+                Box::new(|state, dir| {
+                    let mut guards = kael::turn::application::guards::Guards::load(&kael::shared::infrastructure::system_host::SystemHost, std::sync::Arc::new(kael::turn::infrastructure::privacy_audit::FilePrivacyAudit), Some(state), dir);
+                    guards.set_fundings(kael::providers::infrastructure::funding_probe::detect(&kael::providers::infrastructure::funding_probe::SystemAccountFacts));
+                    std::sync::Arc::new(kael::turn::infrastructure::worker_policy::GuardedWorkers::new(guards).following(state, dir, kael::turn::infrastructure::local_only::why))
+                }),
+                Box::new(|state, conversation| std::sync::Arc::new(kael::turn::infrastructure::plan_steps::PlanSteps::new(state, conversation))),
+            )
+            .await;
+            kael::backend::stops_ended().await;
+            served
+        })
 }

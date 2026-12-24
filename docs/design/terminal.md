@@ -97,7 +97,7 @@ faint `#7A7468`, empty `#CFC9BC`, rule `#DDD7CB`, alert `#A8331A`, decide `#8A5A
 16-colour terminals: ink = default fg, secondary/faint/empty/rule = dim, alert red, decide yellow, added green,
 keycaps in reverse video.
 
-## Building blocks (`crates/tui/src/render/look.rs`)
+## Building blocks (`crates/common/tui/src/render/look.rs`)
 
 Use these, don't re-implement them:
 

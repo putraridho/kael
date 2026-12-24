@@ -66,18 +66,20 @@ impl Drop for FakeJev {
 }
 
 /// The answers to a Jev request body: a choice for each `choice` question, `noul` for the rest.
-/// What `/project check fix` asks is a debugging job in several parts, anything else an
-/// explanation.
+/// What `/project check fix` asks, and a message with `riskywork` in it, is a debugging job in
+/// several parts, the second a risky one; anything else is an explanation.
 fn jev_answers(request: &serde_json::Value) -> String {
-    let fix = request.to_string().contains("Fix the cause in the code");
-    let task = if fix { "hard_debug" } else { "explain" };
+    let text = request.to_string();
+    let risky = text.contains("riskywork");
+    let team = risky || text.contains("Fix the cause in the code");
+    let task = if team { "hard_debug" } else { "explain" };
     let mut answers = serde_json::Map::new();
     if let Some(questions) = request.get("questions").and_then(|q| q.as_object()) {
         for (key, question) in questions {
             let answer = if question.get("type").and_then(|t| t.as_str()) == Some("choice") {
                 serde_json::json!({"choice": task, "confidence": 0.9, "probabilities": {task: 0.9}})
             } else {
-                serde_json::json!({"noul": if fix && key == "multi_part" { 0.9 } else { 0.1 }})
+                serde_json::json!({"noul": if (team && key == "multi_part") || (risky && key == "risky_change") { 0.9 } else { 0.1 }})
             };
             answers.insert(key.clone(), answer);
         }
@@ -237,6 +239,11 @@ impl World {
         Ok(std::fs::write(join(&self.pids, &format!("go-{piece}")), "")?)
     }
 
+    /// What the workers that grill a piece say, one after the other; later ones accept.
+    pub(crate) fn grills_say(&self, verdicts: &[&str]) -> R<()> {
+        Ok(std::fs::write(join(&self.pids, "verdicts"), verdicts.iter().map(|v| format!("{}\n", v.replace('\n', "\\n"))).collect::<String>())?)
+    }
+
     /// The delegate daemons this world started, from their address files.
     pub(crate) fn daemons(&self) -> Vec<u32> {
         let Ok(files) = std::fs::read_dir(self.jev_state()) else { return Vec::new() };
@@ -377,7 +384,7 @@ pub(crate) fn alive(pid: u32) -> bool {
 
 /// End the process `pid` at once.
 pub(crate) fn kill(pid: u32) {
-    if let Ok(pid) = i32::try_from(pid) {
+    if let Some(pid) = i32::try_from(pid).ok().filter(|&p| p > 0) {
         // SAFETY: a plain signal to one process id.
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }

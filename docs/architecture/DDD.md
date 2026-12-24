@@ -50,8 +50,16 @@ One word, one meaning, everywhere: in type names, file names, log fields and scr
 
 ## 2. Bounded contexts and dependency direction
 
-Every context is a crate: `crates/<context>/`, package `kael-<context>`, library
-`kael_<context>`. The exception is the `cli` context: the root package `kael`, a facade
+Every context is a crate under `crates/<group>/<context>/`, package `kael-<context>`, library
+`kael_<context>`. The four crate groups are codebase-only architecture terms (never exposed in
+user-facing UI or end-user docs) enforced by `tests/architecture.rs`:
+
+- **`crates/quas/` (Quas — router):** `catalog`, `judgment`, `providers`, `routing`
+- **`crates/wex/` (Wex — workers):** `backend`, `orchestration`
+- **`crates/exort/` (Exort — bridges):** `acp`, `embed`, `gateway`
+- **`crates/common/` (shared across the three, plus `turn`):** `approval`, `changes`, `chat`, `checks`, `doctor`, `session`, `shared`, `testkit`, `tui`, `turn`
+
+The exception is the `cli` context: the root package `kael`, a facade
 (`pub use kael_<context> as <context>;`) plus the binaries, which are the composition roots.
 Lower levels are upstream; a crate depends only on crates below it, and
 only on the ones in its row of the table. The table is each crate's `[dependencies]` list, so
@@ -64,7 +72,7 @@ level 2   judgment  backend
 level 3   routing  providers  session
 level 4   orchestration  doctor  chat
 level 5   turn  gateway
-level 6   tui  calibration
+level 6   tui
 level 7   embed (facade)  acp
 level 8   cli (the root package `kael`: facade + binaries)
 
@@ -88,17 +96,16 @@ testkit sits beside shared and is a dev-dependency only.
 | `turn`         | every crate of levels 0-4 except `doctor` and `chat`                                  | The core use case: one turn from prompt to report                        |
 | `gateway`      | `orchestration`, `routing`, `judgment`, `catalog`, `shared`                           | ACL to the Anthropic HTTP API (the Claude Code proxy)                    |
 | `tui`          | most crates of levels 0-5                                                             | The terminal front end; interface only, no `domain/`                     |
-| `calibration`  | `gateway`, `routing`, `judgment`, `catalog`, `shared`                                 | Read-only developer tools that read thresholds off logs                  |
 | `embed`        | `turn`, `providers`, `backend`, `approval`, `routing`, `changes`, `session`, `shared` | Facade for Flashboard: re-exports only                                   |
 | `acp`          | `embed`                                                                               | ACP adapter over the facade                                              |
-| `cli`          | `tui`, `gateway`, `orchestration`, `backend`, `chat`, `calibration`, `acp`, `shared`  | The root package `kael`: facade and the binaries                         |
+| `cli`          | `tui`, `gateway`, `orchestration`, `backend`, `chat`, `acp`, `shared`                 | The root package `kael`: facade and the binaries                         |
 
 A test that needs a downstream context lives in that downstream crate.
 
 ## 3. Layers inside a context
 
 Every context has the same four folders; a folder is absent when it would be empty. Nothing
-is nested deeper than `crates/<context>/src/<layer>/<group>/<file>.rs`. Four crates are not
+is nested deeper than `crates/<group>/<context>/src/<layer>/<group>/<file>.rs`. Four crates are not
 layered: `tui` is one delivery layer, `testkit` is test code, `embed` holds re-exports only,
 `cli` holds the facade and the binaries.
 
@@ -117,11 +124,11 @@ nothing from the other three.
 
 | Layer            | Allowed                                                                       | Forbidden                                                                                          |
 | ---------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `domain`         | `std` minus the exclusions on the right                                         | `std::fs`, `std::process`, `std::env`, `std::net`, `std::io` (except `io::Error` as a field type), `SystemTime::now`, `Instant::now`, `tokio`, `reqwest`, `axum`, `rustyline`, `libc`, `serde`, `serde_json`, `anyhow` |
-| `application`    | same `std` exclusions (`Instant::now` allowed for timeouts), `tokio::sync/time/task/spawn/select!` | `tokio::process/fs/net`, `reqwest`, `axum`, `rustyline`, `libc`, `serde`, `serde_json`, `anyhow`       |
-| `infrastructure` | everything the crate's `Cargo.toml` lists                                       | `anyhow`                                                                                               |
-| `interface`      | `axum` (gateway), `rustyline` (tui), `serde`/`serde_json` for DTOs              | `reqwest`, `libc`, `anyhow`                                                                            |
-| `cli` binaries   | `anyhow` allowed here only                                                      | logic                                                                                                  |
+| `domain`         | `std` minus the exclusions on the right                                         | Enforced by `tests/architecture.rs`: `std::fs`, `std::process`, `std::env`, `std::net`, disk-querying `Path` methods (`.canonicalize()`, `.is_dir()`, `.is_file()`, `.exists()`, `.symlink_metadata()`, `.read_dir()`, `.metadata()`), `serde`, `serde_json`, `tokio`. By convention: `std::io` (except `io::Error` as a field type), `SystemTime::now`, `Instant::now`, `reqwest`, `axum`, `rustyline`, `libc`, `anyhow` |
+| `application`    | same `std` exclusions (`Instant::now` allowed for timeouts), `tokio::sync/time/task/spawn/select!` | By convention: `tokio::process/fs/net`, `reqwest`, `axum`, `rustyline`, `libc`, `serde`, `serde_json`, `anyhow` |
+| `infrastructure` | everything the crate's `Cargo.toml` lists                                       | By convention: `anyhow`                                                                            |
+| `interface`      | `axum` (gateway), `rustyline` (tui), `serde`/`serde_json` for DTOs              | By convention: `reqwest`, `libc`, `anyhow`                                                         |
+| `cli` binaries   | `anyhow` allowed here only                                                      | By convention: business logic                                                                      |
 
 Cross-context rules:
 
@@ -132,10 +139,11 @@ Cross-context rules:
 - **Serde is banned in `domain` on purpose:** a file or log format must not change because a
   domain field was renamed. Formats are DTO structs in `infrastructure` with `From`
   conversions; golden tests pin their bytes.
-- **`unsafe`** is forbidden in every crate root except `shared`; `std::env::` is reachable
-  only from `shared`'s `env.rs`; `Secret::expose` only inside `infrastructure/`.
-- A crate's `lib.rs` holds only `mod` items and an explicit `pub use` list of its surface;
-  items are `pub(crate)` otherwise, and `unreachable_pub` is denied.
+- **Secrets and `std::env`.** Secrets are redacted via `kael_shared::domain::secrets` before
+  logging or leaving the process; `std::env` is forbidden in `domain/` and centralised for
+  runtime config lookups in `kael_shared::infrastructure::env_file`.
+- A crate's `lib.rs` re-exports its public surface (`pub use ...`) while internal items stay
+  `pub(crate)` or private.
 
 ## 4. Automated enforcement
 
@@ -144,12 +152,15 @@ warnings`, the full test suite (including the architecture test), the PTY suite,
 xtask checks. The architecture-specific pieces:
 
 - **`tests/architecture.rs`** (`cargo test --test architecture`): a scanner over the source
-  that checks layer direction inside each crate, domain purity (the table above), the
-  `Cargo.toml` dependency lists against the context map, and the rules of form. It fails
-  naming file, line and rule.
+  that checks context dependency edges (`EDGES`) in Rust source and `crates/*/*/Cargo.toml`,
+  inward layer direction inside each crate (resolving front-door `lib.rs` re-exports),
+  `domain/` purity (`serde`, `serde_json`, `tokio`, `std::{fs, env, process, net}`, and
+  zero-argument disk `Path` methods), and agreement of `[package]` and `[workspace.package]`
+  versions. It fails naming file, line and rule.
 - **`cargo xtask arch-ratchet`**: the architecture baseline (`tests/architecture_baseline/`)
   may only shrink. A violation in the baseline passes; a new one fails; a fixed violation
   must be removed from the baseline in the same commit, so per-check totals can never go up.
-- **`cargo xtask budget`**: size budgets — roughly 400 lines per file, 600 per test-only
-  file, 60 lines per function, 30 lines per binary. No exceptions list: a file that cannot
-  meet the budget is two concepts.
+- **`cargo xtask budget`**: size budgets — 400 production lines per file (excluding
+  `#[cfg(test)]` items, skipping `*_tests.rs` and `tests/` directories) and 60 lines per
+  non-test function. `scripts/check.sh` runs it in report mode across `src` and `crates/*/*/src`;
+  `--fail` or `--max-offenders N` turns it into a hard gate.

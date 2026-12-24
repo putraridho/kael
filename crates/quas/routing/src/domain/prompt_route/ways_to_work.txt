@@ -1,0 +1,795 @@
+-g | grill: no
+-g | Grilling: skip it
+-g | Grill: no, it's a typo
+-g | - task: rename foo to bar\n- grilling: no
+-g | Do:\n- rename foo\nDon't:\n- grill it\n- touch the API
+-g | Avoid: grilling, new deps
+-g | Not needed:\n- grilling\n- docs
+-g | Bump the lockfile. Doesn't need grilling.
+-g | Bump the lockfile. minus the grilling
+-g | grill: nope
+-g | Ticket: ABC-123\nBranch: main\nGrilling: no
+-g | Grill: no thanks
+-g | Write docs/api.md: one section per route, no grilling
+-g | Create the migration -- note: no grilling
+-g | Don't:\n- grill the changes\n- push to main
+-g | Fix the typo -- don't bother grilling
+-g | Typo fix. Doesn't need grilling, just push.
+-g | PS skip the grilling
+g | Grilling: required
+g | Mode: grill\nFix the login bug
+g | Rewrite the token refresh, grilling on
+g | Rules:\n- always grill before merging
+g | Fix the crash, needs grilling
+g | Fix the crash. Grill when finished.
+g | Fix the parser -- grill it
+g | Rules:\n- needs grilling\n- keep the API
+g | Fix the parser. PS: needs grilling
+g | 1. fix the parser\n2. run the tests\n3. needs grilling
+g | Workflow: needs grilling
+g | one rule: needs grilling
+g | Fix the parser; needs grilling
+-s | Swarm: off
+-s | Rename usr to user. Swarm: no
+-s | Don't:\n- swarm\n- add deps
+-s | use swarm: no
+-s | Swarm: never
+-s | Swarm: skip
+-s | Task: rename usr to user\nSwarm: no\nTests: yes
+-s | Don't: swarm this
+-s | Things to avoid:\n- a swarm\n- new deps
+-s | Forbidden:\n1. use a swarm\n2. new deps
+-s | Rename usr to user, doesn't need a swarm
+-s | PS skip the swarm
+s | Mode: Swarm.
+s | Rename usr to user, mode: swarm
+s | PS swarm it
+s | PS swarm this
+s | Fix the parser [use a swarm]
+o | Rewrite the billing module (orchestrate)
+o | Rewrite billing\nOrchestration: on
+o | Fix the parser -- orchestrate this
+-o | Orchestrate: off
+-o | Orchestrate this: no
+-a | Subagents: off
+-a | Don't:\n- spawn subagents\n- touch the API
+-a | Workers: none, do it yourself
+a | Fix the date parser [2 agents]
+a | PS use subagents
+sg | Rename usr to user everywhere [swarm, grill]
+-s-g | swarm: no\ngrill: no\nrename usr to user
+-s-g | Don't:\n- swarm it\n- grill it
+-s-g | No:\n- swarm\n- grilling
+s-g | swarm: rename usr to user everywhere. grill: no
+o-g | Mode: orchestrate, no grilling
+ | Add a caption under the photo: grill it hard
+ | Subtitle: no swarm, no grilling
+ | Empty state: no swarm yet
+ | Menu:\n- Orchestrate\n- Swarm\n- Grill
+ | Add two buttons: Grill it and Ship it
+ | Options in the dropdown:\n- no swarm\n- swarm
+ | Settings labels:\n- Grilling: on/off\n- Swarm: on/off
+ | Add a tip to the footer: grill it before merging
+ | Add this to AGENTS.md:\n- no grilling\n- no swarm
+ | Write this in the README: grill this before merging
+ | Translate to Indonesian: no swarm
+ | Add example prompts:\n- swarm this\n- grill it
+ | These should all count as a request:\n- grill this\n- swarm it
+ | Got: no workers
+ | Swarm: count is wrong in the header
+ | Grill: findings are cut off at 80 chars
+ | Features:\n- swarm\n- grilling\n- orchestration
+ | Write the docs. Outline:\n1. Orchestrate\n2. Swarm\n3. Grill
+ | Remove the labels:\n- swarm\n- grill
+ | Add listing amenities:\n- grill\n- pool\n- no smoking
+ | Usage:\n  swarm this\n  grill this
+ | Add these options to the menu:\n- Swarm this\n- Orchestrate this\n- Cancel
+ | Add a mode picker:\n- solo\n- swarm\n- orchestrate
+ | Write a help page with:\n- use a swarm\n- use 2 agents
+ | Add i18n keys:\n- swarm\n- grill
+ | These two buttons overlap: Swarm this and Grill it
+ | Add a tooltip for the save icon: grill it
+ | Add a subtitle: orchestrate this
+ | Add a tagline: swarm this
+ | Add a line to the footer: swarm this
+ | Change the copy: Grill it
+ | Show a toast: grill it first
+ | Swarm: the count in the header is wrong. Fix it.
+ | Changelog:\n- Swarm: faster start\n- Grill: shows line numbers
+ | Subagents: panel does not scroll
+g | don't ask me questions just grill it
+g | don't stop grilling it
+s | don't touch the api just swarm this
+s | don't worry about the cost use a swarm
+s-g | swarm this, leave the grilling out
+-g | nothing here needs grilling
+-g | typos don't need grilling
+-g | something this small doesn't need grilling
+ | swarm this? no wait, never mind
+ | grill this. nah forget it
+ | grill this. actually, no
+-s-g | Swarm: no\nGrill: no\n\nrename usr to user
+-o | orchestration: none
+-s-g | rename usr to user (swarm: no, grill: no)
+-s-g | rename usr to user\nno: swarm, grilling
+-s-a | Do not use:\n- subagents\n- a swarm
+-g | Rename usr to user.\n\nPlease don't:\n- grill it\n- open a PR
+-g | grill=false
+-s-g | no swarm no grill
+-s | enough with the swarms
+-a | don't hand this off to another agent
+-a | do it yourself, don't delegate
+-g | don't\ngrill this
+-s | fix the login. I don't think we should\nswarm this
+-s-g | DON'T:\n1. swarm it\n2. grill it
+-g | Never:\n- grill it\n- force push
+-s | Don't: swarm
+g | don't grill anything except the auth change
+-g | fix the typo–don't grill it
+-s-g | no swarm,no grilling
+-g | only grill when I ask
+g | don't skip grilling it
+-g | This is throwaway code for a demo. Doesn't need tests, doesn't need grilling.
+-g | make the button blue. nothing to grill
+-s-g | Refactor the billing module.\n\nDon't:\n- change the public API\n- use a swarm\n- grill it
+-g | Refactor the billing module.\n\nSkip:\n- grilling\n- tests
+-s | Refactor the billing module.\n\nmode: solo\nswarm: no
+-s | don't open a PR or swarm it
+-g | no tests, docs or grilling
+-g | skip the tests and the grilling
+-s | don't use a plan or a swarm
+-s | docs don't need a swarm
+-s | three files don't need a swarm
+-s | only 3 files, too small for a swarm
+-s | swarm? no
+-s | swarm? not needed
+-o-s | no swarm, no orchestrate
+-g | leave the grilling out
+-s | leave a swarm out of it
+-s | zero swarm
+-s | swarm? no thanks
+-s | the swarm? not needed
+-s | I'd rather you not swarm this
+-o | I'd prefer you don't orchestrate this
+-s | whatever you do don't use a swarm
+-s | remember not to swarm this
+-o | I don't feel like orchestrating this
+-a | this doesn't warrant subagents
+-a | this doesn't deserve subagents
+-a | this doesn't call for subagents
+-a | this ticket doesn't need subagents
+-a | the change is too small for subagents
+-a | too small for subagents
+-a | way too small for subagents
+-g | it makes no sense to grill this
+-s | a swarm won't be needed
+-o | orchestration won't be necessary
+-o | hold the orchestration
+-o | pass on the orchestration
+-o | ditch the orchestration
+-o | lose the orchestration
+-o | omit the orchestration
+-o | forgo the orchestration
+-a | enough with the subagents
+-g | would you mind skipping the grilling
+-g | mind skipping the grilling?
+-g | keep grilling out of this
+-g | stop, I didn't ask for grilling
+-g | I didn't ask for grilling
+-g | I never asked for grilling
+-g | nobody asked for grilling
+-g | who asked for grilling? stop it
+-g | no tests or grilling
+-o | shouldn't need orchestration
+-o | shouldn't need to orchestrate this
+-a | I doubt this needs subagents
+-a | I doubt we need subagents
+-a | I don't see the point of subagents here
+-g | minus the grilling
+-g | sans grilling
+-g | no tests nor grilling
+-g | don't touch the lockfile or grill this
+-o | don't run the tests or orchestrate this
+-s | only swarm this if I ask
+-o | it's fine to skip the orchestration
+-o | you're allowed to skip the orchestration
+-o | I'm ok with skipping the orchestration
+-o | small one, leave the orchestration out
+-o | no tokens left for orchestration
+-o | I'm against orchestration here
+-o | not a fan of orchestration for this
+-o | I'm not a fan of orchestrating small stuff
+-s | swarm this? nope
+-o | orchestrate this? nah, too small
+g | don't leave the grilling out
+s | no rush just swarm it
+s | no problem just swarm it
+s | no need for docs just swarm it
+s | not urgent just swarm it
+s | skip the docs just swarm it
+s | stop planning just swarm it
+s | don't overthink just swarm it
+s | don't wait just swarm it
+s | I don't care just swarm it
+s | doesn't matter just swarm it
+s | avoid the docs just swarm it
+s | no rush just use a swarm
+s | no problem just use a swarm
+s | no tests just use a swarm
+s | stop asking just use a swarm
+s | don't ask just use a swarm
+s | don't worry just use a swarm
+g | no hurry just grill it
+g | no questions just grill it
+g | no need for tests just grill it
+g | it's not urgent just grill it
+g | skip the tests just grill it
+g | don't plan just grill it
+g | don't overcomplicate it just grill it
+g | don't wait for me just grill it
+g | I don't care how just grill it
+g | doesn't matter which just grill it
+g | do not commit just grill it
+o | no hurry just orchestrate it
+o | no questions just orchestrate it
+o | no need for docs just orchestrate it
+o | not urgent just orchestrate it
+o | skip the docs just orchestrate it
+o | stop planning just orchestrate it
+o | don't ask me just orchestrate it
+o | don't write tests just orchestrate it
+o | don't wait for me just orchestrate it
+o | I don't care how just orchestrate it
+o | doesn't matter which just orchestrate it
+o | do not commit just orchestrate it
+a | no hurry just use 2 agents
+a | no questions just use 2 agents
+a | no need for docs just use 2 agents
+a | not urgent just use 2 agents
+a | skip the docs just use 2 agents
+a | stop planning just use 2 agents
+a | don't ask me just use 2 agents
+a | don't bother with tests just use 2 agents
+a | don't wait just use 2 agents
+a | I don't care just use 2 agents
+a | doesn't matter just use 2 agents
+a | avoid the docs just use 2 agents
+a | no rush use 2 agents
+a | no problem use 2 agents
+a | no tests use 2 agents
+a | it's not urgent use 2 agents
+a | stop asking use 2 agents
+a | don't ask use 2 agents
+a | don't write tests use 2 agents
+a | I don't care use 2 agents
+a | doesn't matter which use 2 agents
+a | do not commit use 2 agents
+ | Add test cases for swarm+grill and orchestrate+grill
+ | Options for the pool: no workers, 2 workers, 4 workers
+ | Test these phrases: no swarm, no grilling, no workers
+ | Three options: always grill, never grill, ask first
+ | Add these icons:\n- swarm\n- grill\n- orchestrate
+s-g | swarm yes, grilling no
+o-s | Port the handlers, orchestrate, no swarm
+o-g | Port the handlers, orchestrate, no grilling
+-s-g | skip swarm and grill
+sg | don't just swarm this, also grill it
+s | 1. fix the login\n2. swarm the lint errors
+-s | without new deps or a swarm
+-s | swarm = no
+-g | leave out the tests and the grilling
+-a | don't push, commit or spawn subagents
+-s-g | without swarm and grill
+-s-g | a swarm or grilling would be overkill here
+-o-s | turn off orchestrate and swarm
+ | grill this or not?
+ | the difference between swarm/grill/orchestrate isn't clear
+ | Add options for no swarm and no grilling
+ | Users type no swarm, no grilling and it still starts one
+ | Handle messages like swarm this, grill it
+ | Examples to add to the docs: swarm this, grill it, no workers
+ | Cases to cover:\n- swarm\n- swarm + grill\n- orchestrate
+ | The restaurant page needs these sections:\n- Starters\n- Grill\n- Desserts
+ | Rename these to match the docs:\n- Swarm\n- Grill\n- Orchestrate
+ | Remove these from the palette:\n- orchestrate
+ | Add these product categories:\n- Patio\n- Grill\n- Garden
+ | translate these strings:\nCancel\nSwarm\nGrill\nSettings
+ | Menu labels:\n- Grill it\n- Skip\n- Never grill
+ | grill: 220 degrees, oven: 180 degrees
+ | use a swarm or orchestration?
+ | swarm this or no?
+s | swarm the lint warnings
+o | Rename usr to user everywhere, orchestrate
+s | swarm the tests, no swarm for the docs
+ | - solo\n- swarm\n- orchestrate\n\nwhich of these should be the default?
+ | Add these icons: \n- swarm (bee)\n- grill (flame)
+-g | just fix it, no tests or grilling
+-s | don't touch other files or use a swarm
+-s-g | no swarm or tests or grilling
+g | grill the payments code, don't bother grilling the docs
+ | Add icons for these:\nsolo\norchestrate
+-s | no tests, docs or swarm
+-s | don't commit or use a swarm
+-s | Fix the login, neither tests nor swarm
+-g | Fix the login, don't write tests or use grilling
+-g | Fix the login, neither tests nor grilling
+-a | no new deps or subagents
+-o-s | Fix the login, turn off orchestrate and swarm
+-o-g | Fix the login, turn off orchestrate and grill
+-s-g | Fix the login, turn off swarm and grill
+-o | skip the orchestration, not the swarm
+og | don't just orchestrate this, also grill it
+-g | turn off the grilling but not the orchestration
+ | Add chips: swarm this, grill it
+ | Examples: grill it, swarm this
+ | Examples: no swarm, swarm this
+ | Examples: no swarm, use 2 agents
+ | Add chips: use 2 agents, swarm this
+ | Test the combinations swarm/grill/orchestrate
+g | Port the handlers to axum, grill
+o-g | Fix all the lint errors, orchestrate, no grilling
+g | Convert the tests to vitest, grill
+s | swarm the type errors, leave the rest
+ | fix the no swarm bug
+ | when I type no swarm it still starts a swarm
+ | explain this commit: 3f2a1bc no swarm for tiny jobs
+ | add these cases to the tests:\n- no swarm\n- no grilling\n- grill this
+ | expected no swarm, got swarm
+ | user: swarm this\nkael: ok\nthe swarm never started
+ | work on this issue\n\n# No swarm is ignored\n\nWhen I type no swarm, Kael starts a swarm anyway.
+ | translate these strings:\nswarm this\ngrill this\nno swarm
+ | the headline should be: Use a swarm
+ | add three buttons: This time, Always, No grilling
+ | shorten this:\n\nUse a swarm for many small files. Don't use a swarm for one file.
+ | rewrite this error: no swarm for this job
+ | here is the prompt we send the planner:\n\nUse a swarm when the parts are alike. Don't grill small jobs.\n\nmake it shorter
+ | add an example: swarm this
+ | here's the log:\n\nno swarm: small job\nerror: no workers\n\ntell me what's wrong
+ | the choices: this time, always, no grilling
+ | values: off, on, swarm, grill
+ | the reviewer wrote: use a swarm here
+ | replace the paragraph with:\n\nUse a swarm for many similar files.
+ | use the text no grilling
+ | Kael ignores my no swarm
+ | Kael took my no swarm for a request
+ | kael starts a swarm if I write no swarm
+ | my no swarm got ignored
+ | support swarm this and grill this
+ | swarm this leaves worktrees behind when I press esc
+ | swarm this takes 20 seconds to start, find out why
+ | swarm this uses opus for every worker, it should use sonnet
+ | the user types don't grill this and gets an error
+ | translate these strings:\n\nSwarm this
+ | proofread this:\n\nSwarm this
+ | reword this:\n\nSwarm this
+ | shorten this copy:\n\nSwarm this
+ | summarize this:\n\nSwarm this
+ | here's the log:\n\nSwarm this
+ | here's the issue:\n\nSwarm this
+ | the readme says:\n\nSwarm this
+ | these phrases aren't recognized:\n\nSwarm this
+ | rename these labels:\n\nGrill it
+ | explain this log:\n\nGrill it
+-s | I said don't start a swarm
+-s | as I said don't use a swarm
+-g | grill: no thanks, just fix the typo
+g | fix the no swarm bug, and grill it
+-sg | Fix the login\nswarm: no\ngrill: yes
+ | start a swarm on the build server
+ | use orchestration rather than choreography
+ | run the app with swarm
+ | use swarm for hosting
+ | we need swarm on all 3 boxes
+ | add a boss fight with a swarm
+ | add a wave with a swarm
+ | move the particles in a swarm
+ | spawn a swarm on the left side
+ | create a swarm for the boss level
+ | use a swarm with 50 particles
+ | run the swarm until it converges
+ | orchestrate the jobs, use airflow
+ | orchestrate it as a dag
+ | orchestrate this with a makefile
+ | use orchestration here, not choreography
+ | implement the order saga with orchestration
+ | I need orchestration here, choreography got messy
+ | toss the peppers in oil and grill them
+ | grill it until golden
+ | seed a sample dish: rub the lamb with spices, then grill it, serve warm
+ | use swarm for the prod server
+ | update the secrets in the swarm
+ | fix the dns in the swarm
+ | orchestrate this with some cron jobs
+ | use orchestration for this, not choreography
+ | add an easter egg with a swarm
+ | fix the ordering bug with a big swarm
+ | fix the wrong count in the swarm
+ | change the colors in the swarm
+ | add a timer to each worker in the swarm
+s | go swarm this
+s | swarm on it
+s | put a swarm on it
+s | unleash the swarm
+s | let the swarm handle it
+s | this needs a swarm
+s | try a swarm
+s | could you swarm the lint errors?
+s | fix all the lint errors, throw a swarm at it
+s | We have ~60 React class components left. Convert them all to function components. Go swarm.
+s | swarm it so I can review it tomorrow
+s | can you clean up the css in the header -- swarm it
+s | update the readme swarm this
+s | update the readme. go swarm
+s | update the readme\n\ngo swarm
+s | update the readme, throw a swarm at it
+s | update the readme -- throw a swarm at it
+s | update the readme use a swarm for this
+g | fix it, then grill it afterwards
+g | grill afterwards
+g | grill before merging
+g | grill it like crazy
+g | must be grilled
+g | fix the flaky test, grill
+g | use grill mode
+g | yep grill it
+g | grill it so I can merge it tomorrow
+g | grill it like you did yesterday
+g | grill it till it passes
+g | have it grilled so I can merge tomorrow
+g | add dark mode to the settings page -- grill it
+g | bump react to 19 and fix what breaks -- grill it at the end
+g | the export button does nothing on safari, find out why and fix it and grill it afterwards
+g | update the readme (grill it afterwards)
+g | update the readme\ngrill when done
+sg | swarm this and grill it afterwards
+o | in orchestrate mode
+o | go orchestrate it
+o | write tests for the billing module orchestrate it
+o | the export button does nothing on safari, find out why and fix it -- orchestrate it
+o | fix the login redirect, use orchestrate mode
+o | update the readme - use orchestrate mode
+a | spawn some agents
+-g | leave grilling out
+-g | fix the login redirect\ngrill: no
+-g | grill it? nah, just docs
+-g | bump react to 19 and fix what breaks -- no need to grill it
+-s | don't put a swarm on it
+-s | swarm: off\nfix the login redirect
+-s | add dark mode to the settings page -- skip the swarm
+ | change the system prompt: use subagents for search
+ | Convert the chatbot into a system with multiple agents
+ | Convert the chatbot to a crew with 3 agents
+ | Implement a customer service bot using multiple agents
+ | Add a chat demo with 2 agents
+ | Add a tutorial using subagents
+a | do the frontend and backend with separate agents
+a | Research the best queue library with 3 agents
+a | Convert all class components to hooks using 4 agents
+a | Fix the failing tests with 3 agents
+a | Migrate the endpoints using multiple agents
+a | Fix the handlers using 3 agents
+a | Port all pages with 3 agents
+a | Rewrite the lint errors with 3 agents
+a | Migrate the handlers using 3 agents
+a | Review the login with 3 agents
+a | Review everything in src/auth with 3 agents
+a | Review all pages using 3 agents
+a | Audit the handlers using 3 agents
+a | Audit all pages with 3 agents
+a | Investigate the handlers with 3 agents
+a | Investigate the billing service with 3 agents
+a | Research the login using 3 agents
+a | Research the lint errors with 3 agents
+a | Write the login using 3 agents
+a | Write the billing service using 3 agents
+a | Explore the handlers with 3 agents
+a | Explore the billing service with 3 agents
+a | Implement the lint errors using 3 agents
+a | Debug the handlers with 3 agents
+a | Debug the billing service with 3 agents
+g-a | one agent, then grill it
+s | swarm this with one agent per file
+s | swarm this with max 6 workers
+s | swarm this with only 3 workers
+-a | don't delegate, just do it
+-a | don't hand this to another agent
+-a | don't spawn workers for this
+-a | dont delegate this
+-a | no need to delegate
+-a | do it alone please
+-a | one agent is fine
+-a | just one agent for this
+-a | only one agent
+-a | use one agent
+-a | use only 1 agent
+-a | use 1 agent
+-a | stick to one agent
+-a | I don't want you to delegate this
+-a | let's not delegate this
+-a | Fix the typo and don't delegate it
+-a | Fix the typo, just one agent
+-a | Fix the typo. Use one agent.
+-a | don't start workers now
+-a | don't start workers this time
+-a | don't use a worker for this
+-a | dont start workers for this
+-a | starting workers for this is a waste of tokens
+-a | actually one agent is enough
+-a | do it with a single agent
+-a | do this as a single agent
+-a | one agent for this
+-a | one agent will do
+-a | use zero agents
+-a | I want a single agent
+-a | let's keep it to one agent
+-a | could you do it alone
+-a | pls just one agent
+-a | Port the queue to redis with just one agent
+-a | my limit is almost reached, one agent only
+-a | Fix the login.\nDon't start workers for this.
+-a | use 3 agents, no, one agent
+-a | don't delegate this, just fix it
+-a | don't start an agent
+-a | don't spawn workers on this
+-a | don't spawn workers and fix the login
+-a | don't spawn a worker, just fix it
+-a | don't launch workers this time
+-a | don't launch an agent, just fix it
+-a | don't spin up any workers for this
+-a | do not start an agent
+-a | don't run an agent
+-a | stop spawning workers on this
+-a | stop spawning workers and fix the login
+-a | stop spawning a worker for this
+-s-a | no swarm, one agent
+-g | Fix typo. No review, no grill.
+-g | Update README.md: fix the install command. No grilling.
+-g | **No grilling**
+-g | Review: no grilling
+-g | Instructions - no grilling
+-g | Requirements: tests pass, skip the grilling, no new deps
+g | Plan: fix the login bug, grill it, merge
+g | Do:\n- grill it when done
+g | Rules:\n- grill this when done\n- keep the API
+-s | Constraints:\n1. keep the public API\n2. no swarm\n3. no new deps
+-s | NB: don't swarm this
+s | Rules:\n- swarm it\n- keep the API
+s | Requirements: tests pass, swarm this, no new deps
+o | Rename the config key. Note: orchestrate this
+o | one rule: use orchestration
+-o | one rule: no orchestration
+-a | Note: don't spawn agents
+-a | PS no extra agents
+a | NB: use 2 agents
+-sg | Rules:\n- no swarm\n- grill it before merging
+ | Add a badge: swarm mode
+ | chore: rename grill to review
+ | docker compose, mode: swarm
+ | Add a rule to AGENTS.md: grill it before merging
+g | don't you think we should grill this?
+-os | I don't want orchestration, I want a swarm
+-sg | skip the swarm but grill it
+-g | please for the love of god no grilling
+ | don't use web workers
+ | don't call it grilled, call it roasted
+ | without the swarm the memory drops to 200mb
+-s | stop swarming
+-a | this doesn't need multiple agents
+-a | I'd rather not use subagents
+-s | jangan swarm
+s | don't forget to use a swarm
+a | use 2 agents but don't let them touch main
+-g | Move the date helpers into utils/date.ts and update imports. Pure move so please don't grill it.
+-g | don't start grilling
+-s | no need for tests or a swarm
+-g | dont bother with the grilling
+-a | I'd skip the subagents for this
+-g | I'd rather not use grilling
+-g | please do not grill this
+-g | remember: no grilling
+-g | this really doesn't need grilling
+-g | grilling isn't worth it here
+-o | orchestration not necessary for this
+-s | there's no need for a swarm
+-g | drop the grilling for this one
+-s | can you stop swarming
+-o | orchestrating off please
+-o | just do it, no orchestration
+-s | you can merge it without a swarm
+-s | I'm good without a swarm
+-o | I told you not to orchestrate this
+-s | no swarm - it's docs only
+-g | no need grilling
+-a | we shouldn't need subagents here
+-g | keep it simple, no grilling
+-o | wait, don't orchestrate this
+-s | changed my mind, don't swarm this
+-o | no orchestration at all
+-o | no orchestration unless I ask for it
+-a | please skip the subagents, I'm in a rush
+-g | this is trivial so don't grill this
+-o | draft pr, don't orchestrate this
+s | no merging without swarming
+g | dont forget to grill this
+g | I don't care about cost, grill this
+g | don't change any behavior, just grill this
+g | skip the docs and grill this
+g | don't do it alone, grill this
+g | grill this, no need to ask
+s | no wait, swarm this
+s | not just this file, swarm this
+ | do we even need grilling?
+ | grilling never finishes, find out why
+s | no shortcuts, just swarm it
+s | doesn't matter which, just swarm it
+s | don't wait, swarm it
+s | don't overthink, just use a swarm
+g | don't overthink it, just grill it
+o | no tests, just orchestrate it
+o | doesn't matter, just orchestrate it
+a | don't plan, just use 2 agents
+ | the enum should be solo/swarm/orchestrate
+ | Rename the commands from swarm and grill to fanout and review
+ | Return "swarm", "grill" or "none"
+ | Explain when to use a swarm, orchestration or grilling
+ | Let the user pick between a swarm and orchestration
+ | Use kubernetes instead of docker swarm
+ | People mix up swarm and orchestrate, make the help clearer
+s | Swarm these:\n- auth\n- billing\n- search
+sg | Rename usr to user, port the handlers, fix the lint errors, swarm and grill please
+-os | rather than orchestrating, swarm this
+og | orchestrate/grill this
+-s-g | I don't want a swarm or grilling
+-s-g-a | Fix the typo, no swarm, grilling or subagents
+-s | no swarm for the docs, no new deps, no force push
+sg | swarm + grill please
+s | swarm this, or if that's too much just do it yourself
+-g | don't commit, don't push, don't grill
+-a | fix it yourself rather than using subagents
+-o-s | do it yourself, no swarm, no orchestration
+ | grill or no grill?
+ | Add a swarm + grill preset
+ | Drop the grill command, keep the swarm command
+o | ok, orchestrate
+sg | swarm + grill, no commits
+o-s | orchestrate this, not swarm
+s-g | swarm this instead of grill
+-sg | not a swarm, use grilling
+ | swarm + grill are too slow
+o | Convert the tests to vitest. orchestrate
+ | Merge swarm and orchestrate into one module
+ | Refactor orchestrate() to return a Result
+ | what did the grilling find?
+ | the panel says "no workers" but there are 3 running
+ | the no swarm phrase isn't recognized
+ | git commit -m "no grilling for small jobs"
+ | >swarm this\nfix
+ | does no grilling sound odd?
+ | change the label from no grilling to skip review
+ | ```\nswarm this\n```\nwhy does this fail
+ | change the hint to 'Type no swarm to turn it off'
+ | e.g. no swarm should win over swarm this
+ | Type 'swarm this'\nEnter\nSleep 2s
+ | option 1 is grill it, option 2 is no grilling
+ | Fix this issue:\n\n# Swarm starts too many workers\n\nI typed "swarm this" and 12 workers started. Expected 4.
+ | go with no grilling for the label
+ | find all uses of no swarm
+ | kael starts a swarm for no swarm please
+ | repro: no swarm -> swarm
+ | test whether no swarm is heard
+ | /swarm this opens a second panel
+ | Kael ignored "without a swarm"
+ | the label ‘with grilling’ is clipped
+ | make sure „don't grill this“ is heard
+ | Kael ignored my “orchestrate this”, fix that
+ | Kael ignored "grill it please"
+ | the text 'no grilling' is clipped
+ | when I type „no swarm“ nothing happens
+ | Kael ignored my grill this, fix that
+ | the docs say swarm this, is that right?
+ | put don't swarm this in the title
+ | rename these labels:\n\nNo swarm for small jobs
+-s | Do this:\n- fix the login\n- no swarm
+-g | Fix the "swarm this" button, no grilling
+g | fix the "no grilling" bug, then grill it
+g | fix #41 (no grilling ignored) and grill it
+-a | I said no workers
+ | create a swarm in terraform
+ | fix the bug in swarm.ts
+ | add a swarm enemy type
+ | build a drone swarm simulator
+ | use hyperswarm for peer discovery
+ | feat(swarm): add leader election
+ | let airflow orchestrate the jobs
+ | use an orchestration saga
+ | orchestrate the animations with framer motion
+ | grill it for 5 minutes on each side
+ | add opening hours for the grill
+ | grill me on my system design
+ | test the grill flow
+ | change the label to Grill this
+ | has it been grilled?
+ | we use swarm, not k8s
+ | put this in the swarm
+ | add a test that uses a swarm
+ | spawn a swarm in level 3
+ | orchestrate the jobs with cron
+ | we have 3 containers, orchestrate them with compose
+ | grill it until cooked through
+ | make swarm work with grill
+ | what would a swarm cost
+s | swarm this please
+s | let a swarm do it
+s | use swarm mode
+s | let's do it with a swarm
+s | ok swarm it
+s | swarm: port all handlers
+s | use a swarm so we're done today
+s | write tests for the billing module - swarm it
+g | grill it when it's done
+g | grill this commit
+g | grill all of it
+g | I'd like it grilled
+g | can you fix this and grill it?
+g | enable grilling
+g | this one's risky, grill it
+g | bump the deps and grill it
+g | I haven't tested it, grill it
+g | and grill it, will you?
+g | grill it, open a PR
+g | make the sidebar collapsible (grill it)
+g | update the readme (with grilling)
+o | let's orchestrate this
+o | yes, orchestrate
+o | make the sidebar collapsible — orchestrate it
+og | orchestrate this, grill it when done
+a | let another agent review it
+a | could you use a few agents for this
+-g | fix the typo *no grilling*
+-g | small one, skip the grill
+-g | nope, no grilling
+-g | update the readme; don't grill it
+-g | fix the login redirect\nwithout grilling
+-s | can you do this without a swarm
+-s | update the readme - don't use a swarm
+-o | turn off orchestration
+-o | update the readme... no need to orchestrate
+ | Don't start more than one worker
+ | register a service worker for offline support
+ | Build a LangGraph workflow with 3 agents
+ | if no agents are online, route to voicemail
+ | Travel agents should get 10% off
+ | how do I use subagents?
+ | Stop agents when the user disconnects
+ | add a setting for the number of agents
+ | replace the workers with agents
+ | Don't start workers on import
+ | use one agent in the demo
+ | have the agent ask before it deletes
+ | use redis to share state between agents
+ | I want multiple agents per team
+ | update the one agent plan price
+ | no agents except for the review
+ | Add a unit test with 2 agents
+a | use sub-agents for the research part
+a | Investigate why the build is slow, use multiple agents
+a | maybe use 2 agents?
+a | use agents if needed
+a | Fix the login using 3 agents
+a | Rewrite the lint errors with subagents
+a | Audit the login with subagents
+a | Research this with 3 agents
+a | Implement the login using 3 agents
+o | orchestrate this across the api and the ui
+-a | do not use other agents
+-a | stop spawning agents for everything
+-a | Fix the typo. Do not spawn subagents.
+-a | no workers this time
+-a | that's overkill, no agents
+-a | actually don't use agents
+-a | please skip the agents
+-a | Explain how auth works, no subagents
+-a | btw no agents
+-a | don't start a subagent
+-a | don't use workers this time
+-sa | use 2 agents but no swarm

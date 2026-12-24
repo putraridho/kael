@@ -22,9 +22,11 @@
 //! JEV_ORCH_LOG (orch.jsonl). JEV_GATEWAY_MAX_INFLIGHT (32),
 //! JEV_GATEWAY_ALLOW_REMOTE (1 to allow non-loopback binding).
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
-    kael::gateway::interface::http::compose::run(Box::new(kael::turn::infrastructure::local_only::why_for_everyone)).await
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(kael::gateway::interface::http::compose::run(Box::new(kael::turn::infrastructure::local_only::why_for_everyone)))
 }

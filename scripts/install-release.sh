@@ -13,7 +13,7 @@
 # ~/.local/bin, no root needed), and `kael update` (or /update inside kael) keeps it current.
 # To build from a clone instead, use scripts/install.sh.
 #
-# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway and kael-claude;
+# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway, kael-claude and kael-grep;
 # each older jev-* name is a link to its program. The package is called kael, and installing it
 # replaces the jev-code package of a release from before the rename. A release from before the rename (1.58 and earlier) has only the jev-* programs and the
 # jev-orchestrate mod: those are installed as that release expects, and `jev-code` runs it.
@@ -23,8 +23,8 @@
 # API key, sessions and audit log are left alone.
 set -eu
 repo="putraridho/kael"
-programs="kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude"
-old_programs="jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude"
+programs="kael kael-ask kael-delegate-mcp kael-chat kael-gateway kael-claude kael-grep"
+old_programs="jev-code jev-ask jev-delegate-mcp jev-chat jev-gateway jev-claude jev-grep"
 mode=install
 portable=no
 dest_given=no
@@ -186,13 +186,17 @@ mkdir -p "$dest"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 if [ -f "$work/$name/kael" ]; then
   for p in $programs; do
-    install -m 755 "$work/$name/$p" "$dest/.$p.new"
-    mv -f "$dest/.$p.new" "$dest/$p"
+    if [ -f "$work/$name/$p" ]; then
+      install -m 755 "$work/$name/$p" "$dest/.$p.new"
+      mv -f "$dest/.$p.new" "$dest/$p"
+    fi
   done
   set -- $programs
   for old in $old_programs; do
-    ln -sfn "$1" "$dest/.$old.new"
-    mv -f "$dest/.$old.new" "$dest/$old"
+    if [ -f "$work/$name/$1" ]; then
+      ln -sfn "$1" "$dest/.$old.new"
+      mv -f "$dest/.$old.new" "$dest/$old"
+    fi
     shift
   done
   mods="$data/kael/mods"
@@ -207,8 +211,10 @@ else
   # jev-claude looks. Programs of a newer install that it does not replace are moved aside, so
   # `kael` does not run something newer than what was just installed.
   for old in $old_programs; do
-    install -m 755 "$work/$name/$old" "$dest/.$old.new"
-    mv -f "$dest/.$old.new" "$dest/$old"
+    if [ -f "$work/$name/$old" ]; then
+      install -m 755 "$work/$name/$old" "$dest/.$old.new"
+      mv -f "$dest/.$old.new" "$dest/$old"
+    fi
   done
   for p in $programs; do
     if [ -e "$dest/$p" ] || [ -L "$dest/$p" ]; then mv -f "$dest/$p" "$dest/.$p.old"; fi

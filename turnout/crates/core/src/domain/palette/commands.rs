@@ -302,7 +302,7 @@ impl Entry {
             Action::Mode(Mode::Ask) => "has the AI ask before every change",
             Action::Mode(Mode::Edit) => "lets the AI change files, and ask before some commands",
             Action::Mode(Mode::Plan) => "has the AI plan only, and change nothing",
-            Action::Mode(Mode::Auto) => "lets the AI run everything without asking",
+            Action::Mode(Mode::Auto) => "lets the AI run everything, and ask only about protected files",
             Action::Modes | Action::Model | Action::Effort => "shows the choices",
             Action::Orchestrate => "changes it from the next turn on",
             Action::Why => "shows it in Details",

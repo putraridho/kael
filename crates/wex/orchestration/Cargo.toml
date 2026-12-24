@@ -1,0 +1,37 @@
+[package]
+name = "kael-orchestration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Test helpers other crates' tests use.
+testing = ["kael-backend/testing", "kael-catalog/testing", "kael-judgment/testing", "kael-providers/testing", "kael-shared/testing"]
+
+[dependencies]
+kael-backend = { path = "../../wex/backend" }
+kael-catalog = { path = "../../quas/catalog" }
+kael-checks = { path = "../../common/checks" }
+kael-judgment = { path = "../../quas/judgment" }
+kael-providers = { path = "../../quas/providers" }
+kael-shared = { path = "../../common/shared" }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+kael-testkit = { path = "../../common/testkit" }
+tokio = { workspace = true, features = ["net"] }
+kael-backend = { path = "../../wex/backend", features = ["testing"] }
+kael-catalog = { path = "../../quas/catalog", features = ["testing"] }
+kael-judgment = { path = "../../quas/judgment", features = ["testing"] }
+kael-providers = { path = "../../quas/providers", features = ["testing"] }
+kael-shared = { path = "../../common/shared", features = ["testing"] }

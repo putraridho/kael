@@ -8,8 +8,9 @@ on:
   push:
     branches: [main, feat/turnout]
   pull_request:
-  # Manual runs (Actions → ci → Run workflow) also lint the macOS and Windows builds and run the
-  # Windows unit tests: use one for a branch that changes code only those platforms compile.
+  # Manual runs (Actions → ci → Run workflow) also cross-lint Apple Silicon, lint Windows
+  # builds, and run the Windows unit tests: use one for a branch that changes code only Windows
+  # compiles.
   workflow_dispatch:
 
 permissions:
@@ -46,7 +47,7 @@ jobs:
       run: ${{ steps.scope.outputs.run }}
       turnout: ${{ steps.scope.outputs.turnout }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - id: scope
@@ -114,7 +115,7 @@ jobs:
       JEV_CHECK_SCOPE: ${{ github.event_name == 'pull_request' && 'ci' || '' }}
       JEV_CHECK_STEPS: engine-${{ matrix.step }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - uses: ./.github/actions/rust
@@ -133,7 +134,7 @@ jobs:
       # The scenarios mostly wait on a terminal, so twice as many as the runner's cores.
       JEV_PTY_JOBS: "8"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - uses: ./.github/actions/rust
@@ -151,7 +152,7 @@ jobs:
     env:
       RUSTFLAGS: "-D warnings"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Linux system libraries
         working-directory: .
         run: |
@@ -173,27 +174,38 @@ jobs:
         run: cargo test --locked -p turnout -p turnout-core
 
   macos:
-    # Manual runs only: a pull request or a push never waits for a macOS or Windows build. The
-    # release builds and lints both and publishes nothing if either fails (release.yml).
+    # Runs on pull requests and pushes that touch code (when scope.outputs.full == '1') and on
+    # manual runs, so macOS-specific bugs (like symlink handling) are caught before merge.
     # Keep the check name while main's ruleset lists it: GitHub counts a skipped job as passed,
     # and a job that is gone would leave every pull request waiting for it.
     name: build and check (macos-latest)
     needs: scope
-    if: github.event_name == 'workflow_dispatch'
+    if: needs.scope.outputs.full == '1' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
+    env:
+      JEV_CHECK_SCOPE: ${{ github.event_name == 'pull_request' && 'ci' || '' }}
+      JEV_CHECK_STEPS: engine-clippy engine-tests
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
           components: clippy
           targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+      - run: scripts/check.sh
+      - name: Check Apple Silicon build
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
 
   windows:
-    # Releases ship 64-bit and 32-bit Windows builds; both must compile cleanly. Manual runs only,
-    # like macos above.
+    # Releases ship 64-bit and 32-bit Windows builds; both must compile cleanly. Manual runs only
+    # (unlike macos above, which also runs on pull requests and pushes touching code).
     name: build and check (windows ${{ matrix.target }})
     needs: scope
     if: github.event_name == 'workflow_dispatch'
@@ -203,13 +215,13 @@ jobs:
       matrix:
         target: [x86_64-pc-windows-msvc, i686-pc-windows-msvc]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
           components: clippy
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
       - run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
@@ -220,7 +232,7 @@ jobs:
     # the engine jobs by name. always(): without it a failure above would skip this job, and
     # GitHub counts a skipped job as passed.
     name: ready to merge
-    needs: [scope, engine, pty, turnout]
+    needs: [scope, engine, pty, turnout, macos]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -244,11 +256,11 @@ jobs:
     runs-on: windows-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The programs set HOME from USERPROFILE at start (`platform::ensure_home`); the tests read
       # HOME directly, so give them the same.
       - run: echo "HOME=$env:USERPROFILE" >> $env:GITHUB_ENV

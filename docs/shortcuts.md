@@ -1,6 +1,6 @@
 # Shortcut reference
 
-`/help` shows the same table; it is generated from one list in `crates/tui/src/command_table.rs`.
+`/help` shows the same table; it is generated from one list in `crates/common/tui/src/command_table.rs`.
 
 | Key                            | What it does                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -25,8 +25,11 @@
 | Ctrl-L                         | Clear the screen                                                                                                                              |
 | Ctrl-O                         | Go to the plan beside the chat: Up/Down choose, `e` edit, `a` add, `d` remove, Space done, `s` skip, `J`/`K` move, Esc back                   |
 | Ctrl-G                         | Start building the plan: leaves plan mode for the mode you were in before                                                                     |
+| Alt-G                          | Auto-build the plan across turns until done (press again to stop)                                                                             |
+| Alt-O                          | Open the first link from the last answer in your browser                                                                                      |
 | Shift-Tab                      | Cycle the mode: ask, edit, plan, auto                                                                                                         |
 | `!command`                     | Run in the shell; the output goes with your next message                                                                                      |
+| Mouse drag / Shift-drag        | Full screen: drag selects and copies text; hold Shift while dragging to bypass Kael's mouse capture and use your terminal's own selection      |
 
 ## Commands added in 1.0.0
 

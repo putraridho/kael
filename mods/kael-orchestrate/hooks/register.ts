@@ -51,10 +51,31 @@ Swarm mode (Kael): the user asked for a swarm, so fan this out as wide as the wo
 3. Review: don't take a worker's report on trust. Read the diffs (\`show_diff\` / \`merge\` / \`discard\` when using \`delegate\`), check any mail noted by \`wait\`, run the tests or the build, send any step that fell short back out as a new worker with what was wrong, and only then report to the user. Look hardest at steps that touch security (auth, permissions, secrets, crypto, untrusted input): read those diffs line by line.
 </kael-orchestrate>`
 
-/// Whether a prompt says "swarm" as a word ("swarm this", "Swarm: add X"). "docker swarm" is the
-/// container tool, not a request.
+const SWARM_REQUEST =
+  /(?<![\w-])swarm\s*:(?!\s*(?:disabled|off|false|no)\b)|\b(?:use|run|do|start|launch|try|enable|spin\s+up|spawn)\s+(?:a\s+|the\s+)?swarm\b|\b(?:with|via|using)\s+(?:a\s+|the\s+)?swarm\b|\bswarm\s+mode\b|\bgo\s+swarm\b|(?:^|\b(?:please|just|now|go|to|and|then|so|should|can\s+you|could\s+you|would\s+you|will\s+you|let['’]?s|help\s+me)\s+)\bswarm\s+(?:this|it|that|these|those|them|all|every\b|(?:our|the|this|these|those)\s+\w+)/gi
+const CLAUSE_NEGATION =
+  /\b(?:no|not|cannot|never|without|skip(?:ping)?|avoid(?:ing)?|instead\s+of|stop|disable(?:d)?|turn\s+off|switch\s+off|[a-z]+n['’]t)\b/i
+const NON_NEGATING = /\b(?:don['’]?t|do\s+not)\s+forget\s+to\b/gi
+const IGNORED_SWARM =
+  /\bdocker\s+swarm\b|\bswarm\s+mode\s*(?::\s*(?:disabled|off|false|no)|(?:is\s+)?(?:disabled|off))\b/gi
+
+/// Whether a prompt explicitly asks for a swarm ("swarm this", "use a swarm", "Swarm: add X"),
+/// ignoring questions ("how do I use a swarm?"), plain/descriptive mentions ("fix the swarm view",
+/// "they swarm the repo", "docker swarm"), and same-clause negations ("no swarm", "don't use a swarm").
 export function wantsSwarm(text: string): boolean {
-  return /(?<!docker\s)\bswarm\b/i.test(text)
+  for (const rawClause of text.split(/(?<=[\n.;!?,])/)) {
+    const trimmed = rawClause.trim()
+    if (!trimmed || trimmed.endsWith('?')) continue
+    const clause = trimmed.replace(NON_NEGATING, ' ').replace(IGNORED_SWARM, ' ').trim()
+    SWARM_REQUEST.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = SWARM_REQUEST.exec(clause)) !== null) {
+      if (!CLAUSE_NEGATION.test(clause.slice(0, match.index))) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 type Mode = 'toggle' | 'on' | 'off' | 'usage'
@@ -94,8 +115,20 @@ async function gatewayUrl($: EngineInterface): Promise<string> {
 /// The folder `kael-claude` started this session in goes along, as the gateway keeps what is written in
 /// a folder with local-only mode on from Jev as well.
 async function gatewayHeaders($: EngineInterface): Promise<Record<string, string>> {
+  const env = typeof process !== 'undefined' ? process.env : undefined
+  const candidates = [
+    await $.env.get('KAEL_GATEWAY_TOKEN'),
+    await $.env.get('JEV_GATEWAY_TOKEN'),
+    env?.KAEL_GATEWAY_TOKEN,
+    env?.JEV_GATEWAY_TOKEN,
+  ]
+  const token = candidates.map(v => v?.trim()).find(v => Boolean(v))
   const folder = await $.env.get('KAEL_FOLDER')
-  return { 'content-type': 'application/json', ...(folder ? { 'x-kael-folder': folder } : {}) }
+  return {
+    'content-type': 'application/json',
+    ...(token ? { 'X-Kael-Gateway-Token': token } : {}),
+    ...(folder ? { 'x-kael-folder': folder } : {}),
+  }
 }
 
 /// Whether the gateway says to orchestrate this prompt. False on any error or timeout.
@@ -148,7 +181,7 @@ async function reportStop($: EngineInterface, source: string | undefined): Promi
   const send = (async () => {
     await $.http.fetch(`${await gatewayUrl($)}/kael/stop`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: await gatewayHeaders($),
       body: JSON.stringify({ session: await $.session.id(), source: source ?? 'user' }),
     })
   })()

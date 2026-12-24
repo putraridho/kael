@@ -55,6 +55,7 @@ fn a_case_runs_in_its_own_masked_environment() {
     let scratch = std::env::temp_dir().join(format!("parity-sandbox-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = scratch.canonicalize().unwrap();
     let bin = scratch.join("bin");
     make_bin(&bin).unwrap();
     let script = r#"echo "at $PWD"; echo err >&2; echo data > "$XDG_STATE_HOME/note.txt"; exit 3"#;
