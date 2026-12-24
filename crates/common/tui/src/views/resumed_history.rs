@@ -54,7 +54,7 @@ fn answer_of(t: &TurnRecord, style: Style, body: usize, width: usize, lk: &Look)
     if t.tools.len() > TOOL_ROWS {
         said.push(lk.faint(&format!("  and {} more tool calls", t.tools.len() - TOOL_ROWS)));
     }
-    let reply = t.moved().unwrap_or(t.reply.trim());
+    let reply = t.moved().or_else(|| t.stopped()).unwrap_or(t.reply.trim());
     if !reply.is_empty() {
         let laid_out = answer_text(reply, style, body);
         let lines = if style.enabled { laid_out.split('\n').map(str::to_string).collect() } else { wrapped(&laid_out, body) };
@@ -62,6 +62,8 @@ fn answer_of(t: &TurnRecord, style: Style, body: usize, width: usize, lk: &Look)
     }
     if t.moved().is_some() {
         said.push(lk.faint("→ you changed a setting, and the answer went on from here"));
+    } else if t.stopped().is_some() {
+        said.push(lk.faint("→ you stopped this answer here; files may be partly changed"));
     } else if !t.ok {
         said.push(lk.alert("✗ did not finish"));
     }
@@ -83,6 +85,17 @@ mod tests {
 
     fn turn(prompt: &str, reply: &str) -> TurnRecord {
         TurnRecord { prompt: prompt.into(), provider: ProviderId::Claude, model: "claude-sonnet-5-5".into(), reply: reply.into(), tools: vec!["Read src/a.rs".into()], ok: true, shown: Default::default() }
+    }
+
+    #[test]
+    fn a_stopped_answer_is_there_as_far_as_it_had_come() {
+        use kael_session::domain::turn_record::INTERRUPTED_NOTE;
+        let stopped = |written: &str| TurnRecord { ok: false, tools: vec![], ..turn("explain it", format!("{written}\n{INTERRUPTED_NOTE}").trim_start()) };
+        let text = |t| strip_ansi(&history_block(&[t], Style::off(), 80));
+        let half = text(stopped("It starts with"));
+        assert!(half.contains("It starts with\n") && half.contains("→ you stopped this answer here"), "{half}");
+        assert!(!half.contains("interrupted by the user") && !half.contains("did not finish"), "{half}");
+        assert!(text(stopped("")).contains("claude-sonnet-5-5\n       → you stopped this answer here"));
     }
 
     #[test]

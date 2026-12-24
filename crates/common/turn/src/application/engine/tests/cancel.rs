@@ -51,7 +51,6 @@ async fn cancelling_a_running_turn_returns_quickly_without_retry_or_an_answer() 
     let text = r.engine.sessions.catch_up(b, "", 10_000).expect("recorded");
     assert!(text.contains("add a retry to the client") && text.contains("FAILED"), "{text}");
     assert!(text.contains("interrupted by the user before it finished; files may be partly changed"), "{text}");
-    assert!(!text.contains("half an answer"));
     let row: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().next().unwrap()).unwrap();
     assert_eq!((row["ok"].clone(), row["error_kind"].clone(), row["cancelled"].clone()), (json!(false), json!("cancelled"), json!(true)));
     let _ = std::fs::remove_file(&log);
@@ -82,6 +81,25 @@ async fn the_provider_that_ran_a_cancelled_turn_is_told_about_it_on_its_next_pro
     assert!(prompt.contains("rename the client") && prompt.contains("interrupted by the user"), "{prompt}");
     assert!(asked(prompt).ends_with("try again"), "{prompt}");
     assert_eq!(r.engine.sessions.missed_turns(Codex), 0, "told once, then current");
+}
+
+#[tokio::test]
+async fn a_stopped_answer_is_kept_and_the_next_model_reads_it() {
+    let mut r = rig(&[Codex]);
+    r.script(Codex, "printf 'TEXT:First I look at the client.\\nTEXT:It needs a ret\\nTOOL:Read a.rs\\n'; sleep 30");
+    let cancel = Cancel::new();
+    r.ui.cancel_on_tool = Some(cancel.clone());
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    let report = r.engine.run_judged_cancellable("explain the client", judged, &mut r.ui, &cancel).await;
+    assert_eq!(report.status, TurnStatus::Cancelled);
+    let saved = r.engine.sessions.log().last().unwrap().clone();
+    assert_eq!(saved.stopped(), Some("First I look at the client.\n\nIt needs a ret"));
+
+    r.ui.cancel_on_tool = None;
+    r.script(Codex, OK);
+    r.turn("go on", want(TaskType::Feature)).await;
+    let prompt = &r.started()[1].prompt;
+    assert!(prompt.contains("It needs a ret\n(interrupted by the user before it finished"), "{prompt}");
 }
 
 #[tokio::test]

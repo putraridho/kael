@@ -220,6 +220,19 @@ impl Inner {
         front.send(FrontMsg::Run(rows));
     }
 
+    /// An answer ends before it is whole (a stop, a move to other settings): print it as far as it
+    /// had come, the last whole piece and the one still being written.
+    pub(super) fn keep_written(&mut self) {
+        self.flush_run();
+        let writing = std::mem::take(&mut self.live_answer);
+        if let (Some(front), false) = (&self.front, writing.is_empty()) {
+            front.send(FrontMsg::AnswerReset);
+        }
+        self.flush_text(false);
+        self.pending_text = Some(writing).filter(|t| !t.trim().is_empty());
+        self.flush_text(false);
+    }
+
     /// Print the held assistant text: as narration (a tool call followed it) or as the answer.
     pub(super) fn flush_text(&mut self, narration: bool) {
         self.discard_preview();

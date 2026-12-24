@@ -128,11 +128,7 @@ impl Ui for Console {
 
     fn moved(&mut self, text: &str) {
         let mut g = self.lock();
-        g.flush_run();
-        if g.pending_text.is_none() && !g.live_answer.trim().is_empty() {
-            g.pending_text = Some(g.live_answer.clone());
-        }
-        g.flush_text(false);
+        g.keep_written();
         g.tools_waiting.clear();
         let line = format!("  {}", g.cfg.err_style.dim(&format!("→ {text}")));
         g.emit_err(&line);
@@ -177,9 +173,9 @@ impl Ui for Console {
         }
     }
 
-    /// The `■ stopped` summary says it; no extra line.
+    /// What was written stays on the screen; the `■ stopped` summary says the rest.
     fn cancelled(&mut self, _text: &str) {
-        self.lock().discard_preview();
+        self.lock().keep_written();
     }
 
     fn elicit(&mut self, req: &backend::ElicitationRequest) -> kael_turn::application::ports::ElicitationReply {

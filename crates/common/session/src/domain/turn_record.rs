@@ -1,5 +1,6 @@
 //! One turn as the hand-off remembers it, and the notes that stand in for turns without an answer.
 
+use super::catch_up::truncate_chars;
 use kael_shared::{Measurement, ProviderId, Usage};
 
 /// One finished (or failed) turn, as the hand-off needs to remember it.
@@ -28,6 +29,29 @@ impl TurnRecord {
     /// in the next record ([`MOVED_NOTE`]); `None` for any other record.
     pub fn moved(&self) -> Option<&str> {
         self.reply.strip_suffix(MOVED_NOTE).filter(|_| !self.ok).map(str::trim)
+    }
+
+    /// What this turn had answered when the person stopped it ([`INTERRUPTED_NOTE`]), empty when
+    /// that was nothing yet; `None` for a turn that wasn't stopped.
+    pub fn stopped(&self) -> Option<&str> {
+        self.reply.strip_suffix(INTERRUPTED_NOTE).filter(|_| !self.ok).map(str::trim)
+    }
+
+    /// The reply cut to `max` characters. One that ends in the note that it was cut short keeps
+    /// that note, and of its text the end: that is where a model goes on.
+    pub fn reply_within(&self, max: usize) -> String {
+        let reply = self.reply.trim();
+        let notes = [(self.stopped(), INTERRUPTED_NOTE), (self.moved(), MOVED_NOTE)];
+        let Some((written, note)) = notes.into_iter().find_map(|(written, note)| Some((written?, note))) else {
+            return truncate_chars(reply, max);
+        };
+        let room = max.saturating_sub(note.chars().count() + 2);
+        let length = written.chars().count();
+        if length + note.chars().count() < max || room == 0 {
+            return truncate_chars(reply, max);
+        }
+        let end: String = written.chars().skip(length - room).collect();
+        format!("…{end}\n{note}")
     }
 
     /// Kael started this turn by itself to collect its workers' results: nobody typed its prompt.
@@ -190,6 +214,37 @@ impl TurnRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cut_short(written: &str, note: &str) -> TurnRecord {
+        let reply = format!("{written}\n{note}").trim_start().to_string();
+        TurnRecord { prompt: "go".into(), provider: ProviderId::Claude, model: "m".into(), reply, tools: vec![], ok: false, shown: TurnShown::default() }
+    }
+
+    #[test]
+    fn a_stopped_turn_knows_what_it_had_answered() {
+        assert_eq!(cut_short("First,\n\nand sec", INTERRUPTED_NOTE).stopped(), Some("First,\n\nand sec"));
+        assert_eq!(cut_short("", INTERRUPTED_NOTE).stopped(), Some(""), "as every one was saved before");
+        assert_eq!(cut_short("half", MOVED_NOTE).stopped(), None);
+        assert_eq!(cut_short("half", "(no answer: limit)").stopped(), None);
+        assert_eq!(TurnRecord { ok: true, ..cut_short("It says", INTERRUPTED_NOTE) }.stopped(), None, "an answer about the note");
+    }
+
+    #[test]
+    fn a_reply_that_was_cut_short_says_so_however_little_fits() {
+        let long = format!("{}the end", "é".repeat(5_000));
+        for note in [INTERRUPTED_NOTE, MOVED_NOTE] {
+            let turn = cut_short(&long, note);
+            for max in [note.chars().count() + 12, 300, 1_500] {
+                let cut = turn.reply_within(max);
+                assert!(cut.starts_with('…') && cut.ends_with(&format!("the end\n{note}")), "{max}: {cut}");
+                assert_eq!(cut.chars().count(), max);
+            }
+            assert_eq!(turn.reply_within(6_000), turn.reply, "whole when it fits");
+            assert!(turn.reply_within(10).chars().count() <= 11 && turn.reply_within(0) == "…");
+        }
+        let answered = TurnRecord { ok: true, reply: long, ..cut_short("", INTERRUPTED_NOTE) };
+        assert_eq!(answered.reply_within(5), "ééééé…", "an answer keeps its start");
+    }
 
     #[test]
     fn a_turn_keeps_its_thinking_results_and_edits_to_show_again() {

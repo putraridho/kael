@@ -76,13 +76,14 @@ impl Sessions {
     /// Append a turn the user cancelled. Like [`Sessions::record_undo`] it marks NOBODY as
     /// caught up, not even `provider`, which ran it: that provider's own CLI session was
     /// killed mid-turn and never recorded it, so its next prompt carries the note too.
-    /// `shown` keeps when it was asked, how long it ran and its steps, to show it again as it was.
-    pub fn record_interrupted(&mut self, prompt: &str, provider: ProviderId, model: &str, tools: Vec<String>, shown: TurnShown) {
+    /// `written` is the answer as far as it had come; `shown` keeps when it was asked, how long it
+    /// ran and its steps, to show it again as it was.
+    pub fn record_interrupted(&mut self, prompt: &str, provider: ProviderId, model: &str, written: &str, tools: Vec<String>, shown: TurnShown) {
         self.log.push(TurnRecord {
             prompt: prompt.to_string(),
             provider,
             model: model.to_string(),
-            reply: INTERRUPTED_NOTE.to_string(),
+            reply: format!("{}\n{INTERRUPTED_NOTE}", written.trim()).trim_start().to_string(),
             tools,
             ok: false,
             shown,
@@ -330,7 +331,7 @@ impl Sessions {
     }
 
     /// The last `max_turns` turns as `user: ...\nassistant: ...` pairs, newest last,
-    /// with replies cut to `reply_chars`. Short context for cheap classifiers that
+    /// with replies cut to `reply_chars`, and one that was stopped still saying so. Short context for cheap classifiers that
     /// must tell what a short follow-up like "do it" refers to.
     pub fn recent_context(&self, max_turns: usize, reply_chars: usize) -> String {
         let start = self.log.len().saturating_sub(max_turns);
@@ -338,7 +339,8 @@ impl Sessions {
             .iter()
             .map(|r| {
                 let asked = if r.is_call_back() { "(workers finished)" } else { r.prompt.as_str() };
-                format!("user: {asked}\nassistant: {}", r.reply.chars().take(reply_chars).collect::<String>())
+                let reply = if r.ok { r.reply.chars().take(reply_chars).collect() } else { r.reply_within(reply_chars) };
+                format!("user: {asked}\nassistant: {reply}")
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -427,6 +429,9 @@ mod tests {
         s.record(rec(ProviderId::Claude, "q3", "a3", &[], true));
         assert_eq!(s.recent_context(2, 4), "user: q2\nassistant: abcd\nuser: q3\nassistant: a3");
         assert_eq!(s.recent_context(10, 100).matches("user: ").count(), 3);
+        s.record_interrupted("q4", ProviderId::Claude, "m", &format!("{}then this", "a".repeat(500)), vec![], Default::default());
+        let stopped = s.recent_context(1, 300);
+        assert!(stopped.contains(&format!("then this\n{INTERRUPTED_NOTE}")) && stopped.chars().count() < 330, "{stopped}");
     }
 
     #[test]

@@ -188,9 +188,14 @@ impl Repl {
         self.log.turns().last().is_some_and(|t| t.status == TurnStatus::Cancelled)
     }
 
-    /// Add a finished turn to the session's log.
+    /// Add a finished turn to the session's log, one that was stopped with the answer as far as it
+    /// had come.
     fn record(&mut self, prompt: &str, report: &TurnReport, elapsed: Duration) {
-        let record = report.log_record(prompt, elapsed.as_millis() as u64, self.now());
+        let mut record = report.log_record(prompt, elapsed.as_millis() as u64, self.now());
+        if report.status == TurnStatus::Cancelled && report.provider.is_some() {
+            let written = self.engine.sessions.log().last().and_then(|saved| saved.stopped());
+            record.answer = written.unwrap_or_default().to_string();
+        }
         self.audit_turn(&record, &report.quality, &report.message, self.engine.last_trial_facts(), report.route.clone());
         self.log.push(record);
     }
