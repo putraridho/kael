@@ -420,6 +420,9 @@ mod tests {
         sessions.record_interrupted("explain it", ProviderId::Claude, "m", "It starts with", vec![], Default::default());
         let turn = saved_turn(sessions.log().last().unwrap());
         assert_eq!((turn.stopped, turn.moved, turn.ok, turn.reply.as_str()), (true, false, false, "It starts with"));
+        let moved = TurnRecord { reply: format!("It starts with\n{}", kael_session::domain::turn_record::MOVED_NOTE), ..sessions.log()[0].clone() };
+        let turn = saved_turn(&moved);
+        assert_eq!((turn.stopped, turn.moved, turn.reply.as_str()), (false, true, "It starts with"));
     }
 
     #[test]

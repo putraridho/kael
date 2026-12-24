@@ -345,6 +345,18 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_answer_is_shown_without_the_note_for_the_models() {
+        let reply = format!("Half of it\n{}", kael_session::domain::turn_record::INTERRUPTED_NOTE);
+        let previews: Previews = Box::new(move |_: &Path| vec![TurnRecord { ok: false, ..turn("go", &reply) }]);
+        let mut v = ResumeView::new(vec![entry("half", 1)], NOW, 10, (HashSet::new(), HashMap::new()), previews);
+        for typed in ["", "half"] {
+            press_all(&mut v, &typed.chars().map(|c| plain(KeyCode::Char(c))).collect::<Vec<_>>());
+            let rows = v.draw(200, 30, &lk()).rows.join("\n");
+            assert!(rows.contains("Half of it") && !rows.contains("interrupted"), "{rows}");
+        }
+    }
+
+    #[test]
     fn a_search_shows_where_the_selected_sessions_conversation_says_it() {
         let typed = |words: &str| {
             let mut v = view();

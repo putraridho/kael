@@ -233,6 +233,7 @@ mod tests {
         assert_eq!(cut_short("First,\n\nand sec", INTERRUPTED_NOTE).stopped(), Some("First,\n\nand sec"));
         assert_eq!(cut_short("", INTERRUPTED_NOTE).stopped(), Some(""), "as every one was saved before");
         assert_eq!(cut_short("half", MOVED_NOTE).stopped(), None);
+        assert_eq!([INTERRUPTED_NOTE, MOVED_NOTE, "(no answer: limit)"].map(|note| cut_short("half", note).written().map(str::to_owned)), [Some("half".into()), Some("half".into()), None]);
         assert_eq!(cut_short("half", "(no answer: limit)").stopped(), None);
         assert_eq!(TurnRecord { ok: true, ..cut_short("It says", INTERRUPTED_NOTE) }.stopped(), None, "an answer about the note");
     }

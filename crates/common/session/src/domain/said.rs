@@ -337,6 +337,14 @@ mod tests {
     }
 
     #[test]
+    fn the_note_for_the_models_is_nothing_that_was_said() {
+        let reply = format!("Half of it\n{}", crate::domain::turn_record::INTERRUPTED_NOTE);
+        let log = [TurnRecord { ok: false, ..turn(1, "go", &reply, &[]) }];
+        assert!(Sought::of("half").said_in(&log).is_some());
+        assert!(Sought::of("interrupted").said_in(&log).is_none());
+    }
+
+    #[test]
     fn the_turn_that_holds_most_of_the_words_is_the_one() {
         let log = [
             turn(10, "Question number 1", "The lexer is slow", &[]),
