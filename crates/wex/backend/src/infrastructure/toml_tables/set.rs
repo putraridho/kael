@@ -68,7 +68,7 @@ impl Edited<'_> {
         match &mut self.table {
             Table::Changed { keys, left } if keys.is_none_or(|keys| keys.contains(&name.as_str())) => match left.remove(name) {
                 Some(new) if toml::Value::try_from(&new).is_ok_and(|new| new == *value) => self.text.push_str(statement),
-                Some(new) => self.text.push_str(&format!("{} = {}{}", key(name), inline(&new), self.line_end)),
+                Some(new) => self.text.push_str(&format!("{} = {}{}", key(name), inline(&new), comment(statement, values).map_or(self.line_end.into(), |comment| format!(" {comment}")))),
                 None => {}
             },
             _ => self.text.push_str(statement),
@@ -98,6 +98,12 @@ impl Edited<'_> {
     }
 }
 
+/// The comment after the value of a statement, with its line's end.
+fn comment<'a>(statement: &'a str, values: &toml::Table) -> Option<&'a str> {
+    let is_whole = |at: &usize| statement[..*at].parse::<toml::Table>().is_ok_and(|before| before == *values);
+    statement.match_indices('#').map(|(at, _)| at).find(is_whole).map(|at| &statement[at..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +127,12 @@ mod tests {
         assert_eq!(remote, "# mine\nmodel = \"m\"\n\n[mcp_servers.x]\n# why\nstartup_timeout_sec = 30\nurl = \"https://x\"\n\n[mcp_servers.x.http_headers]\nK = \"v\"\n\n# the key\n\n[mcp_servers.x.tools.go]\nask = true\n\n# the last\n[mcp_servers.y]\ncommand = \"y\"\n");
         let windows = FILE.replace('\n', "\r\n");
         assert_eq!(to(&windows, json!({"command": "npx", "args": ["srv"], "env": {"A": "1", "C": "3"}})), Ok(changed.replace('\n', "\r\n")));
+    }
+
+    #[test]
+    fn the_comment_after_a_value_stays() {
+        let text = "[mcp_servers.x]\nurl = \"https://a#b\" # prod\nargs = [\n  \"a\", # one\n] # all\ncommand = 'x' # gone\n";
+        assert_eq!(to(text, json!({"url": "https://c", "args": ["b"]})), Ok("[mcp_servers.x]\nurl = \"https://c\" # prod\nargs = [\"b\"] # all\n".into()));
     }
 
     #[test]

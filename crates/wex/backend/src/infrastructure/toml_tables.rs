@@ -1,4 +1,4 @@
-//! Putting a table into a TOML settings file and taking one out, with every other byte of the
+//! Putting a table into a TOML settings file, changing it ([`set`]) and taking one out, with every other byte of the
 //! file left as it is: comments, order and spacing. The change is made in the text and then read
 //! back; where it would change anything else, the file is refused. Must not know what is in it.
 

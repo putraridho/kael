@@ -431,7 +431,9 @@ fn an_mcp_server_goes_to_antigravity_and_grok_too_and_is_edited(w: &World) -> R 
     p.send("/mcp edit docs\r")?;
     p.expect("EDIT DOCS", 10, "the form has what is there")?;
     p.expect("K=••••", 5, "with its key hidden")?;
-    p.send(" --more\r")?;
+    p.send(" --more")?;
+    p.expect("changes antigravity and grok", 5, "it says what Enter does")?;
+    p.send("\r")?;
     p.expect("changed docs", 10, "Enter saves it")?;
     wait_prompt(&mut p, 5, "the prompt after the form")?;
     if !read(&files[0])?.contains("--more") || !read(&files[1])?.contains("--more") {

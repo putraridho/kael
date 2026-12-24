@@ -23,7 +23,7 @@ pub(super) const LIMITS: [&str; 9] = ["disabled", "enabled", "tools", "enabled_t
 /// How long a provider waits for the server: a first start that downloads it can need more.
 const TIMES: [&str; 4] = ["timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec"];
 
-fn matters(key: &str, value: &Value) -> bool {
+pub(in crate::infrastructure) fn matters(key: &str, value: &Value) -> bool {
     let nothing = match value {
         Value::Bool(on) => *on == (key == "enabled"),
         Value::Array(list) => list.iter().all(|tool| tool == "*"),
@@ -114,8 +114,29 @@ fn servers(value: Value) -> Result<Vec<Named>, String> {
     if found.is_empty() { Err("this JSON holds no server".into()) } else { Ok(found) }
 }
 
+/// One entry of a provider's settings, with its texts as they stand there.
+pub(in crate::infrastructure) fn as_it_is(name: &str, entry: Map<String, Value>) -> Result<NewServer, String> {
+    let texts = |value: &Value| -> Vec<String> {
+        match value {
+            Value::Array(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            other => other.as_str().map(str::to_string).into_iter().collect(),
+        }
+    };
+    let words: Vec<String> = ["command", "args", "url", "serverUrl", "httpUrl"].iter().filter_map(|key| entry.get(*key)).flat_map(texts).collect();
+    let values = |key: &str| entry.get(key).and_then(Value::as_object).into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string()))).collect::<Vec<_>>();
+    let (env, headers) = ([values("env"), values("environment")].concat(), [values("headers"), values("http_headers")].concat());
+    let read = server(name, entry)?;
+    let (command, args) = words.split_first().map(|(command, args)| (command.clone(), args.to_vec())).unwrap_or_default();
+    let spec = McpSpec::Stdio { command, args, env };
+    let old = match read.spec {
+        McpSpec::Http { .. } => NewServer { headers, ..McpSpec::Http { url: words.first().cloned().unwrap_or_default() }.into() },
+        McpSpec::Stdio { .. } => spec.into(),
+    };
+    Ok(read.keeping(&old))
+}
+
 /// One entry. A setting that changes what runs, and that Kael cannot save, refuses it.
-pub(in crate::infrastructure) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewServer, String> {
+pub(super) fn server(name: &str, mut entry: Map<String, Value>) -> Result<NewServer, String> {
     let mut take = |keys: &[&str]| keys.iter().find_map(|key| entry.remove(*key));
     let transport = text(name, "type", take(&["type", "transport"]))?.map(|t| t.to_ascii_lowercase().replace(['-', '_'], ""));
     let url = text(name, "url", take(&["url", "serverUrl", "httpUrl"]))?;

@@ -37,7 +37,7 @@ use crate::input::list_cursor::FilteredCursor;
 use crate::render::look::{in_view, Role};
 use crate::render::{display_width, strip_ansi, truncate_to_width, Style};
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_change::{Adding, Entry, Takers};
+use kael_backend::infrastructure::mcp_change::{by_hand, Adding, Entry, Takers};
 use kael_backend::infrastructure::mcp_new_server::{is_url, read};
 use kael_backend::infrastructure::mcp_list::{shown_file, take_in, Answer, Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_server::McpHealth;
@@ -217,7 +217,7 @@ impl McpPicker {
     /// Its card when nothing of it can be changed here.
     fn edit(&mut self, at: usize) {
         let server = &self.list[at];
-        let entries = self.removable(server).map(|held| (held.provider, Entry::read(&self.around.dir, &server.name, held, server.place))).chain(self.stays(server).map(|held| (held.provider, Err("is in a file that Kael can't change".to_string())))).collect::<Vec<_>>();
+        let entries = self.removable(server).map(|held| (held.provider, Entry::read(&self.around.dir, &server.name, held, server.place))).chain(self.stays(server).map(|held| (held.provider, Err(can_t_change(held, &self.around, server.place))))).collect::<Vec<_>>();
         self.screen = Screen::Detail { server: at, action: 0 };
         if self.removable(server).next().is_none() {
             return;
@@ -392,6 +392,14 @@ impl McpPicker {
         };
         lines.into_iter().map(|l| truncate_to_width(&l, width.max(1))).collect()
     }
+}
+
+/// Why Kael can't change the file that `held` is in.
+fn can_t_change(held: &Held, around: &Around, place: Place) -> String {
+    let file = held.file.as_deref().map(|file| shown_file(file, &around.dir, around.home.as_deref())).unwrap_or_default();
+    let shared = place == Place::Project && held.file.as_deref().is_some_and(|file| file.ends_with(held.provider.project_file()));
+    let why = held.file.as_deref().and_then(|whole| Some(by_hand(held.provider, whole, !shared)?.replacen(&whole.display().to_string(), &file, 1)));
+    why.unwrap_or_else(|| format!("{file} is not this project's: change it by hand"))
 }
 
 /// Part of a screen, and how soon it gives way on a short one: 0 never, the highest first.

@@ -34,11 +34,7 @@ file="$CLAUDE_CONFIG_DIR/.claude.json"
 [ -e "$0.liar" ] && exit 0
 [ -e "$0.angry" ] && { echo "not allowed: API_KEY=abc" >&2; exit 1; }
 case "$2 $5$6" in
-  "add-json --scopeuser")
-    text="$(sed '')"
-    [ -e "$0.broken" ] && exit 1
-    case "$text" in *refuse-me*) echo "Invalid: $text" >&2; exit 1 ;; esac
-    printf '{"mcpServers": {"%s": %s}}' "$3" "$text" > "$file" ;;
+  "add-json --scopeuser") printf '{"mcpServers": {"%s": %s}}' "$3" "$(sed '')" > "$file" ;;
   "add-json --scopelocal"|add-json*local) printf '{"projects": {"%s": {"mcpServers": {"%s": %s}}}}' "$PWD" "$3" "$(sed '')" > "$file" ;;
   add\ *) printf '{"mcpServers": {"%s": {"command": "x"}}}' "$5" > "$file" ;;
   remove*) echo '{}' > "$file"; [ -e "$0.late" ] && exit 1 ;;
@@ -157,7 +153,7 @@ fn changes_a_server_in_its_home() {
     let new = server(r#"{"command": "npx", "args": ["new"], "env": {"API_KEY": "d'e", "B": "2"}}"#);
     assert_eq!(to(Place::Everywhere, &new), Provider::ALL.map(Ok));
     assert!(entries(Place::Everywhere).iter().all(|entry| entry.is(&new)));
-    assert!(text(".claude.json").contains(r#""timeout":5"#) && !text("claude.log").contains("d'e"), "{}", text(".claude.json"));
+    assert!(text(".claude.json").contains(r#""timeout": 5"#) && !home.join("claude.log").exists(), "Claude's command has no part in it: {}", text(".claude.json"));
     assert_eq!(text("codex/config.toml"), "[mcp_servers.x]\ncommand = \"npx\"\nargs = [\"new\"]\ntool_timeout_sec = 9 # slow\n\n[mcp_servers.x.env]\nAPI_KEY = \"d'e\"\nB = \"2\"\n");
     assert_eq!(text(".grok/config.toml"), "[mcp_servers.x]\ncommand = \"npx\"\nargs = [\"new\"]\nenabled = false\nenv = { API_KEY = \"d'e\", B = \"2\" }\n");
     assert!(text(".gemini/config/mcp_config.json").find("disabledTools") < text(".gemini/config/mcp_config.json").find("\"command\"") && text(".gemini/config/mcp_config.json").contains("\"y\""));
@@ -168,21 +164,40 @@ fn changes_a_server_in_its_home() {
     assert_eq!(to(Place::Everywhere, &remote), Provider::ALL.map(Ok));
     assert!(!text("codex/config.toml").contains("command") && !text(".gemini/config/mcp_config.json").contains("npx") && text(".grok/config.toml").contains("enabled = false"));
 
-    let before = text(".claude.json");
-    let refused = |entry: &Entry| entry.change(&dir, "x", &server(r#"{"url": "https://refuse-me.example", "headers": {"K": "secret"}}"#), &Stop::default()).unwrap_err();
-    let claudes = entries(Place::Everywhere).remove(0);
-    let failure = refused(&claudes);
-    assert!(!failure.changed && failure.why.contains("It is as it was before") && !failure.why.contains("secret"), "{failure:?}");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&text(".claude.json")).unwrap(), serde_json::from_str::<serde_json::Value>(&before).unwrap());
-    std::fs::write(home.join("claude.broken"), "").unwrap();
-    assert!(!refused(&claudes).changed);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&text(".claude.json")).unwrap(), serde_json::from_str::<serde_json::Value>(&before).unwrap(), "it is put back without claude");
+    write("codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\ncwd = \"/srv\"\ndisabled_tools = [\"rm\"]\nenv = { PW = \"$ECRET9\" }\n");
+    let codexs = |server: &NewServer| {
+        let entry = entries(Place::Everywhere).remove(1);
+        assert_eq!(entry.others, ["cwd", "disabled_tools"]);
+        entry.change(&dir, "x", server, &Stop::default())
+    };
+    codexs(&server(r#"{"command": "npx", "args": ["a"], "env": {"PW": "${ECRET9}"}}"#)).unwrap();
+    assert_eq!(text("codex/config.toml"), "[mcp_servers.x]\ncommand = \"npx\"\ncwd = \"/srv\"\ndisabled_tools = [\"rm\"]\nenv = { PW = \"$ECRET9\" }\nargs = [\"a\"]\n", "what was not changed is left as it was");
+    codexs(&server("https://x.example/mcp")).unwrap();
+    assert_eq!(text("codex/config.toml"), "[mcp_servers.x]\ndisabled_tools = [\"rm\"]\nurl = \"https://x.example/mcp\"\n", "an address has no folder to run in");
+    write("codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\nenv = { A = \"${B}\" }\n");
+    let held = read(&dir, Some(&home), &mcp_project_servers::read(&dir, &[]), false).servers.iter().find_map(|s| s.by(Provider::Codex).cloned()).unwrap();
+    assert!(Entry::read(&dir, "x", &held, Place::Everywhere).unwrap_err().contains("by hand"), "Codex doesn't fill it in");
+    write("codex/config.toml", "");
+
+    let folder = |folder: &str| serde_json::json!({"mcpServers": {"x": {"command": "npx", "args": ["~/a", "$HOME/b", folder]}}});
+    write(".claude.json", &serde_json::json!({"projects": {dir.to_str().unwrap(): folder("root")}}).to_string());
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let below = dir.join("sub");
+    let held = read(&below, Some(&home), &mcp_project_servers::read(&below, &[]), false).servers.iter().find_map(|s| s.by(Provider::Claude).cloned()).unwrap();
+    let entry = Entry::read(&below, "x", &held, Place::Project).unwrap();
+    assert_eq!(entry.server.target(), "npx '~/a' '$HOME/b' root");
+    entry.change(&below, "x", &server(&format!("npx {}/a ${{HOME}}/b new", home.display())), &Stop::default()).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&text(".claude.json")).unwrap();
+    assert_eq!(config, serde_json::json!({"projects": {dir.to_str().unwrap(): folder("new")}}), "it stays where it was, as it was written");
+    write(".claude.json", "{}");
+    write(".gemini/config/mcp_config.json", "{}");
+    write(".grok/config.toml", "");
 
     write("project/.mcp.json", r#"{"mcpServers": {"x": {"timeout": 1, "command": "npx", "env": {"MODE": "fast"}}}}"#);
     write("project/.codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\n");
     let mode = server(r#"{"command": "npx", "args": ["new"], "env": {"MODE": "fast"}}"#);
     let done = to(Place::Project, &mode);
-    assert!(done[0] == Ok(Provider::Claude) && done[1].as_ref().is_err_and(|failure| failure.why.contains("a key can't go there")), "only what was there already stays: {done:?}");
+    assert!(done[0] == Ok(Provider::Claude) && done[1].as_ref().is_err_and(|failure| failure.why.contains("shared in git")), "only what was there already stays: {done:?}");
     let waiting = || mcp_project_servers::read(&dir, &[]).servers.iter().filter(|s| s.approval != mcp_project_servers::Approval::Approved).count();
     assert_eq!(waiting(), 2, "a change is no yes to one that waits");
     mcp_project_servers::approve(&dir, &mcp_project_servers::read(&dir, &[]).servers).unwrap();

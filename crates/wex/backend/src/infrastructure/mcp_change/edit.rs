@@ -1,22 +1,31 @@
-//! Changing a server where it is. Only how it is reached changes: its command or address, and its
-//! environment values or headers. What else its entry holds, like a time limit or the tools that
-//! are off, stays.
+//! Changing a server where it is. Only what the person changed of how it is reached is written: its
+//! command or address, or its environment values or headers. What else its entry holds, like a time
+//! limit or the tools that are off, stays.
+//!
+//! Claude Code's own config is changed here too, because it has no command for it: taking a server
+//! out and adding it again would lose it, and its key, when Kael ends in between. Claude reads the
+//! file again before each change, under the same lock file as Kael's.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use serde_json::{Map, Value};
 
-use super::{claude, entries, files, half, leads_out, reads_a_pipe, refused, remove, run, waits, without_values, Failure, Stop};
+use super::{entries, files, half, leads_out, waits, Failure, Stop};
 use crate::infrastructure::json_file::{self, Json};
 use crate::infrastructure::mcp_list::{Held, Place, Provider};
-use crate::infrastructure::mcp_new_server::{entry_of, NewServer};
-use crate::infrastructure::mcp_project_servers::{self, folder_keys, settings, Approval, ProjectFile};
+use crate::infrastructure::mcp_new_server::{entry_of, matters, NewServer};
+use crate::infrastructure::mcp_project_servers::{self, folder_keys, kaels_own, settings, Approval, ProjectFile};
 use crate::infrastructure::{mcp_provider_cli, toml_tables};
 
-/// What says how a server is reached, in the entries of any provider.
-const REACHED_BY: [&str; 14] = [
-    "type", "transport", "command", "args", "env", "environment", "env_vars", "url", "serverUrl", "httpUrl", "headers", "http_headers", "env_http_headers", "bearer_token_env_var",
-];
+/// What says where a server is, in the entries of any provider.
+const TARGET: [&str; 7] = ["type", "transport", "command", "args", "url", "serverUrl", "httpUrl"];
+
+/// What says which values it gets.
+const VALUES: [&str; 7] = ["env", "environment", "env_vars", "headers", "http_headers", "env_http_headers", "bearer_token_env_var"];
+
+/// What only a command or only an address can have: it goes when one becomes the other.
+const OF_ONE_KIND: [&str; 7] = ["cwd", "headersHelper", "oauth", "oauth_resource", "scopes", "bearer_token_file", "experimental_environment"];
 
 /// The server `name` as `held` has it, to change.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,45 +33,61 @@ pub struct Entry {
     pub held: Held,
     pub place: Place,
     pub server: NewServer,
+    /// What else is set that matters where the server is added too, because it stays behind.
+    pub others: Vec<String>,
+    /// The tables that its entry stands in.
+    pub lists: Vec<String>,
 }
 
 impl Entry {
-    /// `Err`: why Kael can't read it.
+    /// `Err`: why Kael can't change it.
     pub fn read(dir: &Path, name: &str, held: &Held, place: Place) -> Result<Self, String> {
-        let whole = whole(dir, name, held, place)?;
-        let reached = whole.into_iter().filter(|(key, _)| REACHED_BY.contains(&key.as_str())).collect();
+        let (lists, whole) = whole(dir, name, held, place)?;
+        let others = whole.iter().filter(|(key, value)| *key == "cwd" || matters(key, value)).map(|(key, _)| key.clone()).collect();
+        let reached: Map<String, Value> = whole.into_iter().filter(|(key, _)| TARGET.contains(&key.as_str()) || VALUES.contains(&key.as_str())).collect();
+        let is_filled = |key: &str| reached.get(key).and_then(Value::as_object).is_some_and(|values| values.values().any(|value| value.as_str().is_some_and(|value| value.contains("${"))));
+        if held.provider == Provider::Codex && (is_filled("env") || is_filled("http_headers")) {
+            return Err("has a ${…} that it doesn't fill in: change it by hand".into());
+        }
         let mut server = entry_of(name, reached).map_err(|_| "is set up in a way that Kael can't read: change it by hand".to_string())?;
         server.sse &= matches!(held.provider, Provider::Claude | Provider::Grok);
-        Ok(Self { held: held.clone(), place, server })
+        Ok(Self { held: held.clone(), place, server, others, lists })
     }
 
     /// Whether it is reached as `server` is.
     pub fn is(&self, server: &NewServer) -> bool {
+        let new = server.keeping(&self.server);
+        self.is_there(&new) && self.has_the_values(&new)
+    }
+
+    fn is_there(&self, new: &NewServer) -> bool {
+        self.server.target() == new.target() && self.server.sse == new.sse
+    }
+
+    fn has_the_values(&self, new: &NewServer) -> bool {
         let sorted = |server: &NewServer| {
             let mut values = server.values().to_vec();
             values.sort();
             values
         };
-        self.server.target() == server.target() && self.server.sse == server.sse && sorted(&self.server) == sorted(server)
+        sorted(&self.server) == sorted(new)
     }
 
     /// Why its provider can't have `server` in its place; `None` when it can.
     pub fn refused(&self, dir: &Path, name: &str, server: &NewServer) -> Option<String> {
         let file = self.held.file.as_deref()?;
         let shared = self.folder().is_some();
+        if kaels_own(name) {
+            return Some(format!("can't change {name}: Kael gives that name to servers of its own"));
+        }
         if let Some(why) = files::by_hand(self.held.provider, file, !shared) {
             return Some(files::shown(&why, file, dir));
         }
-        if shared && server.adds_a_key(&self.server) {
-            return Some("its file for one project is shared in git, so a key can't go there: write a variable's name, like ${NAME}".into());
+        let new = server.keeping(&self.server);
+        if shared && new.adds_a_key(&self.server) {
+            return Some(super::KEY_IN_GIT.into());
         }
-        match self.held.provider {
-            Provider::Claude => None,
-            Provider::Codex => entries::of_codex(server).err(),
-            Provider::Antigravity => entries::of_antigravity(server).err(),
-            Provider::Grok => entries::of_grok(server).err(),
-        }
-        .or_else(|| refused(dir, name, None, Provider::Claude, self.place))
+        self.entry(&new).err()
     }
 
     /// The folder of the project whose shared file it is in.
@@ -72,16 +97,28 @@ impl Entry {
         file.ancestors().nth(Path::new(project).components().count()).map(Path::to_path_buf)
     }
 
+    /// How its provider writes `new`.
+    fn entry(&self, new: &NewServer) -> Result<Json, String> {
+        let table = |table: Map<String, Value>| serde_json::from_value(Value::Object(table)).map_err(|e| e.to_string());
+        match self.held.provider {
+            Provider::Claude => Ok(new.to_json()),
+            Provider::Codex => table(entries::of_codex(new, Some(&self.server))?),
+            Provider::Antigravity => entries::of_antigravity(new, Some(&self.server)),
+            Provider::Grok => table(entries::of_grok(new, Some(&self.server))?),
+        }
+    }
+
     /// Puts `server` in its place. The file it is in then.
     pub(super) fn change(&self, dir: &Path, name: &str, server: &NewServer, stop: &Stop) -> Result<PathBuf, Failure> {
         let file = self.held.file.clone().ok_or("it is not in a file of yours")?;
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) {
             return Err("you stopped it".into());
         }
         if let Some(why) = self.refused(dir, name, server) {
             return Err(why.into());
         }
-        if !Self::read(dir, name, &self.held, self.place).is_ok_and(|now| now.is(&self.server)) {
+        let now = || Self::read(dir, name, &self.held, self.place);
+        if !now().is_ok_and(|now| now == *self) {
             return Err("it was changed in the meantime: open it again".into());
         }
         let folder = self.folder();
@@ -90,16 +127,8 @@ impl Entry {
         }
         let shared = [ProjectFile::Shared, ProjectFile::Codex].into_iter().find(|shared| shared.name() == self.held.provider.project_file()).zip(folder.as_deref());
         let before = shared.map(|(_, folder)| mcp_project_servers::read(folder, &[]).servers).unwrap_or_default();
-        match self.held.provider {
-            Provider::Claude if folder.is_none() => self.with_claude(dir, name, server, stop)?,
-            Provider::Claude => in_json(&file, false, name, server.to_json())?,
-            Provider::Antigravity => in_json(&file, folder.is_none(), name, entries::of_antigravity(server)?)?,
-            provider => {
-                let entry = if provider == Provider::Codex { entries::of_codex(server)? } else { entries::of_grok(server)? };
-                super::change(&file, folder.is_none(), |text| toml_tables::set(text, "mcp_servers", name, &REACHED_BY, &entry))?;
-            }
-        }
-        if !Self::read(dir, name, &self.held, self.place).is_ok_and(|now| now.is(server)) {
+        self.write(&file, folder.is_none(), name, &server.keeping(&self.server))?;
+        if !now().is_ok_and(|now| now.is(server) && now.others.iter().all(|other| self.others.contains(other))) {
             return Err(half(format!("{} has it in another way than you wrote it: look it over", file.display())));
         }
         let had_a_yes = |(shared, folder): &(ProjectFile, &Path)| before.iter().any(|old| old.name == name && old.file == *shared && old.is_in(folder) && old.approval == Approval::Approved);
@@ -110,74 +139,49 @@ impl Entry {
         Ok(file)
     }
 
-    /// Claude Code has no command that changes a server, so it is taken out and added again; when
-    /// that fails, what was there is put back.
-    fn with_claude(&self, dir: &Path, name: &str, server: &NewServer, stop: &Stop) -> Result<(), Failure> {
-        let old = whole(dir, name, &self.held, self.place)?;
-        let mut new: Map<String, Value> = old.iter().filter(|(key, _)| !REACHED_BY.contains(&key.as_str())).map(|(key, value)| (key.clone(), value.clone())).collect();
-        if let Value::Object(entry) = serde_json::to_value(server.to_json()).map_err(|e| e.to_string())? {
-            new.extend(entry);
+    fn write(&self, file: &Path, own: bool, name: &str, new: &NewServer) -> Result<(), String> {
+        let is_a_url = |server: &NewServer| matches!(server.spec, crate::infrastructure::mcp_project_file::McpSpec::Http { .. });
+        let other_kind = is_a_url(&self.server) != is_a_url(new);
+        let mut keys: Vec<&str> = Vec::new();
+        for (changes, its) in [(!self.is_there(new), &TARGET), (other_kind || !self.has_the_values(new), &VALUES), (other_kind, &OF_ONE_KIND)] {
+            keys.extend(its.iter().filter(|_| changes));
         }
-        let piped = reads_a_pipe(dir, name, stop)?;
-        let scope = if self.place == Place::Project { "local" } else { "user" };
-        let is_there = || whole(dir, name, &self.held, self.place).is_ok();
-        let add = |entry: &Map<String, Value>| {
-            let mut command = claude(dir, name)?;
-            let text = serde_json::to_string(entry).map_err(|e| e.to_string())?;
-            command.args(["mcp", "add-json", name, if piped { "-" } else { &text }, "--scope", scope]);
-            let done = run(command, piped.then(|| text.clone()), &Stop::default());
-            if is_there() { Ok(()) } else { Err(done.err().unwrap_or_else(|| "claude says it is saved, but it is not there".into())) }
-        };
-        remove(dir, name, &self.held, self.place, stop)?;
-        let Err(why) = add(&new) else { return Ok(()) };
-        let why = without_values(why, server);
-        let file = self.held.file.as_deref().ok_or("it is not in a file of yours")?;
-        match add(&old).or_else(|_| self.put_back(dir, file, name, &old)) {
-            Ok(()) => Err(format!("{why}. It is as it was before").into()),
-            Err(_) => Err(half(format!("{why}. It is no longer in {}: add it again", file.display()))),
+        let mut entry = self.entry(new)?;
+        let entry = entry.as_object_mut().ok_or("it has no settings")?;
+        entry.retain(|key, _| keys.contains(&key.as_str()));
+        if file.extension().is_some_and(|ext| ext == "toml") {
+            let entry = entry.iter().map(|(key, value)| Ok((key.clone(), serde_json::to_value(value).map_err(|e| e.to_string())?))).collect::<Result<_, String>>()?;
+            return super::change(file, own, |text| toml_tables::set(text, "mcp_servers", name, &keys, &entry));
         }
-    }
-
-    /// Writes what was there into Claude's own file, when its command does not.
-    fn put_back(&self, dir: &Path, file: &Path, name: &str, old: &Map<String, Value>) -> Result<(), String> {
-        let old: Json = serde_json::from_value(Value::Object(old.clone())).map_err(|e| e.to_string())?;
-        let folder = (self.place == Place::Project).then(|| dir.to_string_lossy().into_owned());
-        json_file::update(file, true, |root| {
-            let mut at = root;
-            for key in folder.iter().flat_map(|folder| ["projects", folder.as_str()]).chain(["mcpServers"]) {
-                at = at.entry(key.to_string()).or_insert_with(Json::object).as_object_mut().ok_or_else(|| format!("{key} is not an object"))?;
+        json_file::update(file, own, |root| {
+            let mut there = root;
+            for key in self.lists.iter().map(String::as_str).chain([name]) {
+                there = there.get_mut(key).and_then(Json::as_object_mut).ok_or_else(|| format!("`{name}` is not in {}", file.display()))?;
             }
-            at.insert(name.into(), old);
+            there.retain(|key, _| !keys.contains(&key.as_str()) || entry.contains_key(key));
+            there.extend(entry.drain(..));
             Ok(())
         })
     }
 }
 
-/// All that the file of `held` has for `name`.
-fn whole(dir: &Path, name: &str, held: &Held, place: Place) -> Result<Map<String, Value>, String> {
+/// All that the file of `held` has for `name`, and the tables that it stands in.
+fn whole(dir: &Path, name: &str, held: &Held, place: Place) -> Result<(Vec<String>, Map<String, Value>), String> {
     let file = held.file.as_deref().ok_or("is not in a file of yours")?;
     let shared = place == Place::Project && file.ends_with(held.provider.project_file());
     let config = settings(file, !shared)?.unwrap_or_default();
-    let list = match held.provider {
-        Provider::Codex | Provider::Grok => &config["mcp_servers"],
-        Provider::Claude if place == Place::Project && !shared => {
-            let projects = config["projects"].as_object();
-            let has_it = |folder: &String| projects.and_then(|projects| projects.get(folder)).map(|project| &project["mcpServers"]).filter(|servers| servers[name].is_object());
-            folder_keys(dir).iter().find_map(has_it).unwrap_or(&Value::Null)
-        }
-        _ => &config["mcpServers"],
+    let at = |lists: Vec<String>| {
+        let list = lists.iter().fold(&config, |at, key| &at[key.as_str()]);
+        list[name].as_object().cloned().map(|entry| (lists, entry))
     };
-    list[name].as_object().cloned().ok_or_else(|| "is not there any more".to_string())
-}
-
-/// Puts what `entry` says in the place of how `name` was reached. The rest stays where it is.
-fn in_json(file: &Path, own: bool, name: &str, mut entry: Json) -> Result<(), String> {
-    json_file::update(file, own, |root| {
-        let there = root.get_mut("mcpServers").and_then(Json::as_object_mut).and_then(|servers| servers.get_mut(name)).and_then(Json::as_object_mut);
-        let there = there.ok_or_else(|| format!("`{name}` is not in {}", file.display()))?;
-        let entry = entry.as_object_mut().ok_or("it has no settings")?;
-        there.retain(|key, _| !REACHED_BY.contains(&key.as_str()) || entry.contains_key(key));
-        there.extend(entry.drain(..));
-        Ok(())
-    })
+    let found = match held.provider {
+        Provider::Codex | Provider::Grok => at(vec!["mcp_servers".into()]),
+        Provider::Claude if place == Place::Project && !shared => {
+            let keys = folder_keys(dir);
+            let folders = config["projects"].as_object().into_iter().flatten().map(|(folder, _)| folder).filter(|folder| keys.contains(folder));
+            folders.map(|folder| vec!["projects".into(), folder.clone(), "mcpServers".into()]).find_map(at)
+        }
+        _ => at(vec!["mcpServers".into()]),
+    };
+    found.ok_or_else(|| "is not there any more".to_string())
 }

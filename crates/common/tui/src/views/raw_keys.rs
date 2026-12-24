@@ -194,12 +194,14 @@ impl Block {
         *self = Self::default();
     }
 
+    /// Its first row by itself, and then the rest: where the whole screen is erased at once, tmux
+    /// and others keep a copy to scroll back to, and a key may stand in it.
     fn erase(&self, out: &mut impl Write) {
         let up = self.above(crate::tty::terminal_guard::width());
         if up > 0 {
             let _ = write!(out, "\x1b[{up}A");
         }
-        let _ = write!(out, "\r\x1b[J");
+        let _ = write!(out, "{}", if self.drawn.is_empty() { "\r\x1b[J" } else { "\r\x1b[K\x1b[B\x1b[J\x1b[A" });
     }
 
     /// The rows above the cursor on a screen this wide: a line that no longer fits since it was

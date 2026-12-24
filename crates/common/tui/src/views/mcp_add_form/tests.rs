@@ -328,8 +328,9 @@ fn the_others_of_a_paste_wait_while_one_is_changed() {
 /// The form for `x`, which each of `has` has.
 fn editing(place: Place, has: &[(Provider, &str)]) -> McpAddForm {
     let entry = |(provider, text): &(Provider, &str)| {
-        let held = Held { provider: *provider, file: Some("/none/config.toml".into()), target: String::new(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
-        (*provider, Ok(Entry { held, place, server: named_in(&format!("x {text}")).unwrap().remove(0).1 }))
+        let file = if place == Place::Project { provider.project_file() } else { "none/config.toml" };
+        let held = Held { provider: *provider, file: Some(std::path::Path::new("/p").join(file)), target: String::new(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
+        (*provider, Ok(Entry { held, place, server: named_in(&format!("x {text}")).unwrap().remove(0).1, others: Vec::new(), lists: Vec::new() }))
     };
     let takers = Takers { dir: "/p".into(), installed: vec![Provider::Claude, Provider::Codex, Provider::Grok], list: Vec::new() };
     McpAddForm::edit(takers, Was { name: "x".into(), place, entries: has.iter().map(entry).collect() }).ok().unwrap()
@@ -341,7 +342,7 @@ fn a_server_is_changed_where_it_is_ticked_and_a_key_shows_once_it_is_typed_in() 
     assert!(shows(&f, "━━ EDIT X ─") && shows(&f, "all my projects") && shows(&f, "› npx srv --api-key ••••") && shows(&f, "KEY=••••"), "{:#?}", rows(&f));
     assert!(shows(&f, "✓ claude   ○ codex   ○ grok") && shows(&f, "codex has it in another way: tick it to make it the same"), "{:#?}", rows(&f));
     assert!(shows(&f, "nothing is changed yet · codex keeps it as it is") && !shows(&f, "SAVE FOR") && !shows(&f, "NAME"), "{:#?}", rows(&f));
-    press(&mut f, &[KeyCode::Tab]);
+    press(&mut f, &[KeyCode::Tab, KeyCode::Home, KeyCode::Right, KeyCode::PageUp, KeyCode::Left, KeyCode::End]);
     assert!(!shows(&f, "abc"), "to go there shows nothing");
     type_in(&mut f, "d");
     assert!(shows(&f, "KEY=abcd") && !shows(&f, "sek") && shows(&f, "changes claude · codex keeps it as it is"), "{:#?}", rows(&f));
@@ -350,6 +351,35 @@ fn a_server_is_changed_where_it_is_ticked_and_a_key_shows_once_it_is_typed_in() 
     let add = press(&mut f, &[KeyCode::Enter]).unwrap();
     assert_eq!((add.name.as_str(), add.providers.as_slice(), add.server.values()), ("x", &[Provider::Claude, Provider::Codex, Provider::Grok][..], &[("KEY".to_string(), "abcd".to_string())][..]));
     assert!(add.of(Provider::Codex).is_some() && add.of(Provider::Grok).is_none());
+}
+
+#[test]
+fn what_was_not_changed_stays_as_it_was() {
+    let odd = r#"{"x": {"url": "https://x.example/sse", "headers": {"X-A": "team: blue  green", "X-B": "\"quoted\"", "Authorization": "Bearer abc"}}}"#;
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "npx srv")]);
+    let first = named_in(odd).unwrap().remove(0).1;
+    if let Some(Was { entries, .. }) = &mut f.was {
+        entries[0].1.as_mut().unwrap().server = first.clone();
+    }
+    f.fill(None, &first);
+    type_in(&mut f, "x");
+    let add = press(&mut f, &[KeyCode::Enter]).unwrap();
+    assert_eq!((add.server.values(), add.server.target().as_str(), add.server.sse), (first.values(), "https://x.example/ssex", false));
+    press(&mut f, &[KeyCode::Tab]);
+    type_in(&mut f, "9");
+    let add = press(&mut f, &[KeyCode::Enter]).unwrap();
+    assert_eq!(add.server.values()[..2], first.values()[..2]);
+    assert_eq!(add.server.values()[2].1, "\"quoted\"9");
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "KEY=abc npx srv")]);
+    f.key(&crate::views::interactive::plain(KeyCode::Home));
+    f.target.set("");
+    type_in(&mut f, "npx new");
+    assert!(shows(&f, "KEY=••••") && shows(&f, "changes claude"), "a key that was there stays: {:#?}", rows(&f));
+    f.target.set("");
+    type_in(&mut f, "https://x.example/mcp");
+    assert!(shows(&f, "changes claude and takes out KEY"), "{:#?}", rows(&f));
+    f.paste("{\"a\": ");
+    assert!(shows(&f, "✗ this JSON has no end") && shows(&f, "https://x.example/mcp"), "{:#?}", rows(&f));
 }
 
 #[test]
@@ -362,7 +392,7 @@ fn what_is_pasted_takes_the_place_of_what_was_there_but_not_its_name() {
     assert!(shows(&f, "That has 2 servers: paste only the one for x"), "{:#?}", rows(&f));
     f.paste(r#"{"mine": {"command": "npx", "args": ["new"], "env": {"K": "secret-value"}}}"#);
     assert!(shows(&f, "━━ EDIT X ─") && shows(&f, "this project") && shows(&f, "› npx new"), "{:#?}", rows(&f));
-    assert!(shows(&f, "claude: its file") || shows(&f, "changes claude"), "{:#?}", rows(&f));
+    assert!(shows(&f, "claude, codex, grok: its file for one project is shared in git"), "{:#?}", rows(&f));
     let mut f = editing(Place::Everywhere, &[(Provider::Codex, "npx srv")]);
     press(&mut f, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Right, KeyCode::Char(' '), KeyCode::Enter]);
     assert!(shows(&f, "tick a provider"), "{:#?}", rows(&f));

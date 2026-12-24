@@ -72,7 +72,7 @@ pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 /// `text` split at its spaces, but for those in quotes. A `\` is only itself, as in a path.
-pub(super) fn quoted_words(text: &str) -> Result<Vec<String>, String> {
+pub fn quoted_words(text: &str) -> Result<Vec<String>, String> {
     let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
     for c in text.chars() {
         match quote {
@@ -95,7 +95,7 @@ pub fn write_env(pairs: &[(String, String)]) -> String {
 }
 
 /// `word` in quotes when [`quoted_words`] would split it.
-pub(super) fn quoted(word: &str) -> String {
+pub fn quoted(word: &str) -> String {
     if !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
         return word.to_string();
     }

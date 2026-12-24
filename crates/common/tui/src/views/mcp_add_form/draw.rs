@@ -4,7 +4,7 @@ use crate::render::{display_width, truncate_to_width, wrap_to_width};
 use crate::views::interactive::Drawn;
 use crate::views::mcp_picker::{in_a_row, in_rows, title};
 use kael_approval::domain::visible_text::visible;
-use kael_backend::infrastructure::mcp_change::{in_words, Entry, Refusal, Refused};
+use kael_backend::infrastructure::mcp_change::{in_words, Refusal, Refused};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::text_without_keys;
 
@@ -17,6 +17,9 @@ struct Row(u8, String, Option<usize>);
 
 /// What the cursor is not in, and the rest of a long text.
 const MORE: u8 = 10;
+
+/// The providers it goes to, when the cursor is not on them.
+const TICKS: u8 = 5;
 
 /// How soon row `at` of a text gives way whose first one does so at `first`.
 fn later(first: u8, at: usize) -> u8 {
@@ -124,12 +127,12 @@ impl McpAddForm {
         let ticked = self.ticked();
         let refused: Refused = choices.into_iter().filter_map(|(provider, why)| Some((provider, why?))).filter(|(_, why)| known || *why == Refusal::NotInstalled).collect();
         let mut reasons = in_words(&refused);
-        if self.unticked.contains(&Provider::Grok) && ticked.contains(&Provider::Claude) {
+        if self.unticked.contains(&Provider::Grok) && ticked.contains(&Provider::Claude) && self.was.as_ref().is_none_or(|was| was.of(Provider::Grok).is_none()) {
             reasons.push("grok also reads what claude has".into());
         }
-        let other = |entry: &(Provider, Result<Entry, String>)| self.unticked.contains(&entry.0) && entry.1.as_ref().is_ok_and(|entry| self.pasted.as_ref().is_some_and(|first| !entry.is(&first.server)));
-        for (provider, _) in self.was.iter().flat_map(|was| &was.entries).filter(|entry| other(entry)) {
-            reasons.push(format!("{} has it in another way: tick it to make it the same", provider.name()));
+        let other: Vec<String> = self.was.iter().flat_map(|was| was.others()).filter(|provider| self.unticked.contains(provider) && !refused.iter().any(|(of, _)| of == provider)).map(|provider| provider.name().to_string()).collect();
+        if !other.is_empty() {
+            reasons.push(format!("{} {} it in another way: tick {} to make it the same", in_a_row(&other), if other.len() > 1 { "have" } else { "has" }, if other.len() > 1 { "them" } else { "it" }));
         }
         for reason in reasons {
             why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)).into_iter().enumerate());
@@ -143,7 +146,7 @@ impl McpAddForm {
             lines.pop();
             lines.extend(if display_width(&both) <= width { vec![both] } else { vec![line, tick.clone()] });
         }
-        rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(line, width), None)));
+        rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { TICKS }, truncate_to_width(line, width), None)));
         rows.extend(why.iter().map(|(at, line)| Row(later(20, *at), format!("  {}", lk.faint(line)), None)));
     }
 
@@ -165,24 +168,28 @@ impl McpAddForm {
 
     /// `changes claude and codex · adds it to grok`
     fn what_changes(&self, was: &Was) -> String {
-        let server = self.server().ok();
-        let names = |providers: Vec<Provider>| in_a_row(&providers.iter().map(|provider| provider.name().to_string()).collect::<Vec<_>>());
-        let has = |provider: &Provider| was.entries.iter().find(|(of, _)| of == provider).and_then(|(_, entry)| entry.as_ref().ok());
-        let (there, new): (Vec<Provider>, Vec<Provider>) = self.ticked().into_iter().partition(|provider| has(provider).is_some());
-        let other: Vec<Provider> = there.into_iter().filter(|provider| !server.as_ref().is_some_and(|server| has(provider).is_some_and(|entry| entry.is(server)))).collect();
+        let names = |providers: &[Provider]| in_a_row(&providers.iter().map(|provider| provider.name().to_string()).collect::<Vec<_>>());
+        let has = |provider: &Provider| was.of(*provider).and_then(|entry| entry.as_ref().ok());
         let stays: Vec<Provider> = was.entries.iter().map(|(provider, _)| *provider).filter(|provider| self.unticked.contains(provider)).collect();
         let mut said = Vec::new();
-        if !other.is_empty() {
-            said.push(format!("changes {}", names(other)));
-        }
-        if !new.is_empty() {
-            said.push(format!("adds it to {}", names(new)));
+        if let Ok(server) = self.server() {
+            let (there, new): (Vec<Provider>, Vec<Provider>) = self.ticked().into_iter().partition(|provider| has(provider).is_some());
+            let other: Vec<Provider> = there.into_iter().filter(|provider| has(provider).is_some_and(|entry| !entry.is(&server))).collect();
+            let old = other.iter().filter_map(has).flat_map(|entry| entry.server.values()).map(|(name, _)| visible(name)).collect::<std::collections::BTreeSet<_>>();
+            let gone: Vec<String> = old.into_iter().filter(|name| !server.values().iter().any(|(kept, _)| visible(kept) == *name)).collect();
+            if !other.is_empty() {
+                said.push(format!("changes {}{}", names(&other), if gone.is_empty() { String::new() } else { format!(" and takes out {}", in_a_row(&gone)) }));
+            }
+            if !new.is_empty() {
+                let left: Vec<String> = was.entries.iter().find_map(|(_, entry)| entry.as_ref().ok()).map(|first| first.others.clone()).unwrap_or_default();
+                said.push(format!("adds it to {}{}", names(&new), if left.is_empty() { String::new() } else { format!(" without its {}", in_a_row(&left)) }));
+            }
         }
         if said.is_empty() {
             said.push("nothing is changed yet".into());
         }
         if !stays.is_empty() {
-            said.push(format!("{} {} it as it is", names(stays.clone()), if stays.len() > 1 { "keep" } else { "keeps" }));
+            said.push(format!("{} {} it as it is", names(&stays), if stays.len() > 1 { "keep" } else { "keeps" }));
         }
         said.join(" · ")
     }

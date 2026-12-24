@@ -29,11 +29,17 @@ fn texts(server: &NewServer) -> Vec<(String, &str)> {
     server.values().iter().map(|(name, value)| (name.clone(), value.as_str())).chain(words(server)).collect()
 }
 
+/// Those of `server` that `old` has not: what is there already is the person's own way.
+fn new_texts<'a>(server: &'a NewServer, old: Option<&NewServer>) -> Vec<(String, &'a str)> {
+    let there: Vec<(String, &str)> = old.map(texts).unwrap_or_default();
+    texts(server).into_iter().filter(|text| !there.iter().any(|old| old.1 == text.1)).collect()
+}
+
 /// The entry Grok reads for `server`. It fills `${NAME}` in, wherever it stands, and also `$NAME`
 /// and `$$`, which the others leave as they are.
-pub(super) fn of_grok(server: &NewServer) -> Result<Map<String, Value>, String> {
+pub(super) fn of_grok(server: &NewServer, old: Option<&NewServer>) -> Result<Map<String, Value>, String> {
     let is_filled = |text: &str| text.contains("$$") || text.split('$').skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));
-    if let Some((name, _)) = texts(server).iter().find(|(_, text)| is_filled(text)) {
+    if let Some((name, _)) = new_texts(server, old).iter().find(|(_, text)| is_filled(text)) {
         return Err(format!("would change the $ in {name}, which it reads as a variable: write ${{NAME}} if it is one"));
     }
     let values: Map<String, Value> = server.values().iter().map(|(name, value)| (name.clone(), value.as_str().into())).collect();
@@ -61,8 +67,8 @@ pub(super) fn of_grok(server: &NewServer) -> Result<Map<String, Value>, String> 
 }
 
 /// The entry Antigravity reads for `server`. Its docs name no way to fill a `${NAME}` in.
-pub(super) fn of_antigravity(server: &NewServer) -> Result<Json, String> {
-    if let Some((name, _)) = texts(server).iter().find(|(_, text)| text.contains("${")) {
+pub(super) fn of_antigravity(server: &NewServer, old: Option<&NewServer>) -> Result<Json, String> {
+    if let Some((name, _)) = new_texts(server, old).iter().find(|(_, text)| text.contains("${")) {
         return Err(not_filled(name));
     }
     if server.sse && matches!(server.spec, McpSpec::Http { .. }) {
@@ -82,7 +88,7 @@ fn not_filled(what: &str) -> String {
 
 /// The entry Codex reads for `server`. It fills no `${NAME}` in, but takes a variable by its name
 /// for a whole environment value or header, and for a bearer token.
-pub(super) fn of_codex(server: &NewServer) -> Result<Map<String, Value>, String> {
+pub(super) fn of_codex(server: &NewServer, old: Option<&NewServer>) -> Result<Map<String, Value>, String> {
     let mut entry = Map::new();
     let mut set = |key: &str, value: Value| {
         if !(value.as_object().is_some_and(Map::is_empty) || value.as_array().is_some_and(Vec::is_empty)) {
@@ -124,7 +130,8 @@ pub(super) fn of_codex(server: &NewServer) -> Result<Map<String, Value>, String>
     if let Some((name, _)) = plain.iter().find(|(_, value)| value.as_str().is_some_and(|value| value.contains("${"))) {
         return Err(not_filled(name));
     }
-    match words(server).iter().find(|(_, word)| word.contains("${")) {
+    let there: Vec<(String, &str)> = old.map(words).unwrap_or_default();
+    match words(server).iter().find(|(_, word)| word.contains("${") && !there.iter().any(|old| old.1 == *word)) {
         Some((name, _)) => Err(not_filled(name)),
         None => Ok(entry),
     }
@@ -147,7 +154,7 @@ mod tests {
 
     #[test]
     fn grok_and_antigravity_get_an_entry_they_can_read() {
-        let of = |text: &str| (Value::from(of_grok(&server(text)).unwrap()), of_antigravity(&server(text)).map(|entry| serde_json::to_value(entry).unwrap()));
+        let of = |text: &str| (Value::from(of_grok(&server(text), None).unwrap()), of_antigravity(&server(text), None).map(|entry| serde_json::to_value(entry).unwrap()));
         let local = json!({"command": "npx", "args": ["srv"], "env": {"K": "v"}});
         assert_eq!(of("x K=v npx srv"), (local.clone(), Ok(local)));
         let remote = r#"{"x": {"url": "https://x.example/mcp", "headers": {"A": "b"}}}"#;
@@ -159,22 +166,22 @@ mod tests {
         assert!(antigravity.unwrap_err().contains("${…} in K"));
         assert!(of("x npx srv '${DIR}/a'").1.unwrap_err().contains("${DIR}/a"));
         for text in ["x 'K=pa$$w' npx srv", "x K=a$HOME npx srv", "x npx srv '$_x'", "x K=a$$$ npx srv"] {
-            assert!(of_grok(&server(text)).unwrap_err().contains("would change the $"), "{text}");
+            assert!(of_grok(&server(text), None).unwrap_err().contains("would change the $"), "{text}");
         }
         let keyed = server(r#"{"x": {"command": "npx", "args": ["srv", "--api-key", "pa$$w${ord"]}}"#);
-        for why in [of_grok(&keyed).unwrap_err(), of_antigravity(&keyed).unwrap_err(), of_codex(&keyed).unwrap_err()] {
+        for why in [of_grok(&keyed, None).unwrap_err(), of_antigravity(&keyed, None).unwrap_err(), of_codex(&keyed, None).unwrap_err()] {
             assert!(why.contains("in the value of --api-key") && !why.contains("pa$"), "{why}");
         }
-        assert!(of_grok(&server("x npx srv --header Authorization: Bearer pa$$w")).unwrap_err().contains("in what stands after Bearer"));
+        assert!(of_grok(&server("x npx srv --header Authorization: Bearer pa$$w"), None).unwrap_err().contains("in what stands after Bearer"));
         for text in ["x K=pa$ npx srv", "x K=5$-$9 npx srv", "x K=${A:-b}$ npx srv"] {
-            assert!(of_grok(&server(text)).is_ok(), "{text}");
+            assert!(of_grok(&server(text), None).is_ok(), "{text}");
         }
     }
 
     #[test]
     fn codex_gets_an_entry_it_can_read() {
         let server = |text: &str| server(&format!("x {text}"));
-        let entry = |text: &str| of_codex(&server(text)).map(Value::from);
+        let entry = |text: &str| of_codex(&server(text), None).map(Value::from);
         assert_eq!(entry("npx -y srv"), Ok(json!({"command": "npx", "args": ["-y", "srv"]})));
         assert_eq!(entry(r#"{"command": "npx", "env": {"A": "1", "KEY": "${KEY}"}}"#), Ok(json!({"command": "npx", "env": {"A": "1"}, "env_vars": ["KEY"]})));
         let headers = r#"{"url": "https://x.example/mcp", "headers": {"Authorization": "Bearer ${TOKEN}", "X-Team": "a", "X-Key": "${KEY}"}}"#;

@@ -38,7 +38,7 @@ pub(super) fn from_home(word: String) -> String {
 }
 
 /// Whether the address is of the older kind of server, by its last part.
-pub(super) fn speaks_sse(url: &str) -> bool {
+pub fn speaks_sse(url: &str) -> bool {
     url.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/').ends_with("/sse")
 }
 

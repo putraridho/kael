@@ -10,10 +10,10 @@ mod pasted;
 mod secrets;
 
 pub(super) use config::strict as without_comments;
-pub(super) use config::server as entry_of;
+pub(super) use config::{as_it_is as entry_of, matters};
 pub use masked::{text_without_keys, without_keys};
 pub(super) use name::suggested as suggested_name;
-pub use pasted::{is_url, named_in, read, typed, Named};
+pub use pasted::{is_url, named_in, read, speaks_sse, typed, Named};
 
 use super::json_file::Json;
 use super::mcp_list::Place;
@@ -62,6 +62,28 @@ impl NewServer {
     /// shared in git. One that only looks like a key is kept private too, and says so.
     pub fn private(&self) -> bool {
         self.values().iter().any(|(_, value)| !secrets::is_a_reference(value)) || secrets::in_target(&self.spec)
+    }
+
+    /// The same server, with every word and value that `old` has too as it is there: reading what a
+    /// person types fills in their home folder and writes a variable as `${NAME}`.
+    pub(super) fn keeping(&self, old: &Self) -> Self {
+        let words = |spec: &McpSpec| match spec {
+            McpSpec::Http { url } => vec![url.clone()],
+            McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).cloned().collect(),
+        };
+        let mut new = self.clone();
+        let mut old_words: Vec<&String> = Vec::new();
+        let of_old = words(&old.spec);
+        old_words.extend(&of_old);
+        match &mut new.spec {
+            McpSpec::Http { url } => as_before(url, &old_words),
+            McpSpec::Stdio { command, args, env } => {
+                std::iter::once(command).chain(args).for_each(|word| as_before(word, &old_words));
+                env.iter_mut().for_each(|value| value_as_before(value, old));
+            }
+        }
+        new.headers.iter_mut().for_each(|value| value_as_before(value, old));
+        new
     }
 
     /// Whether it has something that looks like a key and that `old` has not.
@@ -128,6 +150,19 @@ impl NewServer {
         }
         json
     }
+}
+
+/// `word` as it stands among `old`, when it is only read in another way.
+fn as_before(word: &mut String, old: &[&String]) {
+    let read = |word: &str| pasted::from_home(pasted::for_claude(word));
+    if let Some(old) = old.iter().find(|old| read(old) == *word).filter(|_| !old.contains(&&*word)) {
+        *word = old.to_string();
+    }
+}
+
+fn value_as_before((name, value): &mut (String, String), old: &NewServer) {
+    let of_it: Vec<&String> = old.values().iter().filter(|(of, _)| of == name).map(|(_, value)| value).collect();
+    as_before(value, &of_it);
 }
 
 #[cfg(test)]

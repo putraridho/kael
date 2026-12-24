@@ -146,7 +146,7 @@ impl Servers for McpHost {
             Change::Add(add) => add,
         };
         let (mut to, mut changed, mut not) = (Vec::new(), Vec::new(), Vec::new());
-        let mut failed: Vec<(Vec<String>, Failure)> = Vec::new();
+        let mut failed: Vec<(&str, Vec<String>, Failure)> = Vec::new();
         for (provider, result) in add.run(&self.dir, stop) {
             match result {
                 Ok(file) => {
@@ -160,21 +160,21 @@ impl Servers for McpHost {
                         not.push(Said { done: false, text: format!("{} is in {whose}: its key must not be committed", self.shown(&file)) });
                     }
                 }
-                Err(failure) => match failed.iter_mut().find(|(_, same)| *same == failure) {
-                    Some((providers, _)) => providers.push(provider.name().into()),
-                    None => failed.push((vec![provider.name().into()], failure)),
-                },
+                Err(failure) => {
+                    let what = if add.of(provider).is_some() { "changed in" } else { "added to" };
+                    match failed.iter_mut().find(|(did, _, same)| *did == what && *same == failure) {
+                        Some((_, providers, _)) => providers.push(provider.name().into()),
+                        None => failed.push((what, vec![provider.name().into()], failure)),
+                    }
+                }
             }
         }
-        let what = if add.was.is_empty() { "added to" } else { "changed in" };
-        not.extend(failed.into_iter().map(|(providers, failure)| self.not_done(what, &in_a_row(&providers), failure)));
+        not.extend(failed.into_iter().map(|(what, providers, failure)| self.not_done(what, &in_a_row(&providers), failure)));
         let shared = add.place == Place::Project && !add.server.private();
         let trust = if shared && add.providers.contains(&Provider::Grok) && to.iter().any(|to| to.starts_with("grok")) { ". Grok starts it only in a folder that you trust in Grok" } else { "" };
         let place = if shared { "this project, shared in git" } else { in_place(add.place) };
         let change = (!changed.is_empty()).then(|| {
-            let signs_in = add.of(Provider::Claude).is_some_and(|was| was.held.remote && !shared) && changed.iter().any(|there| there.starts_with("claude"));
-            let again = if signs_in { ". Claude may ask you to sign in to it again" } else { "" };
-            Said { done: true, text: format!("changed {} for {} · {} · in {}{again}", visible(&add.name), in_place(add.place), add.server.spec.about(), in_a_row(&changed)) }
+            Said { done: true, text: format!("changed {} for {} · {} · in {}", visible(&add.name), in_place(add.place), add.server.spec.about(), in_a_row(&changed)) }
         });
         let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}{trust}", add.name, add.server.spec.about(), in_a_row(&to)) });
         change.into_iter().chain(done).chain(not).collect()
