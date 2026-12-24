@@ -5,7 +5,7 @@ use super::*;
 use crate::domain::track_record::{TrackRecord, TrackRecords};
 
 const SONNET: &str = "claude-sonnet-5-5";
-const OPUS: &str = "claude-opus-5-5";
+const OPUS: &str = "claude-opus-5-6";
 const BIG_CACHE: u64 = 150_000;
 
 /// A session on Sonnet whose cache holds `tokens`.
@@ -135,11 +135,11 @@ fn a_model_that_has_earned_the_work_keeps_it_and_starts_on_it() {
     let debug = sig(TaskType::HardDebug);
     let kept = hard(&f, &mut on(SONNET), &debug);
     assert_eq!((kept.spec.id, kept.adjustment, kept.dropped_tier), (SONNET, Adjustment::None, false), "{}", kept.reason);
-    assert!(kept.reason.contains("as well as claude-opus-5-5 so far (9/10 accepted against 9/10)"), "{}", kept.reason);
+    assert!(kept.reason.contains("as well as claude-opus-5-6 so far (9/10 accepted against 9/10)"), "{}", kept.reason);
     let first = f.run(&mut RoutingState::default(), Some(&debug), NEW_TASK_WORDS).unwrap();
     assert_eq!(first.spec.id, SONNET, "{}", first.reason);
     assert!(first.reason.contains("first turn") && first.reason.contains("as well as"), "{}", first.reason);
-    assert_eq!(hard(&f, &mut on(SONNET), &sig(TaskType::Review)).spec.id, OPUS, "earned for one kind of work only");
+    assert_eq!(hard(&f, &mut on(SONNET), &sig(TaskType::Review)).spec.tier, catalog::Tier::Top, "earned for one kind of work only");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn work_is_not_earned_on_a_thin_or_worse_record_or_against_evidence() {
     f.setback = Some(Setback::FailedCheck);
     assert_eq!(hard(&f, &mut on(SONNET), &debug).spec.id, OPUS, "a failed check outranks the record");
     f.setback = None;
-    f.overrides = Overrides::from_raw(vec![("hard_debug".into(), catalog::RawChain::of(&["claude:claude-opus-5-5"]))]);
+    f.overrides = Overrides::from_raw(vec![("hard_debug".into(), catalog::RawChain::of(&["claude:claude-opus-5-6"]))]);
     assert_eq!(hard(&f, &mut on(SONNET), &debug).spec.id, OPUS, "the user's own chain is not second-guessed");
 }
 
