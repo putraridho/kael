@@ -97,7 +97,7 @@ impl Rules {
     pub fn parse(text: &str) -> (Self, Vec<RuleError>) {
         let mut rules = Vec::new();
         let mut errors = Vec::new();
-        for (i, raw) in text.lines().enumerate() {
+        for (i, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             let line = strip_comment(raw).trim();
             if line.is_empty() {
                 continue;

@@ -537,6 +537,7 @@ impl Workspace {
         Some(
             div()
                 .id("preview")
+                .track_focus(&self.preview_whole)
                 .absolute()
                 .inset_0()
                 .flex()

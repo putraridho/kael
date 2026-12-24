@@ -50,6 +50,10 @@ impl HistoryPort for Saved {
         ]
     }
 
+    fn deleted(&self, _: &str) -> bool {
+        false
+    }
+
     fn mark(
         &self,
         _: &[String],

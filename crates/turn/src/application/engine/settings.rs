@@ -25,6 +25,10 @@ pub struct Settings {
     picks: u32,
     pub effort: EffortSetting,
     pub mode: Mode,
+    /// The chat is saved in that mode already, or another program picked it: not for the turn to save.
+    mode_saved: bool,
+    /// The mode the chat is saved in, as far as this engine knows.
+    saved_mode: Option<Mode>,
     /// How often `/model asks clear` was used: a message sets asks too, on the engine alone.
     asks_dropped: u32,
     lifted: Vec<String>,
@@ -55,6 +59,19 @@ pub(super) struct Feed {
     pub(super) taken: Settings,
 }
 
+impl Settings {
+    /// What may leave this computer.
+    pub(super) fn privacy(&self) -> &Policy {
+        &self.privacy
+    }
+
+    /// Go on in `mode`; `saved` when the chat needn't be saved in it any more.
+    pub fn put_mode(&mut self, mode: Mode, saved: bool) {
+        self.mode = mode;
+        self.mode_saved = saved;
+    }
+}
+
 impl Engine {
     /// The settings as they are now.
     pub fn settings(&self) -> Settings {
@@ -63,6 +80,8 @@ impl Engine {
             picks: self.picks,
             effort: self.effort,
             mode: self.persons_mode(),
+            mode_saved: self.mode_saved,
+            saved_mode: self.saved_mode,
             asks_dropped: self.asks_dropped,
             lifted: self.lifted.clone(),
             enabled: self.enabled,
@@ -119,6 +138,13 @@ impl Engine {
         self.mode_changed();
     }
 
+    /// `mode` was picked for this conversation in another program that has it open, which saved it
+    /// there: it counts here as a pick does, and is not saved again, or that would undo a later one.
+    pub fn take_over_mode(&mut self, mode: Mode) {
+        self.mode_saved = true;
+        self.pick_mode(mode);
+    }
+
     /// Hear of new settings from `news` while the next turn runs; `None` hears of none.
     pub fn follow_settings(&mut self, news: Option<tokio::sync::watch::Receiver<Settings>>) {
         self.feed = news.map(|news| {
@@ -135,10 +161,16 @@ impl Engine {
         for from in std::iter::once(before).chain(&taken) {
             if after.mode != from.mode {
                 self.mode = after.mode;
+                self.mode_saved = after.mode_saved;
                 self.mode_changed();
             }
             self.take_other_settings(from, after.clone());
         }
+    }
+
+    /// Take up what the person set since the turn was asked for, before it begins.
+    pub fn hear_settings(&mut self) {
+        self.take_news();
     }
 
     /// The running turn takes up what is new. `true` when the person picked a model, or one they
@@ -158,6 +190,7 @@ impl Engine {
             self.asked.forget_session();
         }
         if after.mode != before.mode {
+            self.mode_saved = after.mode_saved;
             self.pick_mode(after.mode);
         }
         if let Some(feed) = self.feed.as_mut() {
@@ -167,7 +200,12 @@ impl Engine {
         picked || self.effective_pin().0 != was
     }
 
+    /// The rest of them. The mode a copy saved, or heard from another program, is no news to this
+    /// engine either.
     fn take_other_settings(&mut self, before: &Settings, after: Settings) {
+        if after.saved_mode != before.saved_mode {
+            self.saved_mode = after.saved_mode;
+        }
         if after.pin != before.pin {
             self.set_pin(after.pin);
         }

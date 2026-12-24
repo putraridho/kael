@@ -38,7 +38,7 @@ pub use kael_turn::infrastructure::desktop_engine::{
 };
 pub use kael_turn::infrastructure::chat_fork::{fork_chat, ForkEnd};
 pub use kael_turn::infrastructure::desktop_history::{
-    archived_page, chat_page, delete_chats, follow_session, leave_chat_in, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
+    archived_page, chat_left_in, chat_page, delete_chats, follow_session, leave_chat_in, mark_chat, mark_chats, name_session, newest_turns, rename_chat, saved_chat,
     said_in, saved_conversation, saved_turns, saved_turns_from, search_page, ChatPage, NewestTurns, OlderTurns, Reach, Said,
     SavedChat, SavedConversation, SavedTurn, Sought,
 };
@@ -80,6 +80,15 @@ pub mod prefs {
     pub use kael_turn::domain::verify_mode::VerifyMode;
 }
 
+/// Call these three first thing in `main`, in this order and before any thread starts, as kael
+/// does: a setting then counts under either of its names, and whether it is in the environment, in
+/// `config.env` or in a profile. Without them a person's local-only mode goes unheard.
+pub mod start {
+    pub use kael_approval::infrastructure::layered_settings::{apply_files, Applied};
+    pub use kael_shared::infrastructure::env_file::apply_kael_names;
+    pub use kael_shared::infrastructure::platform::ensure_home;
+}
+
 /// How much a project's shared file lets anyone do in it unasked.
 pub mod limit {
     pub use kael_approval::domain::profile::Profile;
@@ -96,7 +105,7 @@ pub mod review {
 /// and the turn running in it, with the step it is on.
 pub mod live {
     pub use kael_turn::infrastructure::inflight::{
-        begin_in, doing, end, marker_alive, others as others_running, process_alive, routed, running_elsewhere, Marker, RunningTurn, DESKTOP, TERMINAL,
+        begin_in, doing, end, marker_alive, others as others_running, process_alive, routed, running_elsewhere, written_by_live, Marker, RunningTurn, DESKTOP, TERMINAL,
     };
     pub use kael_turn::infrastructure::presence::{announce, leave, open_alive, open_elsewhere, others, Held, Open};
     pub use kael_turn::infrastructure::ask_files::{give, posted};

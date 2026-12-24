@@ -145,6 +145,19 @@ impl Repl {
         }
     }
 
+    /// `mode` was picked for this conversation in another program that has it open: it counts here
+    /// too, unless it lets the AI do more unasked. That takes a pick in this terminal, so `/new` stays
+    /// in it as well.
+    pub(crate) fn take_over_mode(&mut self, mode: kael_approval::domain::mode::Mode) {
+        let now = self.engine.persons_mode();
+        let mode = if mode.asks_as_much_as(now) { self.within_team_limit(mode) } else { now };
+        if mode == now {
+            return;
+        }
+        self.engine.take_over_mode(mode);
+        self.say_moved(mode, "now in", "picked for this conversation in another window");
+    }
+
     /// Another conversation: back to the mode from before one was reopened in its own.
     pub(in crate::repl) fn leave_chat_mode(&mut self) {
         if let Some(before) = self.mode_before_chat.take() {
@@ -160,9 +173,13 @@ impl Repl {
         if mode == now {
             return false;
         }
-        let style = self.out_style();
-        self.console.out(&format!("  {}", style.dim(&format!("back in {mode} mode, {why} (Shift+Tab or /mode changes it)"))));
+        self.say_moved(mode, "back in", why);
         true
+    }
+
+    fn say_moved(&self, mode: kael_approval::domain::mode::Mode, lead: &str, why: &str) {
+        let style = self.out_style();
+        self.console.out(&format!("  {}", style.dim(&format!("{lead} {mode} mode, {why} (Shift+Tab or /mode changes it)"))));
     }
 
     pub fn resume_failed(&self, e: &ResumeError) {

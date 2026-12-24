@@ -50,7 +50,7 @@ impl Verdict {
     /// One line for the person when every provider is refused: the reasons, merged.
     pub fn refusal_line(&self) -> String {
         if self.local_only {
-            return "local-only mode is on and no local provider is set up (see /privacy)".into();
+            return "local-only mode is on (KAEL_LOCAL_ONLY, privacy.rules or /privacy) and no local provider is set up".into();
         }
         let mut reasons: Vec<&String> = self.denials.values().collect();
         reasons.dedup();

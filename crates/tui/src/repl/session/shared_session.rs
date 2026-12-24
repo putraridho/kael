@@ -78,8 +78,19 @@ impl Repl {
     }
 
     /// Show the turns another program saved into this session since this one last read it, and
-    /// count them in, so what is saved next builds on them.
+    /// count them in, so what is saved next builds on them. With the turns comes the mode the
+    /// conversation was saved in, once what was picked here while this waited is known: that is no
+    /// news from elsewhere.
     pub fn take_in_followed(&mut self) {
+        self.engine.hear_settings();
+        let picked = self.engine.mode_left_elsewhere();
+        self.show_followed();
+        if let Some(mode) = picked {
+            self.take_over_mode(mode);
+        }
+    }
+
+    fn show_followed(&mut self) {
         let Some(came) = self.engine.follow() else { return };
         if came.is_empty() {
             return;

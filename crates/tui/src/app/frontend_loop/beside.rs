@@ -62,8 +62,13 @@ pub(super) enum Ended {
 }
 
 impl Beside {
-    /// The session starts to work: `repl` hears of what is set meanwhile.
+    /// The session starts to work: `repl` hears of what is set meanwhile. What is set on the copy
+    /// starts from what the files say now, as the turn itself does.
     pub(super) fn open(&mut self, repl: &mut Repl) {
+        repl.engine.refresh_guards();
+        if let Some(mode) = repl.engine.mode_left_elsewhere() {
+            repl.take_over_mode(mode);
+        }
         let before = repl.before();
         let (news, heard) = watch::channel(before.settings.clone());
         repl.engine.follow_settings(Some(heard));
@@ -186,6 +191,21 @@ impl Beside {
             copy.news.send_replace(repl.engine.settings());
         }
         copy.repl = Some(repl);
+    }
+
+    /// A mode picked for this conversation in another program meanwhile reaches the turn, when it
+    /// asks as much as this one.
+    pub(super) fn follow_mode(&mut self, app: &mut App) {
+        let Some(copy) = self.copy.as_mut() else { return };
+        let Some(repl) = copy.repl.as_mut().filter(|_| app.mode_picked.is_none()) else { return };
+        repl.engine.hear_session();
+        let Some(mode) = repl.engine.mode_left_elsewhere() else { return };
+        repl.take_over_mode(mode);
+        let set = repl.engine.settings();
+        if set.mode != copy.news.borrow().mode {
+            app.mode = set.mode;
+            copy.news.send_replace(set);
+        }
     }
 
     /// The session is back: it takes in what was set, once no command is still setting something.

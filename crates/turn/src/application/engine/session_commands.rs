@@ -152,8 +152,9 @@ impl Engine {
     pub(super) fn save_mode(&mut self) {
         let (Some(state), Some(key)) = (&self.persist, &self.session_file) else { return };
         let mode = self.persons_mode();
-        if !self.copied && self.session_store.leave_in(state, key, mode).unwrap_or(false) {
+        if self.session_store.leave_in(state, key, mode).unwrap_or(false) {
             self.saved_mode = Some(mode);
+            self.mode_saved = true;
         }
     }
 
@@ -201,6 +202,14 @@ impl Engine {
         self.saved_mode
     }
 
+    /// The mode another program picked for this conversation since this one last read or saved it,
+    /// told once. The turn that begins next must not run what the person wants to be asked about
+    /// by now.
+    pub fn mode_left_elsewhere(&mut self) -> Option<Mode> {
+        let mode = self.session_store.left_in(self.session_file.as_ref()?)?;
+        (self.saved_mode.replace(mode) != Some(mode)).then_some(mode)
+    }
+
     /// The conversation just resumed is opened in another mode (`--mode`): its own stays saved
     /// until a turn runs in it or the person picks one.
     pub fn leave_saved_mode(&mut self) {
@@ -208,9 +217,10 @@ impl Engine {
     }
 
     pub(super) fn adopt(&mut self, path: std::path::PathBuf, saved: SavedSession) -> SessionInfo {
-        if self.saves_mode && !self.only_opened && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
+        if self.saves_mode && !self.only_opened && !self.mode_saved && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
             self.save_mode();
         }
+        let same = self.session_file.as_ref() == Some(&path);
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
         self.so_far.saved(Some(&path));
@@ -225,7 +235,7 @@ impl Engine {
         self.last_context_tokens = 0;
         self.last_changes = None;
         self.forget_checkpoints();
-        if self.saves_mode {
+        if self.saves_mode && !same {
             self.tell_workers(false);
         }
         info

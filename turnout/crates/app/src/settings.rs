@@ -60,11 +60,11 @@ pub fn load() -> Type {
         .unwrap_or_default()
 }
 
-/// Saves the look. A failure only means it isn't remembered next time.
-pub fn save(t: Type) {
+/// Saves the look for the next time.
+pub fn save(t: Type) -> std::io::Result<()> {
     if let Some(f) = file() {
         if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)?;
         }
         let spacing = if t.compact { "Compact" } else { "Comfortable" };
         let json = serde_json::json!({
@@ -74,8 +74,9 @@ pub fn save(t: Type) {
             "spacing": spacing,
             "motion": t.motion.label(),
         });
-        let _ = std::fs::write(f, json.to_string());
+        std::fs::write(f, json.to_string())?;
     }
+    Ok(())
 }
 
 /// The sections of Settings.
@@ -206,6 +207,15 @@ impl Workspace {
             ))
             .child(
             div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .children(self.waiting_strip(t, cx).map(|strip| {
+                    div().flex_none().px(t.len(48.0)).pt(t.len(20.0)).child(strip)
+                }))
+                .child(
+            div()
                 .id("settings")
                 .flex()
                 .flex_col()
@@ -227,9 +237,17 @@ impl Workspace {
                                 .text_size(t.headline())
                                 .child(self.settings_page.label()),
                         )
+                        .when(self.look_unsaved, |d| {
+                            d.child(
+                                div()
+                                    .text_color(Palette::failed())
+                                    .child("Couldn't save this. It lasts until you close Turnout."),
+                            )
+                        })
                         .child(body),
                     4.0,
                 )),
+            ),
         )
     }
 
@@ -544,17 +562,24 @@ fn shared(t: Type) -> impl IntoElement {
         .flex_col()
         .gap(t.len(18.0))
         .child(note(
-            "Turnout is Kael in a window. These are Kael's own settings, so the terminal and this window always agree. Change them in either place.",
+            "Turnout is Kael in a window. The two share what is below.",
             t,
         ))
         .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
-        .child(row("Mode and model pins", "The button in the message box sets the same mode, model and effort as Kael.", t))
+        .child(row("Mode and model", "New chats start with what you picked last, here or in the terminal. A terminal that is open already uses it after a restart. Each chat keeps its own mode. While a chat is open in both, a stricter mode counts in both, and a looser one only where you picked it. When you open it again, it has the mode picked last.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
+        .child(row("Settings files", "Local-only mode, your profile and Kael's settings for models and privacy in config.env count here too. The theme and the bell are the terminal's own. Turnout reads config.env when it starts, so restart Turnout after you change it.", t))
+        .children(turnout_core::infrastructure::engine::settings_files_problems().iter().map(|why| {
+            div()
+                .text_size(t.small())
+                .text_color(Palette::failed())
+                .child(format!("Doesn't count: {why}"))
+        }))
 }
 
 fn shortcuts(t: Type) -> impl IntoElement {
     let enter = crate::ui::cmd_enter();
-    let rows: [(&str, Vec<String>); 7] = [
+    let rows: [(&str, Vec<String>); 8] = [
         ("New chat", vec![cmd().into(), "N".into()]),
         ("Find a chat, or run a command", vec![cmd().into(), "K".into()]),
         ("Send, or reply to a question", vec!["\u{21b5}".into()]),
@@ -565,6 +590,10 @@ fn shortcuts(t: Type) -> impl IntoElement {
             vec![cmd().into(), "=".into(), cmd().into(), "\u{2212}".into()],
         ),
         ("Settings", vec![cmd().into(), ",".into()]),
+        (
+            "Close Turnout",
+            vec![cmd().into(), "W".into(), cmd().into(), "Q".into()],
+        ),
     ];
     let mut list = div().flex().flex_col();
     for (label, keys) in rows {

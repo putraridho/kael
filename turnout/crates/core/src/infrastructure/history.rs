@@ -147,6 +147,12 @@ impl HistoryPort for SavedSessions {
         engine::fork_chat(Path::new(key), end).map(|copy| copy.path.display().to_string())
     }
 
+    fn deleted(&self, key: &str) -> bool {
+        let gone = || engine::saved_chat(Path::new(key)).is_none();
+        // One that can't be read looks the same, but then the others can't be either.
+        gone() && !engine::chat_page(None, 1).chats.is_empty() && gone()
+    }
+
     fn delete(&self, keys: &[String]) -> Result<usize, String> {
         let keys: Vec<PathBuf> = keys.iter().map(Into::into).collect();
         nothing_runs_there(&keys, "Delete it")?;
@@ -226,7 +232,7 @@ impl HistoryPort for SavedSessions {
     fn stamp(&self) -> u64 {
         engine::state_dir().map_or(0, |state| {
             let mut all = std::collections::hash_map::DefaultHasher::new();
-            (stamp_in(&state), Others::now(&state)).hash(&mut all);
+            (changed_ms(&state), Others::now(&state)).hash(&mut all);
             all.finish()
         })
     }
@@ -234,7 +240,7 @@ impl HistoryPort for SavedSessions {
 
 /// The newest change time, in ms, of the session index and of each folder the session files
 /// are saved in (a save replaces its file, which changes the folder).
-fn stamp_in(state: &Path) -> u64 {
+pub(crate) fn changed_ms(state: &Path) -> u64 {
     let ms = |p: &Path| {
         std::fs::metadata(p)
             .and_then(|m| m.modified())
@@ -267,10 +273,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
         let folder = state.join("sessions").join("abc");
         let _ = std::fs::create_dir_all(&folder);
-        let before = stamp_in(&state);
+        let before = changed_ms(&state);
         std::thread::sleep(std::time::Duration::from_millis(20));
         let _ = std::fs::write(folder.join("new.json"), "{}");
-        assert!(stamp_in(&state) > before);
+        assert!(changed_ms(&state) > before);
         let _ = std::fs::remove_dir_all(&state);
     }
 }

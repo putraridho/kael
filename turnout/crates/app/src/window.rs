@@ -29,6 +29,7 @@ use turnout_core::domain::transcript::TurnEvent;
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::chats::{pump, Chats, StartEngine};
+use crate::closing::With;
 use crate::input::{FieldEvent, TextArea};
 use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
 use crate::transcript::ChatScroll;
@@ -79,13 +80,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::secondary!("down"), ChatEnd, None),
         KeyBinding::new(crate::secondary!("c"), CopySelection, None),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| quit(cx));
     cx.set_menus(vec![gpui::Menu::new("Turnout").items([
         gpui::MenuItem::action("Settings…", OpenSettings),
         gpui::MenuItem::separator(),
         gpui::MenuItem::action("Close Window", CloseWindow),
         gpui::MenuItem::action("Quit Turnout", Quit),
     ])]);
+}
+
+/// Quit where no window hears it, as from the menu of a program behind others: the window asks
+/// first if it must.
+fn quit(cx: &mut App) {
+    cx.defer(|cx| {
+        let window = cx.windows().iter().find_map(|w| w.downcast::<Workspace>());
+        let asked = window.map(|w| w.update(cx, |this, window, cx| {
+            this.ask_to_close(With::Quit, window, cx);
+        }));
+        if !matches!(asked, Some(Ok(()))) {
+            cx.quit();
+        }
+    });
 }
 
 /// What the centre shows.
@@ -248,6 +263,14 @@ pub struct Workspace {
     /// Unsent drafts of the sessions that aren't open, a new session's too: switching back
     /// brings its draft back.
     pub(crate) drafts: crate::drafts::Drafts,
+    /// Where they, and the one being written, wait while Turnout is closed.
+    pub(crate) draft_file: crate::draft_file::DraftFile,
+    /// The look picked last couldn't be saved.
+    pub(crate) look_unsaved: bool,
+    /// Whether the last frame had nothing over a card that asks for an OK or an answer.
+    card_was_up: bool,
+    /// The question whether to close, while it shows.
+    pub(crate) closing: Option<crate::closing::Closing>,
     /// The title while it's being renamed, and its listener.
     pub(crate) title_edit: Option<(Entity<TextArea>, gpui::Subscription)>,
     /// The title field takes a tag, not a new name.
@@ -322,6 +345,8 @@ pub struct Workspace {
     pub(crate) panel: crate::panel::Panel,
     /// All of the details pane, to tell whether something in it has the keyboard.
     pub(crate) details_whole: FocusHandle,
+    /// The open picture with its buttons, where Tab stays.
+    pub(crate) preview_whole: FocusHandle,
     /// The details pane's scroll, so a row reached with Tab can be scrolled into view.
     pub(crate) details_scroll: ScrollHandle,
     /// The focus handles of buttons and rows that scroll into view when Tab reaches them, by
@@ -414,6 +439,7 @@ impl Workspace {
                 .update(cx, |this, cx| {
                     // First, as it notes which key is down, whoever takes it.
                     this.steer_key(&key, window, cx)
+                        || this.closing_key(&key, cx)
                         || match this.palette_key(&key, window, cx) {
                             // Nothing behind it hears a key.
                             Some(took) => took,
@@ -475,8 +501,12 @@ impl Workspace {
             mode: Mode::default(),
         });
         // Closing the only window quits, by the way that lets running turns end first.
-        window.on_window_should_close(cx, |_, cx| {
-            cx.quit();
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let asked = me.update(cx, |this, cx| this.ask_to_close(With::Quit, window, cx));
+            if asked.is_err() {
+                cx.quit();
+            }
             false
         });
         let mut session = Session::new(folder);
@@ -519,6 +549,10 @@ impl Workspace {
             given_back: None,
             narrow: false,
             drafts: crate::drafts::Drafts::default(),
+            draft_file: crate::draft_file::DraftFile::usual(),
+            look_unsaved: false,
+            card_was_up: false,
+            closing: None,
             title_edit: None,
             tagging: false,
             open_steps: HashSet::new(),
@@ -550,6 +584,7 @@ impl Workspace {
             scroll: ChatScroll::default(),
             panel,
             details_whole: cx.focus_handle(),
+            preview_whole: cx.focus_handle(),
             details_scroll: ScrollHandle::new(),
             tab_handles: std::cell::RefCell::new(HashMap::new()),
             reveal_focus: std::rc::Rc::default(),
@@ -577,6 +612,13 @@ impl Workspace {
             _subs: subs,
         };
         this.restore_panel();
+        this.bring_back_drafts(cx);
+        // One of the project's file is for whoever wrote that: `/settings files` lists them all.
+        let wrong = turnout_core::infrastructure::engine::settings_files_problems();
+        let wrong = wrong.iter().find(|why| !why.starts_with(".kael"));
+        if let Some(why) = wrong.filter(|_| this.notice.is_none()) {
+            this.notice = Some(format!("Part of Kael's settings doesn't count: {why}"));
+        }
         this.reload_saved(cx);
         this.ask_system_motion(cx);
         this._watch = Some(this.watch_saved(cx));
@@ -603,9 +645,14 @@ impl Workspace {
                     .background_executor()
                     .spawn(async move { history.stamp() })
                     .await;
-                if last.is_some_and(|l| l != stamp)
-                    && this.update(cx, |this, cx| this.reload_saved(cx)).is_err()
-                {
+                let news = last.is_some_and(|l| l != stamp);
+                let looked = this.update(cx, |this, cx| {
+                    this.keep_drafts(cx);
+                    if news {
+                        this.reload_saved(cx);
+                    }
+                });
+                if looked.is_err() {
                     break;
                 }
                 last = Some(stamp);
@@ -698,6 +745,17 @@ impl Workspace {
                 if let Some(told) = self.session.limited(limit) {
                     self.notice = Some(told);
                 }
+            }
+            Update::PickedElsewhere { picks, .. } if picks != self.session.picks => {}
+            Update::PickedElsewhere { mode, .. } => {
+                self.session.set_mode(mode);
+                self.session.left_in = Some(mode);
+                self.keep_choices(true, cx);
+                let place = self.session.elsewhere.place().map_or("in another window", |p| p.phrase());
+                self.notice = Some(format!(
+                    "This chat is on {} now, as you picked {place}.",
+                    self.session.mode.label()
+                ));
             }
             Update::Undone(line) => {
                 self.notice = Some(line);
@@ -1062,6 +1120,8 @@ impl Workspace {
             return;
         }
         self.session.set_mode(mode);
+        self.session.mode_picked = true;
+        self.session.picks = self.session.picks.saturating_add(1);
         self.host.send(Command::Mode(mode));
         self.keep_steer_in(mode, cx);
         cx.notify();
@@ -1200,6 +1260,8 @@ impl Workspace {
             a.take(window, cx);
         });
         self.land();
+        // Or a crash now would bring back what was sent.
+        self.keep_drafts(cx);
         cx.notify();
     }
 
@@ -1324,7 +1386,7 @@ impl Workspace {
         let Some(approval) = &self.session.approval else {
             return;
         };
-        if !click_counts(approval.shown_ms, now_ms()) {
+        if !self.card_on_screen() || !click_counts(approval.shown_ms, now_ms()) {
             return;
         }
         self.host.send(Command::Approve {
@@ -1340,7 +1402,7 @@ impl Workspace {
         let Some(approval) = &self.session.approval else {
             return;
         };
-        if !click_counts(approval.shown_ms, now_ms()) {
+        if !self.card_on_screen() || !click_counts(approval.shown_ms, now_ms()) {
             return;
         }
         let reason = self.composer.update(cx, |a, cx| a.take(window, cx));
@@ -1350,6 +1412,9 @@ impl Workspace {
     /// Moves to the next of the AI's questions once this one is answered and its answer fits
     /// (a form field says what is wrong next to it instead); sends them all after the last.
     pub(crate) fn next_question(&mut self, cx: &mut Context<Self>) {
+        if !self.card_on_screen() {
+            return;
+        }
         let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
             return;
         };
@@ -1364,6 +1429,9 @@ impl Workspace {
     /// Skip: skips this question only, keeping the others' answers. A form can't be sent
     /// without a needed field, so skipping one declines the whole form.
     pub(crate) fn skip_question(&mut self, cx: &mut Context<Self>) {
+        if !self.card_on_screen() {
+            return;
+        }
         let (Some(qs), Some(picks)) = (&self.session.questions, &mut self.picks) else {
             return;
         };
@@ -1595,10 +1663,22 @@ impl Workspace {
         );
     }
 
+    /// Remembers the look, or says that it won't last: in the chat, and in Settings, where the
+    /// chat can't be seen.
+    pub(crate) fn save_look(&mut self, look: Type) {
+        self.look_unsaved = crate::settings::save(look).is_err();
+        let says = "Couldn't save this setting. It lasts until you close Turnout.";
+        if self.look_unsaved {
+            self.notice.get_or_insert_with(|| says.into());
+        } else if self.notice.as_deref() == Some(says) {
+            self.notice = None;
+        }
+    }
+
     /// Sets the look for every window and remembers it.
     pub(crate) fn set_look(&mut self, look: Type, cx: &mut Context<Self>) {
         cx.set_global(look);
-        crate::settings::save(look);
+        self.save_look(look);
         cx.notify();
     }
 }
@@ -1610,6 +1690,16 @@ impl Render for Workspace {
         crate::theme::set_still(still);
         cx.set_reduce_motion(still);
         self.watch_turn();
+        // One whose turn went, as after Compact, shows nothing and must not hold the keys.
+        self.preview = self.preview.filter(|&(turn, i)| {
+            let turn = self.session.turns.get(turn);
+            turn.is_some_and(|turn| i < turn.attachments.len())
+        });
+        let up = self.card_on_screen();
+        if up && !std::mem::replace(&mut self.card_was_up, up) {
+            self.card_came_up();
+        }
+        self.card_was_up = up;
         self.go_on_copying(window, cx);
         self.mark_goes(window);
         self.keyed = if window.last_input_was_keyboard() {
@@ -1764,11 +1854,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TextSmaller, _, cx| {
                 this.set_text_size(Self::t(cx).size.smaller(), cx)
             }))
-            .on_action(cx.listener(|_, _: &CloseWindow, _, cx| {
-                cx.quit();
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                this.ask_to_close(With::CtrlW, window, cx);
             }))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| {
-                cx.quit();
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.ask_to_close(With::Quit, window, cx);
             }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, cx)))
@@ -1835,6 +1925,7 @@ impl Render for Workspace {
             .children(self.selection_context_menu(t, window, cx))
             .children(self.panel_menu(t, window, cx))
             .children(palette)
+            .children(self.closing_view(t, window, cx))
     }
 }
 

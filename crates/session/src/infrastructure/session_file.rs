@@ -95,6 +95,12 @@ pub fn leave_in(state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::
     session_db::leave_in(&mut session_db::open(state_dir)?, key, mode)
 }
 
+/// The mode the session under `key` was left in (see [`session_db::left_in`]).
+pub fn left_in(key: &Path) -> Option<kael_backend::Mode> {
+    let db = session_db::open(&session_db::state_of_key(key)?).ok()?;
+    session_db::left_in(&db, key).ok().flatten()
+}
+
 /// Every stored session of the project, newest first.
 fn project_rows(state_dir: &Path, project_dir: &Path) -> Result<Vec<session_db::Row>, ResumeError> {
     let db = session_db::open(state_dir).map_err(|e| db_error(&e))?;
@@ -260,6 +266,9 @@ impl SessionStore for DbSessions {
     }
     fn leave_in(&self, state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool> {
         leave_in(state_dir, key, mode)
+    }
+    fn left_in(&self, key: &Path) -> Option<kael_backend::Mode> {
+        left_in(key)
     }
     fn revision(&self, key: &Path) -> Option<u64> {
         revision(key)

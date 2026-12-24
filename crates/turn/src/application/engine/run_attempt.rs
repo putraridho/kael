@@ -187,11 +187,18 @@ impl Engine {
             let approver = EngineApprover { asks_about_reads: provider == ProviderId::Codex, workers_wait: &workers_wait, ui: &shared_ui, cancel, dir: &self.dir, mode: &mode, hooks: &self.hooks, allowed_tools: &self.allowed_tools, rules: &*self.remembered_rules, places, plans, plan: watch.as_ref(), saved_rule: Default::default(), said_no: Default::default() };
             let (hooks, so_far) = (&self.hooks, &self.so_far);
             let (guards, now, dir, model) = (&self.guards, &self.now, &self.dir, chosen.spec.id);
+            let (state, news) = (self.settings.as_deref(), self.feed.as_ref().map(|feed| &feed.news));
+            let limits = &self.host;
             let prepare = move |text: &str| {
                 if steer_wanted.as_ref().is_some_and(|wanted| !wanted(text)) {
                     return None;
                 }
-                guards.steer_text(dir, text, provider, model, now())
+                let mut by_now = guards.clone();
+                if let Some(news) = news {
+                    by_now.privacy = news.borrow().privacy().clone();
+                }
+                by_now.refresh(&**limits, state, dir);
+                by_now.steer_text(dir, text, provider, model, now())
             };
             let steering = steer_rx.map(|rx| backend::Steering { rx, prepare: &prepare });
             let mut pass_on = |e: &Event| match e {

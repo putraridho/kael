@@ -193,6 +193,9 @@ impl PlanRow {
 pub enum Update {
     /// The most the chat's project allows, when it says; read again before each turn.
     Limit(Option<Limit>),
+    /// The mode picked for the chat in another program that has it open; it counts here too, unless
+    /// the person has picked one here since the `picks`th.
+    PickedElsewhere { mode: Mode, picks: u64 },
     /// The chat's engine is ready.
     Ready {
         /// The turns saved since the window read the others from the store.
@@ -340,6 +343,9 @@ pub trait HistoryPort {
     /// turns are read, as far back as `back_to` at least, and the way to read the ones before
     /// comes with it.
     fn open(&self, key: &str, back_to: Option<BackTo>) -> Option<Opened>;
+
+    /// Whether the session saved under `key` was deleted: `false`, too, when the store can't tell now.
+    fn deleted(&self, key: &str) -> bool;
 
     /// Changes whenever a session is saved, started or removed, in either program, and when
     /// another program opens or leaves one or a turn there starts or ends: cheap to read, so

@@ -84,9 +84,7 @@ pub(super) fn apply_layered_settings(args: &Args, dir: &Path) {
     if let Some(profile) = &args.profile {
         std::env::set_var("JEV_PROFILE", profile);
     }
-    let profile = std::env::var("JEV_PROFILE").ok().filter(|p| !p.is_empty());
-    let places = kael_approval::application::extensions::Places::from_env(dir);
-    crate::app::layered_settings::Layered::load(&places, profile.as_deref()).apply_to_process();
+    let _shown_in_settings = kael_approval::infrastructure::layered_settings::apply_files(dir);
 }
 
 /// The project directory, or the message that says why it cannot be used.

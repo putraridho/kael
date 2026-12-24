@@ -192,7 +192,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut g = Guards::default();
         run(GuardCmd::FailoverSet { key: "paid-fallback".into(), value: "off".into() }, &mut g, Some(&dir), &plain(), 60);
-        assert!(!kael_turn::application::guard_store::load_failover(&SystemHost, Some(&dir)).paid_fallback);
+        assert!(!kael_turn::application::guard_store::load_failover(&SystemHost, Some(&dir)).unwrap().paid_fallback);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

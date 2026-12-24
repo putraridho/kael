@@ -91,6 +91,7 @@ fn the_desktop_live_session_exports_keep_their_signatures() {
     let _ = |state: &Path| -> Vec<live::Marker> { live::others_running(state, &live::marker_alive) };
     let _: fn(&live::Marker) -> bool = live::marker_alive;
     let _: fn(u32) -> bool = live::process_alive;
+    let _: fn(u32, u64) -> bool = live::written_by_live;
     let _: (&str, &str) = (live::TERMINAL, live::DESKTOP);
     let _: fn(&Path, &str, Option<&Path>, u64) = live::announce;
     let _: fn(&Path) = live::leave;
@@ -159,6 +160,7 @@ fn the_desktop_team_prefs_and_canned_exports_keep_their_signatures() {
 fn a_window_can_hold_a_mode_and_show_what_an_ask_would_do() {
     use kael_embed::{limit, review};
     let _: fn(&std::path::Path, kael_embed::Mode) -> bool = kael_embed::leave_chat_in;
+    let _: fn(&std::path::Path) -> Option<kael_embed::Mode> = kael_embed::chat_left_in;
     let _: fn(&std::path::Path) -> PathBuf = limit::path_in;
     let _ = |team: limit::Team| -> Option<limit::Profile> { team.max_profile };
     let _ = |e: limit::TeamError| -> String { e.to_string() };
@@ -172,4 +174,43 @@ fn a_window_can_hold_a_mode_and_show_what_an_ask_would_do() {
         eng.take_settings(&before, before.clone());
         eng.leave_saved_mode();
     };
+}
+
+#[test]
+fn a_program_can_start_with_the_persons_settings_files() {
+    let _: fn() = kael_embed::start::ensure_home;
+    let _: fn() = kael_embed::start::apply_kael_names;
+    let _: fn(&std::path::Path) -> kael_embed::start::Applied = kael_embed::start::apply_files;
+}
+
+/// In a program of its own, as the environment is the whole process's.
+#[test]
+fn local_only_in_config_env_reaches_a_program_that_starts_as_told_and_the_environment_wins() {
+    const ROLE: &str = "KAEL_EMBED_TEST_START";
+    if std::env::var_os(ROLE).is_some() {
+        kael_embed::start::ensure_home();
+        kael_embed::start::apply_kael_names();
+        let applied = kael_embed::start::apply_files(std::path::Path::new("/"));
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        println!("local={} bell={} names={}", var("JEV_LOCAL_ONLY"), var("JEV_BELL"), applied.names.join(","));
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("kael-embed-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("kael/profiles")).unwrap();
+    std::fs::write(base.join("kael/config.env"), "KAEL_PROFILE=private\nKAEL_BELL=off\n").unwrap();
+    std::fs::write(base.join("kael/profiles/private.env"), "KAEL_LOCAL_ONLY=1\n").unwrap();
+    let run = |bell: Option<&str>| {
+        let mut program = std::process::Command::new(std::env::current_exe().unwrap());
+        program.args(["--exact", "--nocapture", "local_only_in_config_env_reaches_a_program_that_starts_as_told_and_the_environment_wins"]);
+        for name in ["KAEL_PROFILE", "JEV_PROFILE", "KAEL_LOCAL_ONLY", "JEV_LOCAL_ONLY", "KAEL_CONFIG_DIR", "JEV_CODE_CONFIG_DIR", "KAEL_BELL", "JEV_BELL"] {
+            program.env_remove(name);
+        }
+        program.env(ROLE, "1").env("HOME", &base).env("XDG_CONFIG_HOME", &base).envs(bell.map(|bell| ("KAEL_BELL", bell)));
+        String::from_utf8(program.output().unwrap().stdout).unwrap()
+    };
+    let said = run(None);
+    assert!(said.contains("local=1 bell=off") && said.contains("KAEL_LOCAL_ONLY"), "{said}");
+    assert!(run(Some("on")).contains("local=1 bell=on"), "the environment wins");
+    let _ = std::fs::remove_dir_all(&base);
 }

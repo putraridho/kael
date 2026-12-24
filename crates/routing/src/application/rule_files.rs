@@ -1,14 +1,44 @@
 //! Reading the user's routing rule files.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::domain::user_rules::{RuleError, Rules};
 
 /// The user's file, then the project's; later rules apply after earlier ones. A file that
 /// is missing or unreadable adds nothing.
 pub fn load(state_dir: Option<&Path>, project: &Path) -> (Rules, Vec<RuleError>) {
-    let texts: Vec<String> = Rules::file_paths(state_dir, project, &|p| std::fs::symlink_metadata(p).is_ok()).into_iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
-    Rules::parse_files(texts.iter().map(String::as_str))
+    parse(&read(state_dir, project, &[]).0)
+}
+
+/// The files' texts, with where each is.
+pub type Texts = Vec<(PathBuf, String)>;
+
+/// The rules `texts` hold together.
+pub fn parse(texts: &Texts) -> (Rules, Vec<RuleError>) {
+    Rules::parse_files(texts.iter().map(|(_, text)| text.as_str()))
+}
+
+/// Whether there is a link at `path`: what it leads to may be gone, as in a folder that isn't
+/// mounted now, but someone meant what it said.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// The texts of the files there are, and which of them couldn't be read. Such a file counts as it
+/// did in `was`, when it was read last: it never lifts a rule, nor hides the other file's.
+pub fn read(state_dir: Option<&Path>, project: &Path, was: &[(PathBuf, String)]) -> (Texts, Vec<String>) {
+    let (mut texts, mut problems) = (Vec::new(), Vec::new());
+    for path in Rules::file_paths(state_dir, project, &|p| std::fs::symlink_metadata(p).is_ok()) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => texts.push((path, text)),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && !is_link(&path) => {}
+            Err(e) => {
+                problems.push(format!("could not read {}: {e}", path.display()));
+                texts.extend(was.iter().find(|(p, _)| *p == path).cloned());
+            }
+        }
+    }
+    (texts, problems)
 }
 
 #[cfg(test)]
@@ -31,6 +61,25 @@ mod tests {
         std::fs::write(project.join(".kael/routing.rules"), "prefer claude\n").unwrap();
         let (r, _) = load(Some(&state), &project);
         assert_eq!(r.lines().collect::<Vec<_>>(), vec!["avoid grok", "prefer claude"], "the .kael file wins");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_hides_no_rule_and_keeps_what_it_said() {
+        let base = std::env::temp_dir().join(format!("kael-rules-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (state, project) = (base.join("state"), base.join("proj"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(project.join(".kael")).unwrap();
+        std::fs::write(state.join("routing.rules"), "avoid grok\n").unwrap();
+        std::fs::write(project.join(".kael/routing.rules"), "prefer codex\n").unwrap();
+        let (was, _) = read(Some(&state), &project, &[]);
+        std::fs::write(project.join(".kael/routing.rules"), [0xff, 0xfe]).unwrap();
+        std::fs::write(state.join("routing.rules"), "avoid deepseek\n").unwrap();
+        let lines = |texts: &Texts| parse(texts).0.lines().map(String::from).collect::<Vec<_>>();
+        let (now, problems) = read(Some(&state), &project, &was);
+        assert_eq!((lines(&now), problems.len()), (vec!["avoid deepseek".to_string(), "prefer codex".to_string()], 1));
+        assert_eq!(lines(&read(Some(&state), &project, &[]).0), ["avoid deepseek"]);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

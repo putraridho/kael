@@ -64,7 +64,7 @@ pub enum ExtCmd {
     NewSkill { name: String, description: String },
     /// `/hooks`.
     Hooks,
-    /// `/settings`: the layered settings and profiles ([`kael_tui::app::layered_settings`]).
+    /// `/settings`: the layered settings and profiles (`layered_settings`).
     Settings,
     /// `/settings files`: layered settings and profiles.
     SettingsFiles,

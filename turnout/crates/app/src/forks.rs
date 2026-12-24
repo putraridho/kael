@@ -137,6 +137,7 @@ impl Workspace {
                 return;
             }
         };
+        self.chats.copied_in.insert(copy.clone(), steer.mode);
         self.chats.choices.set(&copy, steer);
         if self.chat_here() == from {
             if let Some(forking) = &mut self.chats.forking {

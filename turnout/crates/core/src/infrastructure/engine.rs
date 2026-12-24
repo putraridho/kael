@@ -12,6 +12,33 @@ pub use kael_embed::serve_question_tool_if_asked;
 /// Call first thing in `main` too: an agent may start the program as its plan tool's server.
 pub use kael_embed::plan::serve_if_asked as serve_plan_tool_if_asked;
 
+/// Call in `main` before any thread starts, with the folder the window opens on: the person's
+/// settings, from the environment, `config.env` and the chosen profile, count here as they do in
+/// the terminal. Local-only mode is one of them.
+pub fn read_settings_files(folder: &Path) {
+    kael_embed::start::ensure_home();
+    kael_embed::start::apply_kael_names();
+    let _ = SETTINGS_FILES.set(kael_embed::start::apply_files(folder));
+}
+
+static SETTINGS_FILES: std::sync::OnceLock<kael_embed::start::Applied> = std::sync::OnceLock::new();
+
+/// What those files said that doesn't count, and why.
+pub fn settings_files_problems() -> &'static [String] {
+    SETTINGS_FILES.get().map_or(&[], |files| &files.problems)
+}
+
+/// The names this program's environment has from those files. A terminal started from here reads
+/// them itself: given these, it would go on with what they said when Turnout started.
+pub fn names_from_settings_files() -> &'static [String] {
+    SETTINGS_FILES.get().map_or(&[], |files| &files.names)
+}
+
+/// Whether the program that wrote something as process `pid` at `written_ms` still runs.
+pub fn still_runs(pid: u32, written_ms: u64) -> bool {
+    kael_embed::live::written_by_live(pid, written_ms)
+}
+
 /// The message that starts the build of the plan.
 pub use kael_embed::plan::BUILD as BUILD_PLAN;
 
@@ -36,7 +63,8 @@ use crate::domain::session::Mode;
 use crate::domain::transcript::{
     one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
 };
-use crate::infrastructure::history::place_of;
+use crate::infrastructure::history::{self, place_of};
+use crate::infrastructure::mode_news::ModeNews;
 use crate::infrastructure::plainly::{as_written, plainly};
 use crate::infrastructure::plan::Plans;
 use crate::infrastructure::ready::{end_after, ended, in_the_window, limit_said, limit_switch, providers};
@@ -159,10 +187,31 @@ struct Picked {
     /// Where the running turn hears of another one.
     turn: Option<watch::Sender<engine::Settings>>,
     folder: PathBuf,
-    /// The saved chat whose engine isn't there yet to keep the mode with it.
-    resuming: Option<PathBuf>,
     /// The project's limit as the window last heard it.
     limit: Option<Option<Limit>>,
+    /// Where the chat is saved, once it is, and what is known of the mode it is saved in.
+    key: Option<PathBuf>,
+    news: ModeNews,
+    /// The chat is saved in that mode, or it isn't the person's pick here: the engine needn't save.
+    saved: bool,
+    /// A pick made here couldn't be saved with the chat.
+    unsaved: bool,
+    /// How many picks were made here.
+    picks: u64,
+    /// When the saved chats had last changed as the mode was looked at.
+    looked: u64,
+}
+
+impl Picked {
+    /// Puts `eng` in `mode`, what the person's mode comes to. The chat is saved in it too, unless
+    /// it is already, or another program picked it: saving that again would undo a later pick there.
+    fn put(&self, eng: &mut engine::Engine, mode: engine::Mode) {
+        if self.saved {
+            eng.take_over_mode(mode);
+        } else {
+            eng.set_mode(mode);
+        }
+    }
 }
 
 /// A command that needs the engine, with what stops the turn it starts.
@@ -280,7 +329,10 @@ impl Host {
                 }
                 Command::Keep { steer, keeps } => {
                     if let Some(state) = engine::state_dir() {
-                        keep_steer(&self.kept, &state, &steer, keeps);
+                        if let Some(stays) = keep_steer(&self.kept, &state, &steer, keeps) {
+                            let unsaved = lock(&self.picked).unsaved;
+                            self.tell(Update::Problem(not_kept(&steer, &stays, unsaved)));
+                        }
                     }
                 }
                 Command::Stop => {
@@ -315,13 +367,19 @@ impl Host {
                     match &command {
                         Command::Mode(mode) => self.pick(*mode),
                         Command::Send { steer, .. } | Command::Canned { steer, .. } => {
-                            lock(&self.picked).mode = steer.mode;
+                            let mut picked = lock(&self.picked);
+                            let mode = picked.news.sends_in(steer.mode, picked.mode);
+                            picked.saved &= mode == picked.mode;
+                            picked.mode = mode;
                         }
                         Command::Open { folder, resume, mode, .. } => {
                             let mut picked = lock(&self.picked);
                             picked.mode = *mode;
                             picked.folder = PathBuf::from(folder);
-                            picked.resuming = resume.as_deref().map(PathBuf::from);
+                            picked.key = resume.as_deref().map(PathBuf::from);
+                            if picked.key.is_some() {
+                                picked.news = ModeNews::opened_in(*mode);
+                            }
                             self.held(&mut picked);
                         }
                         _ => {}
@@ -459,7 +517,10 @@ impl Host {
     fn held(&self, picked: &mut Picked) -> engine::Mode {
         let limit = prefs::limit(&picked.folder);
         // As in the window, a limit that goes away later doesn't bring the mode before it back.
-        picked.mode = limit.as_ref().map_or(picked.mode, |l| l.held(picked.mode));
+        let mode = limit.as_ref().map_or(picked.mode, |l| l.held(picked.mode));
+        // The person's pick stays saved with the chat for the programs that need not hold it.
+        picked.saved |= mode != picked.mode && picked.key.is_some();
+        picked.mode = mode;
         if picked.limit.as_ref() != Some(&limit) {
             picked.limit = Some(limit.clone());
             self.tell(Update::Limit(limit));
@@ -479,25 +540,82 @@ impl Host {
         }
     }
 
-    /// The person picked `mode`: a running turn goes on in it from here.
+    /// Notes where `eng` saves the chat, so its mode there can be looked at while a turn holds `eng`.
+    fn know_where_saved(&self, eng: &engine::Engine) {
+        let mut picked = lock(&self.picked);
+        let key = eng.session_path();
+        if picked.key.as_deref() == key {
+            return;
+        }
+        picked.key = key.map(Path::to_path_buf);
+        // Just saved for the first time: what is picked elsewhere from here on is news.
+        picked.news = eng.chat_mode().map(prefs::window_mode).map(ModeNews::opened_in).unwrap_or_default();
+    }
+
+    /// Another program that has the chat open may have picked its mode since: see [`ModeNews`]. A
+    /// running turn goes on in that from here. Whether the chat is in another mode now.
+    fn look_at_saved_mode(&self) -> bool {
+        let mut picked = lock(&self.picked);
+        let (Some(key), Some(state)) = (picked.key.clone(), engine::state_dir()) else { return false };
+        // The mode is read out of the whole chat, so only after something was saved.
+        let changed = history::changed_ms(&state);
+        if changed == picked.looked && now_ms().saturating_sub(changed) > SETTLES_MS {
+            return false;
+        }
+        picked.looked = changed;
+        // Read with the lock held: a pick made here in between would look like news.
+        let Some(saved) = engine::chat_left_in(&key).map(prefs::window_mode) else { return false };
+        let now = picked.mode;
+        let Some(mode) = picked.news.look(saved, now) else { return false };
+        picked.mode = mode;
+        picked.saved = true;
+        let held = self.held(&mut picked);
+        if let Some(turn) = &picked.turn {
+            turn.send_modify(|settings| settings.put_mode(held, true));
+        }
+        self.tell(Update::PickedElsewhere {
+            mode: picked.mode,
+            picks: picked.picks,
+        });
+        true
+    }
+
+    /// The person picked `mode`: the chat is saved in it at once, and a running turn goes on in it
+    /// from here.
     fn pick(&self, mode: Mode) {
         let mut picked = lock(&self.picked);
+        picked.picks = picked.picks.saturating_add(1);
         picked.mode = mode;
-        let mode = self.held(&mut picked);
+        let held = self.held(&mut picked);
+        let saved = picked.key.as_deref().map(|key| engine::leave_chat_in(key, held));
+        picked.saved = saved == Some(true);
+        picked.unsaved = saved == Some(false);
+        let in_mode = picked.saved.then_some(picked.mode);
+        picked.news.picked_here(in_mode);
         if let Some(turn) = &picked.turn {
-            turn.send_modify(|settings| settings.mode = mode);
+            turn.send_modify(|settings| settings.put_mode(held, picked.saved));
         }
-        if let Some(key) = &picked.resuming {
-            engine::leave_chat_in(key, mode);
+        if picked.unsaved {
+            let mode = picked.mode.label();
+            self.tell(Update::Problem(format!(
+                "Couldn't save {mode} for this chat. It counts until you close Turnout."
+            )));
         }
     }
 
-    /// Puts `eng`, which runs no turn, in the person's mode, and saves the chat in it.
+    /// Puts `eng`, which runs no turn, in the person's mode.
     fn leave_in_picked(&self, eng: &mut engine::Engine) {
         // Turns the terminal saved since come first, or this save would split the session in two.
         self.catch_up(eng, Place::Terminal);
-        let mode = self.held(&mut lock(&self.picked));
-        eng.set_mode(mode);
+        let alone = engine::state_dir().zip(eng.session_path()).is_some_and(|(state, key)| {
+            engine::live::open_elsewhere(&state, key, &engine::live::open_alive).is_empty()
+        });
+        if alone {
+            eng.claim_workers();
+        }
+        let mut picked = lock(&self.picked);
+        let mode = self.held(&mut picked);
+        picked.put(eng, mode);
     }
 
     fn tell(&self, update: Update) {
@@ -576,15 +694,19 @@ impl Host {
             } else {
                 eng.resume_moved(path)
             };
-            // The limit may have it in another mode than the one it was left in.
-            eng.leave_saved_mode();
+            // The limit may have it in another mode than the one it was left in, which stays saved
+            // until the person picks another; one that has none gets this one with its next turn.
+            if eng.chat_mode().is_some() {
+                eng.take_over_mode(eng.mode());
+            } else {
+                eng.leave_saved_mode();
+            }
             if let Err(error) = resumed {
                 self.tell(Update::Problem(format!(
                     "Couldn't go on with this chat: {error}. Your next message starts a new one."
                 )));
             }
         }
-        lock(&self.picked).resuming = None;
         if eng.mode() != self.held(&mut lock(&self.picked)) {
             self.leave_in_picked(&mut eng);
         }
@@ -883,11 +1005,13 @@ impl Host {
     /// A turn steered by `steer` is about to start on `eng`: it starts in the mode the person has
     /// the chat in by now, and hears of each other one they pick. What `eng` is set to.
     fn begin_in_picked(&self, eng: &mut engine::Engine, steer: &Steer) -> engine::Settings {
+        self.know_where_saved(eng);
+        self.look_at_saved_mode();
         let mut picked = lock(&self.picked);
         apply_steer(eng, steer);
         let mode = self.held(&mut picked);
         if eng.mode() != mode {
-            eng.set_mode(mode);
+            picked.put(eng, mode);
         }
         let settings = eng.settings();
         let (turn, news) = watch::channel(settings.clone());
@@ -902,6 +1026,7 @@ impl Host {
             let after = turn.borrow().clone();
             eng.take_settings(before, after);
         }
+        self.know_where_saved(eng);
     }
 
     fn undo(&self, eng: Option<&mut engine::Engine>) {
@@ -1056,6 +1181,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How often it looks for a chat behind the one on screen. Opening the chat looks at once.
 const LOOK_BEHIND: Duration = Duration::from_secs(10);
 
+/// For how long after the saved chats changed the same change time may hide another change, in ms.
+const SETTLES_MS: u64 = 2_000;
+
 /// How long a chat behind counts as open here after its turn ended.
 const HELD_AFTER_MS: u64 = 5_000;
 
@@ -1068,20 +1196,42 @@ static STARTING: Mutex<()> = Mutex::const_new(());
 /// Keeps `steer`, the window's own choice, for the next session: the `keeps`th it made, in
 /// whichever chat. One that comes after a later one of another chat is out of date already.
 /// What was written is noted, not what is there after: that may already be the terminal's, which
-/// the window must hear of.
-fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer, keeps: u64) {
+/// the window must hear of. When it couldn't all be written, what the next session starts with
+/// instead.
+fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer, keeps: u64) -> Option<Steer> {
     let mut kept = lock(kept);
     if keeps <= kept.keeps {
-        return;
+        return None;
     }
     kept.keeps = keeps;
     kept.from_window = true;
-    kept.steer = Some(if prefs::keep(state, steer) {
-        prefs::as_kept(steer)
-    } else {
-        // It couldn't all be written: what stayed as it was is no change of the terminal's.
-        prefs::load(state)
-    });
+    if prefs::keep(state, steer) {
+        kept.steer = Some(prefs::as_kept(steer));
+        return None;
+    }
+    // What stayed as it was is no change of the terminal's.
+    let stays = prefs::load(state);
+    kept.steer = Some(stays.clone());
+    Some(stays)
+}
+
+/// What to say when `steer` couldn't be kept and the next session starts with `stays`: the mode
+/// above all, as a person who left Full auto must know that it comes back.
+fn not_kept(steer: &Steer, stays: &Steer, chat_too: bool) -> String {
+    if chat_too {
+        return format!(
+            "Couldn't save {}. After a restart, this chat and new ones are in the mode from before again.",
+            steer.mode.label()
+        );
+    }
+    if steer.mode == stays.mode {
+        return "Couldn't save this choice. It counts until you close Turnout.".into();
+    }
+    format!(
+        "Couldn't save {}. After a restart, new chats start in {} again.",
+        steer.mode.label(),
+        stays.mode.label()
+    )
 }
 
 /// The kept choices, when something other than this window changed them and the chat that asks
@@ -1121,6 +1271,8 @@ impl Host {
         let mut last: Option<Elsewhere> = None;
         let mut relayed = Relayed::default();
         let mut told = 0;
+        // Whether the engine is yet to be put in a mode picked there.
+        let mut moved = false;
         let mut ready = Vec::new();
         loop {
             let shown = self.shown.load(Ordering::Relaxed);
@@ -1129,7 +1281,9 @@ impl Host {
                     self.tell(update);
                 }
             }
-            let near = shown || last.as_ref().is_some_and(|there| there.turn.is_some());
+            // A turn that runs here behind another chat must hear of a stricter mode as soon.
+            let runs = lock(&self.picked).turn.is_some();
+            let near = shown || runs || last.as_ref().is_some_and(|there| there.turn.is_some());
             let wait = if near { LOOK_EVERY } else { LOOK_BEHIND };
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -1140,11 +1294,17 @@ impl Host {
             }
             self.show_plan();
             self.look_at_limit();
+            // Before the engine, which a running turn holds.
+            moved |= self.look_at_saved_mode();
             let shown = self.shown.load(Ordering::Relaxed);
             let Ok(mut guard) = self.engine.try_lock() else {
                 continue;
             };
             let Some(eng) = guard.as_mut() else { continue };
+            self.know_where_saved(eng);
+            if std::mem::take(&mut moved) {
+                self.leave_in_picked(eng);
+            }
             self.follow_plan(eng);
             eng.runtime.absorb_late();
             // The chat on screen says which AIs it can use, also when the terminal finds one at
@@ -2106,6 +2266,16 @@ mod tests {
         let plan = kept.0.lock().map(|p| p.clone()).unwrap_or_default();
         let texts: Vec<_> = plan.steps.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_choice_that_isnt_kept_is_said_with_what_comes_back() {
+        let on = |mode| Steer { mode, ..Steer::default() };
+        let (ask, auto) = (on(Mode::Ask), on(Mode::Auto));
+        let says = not_kept(&ask, &auto, false);
+        assert!(says.contains(Mode::Ask.label()) && says.contains(&format!("start in {} again", Mode::Auto.label())), "{says}");
+        assert!(not_kept(&ask, &auto, true).contains("this chat and new ones"));
+        assert!(!not_kept(&ask, &ask, false).contains(Mode::Ask.label()), "only the model wasn't");
     }
 
     fn asked(id: &str, allow_other: bool) -> engine::Question {

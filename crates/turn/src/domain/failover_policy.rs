@@ -67,13 +67,18 @@ impl FailoverPolicy {
         self.max_attempts.map_or_else(|| "all".to_string(), |n| n.to_string())
     }
 
-    /// Read a policy file; bad lines are skipped. A file from before [`FORMAT_LINE`] that says
-    /// `max-attempts 6` (the old default and most) reads as `all`.
+    /// Read a policy file; bad lines are skipped, but a `paid-fallback` that doesn't say `on` is off.
+    /// A file from before [`FORMAT_LINE`] that says `max-attempts 6` (the old default and most) reads
+    /// as `all`.
     pub fn parse(text: &str) -> Self {
         let mut policy = Self::default();
+        let text = text.trim_start_matches('\u{feff}');
+        let between = |c: char| c.is_whitespace() || matches!(c, ':' | '=');
         for line in text.lines() {
-            if let Some((k, v)) = line.split_once(char::is_whitespace) {
-                let _ = policy.set(k.trim(), v.trim());
+            let line = line.split('#').next().unwrap_or("").trim().to_ascii_lowercase();
+            let (k, v) = line.split_once(between).unwrap_or((&line, ""));
+            if policy.set(k, v.trim_matches(between)).is_err() && k == "paid-fallback" {
+                policy.paid_fallback = false;
             }
         }
         let current = text.lines().any(|line| line.trim() == FORMAT_LINE);

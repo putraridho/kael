@@ -95,12 +95,14 @@ pub struct Policy {
     /// Local-only came from a policy file or the environment, not from `/privacy`: the
     /// session cannot turn it off.
     local_only_locked: bool,
+    /// It was turned on with `/privacy` in this session, whatever the files say.
+    local_only_here: bool,
     redact: bool,
     rules: Vec<Rule>,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { local_only: false, local_only_locked: false, redact: true, rules: Vec::new() }
+        Self { local_only: false, local_only_locked: false, local_only_here: false, redact: true, rules: Vec::new() }
     }
 }

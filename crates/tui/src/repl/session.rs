@@ -7,6 +7,7 @@
 //! `turn_race.rs`; the commands that read or change the setup are in `commands.rs`,
 //! `saved_session.rs` and `undo.rs`.
 
+use kael_turn::infrastructure::presence;
 use crate::console::terminal_ui::Console;
 use crate::repl::library_cmds;
 use kael_shared::infrastructure::jsonl_log as log;
@@ -56,6 +57,7 @@ pub struct Before {
     library: crate::repl::library_cmds::LibraryState,
     panel: crate::app::panel_mod::PanelPick,
     name: Option<String>,
+    mode_before_chat: Option<kael_approval::domain::mode::Mode>,
 }
 
 pub struct Repl {
@@ -117,7 +119,10 @@ impl Repl {
     /// Take in what the person set on a copy ([`Repl::beside`]) that began with `before`.
     /// What the session itself set meanwhile (`/panel team`, run while a copy stood by) stays.
     pub fn take_in(&mut self, before: &Before, copy: Self) {
-        (self.mode_by_flag, self.mode_before_chat) = (copy.mode_by_flag, copy.mode_before_chat);
+        self.mode_by_flag = copy.mode_by_flag;
+        if copy.mode_before_chat != before.mode_before_chat {
+            self.mode_before_chat = copy.mode_before_chat;
+        }
         let renamed = copy.engine.sessions.name() != before.name.as_deref();
         self.engine.take_settings(&before.settings, copy.engine.settings());
         if renamed {
@@ -136,7 +141,7 @@ impl Repl {
 
     /// What is set now, for [`Repl::take_in`].
     pub fn before(&self) -> Before {
-        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from) }
+        Before { settings: self.engine.settings(), library: self.library.clone(), panel: self.panel.clone(), name: self.engine.sessions.name().map(String::from), mode_before_chat: self.mode_before_chat }
     }
 
     /// Take in what a command that only shows something found out on a copy: the providers it
@@ -191,6 +196,10 @@ impl Repl {
     /// The person picked a mode: it is no longer the flag's, nor borrowed from a conversation.
     pub(in crate::repl) fn mode_picked(&mut self) {
         (self.mode_by_flag, self.mode_before_chat) = (false, None);
+        let (Some(dir), Some(key)) = (&self.state_dir, self.engine.session_path()) else { return };
+        if presence::open_elsewhere(dir, key, &presence::open_alive).is_empty() {
+            self.engine.claim_workers();
+        }
     }
 
     /// `--mode` was given: a conversation opened in this session does not bring its own mode.
