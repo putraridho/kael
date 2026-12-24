@@ -9,8 +9,9 @@ use crate::domain::credit::{Credit, CreditReading};
 
 use super::Runtime;
 
-/// Providers whose prepaid balance Kael can query, with the env setting holding their key.
-const CREDIT_PROVIDERS: [(ProviderId, &str); 3] = [
+/// Providers paid by the token through a key, with the setting that holds it. Kael can query the
+/// prepaid balance of each.
+pub const CREDIT_PROVIDERS: [(ProviderId, &str); 3] = [
     (ProviderId::DeepSeek, "DEEPSEEK_API_KEY"),
     (ProviderId::Oathbreaker, "OATHBREAKER_API_KEY"),
     (ProviderId::NanoGpt, "NANOGPT_API_KEY"),

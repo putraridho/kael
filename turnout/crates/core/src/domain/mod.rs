@@ -4,6 +4,7 @@ pub mod allowed;
 pub mod asks;
 pub mod attachment;
 pub mod changelog;
+pub mod connections;
 pub mod diff;
 pub mod elsewhere;
 pub mod form;

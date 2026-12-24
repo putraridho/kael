@@ -55,6 +55,26 @@ fn the_always_allowed_exports_keep_their_signatures() {
 }
 
 #[test]
+fn the_keys_spending_and_connections_exports_keep_their_signatures() {
+    use kael_embed::{keys, prefs::SystemHost, spending, workspace};
+    use std::path::Path;
+    let names: Vec<(String, &str)> = keys::KEY_SETTINGS.iter().map(|(provider, setting)| (provider.to_string(), *setting)).collect();
+    assert_eq!(names, [("deepseek".to_string(), "DEEPSEEK_API_KEY"), ("oathbreaker".to_string(), "OATHBREAKER_API_KEY"), ("nanogpt".to_string(), "NANOGPT_API_KEY")]);
+    let _: fn(&str) -> Option<String> = keys::from_env;
+    let _: fn() -> Option<PathBuf> = keys::key_file;
+    let _: fn() -> Vec<PathBuf> = keys::key_files;
+    let _: fn(&str, &str, &str) -> String = keys::set_line;
+    let _: fn(&str, &[&str]) -> String = keys::remove_settings;
+    let _ = |path: &Path| -> std::io::Result<bool> { keys::update_settings(path, |text| text.to_string()) };
+    let _ = |state: &Path| -> std::io::Result<spending::FailoverPolicy> { spending::load_failover(&SystemHost, Some(state)) };
+    let _ = |state: &Path, policy: &spending::FailoverPolicy| -> std::io::Result<()> { spending::save_failover(&SystemHost, policy, state) };
+    assert!(spending::FailoverPolicy::default().paid_fallback);
+    let _: fn(workspace::McpScope) -> &'static [kael_embed::ProviderId] = workspace::mcp_readers;
+    let _: fn(&workspace::Places, &[&str]) -> workspace::Library = workspace::Library::found;
+    let _: fn(&Path, &Path) -> Result<bool, _> = workspace::add_directory;
+}
+
+#[test]
 fn an_mcp_question_can_be_read_and_answered_from_outside() {
     let field = kael_embed::ElicitationField {
         name: "n".into(), title: "N".into(), description: String::new(), required: true,

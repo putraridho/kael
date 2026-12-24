@@ -382,6 +382,17 @@ fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
 impl Library {
     /// Everything found under the roots; `builtin` are the slash command names a file may not take.
     pub fn discover(places: &Places, builtin: &[&str]) -> Self {
+        let mut lib = Self::found(places, builtin);
+        let off = disabled_skills(places);
+        let (disabled, entries) = std::mem::take(&mut lib.entries).into_iter().partition(|e| e.kind == Kind::Skill && off.contains(&e.name));
+        lib.entries = entries;
+        lib.disabled = disabled;
+        lib
+    }
+
+    /// [`Library::discover`] with the skills that are turned off in their place among the entries,
+    /// for a list that shows both.
+    pub fn found(places: &Places, builtin: &[&str]) -> Self {
         let mut lib = Library::default();
         for kind in Kind::ALL {
             for root in roots(places, kind) {
@@ -390,10 +401,6 @@ impl Library {
                 }
             }
         }
-        let off = disabled_skills(places);
-        let (disabled, entries) = std::mem::take(&mut lib.entries).into_iter().partition(|e| e.kind == Kind::Skill && off.contains(&e.name));
-        lib.entries = entries;
-        lib.disabled = disabled;
         lib
     }
 

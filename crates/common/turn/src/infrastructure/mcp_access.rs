@@ -8,7 +8,7 @@ use kael_backend::infrastructure::mcp_project_servers::{self, Approval, ProjectF
 use kael_shared::ProviderId;
 
 /// The providers that read a scope's servers.
-fn readers(scope: McpScope) -> &'static [ProviderId] {
+pub fn readers(scope: McpScope) -> &'static [ProviderId] {
     match scope {
         McpScope::Claude | McpScope::Project => &[ProviderId::Claude, ProviderId::DeepSeek],
         McpScope::Codex => &[ProviderId::Codex],

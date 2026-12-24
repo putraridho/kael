@@ -2,8 +2,11 @@
 //! engine itself: it sends [`Command`]s through an [`EnginePort`] and folds the [`Update`]s it
 //! receives into its [`Session`](crate::domain::session::Session).
 
+use std::path::Path;
+
 use crate::domain::allowed::{Group, What};
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
+use crate::domain::connections::Connections;
 use crate::domain::limit::Limit;
 use crate::domain::session::{
     Check, Conversation, Effort, Mode, Pick, SessionMark, SessionRow, Spent,
@@ -382,6 +385,74 @@ pub trait AllowedPort {
     /// # Errors
     /// Why it is still allowed, in words.
     fn take_back(&self, folder: &str, what: &What) -> Result<(), String>;
+
+    /// Lets the AI work in `dir` too when it works in `folder`. One that is there already is no
+    /// failure.
+    ///
+    /// # Errors
+    /// Why it may not, in words.
+    fn add_folder(&self, folder: &str, dir: &Path) -> Result<(), String>;
+
+    /// The most the project in `folder` allows, when it says.
+    fn limit(&self, folder: &str) -> Option<Limit>;
+}
+
+/// What the AIs can use besides their own tools, as Settings shows it. Each call reads files, so
+/// none is for the window's own thread; none starts a server.
+pub trait ConnectionsPort {
+    /// The servers and skills there are in `folder`.
+    fn connections(&self, folder: &str) -> Connections;
+
+    /// Turns the skill `name` on or off, here and in every other folder.
+    ///
+    /// # Errors
+    /// Why it is as it was, in words.
+    fn switch_skill(&self, folder: &str, name: &str, on: bool) -> Result<(), String>;
+}
+
+/// An AI that needs a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyOf {
+    /// Its id ("deepseek").
+    pub provider: String,
+    /// The last four characters of the key it has, or nothing of one too short to show a part
+    /// of; `None` when it has no key.
+    pub ending: Option<String>,
+    /// Whether the shell sets the key. That one counts before a key kept here.
+    pub from_shell: bool,
+}
+
+/// The keys of the AIs that need one, in the file the terminal reads them from too.
+pub trait KeysPort {
+    /// Every AI that needs a key, with what there is to tell its key by.
+    fn keys(&self) -> Vec<KeyOf>;
+
+    /// Keeps `key`, as it was typed or pasted, for the AI with the id `provider`.
+    ///
+    /// # Errors
+    /// Why it isn't kept, in words that never hold the key.
+    fn keep(&self, provider: &str, key: &str) -> Result<(), String>;
+
+    /// Takes out the key of the AI with the id `provider`. One that is gone already is no failure.
+    ///
+    /// # Errors
+    /// Why there is still a key, in words.
+    fn forget(&self, provider: &str) -> Result<(), String>;
+}
+
+/// What a turn may cost, kept in the file the terminal's `/failover` uses too.
+pub trait SpendingPort {
+    /// Whether a turn may go on with an AI that costs money once the plans run out.
+    ///
+    /// # Errors
+    /// Why that isn't known, in words.
+    fn paid(&self) -> Result<bool, String>;
+
+    /// Keeps whether it may.
+    ///
+    /// # Errors
+    /// Why it is as it was, in words.
+    fn set_paid(&self, on: bool) -> Result<(), String>;
 }
 
 #[cfg(test)]
