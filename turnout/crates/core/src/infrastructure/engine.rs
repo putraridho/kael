@@ -808,7 +808,7 @@ impl Host {
                 .filter(|p| is_image(p))
                 .collect();
             eng.attach_images(images);
-            let prompt = prompt.unwrap_or_else(|| with_files(&plainly(&text), &attachments));
+            let prompt = prompt.unwrap_or_else(|| written(&text, &attachments, eng.dir()));
             let prompt = match lock(&carry).take() {
                 Some(note) => format!("{note}{CARRIED}{prompt}"),
                 None => prompt,
@@ -961,14 +961,18 @@ fn shown_prompt(prompt: String) -> String {
 fn canned_of(prompt: &str) -> Option<(Canned, Option<&str>)> {
     /// Stands for the person's words.
     const WORDS: &str = "\u{0}";
-    let asked = prompt.rsplit_once(CARRIED).map_or(prompt, |(_, p)| p);
-    if asked.starts_with(&engine::canned::commit_prompt(None)) {
+    let commit = engine::canned::commit_prompt(None);
+    // Its end is the person's, and may have a line like the one after a note.
+    let after_note = || prompt.find(&format!("{CARRIED}{commit}")).map(|at| &prompt[at + CARRIED.len()..]);
+    let committed = if prompt.starts_with(&commit) { Some(prompt) } else { after_note() };
+    if let Some(asked) = committed {
         let with_words = engine::canned::commit_prompt(Some(WORDS));
         let words = with_words
             .split_once(WORDS)
             .and_then(|(before, after)| asked.strip_prefix(before)?.strip_suffix(after));
         return Some((Canned::Commit, words));
     }
+    let asked = prompt.rsplit_once(CARRIED).map_or(prompt, |(_, p)| p);
     let shapes = [
         engine::canned::pr_prompt(None, Some("main"), Some("fix it")),
         engine::canned::pr_prompt(Some("dev"), Some("feature"), None),
@@ -1377,6 +1381,11 @@ fn is_image(path: &Path) -> bool {
     })
 }
 
+/// The prompt for a message the person wrote, with the files it came with.
+fn written(text: &str, attachments: &[String], folder: &Path) -> String {
+    with_files(&plainly(text, folder), attachments)
+}
+
 /// The prompt with the attached files that aren't images named, so the model reads them.
 fn with_files(text: &str, attachments: &[String]) -> String {
     let files: Vec<&String> = attachments
@@ -1576,6 +1585,7 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         .or_else(|| engine::model_context_window(t.provider, &t.model));
     Turn {
         prompt: shown_prompt(t.prompt),
+        sums_up: false,
         attachments: vec![],
         route: Some(Route {
             provider: provider_name(t.provider.as_str()),
@@ -2436,6 +2446,12 @@ mod tests {
         let prompt = canned(None, Canned::Commit, Some("only a.txt, not the rest"));
         assert!(prompt.contains("only a.txt, not the rest"), "{prompt}");
         assert_eq!(shown_prompt(prompt), Canned::Commit.shown(Some("only a.txt, not the rest")));
+        for words in ["one\n\n---\n\ntwo", "The person says about the change: x.", "only a.txt...", "é"] {
+            let prompt = canned(None, Canned::Commit, Some(words));
+            let shown = Canned::Commit.shown(Some(words));
+            assert_eq!(shown_prompt(format!("A summary.{CARRIED}{prompt}")), shown);
+            assert_eq!(shown_prompt(prompt), shown);
+        }
         assert_eq!(canned(None, Canned::Commit, None), engine::canned::commit_prompt(None));
     }
 
@@ -2449,7 +2465,7 @@ mod tests {
             "",
         ] {
             assert_eq!(shown_prompt(words.to_owned()), words);
-            assert_eq!(shown_prompt(plainly(words).into_owned()), words, "as it went out");
+            assert_eq!(shown_prompt(written(words, &[], Path::new("/"))), words, "as it went out");
         }
         assert_eq!(common_start("abcd", "abxy"), "ab");
         assert_eq!(common_end("xé.", "yé."), "é.");
@@ -2749,6 +2765,9 @@ mod tests {
         let prompt = with_files("look", &["/a/shot.PNG".into(), "/a/notes.md".into()]);
         assert_eq!(prompt, "look\n\nAttached files:\n- /a/notes.md");
         assert_eq!(with_files("look", &[]), "look");
+        // Claude would clear the chat it keeps, and answer nothing.
+        assert_eq!(written("/clear", &[], Path::new("/")), " /clear");
+        assert!(written("/clear", &["/a/notes.md".into()], Path::new("/")).starts_with(" /clear\n"));
     }
 
     #[test]

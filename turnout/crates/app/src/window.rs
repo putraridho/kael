@@ -129,11 +129,6 @@ pub(crate) fn compacts(focus: Option<&str>) -> String {
     focus.map_or_else(|| COMPACTS.to_owned(), |focus| format!("{COMPACTS}: {focus}"))
 }
 
-/// Whether `prompt` is what a turn that sums up the chat shows.
-pub(crate) fn is_compact(prompt: &str) -> bool {
-    prompt.strip_prefix(COMPACTS).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
-}
-
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
     "The file picker couldn't open. You can drag files onto the window or paste them instead.";
@@ -429,7 +424,8 @@ impl Workspace {
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
                         this.steer_typed(&text, cx);
-                        this.commands_typed(&text);
+                        let recalled = this.composer.read(cx).recalled();
+                        this.commands_typed(&text, recalled);
                         let picks = this.picks.as_mut();
                         if let (Some(qs), Some(picks)) = (&this.session.questions, picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
@@ -1087,6 +1083,9 @@ impl Workspace {
             return;
         }
         self.run_canned(&compacts(focus.as_deref()), Command::Compact { focus }, cx);
+        if let Some(turn) = self.session.turns.last_mut().filter(|t| t.running()) {
+            turn.sums_up = true;
+        }
     }
 
     fn run_canned(&mut self, label: &str, command: Command, cx: &mut Context<Self>) {
@@ -1626,7 +1625,7 @@ impl Render for Workspace {
         self.session.modes.note(self.session.mode, now_ms());
         self.follow_plan();
         self.fit_message_box(window.viewport_size().height, t, cx);
-        self.slash.window = window.viewport_size().height;
+        self.slash.window = window.viewport_size();
         let left_open = self.sessions_shown();
         let right = self.details_shown();
         self.panel.shown = left_open;

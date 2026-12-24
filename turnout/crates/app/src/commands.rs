@@ -94,7 +94,11 @@ impl Workspace {
                 // Files attached to a message go with it.
                 let files = words.as_ref().map(|_| std::mem::take(&mut self.attachments));
                 self.new_chat_in(&folder, window, cx);
-                self.attachments.extend(files.unwrap_or_default());
+                for file in files.unwrap_or_default() {
+                    if !self.attachments.contains(&file) {
+                        self.attachments.push(file);
+                    }
+                }
                 self.write_first(words, cx);
             }
             Action::Pin => self.mark_session(SessionMark::Pin(!self.pinned()), cx),

@@ -431,6 +431,8 @@ fn join_and(items: &[&str]) -> String {
 pub struct Turn {
     /// What the person typed.
     pub prompt: String,
+    /// Whether it only sums up the chat (`/compact`), which is no turn of it.
+    pub sums_up: bool,
     /// Files sent with it, by name.
     pub attachments: Vec<String>,
     /// Where it ran.
@@ -473,6 +475,14 @@ pub struct Turn {
     pub tokens: Option<(u64, u64)>,
     /// The context it filled when it ended and the window, when its provider said.
     pub context: Option<(u64, u64)>,
+}
+
+/// How the message opens that Kael sends by itself once its helpers are done.
+const HELPERS_DONE: &str = "[workers] Every task";
+
+/// Whether `prompt` is Kael's own, which the terminal doesn't count as a message.
+pub fn is_kaels(prompt: &str) -> bool {
+    prompt.rsplit("\n\n---\n\n").next().is_some_and(|p| p.starts_with(HELPERS_DONE))
 }
 
 /// Saved turns as the person asked them: the engine saves each failed attempt of a turn (one

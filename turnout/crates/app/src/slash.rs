@@ -1,10 +1,12 @@
 //! The menu of commands over the composer while it holds a "/". What each does is in
 //! [`crate::commands`].
 
+use std::cell::Cell;
+
 use gpui::prelude::*;
 use gpui::{
     anchored, deferred, div, px, Anchor, Context, FontWeight, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, ScrollHandle, Window,
+    Pixels, Point, ScrollHandle, Size, Window,
 };
 use turnout_core::domain::palette::typed::{no_such, read};
 use turnout_core::domain::palette::{
@@ -30,21 +32,27 @@ pub(crate) struct Slash {
     /// Where the pointer was last, so that rows coming up under a still one pick nothing.
     pointer: Point<Pixels>,
     pub(crate) scroll: ScrollHandle,
-    /// How tall the window is.
-    pub(crate) window: Pixels,
+    /// The text changed: the list goes to the row that is lit.
+    typed: Cell<bool>,
+    /// How large the window is.
+    pub(crate) window: Size<Pixels>,
     /// Where the message box was last drawn, with its buttons.
     pub(crate) message_box: Measured,
 }
 
 /// How the menu was shut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shut {
-    /// With Esc: the text is a message then, whatever it says.
-    Esc,
+    /// With Esc: the text is a message then, also as it goes on. Not another command that comes in
+    /// its place, though, so this has the name Esc was pressed on.
+    Esc(String),
     /// With a click elsewhere: only out of the way. A command typed by its whole name still runs,
     /// and anything else has the menu back.
     Click,
 }
+
+/// The most that can be said after `/compact`, in bytes.
+const MOST_FOCUS: usize = 4_000;
 
 /// What the composer's text asks of the menu.
 pub(crate) struct Asked {
@@ -74,11 +82,17 @@ impl Workspace {
         let all = offered(&now);
         let (entries, arg, why_not) = match line {
             Line::Name(name) => {
-                let named = by_name(text).and_then(|e| unavailable(e.action, &now));
+                // "/pin" does both, so "/unpin" would pin one that isn't.
+                let unpins = !name.is_empty() && !now.pinned && "unpin".starts_with(&name);
+                let is_pin = || by_name(text).is_some_and(|e| e.action == Action::Pin);
+                let not_pinned = (unpins && is_pin()).then_some("This chat isn\u{2019}t pinned.");
+                let named = || by_name(text).and_then(|e| unavailable(e.action, &now));
+                let named = not_pinned.or_else(named);
                 match named.or_else(|| none_yet(text, &now)) {
                     Some(why) => (Vec::new(), Arg::None, Some(why.to_owned())),
                     None => {
-                        let (found, _) = matching(text, &all).unwrap_or_default();
+                        let (mut found, _) = matching(text, &all).unwrap_or_default();
+                        found.retain(|e| !(unpins && e.action == Action::Pin));
                         let none = found.is_empty().then(|| self.no_such(&name));
                         (found, Arg::None, none)
                     }
@@ -86,10 +100,8 @@ impl Workspace {
             }
             Line::Run(entry, arg) => match self.cannot(&entry, &arg, &now) {
                 Some(why) => (Vec::new(), arg, Some(why)),
-                None => {
-                    let it = all.into_iter().filter(|e| e.action == entry.action);
-                    (it.collect(), arg, None)
-                }
+                // By its own label: "Switch to light" is what it does with no words.
+                None => (vec![entry], arg, None),
             },
             Line::Refused(why) => (Vec::new(), Arg::None, Some(why)),
             Line::Unknown(name) => (Vec::new(), Arg::None, Some(self.no_such(&name))),
@@ -113,6 +125,10 @@ impl Workspace {
             }
             Arg::Model(name) => self.model_named(name).err(),
             Arg::Message(number) => self.message_to_fork(*number).err(),
+            // The engine would leave out the middle of more.
+            Arg::Text(words) if entry.action == Action::Compact && words.len() > MOST_FOCUS => {
+                Some("That is more than /compact can pass on. Shorten it.".into())
+            }
             _ => None,
         }
     }
@@ -123,6 +139,9 @@ impl Workspace {
             let (provider, model) = self.models.iter().find(|(_, model)| model == name)?;
             Some(Pick::Model { provider: provider.clone(), model: model.clone() })
         };
+        if self.providers.is_empty() && name != "auto" {
+            return Err("Still looking for your models. Try again in a moment.".into());
+        }
         let pick = named_pick(name)
             .or_else(of_that_id)
             .ok_or_else(|| format!("There\u{2019}s no model called {name}. /model alone lists them."))?;
@@ -130,29 +149,41 @@ impl Workspace {
             Pick::Auto => return Ok(pick),
             Pick::Provider(p) | Pick::Model { provider: p, .. } => p,
         };
-        if self.providers.is_empty() {
-            return Err("Still looking for your models. Try again in a moment.".into());
-        }
         match self.providers.iter().any(|p| p.id == *provider && p.ready) {
             true => Ok(pick),
             false => Err(format!("{} isn\u{2019}t set up here.", provider_name(provider))),
         }
     }
 
-    /// Shuts the menu. With Esc it stays shut until the "/" goes.
-    pub(crate) fn close_commands(&mut self, how: Shut, cx: &mut Context<Self>) {
-        self.slash.shut = read(self.composer.read(cx).text()).map(|_| how);
+    /// Esc: shuts the menu, and what is typed is a message from here on.
+    pub(crate) fn commands_escaped(&mut self, cx: &mut Context<Self>) {
+        let name = typed_name(self.composer.read(cx).text()).map(str::to_lowercase);
+        self.shut_commands(name.map(Shut::Esc), cx);
+    }
+
+    /// A click elsewhere, or another menu: shuts this one.
+    pub(crate) fn close_commands(&mut self, cx: &mut Context<Self>) {
+        let is_open = read(self.composer.read(cx).text()).is_some();
+        self.shut_commands(is_open.then_some(Shut::Click), cx);
+    }
+
+    fn shut_commands(&mut self, how: Option<Shut>, cx: &mut Context<Self>) {
+        self.slash.shut = how;
         self.slash.picked = None;
         cx.notify();
     }
 
-    /// The composer's text is `text` now.
-    pub(crate) fn commands_typed(&mut self, text: &str) {
+    /// The composer's text is `text` now; `recalled` when Up or Down brought it.
+    pub(crate) fn commands_typed(&mut self, text: &str, recalled: bool) {
         self.slash.picked = None;
-        self.slash.shut = self
-            .slash
-            .shut
-            .filter(|how| *how == Shut::Esc && text.trim_start().starts_with('/'));
+        self.slash.typed.set(true);
+        // Esc holds while that same text goes on, and no longer once it is begun anew.
+        let goes_on = |on: &str| {
+            let name = typed_name(text).map(str::to_lowercase);
+            let another = by_whole_name(text).is_some() && name.as_deref() != Some(on);
+            name.is_some_and(|name| !name.is_empty()) && !another && !recalled
+        };
+        self.slash.shut = self.slash.shut.take().filter(|how| matches!(how, Shut::Esc(on) if goes_on(on)));
     }
 
     /// The highlighted one of `entries`: the one picked with the arrows or the pointer, else the
@@ -161,7 +192,10 @@ impl Workspace {
     pub(crate) fn highlighted(&self, entries: &[Entry], cx: &Context<Self>) -> Option<usize> {
         let text = self.composer.read(cx).text();
         let at = |action: Action| entries.iter().position(|e| e.action == action);
-        let named = || by_name(text).and_then(|e| at(e.action));
+        let named = || match read(text)? {
+            Line::Run(entry, _) => at(entry.action),
+            _ => by_name(text).and_then(|e| at(e.action)),
+        };
         let only = || {
             let start = text.trim_start().strip_prefix('/')?.trim_end().to_lowercase();
             let it = entries.first().filter(|e| entries.len() == 1 && !e.careful)?;
@@ -194,12 +228,7 @@ impl Workspace {
             None => 0,
         };
         let at = usize::try_from(at).unwrap_or(0);
-        // Its place among what the list holds: a heading stands over the first of each group.
-        let headed = |i: usize| i == 0 || entries[i].group != entries[i - 1].group;
-        let headings = (0..=at).filter(|i| headed(*i)).count();
-        let with_heading = headed(at) && (by < 0 || at == 0);
-        let place = at + headings - usize::from(with_heading);
-        self.slash.scroll.scroll_to_item(place);
+        self.slash.scroll.scroll_to_item(place_of(&entries, at, by < 0));
         self.slash.picked = entries.get(at).map(|e| e.action);
         cx.notify();
     }
@@ -209,10 +238,11 @@ impl Workspace {
     /// take the words after it and a name no command has are neither run nor sent: the text stays,
     /// under the menu that says why.
     pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(asked) = self.asked_for(cx).filter(|_| self.slash.shut != Some(Shut::Esc)) else {
+        let Some(asked) = self.asked_for(cx).filter(|_| !matches!(self.slash.shut, Some(Shut::Esc(_)))) else {
             return false;
         };
-        let whole = by_whole_name(self.composer.read(cx).text()).is_some();
+        let text = self.composer.read(cx).text();
+        let whole = by_whole_name(text).is_some() || read(text).is_some_and(|l| l.command().is_some());
         let out_of_sight = self.slash.shut.take().is_some() && !whole;
         let at = self.highlighted(&asked.entries, cx).filter(|_| !out_of_sight);
         match at.and_then(|at| asked.entries.get(at)) {
@@ -231,10 +261,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.composer.update(cx, |a, cx| {
-            let line = match by_whole_name(a.text()) {
-                Some(_) => a.text().to_owned(),
-                None => format!("/{}", entry.slug),
+            let says_it = match read(a.text()) {
+                Some(Line::Run(..)) => true,
+                _ => by_whole_name(a.text()).is_some_and(|e| e.action == entry.action),
             };
+            let line = if says_it { a.text().to_owned() } else { format!("/{}", entry.slug) };
             a.remember(&line);
             a.take(window, cx);
         });
@@ -246,7 +277,10 @@ impl Workspace {
         let Asked { entries, arg, why_not } = self.commands(cx)?;
         let at = self.highlighted(&entries, cx);
         // Under the window's edge, with the message box it is typed in still in sight.
-        let room = (self.slash.window - t.len(180.0) - px(18.0)).max(t.len(120.0));
+        let room = (self.slash.window.height - t.len(180.0) - px(18.0)).max(t.len(120.0));
+        if self.slash.typed.take() && !entries.is_empty() {
+            self.slash.scroll.scroll_to_item(at.map_or(0, |at| place_of(&entries, at, true)));
+        }
         let head = div()
             .flex()
             .items_center()
@@ -334,7 +368,7 @@ impl Workspace {
         let panel = div()
             .flex()
             .flex_col()
-            .w(t.len(520.0))
+            .w(t.len(520.0).min(self.slash.window.width - px(16.0)))
             .mb(t.len(8.0))
             .rounded(Radius::CARD)
             .border_1()
@@ -345,7 +379,7 @@ impl Workspace {
             .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 // Send runs what the menu shows, and a click in the text only moves the caret.
                 if !this.slash.message_box.get().contains(&e.position) {
-                    this.close_commands(Shut::Click, cx);
+                    this.close_commands(cx);
                 }
             }))
             .child(head)
@@ -428,6 +462,20 @@ impl Workspace {
     }
 }
 
+
+/// The name after the "/" in `text`, all of it or not.
+fn typed_name(text: &str) -> Option<&str> {
+    text.trim_start().strip_prefix('/')?.split(char::is_whitespace).next()
+}
+
+/// The place of entry `at` among what the list holds: a heading stands over the first of each
+/// group. The heading's own, with `from_below`, or for the first of all, so that it shows too.
+fn place_of(entries: &[Entry], at: usize, from_below: bool) -> usize {
+    let headed = |i: usize| i == 0 || entries[i].group != entries[i - 1].group;
+    let headings = (0..=at).filter(|i| headed(*i)).count();
+    let with_heading = headed(at) && (from_below || at == 0);
+    at + headings - usize::from(with_heading)
+}
 
 /// What Enter does with the words after a command, where that isn't plain from the words.
 fn with_words(arg: &Arg, action: Action) -> &'static str {

@@ -2,7 +2,7 @@
 //! that nothing typed is lost or sent by surprise.
 
 use gpui::{point, px, Result};
-use turnout_core::application::{Canned, Command, Provider, Update};
+use turnout_core::application::{Canned, Command, Provider, Steer, Update};
 use turnout_core::domain::asks::Approval;
 use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::domain::transcript::{TurnEnd, TurnEvent};
@@ -38,6 +38,15 @@ fn sent(w: &Tried, engine: usize) -> Vec<String> {
         _ => None,
     });
     texts.collect()
+}
+
+/// The choices it was last told to keep.
+fn kept(w: &Tried, engine: usize) -> Option<Steer> {
+    let engines = w.engines.borrow();
+    engines[engine].told.iter().rev().find_map(|c| match c {
+        Command::Keep { steer, .. } => Some(steer.clone()),
+        _ => None,
+    })
 }
 
 /// Whether the engine was told something that `is` says yes to.
@@ -121,11 +130,13 @@ fn a_command_is_set_by_the_words_after_it() -> Result<()> {
 
     enters(&w, "/effort high")?;
     assert_eq!(is(&w, |w| w.session.effort)?, Effort::High);
+    assert_eq!(kept(&w, engine).map(|s| s.effort), Some(Effort::High), "for the next chat too");
 
     let helpers = |w: &Tried| is(w, |w| w.session.orchestrate);
     for (line, on) in [("/orchestrate on", true), ("/orchestrate on", true), ("/helpers off", false), ("/orchestrate off", false)] {
         enters(&w, line)?;
         assert_eq!(helpers(&w)?, on, "{line}");
+        assert_eq!(kept(&w, engine).map(|s| s.orchestrate), Some(on), "{line}");
     }
 
     let theme = |w: &Tried| w.look(|_, _, cx| Workspace::t(cx).theme);
@@ -140,8 +151,10 @@ fn a_command_is_set_by_the_words_after_it() -> Result<()> {
 #[test]
 fn a_model_is_picked_by_its_name_when_it_can_be_used() -> Result<()> {
     let (w, engine) = ready()?;
-    enters(&w, "/model codex")?;
-    assert_eq!((w.typed()?.as_str(), why(&w)?.as_str()), ("/model codex", "Still looking for your models. Try again in a moment."));
+    for line in ["/model clod", "/model codex"] {
+        enters(&w, line)?;
+        assert_eq!((w.typed()?.as_str(), why(&w)?.as_str()), (line, "Still looking for your models. Try again in a moment."));
+    }
     let provider = |id: &str, name: &str, ready: bool| Provider {
         id: id.into(),
         name: name.into(),
@@ -152,6 +165,7 @@ fn a_model_is_picked_by_its_name_when_it_can_be_used() -> Result<()> {
     assert_eq!(why(&w)?, "Codex isn\u{2019}t set up here.", "it says so as it learns it");
     enters(&w, "/model claude")?;
     assert_eq!(is(&w, |w| w.session.pick.clone())?, Pick::Provider("claude".into()));
+    assert_eq!(kept(&w, engine).map(|s| s.pick), Some(Pick::Provider("claude".into())));
     enters(&w, "/model opus")?;
     assert!(matches!(is(&w, |w| w.session.pick.clone())?, Pick::Model { provider, model } if provider == "claude" && model.contains("opus")));
     enters(&w, "/model auto")?;
@@ -183,6 +197,9 @@ fn what_is_said_about_a_commit_or_a_summary_goes_with_it() -> Result<()> {
     w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
     enters(&w, "/compact keep the API")?;
     assert!(told(&w, engine, |c| matches!(c, Command::Compact { focus: Some(focus) } if focus == "keep the API")));
+    w.says(engine, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
+    w.look(|w, _, cx| w.composer.update(cx, |a, cx| a.set_text(&format!("/compact {}", "word ".repeat(900)), cx)))?;
+    assert_eq!(why(&w)?, "That is more than /compact can pass on. Shorten it.");
     Ok(())
 }
 
@@ -197,6 +214,18 @@ fn a_new_chat_starts_with_the_words_not_sent() -> Result<()> {
     w.keys("ctrl-a backspace")?;
     w.click(w.row("Port the gateway")?);
     assert_eq!((w.typed()?.as_str(), is(&w, |w| w.attachments.len())?), ("", 0));
+    // Over a draft that waits in the empty chat, with a file it has already.
+    enters(&w, "/new again")?;
+    w.keys("ctrl-a backspace")?;
+    w.types("a draft");
+    w.look(|w, _, _| w.attachments = vec!["/w/a.png".into()])?;
+    w.look(|w, window, cx| {
+        let words = turnout_core::domain::palette::Arg::Text("first".into());
+        w.run_command(turnout_core::domain::palette::Action::New, words, window, cx);
+    })?;
+    assert_eq!((w.typed()?.as_str(), is(&w, |w| w.attachments.len())?), ("first\n\na draft", 1));
+    w.keys("ctrl-a backspace")?;
+    w.click(w.row("Port the gateway")?);
     enters(&w, "/clear")?;
     assert_eq!((w.on_screen()?.as_str(), w.typed()?.as_str()), ("New chat", ""), "as in the terminal");
     Ok(())
@@ -204,12 +233,15 @@ fn a_new_chat_starts_with_the_words_not_sent() -> Result<()> {
 
 #[test]
 fn stop_stops_whatever_follows_it() -> Result<()> {
-    let (w, engine) = ready()?;
-    enters(&w, "go")?;
-    enters(&w, "/stop use the other file")?;
-    assert!(told(&w, engine, |c| matches!(c, Command::Stop)));
-    assert_eq!(w.typed()?, "use the other file");
-    assert_eq!(sent(&w, engine), ["go"]);
+    for (line, stays) in [("/stop use the other file", "use the other file"), ("/stop, no", "no"), ("/stop!", ""), ("/stop", "")] {
+        let (w, engine) = ready()?;
+        enters(&w, "go")?;
+        enters(&w, line)?;
+        assert!(told(&w, engine, |c| matches!(c, Command::Stop)), "{line}");
+        assert_eq!((w.typed()?.as_str(), sent(&w, engine)), (stays, vec!["go".to_owned()]), "{line}");
+        w.keys("ctrl-a backspace up")?;
+        assert_eq!(w.typed()?, line);
+    }
     Ok(())
 }
 
@@ -219,7 +251,13 @@ fn stop_is_no_answer_to_a_card() -> Result<()> {
     enters(&w, "go")?;
     let card = |id| Update::Approval(Approval { id, tool: "Bash".into(), summary: "ls".into(), ..Approval::default() });
     w.says(engine, card(1));
-    enters(&w, "/stop not that one")?;
+    // Any other command there is an answer, as it always was.
+    enters(&w, "/copy")?;
+    assert!(told(&w, engine, |c| matches!(c, Command::Approve { .. })) && notice(&w)?.is_empty());
+    let (w, engine) = ready()?;
+    enters(&w, "go")?;
+    w.says(engine, card(2));
+    enters(&w, "/stop, not that one")?;
     assert!(told(&w, engine, |c| matches!(c, Command::Stop)));
     assert!(!told(&w, engine, |c| matches!(c, Command::Approve { .. })));
     assert_eq!(w.typed()?, "not that one");
@@ -403,5 +441,90 @@ fn a_name_that_cannot_run_lights_no_other() -> Result<()> {
     assert_eq!((w.typed()?.as_str(), slash(&w)?, why(&w)?.as_str()), ("/pin", Some(vec![]), "You can pin a chat after its first turn."));
     enters(&w, "/panel")?;
     assert_eq!((w.typed()?.as_str(), is(&w, |w| w.sessions_shown())?), ("/panel", true), "only a word of a label");
+    Ok(())
+}
+
+#[test]
+fn esc_counts_for_the_line_it_was_pressed_on() -> Result<()> {
+    let (w, engine) = ready()?;
+    w.types("/xyzzy");
+    w.keys("escape")?;
+    w.types(" now");
+    assert_eq!(slash(&w)?, None, "it goes on");
+    // Another line in its place is read anew, however it came.
+    enters(&w, "/copy")?;
+    assert_eq!((w.typed()?.as_str(), notice(&w)?.as_str()), ("", "Copied the last answer."));
+    w.types("/xyzzy");
+    w.keys("escape up")?;
+    assert_eq!((w.typed()?.as_str(), slash(&w)?), ("/copy", Some(vec!["copy"])));
+    w.keys("down escape")?;
+    w.look(|w, _, cx| w.composer.update(cx, |a, cx| a.set_text("/copy", cx)))?;
+    assert!(slash(&w)?.is_some(), "pasted over");
+    w.keys("escape ctrl-a backspace")?;
+    w.types("/xyzzy");
+    w.keys("enter")?;
+    assert_eq!(w.typed()?, "/xyzzy");
+    assert!(sent(&w, engine).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_copy_ends_with_the_message_that_was_named() -> Result<()> {
+    let (w, engine) = ready()?;
+    let asked = |w: &Tried| is(w, |w| w.session.turns.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>());
+    enters(&w, "go")?;
+    w.says(engine, Update::Turn(TurnEvent::Text("half an answer".into())));
+    for (line, says) in [
+        ("/fork 4", "Message 4 has no finished answer to end a copy with."),
+        ("/fork 5", "This chat has only 4 messages so far."),
+    ] {
+        enters(&w, line)?;
+        assert_eq!((w.typed()?.as_str(), why(&w)?.as_str()), (line, says));
+    }
+    enters(&w, "/fork 2")?;
+    w.pass(200);
+    assert_eq!(w.on_screen()?, "Port the gateway (fork)");
+    assert_eq!(asked(&w)?, ["question 0", "question 1"]);
+    // What the person ran, a summary and what Kael asked by itself are no messages of theirs.
+    for not_one in ["!ls", "[workers] Every task you handed out has ended."] {
+        w.look(|w, _, _| w.session.turns.last_mut().map(|t| t.prompt = not_one.into()))?;
+        assert!(is(&w, |w| w.message_to_fork(2))?.is_err(), "{not_one}");
+    }
+    w.look(|w, _, _| w.session.turns.last_mut().map(|t| (t.prompt, t.sums_up) = ("Compact the chat".into(), true)))?;
+    assert!(is(&w, |w| w.message_to_fork(2))?.is_err());
+    w.look(|w, _, _| w.session.turns.last_mut().map(|t| (t.prompt, t.sums_up) = ("Compact the chat: why?".into(), false)))?;
+    assert_eq!(is(&w, |w| w.message_to_fork(2))?, Ok(1), "asked by the person, it is one");
+    Ok(())
+}
+
+#[test]
+fn a_row_that_is_clicked_does_it_with_the_words_and_up_brings_what_ran() -> Result<()> {
+    let (w, _) = ready()?;
+    w.types("/rename Gateway");
+    let frame = is(&w, |w| w.slash.message_box.get())?;
+    // Over the menu's foot, and the gap to the message box.
+    w.click(point(frame.left() + px(60.0), frame.top() - px(8.0 + 36.0 + 20.0)));
+    assert_eq!((is(&w, |w| w.session.title.clone())?.as_str(), w.typed()?.as_str()), ("Gateway", ""));
+    // Another row than the one the text names.
+    w.types("/mode");
+    w.keys("down enter escape up")?;
+    assert_eq!(w.typed()?, "/model");
+    Ok(())
+}
+
+#[test]
+fn unpin_never_pins() -> Result<()> {
+    let (w, _) = ready()?;
+    let pinned = |w: &Tried| is(w, |w| w.pinned());
+    for (line, says) in [("/unpin", "This chat isn\u{2019}t pinned."), ("/unp", "This chat isn\u{2019}t pinned.")] {
+        enters(&w, line)?;
+        assert_eq!((w.typed()?.as_str(), why(&w)?.as_str(), pinned(&w)?), (line, says, false));
+    }
+    enters(&w, "/pin")?;
+    w.pass(100);
+    assert!(pinned(&w)?);
+    enters(&w, "/unpin")?;
+    w.pass(100);
+    assert!(!pinned(&w)?);
     Ok(())
 }

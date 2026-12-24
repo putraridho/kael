@@ -88,7 +88,8 @@ pub const ENTRIES: [Entry; 36] = [
         .words("close hide")
         .careful(),
     entry(Group::Chat, Action::Restore, "restore", "Restore this chat")
-        .words("unarchive bring back"),
+        .aka(&["unarchive"])
+        .words("bring back"),
     entry(Group::Chat, Action::Delete, "delete", "Delete this chat")
         .words("remove trash")
         .careful()
@@ -140,7 +141,7 @@ pub const ENTRIES: [Entry; 36] = [
         .only_cmd_k(),
     entry(Group::App, Action::Details, "details", "Show details")
         .words("sidebar right panel close open toggle"),
-    entry(Group::App, Action::Theme, "theme", "Switch to light")
+    entry(Group::App, Action::Theme, "theme", "Change the theme")
         .takes("dark, light or system")
         .words("dark mode appearance color night"),
     entry(Group::App, Action::LargerText, "larger text", "Larger text")

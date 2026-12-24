@@ -602,8 +602,11 @@ fn commands(t: Type) -> impl IntoElement {
         list = list.child(
             div()
                 .flex()
-                .items_baseline()
-                .gap(t.len(16.0))
+                // In a narrow window what it does goes under the name.
+                .flex_wrap()
+                .items_start()
+                .gap_x(t.len(16.0))
+                .gap_y(t.len(2.0))
                 .py(t.len(8.0))
                 .border_b_1()
                 .border_color(Palette::line())
@@ -620,7 +623,7 @@ fn commands(t: Type) -> impl IntoElement {
                         .flex()
                         .flex_col()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(t.len(200.0))
                         .child(entry.label)
                         .children(takes),
                 ),

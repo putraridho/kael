@@ -8,7 +8,6 @@ use turnout_core::domain::transcript::{Turn, TurnEnd, TurnEvent};
 
 use super::commands::{run, types_a_message};
 use super::{chat, turns, Tried};
-use crate::window::COMPACTS;
 
 fn one() -> Vec<super::Chat> {
     vec![chat("Port it", "/w/repo", 5, turns(3, "done"))]
@@ -154,7 +153,7 @@ fn what_cannot_be_copied_is_not_offered_or_says_why() -> Result<()> {
     let last = |change: fn(&mut Turn)| w.look(|w, _, _| w.session.turns.last_mut().map(change));
     last(|t| t.asked_ms = 0)?;
     assert_eq!([can(0)?, can(1)?, can(2)?], [true, false, true], "when the next was asked isn't known");
-    last(|t| t.prompt = COMPACTS.into())?;
+    last(|t| t.sums_up = true)?;
     assert!(!can(2)?, "a summary is no turn of the chat");
 
     w.saved.chats().clear();

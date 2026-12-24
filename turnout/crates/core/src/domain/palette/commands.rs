@@ -175,11 +175,16 @@ pub fn why_not(query: &str, now: &State) -> Option<&'static str> {
     refused.min_by_key(|(asked, _)| *asked).map(|(_, why)| why)
 }
 
-/// Why none of the commands that `text` could be the start of can run now, in words to show: the
-/// first one's. `None` when there is no such command, or one of them can.
+/// Why none of the commands that `text` could mean can run now, in words to show: the first one's.
+/// `None` when there is no such command, or one of them can. It means one by the start of its
+/// name, or by a whole word of its label.
 #[must_use]
 pub fn none_yet(text: &str, now: &State) -> Option<&'static str> {
-    let (meant, _) = matching(text, &ENTRIES)?;
+    let (mut meant, _) = matching(text, &ENTRIES)?;
+    let word = text.trim().strip_prefix('/')?.to_lowercase();
+    meant.retain(|e| {
+        e.names().any(|n| n.starts_with(&word)) || e.label.to_lowercase().split(' ').any(|w| w == word)
+    });
     let why: Option<Vec<_>> = meant.iter().map(|e| unavailable(e.action, now)).collect();
     why?.first().copied()
 }
@@ -272,6 +277,7 @@ impl Entry {
             Action::Sessions if now.sessions_shown => "Hide the sessions panel",
             Action::Details if now.details_shown => "Hide details",
             Action::Theme if now.light => "Switch to dark",
+            Action::Theme => "Switch to light",
             _ => self.label,
         }
     }
@@ -560,6 +566,7 @@ mod tests {
         assert_eq!(none_yet("/request", &running), Some("The running turn has to end first."));
         assert_eq!(none_yet("/request", &full()), None, "it can");
         assert_eq!(none_yet("/zebra", &running), None);
+        assert_eq!(none_yet("/q", &running), None, "a letter in \"request\" is no name");
     }
 
     #[test]
