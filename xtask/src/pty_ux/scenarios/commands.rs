@@ -315,6 +315,15 @@ fn a_projects_rules_for_codex_wait_for_a_yes(w: &World) -> R {
     if !re(r"changed\s+since\s+your\s+yes").is_match(&p.visible()) {
         fail!("the turn says that the rules changed:\n{}", p.screen_tail());
     }
+    p.send("/hooks trust\r")?;
+    p.expect("Nothing is trusted yet", 10, "a change is shown, not approved unseen")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/hooks trust\r")?;
+    p.expect("CODEX RULES APPROVED", 10, "the yes to what was shown")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    if !reads(&mut p, "explain fourth")? {
+        fail!("the turn after the second yes has the rules:\n{}", read(&path_in(&w.pids, "codex-args.txt"))?);
+    }
     quit_with_ctrl_d(&mut p)
 }
 

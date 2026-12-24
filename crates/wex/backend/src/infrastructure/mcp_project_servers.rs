@@ -45,14 +45,14 @@ impl ProjectFile {
     }
 }
 
-/// Whether the person said yes to a server.
+/// Whether the person said yes to a server or a file of rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
-    /// Yes, to the entry as it is now.
+    /// Yes, to what it says now.
     Approved,
     /// Never asked.
     Waiting,
-    /// Yes, but the entry has changed since.
+    /// Yes, but it has changed since.
     Changed,
 }
 
@@ -77,8 +77,8 @@ pub enum Owner {
     Kael,
 }
 
-/// Something of the project that a provider goes without, because a server in it could start
-/// that Kael cannot name or hold back by itself.
+/// Something of the project that a provider goes without, because of what Kael cannot hold back
+/// by itself: a server that it cannot name, or Codex rules without a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptOut {
     /// What is missing: `Codex runs without …`.
@@ -148,6 +148,11 @@ impl ProjectServers {
     /// Those that a yes would start and that have none as they are now.
     pub fn waiting(&self) -> impl Iterator<Item = &ProjectServer> {
         self.servers.iter().filter(|s| s.approval != Approval::Approved && s.taken_by.is_none())
+    }
+
+    /// The files of rules that have no yes as they are now.
+    pub fn waiting_rules(&self) -> impl Iterator<Item = &CodexRules> {
+        self.codex_rules.iter().filter(|r| r.approval != Approval::Approved)
     }
 
     /// Whether the provider that reads `file` may do so by itself: all it would start has a yes.

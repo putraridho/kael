@@ -313,6 +313,7 @@ fn codex_gets_a_projects_rules_only_with_a_yes_to_them_as_they_are() {
     assert_eq!((level(), states()), ("trusted", vec![("a.rules".into(), Approval::Approved)]));
     w.write("project/.codex/rules/B.RULES", "prefix_rule(pattern=['cat'])");
     assert_eq!(level(), "untrusted", "one more file");
+    assert!(!w.read().kept_out[&ProjectFile::Codex].why.contains("more"), "the one with a yes is not named");
     approve();
     w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['rm'], decision='allow')\n");
     assert_eq!((level(), states()[1].1), ("untrusted", Approval::Changed));

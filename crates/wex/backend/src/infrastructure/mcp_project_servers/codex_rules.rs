@@ -37,6 +37,11 @@ impl CodexRules {
         self.folder.join(PLACE).join(&self.name)
     }
 
+    /// The file with what it says: another one once it changes.
+    pub fn version(&self) -> String {
+        format!("{}\t{}", self.path().display(), self.hash())
+    }
+
     /// Whether it says anything: a file of comments sets no rule.
     fn sets_any(&self) -> bool {
         self.text.lines().map(str::trim_start).any(|line| !line.is_empty() && !line.starts_with('#'))
@@ -63,8 +68,10 @@ pub(super) fn in_folder(folder: &Path, approvals: &Approvals) -> Result<Vec<Code
 
 /// Why Codex may not read the project with `rules` as they are, if one has no yes.
 pub(super) fn wait(rules: &[CodexRules]) -> Option<(String, &'static str)> {
-    let first = rules.iter().find(|r| r.approval != Approval::Approved)?;
-    let changed = if first.approval == Approval::Changed { " changed since your yes and" } else { "" };
-    let why = format!("{}{changed} can let commands run outside Codex's sandbox without asking you", first.path().display());
-    Some((why, "Read it with /hooks. /hooks trust says yes to it, and to this project's hooks and Claude settings"))
+    let waiting: Vec<&CodexRules> = rules.iter().filter(|r| r.approval != Approval::Approved).collect();
+    let first = waiting.first()?;
+    let more = if waiting.len() > 1 { format!(" and {} more", waiting.len() - 1) } else { String::new() };
+    let changed = if waiting.iter().all(|r| r.approval == Approval::Changed) { " changed since your yes and" } else { "" };
+    let why = format!("{}{more}{changed} can let commands run outside Codex's sandbox without asking you", first.path().display());
+    Some((why, "In Kael, /hooks shows what is in there, and /hooks trust says yes to it, to this project's hooks and to its Claude settings"))
 }

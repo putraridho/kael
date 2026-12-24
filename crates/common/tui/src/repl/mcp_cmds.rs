@@ -9,7 +9,7 @@ use std::path::Path;
 
 use kael_backend::infrastructure::mcp_discovery::{self, McpRow, McpScope};
 use kael_backend::infrastructure::mcp_new_server::{self, NewServer};
-use kael_backend::infrastructure::mcp_project_servers::{self, Owner, ProjectFile, ProjectServer, ProjectServers};
+use kael_backend::infrastructure::mcp_project_servers::{self, CodexRules, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli, mcp_server};
 use kael_approval::domain::visible_text::visible;
 use crate::views::mcp_add_form::McpAddForm;
@@ -25,14 +25,14 @@ use crate::tty::terminal_guard as terminal;
 pub(in crate::repl) struct ProjectServersSeen {
     /// Named in a notice as waiting, or the reason given why a file stays out.
     told: BTreeSet<String>,
-    /// Shown with what they run.
-    shown: BTreeSet<String>,
+    /// Shown with what they run, or with what the rules say.
+    pub(super) shown: BTreeSet<String>,
 }
 
 /// What a notice says of `project`, as something to compare: a server that waits, with what it
-/// runs, and a reason why something is left out.
+/// runs, a file of rules that waits, and a reason why something is left out.
 fn worth_telling(project: &ProjectServers) -> BTreeSet<String> {
-    project.waiting().map(ProjectServer::version).chain(project.kept_out.values().map(project_servers::left_out)).collect()
+    project.waiting().map(ProjectServer::version).chain(project.waiting_rules().map(CodexRules::version)).chain(project.kept_out.values().map(project_servers::left_out)).collect()
 }
 
 /// Why `/mcp approve <name>` has nothing to say yes to.
