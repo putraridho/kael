@@ -296,6 +296,12 @@ impl TextArea {
         if self.secret { "*".repeat(text.len()).into() } else { text.to_owned().into() }
     }
 
+    /// The text as it shows.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> &str {
+        &self.shown
+    }
+
     /// Has pasted files and images go to the owner (as [`FieldEvent::Files`]) instead of
     /// being pasted as their paths.
     pub fn take_pasted_files(&mut self) {

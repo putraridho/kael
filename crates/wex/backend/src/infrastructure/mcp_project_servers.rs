@@ -300,7 +300,12 @@ fn user_dir(dir: &Path) -> Option<PathBuf> {
 /// in `dir` that has the folders `added`: their settings can bring servers, and so can the
 /// project's once the person lets Claude Code read them (`/hooks trust`).
 pub fn read(dir: &Path, added: &[PathBuf]) -> ProjectServers {
-    let mut found = read_by(user_dir(dir).as_deref(), dir);
+    read_for(user_dir(dir).as_deref(), dir, added)
+}
+
+/// The same with the person's Kael folder given.
+pub fn read_for(user: Option<&Path>, dir: &Path, added: &[PathBuf]) -> ProjectServers {
+    let mut found = read_by(user, dir);
     let reads_settings = kael_approval::application::extension_hooks::trust::project_settings_trusted(dir);
     if let Some(out) = for_claude::left_out(&found, &files::real(dir), added, reads_settings) {
         found.kept_out.insert(ProjectFile::Shared, out);

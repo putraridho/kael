@@ -10,7 +10,8 @@ use turnout_core::infrastructure::prefs::standard;
 use super::dropdown::Drop;
 use super::parts::{buttons, card, choice, group, one_line, padded, row, says, small, failure};
 use crate::input::{FieldEvent, TextArea};
-use crate::theme::Type;
+use crate::sessions::folder_name;
+use crate::theme::{Palette, Type};
 use crate::ui::Kind;
 use crate::window::Workspace;
 
@@ -19,6 +20,21 @@ pub(crate) struct CheckField {
     field: Entity<TextArea>,
     _events: Subscription,
     from: String,
+    /// It had the keyboard in the last frame.
+    typing: bool,
+}
+
+#[cfg(test)]
+impl CheckField {
+    pub(super) fn field(&self) -> Entity<TextArea> {
+        self.field.clone()
+    }
+}
+
+/// `words` as they go on in a sentence.
+fn lower(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_lowercase().to_string() + letters.as_str()).unwrap_or_default()
 }
 
 /// Every part of a [`Steer`].
@@ -62,6 +78,7 @@ impl Workspace {
 
     fn reset_new_chats(&mut self, to: Steer, cx: &mut Context<Self>) {
         let was = self.for_new_chats();
+        self.remember_own_check(&to.check);
         for part in PARTS {
             let mut next = self.for_new_chats();
             next.take(part, &to);
@@ -69,17 +86,30 @@ impl Workspace {
                 self.start_new_with(next, part, cx);
             }
         }
-        self.prefs.undo = Some(super::Undo::NewChats(was));
+        self.prefs.undo = Some(super::Undo::NewChats { was, now: self.for_new_chats() });
+    }
+
+    /// Keeps the person's own check for when it is picked again: `next`, or the one that goes for it.
+    fn remember_own_check(&mut self, next: &Check) {
+        let kept = self.for_new_chats().check;
+        let command = own(next).or_else(|| own(&kept)).map(str::to_owned);
+        if let Some(command) = command.filter(|command| self.own_check.as_ref() != Some(command)) {
+            // A failure only means that it isn't offered after a restart.
+            let aside = crate::settings::file::keep_own_check(&command).ok().flatten();
+            self.also_say(aside);
+            self.own_check = Some(command);
+        }
     }
 
     fn set_check(&mut self, check: Check, cx: &mut Context<Self>) {
-        if let Some(command) = own(&check) {
-            // A failure only means that it isn't offered after a restart.
-            let aside = crate::settings::file::keep_own_check(command).ok().flatten();
-            self.also_say(aside);
-            self.own_check = Some(command.to_owned());
-        }
+        self.remember_own_check(&check);
         self.prefs.own_check = false;
+        if let Some(field) = self.prefs.check.as_mut().filter(|_| own(&check).is_none()) {
+            // What was being typed isn't what was picked.
+            field.typing = false;
+            field.from.clear();
+            field.field.update(cx, |area, cx| area.set_text("", cx));
+        }
         self.set_for_new_chats(SteerPart::Check, |steer| steer.check = check, cx);
     }
 
@@ -101,18 +131,42 @@ impl Workspace {
                 FieldEvent::Changed => cx.notify(),
                 FieldEvent::Files => {}
             });
-            self.prefs.check = Some(CheckField { field, _events: events, from: String::new() });
+            self.prefs.check = Some(CheckField { field, _events: events, from: String::new(), typing: false });
         }
         if let Some(check) = self.prefs.check.as_mut().filter(|check| check.from != kept) {
             check.from.clone_from(&kept);
             check.field.update(cx, |area, cx| area.set_text(&kept, cx));
         }
+        let typing = self.prefs.check.as_ref().is_some_and(|check| check.field.read(cx).focus_handle(cx).is_focused(window));
+        // Cmd-K only borrows the keyboard.
+        if !typing && self.palette.is_none() {
+            self.leave_check_field(cx);
+        }
+        if let Some(check) = &mut self.prefs.check {
+            check.typing |= typing;
+        }
     }
 
+    /// The field was left: what is in it counts, as in every other setting. An empty one is as it
+    /// was before.
+    pub(super) fn leave_check_field(&mut self, cx: &mut Context<Self>) {
+        let Some(check) = self.prefs.check.as_mut().filter(|check| check.typing) else { return };
+        check.typing = false;
+        let (typed, from) = (check.field.read(cx).text().trim().to_owned(), check.from.clone());
+        if typed.is_empty() {
+            check.field.update(cx, |area, cx| area.set_text(&from, cx));
+            self.prefs.own_check = false;
+        } else if typed != from {
+            self.set_check(Check::Command(typed), cx);
+        }
+    }
+
+    /// Enter in the field, or Save. With nothing typed there is no command, so Kael finds one.
     fn save_check(&mut self, cx: &mut Context<Self>) {
         let typed = self.prefs.check.as_ref().map(|check| check.field.read(cx).text().trim().to_owned());
-        if let Some(command) = typed.filter(|command| !command.is_empty()) {
-            self.set_check(Check::Command(command), cx);
+        match typed.unwrap_or_default() {
+            nothing if nothing.is_empty() => self.set_check(Check::Auto, cx),
+            command => self.set_check(Check::Command(command), cx),
         }
     }
 
@@ -141,7 +195,20 @@ impl Workspace {
                 this.set_for_new_chats(SteerPart::Mode, |steer| steer.mode = mode, cx);
             }
         });
-        row(Setting::StartIn.title(), format!("{}.", on.meaning()), bar, t)
+        let about = match on {
+            Mode::Ask => "Asks before every change.",
+            Mode::Edit => "Changes files by itself, and asks before some commands.",
+            Mode::Plan => "Makes a plan, and changes nothing.",
+            Mode::Auto => "Changes files and runs commands without asking. It still asks about files that hold keys or run by themselves.",
+        };
+        // The project of the open chat has the last word there.
+        let limit = self.session.limit.as_ref().filter(|limit| !limit.allows(on));
+        let limit = limit.map(|limit| {
+            small(format!("Not in {}: {}, so a chat there starts in {}.", folder_name(&self.session.folder), lower(&limit.why()), limit.held(on).label()), t)
+                .text_color(Palette::needs_text())
+        });
+        let words = says(Setting::StartIn.title(), std::iter::once(small(about, t)).chain(limit), t).min_w(t.len(220.0));
+        padded(div().flex().flex_wrap().items_center().gap_x(t.len(16.0)).gap_y(t.len(8.0)).child(words).child(bar), t)
     }
 
     pub(super) fn ai_choice_row(&self, t: Type, cx: &mut Context<Self>) -> Div {

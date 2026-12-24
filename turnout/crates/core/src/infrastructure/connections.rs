@@ -28,12 +28,20 @@ impl Connected {
     /// The project's servers, then the person's. One of the project's that never runs, as the person
     /// has one by its name, is left out.
     fn servers(&self, project: &Path, home: &Path) -> (Vec<Server>, Vec<String>) {
-        let brought = project_servers::read_by(self.config.as_deref(), project);
+        let added: Vec<PathBuf> = workspace::permission_listing(project, None).directories.into_iter().map(PathBuf::from).collect();
+        let brought = project_servers::read_for(self.config.as_deref(), project, &added);
+        // Then Claude runs without the ones of its plugins and of claude.ai too.
+        let shared = brought.kept_out.get(&project_servers::ProjectFile::Shared);
+        let alone = shared.is_some_and(|out| out.without.contains("claude.ai"));
         let theirs = brought.servers.iter().filter(|server| server.taken_by.is_none()).map(of_project);
         let in_project = workspace::mcp_discover(project, None, false);
         let all = workspace::mcp_discover(project, Some(home), false);
         let own = all.get(in_project.len()..).unwrap_or_default();
         let found = theirs.chain(configured(&in_project, &Source::Project)).chain(configured(own, &Source::You));
+        let found = found.map(|server| match server.source {
+            Source::Plugin(_) | Source::Claude if alone => Server { state: ServerState::Off, ..server },
+            _ => server,
+        });
         let left_out = brought.kept_out.values().map(|out| format!("{}: {}. {}.", out.without, out.why, out.fix));
         (each_once(found), left_out.collect())
     }
@@ -53,7 +61,7 @@ fn of_project(server: &project_servers::ProjectServer) -> Server {
         text("command").into_iter().chain(args).collect::<Vec<_>>().join(" ")
     };
     Server {
-        name: server.name.clone(),
+        name: engine::visible(&server.name),
         runs: masked(&text("url").or_else(|| text("serverUrl")).unwrap_or_else(command)),
         used_by: readers(match server.file {
             project_servers::ProjectFile::Shared => McpScope::Project,
@@ -89,7 +97,7 @@ fn of_config(server: McpServer, whose: &Source) -> Server {
         (McpOrigin::Connector, _) => (server.name.strip_prefix("claude.ai ").unwrap_or(&server.name), Source::Claude),
         _ => (server.name.as_str(), whose.clone()),
     };
-    Server { name: name.to_owned(), runs: masked(&server.target), used_by, state, source }
+    Server { name: engine::visible(name), runs: masked(&server.target), used_by, state, source }
 }
 
 /// `servers` with the same one in the files of several AIs as one, that all of them have.
@@ -206,7 +214,7 @@ mod tests {
             server("ag", "https://ag.dev", &["Antigravity"], ServerState::On, Source::Project),
             server("luna", "https://•••@luna.dev/mcp", &["Claude", "DeepSeek", "Codex"], ServerState::On, Source::You),
             server("Gmail", "claude.ai connector", &["Claude"], ServerState::On, Source::Claude),
-            server("draw", "npx figma --header Authorization: •••", &["Claude", "DeepSeek"], ServerState::On, Source::Plugin("figma".into())),
+            server("draw", "npx figma --header •••", &["Claude", "DeepSeek"], ServerState::On, Source::Plugin("figma".into())),
             server("old", "old", &["Codex"], ServerState::Off, Source::You),
         ]);
         assert_eq!(found.problems, Vec::<String>::new());

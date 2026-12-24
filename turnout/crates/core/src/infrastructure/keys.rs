@@ -37,10 +37,10 @@ fn setting(provider: &str) -> Result<&'static str, String> {
 /// as the file has it.
 fn key_in<'a>(typed: &'a str, setting: &str) -> Result<&'a str, &'static str> {
     let typed = typed.trim();
-    let line = typed.strip_prefix("export ").unwrap_or(typed);
+    let line = ["export ", "$env:", "set "].iter().find_map(|start| typed.strip_prefix(start)).unwrap_or(typed);
     let names_a_setting = |name: &str| name.contains('_') && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
     let mut key = match line.split_once('=').map(|(name, value)| (name.trim(), value.trim())) {
-        Some((name, value)) if name == setting => value,
+        Some((name, value)) if name.eq_ignore_ascii_case(setting) => value,
         Some((name, value)) if names_a_setting(name) && !value.is_empty() => return Err("that line is for something else, so paste only the key"),
         _ => typed,
     };

@@ -70,6 +70,14 @@ impl AllowedPort for Files {
         Ok(())
     }
 
+    fn allow_again(&self, folder: &str, what: &What) -> std::result::Result<(), String> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        for group in kept.iter_mut().filter(|g| g.takes_back() == Some(folder)) {
+            group.what.push(what.clone());
+        }
+        Ok(())
+    }
+
     fn add_folder(&self, folder: &str, dir: &Path) -> std::result::Result<(), String> {
         if let Some(why) = &self.stuck {
             return Err(why.clone());
@@ -117,9 +125,9 @@ fn rules(w: &Tried) -> Result<Vec<String>> {
 fn a_rule_is_taken_back_from_the_page() -> Result<()> {
     let (w, files) = with_rules(None)?;
     assert_eq!(rules(&w)?.len(), 3);
-    assert!(focus(&w, "take-back-0-0")?, "each rule of this folder has its button");
-    assert!(focus(&w, "take-back-0-1")?);
-    assert!(!focus(&w, "take-back-1-0")?, "one for every folder has none");
+    assert!(focus(&w, "take-back-0")?, "each rule of this folder has its button");
+    assert!(focus(&w, "take-back-1")?);
+    assert!(!focus(&w, "take-back-2")?, "one for every folder has none");
     w.keys("enter")?;
     w.pass(100);
     assert_eq!(rules(&w)?, [r#"Rule("Bash(ls:*)")"#, r#"Rule("Read")"#]);
@@ -130,7 +138,7 @@ fn a_rule_is_taken_back_from_the_page() -> Result<()> {
 #[test]
 fn a_rule_that_cannot_be_taken_back_stays_and_says_why() -> Result<()> {
     let (w, _) = with_rules(Some("the disk is full"))?;
-    focus(&w, "take-back-0-0")?;
+    focus(&w, "take-back-0")?;
     w.keys("enter")?;
     w.pass(100);
     assert_eq!(rules(&w)?.len(), 3);
@@ -148,10 +156,14 @@ fn a_folder_is_added_and_taken_out_for_the_folder_the_page_is_of() -> Result<()>
     add(&w)?;
     w.pass(100);
     assert!(rules(&w)?.contains(&r#"Folder("/srv/data")"#.to_owned()));
-    assert!(focus(&w, "take-back-0-2")?);
+    assert!(focus(&w, "take-back-2")?);
     w.keys("enter")?;
     w.pass(100);
     assert!(!rules(&w)?.contains(&r#"Folder("/srv/data")"#.to_owned()));
+    assert!(focus(&w, "take-back-2")?, "its row stays, to take that back");
+    w.keys("enter")?;
+    w.pass(100);
+    assert!(rules(&w)?.contains(&r#"Folder("/srv/data")"#.to_owned()));
     drop(files);
     let (w, _) = with_rules(Some("the disk is full"))?;
     add(&w)?;

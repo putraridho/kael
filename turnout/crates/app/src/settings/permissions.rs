@@ -40,10 +40,15 @@ pub(crate) struct AllowedView {
     folder: Option<String>,
     pub(super) seen: Read<Seen>,
     taking: Option<Taking>,
-    /// What couldn't be taken back, and why.
+    /// What couldn't be taken back or allowed again, and why.
     failed: Option<(Taking, String)>,
     /// Why a folder couldn't be added.
     not_added: Option<String>,
+    /// What the folder's own file has allowed on this visit, in the order it was first seen: a row
+    /// stays where it is, so that nothing comes under the pointer in its place.
+    rows: Vec<What>,
+    /// The ones of them that were taken back here.
+    gone: Vec<What>,
     /// When the rows last changed places: a second press of a double click would hit the next one.
     moved_ms: u64,
 }
@@ -59,6 +64,8 @@ impl Default for AllowedView {
             taking: None,
             failed: None,
             not_added: None,
+            rows: Vec::new(),
+            gone: Vec::new(),
             moved_ms: 0,
         }
     }
@@ -71,7 +78,7 @@ impl AllowedView {
 
     /// How much is always allowed in `folder` by the person's own file for it.
     pub(super) fn count_in(&self, folder: &str) -> usize {
-        let own = |group: &&Group| matches!(&group.place, Place::Folder(of) if Path::new(of) == Path::new(folder));
+        let own = |group: &&Group| group.counts && is_of(group, folder);
         self.groups().iter().filter(own).map(|group| group.what.len()).sum()
     }
 
@@ -84,6 +91,11 @@ impl AllowedView {
     pub(crate) fn not_added(&self) -> Option<&str> {
         self.not_added.as_deref()
     }
+}
+
+/// Whether `group` is the person's own file for `folder`.
+fn is_of(group: &Group, folder: &str) -> bool {
+    matches!(&group.place, Place::Folder(of) if Path::new(of) == Path::new(folder))
 }
 
 /// What the row of `what` says: the rule itself, when there are no plainer words for it.
@@ -101,8 +113,8 @@ fn about(group: &Group) -> (String, String) {
         Place::Folder(folder) if group.counts => {
             (folder_name(folder).to_owned(), format!("Only in this folder. Kept in {file}."))
         }
-        Place::Folder(folder) => (
-            folder_name(folder).to_owned(),
+        Place::Folder(_) => (
+            "In this folder's file, and not used".to_owned(),
             match group.what.iter().any(|what| matches!(what, What::Folder(_))) {
                 // What the engine does with a file like that: no rule of it, but each folder.
                 true => format!("The rules here don't count, but the AI may work in the folders: {file} came with the project, or another program changed it. To take one out, edit that file."),
@@ -158,6 +170,15 @@ impl Workspace {
             if was.is_some_and(|was| was.groups != now.groups) {
                 w.prefs.allowed.moved_ms = now_ms();
             }
+            let of = w.permissions_of().to_owned();
+            let own = now.groups.iter().filter(|group| group.counts && is_of(group, &of));
+            let view = &mut w.prefs.allowed;
+            for what in own.flat_map(|group| &group.what) {
+                if !view.rows.contains(what) {
+                    view.rows.push(what.clone());
+                }
+                view.gone.retain(|gone| gone != what);
+            }
         };
         Read::ask_then(|w| &mut w.prefs.allowed.seen, read, news, self, cx);
     }
@@ -169,10 +190,12 @@ impl Workspace {
         view.folder = None;
         view.failed = None;
         view.not_added = None;
+        view.rows.clear();
+        view.gone.clear();
     }
 
-    /// Takes `what`, kept for `folder`, back. Its row goes once the file no longer has it.
-    fn take_back(&mut self, folder: String, what: What, cx: &mut Context<Self>) {
+    /// Takes `what`, kept for `folder`, back, or allows it `again`. The row stays, and says so.
+    fn take_back(&mut self, folder: String, what: What, again: bool, cx: &mut Context<Self>) {
         let view = &mut self.prefs.allowed;
         if view.taking.is_some() {
             return;
@@ -180,14 +203,24 @@ impl Workspace {
         let taking = (folder, what);
         view.taking = Some(taking.clone());
         view.failed = None;
-        let (files, (of, gone)) = (view.files.clone(), taking.clone());
-        let done = cx.background_executor().spawn(async move { files.take_back(&of, &gone) });
+        let (files, (of, what)) = (view.files.clone(), taking.clone());
+        let done = cx.background_executor().spawn(async move {
+            match again {
+                true => files.allow_again(&of, &what),
+                false => files.take_back(&of, &what),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             this.update(cx, |this, cx| {
+                let same = this.permissions_of() == taking.0;
                 let view = &mut this.prefs.allowed;
                 view.taking = None;
-                view.failed = done.err().map(|why| (taking, why));
+                match done {
+                    Ok(()) if same && !again => view.gone.push(taking.1),
+                    Ok(()) => {}
+                    Err(why) => view.failed = Some((taking, why)),
+                }
                 this.read_allowed(cx);
                 cx.notify();
             })
@@ -209,12 +242,13 @@ impl Workspace {
             let picked = match paths.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next().ok_or(None),
                 Ok(Ok(None)) => Err(None),
-                Ok(Err(_)) | Err(_) => Err(Some("the folder picker couldn't open on this system")),
+                Ok(Err(_)) | Err(_) => Err(Some("the folder picker couldn't open on this system. In the terminal, /permissions dir and the folder adds it")),
             };
             this.update(cx, |this, cx| match picked {
                 Ok(dir) => this.allow_folder(of, dir, cx),
+                // The page may be of another folder by now.
                 Err(why) => {
-                    this.prefs.allowed.not_added = why.map(Into::into);
+                    this.prefs.allowed.not_added = why.filter(|_| this.permissions_of() == of).map(Into::into);
                     cx.notify();
                 }
             })
@@ -226,11 +260,12 @@ impl Workspace {
     pub(crate) fn allow_folder(&mut self, of: String, dir: PathBuf, cx: &mut Context<Self>) {
         let files = self.prefs.allowed.files.clone();
         self.prefs.allowed.not_added = None;
-        let done = cx.background_executor().spawn(async move { files.add_folder(&of, &dir) });
+        let to = of.clone();
+        let done = cx.background_executor().spawn(async move { files.add_folder(&to, &dir) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             this.update(cx, |this, cx| {
-                this.prefs.allowed.not_added = done.err();
+                this.prefs.allowed.not_added = done.err().filter(|_| this.permissions_of() == of);
                 this.read_allowed(cx);
                 cx.notify();
             })
@@ -249,37 +284,39 @@ impl Workspace {
         let Some(seen) = self.prefs.allowed.seen.get() else {
             return page.child(small("Reading what you allowed\u{2026}", t));
         };
-        let of = Path::new(self.permissions_of());
-        let own = |group: &Group| matches!(&group.place, Place::Folder(f) if Path::new(f) == of);
-        let mine = seen.groups.iter().enumerate().filter(|(_, group)| own(group) && group.counts);
+        let of = self.permissions_of();
+        let mine = seen.groups.iter().find(|group| is_of(group, of) && group.counts);
+        let kept = mine.map_or_else(String::new, |group| format!(" They are kept in {}.", tilde(&group.file)));
         let (mut rules, mut folders) = (Vec::new(), Vec::new());
-        let mut kept = None;
-        for (nth, group) in mine {
-            kept = Some(format!("{FOR_WHOM} They are kept in {}.", tilde(&group.file)));
-            for (i, what) in group.what.iter().enumerate() {
-                let to = if matches!(what, What::Rule(_)) { &mut rules } else { &mut folders };
-                to.push(self.allowed_row((nth, i), group, what, t, cx));
+        let has = |what: &What| mine.is_some_and(|group| group.what.contains(what));
+        for (i, what) in self.prefs.allowed.rows.iter().enumerate() {
+            let gone = !has(what);
+            if gone && !self.prefs.allowed.gone.contains(what) {
+                // Another program took it out.
+                continue;
             }
-            rules.extend(group.problem.as_ref().map(|why| {
-                padded(failure(format!("Couldn't read what is allowed here: {}", tilde(why)), t), t)
-            }));
+            let to = if matches!(what, What::Rule(_)) { &mut rules } else { &mut folders };
+            to.push(self.allowed_row(i, of, what, gone, t, cx));
         }
+        rules.extend(mine.and_then(|group| group.problem.as_ref()).map(|why| {
+            padded(failure(format!("Couldn't read what is allowed here: {}", tilde(why)), t), t)
+        }));
         let nothing = |says: &'static str| padded(small(says, t), t);
         if rules.is_empty() {
             rules.push(nothing("Nothing yet. When the AI asks and you pick \u{201c}Always allow\u{201d}, it shows here."));
         }
         if folders.is_empty() {
-            folders.push(nothing("None: the AI asks before it uses a file outside this folder."));
+            folders.push(nothing("None. Add one, and the AI reads and changes files there as it does in this folder."));
         }
         let add = self.press("add-folder", "Add a folder", Kind::Quiet, t, cx, |this, _, cx| this.add_folder(cx));
         folders.extend(self.prefs.allowed.not_added.as_ref().map(|why| {
             padded(failure(format!("That folder wasn't added: {}.", why.trim_end_matches('.')), t), t)
         }));
-        let rules = card_of(Setting::Rules.title(), None, rules, t).child(small(kept.unwrap_or_else(|| FOR_WHOM.into()), t));
+        let rules = card_of(Setting::Rules.title(), None, rules, t).child(small(format!("{FOR_WHOM}{kept}"), t));
         let folders = card_of(Setting::Folders.title(), Some(div().child(add)), folders, t);
-        let others = seen.groups.iter().filter(|group| !own(group) || !group.counts);
+        let others = seen.groups.iter().filter(|group| !is_of(group, of) || !group.counts);
         // What is kept for another folder is a pick away.
-        let others = others.filter(|group| !matches!(&group.place, Place::Folder(f) if Path::new(f) != of));
+        let others = others.filter(|group| !matches!(group.place, Place::Folder(_)) || is_of(group, of));
         page.child(self.spot_card(Setting::Rules, rules, t))
             .child(self.spot_card(Setting::Folders, folders, t))
             .children(others.map(|group| self.set_elsewhere(group, t)).collect::<Vec<_>>())
@@ -301,15 +338,21 @@ impl Workspace {
         let folder = PathBuf::from(self.permissions_of());
         let limit = seen.limit.as_ref().map(|limit| {
             let file = folder.join(&limit.file);
-            let open = self.press("open-limit", "Open file", Kind::Quiet, t, cx, move |_, _, cx| cx.open_with_system(&file));
+            // It comes with the project: a link or a folder in its place may be a program.
+            let plain = std::fs::symlink_metadata(&file).is_ok_and(|file| file.is_file());
+            let open = div().children(plain.then(|| {
+                self.press("open-limit", "Open file", Kind::Quiet, t, cx, move |_, _, cx| cx.open_with_system(&file))
+            }));
             let about = match &limit.broken {
                 None => format!("Set in {} for everyone who works on it.", limit.file),
                 Some(why) => format!("Until it is fixed, only {} is allowed here: {}.", limit.most.label(), why.trim_end_matches('.')),
             };
-            self.spot(Setting::Limit, row(limit.why(), about, open, t), t)
+            row(limit.why(), about, open, t)
         });
+        let none = || padded(says("This project sets no limit", [small("It could, in .kael/team.json: no more than Ask, for example.", t)], t), t);
+        let limit = self.spot(Setting::Limit, limit.unwrap_or_else(none), t);
         let local_only = self.local_only_row(&seen.local_only, t);
-        card_of(Setting::Limit.title(), None, limit.into_iter().chain([self.spot(Setting::LocalOnly, local_only, t)]), t)
+        card_of(Setting::Limit.title(), None, [limit, self.spot(Setting::LocalOnly, local_only, t)], t)
     }
 
     fn local_only_row(&self, now: &LocalOnly, t: Type) -> Div {
@@ -317,9 +360,9 @@ impl Workspace {
             LocalOnly::On => ("On", "Nothing you write leaves this computer.".to_owned()),
             LocalOnly::AfterRestart => ("After a restart", "It is off now, and on once you start Turnout again.".to_owned()),
             LocalOnly::Kept(why) => ("On for now", format!("Nothing you write leaves this computer for now. {}.", why.trim_end_matches('.'))),
-            LocalOnly::Off => ("Off", "Turnout can't switch it for you.".to_owned()),
+            LocalOnly::Off => ("Off", "What you write goes to the AI that answers it.".to_owned()),
         };
-        let how = "To keep every message on this computer, put the line KAEL_LOCAL_ONLY=1 in config.env, in Kael's settings folder (see About), and start Turnout again. Every AI Kael can use is online, so none takes a turn while it is on.";
+        let how = "It keeps every message on this computer, so no AI works while it is on: all of them are online. Turnout can't switch it. Put the line KAEL_LOCAL_ONLY=1 in config.env, in Kael's settings folder (see About), and start Turnout again.";
         let state = div().flex_none().text_color(Palette::text2()).child(state);
         padded(
             div()
@@ -332,26 +375,34 @@ impl Workspace {
         )
     }
 
-    fn allowed_row(&self, at: (usize, usize), group: &Group, what: &What, t: Type, cx: &mut Context<Self>) -> Div {
+    /// Row `i` of the folder's own: allowed, or `gone` since the page opened.
+    fn allowed_row(&self, i: usize, of: &str, what: &What, gone: bool, t: Type, cx: &mut Context<Self>) -> Div {
         let view = &self.prefs.allowed;
-        let folder = group.takes_back().map(str::to_owned);
-        let is_this = |(of, taken): &Taking| Some(of) == folder.as_ref() && taken == what;
-        let failed = view.failed.as_ref().filter(|(taking, _)| is_this(taking));
-        let why_not = failed.map(|(_, why)| format!("Couldn't remove it, so it is still allowed: {}", tilde(why)));
-        let button = folder.map(|folder| {
-            let what = what.clone();
-            let id = SharedString::from(format!("take-back-{}-{}", at.0, at.1));
-            let button = Button::new(id.clone(), "Remove").disabled(view.taking.is_some()).on_click(
-                cx.listener(move |this, e: &ClickEvent, _, cx| {
-                    let meant = e.click_count() < 2 && click_counts(this.prefs.allowed.moved_ms, now_ms());
-                    if e.is_keyboard() || meant {
-                        this.take_back(folder.clone(), what.clone(), cx);
-                    }
-                }),
-            );
-            self.revealing(button.render(t).relative(), id, &self.page_scroll(t), cx)
+        let failed = view.failed.as_ref().filter(|((folder, taken), _)| folder == of && taken == what);
+        let why_not = failed.map(|(_, why)| match gone {
+            false => format!("Couldn't remove it, so it is still allowed: {}", tilde(why)),
+            true => format!("Couldn't allow it again: {}", tilde(why)),
         });
-        let line = div().flex().items_center().gap(t.len(16.0)).min_h(t.control()).child(rule(what, t)).children(button);
+        let (folder, taken) = (of.to_owned(), what.clone());
+        let id = SharedString::from(format!("take-back-{i}"));
+        let button = Button::new(id.clone(), if gone { "Undo" } else { "Remove" }).disabled(view.taking.is_some()).on_click(
+            cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let meant = e.click_count() < 2 && click_counts(this.prefs.allowed.moved_ms, now_ms());
+                if e.is_keyboard() || meant {
+                    this.take_back(folder.clone(), taken.clone(), gone, cx);
+                }
+            }),
+        );
+        let button = self.revealing(button.render(t).relative(), id, &self.page_scroll(t), cx);
+        let says = rule(what, t).when(gone, |d| d.opacity(0.5).line_through());
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(t.len(16.0))
+            .min_h(t.control())
+            .child(says)
+            .when(gone, |d| d.child(div().flex_none().text_color(Palette::muted()).child("Removed")))
+            .child(button);
         padded(div().flex().flex_col().gap(t.len(4.0)).child(line).children(why_not.map(|why| failure(why, t))), t)
     }
 }
@@ -378,7 +429,7 @@ fn rule(what: &What, t: Type) -> Div {
 /// Who goes by the rules. Every AI asks Kael before it acts, and Kael goes by the ones it would
 /// write itself for each (see `ProviderId::asks_host_approvals`, which a test of
 /// `turnout-core` holds this to). Any other rule is read by Claude Code alone.
-const FOR_WHOM: &str = "Remove one, and the AI asks again from your next message on. What you picked counts for every AI. A wider rule, written by hand or by Claude Code, counts only for an AI that runs in Claude Code.";
+const FOR_WHOM: &str = "These count here and in the terminal, for every AI. Remove one, and the AI asks again from your next message on. A wider rule, written by hand or by Claude Code, counts only for an AI that runs in Claude Code.";
 
 fn first_large(words: &str) -> String {
     let mut letters = words.chars();

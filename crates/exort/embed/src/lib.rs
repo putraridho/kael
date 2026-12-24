@@ -90,6 +90,12 @@ pub mod prefs {
     pub use kael_turn::domain::verify_mode::VerifyMode;
 }
 
+/// A name from a file, with what could hide or fake a part of it made visible.
+pub use kael_approval::domain::visible_text::visible;
+
+/// A path of Windows as other programs know it, without the mark its longest form starts with.
+pub use kael_shared::infrastructure::project_folders::plain as plain_path;
+
 /// The keys of the AIs that are paid by the token, in the file Kael reads them from.
 pub mod keys {
     /// Each AI that needs a key, with the setting that holds it.

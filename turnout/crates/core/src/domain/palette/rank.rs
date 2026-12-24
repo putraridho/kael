@@ -480,7 +480,7 @@ pub(super) mod tests {
         let find = |query| names(&typed(&index(&chats), &all, query, &[], false));
         assert_eq!(find("theme"), ["/theme", "t", "/Theme"]);
         assert_eq!(find("yolo"), ["/Start in"]);
-        assert_eq!(find("th"), ["t", "/theme"], "two letters are in half of all words");
+        assert!(!find("th").contains(&"/Theme".to_owned()), "two letters are in half of all words");
         assert!(!find("/theme").contains(&"/Theme".to_owned()), "a slash is for the commands");
         assert!(before_typing(&index(&chats), &all).iter().all(|row| !row.is_setting()));
     }

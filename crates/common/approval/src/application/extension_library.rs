@@ -190,7 +190,7 @@ pub fn create_skill(places: &Places, name: &str, description: &str) -> Result<Pa
         "---\ndescription: {description}\nhint: [what to apply it to]\n---\nWrite what the agent should do when this skill is called.\n\n$ARGUMENTS is what was typed after the skill's name.\n"
     );
     std::fs::create_dir_all(path.parent().expect("a skill path has a folder")).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    kael_shared::infrastructure::private_file::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -297,25 +297,32 @@ const DISABLED_FILE: &str = "skills-disabled";
 
 /// The names of the skills turned off ([`set_skill_enabled`]); none without a config folder.
 pub fn disabled_skills(places: &Places) -> std::collections::BTreeSet<String> {
-    let Some(user) = &places.user else { return Default::default() };
-    std::fs::read_to_string(user.join(DISABLED_FILE))
-        .map(|text| text.lines().map(str::trim).filter(|l| valid_name(l)).map(String::from).collect())
-        .unwrap_or_default()
+    places.user.as_ref().and_then(|user| read_disabled(&user.join(DISABLED_FILE)).ok()).unwrap_or_default()
+}
+
+/// The names in the file at `path`; none when it isn't there.
+fn read_disabled(path: &Path) -> std::io::Result<std::collections::BTreeSet<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().map(str::trim).filter(|l| valid_name(l)).map(String::from).collect()),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(why) => Err(why),
+    }
 }
 
 /// Turn a skill on or off for every project: an off skill is left out of
-/// [`Library::entries`] (it is in [`Library::disabled`]), so no session can call it.
+/// [`Library::entries`] (it is in [`Library::disabled`]), so no session can call it. A list that
+/// can't be read is left as it is: written anew, every other skill in it would be on again.
 pub fn set_skill_enabled(places: &Places, name: &str, on: bool) -> Result<(), String> {
     if !valid_name(name) {
         return Err(format!("`{name}` is not a skill name"));
     }
     let user = places.user.as_ref().ok_or("there is no config folder to remember it in")?;
-    let mut off = disabled_skills(places);
+    let path = user.join(DISABLED_FILE);
+    let mut off = read_disabled(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let changed = if on { off.remove(name) } else { off.insert(name.to_string()) };
     if !changed {
         return Ok(());
     }
-    let path = user.join(DISABLED_FILE);
     let text: String = off.iter().map(|n| format!("{n}\n")).collect();
     std::fs::create_dir_all(user).map_err(|e| format!("{}: {e}", user.display()))?;
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))

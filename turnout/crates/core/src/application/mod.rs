@@ -386,6 +386,12 @@ pub trait AllowedPort {
     /// Why it is still allowed, in words.
     fn take_back(&self, folder: &str, what: &What) -> Result<(), String>;
 
+    /// Allows `what` for `folder` again, after [`Self::take_back`].
+    ///
+    /// # Errors
+    /// Why it isn't, in words.
+    fn allow_again(&self, folder: &str, what: &What) -> Result<(), String>;
+
     /// Lets the AI work in `dir` too when it works in `folder`. One that is there already is no
     /// failure.
     ///

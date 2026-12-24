@@ -68,6 +68,22 @@ struct Line {
     to: To,
 }
 
+/// The most letters of a folder's path that show.
+const LONGEST: usize = 44;
+
+/// `path` with its start cut off where it is longer than `most` letters: its end is what tells it
+/// from another.
+fn short_folder(path: &str, most: usize) -> String {
+    let letters = path.chars().count();
+    if letters <= most {
+        return path.to_owned();
+    }
+    let end: String = path.chars().skip(letters + 1 - most).collect();
+    // From the start of a folder's name on, if there is one.
+    let from = end.find(['/', '\\']).unwrap_or(0);
+    format!("\u{2026}{}", &end[from..])
+}
+
 /// How large code is in px beside that: [`Type::mono`] in a round number.
 fn mono_px(size: TextSize) -> u32 {
     size.body() as u32 - 1
@@ -114,11 +130,10 @@ fn step(at: usize, last: usize, key: &str) -> Option<usize> {
 impl Workspace {
     /// What `pick` is called.
     pub(super) fn pick_name(&self, pick: &Pick) -> String {
-        let name = |id: &str| self.providers.iter().find(|p| p.id == id).map_or(id, |p| p.name.as_str()).to_owned();
         match pick {
             Pick::Auto => "Automatic".into(),
-            Pick::Provider(id) => name(id),
-            Pick::Model { provider, model } => format!("{} \u{b7} {model}", name(provider)),
+            Pick::Provider(id) => self.ai_name(id),
+            Pick::Model { provider, model } => format!("{} \u{b7} {model}", self.ai_name(provider)),
         }
     }
 
@@ -173,7 +188,7 @@ impl Workspace {
                 all.map(|folder| {
                     let kept = self.prefs.allowed.count_in(&folder);
                     let hint = if kept > 0 { format!("{kept} allowed") } else { String::new() };
-                    line(tilde(&folder), hint, folder == now, To::Folder(folder))
+                    line(short_folder(&tilde(&folder), LONGEST), hint, folder == now, To::Folder(folder))
                 })
                 .collect()
             }
@@ -253,7 +268,7 @@ impl Workspace {
             Drop::Code => t.code.map_or("Same as text".to_owned(), |s| format!("{} \u{b7} {}", s.label(), mono_px(s))),
             Drop::Ai => self.pick_name(&self.for_new_chats().pick),
             Drop::Effort => self.for_new_chats().effort.label().to_owned(),
-            Drop::Folder => tilde(self.permissions_of()),
+            Drop::Folder => short_folder(&tilde(self.permissions_of()), LONGEST),
         };
         let lead: AnyElement = match which {
             Drop::Folder => Icon::Folder.view(t.icon(), Palette::muted()).into_any_element(),
@@ -334,6 +349,14 @@ mod tests {
         assert_eq!(step(4, 4, "down"), Some(4));
         assert_eq!((step(2, 4, "home"), step(2, 4, "end")), (Some(0), Some(4)));
         assert_eq!(step(2, 4, "x"), None);
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        assert_eq!(short_folder("~/code/parser", 44), "~/code/parser");
+        let long = short_folder("/srv/a-very-long-name-of-a-folder/another-long-name/code/parser", 30);
+        assert_eq!(long, "\u{2026}/code/parser");
+        assert_eq!(short_folder("abcdefghij", 5), "\u{2026}ghij");
     }
 
     #[test]

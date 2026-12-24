@@ -347,6 +347,10 @@ impl Workspace {
                 self.menu = None;
                 self.type_message(window, cx);
             }
+            // The results are over the page: they go first, wherever the keyboard is.
+            EscStep::ClosePage if self.centre == Centre::Settings && self.prefs.finding() => {
+                self.stop_finding(cx);
+            }
             EscStep::ClosePage => {
                 self.centre = Centre::Conversation;
                 self.type_message(window, cx);

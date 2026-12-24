@@ -89,11 +89,16 @@ impl Workspace {
     /// Has the AI `id` take turns or not. The engine says so once it is done, which may have to
     /// wait for the running turn.
     pub(crate) fn switch_ai(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
-        self.host.send(Command::Switch { provider: id, on });
+        self.host.send(Command::Switch { provider: id.clone(), on });
         if self.session.busy() {
-            self.notice = Some("It counts once the running turn ends.".into());
+            self.notice = Some(format!("{} {} once the running turn ends.", self.ai_name(&id), if on { "turns on" } else { "turns off" }));
         }
         cx.notify();
+    }
+
+    /// What the AI with this id is called.
+    pub(crate) fn ai_name(&self, id: &str) -> String {
+        self.providers.iter().find(|p| p.id == id).map_or(id, |p| p.name.as_str()).to_owned()
     }
 
     /// The person is back in the window: asks the AI they went off to sign in to again.

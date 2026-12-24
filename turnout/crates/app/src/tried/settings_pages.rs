@@ -182,7 +182,7 @@ fn new_chats_get_what_is_picked_and_the_open_one_stays_as_it_is() -> Result<()> 
     assert_eq!(parts, [SteerPart::Mode, SteerPart::Effort, SteerPart::Helpers], "one for each");
     press(&w, "reset-tab")?;
     assert_eq!(kept(&w)?, standard);
-    press(&w, "undo-reset-tab")?;
+    press(&w, "reset-tab")?;
     assert_eq!(kept(&w)?, now, "and back");
     w.keys("escape ctrl-n")?;
     assert_eq!(w.look(|w, _, _| w.steer())?, now, "a new chat has them");
@@ -203,6 +203,71 @@ fn a_check_of_ones_own_is_typed_and_kept() -> Result<()> {
     assert_eq!(check(&w)?, Some(Check::Off));
     press(&w, "new-check-tab-2")?;
     assert_eq!(check(&w)?, Some(Check::Command("npm test".into())), "the one used last");
+    Ok(())
+}
+
+#[test]
+fn a_check_counts_when_its_field_is_left_and_the_one_it_replaces_is_not_lost() -> Result<()> {
+    let w = Tried::with(some())?;
+    let check = |w: &Tried| w.look(|w, _, _| w.chats.for_new().map(|steer| steer.check.clone()));
+    let command = |command: &str| Some(Check::Command(command.into()));
+    let steer = Steer { check: Check::Command("cargo test".into()), ..Steer::default() };
+    w.says(w.newest_engine(), Update::Steer { steer, keeps: 0 });
+    at(&w, Page::NewChats)?;
+    press(&w, "new-check-tab-1")?;
+    assert_eq!(check(&w)?, Some(Check::Auto));
+    press(&w, "new-check-tab-2")?;
+    assert_eq!(check(&w)?, command("cargo test"), "the one from the terminal is still known");
+    let field = |w: &Tried| w.look(|w, window, cx| {
+        let field = w.prefs.check_field();
+        field.map(|field| window.focus(&field.read(cx).focus_handle(cx), cx)).is_some()
+    });
+    assert!(field(&w)?);
+    w.keys("ctrl-a backspace")?;
+    w.types("make lint");
+    at(&w, Page::Appearance)?;
+    w.look(|w, window, cx| window.focus(&w.focus_handle(cx), cx))?;
+    w.pass(100);
+    assert_eq!(check(&w)?, command("make lint"));
+    at(&w, Page::NewChats)?;
+    assert!(field(&w)?);
+    w.keys("ctrl-a backspace")?;
+    press(&w, "new-check-tab-0")?;
+    assert_eq!(check(&w)?, Some(Check::Off), "a press beside it is what was meant");
+    press(&w, "new-check-tab-2")?;
+    assert!(field(&w)?);
+    w.keys("ctrl-a backspace enter")?;
+    assert_eq!(check(&w)?, Some(Check::Auto), "none is typed");
+    Ok(())
+}
+
+#[test]
+fn a_reset_is_not_undone_over_what_was_picked_since() -> Result<()> {
+    let w = Tried::with(some())?;
+    let steer = Steer { mode: Mode::Auto, ..Steer::default() };
+    w.says(w.newest_engine(), Update::Steer { steer, keeps: 0 });
+    at(&w, Page::NewChats)?;
+    let mode = |w: &Tried| w.look(|w, _, _| w.chats.for_new().map(|steer| steer.mode));
+    press(&w, "reset-tab")?;
+    assert_eq!(mode(&w)?, Some(Mode::Ask));
+    press(&w, "start-in-tab-1")?;
+    press(&w, "reset-tab")?;
+    assert_eq!(mode(&w)?, Some(Mode::Ask), "another reset, and not Full auto again");
+    Ok(())
+}
+
+#[test]
+fn a_search_shuts_a_menu_that_would_take_its_letters() -> Result<()> {
+    let w = Tried::with(some())?;
+    at(&w, Page::NewChats)?;
+    press(&w, "new-effort-tab")?;
+    w.keys("ctrl-f")?;
+    w.types("theme");
+    w.pass(50);
+    assert_eq!(w.look(|w, _, _| (w.menu.is_none(), w.prefs.query().to_owned()))?, (true, "theme".to_owned()));
+    press(&w, "theme-tab-0")?;
+    w.keys("escape")?;
+    assert_eq!((page(&w)?.0, w.look(|w, _, _| w.prefs.finding())?), (Centre::Settings, false), "first the search ends");
     Ok(())
 }
 
@@ -309,6 +374,8 @@ fn a_key_is_kept_and_never_shows_or_leaves_by_the_clipboard() -> Result<()> {
         })
     };
     assert_eq!(field(&w)?, Some((18, true)), "Cut takes nothing it can't give back");
+    let drawn = w.look(|w, _, cx| w.prefs.keys.typing().map(|field| field.read(cx).drawn().to_string()))?;
+    assert_eq!(drawn.as_deref(), Some("******************"));
     let copied = w.look(|_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))?;
     assert!(copied.is_none_or(|text| !text.contains("sk-test")));
     w.keys("enter")?;

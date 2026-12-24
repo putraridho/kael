@@ -41,6 +41,14 @@ pub(crate) struct SpendingView {
     pub(crate) file: Arc<dyn SpendingPort + Send + Sync>,
     pub(super) paid: Read<Result<bool, String>>,
     failed: Option<String>,
+    /// What it is to be, while that is written.
+    wants: Option<bool>,
+}
+
+impl SpendingView {
+    pub(super) fn forget_failure(&mut self) {
+        self.failed = None;
+    }
 }
 
 /// A test's window reads none of the files of who runs it, but those the test gives it.
@@ -91,7 +99,7 @@ impl Default for SpendingView {
         let file = Arc::new(none::Nothing);
         #[cfg(not(test))]
         let file = Arc::new(turnout_core::infrastructure::spending::SpendingFile::of_this_person());
-        Self { file, paid: Read::default(), failed: None }
+        Self { file, paid: Read::default(), failed: None, wants: None }
     }
 }
 
@@ -196,6 +204,8 @@ impl Workspace {
                         if same.is_some() {
                             this.prefs.keys.shut();
                         }
+                        // Also when they are being asked: that may have begun with the old key.
+                        this.asking_ais = false;
                         this.look_at_ais_again(cx);
                     }
                 }
@@ -212,11 +222,23 @@ impl Workspace {
         // It shows at once; the file has the last word.
         view.paid.put(Ok(on));
         view.failed = None;
-        let file = view.file.clone();
+        // One write at a time, so that the last press has the last word.
+        if view.wants.replace(on).is_none() {
+            self.write_paid(on, cx);
+        }
+    }
+
+    fn write_paid(&mut self, on: bool, cx: &mut Context<Self>) {
+        let file = self.prefs.spending.file.clone();
         let done = cx.background_executor().spawn(async move { file.set_paid(on) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             this.update(cx, |this, cx| {
+                let wants = this.prefs.spending.wants.take();
+                if let Some(wants) = wants.filter(|wants| *wants != on && done.is_ok()) {
+                    this.prefs.spending.wants = Some(wants);
+                    return this.write_paid(wants, cx);
+                }
                 this.prefs.spending.failed = done.err();
                 this.read_spending(cx);
                 cx.notify();
@@ -227,7 +249,7 @@ impl Workspace {
 
     /// "Use paid AIs when your plans run out", with its switch.
     pub(super) fn paid_row(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let about = "On: a message goes on with an AI that costs money. Off: it stops and tells you. The terminal goes by this too.";
+        let about = "Off: a message that runs into a limit stops, and doesn't go on with an AI that you pay for each use. Automatic can still pick one for a new message, so turn it off above to never use it.";
         let title = Setting::Paid.title();
         let view = &self.prefs.spending;
         match view.paid.get() {
@@ -251,18 +273,16 @@ impl Workspace {
             return page.child(small("Looking at your AIs\u{2026}", t)).child(self.spending_card(t, cx));
         }
         let (yours, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|p| p.set_up || p.off);
-        let nothing = none_works(&self.providers).then(|| {
-            div()
-                .text_color(Palette::needs_text())
-                .child("No AI can work for you now. Turn one on, sign in to one, or add a key.")
-        });
         let again = self.look_again_button(LIST, &self.page_scroll(t), t, cx);
         let yours: Vec<Div> = yours.iter().map(|p| self.ai_row(p, t, cx)).collect();
         let others: Vec<Div> = others.iter().map(|p| self.ai_row(p, t, cx)).collect();
         let (first, second) = if yours.is_empty() { (None, again) } else { (again, None) };
-        page.children(nothing)
-            .children((!yours.is_empty()).then(|| self.spot_card(Setting::Ais, group(Setting::Ais.title(), first, yours, t), t)))
-            .children((!others.is_empty()).then(|| group("Not set up", second, others, t)))
+        let none = yours.is_empty();
+        page.children((!yours.is_empty()).then(|| self.spot_card(Setting::Ais, group(Setting::Ais.title(), first, yours, t), t)))
+            .children((!others.is_empty()).then(|| {
+                let group = group("Not set up", second, others, t);
+                if none { self.spot_card(Setting::Ais, group, t) } else { group }
+            }))
             .child(self.spending_card(t, cx))
     }
 
@@ -271,12 +291,22 @@ impl Workspace {
         self.spot_card(Setting::Paid, group("Spending", None, [paid], t), t)
     }
 
+    /// The AIs that `query` starts to name.
+    pub(super) fn ais_called(&self, query: &str) -> Vec<Provider> {
+        let query = query.trim().to_lowercase();
+        let named = |p: &&Provider| p.name.to_lowercase().starts_with(&query) || p.id.starts_with(&query);
+        // One letter is in half of the names there are.
+        self.providers.iter().filter(|p| query.chars().count() > 1 && named(p)).cloned().collect()
+    }
+
     /// An AI: its mark, its name and state, what can be done about that, and its switch.
-    fn ai_row(&self, p: &Provider, t: Type, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ai_row(&self, p: &Provider, t: Type, cx: &mut Context<Self>) -> Div {
         let now = now_ms();
         let key = self.prefs.keys.of(&p.id);
         let on = self.prefs.switching.get(&p.id).copied().unwrap_or(!p.off);
         let state = match key {
+            // It is still at work on the running turn, or not yet.
+            _ if on == p.off => format!("Turns {} once the running turn ends", if on { "on" } else { "off" }),
             _ if p.off => "You turned this off. Nothing is sent to it.".to_owned(),
             Some(key) if key.ending.is_none() => "Needs a key".to_owned(),
             _ => state_words(p, now),
@@ -284,7 +314,7 @@ impl Workspace {
         let has = key.and_then(key_words);
         let state = has.map_or(state.clone(), |key| format!("{state} \u{b7} {key}"));
         let dot = match () {
-            () if p.off || !p.set_up => Palette::faint(),
+            () if p.off || !on || !p.set_up => Palette::faint(),
             () if p.ready && p.limited(now).is_none() => Palette::added(),
             () => Palette::needs(),
         };

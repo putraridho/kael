@@ -8,7 +8,7 @@ use engine::workspace::{self, SettingsList};
 use kael_embed as engine;
 
 use crate::application::AllowedPort;
-use crate::domain::allowed::{Group, Place, What};
+use crate::domain::allowed::{too_broad, Group, Place, What};
 use crate::domain::limit::Limit;
 use crate::infrastructure::prefs;
 
@@ -102,15 +102,29 @@ impl AllowedPort for SettingsFiles {
         gone.map(|_| ()).map_err(|why| why.to_string())
     }
 
+    fn allow_again(&self, folder: &str, what: &What) -> Result<(), String> {
+        let project = Path::new(folder);
+        Self::may_change(project)?;
+        let back = match what {
+            What::Rule(rule) => workspace::add_allow_rule(project, rule),
+            What::Folder(dir) => workspace::add_directory(project, Path::new(dir)),
+        };
+        back.map(|_| ()).map_err(|why| why.to_string())
+    }
+
     fn add_folder(&self, folder: &str, dir: &Path) -> Result<(), String> {
         let project = Path::new(folder);
-        let real = |path: &Path| path.canonicalize().map_err(|why| format!("{}: {why}", path.display()));
+        let real = |path: &Path| path.canonicalize().map(engine::plain_path).map_err(|why| format!("{}: {why}", path.display()));
         let (inside, dir) = (real(project)?, real(&project.join(dir))?);
         if !dir.is_dir() {
             return Err(format!("{} is not a folder", dir.display()));
         }
         if dir.starts_with(&inside) {
             return Err("the AI can work there already, as it is in the project".into());
+        }
+        let home = self.home.as_ref().map(|home| home.canonicalize().map_or_else(|_| home.clone(), engine::plain_path));
+        if let Some(why) = too_broad(&dir, &inside, home.as_deref()) {
+            return Err(why.into());
         }
         Self::may_change(project)?;
         workspace::add_directory(project, &dir).map(|_| ()).map_err(|why| why.to_string())
@@ -177,6 +191,9 @@ mod tests {
         assert_eq!(shown[0].what, [rule("Bash(ls:*)"), rule("Bash(cargo test:*)"), What::Folder("/srv/data".into())]);
         assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(()));
         assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(()), "gone already");
+        assert_eq!(files.allow_again(&dir, &rule("Bash(ls:*)")), Ok(()));
+        assert!(files.always_allowed(&dir, &[])[0].what.contains(&rule("Bash(ls:*)")), "taken back too soon");
+        assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(()));
         assert_eq!(files.take_back(&dir, &What::Folder("/srv/data".into())), Ok(()));
         assert_eq!(files.always_allowed(&dir, &[])[0].what, [rule("Bash(cargo test:*)")]);
         assert!(std::fs::read_to_string(&file)?.contains("opus"));

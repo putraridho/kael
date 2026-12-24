@@ -67,8 +67,16 @@ impl Workspace {
 
     fn switch_skill(&mut self, name: String, on: bool, cx: &mut Context<Self>) {
         let view = &mut self.prefs.connections;
-        view.switching.insert(name.clone(), on);
         view.failed = None;
+        // One write at a time, so that the last press has the last word.
+        if view.switching.insert(name.clone(), on).is_none() {
+            self.write_skill(name, on, cx);
+        }
+        cx.notify();
+    }
+
+    fn write_skill(&mut self, name: String, on: bool, cx: &mut Context<Self>) {
+        let view = &self.prefs.connections;
         let (files, folder, skill) = (view.files.clone(), self.session.folder.clone(), name.clone());
         let done = cx.background_executor().spawn(async move {
             files.switch_skill(&folder, &skill, on)?;
@@ -78,6 +86,10 @@ impl Workspace {
             let done = done.await;
             this.update(cx, |this, cx| {
                 let view = &mut this.prefs.connections;
+                let wants = view.switching.get(&name).copied();
+                if let Some(wants) = wants.filter(|wants| *wants != on && done.is_ok()) {
+                    return this.write_skill(name, wants, cx);
+                }
                 view.switching.remove(&name);
                 match done {
                     Ok(now) => view.all.put(now),
@@ -108,7 +120,7 @@ impl Workspace {
             .children(problems)
             .child(self.spot_card(Setting::Skills,
                 group(Setting::Skills.title(), None, skills, t)
-                    .child(small("Know-how for one kind of work, which you call with / and its name in the terminal. A switch counts in every folder.", t)),
+                    .child(small("Ready-made instructions for one kind of work. An AI takes one when it fits, or you call it in the terminal with / and its name. On or off counts in every folder.", t)),
                 t,
             ))
     }
@@ -144,7 +156,12 @@ fn server_row(server: &Server, t: Type) -> Div {
         .child(server.runs.clone());
     let from = source(&server.source).map_or_else(|| used_by(server), |from| format!("{}. {from}.", used_by(server)));
     let how = (server.state == ServerState::Waits)
-        .then(|| small(format!("It starts nothing until you say yes: type /mcp approve {} in the terminal, in this folder.", server.name), t));
+        .then(|| {
+            // One with another name is picked from the list that /mcp shows.
+            let simple = server.name != "all" && server.name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+            let types = if simple { format!("/mcp approve {}", server.name) } else { "/mcp".into() };
+            small(format!("It doesn't start until you say yes: type {types} in the terminal, in this folder."), t)
+        });
     let under = [command, small(from, t)].into_iter().chain(how);
     padded(
         div()

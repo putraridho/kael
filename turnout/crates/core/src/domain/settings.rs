@@ -45,7 +45,8 @@ impl Page {
             Page::NewChats => "What a new chat starts with, here and in the terminal. What you pick in a chat counts for the next new one too.",
             Page::Permissions => "What the AI may do without asking.",
             Page::Connections => "What the AIs can use besides their own tools.",
-            Page::Appearance | Page::Shortcuts | Page::About => "",
+            Page::Shortcuts => "The keys first, then the commands you type.",
+            Page::Appearance | Page::About => "",
         }
     }
 
@@ -89,15 +90,15 @@ macro_rules! settings {
 }
 
 settings! {
-    Ais: Models, "Your AIs", "providers models turn on off disable enable sign in login account api key token claude codex gemini antigravity grok deepseek nanogpt oathbreaker openai anthropic google";
-    Paid: Models, "Use paid AIs when your plans run out", "spending money cost billing budget failover fallback limit";
-    StartIn: NewChats, "Start in", "mode ask plan edit full auto yolo permission autonomous approve without asking default";
+    Ais: Models, "Your AIs", "providers models turn on off disable enable sign in login account api key token claude codex gemini antigravity grok deepseek nanogpt oathbreaker openai gpt chatgpt anthropic google password";
+    Paid: Models, "Use paid AIs when your plans run out", "spending money cost costs cheap cheaper free billing budget failover fallback limit pay charge";
+    StartIn: NewChats, "Start in", "mode ask plan edit full auto yolo permission autonomous approve without asking stop don't ask default";
     Ai: NewChats, "AI", "model provider automatic routing default pick";
     Effort: NewChats, "Effort", "thinking think hard low medium high reasoning speed";
     Helpers: NewChats, "Helpers", "orchestrate subagents agents workers parallel split";
     Check: NewChats, "Check the work", "verify test tests build lint command after";
     Reasoning: NewChats, "Show its reasoning", "thinking thoughts notes chain";
-    Rules: Permissions, "Never asks about these", "always allowed allow rules commands approve remove revoke";
+    Rules: Permissions, "Never asks about these", "always allowed allow rules commands approve remove revoke stop asking don't ask yolo trust";
     Folders: Permissions, "Other folders it may use", "directory directories add outside project access path";
     Limit: Permissions, "Limits", "team project no more than most mode";
     LocalOnly: Permissions, "Local-only mode", "privacy private offline internet online send data shared";
@@ -119,13 +120,13 @@ settings! {
 /// What answers `query`: each setting whose name or words have all of it, in the pages' order.
 pub fn found(query: &str) -> Vec<Setting> {
     let query = folded(query);
-    let words: Vec<&str> = query.split_whitespace().collect();
+    let words: Vec<&str> = query.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
     if words.is_empty() {
         return Vec::new();
     }
     let answers = |setting: &Setting| {
         let all = folded(&format!("{} {} {}", setting.title(), setting.page().label(), setting.words()));
-        words.iter().all(|word| all.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(word)) || word.contains('-') && all.contains(word))
+        words.iter().all(|word| all.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(word)))
     };
     Setting::ALL.iter().copied().filter(answers).collect()
 }
@@ -155,6 +156,7 @@ mod tests {
             ("dark", Setting::Theme),
             ("always all", Setting::Rules),
             ("local-only", Setting::LocalOnly),
+            ("don't ask", Setting::Rules),
             ("doctor", Setting::Setup),
         ] {
             assert!(found(query).contains(&setting), "{query}: {:?}", found(query));

@@ -10,7 +10,7 @@ use crate::icon::Icon;
 use crate::input::{FieldEvent, TextArea};
 use crate::theme::Type;
 use crate::ui::kbd;
-use crate::window::{Centre, Workspace};
+use crate::window::{Centre, Menu, Workspace};
 
 pub(crate) struct Find {
     field: Entity<TextArea>,
@@ -40,6 +40,7 @@ impl Workspace {
                 let Some(find) = this.prefs.find.as_mut().filter(|find| find.query != query) else { return };
                 find.query = query;
                 this.prefs.goal.set(None);
+                this.prefs.hold.let_go();
                 this.settings_scroll.set_offset(gpui::Point::default());
                 cx.notify();
             }
@@ -58,7 +59,7 @@ impl Workspace {
     }
 
     /// Empties the field.
-    pub(super) fn stop_finding(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_finding(&mut self, cx: &mut Context<Self>) {
         if let Some(find) = &mut self.prefs.find {
             find.query.clear();
             find.field.update(cx, |area, cx| area.set_text("", cx));
@@ -72,6 +73,10 @@ impl Workspace {
             return;
         }
         self.find_frame(window, cx);
+        if matches!(self.menu, Some(Menu::Setting(_))) {
+            // It would take the letters that are typed.
+            self.menu = None;
+        }
         if let Some(find) = &self.prefs.find {
             find.field.update(cx, |area, cx| area.select_all(cx));
             window.focus(&find.field.read(cx).focus_handle(cx), cx);
@@ -129,13 +134,19 @@ impl Workspace {
     pub(super) fn results(&self, query: &str, t: Type, cx: &mut Context<Self>) -> Div {
         let all = found(query);
         let keys = shortcuts::found(query);
+        let ais = self.ais_called(query);
         let mut page = div().flex().flex_col().gap(t.len(20.0));
-        if all.is_empty() && keys.is_empty() {
+        if all.is_empty() && keys.is_empty() && ais.is_empty() {
             return page.child(small(format!("Nothing in Settings is called \u{201c}{query}\u{201d}. Another word for it may find it."), t));
         }
         for of in Page::ALL {
             let mut rows: Vec<Div> = Vec::new();
-            for setting in all.iter().filter(|setting| setting.page() == of) {
+            if of == Page::Models {
+                rows.extend(ais.iter().map(|p| self.ai_row(p, t, cx)));
+            }
+            // An AI that is called by its name is there itself.
+            let shows = |setting: &&Setting| setting.page() == of && (**setting != Setting::Ais || ais.is_empty());
+            for setting in all.iter().filter(shows) {
                 rows.push(self.found_row(*setting, query, t, cx));
             }
             if of == Page::Shortcuts {

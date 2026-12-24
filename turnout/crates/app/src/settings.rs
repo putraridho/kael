@@ -49,10 +49,14 @@ pub(crate) fn folder() -> Option<PathBuf> {
 /// The widest a page gets, so that a control stays near what it is called.
 const WIDEST: Pixels = px(700.0);
 
-/// What a reset changed, to take it back.
+/// What a reset changed, to take it back for as long as nothing else was picked since.
 enum Undo {
     Look(Type),
-    NewChats(Steer),
+    NewChats {
+        was: Steer,
+        /// What the reset made of it.
+        now: Steer,
+    },
 }
 
 /// What Settings keeps between frames.
@@ -86,13 +90,18 @@ pub(crate) struct State {
 
 impl State {
     /// Whether something is searched for.
-    fn finding(&self) -> bool {
+    pub(crate) fn finding(&self) -> bool {
         self.find.as_ref().is_some_and(|find| !find.query.is_empty())
     }
 
     /// Whether something of the page is still to come from files, which may move the rest.
     fn reading(&self) -> bool {
         self.allowed.seen.first() || self.connections.all.first()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_field(&self) -> Option<gpui::Entity<crate::input::TextArea>> {
+        self.check.as_ref().map(new_chats::CheckField::field)
     }
 
     #[cfg(test)]
@@ -176,6 +185,8 @@ impl Workspace {
         if on {
             self.find_frame(window, cx);
             self.check_field_frame(window, cx);
+        } else {
+            self.leave_check_field(cx);
         }
         let shows = on.then(|| (self.settings_page, self.session.folder.clone()));
         if shows == self.prefs.shown {
@@ -190,24 +201,25 @@ impl Workspace {
         }
         self.forget_allowed();
         self.forget_connections();
+        self.prefs.spending.forget_failure();
         self.prefs.keys.shut();
         (self.prefs.copied, self.prefs.no_terminal, self.prefs.undo, self.prefs.own_check) = (false, None, None, false);
         if !on {
             self.stop_finding(cx);
             self.prefs.goal.set(None);
-            self.prefs.switching.clear();
             return;
         }
         if opens {
             self.prefs.said.clone_from(&self.notice);
         }
         self.read_spending(cx);
+        // A search shows the AIs on every page.
+        self.read_keys(cx);
         match self.settings_page {
-            Page::Models => self.read_keys(cx),
             Page::Permissions => self.read_allowed(cx),
             Page::Connections => self.read_connections(cx),
             Page::About => self.left.see_news(about::newest()),
-            Page::NewChats | Page::Appearance | Page::Shortcuts => {}
+            Page::Models | Page::NewChats | Page::Appearance | Page::Shortcuts => {}
         }
     }
 
@@ -217,18 +229,19 @@ impl Workspace {
             return;
         }
         self.read_spending(cx);
+        self.read_keys(cx);
         match self.settings_page {
-            Page::Models => self.read_keys(cx),
             Page::Permissions => self.read_allowed(cx),
             Page::Connections => self.read_connections(cx),
-            Page::NewChats | Page::Appearance | Page::Shortcuts | Page::About => {}
+            Page::Models | Page::NewChats | Page::Appearance | Page::Shortcuts | Page::About => {}
         }
     }
 
-    /// The engine said how the AIs are: a switch that waited for it shows what is so.
+    /// The engine said how the AIs are: a switch shows what is so, unless it still waits for the
+    /// running turn.
     pub(crate) fn ais_are(&mut self) {
-        let all = &self.providers;
-        self.prefs.switching.retain(|id, on| all.iter().any(|p| p.id == *id && p.off == *on));
+        let (all, waits) = (&self.providers, self.session.busy());
+        self.prefs.switching.retain(|id, on| waits && all.iter().any(|p| p.id == *id && p.off == *on));
     }
 
     /// "Reset to standard" under a page, or the way back after it was pressed.
@@ -239,14 +252,20 @@ impl Workspace {
         t: Type,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let button = if self.prefs.undo.is_some() {
-            self.press("undo-reset", "Undo the reset", Kind::Quiet, t, cx, |this, _, cx| match this.prefs.undo.take() {
+        let undoes = match &self.prefs.undo {
+            Some(Undo::Look(_)) => t == Type::default(),
+            Some(Undo::NewChats { now, .. }) => self.for_new_chats() == *now,
+            None => false,
+        };
+        // Both are the one button, so the keyboard stays on it.
+        let button = if undoes {
+            self.press("reset", "Undo the reset", Kind::Quiet, t, cx, |this, _, cx| match this.prefs.undo.take() {
                 Some(Undo::Look(look)) => this.set_look(look, cx),
-                Some(Undo::NewChats(steer)) => this.undo_new_chats(steer, cx),
+                Some(Undo::NewChats { was, .. }) => this.undo_new_chats(was, cx),
                 None => {}
             })
         } else if differs {
-            self.press("reset", "Reset to standard", Kind::Quiet, t, cx, move |this, _, cx| reset(this, cx))
+            self.press("reset", "Reset to defaults", Kind::Quiet, t, cx, move |this, _, cx| reset(this, cx))
         } else {
             return None;
         };
@@ -336,13 +355,18 @@ impl Workspace {
                 (page.label().to_owned(), page.about(), body)
             }
         };
+        // In the place of what the page is about, so that nothing under it moves.
+        let stuck = title == Page::Models.label() && models::none_works(&self.providers);
+        let about = if stuck { "No AI can work now. Turn one on, sign in, or add a key." } else { about };
         let side = if viewport_w < ROOMY { px(20.0) } else { px(48.0) };
         let head = div()
             .flex()
             .flex_col()
             .gap(t.len(4.0))
             .child(div().font_family(face::SERIF).text_size(t.headline()).child(title))
-            .children((!about.is_empty()).then(|| div().text_color(Palette::text2()).child(about)));
+            .children((!about.is_empty()).then(|| {
+                div().text_color(if stuck { Palette::needs_text() } else { Palette::text2() }).child(about)
+            }));
         let page = div()
             .flex()
             .flex_col()
@@ -351,15 +375,6 @@ impl Workspace {
             .max_w(WIDEST)
             .gap(t.len(20.0))
             .child(head)
-            .when(self.look_unsaved, |d| {
-                d.child(parts::failure("Couldn't save this. It lasts until you close Turnout.", t))
-            })
-            .children(self.said_since().map(|said| {
-                parts::padded(div().child(said.clone()), t)
-                    .rounded(Radius::CARD)
-                    .border_1()
-                    .border_color(Palette::line_strong())
-            }))
             .child(body);
         // The results change with each letter: only a page comes in.
         let page = match query {
@@ -384,6 +399,12 @@ impl Workspace {
             }))
             .child(held::page(page, &self.prefs.hold, &self.settings_scroll));
         let strip = self.waiting_strip(t, cx);
+        // Under the page: over it, it would push away what is being pressed.
+        let foot = |says: Div| div().flex_none().px(side).py(t.len(10.0)).border_t_1().border_color(Palette::line_strong()).child(says.max_w(WIDEST));
+        let unsaved = self.look_unsaved.then(|| {
+            foot(div().text_color(Palette::failed()).child("Couldn't save this. It lasts until you close Turnout."))
+        });
+        let said = self.said_since().map(|said| foot(div().child(said.clone())));
         div()
             .relative()
             .flex()
@@ -397,7 +418,7 @@ impl Workspace {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .children(strip.map(|strip| div().flex_none().px(side).pt(t.len(20.0)).child(strip)))
+                    .children(strip.map(|strip| div().flex_none().px(side).pt(t.len(20.0)).child(div().max_w(WIDEST).child(strip))))
                     .child(
                         div()
                             .relative()
@@ -405,7 +426,9 @@ impl Workspace {
                             .min_h_0()
                             .child(scrolls)
                             .child(more::edges(&self.settings_scroll, room, t)),
-                    ),
+                    )
+                    .children(unsaved)
+                    .children(said),
             )
             .children(self.drop_menu(t, cx))
     }

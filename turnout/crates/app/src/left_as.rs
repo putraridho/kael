@@ -60,7 +60,8 @@ impl LeftAs {
             details: on("details").unwrap_or(usual.details),
             details_width: number("details_width").unwrap_or(usual.details_width),
             settings_page: word("settings_page").and_then(Page::called).unwrap_or_default(),
-            news: word("news").map(str::to_owned),
+            // A file from before there was a mark is of somebody who has seen none.
+            news: word("news").or(Some("").filter(|_| !all.is_empty())).map(str::to_owned),
         }
     }
 
@@ -236,8 +237,25 @@ mod tests {
         assert_eq!(left().news(&left()), []);
         let wider = LeftAs { details_width: 420.0, ..left() };
         assert_eq!(wider.news(&left()), [("details_width", 420.0_f32.into())]);
-        let junk = r#"{"folder": 3, "width": -4, "height": 700, "maximized": "yes", "details_width": 0}"#;
-        assert_eq!(LeftAs::parse(&serde_json::from_str(junk).unwrap_or_default()), LeftAs::default());
+        let junk = r#"{"folder": 3, "width": -4, "height": 700, "maximized": "yes", "details_width": 0, "settings_page": "Shared with Kael", "news": ""}"#;
+        let usual = LeftAs { news: Some(String::new()), ..LeftAs::default() };
+        assert_eq!(LeftAs::parse(&serde_json::from_str(junk).unwrap_or_default()), usual);
+        assert_eq!(LeftAs::parse(&Map::new()), LeftAs::default());
+    }
+
+    #[test]
+    fn there_are_news_until_they_are_looked_at_and_none_in_a_first_copy() {
+        let left = |news: Option<&str>| {
+            let now = LeftAs { news: news.map(Into::into), ..LeftAs::default() };
+            Left { now, ..Left::default() }
+        };
+        assert!(!left(None).has_news("Settings"), "a first copy");
+        assert!(left(Some("")).has_news("Settings"), "an older one, from before there was a mark");
+        assert!(!left(Some("Settings")).has_news("Settings"));
+        let mut old = left(Some("Other"));
+        assert!(old.has_news("Settings"));
+        old.see_news("Settings".into());
+        assert!(!old.has_news("Settings"));
     }
 
     #[test]

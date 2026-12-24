@@ -138,7 +138,7 @@ impl Workspace {
     pub(super) fn spacing_row(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let looks = vec![("Compact", Type { compact: true, ..t }), ("Comfortable", Type { compact: false, ..t })];
         let control = self.looks("spacing", looks, t, cx);
-        row(Setting::Spacing.title(), "How close lists and the conversation are.", control, t)
+        row(Setting::Spacing.title(), "How much room there is between lines and in lists.", control, t)
     }
 
     pub(super) fn motion_row(&self, t: Type, cx: &mut Context<Self>) -> Div {
