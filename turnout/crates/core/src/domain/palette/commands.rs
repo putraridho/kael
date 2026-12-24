@@ -75,6 +75,8 @@ pub enum Action {
     SmallerText,
     /// Open settings.
     Settings,
+    /// Show every command and what it takes.
+    Help,
 }
 
 /// What the window is up to, as far as it decides which commands can run.
@@ -173,6 +175,25 @@ pub fn why_not(query: &str, now: &State) -> Option<&'static str> {
     refused.min_by_key(|(asked, _)| *asked).map(|(_, why)| why)
 }
 
+/// Why none of the commands that `text` could mean can run now, in words to show: the first one's.
+/// `None` when there is no such command, or one of them can. It means one by the start of its
+/// name, or by a whole word of its label.
+#[must_use]
+pub fn none_yet(text: &str, now: &State) -> Option<&'static str> {
+    let (mut meant, _) = matching(text, &ENTRIES)?;
+    let word = text.trim().strip_prefix('/')?.to_lowercase();
+    meant.retain(|e| {
+        e.names().any(|n| n.starts_with(&word)) || e.label.to_lowercase().split(' ').any(|w| w == word)
+    });
+    let why: Option<Vec<_>> = meant.iter().map(|e| unavailable(e.action, now)).collect();
+    why?.first().copied()
+}
+
+/// Every command "/" has, in the menu's order.
+pub fn with_slash() -> impl Iterator<Item = &'static Entry> {
+    ENTRIES.iter().filter(|e| e.slash)
+}
+
 /// The commands that can run now, in the menu's order, each saying what it would do now.
 #[must_use]
 pub fn offered(now: &State) -> Vec<Entry> {
@@ -237,6 +258,9 @@ pub struct Entry {
     pub group: Group,
     /// Words that find it in Cmd-K besides the ones it shows.
     pub words: &'static str,
+    /// What may be typed after its name in the message box, to follow "takes"; empty when nothing
+    /// may. [`super::typed`] reads it.
+    pub takes: &'static str,
     /// Whether "/" has it too.
     pub slash: bool,
     /// Whether it asks the AI, changes files, lets the AI do more or takes the chat away, so that
@@ -253,6 +277,7 @@ impl Entry {
             Action::Sessions if now.sessions_shown => "Hide the sessions panel",
             Action::Details if now.details_shown => "Hide details",
             Action::Theme if now.light => "Switch to dark",
+            Action::Theme => "Switch to light",
             _ => self.label,
         }
     }
@@ -293,6 +318,7 @@ impl Entry {
                 "changes it for every window"
             }
             Action::Settings => "opens them",
+            Action::Help => "shows them all",
         }
     }
 
@@ -306,7 +332,7 @@ impl Entry {
 /// the entries of `offered` that match, in their order, and the words typed after the command.
 #[must_use]
 pub fn matching<'a>(text: &'a str, offered: &[Entry]) -> Option<(Vec<Entry>, &'a str)> {
-    let rest = text.strip_prefix('/')?;
+    let rest = text.trim_start().strip_prefix('/')?;
     let (word, arg) = match rest.split_once(char::is_whitespace) {
         Some((w, a)) => (w, a.trim()),
         None => (rest, ""),
@@ -329,28 +355,28 @@ pub fn matching<'a>(text: &'a str, offered: &[Entry]) -> Option<(Vec<Entry>, &'a
     Some((found, arg))
 }
 
+/// The entry whose whole name (slug or alias) `text` starts with, words after it or not.
+#[must_use]
+pub fn by_whole_name(text: &str) -> Option<Entry> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    let word = rest.split(char::is_whitespace).next()?.to_lowercase();
+    with_slash().find(|e| e.names().any(|n| n == word)).copied()
+}
+
 /// The entry Enter runs for the composer's text without an arrow or a click: one whose name
 /// (slug or alias) is the typed word, or the only one whose name starts with it. A match on a
 /// label or hint alone is never run this way, so words like "changes" can't start a commit;
 /// such entries stay in the menu to pick by arrow or click.
 #[must_use]
 pub fn by_name(text: &str) -> Option<Entry> {
-    let rest = text.strip_prefix('/')?;
-    let word = rest
-        .split_once(char::is_whitespace)
-        .map_or(rest, |(w, _)| w)
-        .to_lowercase();
-    if word.is_empty() {
+    if let Some(exact) = by_whole_name(text) {
+        return Some(exact);
+    }
+    let start = text.trim_start().strip_prefix('/')?.to_lowercase();
+    if start.is_empty() || start.contains(char::is_whitespace) {
         return None;
     }
-    let listed = || ENTRIES.iter().filter(|e| e.slash);
-    if let Some(exact) = listed().find(|e| e.names().any(|n| n == word)) {
-        return Some(*exact);
-    }
-    if rest.contains(char::is_whitespace) {
-        return None;
-    }
-    let mut starts = listed().filter(|e| e.names().any(|n| n.starts_with(&word)));
+    let mut starts = with_slash().filter(|e| e.names().any(|n| n.starts_with(&start)));
     match (starts.next(), starts.next()) {
         (Some(only), None) => Some(*only),
         _ => None,
@@ -509,6 +535,7 @@ mod tests {
         );
         assert_eq!(arg, "Router retries");
         assert!(slugs("/re name").is_empty());
+        assert_eq!(slugs(" /undo"), vec!["undo"], "a space in front changes nothing");
     }
 
     fn named(text: &str) -> Option<&'static str> {
@@ -525,9 +552,21 @@ mod tests {
         assert_eq!(named("/co"), None);
         assert_eq!(named("/"), None);
         // A label or hint word alone never runs a command, least of all one that asks the AI.
+        assert_eq!(named("/help"), Some("help"), "and not the one that turns helpers off");
+        assert_eq!(named("/clear"), Some("new"), "as in the terminal");
         assert_eq!(named("/last"), None);
         assert_eq!(named("/request"), None);
         assert_eq!(slugs("/request"), vec!["pr"]);
+    }
+
+    #[test]
+    fn what_cannot_run_yet_is_still_known() {
+        let running = State { busy: true, ..full() };
+        assert_eq!(none_yet("/commit", &running), Some("The running turn has to end first."));
+        assert_eq!(none_yet("/request", &running), Some("The running turn has to end first."));
+        assert_eq!(none_yet("/request", &full()), None, "it can");
+        assert_eq!(none_yet("/zebra", &running), None);
+        assert_eq!(none_yet("/q", &running), None, "a letter in \"request\" is no name");
     }
 
     #[test]

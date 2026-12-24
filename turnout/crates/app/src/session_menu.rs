@@ -123,7 +123,7 @@ impl Workspace {
             .flex_col()
             .child(row.render(t).on_click(cx.listener(|this, _, _, cx| {
                 this.menu = None;
-                this.compact(cx);
+                this.compact(None, cx);
                 cx.notify();
             })))
             .children(pct.map(|p| div().px(t.len(8.0)).child(crate::ui::usage_bar(p, t))))

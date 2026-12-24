@@ -3,7 +3,9 @@
 
 use gpui::{div, prelude::*, Context, Div, Focusable, FontWeight, Hsla};
 use turnout_core::domain::session::Mode;
+use turnout_core::infrastructure::engine::now_ms;
 
+use crate::conversation::state_words;
 use crate::icon::{self, Icon};
 use crate::sessions::{folder_name, tilde};
 use crate::theme::{face, Palette, Radius, TextSize, Type};
@@ -98,7 +100,7 @@ impl Workspace {
         let name = folder_name(&folder).to_owned();
 
         // 1. Models.
-        let ready = self.providers.iter().filter(|p| p.ready).count();
+        let found = self.providers.iter().filter(|p| p.set_up).count();
         let mut models = card(t);
         for (i, p) in self.providers.iter().enumerate() {
             let right: Div = if p.ready {
@@ -111,6 +113,9 @@ impl Workspace {
                     .text_size(t.small())
                     .text_color(Palette::text2())
                     .child(plan)
+            } else if p.set_up {
+                // Signed in, and kept from turns by something signing in wouldn't change.
+                div().text_size(t.small()).text_color(Palette::muted()).child(state_words(p, now_ms()))
             } else {
                 div()
                     .text_size(t.small())
@@ -156,7 +161,7 @@ impl Workspace {
                     .child(right),
             );
         }
-        let found = match ready {
+        let found = match found {
             0 => "No sign-ins found in Kael yet".to_owned(),
             1 => "Found 1 sign-in from Kael".to_owned(),
             n => format!("Found {n} sign-ins from Kael"),

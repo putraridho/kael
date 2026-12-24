@@ -214,17 +214,24 @@ fn what_a_chat_behind_says_leaves_the_open_menu_as_it_is() -> Result<()> {
     runs(&w, one)?;
     w.look(|w, _, _| w.session.pick = Pick::Provider("grok".into()))?;
     w.click(w.row("Two")?);
+    let two = w.newest_engine();
     w.look(|w, _, _| w.session.pick = Pick::Provider("codex".into()))?;
     opens(&w)?;
-    w.says(one, Update::Providers(Vec::new()));
     let provider = |id: &str, ready| Provider {
         id: id.into(),
         name: id.into(),
         ready,
         detail: String::new(),
+        back_ms: None,
+        guess: false,
+        set_up: ready,
     };
     let all = vec![provider("claude", true), provider("codex", false), provider("grok", false)];
-    w.says(one, Update::Providers(all));
+    w.says(two, Update::Providers(Vec::new()));
+    w.says(two, Update::Providers(all));
+    // The one behind may use other AIs, in its folder: that is its own list.
+    w.says(one, Update::Providers(Vec::new()));
+    w.says(one, Update::Providers(vec![provider("claude", false), provider("grok", true)]));
     asks(&w, one, 7, "ls");
     w.says(one, Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
     let rows = w.look(|w, _, _| w.steering().map(|menu| menu.rows.clone()))?;
@@ -238,6 +245,12 @@ fn what_a_chat_behind_says_leaves_the_open_menu_as_it_is() -> Result<()> {
         Spot::Attach,
     ];
     assert_eq!(rows.as_deref(), Some(&listed[..]));
+    let ready = |w: &Tried| w.look(|w, _, _| w.providers.iter().filter(|p| p.ready).map(|p| p.id.clone()).collect::<Vec<_>>());
+    assert_eq!(ready(&w)?, ["claude"]);
+    let id = w.look(|w, _, _| w.chat_of("One"))?;
+    w.look(|w, _, cx| id.map(|id| w.show_chat(id, cx)))?;
+    w.settle();
+    assert_eq!(ready(&w)?, ["grok"], "each chat has its own");
     Ok(())
 }
 

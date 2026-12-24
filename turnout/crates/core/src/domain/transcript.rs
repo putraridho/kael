@@ -418,7 +418,8 @@ pub fn no_route_words(failed: &[Failed], skipped: usize) -> String {
     line
 }
 
-fn join_and(items: &[&str]) -> String {
+/// "Claude, Codex and Grok".
+pub(crate) fn join_and(items: &[&str]) -> String {
     match items {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -431,6 +432,8 @@ fn join_and(items: &[&str]) -> String {
 pub struct Turn {
     /// What the person typed.
     pub prompt: String,
+    /// Whether it only sums up the chat (`/compact`), which is no turn of it.
+    pub sums_up: bool,
     /// Files sent with it, by name.
     pub attachments: Vec<String>,
     /// Where it ran.
@@ -475,6 +478,14 @@ pub struct Turn {
     pub context: Option<(u64, u64)>,
 }
 
+/// How the message opens that Kael sends by itself once its helpers are done.
+const HELPERS_DONE: &str = "[workers] Every task";
+
+/// Whether `prompt` is Kael's own, which the terminal doesn't count as a message.
+pub fn is_kaels(prompt: &str) -> bool {
+    prompt.rsplit("\n\n---\n\n").next().is_some_and(|p| p.starts_with(HELPERS_DONE))
+}
+
 /// Saved turns as the person asked them: the engine saves each failed attempt of a turn (one
 /// model failed, the next took over) on its own, so a failed one followed by another attempt
 /// of the same turn is folded into it, its steps first. Attempts of one turn share the time it
@@ -495,7 +506,7 @@ pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
 
 /// Whether `next` is another attempt at `turn`, which failed: see [`one_per_ask`].
 pub(super) fn goes_on(turn: &Turn, next: &Turn) -> bool {
-    matches!(turn.end, Some(TurnEnd::Failed(_)))
+    matches!(turn.end, Some(TurnEnd::Failed(_) | TurnEnd::NoRoute(_)))
         && if turn.asked_ms > 0 {
             turn.asked_ms == next.asked_ms
         } else {

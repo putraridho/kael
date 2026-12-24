@@ -6,9 +6,9 @@ use gpui::{Context, Task};
 use turnout_core::application::{ForkEnd, Steer};
 use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::Session;
-use turnout_core::domain::transcript::{shell_command, Turn};
+use turnout_core::domain::transcript::{is_kaels, shell_command, Turn};
 
-use crate::window::{Workspace, COMPACTS};
+use crate::window::Workspace;
 
 /// A copy on its way: being made, then being read.
 pub(crate) struct Forking {
@@ -28,7 +28,7 @@ struct Cut {
 
 /// Whether a turn is one that a model gets, and the store keeps.
 fn asks_ai(turn: &Turn) -> bool {
-    shell_command(&turn.prompt).is_none() && turn.prompt != COMPACTS
+    shell_command(&turn.prompt).is_none() && !turn.sums_up
 }
 
 /// The end of a copy whose last turn is `index`; `None` when it isn't known when the next was
@@ -61,7 +61,7 @@ impl Workspace {
     pub(crate) fn can_fork_at(&self, index: usize) -> bool {
         let turn = self.session.turns.get(index);
         self.session.key.is_some()
-            && turn.is_some_and(|t| asks_ai(t) && !t.answer.trim().is_empty())
+            && turn.is_some_and(|t| asks_ai(t) && !t.running() && !t.answer.trim().is_empty())
             && cut_after(&self.session, index).is_some()
     }
 
@@ -69,6 +69,24 @@ impl Workspace {
     pub(crate) fn fork_at(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(cut) = cut_after(&self.session, index).filter(|_| self.can_fork_at(index)) {
             self.fork_chat(cut, cx);
+        }
+    }
+
+    /// The turn of the person's message `number`, counted from 1 as the terminal's `/fork` counts,
+    /// or why no copy can end there.
+    pub(crate) fn message_to_fork(&self, number: usize) -> Result<usize, String> {
+        if !self.session.turns.whole() {
+            return Err("The first messages of this chat are still coming in. Try again in a moment.".into());
+        }
+        let mut asked = self.session.turns.numbered().filter(|(_, t)| asks_ai(t) && !is_kaels(&t.prompt));
+        let count = asked.clone().count();
+        let Some((index, _)) = asked.nth(number - 1) else {
+            let noun = if count == 1 { "message" } else { "messages" };
+            return Err(format!("This chat has only {count} {noun} so far."));
+        };
+        match self.can_fork_at(index) {
+            true => Ok(index),
+            false => Err(format!("Message {number} has no finished answer to end a copy with.")),
         }
     }
 
