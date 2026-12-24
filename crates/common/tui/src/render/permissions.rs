@@ -2,6 +2,7 @@
 //! `/permissions` screen.
 
 use kael_approval::domain::listing::WaitingFolder;
+use kael_approval::domain::visible_text::visible;
 use std::path::Path;
 
 use crate::render::changes::relativize_paths;
@@ -247,7 +248,7 @@ pub fn permissions_picker(l: &kael_approval::domain::listing::Listing, mode: &st
         }
     });
     let folders = l.directories.iter().map(|d| {
-        Choice::new(one_line(d), "", false)
+        Choice::new(visible(d), "", false)
             .tab(1)
             .detail(vec![lk.secondary("the model may read and edit this folder too")])
             .on(PickKey::Backspace, PickAction::Run(format!("/permissions remove {d}")))
@@ -334,7 +335,7 @@ pub fn permissions_text(l: &kael_approval::domain::listing::Listing, mode: &str,
     if !l.directories.is_empty() {
         lines.push(String::new());
         lines.push(look::section("folders", &l.directories.len().to_string(), width, &lk));
-        lines.extend(l.directories.iter().map(|d| truncate_to_width(&format!("  {}", lk.secondary(&one_line(d))), width)));
+        lines.extend(l.directories.iter().map(|d| truncate_to_width(&format!("  {}", lk.secondary(&visible(d))), width)));
     }
     if !l.waiting.is_empty() {
         lines.push(String::new());

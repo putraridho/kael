@@ -10,6 +10,8 @@ use super::CodexBackend;
 use crate::infrastructure::mcp_project_servers;
 use crate::TurnRequest;
 use kael_approval::domain::mode::Mode;
+use kael_approval::infrastructure::claude_settings_file::folders_held_back;
+use kael_shared::infrastructure::system_host::SystemHost;
 
 /// The only sandboxes this backend will ever pass on. Anything else, in particular
 /// `danger-full-access`, silently becomes [`DEFAULT_SANDBOX`]: a stray env value must
@@ -111,7 +113,7 @@ impl CodexBackend {
     /// `git commit`, hence opt-in. The folders added with `/add-dir`
     /// ([`TurnRequest::extra_dirs`]) are writable roots too, on every turn, in the same list. It
     /// takes the place of every other one, so the person's own go along, and it is there, though
-    /// empty, when the project's config has roots nobody said yes to.
+    /// empty, when the project's config names any.
     pub(super) fn workspace_write_config(&self, req: &TurnRequest) -> Map<String, Value> {
         let mut sandbox = Map::new();
         if self.sandbox_for(req) != "workspace-write" {
@@ -127,7 +129,7 @@ impl CodexBackend {
             }
         }
         let configs = mcp_project_servers::writable_roots(&req.dir);
-        if !dirs.is_empty() || !configs.waiting.is_empty() {
+        if !dirs.is_empty() || configs.named {
             for dir in configs.allowed {
                 if !dirs.contains(&dir) {
                     dirs.push(dir);
@@ -139,18 +141,17 @@ impl CodexBackend {
         sandbox
     }
 
-    /// Whether the `sandbox` a resumed thread answered with may write to a folder this turn is not
-    /// given. FOUND with codex 0.180.0 (2026-12-24): a thread keeps the roots it once had, whatever
-    /// `thread/resume` and `turn/start` say.
-    pub(super) fn has_roots_besides(&self, req: &TurnRequest, sandbox: &Value) -> bool {
-        let config = self.workspace_write_config(req);
-        let sent: Vec<PathBuf> = match config.get("writable_roots").and_then(Value::as_array) {
-            Some(roots) => roots.iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
-            None => mcp_project_servers::writable_roots(&req.dir).allowed,
-        };
-        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let sent: Vec<PathBuf> = sent.iter().map(|root| real(root)).collect();
-        sandbox["writableRoots"].as_array().is_some_and(|roots| roots.iter().filter_map(Value::as_str).any(|root| !sent.contains(&real(Path::new(root)))))
+    /// Whether the `sandbox` a resumed thread answered with may write to a folder that waits for a
+    /// yes or whose yes was taken back. FOUND with codex 0.180.0 (2026-12-24): a thread keeps the
+    /// roots it once had, whatever `thread/resume` and `turn/start` say.
+    pub(super) fn has_held_back_roots(&self, req: &TurnRequest, sandbox: &Value) -> bool {
+        let Some(roots) = sandbox["writableRoots"].as_array().filter(|roots| !roots.is_empty()) else { return false };
+        let real = |path: &Path| mcp_project_servers::real_dir(path);
+        let waiting = mcp_project_servers::writable_roots(&req.dir).waiting.into_iter().filter_map(|w| w.folder);
+        let held: Vec<PathBuf> = waiting.chain(folders_held_back(&SystemHost, &req.dir)).collect();
+        let sent = self.workspace_write_config(req);
+        let given: Vec<PathBuf> = sent.get("writable_roots").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|root| real(Path::new(root))).collect();
+        roots.iter().filter_map(Value::as_str).map(|root| real(Path::new(root))).any(|root| held.contains(&root) && !given.contains(&root))
     }
 
     /// The sandbox of this turn: read-only in plan mode (so `/review` and `/compact` cannot

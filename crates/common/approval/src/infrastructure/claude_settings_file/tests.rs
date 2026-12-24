@@ -507,6 +507,8 @@ fn a_folder_that_waited_goes_on_waiting_when_the_file_looks_like_the_persons() {
     std::fs::create_dir_all(&mine).unwrap();
     assert!(add_directory(&asks.project, &mine).unwrap());
     assert_eq!((asks.given(), asks.waiting().len()), (vec![mine], 3), "one of their own needs no second yes");
+    asks.write(&[&format!("{}/../first", asks.first.display())]);
+    assert_eq!(asks.waiting(), [Some(asks.first.clone())], "another spelling of it");
 }
 
 #[test]
@@ -533,6 +535,7 @@ fn folders_in_the_persons_own_settings_need_no_second_yes() {
     assert!(claude_may_read_local(&SystemHost, &project));
     assert_eq!((remove_directory(&project, "../by-hand"), remove_directory(&project, "sub")), (Ok(true), Ok(true)));
     assert!(load(&local_settings_path(&project)).unwrap().list(List::Directories).is_empty());
+    assert!(folders_held_back(&SystemHost, &project).contains(&project.join("sub")), "a conversation that had it must not keep it");
     let outside = tmp("folders-own-no-git");
     assert!(add_directory(&outside, &project).unwrap());
     assert_eq!(project_folders(&SystemHost, &outside).0, [project], "outside a repository Kael knows what it wrote");
@@ -566,6 +569,39 @@ fn a_yes_in_the_repository_holds_in_its_worktrees_for_what_they_ask_for() {
     run_git(&asks.project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
     let (given, waiting) = project_folders(&SystemHost, &tree);
     assert_eq!((given, waiting.len()), (vec![asks.second.clone()], 2));
+    assert!(remove_directory(&tree, asks.second.to_str().unwrap()).unwrap());
+    assert_eq!((project_folders(&SystemHost, &tree).0, asks.given().len()), (NONE, 1), "taken back for both");
+}
+
+#[test]
+fn what_a_turn_below_the_root_saw_in_the_roots_file_goes_on_waiting() {
+    let asks = Asks::new("folders-below", true);
+    let sub = asks.project.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert!(!claude_may_read_local(&SystemHost, &sub));
+    run_git(&asks.project, &["rm", "-q", "--cached", ".claude/settings.local.json"]);
+    assert!(local_settings_trusted(&SystemHost, &sub) && !claude_may_read_local(&SystemHost, &sub), "Claude Code reads the root's file too");
+    assert_eq!((asks.given(), asks.waiting().len()), (NONE, 3));
+}
+
+#[test]
+fn a_settings_file_with_a_byte_order_mark_is_read_as_claude_code_reads_it() {
+    let asks = Asks::new("folders-bom", false);
+    let file = local_settings_path(&asks.project);
+    std::fs::write(&file, format!("\u{feff}{}", std::fs::read_to_string(&file).unwrap())).unwrap();
+    assert_eq!(asks.waiting().len(), 3);
+    std::fs::write(&file, "{ broken").unwrap();
+    run_git(&asks.project, &["init", "-q"]);
+    assert!(!claude_may_read_local(&SystemHost, &asks.project), "nobody can tell what it holds");
+}
+
+#[test]
+fn a_git_that_gives_no_answer_leaves_nothing_behind() {
+    let asks = Asks::new("folders-no-answer", false);
+    let named = || folders::Named { project: &asks.project, holder: &asks.project, file: LOCAL_SETTINGS, entries: vec!["../first".into()] };
+    let settled = |whose| folders::settle(&SystemHost, named(), || whose, |_| Some(asks.first.clone()));
+    assert_eq!((settled(Whose::Unknown).waiting.len(), settled(Whose::Persons).own.len()), (1, 1));
+    assert_eq!((settled(Whose::Projects).waiting.len(), settled(Whose::Persons).waiting.len()), (1, 1));
 }
 
 #[test]

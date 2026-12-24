@@ -297,3 +297,24 @@ async fn a_folder_the_project_asks_for_is_told_about_once_and_given_by_a_yes() {
     assert!(r.out.text().contains("not in use: it is only asked for, in .claude/settings.local.json"), "{}", r.out.text());
     let _ = std::fs::remove_dir_all(asked);
 }
+
+#[tokio::test]
+async fn a_yes_to_a_folder_from_the_codex_config_ends_the_question() {
+    let mut r = rig("asked-codex-folder", ANSWER);
+    let dir = r.repl.engine.dir().canonicalize().unwrap();
+    let asked = dir.with_extension("asked");
+    std::fs::create_dir_all(&asked).unwrap();
+    std::fs::create_dir_all(dir.join(".codex")).unwrap();
+    std::fs::write(dir.join(".codex/config.toml"), format!("sandbox_workspace_write.writable_roots = [{asked:?}]")).unwrap();
+    for args in [&["init", "-q"][..], &["add", "-f", ".codex"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
+    }
+    assert_eq!(r.repl.engine.folders_waiting().len(), 1);
+    run(&mut r, &format!("/permissions dir {}", asked.display())).await;
+    assert_eq!((r.repl.engine.extra_dirs(), r.repl.engine.folders_waiting()), (vec![asked.clone()], vec![]));
+    std::fs::write(dir.join(".claude/settings.local.json"), "{ broken").unwrap();
+    run(&mut r, &format!("/permissions remove {}", asked.display())).await;
+    assert!(r.out.text().contains("removed folder") && r.repl.engine.extra_dirs().is_empty(), "{}", r.out.text());
+    assert_eq!(r.repl.engine.folders_waiting().len(), 1);
+    let _ = std::fs::remove_dir_all(asked);
+}

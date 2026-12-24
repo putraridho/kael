@@ -322,13 +322,17 @@ fn folders_the_projects_codex_config_opens_are_named_and_the_persons_kept() {
     let roots = |person: &str| writable_roots_of(&w.project(), &person.parse().unwrap(), Some(&w.0.join("codex-home")));
     let person = "[sandbox_workspace_write]\nwritable_roots = ['/mine', 'near']";
     let own = vec![PathBuf::from("/mine"), w.0.join("codex-home/near")];
-    assert_eq!(roots(person), WritableRoots { allowed: own.clone(), waiting: vec![] });
+    assert_eq!(roots(person), WritableRoots { allowed: own.clone(), waiting: vec![], named: false });
     w.write("beside/x", "");
     w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../../beside', '/not/here']");
     let found = roots(person);
     let asked: Vec<_> = found.waiting.iter().map(|a| (a.entry.as_str(), a.folder.clone(), a.file)).collect();
     assert_eq!(asked, [("../../beside", Some(w.0.join("beside")), ".codex/config.toml"), ("/not/here", None, ".codex/config.toml")]);
-    assert_eq!(found.allowed, own);
+    assert_eq!((found.allowed, found.named), (own, true));
+    w.write("project/data/x", "");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../data']");
+    let found = roots(person);
+    assert_eq!((found.waiting.len(), found.named), (0, true), "the model works there anyway, but Codex would keep it with the thread");
 }
 
 #[test]
@@ -340,7 +344,7 @@ fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
     git(&["init", "-q"]);
     w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
     let roots = || writable_roots_of(&w.project(), &toml::Table::new(), None);
-    assert_eq!(roots(), WritableRoots { allowed: vec!["/mine".into(), w.project().join(".codex/sub")], waiting: vec![] });
+    assert_eq!(roots(), WritableRoots { allowed: vec!["/mine".into(), w.project().join(".codex/sub")], waiting: vec![], named: false });
     git(&["add", "-A"]);
     assert_eq!((roots().allowed.len(), roots().waiting.len()), (0, 2), "committed, it is the project's");
 }

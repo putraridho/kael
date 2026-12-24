@@ -185,16 +185,24 @@ fn a_message_typed_during_the_turn_is_steered_into_it_once_the_turn_has_an_id() 
 }
 
 #[test]
-fn a_resumed_thread_that_can_still_write_to_a_folder_not_given_is_refused() {
-    let answer = |session: Option<&str>, given: &[&str], roots: Value| {
+fn a_resumed_thread_that_can_still_write_to_a_folder_held_back_is_refused() {
+    let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "held-back")).unwrap();
+    for folder in ["project/.codex", "asked", "unknown"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("project/.codex/config.toml"), "sandbox_workspace_write.writable_roots = ['../../asked']").unwrap();
+    let answer = |session: Option<&str>, given: &[&str], roots: &[&str]| {
+        let folders = |names: &[&str]| names.iter().map(|name| root.join(name)).collect::<Vec<_>>();
         let b = backend();
-        b.stdin_payload(&TurnRequest { extra_dirs: given.iter().map(Into::into).collect(), ..req(session) });
+        b.stdin_payload(&TurnRequest { dir: root.join("project"), extra_dirs: folders(given), ..req(session) });
         b.parse_line(r#"{"id":1,"result":{}}"#);
-        let events = b.parse_line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "sandbox": {"type": "workspaceWrite", "writableRoots": roots}}}).to_string());
+        let events = b.parse_line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "sandbox": {"type": "workspaceWrite", "writableRoots": folders(roots)}}}).to_string());
         (events, b.take_responses().iter().any(|line| line.contains("turn/start")))
     };
     let refused = (vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }], false);
-    assert_eq!(answer(Some("t"), &["/given"], json!(["/given", "/old"])), refused);
-    assert_eq!(answer(Some("t"), &["/given"], json!(["/given"])).0, []);
-    assert!(answer(Some("t"), &[], json!([])).1 && answer(None, &[], json!(["/any"])).1);
+    assert_eq!(answer(Some("t"), &[], &["asked"]), refused);
+    for (session, given, roots) in [(Some("t"), &["asked"][..], &["asked"][..]), (Some("t"), &[], &["unknown"]), (Some("t"), &[], &[]), (None, &[], &["asked"])] {
+        assert_eq!(answer(session, given, roots), (vec![], true), "{session:?} {given:?} {roots:?}");
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

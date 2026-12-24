@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use kael_approval::domain::listing::WaitingFolder;
-use kael_approval::infrastructure::claude_settings_file::{folders, own_codex_config};
+use kael_approval::infrastructure::claude_settings_file::{folders, whose_codex_config};
 use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
@@ -42,6 +42,8 @@ pub struct WritableRoots {
     /// Those the project's `.codex/config.toml` asks for besides, which Codex would use without a
     /// question.
     pub waiting: Vec<WaitingFolder>,
+    /// Whether the project's config names any, so that Codex needs a list from Kael instead.
+    pub named: bool,
 }
 
 /// The [`WritableRoots`] of a thread in `dir`.
@@ -67,8 +69,11 @@ pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&
             continue;
         }
         let config = files::text(&codex.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
-        let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries: named(&config) };
-        let settled = folders::settle(&SystemHost, named, || own_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry).canonicalize().ok());
+        let entries = named(&config);
+        let count = entries.len();
+        let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries };
+        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry).canonicalize().ok().filter(|root| root.is_dir()));
+        roots.named |= settled.own.len() < count;
         roots.allowed.extend(settled.given);
         roots.waiting.extend(settled.waiting);
         if own.is_empty() {

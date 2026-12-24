@@ -107,10 +107,10 @@ impl Repl {
             PermissionsCmd::Allow(rule) => claude_settings_file::add_allow_rule(&dir, &rule)
                 .map(|added| Some(if added { saved(&format!("allowed {rule}")) } else { format!("  {}", style.dim(&format!("{rule} is already allowed"))) }))
                 .map_err(|e| e.to_string()),
-            PermissionsCmd::Remove(entry) => match claude_settings_file::remove_allow_rule(&dir, &entry) {
-                Ok(true) => Ok(Some(saved(&format!("removed {entry}")))),
-                Ok(false) => claude_settings_file::remove_directory(&dir, &entry)
-                    .map(|removed| Some(if removed { done(&format!("removed folder {}", visible(&entry))) } else { format!("  {}", style.dim(&self.why_not_removed(&entry))) }))
+            PermissionsCmd::Remove(entry) => match claude_settings_file::remove_directory(&dir, &entry) {
+                Ok(true) => Ok(Some(done(&format!("removed folder {}", visible(&entry))))),
+                Ok(false) => claude_settings_file::remove_allow_rule(&dir, &entry)
+                    .map(|removed| Some(if removed { saved(&format!("removed {entry}")) } else { format!("  {}", style.dim(&self.why_not_removed(&entry))) }))
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             },

@@ -21,8 +21,11 @@ const KEPT_DIR: &str = "project-folders";
 struct Kept {
     /// Folders the person said yes to, with links resolved.
     given: BTreeSet<String>,
-    /// `file<TAB>entry` of files that came with the project.
+    /// `file<TAB>entry` of files that came with the project, and the same with the folder that the
+    /// entry means.
     brought: BTreeSet<String>,
+    /// Folders that had a yes, or were the person's own, and that they took away.
+    taken: BTreeSet<String>,
 }
 
 fn kept_file(host: &dyn Host, project: &Path) -> Option<PathBuf> {
@@ -35,21 +38,13 @@ impl Kept {
         let text = kept_file(host, project).and_then(|file| host.read_text(&file).ok()).unwrap_or_default();
         let kept: Value = serde_json::from_str(&text).unwrap_or_default();
         let list = |name: &str| kept[name].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
-        Self { given: list("given"), brought: list("brought") }
+        Self { given: list("given"), brought: list("brought"), taken: list("taken") }
     }
 
-    /// Also forgets projects that are gone, so that another one in the same place starts anew.
     fn write(&self, host: &dyn Host, project: &Path) -> Result<(), SettingsError> {
         let file = kept_file(host, project).ok_or_else(|| SettingsError("there is no state folder to keep it in".into()))?;
-        let text = json!({ "project": real(project).to_string_lossy(), "given": self.given, "brought": self.brought }).to_string();
-        host.write_private(&file, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", file.display())))?;
-        for entry in file.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
-            let kept: Option<Value> = std::fs::read_to_string(entry.path()).ok().and_then(|text| serde_json::from_str(&text).ok());
-            if kept.is_some_and(|kept| kept["project"].as_str().is_some_and(|project| !Path::new(project).exists())) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        Ok(())
+        let text = json!({ "project": real(project).to_string_lossy(), "given": self.given, "brought": self.brought, "taken": self.taken }).to_string();
+        host.write_private(&file, &text).map_err(|e| SettingsError(format!("{}: cannot write it ({e})", file.display())))
     }
 
     /// Whether `folder` got a yes. One that has become a link to another place is not the folder
@@ -57,6 +52,15 @@ impl Kept {
     fn gives(&self, folder: &Path) -> bool {
         folder.to_str().is_some_and(|folder| self.given.contains(folder))
     }
+}
+
+/// Whose a settings file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    Persons,
+    Projects,
+    /// Git gave no answer: nothing in it counts for now, and nothing is kept of that.
+    Unknown,
 }
 
 /// A settings file that names folders.
@@ -79,30 +83,35 @@ pub struct Settled {
     pub waiting: Vec<WaitingFolder>,
 }
 
-/// `theirs`: whether the file is the person's now, asked only when it names something. `resolve`
-/// gives the folder an entry means, if there is one. A yes in a repository holds in its worktrees.
-pub fn settle(host: &dyn Host, named: Named<'_>, theirs: impl FnOnce() -> bool, resolve: impl Fn(&str) -> Option<PathBuf>) -> Settled {
+/// `whose` the file is now is asked only when that matters. `resolve` gives the folder an entry
+/// means, if there is one. A yes in a repository holds in its worktrees.
+pub fn settle(host: &dyn Host, named: Named<'_>, whose: impl FnOnce() -> Whose, resolve: impl Fn(&str) -> Option<PathBuf>) -> Settled {
     let mut settled = Settled::default();
     if named.entries.is_empty() {
         return settled;
     }
-    let mark = |entry: &String| format!("{}\t{entry}", named.file);
+    let entries: Vec<(String, Option<PathBuf>)> = named.entries.into_iter().map(|entry| (resolve(&entry).map(|folder| real(&folder)), entry)).map(|(folder, entry)| (entry, folder)).collect();
+    let marks = |(entry, folder): &(String, Option<PathBuf>)| [Some(entry.as_str()), folder.as_ref().and_then(|f| f.to_str())].into_iter().flatten().map(|name| format!("{}\t{name}", named.file)).collect::<Vec<_>>();
     let mut there = Kept::read(host, named.holder);
-    if !named.entries.iter().all(|entry| there.brought.contains(&mark(entry))) && !theirs() {
-        there.brought.extend(named.entries.iter().map(mark));
-        let _ = there.write(host, named.holder);
+    let mut waits: Vec<bool> = entries.iter().map(|entry| marks(entry).iter().any(|mark| there.brought.contains(mark))).collect();
+    if waits.contains(&false) {
+        let whose = whose();
+        if whose != Whose::Persons {
+            waits.fill(true);
+        }
+        if whose == Whose::Projects {
+            there.brought.extend(entries.iter().flat_map(marks));
+            let _ = there.write(host, named.holder);
+        }
     }
     let (kept, project) = (Kept::read(host, named.project), real(named.project));
     let main = in_main_repository(&project).map(|main| Kept::read(host, &main)).unwrap_or_default();
-    for entry in named.entries.iter() {
-        if !there.brought.contains(&mark(entry)) {
-            settled.own.push(entry.clone());
-            continue;
-        }
-        match resolve(entry).map(|folder| real(&folder)) {
+    for ((entry, folder), waits) in entries.into_iter().zip(waits) {
+        match folder {
+            _ if !waits => settled.own.push(entry),
             Some(folder) if kept.gives(&folder) || main.gives(&folder) => settled.given.push(folder),
             Some(folder) if is_plainly_inside(&folder, &project) => {}
-            folder => settled.waiting.push(WaitingFolder { entry: entry.clone(), folder, file: named.file }),
+            folder => settled.waiting.push(WaitingFolder { entry, folder, file: named.file }),
         }
     }
     settled
@@ -119,13 +128,38 @@ pub(super) fn given(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
     Kept::read(host, project).given.into_iter().map(PathBuf::from).filter(|folder| folder.canonicalize().is_ok_and(|now| real(&now) == *folder)).collect()
 }
 
-/// Keep the yes to `folder`, or take it back. False when there was nothing to change.
-pub(super) fn keep(host: &dyn Host, project: &Path, folder: &Path, given: bool) -> Result<bool, SettingsError> {
-    let name = folder.to_str().ok_or_else(|| SettingsError(format!("{}: its name cannot be saved", folder.display())))?;
+/// The folders the person took away.
+pub(super) fn taken_back(host: &dyn Host, project: &Path) -> Vec<PathBuf> {
+    Kept::read(host, project).taken.into_iter().map(PathBuf::from).collect()
+}
+
+fn name_of(folder: &Path) -> Result<&str, SettingsError> {
+    folder.to_str().ok_or_else(|| SettingsError(format!("{}: its name cannot be saved", folder.display())))
+}
+
+/// Keep the yes to `folder`. False when it had one.
+pub(super) fn give(host: &dyn Host, project: &Path, folder: &Path) -> Result<bool, SettingsError> {
     let mut kept = Kept::read(host, project);
-    let changed = if given { kept.given.insert(name.to_string()) } else { kept.given.remove(name) };
-    if changed {
+    let new = kept.given.insert(name_of(folder)?.to_string());
+    if kept.taken.remove(name_of(folder)?) || new {
         kept.write(host, project)?;
     }
-    Ok(changed)
+    Ok(new)
+}
+
+/// Take the yes to `folder` back, in the repository of a worktree too. False when it had none;
+/// `was_own`: it was in the person's own settings.
+pub(super) fn take(host: &dyn Host, project: &Path, folder: &Path, was_own: bool) -> Result<bool, SettingsError> {
+    let main = in_main_repository(&real(project));
+    let mut had_one = false;
+    for project in std::iter::once(project).chain(main.as_deref()) {
+        let mut kept = Kept::read(host, project);
+        let had = kept.given.remove(name_of(folder)?);
+        if had || was_own {
+            kept.taken.insert(name_of(folder)?.to_string());
+            kept.write(host, project)?;
+        }
+        had_one |= had;
+    }
+    Ok(had_one)
 }
