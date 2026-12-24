@@ -55,7 +55,7 @@ impl Entry {
 }
 
 /// Every entry, grouped.
-pub const ENTRIES: [Entry; 36] = [
+pub const ENTRIES: [Entry; 40] = [
     entry(Group::Chat, Action::Stop, "stop", "Stop the turn")
         .words("cancel interrupt end running")
         .takes("words to keep in the message box")
@@ -111,6 +111,12 @@ pub const ENTRIES: [Entry; 36] = [
         .hint("Split big work across models")
         .takes("on or off")
         .aka(&["helpers"]),
+    entry(Group::Model, Action::Check, "verify", "Check each turn\u{2019}s work")
+        .takes("auto, off, or a command of your own")
+        .words("test build verify"),
+    entry(Group::Model, Action::Providers, "providers", "Which AIs can take turns")
+        .takes("an AI\u{2019}s name and then on or off")
+        .words("turn on off sign in models ready limit"),
     entry(Group::Model, Action::Why, "why", "Why this model"),
     entry(Group::Changes, Action::Diff, "diff", "Review what changed")
         .aka(&["changes"])
@@ -152,6 +158,10 @@ pub const ENTRIES: [Entry; 36] = [
         .only_cmd_k(),
     entry(Group::App, Action::Settings, "settings", "Settings")
         .words("preferences options"),
+    entry(Group::App, Action::Allowed, "permissions", "What you always allow")
+        .words("rules allowed remove"),
+    entry(Group::App, Action::Privacy, "privacy", "Keep messages off the internet")
+        .words("local only offline config"),
     entry(Group::App, Action::Help, "help", "All the commands")
         .words("slash list keys how"),
 ];

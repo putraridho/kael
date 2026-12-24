@@ -633,6 +633,14 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Lets go of what is selected: something else is, and Copy is for that.
+    pub(crate) fn unselect(&mut self, cx: &mut Context<Self>) {
+        if !self.lines.selected().is_empty() {
+            self.lines.move_to(self.lines.caret());
+            cx.notify();
+        }
+    }
+
     fn copy_selection(&self, cx: &mut App) -> bool {
         let selected = self.lines.selection_text();
         if !selected.is_empty() {

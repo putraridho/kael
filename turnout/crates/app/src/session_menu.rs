@@ -4,7 +4,8 @@
 //! `/thinking` and `/verify`.
 
 use gpui::prelude::*;
-use gpui::{canvas, deferred, div, px, Context, Div, Focusable, Window};
+use gpui::{canvas, deferred, div, px, Context, Div, Focusable, Keystroke, Window};
+use turnout_core::application::SteerPart;
 use turnout_core::domain::session::{Check, SessionMark};
 
 use crate::icon::Icon;
@@ -231,7 +232,7 @@ impl Workspace {
                         this.session.reasoning = !this.session.reasoning;
                         this.flipped_reasoning.clear();
                         this.menu = Some(Menu::Session);
-                        this.keep_steer(cx);
+                        this.keep_steer(SteerPart::Reasoning, cx);
                         cx.notify();
                     })),
             )
@@ -287,12 +288,12 @@ impl Workspace {
             )
     }
 
-    /// "Check each turn's changes", with the choice and, while open, Auto and Off beside it.
+    /// "Check each turn's work", with the choice and, while open, Auto and Off beside it.
     fn check_row(&self, t: Type, cx: &mut Context<Self>) -> impl IntoElement {
         let at = self.check_at.clone();
-        let row = MenuRow::new("session-check", "Check each turn's changes")
+        let row = MenuRow::new("session-check", "Check each turn's work")
             .lead(Icon::Done.view(t.icon(), Palette::text2()))
-            .hint(self.session.check.label())
+            .hint(short(&self.session.check.label()))
             .submenu_left()
             .render(t)
             .tooltip(crate::tooltip::text(
@@ -300,6 +301,7 @@ impl Workspace {
             ))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = Some(Menu::Check);
+                this.check_lit = None;
                 cx.notify();
             }));
         // Note where the row is drawn, so Auto and Off open level with it.
@@ -312,27 +314,116 @@ impl Workspace {
         )
     }
 
+    /// The rows of the menu of checks: a check, or `None` for typing one.
+    fn check_rows(&self) -> Vec<Option<Check>> {
+        let own = self.own_checks().into_iter().map(Check::Command);
+        [Check::Auto, Check::Off].into_iter().chain(own).map(Some).chain([None]).collect()
+    }
+
     fn check_menu(&self, t: Type, cx: &mut Context<Self>) -> Div {
-        let mut choices = vec![Check::Auto, Check::Off];
-        if let Check::Command(_) = &self.session.check {
-            choices.push(self.session.check.clone());
-        }
         let mut m = menu(t).min_w(t.len(200.0));
-        for (i, choice) in choices.into_iter().enumerate() {
-            let on = choice == self.session.check;
-            m = m.child(
-                MenuRow::new(("check-choice", i), choice.label())
-                    .checked(on)
+        for (i, choice) in self.check_rows().into_iter().enumerate() {
+            let label = choice.as_ref().map_or("Your own command\u{2026}".to_owned(), |c| short(&c.label()));
+            m = m.when(choice.is_none(), |m| m.child(divider())).child(
+                MenuRow::new(("check-choice", i), label)
+                    .checked(choice.as_ref() == Some(&self.session.check))
+                    .lit(self.check_lit == Some(i))
                     .render(t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.check = choice.clone();
-                        this.menu = Some(Menu::Session);
-                        this.keep_steer(cx);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_check_row(i, window, cx))),
             );
         }
         m
+    }
+
+    fn pick_check_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.check_rows().into_iter().nth(at) {
+            Some(Some(check)) => {
+                self.pick_check(check, cx);
+                self.menu = Some(Menu::Session);
+            }
+            Some(None) => {
+                self.menu = None;
+                let last = self.own_checks().into_iter().next().unwrap_or_default();
+                self.write_first(Some(format!("/verify {last}")), cx);
+                self.type_message(window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// `/verify` alone: the choices, with the one that is on under the keyboard.
+    pub(crate) fn open_check_menu(&mut self) {
+        self.check_lit = self.check_rows().iter().position(|c| c.as_ref() == Some(&self.session.check));
+        self.menu = Some(Menu::Check);
+    }
+
+    /// A key pressed anywhere in the window. True when the menu behind "…", or the one of checks,
+    /// took it: the message box behind it must not go to an older message by it, or send one.
+    pub(crate) fn session_menu_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let checks = self.menu == Some(Menu::Check);
+        let on_box = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        if key.modifiers.modified() || !(checks || self.menu == Some(Menu::Session) && on_box) {
+            return false;
+        }
+        let last = self.check_rows().len() - 1;
+        let to = match (key.key.as_str(), self.check_lit) {
+            ("up", Some(at)) => at.saturating_sub(1),
+            ("down", Some(at)) => (at + 1).min(last),
+            ("home" | "down", _) => 0,
+            ("end" | "up", _) => last,
+            ("enter" | "space", at) => {
+                let at = at.filter(|_| checks && !self.steer_view.is_held());
+                if let Some(at) = at {
+                    self.pick_check_row(at, window, cx);
+                    self.menu = None;
+                }
+                return checks || key.key == "enter";
+            }
+            _ => return false,
+        };
+        if checks {
+            self.check_lit = Some(to);
+            cx.notify();
+        }
+        true
+    }
+
+    /// The person's own checks: the one this chat has, the one new chats have, and the one they used
+    /// last. Without that it would be gone once Auto or Off is picked.
+    fn own_checks(&self) -> Vec<String> {
+        let mut own: Vec<String> = Vec::new();
+        let known = [Some(&self.session.check), self.chats.usual_check()];
+        let known = known.into_iter().flatten().filter_map(own_command);
+        for command in known.chain(self.own_check.clone()) {
+            if !own.contains(&command) {
+                own.push(command);
+            }
+        }
+        own
+    }
+
+    /// Has each turn's changes checked by `check` from the next turn on.
+    pub(crate) fn pick_check(&mut self, check: Check, cx: &mut Context<Self>) {
+        // What new chats had goes by this pick, so that is the one to remember.
+        let usual = self.chats.usual_check().and_then(own_command);
+        let own = own_command(&check).or(usual).or_else(|| own_command(&self.session.check));
+        if let Some(command) = own.filter(|own| self.own_check.as_ref() != Some(own)) {
+            // A failure only means that it isn't offered after a restart.
+            let aside = crate::settings::file::keep_own_check(&command).ok().flatten();
+            self.also_say(aside);
+            self.own_check = Some(command);
+        }
+        self.session.check = check;
+        self.keep_steer(SteerPart::Check, cx);
+        cx.notify();
+    }
+
+    /// Adds `more` to the notice that shows.
+    pub(crate) fn also_say(&mut self, more: Option<String>) {
+        if let Some(more) = more {
+            self.notice = Some(self.notice.take().map_or(more.clone(), |said| format!("{said} {more}")));
+        }
     }
 
     /// Opens jev-code in a terminal window, in this session's folder, on its latest session.
@@ -466,4 +557,21 @@ impl Workspace {
         window.focus(&area, cx);
         cx.notify();
     }
+}
+
+/// The command of a check of the person's own.
+fn own_command(check: &Check) -> Option<String> {
+    match check {
+        Check::Command(command) => Some(command.clone()),
+        Check::Auto | Check::Off => None,
+    }
+}
+
+/// `words` as a row of a menu has room for: a long command would push the menu out of the window.
+fn short(words: &str) -> String {
+    const MOST: usize = 36;
+    if words.chars().count() <= MOST {
+        return words.to_owned();
+    }
+    words.chars().take(MOST - 1).chain(['\u{2026}']).collect()
 }

@@ -162,7 +162,7 @@ impl Workspace {
 
     /// What follows the turns: what a chat with none says, a turn that runs in another program,
     /// the last notice, and the room under it all.
-    fn after_view(&mut self, t: Type, _: &mut Context<Self>) -> AnyElement {
+    fn after_view(&mut self, t: Type, cx: &mut Context<Self>) -> AnyElement {
         if self.noted.as_ref().map(|n| &n.0) != self.notice.as_ref() {
             self.noted = self.notice.clone().map(|notice| (notice, Instant::now()));
         }
@@ -179,7 +179,7 @@ impl Workspace {
             .pb(t.len(EDGE) + px(self.room as f32))
             .gap(t.len(BETWEEN))
             .child(div().flex_none())
-            .children(empty.then(|| self.first_run(t)))
+            .children(empty.then(|| self.first_run(t, cx)))
             .children(self.after_turns(comes, t))
             .into_any_element()
     }

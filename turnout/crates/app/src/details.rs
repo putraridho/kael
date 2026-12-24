@@ -133,7 +133,7 @@ impl Workspace {
 
     /// Every AI, and whether it can take a turn now or why not: beside its name, or under it in a
     /// pane too narrow, `width` px, for whole words there.
-    fn models_list(&self, now: u64, width: f32, t: Type) -> Div {
+    fn models_list(&self, now: u64, width: f32, t: Type, cx: &mut Context<Self>) -> Div {
         /// The least width of the pane with a line's worth of words beside the names.
         const BESIDE: f32 = 260.0;
         let under = gpui::px(width) < t.len(BESIDE);
@@ -161,11 +161,12 @@ impl Workspace {
                                     .when(!under, |d| d.flex_1())
                                     .text_color(state_color(p, now))
                                     .child(rich(&state_words(p, now))),
-                            ),
+                            )
+                            .children(self.ai_help("models", p, &self.details_scroll, t, cx)),
                     ),
             );
         }
-        list
+        list.children(self.look_again_button("models", &self.details_scroll, t, cx))
     }
 
     /// A section of the pane that folds: its name, a few muted words at the right, and its
@@ -358,7 +359,7 @@ impl Workspace {
 
         // Every AI, for when one is missing: what each needs before it can take a turn.
         if !self.providers.is_empty() {
-            let list = self.models_list(now, width, t);
+            let list = self.models_list(now, width, t, cx);
             let note = ready_note(&self.providers, now);
             pane = pane.child(self.fold(MODELS, false, note, list, t, cx));
         }

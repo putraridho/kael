@@ -550,7 +550,7 @@ pub(super) mod tests {
         }
         let mut here = chats[..1].to_vec();
         here[0].open = true;
-        assert_eq!(finds("pr", &here, &[]), ["pricing", "/pr"], "nor when it is on screen");
+        assert_eq!(finds("pr", &here, &[])[..2], ["pricing", "/pr"], "nor when it is on screen");
     }
 
     #[test]

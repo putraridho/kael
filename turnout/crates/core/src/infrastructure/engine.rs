@@ -56,7 +56,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, Mutex, OwnedMutexGuard};
 
-use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Steer, Update};
+use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Steer, SteerPart, Update};
 use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Request, Retry, MERGES_WORK, MOST_LINES};
 use crate::domain::diff::changed_lines;
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
@@ -263,8 +263,9 @@ struct Kept {
     steer: Option<Steer>,
     /// Whether that was written by this window.
     from_window: bool,
-    /// The window's own choice written last, as it counts them.
+    /// The window's own choice written last, as it counts them, and the last one of each kind.
     keeps: u64,
+    last: Vec<(SteerPart, u64)>,
     /// How many times something else changed them.
     changes: u64,
 }
@@ -330,11 +331,12 @@ impl Host {
                     opening = None;
                     self.forget(key);
                 }
-                Command::Keep { steer, keeps } => {
+                Command::Keep { steer, choice, keeps } => {
                     if let Some(state) = engine::state_dir() {
-                        if let Some(stays) = keep_steer(&self.kept, &state, &steer, keeps) {
+                        if let Some(stays) = keep_steer(&self.kept, &state, (&steer, choice), keeps) {
+                            let mode = (choice == SteerPart::Mode).then_some(steer.mode);
                             let unsaved = lock(&self.picked).unsaved;
-                            self.tell(Update::Problem(not_kept(&steer, &stays, unsaved)));
+                            self.tell(Update::Problem(not_kept(mode, &stays, unsaved)));
                         }
                     }
                 }
@@ -465,6 +467,17 @@ impl Host {
                 Command::Mode(_) => {
                     if let Some(eng) = guard.as_mut() {
                         self.leave_in_picked(eng);
+                    }
+                }
+                Command::Switch { provider, on } => {
+                    if let Some(eng) = guard.as_mut() {
+                        self.switch(eng, &provider, on);
+                    }
+                }
+                Command::LookAgain => {
+                    if let Some(eng) = guard.as_mut() {
+                        eng.refresh_providers().await;
+                        self.tell(Update::Providers(providers(eng)));
                     }
                 }
                 Command::Send {
@@ -623,6 +636,20 @@ impl Host {
 
     fn tell(&self, update: Update) {
         let _ = self.updates.send(update);
+    }
+
+    /// Turns the AI called `provider` on or off for every chat, here and in the terminal.
+    fn switch(&self, eng: &mut engine::Engine, provider: &str, on: bool) {
+        let Ok(id) = provider.parse() else { return };
+        let (name, now) = (provider_name(provider), if on { "on" } else { "off" });
+        self.tell(Update::Problem(match eng.runtime.switch(id, on, now_ms()) {
+            Ok(_) if !on && !providers(eng).iter().any(|p| p.ready) => {
+                format!("{name} is off, here and in the terminal. Now no AI is left to take a turn.")
+            }
+            Ok(_) => format!("{name} is {now}, here and in the terminal."),
+            Err(e) => format!("Couldn't save that {name} is {now}: {e}. It lasts until this chat closes."),
+        }));
+        self.tell(Update::Providers(providers(eng)));
     }
 
     /// Does `change` at once, or keeps it until the conversation is known; false then.
@@ -1196,45 +1223,45 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// Held while an engine starts.
 static STARTING: Mutex<()> = Mutex::const_new(());
 
-/// Keeps `steer`, the window's own choice, for the next session: the `keeps`th it made, in
-/// whichever chat. One that comes after a later one of another chat is out of date already.
+/// Keeps the window's own choice, one in `picked`, for the next session: the `keeps`th it made, in
+/// whichever chat. One that comes after a later one of its kind is out of date already.
 /// What was written is noted, not what is there after: that may already be the terminal's, which
-/// the window must hear of. When it couldn't all be written, what the next session starts with
-/// instead.
-fn keep_steer(kept: &Shared<Kept>, state: &Path, steer: &Steer, keeps: u64) -> Option<Steer> {
-    let mut kept = lock(kept);
-    if keeps <= kept.keeps {
+/// the window must hear of, as it must of the other choices when nothing looked at them yet. When it
+/// couldn't be written, what the next session starts with instead.
+fn keep_steer(kept: &Shared<Kept>, state: &Path, picked: (&Steer, SteerPart), keeps: u64) -> Option<Steer> {
+    let ((steer, choice), mut kept) = (picked, lock(kept));
+    if kept.last.iter().any(|(part, last)| *part == choice && keeps <= *last) {
         return None;
     }
-    kept.keeps = keeps;
-    kept.from_window = true;
-    if prefs::keep(state, steer) {
-        kept.steer = Some(prefs::as_kept(steer));
-        return None;
-    }
+    kept.last.retain(|(part, _)| *part != choice);
+    kept.last.push((choice, keeps));
+    kept.keeps = kept.keeps.max(keeps);
+    let wrote = prefs::keep(state, steer, choice);
     // What stayed as it was is no change of the terminal's.
-    let stays = prefs::load(state);
-    kept.steer = Some(stays.clone());
-    Some(stays)
+    let stays = (!wrote).then(|| prefs::load(state));
+    if let Some(mut now) = kept.steer.take() {
+        now.take(choice, stays.as_ref().unwrap_or(&prefs::as_kept(steer)));
+        kept.steer = Some(now);
+        kept.from_window = true;
+    }
+    stays
 }
 
-/// What to say when `steer` couldn't be kept and the next session starts with `stays`: the mode
-/// above all, as a person who left Full auto must know that it comes back.
-fn not_kept(steer: &Steer, stays: &Steer, chat_too: bool) -> String {
-    if chat_too {
-        return format!(
+/// What to say when a choice couldn't be kept and the next session starts with `stays`. For the
+/// `mode` picked above all, as a person who left Full auto must know that it comes back.
+fn not_kept(mode: Option<Mode>, stays: &Steer, chat_too: bool) -> String {
+    match mode {
+        Some(mode) if chat_too => format!(
             "Couldn't save {}. After a restart, this chat and new ones are in the mode from before again.",
-            steer.mode.label()
-        );
+            mode.label()
+        ),
+        Some(mode) if mode != stays.mode => format!(
+            "Couldn't save {}. After a restart, new chats start in {} again.",
+            mode.label(),
+            stays.mode.label()
+        ),
+        _ => "Couldn't save this choice. It counts until you close Turnout.".into(),
     }
-    if steer.mode == stays.mode {
-        return "Couldn't save this choice. It counts until you close Turnout.".into();
-    }
-    format!(
-        "Couldn't save {}. After a restart, new chats start in {} again.",
-        steer.mode.label(),
-        stays.mode.label()
-    )
 }
 
 /// The kept choices, when something other than this window changed them and the chat that asks
@@ -1557,6 +1584,9 @@ fn lock<T>(shared: &Shared<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Sets `eng` to `steer`, all but its mode.
 fn apply_steer(eng: &mut engine::Engine, steer: &Steer) {
+    // The terminal's `/provider off`, which the window has no choice for.
+    let routes = engine::state_dir().and_then(|state| engine::prefs::Saved::load(&state).routing);
+    eng.set_enabled(routes.unwrap_or(true));
     eng.set_pin(prefs::pin(&steer.pick));
     eng.set_effort(prefs::effort(steer.effort));
     eng.set_orchestrate(steer.orchestrate);
@@ -2281,10 +2311,10 @@ mod tests {
     fn a_choice_that_isnt_kept_is_said_with_what_comes_back() {
         let on = |mode| Steer { mode, ..Steer::default() };
         let (ask, auto) = (on(Mode::Ask), on(Mode::Auto));
-        let says = not_kept(&ask, &auto, false);
+        let says = not_kept(Some(Mode::Ask), &auto, false);
         assert!(says.contains(Mode::Ask.label()) && says.contains(&format!("start in {} again", Mode::Auto.label())), "{says}");
-        assert!(not_kept(&ask, &auto, true).contains("this chat and new ones"));
-        assert!(!not_kept(&ask, &ask, false).contains(Mode::Ask.label()), "only the model wasn't");
+        assert!(not_kept(Some(Mode::Ask), &auto, true).contains("this chat and new ones"));
+        assert!(!not_kept(None, &ask, false).contains(Mode::Ask.label()), "only the model wasn't");
     }
 
     fn asked(id: &str, allow_other: bool) -> engine::Question {
@@ -3094,18 +3124,41 @@ mod tests {
             provider: "nanogpt".into(),
             model: "Some-Model-In-Capitals".into(),
         };
-        keep_steer(&kept, &state, &steer, 1);
+        keep_steer(&kept, &state, (&steer, SteerPart::Mode), 1);
+        keep_steer(&kept, &state, (&steer, SteerPart::Model), 2);
         assert_eq!(steer_changed(&kept, &state, told), None, "kept here");
         steer.mode = Mode::Edit;
-        prefs::keep(&state, &steer);
+        prefs::keep(&state, &steer, SteerPart::Mode);
         assert_eq!(
             steer_changed(&kept, &state, told),
             Some(Update::Steer {
                 steer: prefs::as_kept(&steer),
-                keeps: 1
+                keeps: 2
             }),
             "changed in the terminal"
         );
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_choice_made_here_hides_none_of_the_terminals() {
+        let state = kept_dir("hides");
+        let kept: Shared<Kept> = Arc::default();
+        // Kept before anything looked: what else is kept is still news.
+        let plan = Steer { mode: Mode::Plan, ..Steer::default() };
+        keep_steer(&kept, &state, (&plan, SteerPart::Mode), 1);
+        let told = &mut 0;
+        let news = |steer: &Steer, keeps| Some(Update::Steer { steer: steer.clone(), keeps });
+        assert_eq!(steer_changed(&kept, &state, told), news(&prefs::load(&state), 1));
+        // The terminal sets its own check, and before the next look a chat here changes the mode.
+        let mut both = prefs::load(&state);
+        both.check = crate::domain::session::Check::Command("npm test".into());
+        prefs::keep(&state, &both, SteerPart::Check);
+        let edit = Steer { mode: Mode::Edit, ..Steer::default() };
+        keep_steer(&kept, &state, (&edit, SteerPart::Mode), 2);
+        both.mode = Mode::Edit;
+        assert_eq!(prefs::load(&state), both);
+        assert_eq!(steer_changed(&kept, &state, told), news(&both, 2));
         let _ = std::fs::remove_dir_all(&state);
     }
 
@@ -3117,18 +3170,18 @@ mod tests {
         assert!(steer_changed(&kept, &state, one).is_some(), "the first look");
         let mut steer = prefs::load(&state);
         steer.mode = Mode::Plan;
-        keep_steer(&kept, &state, &steer, 1);
+        keep_steer(&kept, &state, (&steer, SteerPart::Mode), 1);
         // The one that starts just now never hears of what was there before.
         assert_eq!(steer_changed(&kept, &state, two), None);
         // Another chat's engine is slower to keep an earlier choice: the later one stays.
         let mut later = steer.clone();
         later.mode = Mode::Edit;
-        keep_steer(&kept, &state, &later, 3);
-        keep_steer(&kept, &state, &steer, 2);
+        keep_steer(&kept, &state, (&later, SteerPart::Mode), 3);
+        keep_steer(&kept, &state, (&steer, SteerPart::Mode), 2);
         assert_eq!(prefs::load(&state).mode, Mode::Edit);
         // What the terminal changes is news to each, once.
         later.mode = Mode::Auto;
-        prefs::keep(&state, &later);
+        prefs::keep(&state, &later, SteerPart::Mode);
         let news = Some(Update::Steer {
             steer: later.clone(),
             keeps: 3,
@@ -3170,7 +3223,7 @@ mod tests {
                 // The engine's side: keeping what the window sends, and looking meanwhile.
                 s.spawn(|| {
                     for (steer, keeps) in jobs {
-                        keep_steer(&kept, &state, &steer, keeps);
+                        keep_steer(&kept, &state, (&steer, SteerPart::Mode), keeps);
                     }
                 });
                 s.spawn(|| {

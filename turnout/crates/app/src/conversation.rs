@@ -148,6 +148,7 @@ impl Workspace {
                                 cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                                     this.selection_menu = None;
                                     this.selection_pointer = Some(ev.position);
+                                    this.composer.update(cx, |area, cx| area.unselect(cx));
                                     if this.selection.borrow_mut().mouse_down(
                                         ev.position,
                                         ev.click_count,
@@ -412,7 +413,7 @@ impl Workspace {
             .children(place(crate::ui::dot(Some(color)).into_any_element(), shows[3]))
     }
 
-    pub(crate) fn first_run(&self, t: Type) -> Div {
+    pub(crate) fn first_run(&self, t: Type, cx: &mut Context<Self>) -> Div {
         let now = now_ms();
         let mut list = div().flex().flex_col().min_w_0().gap(t.len(6.0));
         for p in &self.providers {
@@ -436,8 +437,13 @@ impl Workspace {
                             .text_size(t.small())
                             .text_color(state_color(p, now))
                             .child(crate::ui::rich(&state_words(p, now))),
-                    ),
+                    )
+                    .children(self.ai_help("new-chat", p, &self.scroll, t, cx)),
             );
+        }
+        // With one that is ready, the others can wait: Details has them all.
+        if !self.providers.iter().any(|p| p.ready) {
+            list = list.children(self.look_again_button("new-chat", &self.scroll, t, cx));
         }
         div()
             .flex()
@@ -2535,6 +2541,8 @@ mod tests {
             back_ms: None,
             guess: false,
             set_up: ready,
+            off: false,
+            sign_in: None,
         };
         assert_eq!(
             super::skipped_words(&p(true, "pay as you go"), 0),

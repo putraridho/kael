@@ -4,14 +4,17 @@
 use std::path::PathBuf;
 
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, Pixels};
-use turnout_core::domain::motion::Motion;
+use turnout_core::infrastructure::allowed::{local_only, LocalOnly};
 
-use crate::theme::{face, Palette, Radius, TextSize, Theme, Type};
+pub use file::{first_run, load};
+
+use crate::theme::{face, Palette, Radius, Theme, Type};
 use crate::window::{Centre, Menu, Workspace};
 
 mod allowed;
 mod appearance;
 mod code_size;
+pub(crate) mod file;
 mod held;
 mod keys;
 pub(crate) mod more;
@@ -28,61 +31,6 @@ pub(crate) fn folder() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("turnout"))
-}
-
-fn file() -> Option<PathBuf> {
-    Some(folder()?.join("settings.json"))
-}
-
-fn parse(text: &str) -> Type {
-    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
-    let size = |name: String| TextSize::ALL.into_iter().find(|s| s.label() == name);
-    Type {
-        size: size(get("text_size")).unwrap_or_default(),
-        code: size(get("code_text")),
-        theme: Theme::ALL
-            .into_iter()
-            .find(|th| th.label() == get("theme"))
-            .unwrap_or_default(),
-        compact: get("spacing") == "Compact",
-        motion: Motion::ALL
-            .into_iter()
-            .find(|m| m.label() == get("motion"))
-            .unwrap_or_default(),
-    }
-}
-
-/// Whether Turnout has never been opened here: no settings file yet.
-pub fn first_run() -> bool {
-    file().is_some_and(|f| !f.exists())
-}
-
-/// The saved look, else the defaults.
-pub fn load() -> Type {
-    file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .map(|t| parse(&t))
-        .unwrap_or_default()
-}
-
-/// Saves the look for the next time.
-pub fn save(t: Type) -> std::io::Result<()> {
-    if let Some(f) = file() {
-        if let Some(dir) = f.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let spacing = if t.compact { "Compact" } else { "Comfortable" };
-        let json = serde_json::json!({
-            "text_size": t.size.label(),
-            "code_text": t.code.map(TextSize::label),
-            "theme": t.theme.label(),
-            "spacing": spacing,
-            "motion": t.motion.label(),
-        });
-        std::fs::write(f, json.to_string())?;
-    }
-    Ok(())
 }
 
 /// The sections of Settings.
@@ -133,6 +81,8 @@ pub(crate) struct State {
     pub(crate) hold: std::rc::Rc<held::Hold>,
     pub(crate) code: code_size::CodeMenu,
     pub(crate) allowed: allowed::AllowedView,
+    /// Whether local-only mode is on, as the page about it opened.
+    local_only: LocalOnly,
 }
 
 /// The theme the sun and moon button switches to: the other of dark and light from the one
@@ -178,6 +128,9 @@ impl Workspace {
             self.menu = None;
         }
         self.forget_allowed();
+        if on && self.settings_page == Page::Shared && !cfg!(test) {
+            self.prefs.local_only = local_only(std::path::Path::new(&self.session.folder));
+        }
         if on && self.settings_page == Page::Allowed {
             self.read_allowed(cx);
         }
@@ -229,7 +182,7 @@ impl Workspace {
         }
         let body = match self.settings_page {
             Page::Appearance => self.appearance(t, cx).into_any_element(),
-            Page::Shared => shared(t).into_any_element(),
+            Page::Shared => shared(self.prefs.local_only, t).into_any_element(),
             Page::Allowed => self.always_allowed(t, cx).into_any_element(),
             Page::Shortcuts => keys::shortcuts(t, cx).into_any_element(),
             Page::Commands => commands(t).into_any_element(),
@@ -331,7 +284,12 @@ fn row(title: &'static str, body: &'static str, t: Type) -> Div {
         .child(note(body, t))
 }
 
-fn shared(t: Type) -> impl IntoElement {
+fn shared(local_only: LocalOnly, t: Type) -> impl IntoElement {
+    let local_only = match local_only {
+        LocalOnly::On => "It is on: nothing you write leaves this computer.",
+        LocalOnly::AfterRestart => "It is off now, and on once you start Turnout again.",
+        LocalOnly::Off => "It is off now. Turnout can't switch it for you.",
+    };
     div()
         .flex()
         .flex_col()
@@ -343,6 +301,7 @@ fn shared(t: Type) -> impl IntoElement {
         .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
         .child(row("Mode and model", "New chats start with what you picked last, here or in the terminal. A terminal that is open already uses it after a restart. Each chat keeps its own mode. While a chat is open in both, a stricter mode counts in both, and a looser one only where you picked it. When you open it again, it has the mode picked last.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
+        .child(row("Local-only mode", local_only, t).child(note("To keep every message on this computer, put the line KAEL_LOCAL_ONLY=1 in config.env, in Kael's settings folder (~/.config/kael), and start Turnout again. Every AI Kael can use is online, so none takes a turn while it is on.", t)))
         .child(row("Settings files", "Local-only mode, your profile and Kael's settings for models and privacy in config.env count here too. The theme and the bell are the terminal's own. Turnout reads config.env when it starts, so restart Turnout after you change it.", t))
         .children(turnout_core::infrastructure::engine::settings_files_problems().iter().map(|why| {
             div()
@@ -400,20 +359,6 @@ fn commands(t: Type) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_a_saved_size_and_ignores_junk() {
-        assert_eq!(parse(r#"{"text_size":"Large"}"#).size, TextSize::Large);
-        assert_eq!(parse("not json"), Type::default());
-        assert_eq!(parse(r#"{"text_size":"Huge"}"#), Type::default());
-        let t = parse(r#"{"code_text":"Small","theme":"Light","spacing":"Compact"}"#);
-        assert_eq!(t.code, Some(TextSize::Small));
-        assert_eq!(t.theme, Theme::Light);
-        assert!(t.compact);
-        assert_eq!(t.motion, Motion::System);
-        assert_eq!(parse(r#"{"motion":"Reduced"}"#).motion, Motion::Reduced);
-        assert_eq!(parse(r#"{"motion":"Full"}"#).motion, Motion::Full);
-    }
 
     #[test]
     fn the_theme_button_flips_what_shows() {

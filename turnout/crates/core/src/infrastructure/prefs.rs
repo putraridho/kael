@@ -7,7 +7,7 @@ use std::path::Path;
 use engine::prefs::{Flag, Saved};
 use kael_embed as engine;
 
-use crate::application::Steer;
+use crate::application::{Steer, SteerPart};
 use crate::domain::limit::Limit;
 use crate::domain::session::{Check, Effort, Mode, Pick};
 
@@ -17,18 +17,21 @@ pub fn load(state: &Path) -> Steer {
     from_saved(&Saved::load(state))
 }
 
-/// Keep `steer` for the next session in either program. A file that can't be written keeps
-/// the old choice; the window still uses the new one. Returns whether all of it was written.
-pub fn keep(state: &Path, steer: &Steer) -> bool {
-    let done = [
-        engine::prefs::save_mode_with(&engine::prefs::SystemHost, state, mode(steer.mode)),
-        engine::prefs::save_pin(state, &pin(&steer.pick)),
-        engine::prefs::save_effort(state, effort(steer.effort)),
-        engine::prefs::save_flag(state, Flag::Orchestrate, steer.orchestrate),
-        engine::prefs::save_flag(state, Flag::Thinking, steer.reasoning),
-        engine::prefs::save_verify(state, &verify(&steer.check)),
-    ];
-    done.iter().all(Result::is_ok)
+/// Keep `choice` of `steer` for the next session in either program, and nothing else. A file that
+/// can't be written keeps the old choice; the window still uses the new one. Returns whether it
+/// was written.
+pub fn keep(state: &Path, steer: &Steer, choice: SteerPart) -> bool {
+    match choice {
+        SteerPart::Mode => {
+            engine::prefs::save_mode_with(&engine::prefs::SystemHost, state, mode(steer.mode))
+        }
+        SteerPart::Model => engine::prefs::save_pin(state, &pin(&steer.pick)),
+        SteerPart::Effort => engine::prefs::save_effort(state, effort(steer.effort)),
+        SteerPart::Helpers => engine::prefs::save_flag(state, Flag::Orchestrate, steer.orchestrate),
+        SteerPart::Reasoning => engine::prefs::save_flag(state, Flag::Thinking, steer.reasoning),
+        SteerPart::Check => engine::prefs::save_verify(state, &verify(&steer.check)),
+    }
+    .is_ok()
 }
 
 /// `steer` as [`load`] reads it once it's kept: the files' own words may say a little less.
@@ -208,7 +211,9 @@ mod tests {
             reasoning: true,
             check: Check::Off,
         };
-        assert!(keep(&d, &steer));
+        for choice in ALL {
+            assert!(keep(&d, &steer, choice));
+        }
         let saved = Saved::load(&d);
         assert_eq!(saved.mode, Some(engine::Mode::Plan));
         assert_eq!(saved.orchestrate, Some(false));
@@ -224,6 +229,41 @@ mod tests {
         );
         assert_eq!(load(&d), steer);
         assert_eq!(as_kept(&steer), steer);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const ALL: [SteerPart; 6] = [
+        SteerPart::Mode,
+        SteerPart::Model,
+        SteerPart::Effort,
+        SteerPart::Helpers,
+        SteerPart::Reasoning,
+        SteerPart::Check,
+    ];
+
+    #[test]
+    fn a_choice_leaves_the_others_as_the_terminal_has_them() {
+        let d = dir("one");
+        let terminal = Steer {
+            mode: Mode::Edit,
+            pick: Pick::Provider("claude".into()),
+            effort: Effort::Medium,
+            orchestrate: false,
+            reasoning: true,
+            check: Check::Command("npm test".into()),
+        };
+        for choice in ALL {
+            assert!(keep(&d, &terminal, choice));
+        }
+        let old_chat = Steer { mode: Mode::Plan, ..Steer::default() };
+        for choice in ALL {
+            let mut now = load(&d);
+            assert!(keep(&d, &old_chat, choice));
+            now.take(choice, &old_chat);
+            assert_eq!(load(&d), now, "{choice:?}");
+            assert!(keep(&d, &terminal, choice));
+            assert_eq!(load(&d), terminal, "{choice:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

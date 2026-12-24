@@ -4,7 +4,7 @@
 
 use super::commands::{by_whole_name, with_slash, Action, Entry};
 use super::entries::ENTRIES;
-use crate::domain::session::{Effort, Mode};
+use crate::domain::session::{Check, Effort, Mode};
 
 /// What is asked of a command by the words after it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -18,6 +18,10 @@ pub enum Arg {
     Effort(Effort),
     /// `/orchestrate on`: helpers on, or off.
     Helpers(bool),
+    /// `/providers codex off`: the AI by the name typed, and whether it takes turns.
+    Switch(String, bool),
+    /// `/verify npm test`.
+    Check(Check),
     /// `/theme dark`.
     Theme(Shade),
     /// `/fork 2`: the person's second message.
@@ -137,6 +141,20 @@ fn arg(action: Action, words: &str) -> Option<Arg> {
             "system" => Shade::System,
             _ => return None,
         }),
+        Action::Providers => match said.rsplit_once(' ') {
+            Some((name, "on")) => Arg::Switch(name.to_owned(), true),
+            Some((name, "off")) => Arg::Switch(name.to_owned(), false),
+            // On its own it asks them again, too.
+            None if matches!(said, "refresh" | "probe") => Arg::None,
+            _ => return None,
+        },
+        Action::Check if !words.contains('\n') => Arg::Check(match said {
+            "auto" | "on" => Check::Auto,
+            "off" => Check::Off,
+            _ => Check::Command(words.to_owned()),
+        }),
+        // What the terminal takes after them is set on the page they open.
+        Action::Allowed | Action::Privacy => Arg::None,
         Action::Fork => Arg::Message(said.parse().ok().filter(|n| *n > 0)?),
         Action::Model if !said.contains(char::is_whitespace) => Arg::Model(said.to_owned()),
         Action::Rename if !words.contains('\n') => Arg::Text(words.to_owned()),
@@ -173,12 +191,27 @@ pub fn no_such(name: &str, panel: &str) -> String {
     if let Some(entry) = elsewhere().find(|e| e.slug == bare) {
         return format!("/{bare} is only in {panel}, as \u{201c}{}\u{201d}.", entry.label);
     }
+    if let Some((_, why)) = IN_THE_TERMINAL.iter().find(|(names, _)| names.contains(&bare)) {
+        return format!("/{bare} {why}");
+    }
     match closest(bare) {
         Some(near) if near == bare => format!("Did you mean /{near}?"),
         Some(near) => format!("Turnout has no /{bare}. Did you mean /{near}?"),
         None => format!("Turnout has no /{bare}."),
     }
 }
+
+/// jev-code's own commands that Turnout doesn't have, with what to say of them. Without this they
+/// would be taken for a slip of the pen.
+const IN_THE_TERMINAL: [(&[&str], &str); 4] = [
+    (&["provider"], "works in the terminal only. What you set there counts here from the next message on."),
+    (&["thinking"], "is in the \u{2026} menu here, as \u{201c}Open the model's reasoning\u{201d}."),
+    (&["usage", "status"], "shows here in Details, under Usage and Models. /details opens it."),
+    (
+        &["failover", "profile", "mcp", "skill", "hooks", "memory", "config", "doctor", "scoreboard"],
+        "works in the terminal only.",
+    ),
+];
 
 /// The name that `typed` most likely was meant to be: one that starts with it, else the nearest
 /// when few letters differ: one, or two in a long name, where two make another word of a short one.
@@ -244,6 +277,14 @@ mod tests {
             ("/orchestrate off", "orchestrate", Arg::Helpers(false)),
             ("/helpers on", "orchestrate", Arg::Helpers(true)),
             ("/theme dark", "theme", Arg::Theme(Shade::Dark)),
+            ("/providers Codex off", "providers", Arg::Switch("codex".into(), false)),
+            ("/providers grok on", "providers", Arg::Switch("grok".into(), true)),
+            ("/providers refresh", "providers", Arg::None),
+            ("/verify npm test -- On", "verify", Arg::Check(Check::Command("npm test -- On".into()))),
+            ("/verify Auto", "verify", Arg::Check(Check::Auto)),
+            ("/verify off", "verify", Arg::Check(Check::Off)),
+            ("/privacy local-only on", "privacy", Arg::None),
+            ("/permissions allow Bash(ls:*)", "permissions", Arg::None),
             ("/fork 2", "fork", Arg::Message(2)),
             ("/model Codex", "model", Arg::Model("codex".into())),
             ("/rename Router retries", "rename", words("Router retries")),
@@ -267,6 +308,7 @@ mod tests {
             ("/effort lots", "/effort takes only default, low, medium or high."),
             ("/orchestrate the move", "/orchestrate takes only on or off."),
             ("/helpers please", "/helpers takes only on or off."),
+            ("/providers codex", "/providers takes only an AI\u{2019}s name and then on or off."),
             ("/theme blue", "/theme takes only dark, light or system."),
             ("/fork 0", "/fork takes only the number of the message to end with."),
             ("/rename a\nb", "/rename takes only a name of one line."),
@@ -312,6 +354,8 @@ mod tests {
             assert_eq!(say(name), format!("Turnout has no /{name}. Did you mean /{near}?"));
         }
         assert_eq!(say("undo,"), "Did you mean /undo?");
+        assert_eq!(say("provider"), "/provider works in the terminal only. What you set there counts here from the next message on.");
+        assert_eq!(say("mcp"), "/mcp works in the terminal only.");
         for name in ["xyzzy", "review", "init", "foo", "q", "tools:run", "dark", "codex", "todo", "test", "list", "info", "redo"] {
             assert_eq!(say(name), format!("Turnout has no /{name}."));
         }
@@ -332,8 +376,14 @@ mod tests {
 
     #[test]
     fn what_says_it_takes_words_does() {
-        for entry in ENTRIES.iter().filter(|e| e.slash) {
-            let any = ["plan", "high", "on", "dark", "2", "codex", "x"].iter().any(|w| arg(entry.action, w).is_some());
+        // These two open their page whatever follows, as the terminal has more for them.
+        let opens = |a| matches!(a, Action::Allowed | Action::Privacy);
+        for entry in ENTRIES.iter().filter(|e| e.slash && !opens(e.action)) {
+            let said: &[&str] = match entry.action {
+                Action::Providers => &["codex off"],
+                _ => &["plan", "high", "on", "dark", "2", "codex", "x"],
+            };
+            let any = said.iter().any(|w| arg(entry.action, w).is_some());
             assert_eq!(any, !entry.takes.is_empty(), "/{}", entry.slug);
         }
     }

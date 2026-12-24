@@ -70,7 +70,7 @@ fn more_below(t: Type) -> Stateful<Div> {
 
 /// Lies over what `scroll` scrolls and marks the edges past which there is more. It is drawn after
 /// it, so it says what is so in the same frame.
-pub(super) fn edges(scroll: &ScrollHandle, room: Room, t: Type) -> impl IntoElement {
+pub(crate) fn edges(scroll: &ScrollHandle, room: Room, t: Type) -> impl IntoElement {
     let scroll = scroll.clone();
     canvas(
         move |view, window, cx| {
