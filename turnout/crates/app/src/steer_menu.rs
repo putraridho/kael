@@ -307,6 +307,9 @@ impl Workspace {
     /// The providers or their models came in for the first time. A menu that opened before
     /// there were any lists them now; after that its rows stay as they are until it shuts.
     pub(crate) fn steer_loaded(&mut self) {
+        if self.chats.taking_in() {
+            return;
+        }
         let rows = self.steer_rows();
         if let Some(Menu::Steer(menu)) = &mut self.menu {
             menu.rows = rows;

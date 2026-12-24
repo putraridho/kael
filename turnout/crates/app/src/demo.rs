@@ -114,6 +114,9 @@ fn providers() -> Vec<Provider> {
         name: name.into(),
         ready,
         detail: detail.into(),
+        back_ms: None,
+        guess: false,
+        set_up: ready,
     };
     vec![
         p("claude", "Claude", true, "Max 5x"),

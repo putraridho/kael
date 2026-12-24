@@ -3,7 +3,7 @@
 
 use gpui::{Context, Window};
 use turnout_core::domain::palette::rank::Found;
-use turnout_core::domain::palette::{unavailable, Action, Group, Row};
+use turnout_core::domain::palette::{unavailable, Action, Arg, Group, Row};
 
 use crate::transcript::goal::Goal;
 use crate::window::{Centre, Workspace};
@@ -21,7 +21,7 @@ impl Workspace {
             Row::Name(title) if can(Action::Rename) => {
                 self.leave_palette(window, cx);
                 self.centre = Centre::Conversation;
-                self.run_command(Action::Rename, title, window, cx);
+                self.run_command(Action::Rename, Arg::Text(title), window, cx);
             }
             Row::Command(entry) if can(entry.action) => {
                 self.leave_palette(window, cx);
@@ -29,7 +29,7 @@ impl Workspace {
                     // It is about the chat, or says something in it.
                     self.centre = Centre::Conversation;
                 }
-                self.run_command(entry.action, String::new(), window, cx);
+                self.run_command(entry.action, Arg::None, window, cx);
             }
             Row::Name(_) | Row::Command(_) => {}
         }

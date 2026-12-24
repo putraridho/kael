@@ -7,6 +7,7 @@ use turnout_core::domain::asks::{ApprovalAnswer, MERGES_WORK};
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::card_body::{More, Rows};
+use crate::floating::noted;
 use crate::icon::Icon;
 use crate::input::Height;
 use crate::motion::{unfold, First, Piece};
@@ -33,20 +34,91 @@ fn reply_rows(height: Pixels, t: Type) -> usize {
     (rows.max(2.0) as usize).min(MESSAGE.max_rows)
 }
 
+/// What the window needs besides the message, what is queued before it and the cards over it: the
+/// title bar, the edges and buttons of the box, and a little of the chat.
+const REST: f32 = 250.0;
+
+/// How high a queued message is with the space over it, and the head of their list with its
+/// edges.
+const QUEUED: f32 = 38.0;
+const QUEUE_HEAD: f32 = 58.0;
+
+/// How high an attached file is, with the space under it.
+const FILE: f32 = 58.0;
+
+/// How many queued messages show before they scroll, with `room` for them and the message: half
+/// of it, but one and the start of the next in any window.
+fn queue_rows(room: Pixels, t: Type) -> f32 {
+    ((room / 2.0 - t.len(QUEUE_HEAD)) / t.len(QUEUED)).clamp(1.5, 6.0)
+}
+
+/// How many rows a message may take with `room` for it, and two in any window.
+fn message_rows(room: Pixels, t: Type) -> usize {
+    ((room / t.len(ROW)).max(2.0) as usize).min(MESSAGE.max_rows)
+}
+
 impl Workspace {
-    /// A long reply scrolls sooner in a low window, so that it leaves room for the card it's
-    /// about.
+    /// A long message scrolls sooner in a low window: a reply so that it leaves room for the card
+    /// it's about, any other so that the box stays in the window with its buttons.
     pub(crate) fn fit_message_box(&self, window: Pixels, t: Type, cx: &mut Context<Self>) {
         let max_rows = if self.asking() {
             reply_rows(window, t)
         } else {
-            MESSAGE.max_rows
+            let room = self.message_room(t);
+            let queue = match self.session.queue.len() {
+                0 => px(0.0),
+                n => t.len(QUEUE_HEAD) + t.len(QUEUED) * queue_rows(room, t).min(n as f32),
+            };
+            message_rows(room - queue, t)
         };
         let height = Height {
             max_rows,
             ..MESSAGE
         };
         self.composer.update(cx, |a, cx| a.set_height(height, cx));
+    }
+
+    /// The height the message and the queue share, beside the chat and the heads of the cards
+    /// over the box, whose rows give way to them.
+    fn message_room(&self, t: Type) -> Pixels {
+        let files = match self.attachments.len() {
+            0 => 0.0,
+            _ if self.files_in_a_row(t) => FILE,
+            n => FILE * n as f32,
+        };
+        self.room_with_files(t) - t.len(files)
+    }
+
+    /// [`Self::message_room`], with the attached files.
+    fn room_with_files(&self, t: Type) -> Pixels {
+        self.window_height - t.len(REST) - self.plan_least(t) - self.workers_least(t)
+    }
+
+    /// Whether the attached files are in one row that scrolls sideways: many are, and a few that
+    /// would leave the message too little of a low window, each in a line of its own as they are
+    /// in a narrow chat.
+    fn files_in_a_row(&self, t: Type) -> bool {
+        /// The rows of the message that they leave.
+        const LEFT: f32 = 5.0;
+        let files = self.attachments.len();
+        files > MANY || files > 1 && self.room_with_files(t) - t.len(FILE * files as f32) < t.len(ROW * LEFT)
+    }
+
+    /// Whether the plan and the workers show over the box: not in a window too low for them and a
+    /// card that waits on the person, or what is queued and attached. They're back once that is
+    /// gone.
+    pub(crate) fn cards_fit(&self, t: Type) -> bool {
+        /// The least height of a window with room for them.
+        const ROOM: f32 = 580.0;
+        /// What the chat can still give up of its own part of [`REST`].
+        const SPARE: f32 = 60.0;
+        let fits = if self.asking() {
+            self.window_height >= t.len(ROOM)
+        } else {
+            let queue = if self.session.queue.is_empty() { 0.0 } else { QUEUE_HEAD + QUEUED * 1.5 };
+            self.message_room(t) + t.len(SPARE) >= t.len(queue + ROW * 2.0)
+        };
+        fits || self.plan_edit.is_some()
     }
 
     pub(crate) fn composer_dock(&self, t: Type, cx: &mut Context<Self>) -> Div {
@@ -60,14 +132,15 @@ impl Workspace {
             .pb(t.len(20.0))
             .gap(t.len(8.0));
         let status = self.status_line(t).map(|line| line.flex_none());
+        let cards = self.cards_fit(t);
         dock.children(status).child(
             div()
                 .flex()
                 .flex_col()
                 .min_h_0()
                 .children(self.command_menu(t, cx))
-                .children(self.plan_card(t, cx))
-                .children(self.workers_panel(t, cx))
+                .children(self.plan_card(t, cx).filter(|_| cards))
+                .children(self.workers_panel(t, cx).filter(|_| cards))
                 .child(self.composer_box(t, cx)),
         )
     }
@@ -112,6 +185,13 @@ impl Workspace {
                         .child("Runs next in order"),
                 ),
         );
+        let mut rows = div()
+            .id("queued-rows")
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .max_h(t.len(QUEUED) * queue_rows(self.message_room(t), t))
+            .overflow_y_scroll();
         for (i, item) in self.session.queue.iter().enumerate() {
             let shown = self
                 .moving
@@ -229,9 +309,9 @@ impl Workspace {
                                 ),
                         ),
                 );
-            col = col.children(shown.map(|s| unfold(s, gap, row)));
+            rows = rows.children(shown.map(|s| unfold(s, gap, row)));
         }
-        col
+        col.child(rows)
     }
 
     /// Whether a card waits on the person.
@@ -246,7 +326,8 @@ impl Workspace {
         let mut outer = div()
             .flex()
             .flex_col()
-            .min_h_0()
+            // Whole, with its buttons, whatever is over it; a card in it gives way.
+            .map(|d| if asking { d.min_h_0() } else { d.flex_none() })
             .rounded(Radius::PANEL)
             .overflow_hidden()
             .border_1()
@@ -280,8 +361,8 @@ impl Workspace {
         }
         if !self.attachments.is_empty() {
             // Past six, chips go to one line each in one row that scrolls sideways, so the box
-            // doesn't grow.
-            let many = self.attachments.len() > MANY;
+            // doesn't grow; sooner in a low window.
+            let many = self.files_in_a_row(t);
             let mut cards = if many {
                 div()
                     .id("attachments")
@@ -463,7 +544,7 @@ impl Workspace {
             .collect();
         let name = self.steer_words().model;
         let bar = Bar::new(self.steer_button(t, cx), name, beside, t);
-        outer.child(boxed.child(bar))
+        outer.child(boxed.child(bar)).child(noted(&self.slash.message_box, px(1.0)))
     }
 
     /// Send, by the name of what it does now.
@@ -1083,7 +1164,7 @@ pub(crate) fn tick(on: bool, multi: bool, t: Type) -> Div {
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{one_line, reply_rows};
+    use super::{message_rows, one_line, queue_rows, reply_rows};
     use crate::theme::{TextSize, Type};
     use gpui::px;
 
@@ -1100,6 +1181,16 @@ mod queue_tests {
         assert_eq!(rows(600.0, TextSize::Default), 8);
         assert_eq!(rows(600.0, TextSize::Larger), 2);
         assert_eq!(rows(300.0, TextSize::Larger), 2);
+    }
+
+    #[test]
+    fn a_long_message_and_a_long_queue_leave_each_other_room() {
+        let t = Type::default();
+        let shares = |room: f32| (queue_rows(px(room), t), message_rows(px(room), t));
+        assert_eq!(shares(1000.0), (6.0, 10));
+        assert_eq!(shares(300.0), (92.0 / 38.0, 10));
+        assert_eq!(shares(100.0), (1.5, 5));
+        assert_eq!(shares(-50.0), (1.5, 2));
     }
 
     #[test]

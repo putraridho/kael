@@ -17,6 +17,7 @@ const fn entry(
         hint: "",
         group,
         words: "",
+        takes: "",
         slash: true,
         careful: false,
     }
@@ -40,6 +41,10 @@ impl Entry {
         Self { words, ..self }
     }
 
+    const fn takes(self, takes: &'static str) -> Self {
+        Self { takes, ..self }
+    }
+
     const fn careful(self) -> Self {
         Self { careful: true, ..self }
     }
@@ -50,13 +55,15 @@ impl Entry {
 }
 
 /// Every entry, grouped.
-pub const ENTRIES: [Entry; 35] = [
+pub const ENTRIES: [Entry; 36] = [
     entry(Group::Chat, Action::Stop, "stop", "Stop the turn")
         .words("cancel interrupt end running")
+        .takes("words to keep in the message box")
         .careful(),
     entry(Group::Chat, Action::Compact, "compact", "Compact the chat")
         .hint("Summarize older turns to make room")
         .aka(&["summarize"])
+        .takes("what the summary should keep")
         .careful(),
     entry(Group::Chat, Action::Context, "context", "How full the chat is")
         .words("room left"),
@@ -69,8 +76,10 @@ pub const ENTRIES: [Entry; 35] = [
     entry(Group::Chat, Action::Fork, "fork", "Fork this chat")
         .hint("Try something else from here")
         .aka(&["branch"])
+        .takes("the number of the message to end with")
         .words("duplicate split another way try"),
     entry(Group::Chat, Action::Rename, "rename", "Rename this chat")
+        .takes("a name of one line")
         .words("name title"),
     entry(Group::Chat, Action::Pin, "pin", "Pin this chat")
         .aka(&["unpin"])
@@ -79,23 +88,28 @@ pub const ENTRIES: [Entry; 35] = [
         .words("close hide")
         .careful(),
     entry(Group::Chat, Action::Restore, "restore", "Restore this chat")
-        .words("unarchive bring back"),
+        .aka(&["unarchive"])
+        .words("bring back"),
     entry(Group::Chat, Action::Delete, "delete", "Delete this chat")
         .words("remove trash")
         .careful()
         .only_cmd_k(),
     entry(Group::Mode, Action::Modes, "mode", "Change the mode")
+        .takes("ask, edit, plan or auto")
         .words("permissions"),
     mode(Mode::Ask, "ask mode", "Ask mode"),
     mode(Mode::Edit, "edit mode", "Edit mode"),
     mode(Mode::Plan, "plan mode", "Plan mode"),
     mode(Mode::Auto, "full auto", "Full auto mode"),
     entry(Group::Model, Action::Model, "model", "Pin a model")
+        .takes("one model\u{2019}s or provider\u{2019}s name, or auto")
         .words("choose switch provider"),
     entry(Group::Model, Action::Effort, "effort", "How hard it thinks")
+        .takes("default, low, medium or high")
         .words("reasoning"),
     entry(Group::Model, Action::Orchestrate, "orchestrate", "Use helpers")
         .hint("Split big work across models")
+        .takes("on or off")
         .aka(&["helpers"]),
     entry(Group::Model, Action::Why, "why", "Why this model"),
     entry(Group::Changes, Action::Diff, "diff", "Review what changed")
@@ -106,11 +120,14 @@ pub const ENTRIES: [Entry; 35] = [
         .careful(),
     entry(Group::Changes, Action::Commit, "commit", "Commit the changes")
         .hint("In this repo's message style")
+        .takes("what to commit, or how")
         .careful(),
     entry(Group::Changes, Action::PullRequest, "pr", "Open a pull request")
         .aka(&["pull"])
         .careful(),
     entry(Group::App, Action::New, "new", "New chat")
+        .aka(&["clear"])
+        .takes("the message to start with")
         .words("start create"),
     entry(Group::App, Action::Folder, "folder", "Open another folder")
         .words("project workspace directory"),
@@ -124,7 +141,8 @@ pub const ENTRIES: [Entry; 35] = [
         .only_cmd_k(),
     entry(Group::App, Action::Details, "details", "Show details")
         .words("sidebar right panel close open toggle"),
-    entry(Group::App, Action::Theme, "theme", "Switch to light")
+    entry(Group::App, Action::Theme, "theme", "Change the theme")
+        .takes("dark, light or system")
         .words("dark mode appearance color night"),
     entry(Group::App, Action::LargerText, "larger text", "Larger text")
         .words("bigger font size zoom in increase")
@@ -134,4 +152,6 @@ pub const ENTRIES: [Entry; 35] = [
         .only_cmd_k(),
     entry(Group::App, Action::Settings, "settings", "Settings")
         .words("preferences options"),
+    entry(Group::App, Action::Help, "help", "All the commands")
+        .words("slash list keys how"),
 ];

@@ -237,7 +237,7 @@ fn tab_reaches_every_choice_in_settings() -> Result<()> {
     }
     let kinds = |kind: &str| reached.iter().filter(|r| r.starts_with(kind)).count();
     let all = ["page", "size", "theme", "spacing", "motion"].map(kinds);
-    assert_eq!(all, [4, 3, 2, 1, 2], "all but the one that is on: {reached:?}");
+    assert_eq!(all, [5, 3, 2, 1, 2], "all but the one that is on: {reached:?}");
     Ok(())
 }
 

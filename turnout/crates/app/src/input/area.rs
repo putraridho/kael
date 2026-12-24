@@ -302,6 +302,11 @@ impl TextArea {
         self.history = on;
     }
 
+    /// Whether the text is a sent message that Up or Down brought back, not changed since.
+    pub fn recalled(&self) -> bool {
+        self.recall.shows_sent(self.lines.text())
+    }
+
     /// Up on the first row or Down on the last walks through sent messages. False when the
     /// key should just move the caret.
     fn recall(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -410,6 +415,8 @@ impl TextArea {
     pub fn set_height(&mut self, height: Height, cx: &mut Context<Self>) {
         if height != self.height {
             self.height = height;
+            // Fewer rows would leave the caret under the edge.
+            self.reveal = true;
             cx.notify();
         }
     }

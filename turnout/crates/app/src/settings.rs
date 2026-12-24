@@ -86,15 +86,17 @@ pub enum Page {
     Appearance,
     Shared,
     Shortcuts,
+    Commands,
     WhatsNew,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Appearance,
         Page::Shared,
         Page::Shortcuts,
+        Page::Commands,
         Page::WhatsNew,
         Page::About,
     ];
@@ -104,6 +106,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Shared => "Shared with Kael",
             Page::Shortcuts => "Shortcuts",
+            Page::Commands => "Commands",
             Page::WhatsNew => "What's new",
             Page::About => "About",
         }
@@ -188,6 +191,7 @@ impl Workspace {
             Page::Appearance => self.appearance(t, cx).into_any_element(),
             Page::Shared => shared(t).into_any_element(),
             Page::Shortcuts => shortcuts(t).into_any_element(),
+            Page::Commands => commands(t).into_any_element(),
             Page::WhatsNew => whats_new(t).into_any_element(),
             Page::About => about(t).into_any_element(),
         };
@@ -533,6 +537,10 @@ fn heading(text: &'static str) -> Div {
 }
 
 fn note(text: &'static str, t: Type) -> Div {
+    note_of(text.into(), t)
+}
+
+fn note_of(text: String, t: Type) -> Div {
     div()
         .text_size(t.small())
         .text_color(Palette::text2())
@@ -610,7 +618,52 @@ fn shortcuts(t: Type) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(t.len(12.0))
-        .child(note("Everything here also has a button. Kael's slash commands are menus and buttons in this window.", t))
+        .child(note("Everything here also has a button. The commands you type are under Commands.", t))
+        .child(list)
+}
+
+/// Every command "/" has, with the words it takes.
+fn commands(t: Type) -> impl IntoElement {
+    let mut list = div().flex().flex_col();
+    for entry in turnout_core::domain::palette::with_slash() {
+        let names: Vec<String> = entry.names().map(|n| format!("/{n}")).collect();
+        let takes = (!entry.takes.is_empty()).then(|| note_of(format!("Takes {}", entry.takes), t));
+        list = list.child(
+            div()
+                .flex()
+                // In a narrow window what it does goes under the name.
+                .flex_wrap()
+                .items_start()
+                .gap_x(t.len(16.0))
+                .gap_y(t.len(2.0))
+                .py(t.len(8.0))
+                .border_b_1()
+                .border_color(Palette::line())
+                .child(
+                    div()
+                        .flex_none()
+                        .w(t.len(190.0))
+                        .font_family(face::MONO)
+                        .text_size(t.mono())
+                        .child(names.join(" ")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(t.len(200.0))
+                        .child(entry.label)
+                        .children(takes),
+                ),
+        );
+    }
+    let say = format!("Type / in the message box. {} runs these too, and finds your chats.", crate::ui::shortcut("K"));
+    div()
+        .flex()
+        .flex_col()
+        .gap(t.len(12.0))
+        .child(note_of(say, t))
         .child(list)
 }
 

@@ -3,9 +3,10 @@
 //! runs on jev-code's engine through the [`EngineHost`]. The other chats held are behind it
 //! (see [`crate::chats`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::live::ChatId;
+use turnout_core::domain::palette::typed::stop_words;
 use turnout_core::domain::session::{Mode, Session, SessionRow, Status, Submitted};
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::transcript::TurnEvent;
@@ -138,6 +140,11 @@ pub const LEAST: (f32, f32) = (640.0, 600.0);
 /// What the turn that sums up the chat shows as its message.
 pub(crate) const COMPACTS: &str = "Compact the chat";
 
+/// That, with what the summary should keep.
+pub(crate) fn compacts(focus: Option<&str>) -> String {
+    focus.map_or_else(|| COMPACTS.to_owned(), |focus| format!("{COMPACTS}: {focus}"))
+}
+
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
     "The file picker couldn't open. You can drag files onto the window or paste them instead.";
@@ -171,8 +178,8 @@ pub(crate) fn default_panel_width(side: PanelSide) -> f32 {
 
 pub(crate) fn clamp_panel_width(side: PanelSide, width: f32, viewport_w: f32) -> f32 {
     let (min_w, hard_max, min_centre) = match side {
-        PanelSide::Left => (180.0, 560.0, 420.0),
-        PanelSide::Right => (220.0, 600.0, 420.0),
+        PanelSide::Left => (LEAST_LEFT, 560.0, LEAST_CHAT),
+        PanelSide::Right => (LEAST_RIGHT, 600.0, LEAST_CHAT),
         PanelSide::Settings => (160.0, 420.0, 460.0),
     };
     let max_w = if viewport_w > 0.0 {
@@ -183,13 +190,34 @@ pub(crate) fn clamp_panel_width(side: PanelSide, width: f32, viewport_w: f32) ->
     width.clamp(min_w, max_w)
 }
 
-fn dragged_panel_width(drag: PanelResize, x: f32, viewport_w: f32) -> f32 {
+/// The least width a side panel is given, and the least the chat keeps beside both.
+const LEAST_LEFT: f32 = 180.0;
+const LEAST_RIGHT: f32 = 220.0;
+const LEAST_CHAT: f32 = 420.0;
+
+/// How wide Sessions and Details show side by side, the chat between them, when they were left
+/// `left` and `right` wide. Where that leaves the chat too little, Details gives way first, then
+/// Sessions; what they were left at stays, for a wider window.
+pub(crate) fn widths_beside_chat(left: f32, right: f32, viewport_w: f32) -> (f32, f32) {
+    let left = clamp_panel_width(PanelSide::Left, left, viewport_w);
+    let right = clamp_panel_width(PanelSide::Right, right, viewport_w);
+    if viewport_w <= 0.0 {
+        return (left, right);
+    }
+    let room = viewport_w - LEAST_CHAT;
+    let right = right.min((room - left).max(LEAST_RIGHT));
+    (left.min((room - right).max(LEAST_LEFT)), right)
+}
+
+/// How wide the panel being dragged is with the pointer at `x`, in a window that has `beside` px
+/// for the panel on the chat's other side.
+fn dragged_panel_width(drag: PanelResize, x: f32, beside: f32, viewport_w: f32) -> f32 {
     let dx = x - drag.start_x;
     let raw = match drag.side {
         PanelSide::Left | PanelSide::Settings => drag.start_width + dx,
         PanelSide::Right => drag.start_width - dx,
     };
-    clamp_panel_width(drag.side, raw, viewport_w)
+    clamp_panel_width(drag.side, raw, viewport_w - beside)
 }
 
 /// The main window.
@@ -215,6 +243,8 @@ pub struct Workspace {
     pub(crate) right_width: f32,
     pub(crate) settings_width: f32,
     pub(crate) resizing: Option<PanelResize>,
+    /// How much of Sessions and of Details shows, from 0 to 1, as they slide in and out.
+    pub(crate) sliding: (Rc<Cell<f32>>, Rc<Cell<f32>>),
     pub(crate) centre: Centre,
     pub(crate) settings_page: crate::settings::Page,
     /// The first window, until it's left.
@@ -444,7 +474,8 @@ impl Workspace {
                         this.selection.borrow_mut().clear();
                         let text = this.composer.read(cx).text().to_owned();
                         this.steer_typed(&text, cx);
-                        this.commands_typed(&text);
+                        let recalled = this.composer.read(cx).recalled();
+                        this.commands_typed(&text, recalled);
                         let picks = this.picks.as_mut();
                         if let (Some(qs), Some(picks)) = (&this.session.questions, picks) {
                             let qi = this.page.min(qs.questions.len().saturating_sub(1));
@@ -499,6 +530,7 @@ impl Workspace {
             right_width: default_panel_width(PanelSide::Right),
             settings_width: default_panel_width(PanelSide::Settings),
             resizing: None,
+            sliding: Default::default(),
             centre: Centre::Conversation,
             settings_page: crate::settings::Page::default(),
             welcome: crate::settings::first_run(),
@@ -1110,24 +1142,35 @@ impl Workspace {
     }
 
     /// Asks the agent to commit or open a pull request, with jev-code's own prompts.
-    pub(crate) fn ask_canned(&mut self, ask: Canned, cx: &mut Context<Self>) {
+    /// `words` are what the person said about it.
+    pub(crate) fn ask_canned(
+        &mut self,
+        ask: Canned,
+        words: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.run_canned(
-            ask.label(),
+            &ask.shown(words.as_deref()),
             Command::Canned {
                 ask,
+                words,
                 steer: self.steer(),
             },
             cx,
         );
     }
 
-    /// Summarises the session so the next message starts fresh from the summary.
-    pub(crate) fn compact(&mut self, cx: &mut Context<Self>) {
+    /// Summarises the session so the next message starts fresh from the summary, which keeps
+    /// what `focus` says above all.
+    pub(crate) fn compact(&mut self, focus: Option<String>, cx: &mut Context<Self>) {
         if self.session.turns.is_empty() {
             self.notice = Some("Nothing to compact yet.".into());
             return;
         }
-        self.run_canned(COMPACTS, Command::Compact, cx);
+        self.run_canned(&compacts(focus.as_deref()), Command::Compact { focus }, cx);
+        if let Some(turn) = self.session.turns.last_mut().filter(|t| t.running()) {
+            turn.sums_up = true;
+        }
     }
 
     fn run_canned(&mut self, label: &str, command: Command, cx: &mut Context<Self>) {
@@ -1174,7 +1217,15 @@ impl Workspace {
             return;
         }
         if self.session.approval.is_some() {
-            if !self.composer.read(cx).text().trim().is_empty() {
+            let text = self.composer.read(cx).text().to_owned();
+            if let Some(words) = stop_words(&text) {
+                // Taken as an answer it would tell the AI to go on without this one step.
+                self.composer.update(cx, |a, cx| {
+                    a.remember(&text);
+                    a.set_text(words, cx);
+                });
+                self.stop(cx);
+            } else if !text.trim().is_empty() {
                 self.refuse(window, cx);
             }
             return;
@@ -1261,7 +1312,7 @@ impl Workspace {
             true
         } else if self.preview.is_none()
             && matches!(key, "up" | "down")
-            && self.commands(cx).is_some()
+            && self.steps_commands(cx)
         {
             self.command_step(by, cx);
             true
@@ -1689,12 +1740,20 @@ impl Render for Workspace {
         self.session.modes.note(self.session.mode, now_ms());
         self.follow_plan();
         self.fit_message_box(window.viewport_size().height, t, cx);
-        self.slash.window = window.viewport_size().height;
+        self.slash.window = window.viewport_size();
         let left_open = self.sessions_shown();
         let right = self.details_shown();
         self.panel.shown = left_open;
-        let left_w = clamp_panel_width(PanelSide::Left, self.left_shown(t), viewport_w);
-        let right_w = clamp_panel_width(PanelSide::Right, self.right_width, viewport_w);
+        let (left_w, right_w) = self.side_widths(t, viewport_w);
+        if self.welcome || self.centre == Centre::Settings {
+            // Neither is drawn now, so nothing of one that is hidden is left on its way out.
+            self.sliding.0.set(f32::from(left_open));
+            self.sliding.1.set(f32::from(right));
+        } else if !left_open && self.sliding.0.get() > 0.0 || !right && self.sliding.1.get() > 0.0 {
+            // One still on its way out gives the other its room frame by frame, also after the
+            // last one the slide itself asks for.
+            window.request_animation_frame();
+        }
         let centre = match self.centre {
             Centre::Conversation => {
                 self.conversation(t, narrow, cx).into_any_element()
@@ -1721,7 +1780,12 @@ impl Render for Workspace {
                         return;
                     }
                     let vw = f32::from(window.viewport_size().width);
-                    let next = dragged_panel_width(drag, f32::from(event.position.x), vw);
+                    let beside = match drag.side {
+                        PanelSide::Left if this.details_shown() => LEAST_RIGHT,
+                        PanelSide::Right if this.sessions_shown() => this.panel.width,
+                        _ => 0.0,
+                    };
+                    let next = dragged_panel_width(drag, f32::from(event.position.x), beside, vw);
                     this.set_panel_width(drag.side, next);
                     cx.notify();
                     return;
@@ -1827,6 +1891,7 @@ impl Render for Workspace {
                             left_open,
                             px(left_w),
                             &self.panel.whole.clone(),
+                            &self.sliding.0,
                             self.sessions_pane(t, left_w, window, cx),
                         ))
                         .when(left_open, |d| {
@@ -1846,6 +1911,7 @@ impl Render for Workspace {
                             right,
                             px(right_w),
                             &self.details_whole.clone(),
+                            &self.sliding.1,
                             if self.centre == Centre::Changes {
                                 self.changes_files_pane(t, right_w, cx).into_any_element()
                             } else {
@@ -2145,6 +2211,36 @@ impl Workspace {
         self.left_narrow = false;
     }
 
+    /// Opens Details at the list of AIs, and why each one can or can't take a turn.
+    pub(crate) fn check_models(&mut self, cx: &mut Context<Self>) {
+        self.show_details();
+        self.folds.insert(crate::details::MODELS);
+        self.details_scroll.scroll_to_top_of_item(self.models_item());
+        cx.notify();
+    }
+
+    /// How wide Sessions and Details show in a window `viewport_w` wide. One that is hidden takes
+    /// nothing from the other, and on its way out only what still shows of it.
+    pub(crate) fn side_widths(&self, t: Type, viewport_w: f32) -> (f32, f32) {
+        let (left, right) = (self.left_shown(t), self.right_width);
+        let (beside_left, beside_right) = widths_beside_chat(left, right, viewport_w);
+        let alone = |side, width, least: f32, gone: f32| {
+            let room = viewport_w - LEAST_CHAT - gone;
+            clamp_panel_width(side, width, viewport_w).min(room.max(least))
+        };
+        match (self.sessions_shown(), self.details_shown()) {
+            (true, false) => {
+                let gone = beside_right * self.sliding.1.get();
+                (alone(PanelSide::Left, left, beside_left, gone), beside_right)
+            }
+            (false, true) => {
+                let gone = beside_left * self.sliding.0.get();
+                (beside_left, alone(PanelSide::Right, right, beside_right, gone))
+            }
+            _ => (beside_left, beside_right),
+        }
+    }
+
     pub(crate) fn panel_width(&self, side: PanelSide) -> f32 {
         match side {
             PanelSide::Left => self.left_width,
@@ -2181,8 +2277,12 @@ impl Workspace {
             .hover(|s| s.bg(Palette::line()))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    // From where the edge is, which is not where it was left in a window that
+                    // has no room for that.
+                    let vw = f32::from(window.viewport_size().width);
+                    let (left_w, right_w) = this.side_widths(Self::t(cx), vw);
                     if event.click_count >= 2 {
                         this.set_panel_width(side, default_panel_width(side));
                         this.resizing = None;
@@ -2191,8 +2291,9 @@ impl Workspace {
                             side,
                             start_x: f32::from(event.position.x),
                             start_width: match side {
-                                PanelSide::Left => this.left_shown(Self::t(cx)),
-                                other => this.panel_width(other),
+                                PanelSide::Left => left_w,
+                                PanelSide::Right => right_w,
+                                PanelSide::Settings => this.panel_width(side),
                             },
                         });
                     }
@@ -2212,17 +2313,33 @@ impl Workspace {
         if !self.session.turns.whole() {
             return Vec::new();
         }
-        if let Some(Diffs::Files(files)) = &self.diffs {
-            return files
+        if let Some(Diffs::Files { changed, .. }) = &self.diffs {
+            return changed
                 .iter()
                 .map(|f| turnout_core::domain::transcript::Edit {
                     path: f.path.clone(),
                     added: f.added,
                     removed: f.removed,
                 })
+                .chain(self.outside_files())
                 .collect();
         }
         self.edited_files()
+    }
+
+    /// The files among [`Self::changed_files`] that lie outside the folder's repository. Git
+    /// knows nothing of them, so their counts are the edits' own.
+    pub(crate) fn outside_files(&self) -> Vec<turnout_core::domain::transcript::Edit> {
+        use turnout_core::infrastructure::diff::Diffs;
+        match &self.diffs {
+            Some(Diffs::Files { outside, .. }) if !outside.is_empty() && self.session.turns.whole() => {
+                let mut edited = self.edited_files();
+                let folder = &self.session.folder;
+                edited.retain(|e| outside.contains(&turnout_core::domain::paths::relative(folder, &e.path)));
+                edited
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The files the session's turns edited, each once, with the edits' counts summed.
@@ -2272,29 +2389,46 @@ mod tests {
             start_x: 260.0,
             start_width: 260.0,
         };
-        assert_eq!(dragged_panel_width(left, 340.0, 1400.0), 340.0);
-        assert_eq!(dragged_panel_width(left, 0.0, 1400.0), 180.0);
-        assert_eq!(dragged_panel_width(left, 1200.0, 1400.0), 560.0);
+        assert_eq!(dragged_panel_width(left, 340.0, 0.0, 1400.0), 340.0);
+        assert_eq!(dragged_panel_width(left, 0.0, 0.0, 1400.0), 180.0);
+        assert_eq!(dragged_panel_width(left, 1200.0, 0.0, 1400.0), 560.0);
 
         let right = PanelResize {
             side: PanelSide::Right,
             start_x: 1100.0,
             start_width: 300.0,
         };
-        assert_eq!(dragged_panel_width(right, 1000.0, 1400.0), 400.0);
-        assert_eq!(dragged_panel_width(right, 1350.0, 1400.0), 220.0);
-        assert_eq!(dragged_panel_width(right, 0.0, 1400.0), 600.0);
+        assert_eq!(dragged_panel_width(right, 1000.0, 0.0, 1400.0), 400.0);
+        assert_eq!(dragged_panel_width(right, 1350.0, 0.0, 1400.0), 220.0);
+        assert_eq!(dragged_panel_width(right, 0.0, 0.0, 1400.0), 600.0);
 
         let settings = PanelResize {
             side: PanelSide::Settings,
             start_x: 220.0,
             start_width: 220.0,
         };
-        assert_eq!(dragged_panel_width(settings, 300.0, 1000.0), 300.0);
-        assert_eq!(dragged_panel_width(settings, 10.0, 1000.0), 160.0);
+        assert_eq!(dragged_panel_width(settings, 300.0, 0.0, 1000.0), 300.0);
+        assert_eq!(dragged_panel_width(settings, 10.0, 0.0, 1000.0), 160.0);
         // In the least window, what is beside the panel keeps the room it needs.
-        assert_eq!(dragged_panel_width(settings, 900.0, LEAST.0), 180.0);
-        assert_eq!(dragged_panel_width(left, 900.0, LEAST.0), 220.0);
-        assert_eq!(dragged_panel_width(right, 0.0, LEAST.0), 220.0);
+        assert_eq!(dragged_panel_width(settings, 900.0, 0.0, LEAST.0), 180.0);
+        assert_eq!(dragged_panel_width(left, 900.0, 0.0, LEAST.0), 220.0);
+        assert_eq!(dragged_panel_width(right, 0.0, 0.0, LEAST.0), 220.0);
+        // And beside a panel on the chat's other side, that one too.
+        assert_eq!(dragged_panel_width(left, 900.0, LEAST_RIGHT, 1100.0), 460.0);
+    }
+
+    #[test]
+    fn two_wide_panels_leave_the_chat_its_room() {
+        // As they were left where there is room for both.
+        assert_eq!(widths_beside_chat(300.0, 400.0, 1440.0), (300.0, 400.0));
+        assert_eq!(widths_beside_chat(560.0, 600.0, 1600.0), (560.0, 600.0));
+        // Details gives way first, then Sessions, and the chat never.
+        assert_eq!(widths_beside_chat(560.0, 600.0, 1280.0), (560.0, 300.0));
+        assert_eq!(widths_beside_chat(560.0, 600.0, 1100.0), (460.0, 220.0));
+        for window in 1100..2000 {
+            let window = window as f32;
+            let (left, right) = widths_beside_chat(560.0, 600.0, window);
+            assert!(window - left - right >= LEAST_CHAT, "{window}: {left} and {right}");
+        }
     }
 }

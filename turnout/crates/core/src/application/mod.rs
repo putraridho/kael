@@ -40,6 +40,12 @@ impl Canned {
             Self::PullRequest => "Open a pull request",
         }
     }
+
+    /// The same with what the person said about it.
+    #[must_use]
+    pub fn shown(self, words: Option<&str>) -> String {
+        words.map_or_else(|| self.label().to_owned(), |words| format!("{}: {words}", self.label()))
+    }
 }
 
 /// Something the window asks the engine to do.
@@ -75,9 +81,17 @@ pub enum Command {
     /// ahead of the next message.
     Shell { command: String },
     /// Run a turn that does git work.
-    Canned { ask: Canned, steer: Steer },
+    Canned {
+        ask: Canned,
+        /// What the person said about it: only a commit has room for that.
+        words: Option<String>,
+        steer: Steer,
+    },
     /// Summarise the session; the next message starts a fresh one from the summary.
-    Compact,
+    Compact {
+        /// What the summary should keep above all.
+        focus: Option<String>,
+    },
     /// Stop the running turn.
     Stop,
     /// Answer the approval the turn waits on.
@@ -108,6 +122,19 @@ pub struct Provider {
     pub ready: bool,
     /// Why not, or its plan.
     pub detail: String,
+    /// When the usage limit it hit is over, in ms since the epoch.
+    pub back_ms: Option<u64>,
+    /// It didn't say when that is: `back_ms` is when jev-code tries it again.
+    pub guess: bool,
+    /// Whether it is installed and signed in, so only something else can keep it from turns.
+    pub set_up: bool,
+}
+
+impl Provider {
+    /// When it is back, while it is past its usage limit at `now_ms`.
+    pub fn limited(&self, now_ms: u64) -> Option<u64> {
+        self.back_ms.filter(|back| *back > now_ms)
+    }
 }
 
 /// One rate-limit window of a plan (for example `5h` or `7d`).

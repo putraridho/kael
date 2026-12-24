@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Context, ScrollHandle, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
-use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Steer, Update};
+use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Provider, Steer, Update};
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
@@ -57,6 +57,8 @@ pub(crate) struct Chat {
     // What follows is the chat's own part of [`Workspace`], under the same names.
     host: Box<dyn EnginePort>,
     session: Session,
+    /// The AIs as its own engine would use them: one may refuse this chat's folder only.
+    providers: Vec<Provider>,
     attachments: Vec<String>,
     workers_open: bool,
     plan_folded: crate::plan_panel::Folded,
@@ -101,6 +103,7 @@ impl Chat {
             used: 0,
             host,
             session,
+            providers: Vec::new(),
             attachments: Vec::new(),
             workers_open: true,
             plan_folded: Default::default(),
@@ -262,7 +265,7 @@ macro_rules! swap_fields {
 impl Workspace {
     fn swap(&mut self, chat: &mut Chat) {
         swap_fields!(self, chat;
-            host session attachments workers_open plan_folded plan_scroll plan_seen open_steps flipped_reasoning open_outputs
+            host session providers attachments workers_open plan_folded plan_scroll plan_seen open_steps flipped_reasoning open_outputs
             open_switches picks page reached card_scroll diffs diff_open diff_target answers open_pictures
             room wants_start wants_export new_from notice scroll changes_scroll follow moving selection
             watched reveal);
@@ -404,7 +407,7 @@ impl Workspace {
         // What is the same for all chats is taken in as it is, with the one on screen in place.
         let of_all = matches!(
             update,
-            Update::Providers(_) | Update::Plans(_) | Update::Models(_) | Update::Steer { .. }
+            Update::Plans(_) | Update::Models(_) | Update::Steer { .. }
         );
         if of_all || id == self.chats.here {
             let sends = matches!(update, Update::Turn(TurnEvent::Ended(_)) | Update::Elsewhere(_));
@@ -608,6 +611,8 @@ impl Workspace {
         }
         let mut chat = Chat::new(id, host, pump(id, updates, cx), session);
         chat.touched = true;
+        // As here, until its own engine says.
+        chat.providers.clone_from(&self.providers);
         chat.left = resume.as_deref().and_then(|key| self.reading.take(key));
         (chat.draft, chat.attachments) = (draft.text, draft.files);
         let left = self.go_to(chat, cx);
@@ -697,7 +702,7 @@ impl Workspace {
         self.menu = None;
         self.steer_view.chat_changed();
         self.preview = None;
-        self.slash.hidden = false;
+        self.slash.shut = None;
         self.selection_menu = None;
         self.selection_pointer = None;
         self.over.clear();
