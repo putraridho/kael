@@ -8,7 +8,9 @@ use engine::workspace::{self, SettingsList};
 use kael_embed as engine;
 
 use crate::application::AllowedPort;
-use crate::domain::allowed::{Group, Place, What};
+use crate::domain::allowed::{too_broad, Group, Place, What};
+use crate::domain::limit::Limit;
+use crate::infrastructure::prefs;
 
 /// The settings files of the person whose home folder this is.
 pub struct SettingsFiles {
@@ -19,6 +21,15 @@ impl SettingsFiles {
     /// The files of who runs Turnout.
     pub fn of_this_person() -> Self {
         Self { home: std::env::var_os("HOME").map(PathBuf::from) }
+    }
+
+    /// Whether the person's own file for `project` may be written to. In one that isn't theirs, all
+    /// that is in it would count then.
+    fn may_change(project: &Path) -> Result<(), String> {
+        match workspace::local_settings_trusted(&SystemHost, project) {
+            true => Ok(()),
+            false => Err("the file was changed by another program, or came with the project".into()),
+        }
     }
 
     /// What "Always allow" has saved for `folder`.
@@ -83,14 +94,44 @@ impl AllowedPort for SettingsFiles {
 
     fn take_back(&self, folder: &str, what: &What) -> Result<(), String> {
         let project = Path::new(folder);
-        if !workspace::local_settings_trusted(&SystemHost, project) {
-            return Err("the file was changed by another program, or came with the project".into());
-        }
+        Self::may_change(project)?;
         let gone = match what {
             What::Rule(rule) => workspace::remove_allow_rule(project, rule),
             What::Folder(dir) => workspace::remove_directory(project, dir),
         };
         gone.map(|_| ()).map_err(|why| why.to_string())
+    }
+
+    fn allow_again(&self, folder: &str, what: &What) -> Result<(), String> {
+        let project = Path::new(folder);
+        Self::may_change(project)?;
+        let back = match what {
+            What::Rule(rule) => workspace::add_allow_rule(project, rule),
+            What::Folder(dir) => workspace::add_directory(project, Path::new(dir)),
+        };
+        back.map(|_| ()).map_err(|why| why.to_string())
+    }
+
+    fn add_folder(&self, folder: &str, dir: &Path) -> Result<(), String> {
+        let project = Path::new(folder);
+        let real = |path: &Path| path.canonicalize().map(engine::plain_path).map_err(|why| format!("{}: {why}", path.display()));
+        let (inside, dir) = (real(project)?, real(&project.join(dir))?);
+        if !dir.is_dir() {
+            return Err(format!("{} is not a folder", dir.display()));
+        }
+        if dir.starts_with(&inside) {
+            return Err("the AI can work there already, as it is in the project".into());
+        }
+        let home = self.home.as_ref().map(|home| home.canonicalize().map_or_else(|_| home.clone(), engine::plain_path));
+        if let Some(why) = too_broad(&dir, &inside, home.as_deref()) {
+            return Err(why.into());
+        }
+        Self::may_change(project)?;
+        workspace::add_directory(project, &dir).map(|_| ()).map_err(|why| why.to_string())
+    }
+
+    fn limit(&self, folder: &str) -> Option<Limit> {
+        prefs::limit(Path::new(folder))
     }
 }
 
@@ -119,6 +160,7 @@ pub fn local_only(folder: &Path) -> LocalOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infrastructure::apart::home_of_its_own;
 
     /// A folder of its own in the system's temporary one, a git repository when `repo`.
     fn folder(name: &str, repo: bool) -> std::io::Result<PathBuf> {
@@ -149,6 +191,9 @@ mod tests {
         assert_eq!(shown[0].what, [rule("Bash(ls:*)"), rule("Bash(cargo test:*)"), What::Folder("/srv/data".into())]);
         assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(()));
         assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(()), "gone already");
+        assert_eq!(files.allow_again(&dir, &rule("Bash(ls:*)")), Ok(()));
+        assert!(files.always_allowed(&dir, &[])[0].what.contains(&rule("Bash(ls:*)")), "taken back too soon");
+        assert_eq!(files.take_back(&dir, &rule("Bash(ls:*)")), Ok(()));
         assert_eq!(files.take_back(&dir, &What::Folder("/srv/data".into())), Ok(()));
         assert_eq!(files.always_allowed(&dir, &[])[0].what, [rule("Bash(cargo test:*)")]);
         assert!(std::fs::read_to_string(&file)?.contains("opus"));
@@ -185,6 +230,56 @@ mod tests {
         assert!(!files.always_allowed(&dir, &[])[0].counts);
         assert!(files.take_back(&dir, &rule("Bash(ls:*)")).is_err(), "the other rule would count then");
         assert_eq!(std::fs::read_to_string(&file)?, TWO);
+        std::fs::remove_dir_all(at)
+    }
+
+    #[test]
+    fn a_folder_is_added_once_and_only_where_it_says_something_new() -> std::io::Result<()> {
+        let Some(home) = home_of_its_own("infrastructure::allowed::tests::a_folder_is_added_once_and_only_where_it_says_something_new") else {
+            return Ok(());
+        };
+        let (project, other) = (home.join("repo"), home.join("other"));
+        std::fs::create_dir_all(project.join("src"))?;
+        std::fs::create_dir_all(&other)?;
+        std::fs::write(home.join("file"), "")?;
+        let (files, dir) = (SettingsFiles { home: None }, project.display().to_string());
+        assert_eq!(files.add_folder(&dir, &other), Ok(()));
+        assert_eq!(files.add_folder(&dir, Path::new("../other")), Ok(()), "there already");
+        let shown = files.always_allowed(&dir, &[]);
+        assert_eq!(shown[0].what, [What::Folder(other.canonicalize()?.display().to_string())]);
+        assert!(shown[0].counts, "the engine goes by what was written");
+        for (not, why) in [("src", "in the project"), (".", "in the project"), ("../file", "not a folder"), ("../gone", "gone")] {
+            let said = files.add_folder(&dir, &project.join(not));
+            assert!(said.as_ref().is_err_and(|said| said.contains(why)), "{not}: {said:?}");
+        }
+        assert_eq!(files.always_allowed(&dir, &[])[0].what.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn no_folder_goes_into_a_file_that_came_with_the_project() -> std::io::Result<()> {
+        let Some(home) = home_of_its_own("infrastructure::allowed::tests::no_folder_goes_into_a_file_that_came_with_the_project") else {
+            return Ok(());
+        };
+        let (project, other) = (home.join("zip"), home.join("other"));
+        std::fs::create_dir_all(project.join(".claude"))?;
+        std::fs::create_dir_all(&other)?;
+        let file = project.join(".claude/settings.local.json");
+        std::fs::write(&file, TWO)?;
+        let said = SettingsFiles { home: None }.add_folder(&project.display().to_string(), &other);
+        assert!(said.is_err_and(|said| said.contains("came with the project")));
+        assert_eq!(std::fs::read_to_string(&file)?, TWO);
+        Ok(())
+    }
+
+    #[test]
+    fn the_projects_limit_is_told() -> std::io::Result<()> {
+        let at = folder("limit", false)?;
+        let (files, dir) = (SettingsFiles { home: None }, at.display().to_string());
+        assert_eq!(files.limit(&dir), None);
+        std::fs::create_dir_all(at.join(".kael"))?;
+        std::fs::write(at.join(".kael/team.json"), r#"{"max_profile":"careful"}"#)?;
+        assert_eq!(files.limit(&dir).map(|limit| limit.most), Some(crate::domain::session::Mode::Ask));
         std::fs::remove_dir_all(at)
     }
 

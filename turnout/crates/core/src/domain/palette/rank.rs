@@ -58,6 +58,11 @@ impl Row {
     pub fn at_hand(&self) -> bool {
         !matches!(self, Row::Command(entry) if entry.careful)
     }
+
+    /// Whether it leads to something in Settings.
+    pub fn is_setting(&self) -> bool {
+        matches!(self, Row::Command(entry) if entry.group == Group::Settings)
+    }
 }
 
 /// The names of a chat as a search compares them.
@@ -154,7 +159,9 @@ pub fn before_typing(index: &Index, offered: &[Entry]) -> Vec<Row> {
     chats.sort_by_key(|n| (wanted(&n.chat), Reverse(n.chat.when_ms)));
     let chats = chats.into_iter().take(FIRST).map(|n| Row::Chat(n.found(None, None)));
     let of = |app: bool| {
-        let these = offered.iter().filter(move |e| (e.group == Group::App) == app);
+        // All of Settings would bury them: it has a list of its own.
+        let these = offered.iter().filter(|e| e.group != Group::Settings);
+        let these = these.filter(move |e| (e.group == Group::App) == app);
         these.map(|e| Row::Command(*e))
     };
     chats.chain(of(true)).chain(of(false)).collect()
@@ -185,6 +192,12 @@ pub(super) fn asked(entry: &Entry, words: &Words) -> Option<Asked> {
         return Some(Asked::Words);
     }
     let meant = slash || name.chars().count() >= MEANT;
+    if entry.group == Group::Settings {
+        // Under all else: a command does at once what a setting only leads to.
+        let said = folded(&format!("{} {}", entry.slug, entry.words));
+        let found = meant && !slash && name.split_whitespace().all(|w| starts_one(w, &said));
+        return found.then_some(Asked::Unsaid);
+    }
     let on = entry.names().filter_map(|n| goes_on(n, &label, name)).min();
     if name == label || entry.names().any(|n| n == name) || on == Some(Asked::ByName) {
         return Some(if meant { Asked::ByName } else { Asked::Starts });
@@ -372,7 +385,8 @@ fn near(index: &Index, offered: &[Entry], words: &Words) -> Vec<Row> {
     chats.sort_by_key(|n| (n.chat.open, Reverse(n.chat.when_ms)));
     let chats = chats.into_iter().take(MOST).map(|n| Row::Chat(n.found(None, None)));
     let commands = offered.iter().filter(|e| {
-        !e.careful && (nearly(words, &folded(e.label)) || nearly(words, e.slug))
+        let label = if e.group == Group::Settings { e.slug } else { e.label };
+        !e.careful && (nearly(words, &folded(label)) || nearly(words, e.slug))
     });
     chats.chain(commands.map(|e| Row::Command(*e))).collect()
 }
@@ -454,7 +468,21 @@ pub(super) mod tests {
             saved: true,
             ..State::default()
         };
-        offered(&now)
+        let mut all = offered(&now);
+        all.retain(|e| e.group != Group::Settings);
+        all
+    }
+
+    #[test]
+    fn a_setting_comes_under_everything_else() {
+        let chats = [chat("t", "A dark theme", "/w/x", 1)];
+        let all = offered(&State::default());
+        let find = |query| names(&typed(&index(&chats), &all, query, &[], false));
+        assert_eq!(find("theme"), ["/theme", "t", "/Theme"]);
+        assert_eq!(find("yolo"), ["/Start in", "/Never asks about these"]);
+        assert!(!find("th").contains(&"/Theme".to_owned()), "two letters are in half of all words");
+        assert!(!find("/theme").contains(&"/Theme".to_owned()), "a slash is for the commands");
+        assert!(before_typing(&index(&chats), &all).iter().all(|row| !row.is_setting()));
     }
 
     fn finds(query: &str, chats: &[ChatLine], hits: &[Hit]) -> Vec<String> {

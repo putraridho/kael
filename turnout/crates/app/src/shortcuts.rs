@@ -146,6 +146,7 @@ pub const GROUPS: &[Group] = &[
         shortcuts: &[
             does("Stop the turn, or go back", &[Bound("turnout::StopTurn"), Bound("turnout_area::Escape")]),
             does("Settings", &[Bound("turnout::OpenSettings")]),
+            does("Search settings, while they show", &[Bound("turnout::FindSetting")]),
             does("To the next button, or the one before", &[Bound("turnout_focus::FocusNext"), Bound("turnout_focus::FocusPrevious")]),
             does("Press the button", &[Heard("enter"), Heard("space")]),
             does("Go through a menu", &[Heard("up"), Heard("down")]),

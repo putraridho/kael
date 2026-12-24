@@ -39,6 +39,7 @@ actions!(
     [
         NewSession,
         OpenSettings,
+        FindSetting,
         StopTurn,
         TextLarger,
         TextSmaller,
@@ -64,6 +65,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(crate::secondary!("n"), NewSession, None),
         KeyBinding::new(crate::secondary!(","), OpenSettings, None),
+        KeyBinding::new(crate::secondary!("f"), FindSetting, None),
         KeyBinding::new("escape", StopTurn, None),
         KeyBinding::new(crate::secondary!("="), TextLarger, None),
         KeyBinding::new(crate::secondary!("+"), TextLarger, None),
@@ -125,8 +127,8 @@ pub enum Menu {
     Session,
     /// How each turn's changes are checked, beside the session's actions.
     Check,
-    /// Code text size, in Settings.
-    CodeSize,
+    /// The choices of a setting, in Settings.
+    Setting(crate::settings::Drop),
 }
 
 /// Below this width the details pane folds by itself.
@@ -458,7 +460,7 @@ impl Workspace {
                             None => {
                                 this.welcome_key(&key, window, cx)
                                     || this.session_menu_key(&key, window, cx)
-                                    || this.code_size_key(&key, window, cx)
+                                    || this.drop_key(&key, window, cx)
                                     || this.panel_key(&key, window, cx)
                                     || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                                     || this.card_key(&key, window, cx)
@@ -510,9 +512,7 @@ impl Workspace {
                 if window.is_window_active() {
                     this.ask_system_motion(cx);
                     this.back_from_signing_in(cx);
-                    if this.centre == Centre::Settings && this.settings_page == crate::settings::Page::Allowed {
-                        this.read_allowed(cx);
-                    }
+                    this.back_in_settings(cx);
                 }
             }),
         ];
@@ -555,7 +555,7 @@ impl Workspace {
             resizing: None,
             sliding: Default::default(),
             centre: Centre::Conversation,
-            settings_page: crate::settings::Page::default(),
+            settings_page: left.was().settings_page,
             welcome: crate::settings::first_run(),
             preview: None,
             workers_open: true,
@@ -766,6 +766,7 @@ impl Workspace {
                 if std::mem::replace(&mut self.providers, p).is_empty() {
                     self.steer_loaded();
                 }
+                self.ais_are();
             }
             Update::Steer { steer, keeps } => self.take_steer(steer, keeps, cx),
             Update::Plans(p) => self.plans = p,
@@ -1686,12 +1687,7 @@ impl Workspace {
         if self.welcome {
             return;
         }
-        self.centre = if self.centre == Centre::Settings {
-            Centre::Conversation
-        } else {
-            Centre::Settings
-        };
-        cx.notify();
+        self.flip_settings(cx);
     }
 
     fn escape(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
@@ -1769,7 +1765,7 @@ impl Render for Workspace {
             // Its button went away with the message box.
             self.shut_steer(cx);
         }
-        self.settings_frame(cx);
+        self.settings_frame(window, cx);
         self.note_left(window, cx);
         crate::tooltip::set_menu_open(
             self.menu.is_some()
@@ -1905,6 +1901,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::settings))
+            .on_action(cx.listener(|this, _: &FindSetting, window, cx| this.find_setting(window, cx)))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(|this, _: &TextLarger, _, cx| {
                 this.set_text_size(Self::t(cx).size.larger(), cx)

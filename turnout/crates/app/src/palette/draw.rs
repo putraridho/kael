@@ -100,6 +100,7 @@ fn icon_of(action: Action) -> Icon {
         Action::SmallerText => Icon::Minus,
         Action::Settings => Icon::Settings,
         Action::Help => Icon::FileText,
+        Action::Setting(_) => Icon::Settings,
     }
 }
 

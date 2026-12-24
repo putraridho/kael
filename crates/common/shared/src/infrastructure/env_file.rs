@@ -163,11 +163,14 @@ fn join_like(text: &str, lines: &[String]) -> String {
 }
 
 /// `text` with `name` set to `value`. The first line that sets `name` is replaced in place
-/// (keeping an `export ` in front), else the first commented-out `# name=` line, else a line is
-/// added at the end. Any later line that sets `name` again is dropped, so the file holds one
+/// (keeping an `export ` in front), else the first commented-out `# name=` line with nothing after
+/// it (one with a value may be a key the person put aside), else a line is added at the end. Any later line that sets `name` again is dropped, so the file holds one
 /// value for it. Every other line, comments included, is kept as it was.
 pub fn set_line(text: &str, name: &str, value: &str) -> String {
-    let commented = |line: &str| line.trim_start().strip_prefix('#').and_then(setting_name) == Some(name);
+    let commented = |line: &str| {
+        let line = line.trim_start().strip_prefix('#').filter(|line| setting_name(line) == Some(name));
+        line.and_then(|line| line.split_once('=')).is_some_and(|(_, value)| value.trim().is_empty())
+    };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let set_at = lines.iter().position(|l| setting_name(l) == Some(name));
     let exported = set_at.is_some_and(|i| lines[i].trim_start().starts_with("export "));
@@ -625,6 +628,7 @@ mod tests {
         assert_eq!(set_line("A=1", "JEV_API_KEY", "k"), "A=1\nJEV_API_KEY=k\n", "a file without a last line break gets one");
         assert_eq!(set_line("A=1\nexport JEV_API_KEY=old\nB=2\n", "JEV_API_KEY", "k"), "A=1\nexport JEV_API_KEY=k\nB=2\n", "`export` is kept");
         assert_eq!(set_line("# the Jev key\n# JEV_API_KEY=\nA=1\n", "JEV_API_KEY", "k"), "# the Jev key\nJEV_API_KEY=k\nA=1\n");
+        assert_eq!(set_line("# JEV_API_KEY=aside\nA=1\n", "JEV_API_KEY", "k"), "# JEV_API_KEY=aside\nA=1\nJEV_API_KEY=k\n", "a key put aside stays");
         assert_eq!(set_line("JEV_API_KEY_OLD=x\n", "JEV_API_KEY", "k"), "JEV_API_KEY_OLD=x\nJEV_API_KEY=k\n", "a longer name is another setting");
         assert_eq!(set_line("JEV_API_KEY=\nA=1\nJEV_API_KEY=old\n", "JEV_API_KEY", "new"), "JEV_API_KEY=new\nA=1\n", "a later duplicate is dropped");
         assert_eq!(set_line("# JEV_API_KEY=\nJEV_API_KEY=old\n", "JEV_API_KEY", "new"), "# JEV_API_KEY=\nJEV_API_KEY=new\n", "a real setting wins over a comment");

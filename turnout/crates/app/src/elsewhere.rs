@@ -108,9 +108,8 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
     run_in_terminal(folder, &["kael", "-c"])
 }
 
-/// Opens a terminal window running `command`, one that signs in to an AI, and leaves it open with
-/// what that said.
-pub fn sign_in_terminal(command: &'static str) -> Result<(), String> {
+/// Opens a terminal window running `command`, and leaves it open with what that said.
+pub fn stay_in_terminal(command: &'static str) -> Result<(), String> {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
     let home = home.map_err(|_| "your home folder can't be found")?;
     if cfg!(any(target_os = "macos", target_os = "windows")) {

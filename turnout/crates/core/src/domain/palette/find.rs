@@ -29,7 +29,7 @@ fn plain(c: char) -> char {
     }
 }
 
-pub(super) fn folded(text: &str) -> String {
+pub(in crate::domain) fn folded(text: &str) -> String {
     text.chars().map(plain).collect()
 }
 

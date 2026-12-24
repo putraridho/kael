@@ -204,7 +204,7 @@ fn the_terminals_commands_go_to_their_settings_and_never_to_the_ai() -> Result<(
     let engine = w.newest_engine();
     w.says(engine, Update::Ready { came: Vec::new(), context: None });
     w.says(engine, Update::Providers(vec![ai("claude", "Claude"), ai("codex", "Codex")]));
-    for (typed, page) in [("/privacy local-only on", Page::Shared), ("/permissions", Page::Allowed)] {
+    for (typed, page) in [("/privacy local-only on", Page::Permissions), ("/permissions", Page::Permissions)] {
         w.types(typed);
         w.keys("enter")?;
         assert_eq!(w.look(|w, _, _| (w.centre, w.settings_page))?, (Centre::Settings, page), "{typed}");

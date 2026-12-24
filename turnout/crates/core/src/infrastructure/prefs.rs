@@ -56,6 +56,11 @@ pub fn verify(check: &Check) -> engine::prefs::VerifyMode {
     }
 }
 
+/// What a new chat starts with where nothing was ever picked.
+pub fn standard() -> Steer {
+    from_saved(&Saved::default())
+}
+
 fn from_saved(saved: &Saved) -> Steer {
     Steer {
         mode: saved.mode.map_or(Mode::Ask, window_mode),

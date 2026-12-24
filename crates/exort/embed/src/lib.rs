@@ -92,6 +92,25 @@ pub mod prefs {
     pub use kael_turn::domain::verify_mode::VerifyMode;
 }
 
+/// A name from a file, with what could hide or fake a part of it made visible.
+pub use kael_approval::domain::visible_text::visible;
+
+/// A path of Windows as other programs know it, without the mark its longest form starts with.
+pub use kael_shared::infrastructure::project_folders::plain as plain_path;
+
+/// The keys of the AIs that are paid by the token, in the file Kael reads them from.
+pub mod keys {
+    /// Each AI that needs a key, with the setting that holds it.
+    pub use kael_providers::application::provider_registry::CREDIT_PROVIDERS as KEY_SETTINGS;
+    pub use kael_shared::infrastructure::env_file::{from_env, key_file, key_files, remove_settings, set_line, update_settings};
+}
+
+/// How a turn goes on when an AI fails, as `/failover` keeps it: whether with one that costs money.
+pub mod spending {
+    pub use kael_turn::application::guard_store::{load_failover, save_failover};
+    pub use kael_turn::domain::failover_policy::FailoverPolicy;
+}
+
 /// Call these three first thing in `main`, in this order and before any thread starts, as kael
 /// does: a setting then counts under either of its names, and whether it is in the environment, in
 /// `config.env` or in a profile. Without them a person's local-only mode goes unheard.
@@ -172,4 +191,6 @@ pub mod workspace {
         McpHealth, McpPresence, McpServer,
     };
     pub use kael_backend::infrastructure::skills_registry;
+    /// The AIs that get the servers of each kind of config.
+    pub use kael_turn::infrastructure::mcp_access::readers as mcp_readers;
 }

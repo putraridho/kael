@@ -297,28 +297,43 @@ const DISABLED_FILE: &str = "skills-disabled";
 
 /// The names of the skills turned off ([`set_skill_enabled`]); none without a config folder.
 pub fn disabled_skills(places: &Places) -> std::collections::BTreeSet<String> {
-    let Some(user) = &places.user else { return Default::default() };
-    std::fs::read_to_string(user.join(DISABLED_FILE))
-        .map(|text| text.lines().map(str::trim).filter(|l| valid_name(l)).map(String::from).collect())
-        .unwrap_or_default()
+    places.user.as_ref().and_then(|user| read_disabled(&user.join(DISABLED_FILE)).ok()).unwrap_or_default()
+}
+
+/// The names in the file at `path`; none when it isn't there.
+fn read_disabled(path: &Path) -> std::io::Result<std::collections::BTreeSet<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().map(str::trim).filter(|l| valid_name(l)).map(String::from).collect()),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(why) => Err(why),
+    }
 }
 
 /// Turn a skill on or off for every project: an off skill is left out of
-/// [`Library::entries`] (it is in [`Library::disabled`]), so no session can call it.
+/// [`Library::entries`] (it is in [`Library::disabled`]), so no session can call it. A list that
+/// can't be read is left as it is: written anew, every other skill in it would be on again. The new
+/// list takes the old one's place whole, also where that is a link to a file kept elsewhere.
 pub fn set_skill_enabled(places: &Places, name: &str, on: bool) -> Result<(), String> {
     if !valid_name(name) {
         return Err(format!("`{name}` is not a skill name"));
     }
     let user = places.user.as_ref().ok_or("there is no config folder to remember it in")?;
-    let mut off = disabled_skills(places);
+    let path = user.join(DISABLED_FILE);
+    let mut off = read_disabled(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let changed = if on { off.remove(name) } else { off.insert(name.to_string()) };
     if !changed {
         return Ok(());
     }
-    let path = user.join(DISABLED_FILE);
     let text: String = off.iter().map(|n| format!("{n}\n")).collect();
-    std::fs::create_dir_all(user).map_err(|e| format!("{}: {e}", user.display()))?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    let target = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let next = target.with_extension(format!("{}.new", std::process::id()));
+    std::fs::create_dir_all(user)
+        .and_then(|()| std::fs::write(&next, text))
+        .and_then(|()| std::fs::rename(&next, &target))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&next);
+            format!("{}: {e}", path.display())
+        })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -382,6 +397,17 @@ fn candidates(root: &Root, kind: Kind) -> Vec<(String, PathBuf)> {
 impl Library {
     /// Everything found under the roots; `builtin` are the slash command names a file may not take.
     pub fn discover(places: &Places, builtin: &[&str]) -> Self {
+        let mut lib = Self::found(places, builtin);
+        let off = disabled_skills(places);
+        let (disabled, entries) = std::mem::take(&mut lib.entries).into_iter().partition(|e| e.kind == Kind::Skill && off.contains(&e.name));
+        lib.entries = entries;
+        lib.disabled = disabled;
+        lib
+    }
+
+    /// [`Library::discover`] with the skills that are turned off in their place among the entries,
+    /// for a list that shows both.
+    pub fn found(places: &Places, builtin: &[&str]) -> Self {
         let mut lib = Library::default();
         for kind in Kind::ALL {
             for root in roots(places, kind) {
@@ -390,10 +416,6 @@ impl Library {
                 }
             }
         }
-        let off = disabled_skills(places);
-        let (disabled, entries) = std::mem::take(&mut lib.entries).into_iter().partition(|e| e.kind == Kind::Skill && off.contains(&e.name));
-        lib.entries = entries;
-        lib.disabled = disabled;
         lib
     }
 
@@ -484,6 +506,21 @@ mod tests {
         let lib = Library::discover(&places, BUILTIN);
         let entry = lib.find("review").unwrap().clone();
         assert!(lib.disabled.is_empty());
+        let list = root.join("cfg").join(DISABLED_FILE);
+        std::fs::write(&list, b"review\nothers\n\xff").unwrap();
+        assert!(set_skill_enabled(&places, "review", true).is_err(), "a list that can't be read isn't written over");
+        assert_eq!(std::fs::read(&list).unwrap(), b"review\nothers\n\xff");
+        #[cfg(unix)]
+        {
+            let kept = root.join("kept");
+            std::fs::write(&kept, "others\n").unwrap();
+            std::fs::remove_file(&list).unwrap();
+            std::os::unix::fs::symlink(&kept, &list).unwrap();
+            set_skill_enabled(&places, "review", false).unwrap();
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), "others\nreview\n");
+            assert!(list.symlink_metadata().unwrap().is_symlink());
+        }
+        std::fs::remove_file(&list).unwrap();
 
         let removed = remove_skill(&places, &entry).unwrap();
         assert_eq!(removed, dir);

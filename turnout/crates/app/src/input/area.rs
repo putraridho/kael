@@ -212,6 +212,8 @@ pub struct TextArea {
     draft_steps: Option<Steps>,
     /// Whether pasted files (and images) are handed to the owner instead of pasted as text.
     takes_files: bool,
+    /// See [`Self::set_secret`].
+    secret: bool,
     /// Files pasted and not yet collected.
     files: Vec<PathBuf>,
 }
@@ -276,8 +278,28 @@ impl TextArea {
             steps: Steps::default(),
             draft_steps: None,
             takes_files: false,
+            secret: false,
             files: Vec::new(),
         }
+    }
+
+    /// Shows a star for each letter, and copies none: the field is for a key.
+    pub fn set_secret(&mut self, cx: &mut Context<Self>) {
+        self.secret = true;
+        self.shown = self.drawn_text();
+        cx.notify();
+    }
+
+    /// The text as it is drawn: as long as it is, so that every place in it is the same.
+    fn drawn_text(&self) -> SharedString {
+        let text = self.lines.text();
+        if self.secret { "*".repeat(text.len()).into() } else { text.to_owned().into() }
+    }
+
+    /// The text as it shows.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> &str {
+        &self.shown
     }
 
     /// Has pasted files and images go to the owner (as [`FieldEvent::Files`]) instead of
@@ -369,7 +391,7 @@ impl TextArea {
         self.draft_steps = None;
         let text = self.fit(text);
         self.lines.set(&text);
-        self.shown = SharedString::from(self.lines.text().to_owned());
+        self.shown = self.drawn_text();
         self.goal_x = None;
         self.reveal = true;
         cx.emit(FieldEvent::Changed);
@@ -435,7 +457,7 @@ impl TextArea {
         self.lines.set(&text);
         self.steps.clear();
         self.draft_steps = None;
-        self.shown = SharedString::from(self.lines.text().to_owned());
+        self.shown = self.drawn_text();
         self.goal_x = None;
         self.reveal = true;
         cx.emit(FieldEvent::Changed);
@@ -461,7 +483,7 @@ impl TextArea {
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = SharedString::from(self.lines.text().to_owned());
+        self.shown = self.drawn_text();
         self.goal_x = None;
         self.reveal = true;
         window.notify_text_input_changed(&self.focus);
@@ -642,11 +664,11 @@ impl TextArea {
     }
 
     fn copy_selection(&self, cx: &mut App) -> bool {
-        let selected = self.lines.selection_text();
-        if !selected.is_empty() {
+        let selected = Some(self.lines.selection_text()).filter(|text| !text.is_empty() && !self.secret);
+        if let Some(selected) = selected {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
         }
-        !selected.is_empty()
+        selected.is_some()
     }
 }
 

@@ -358,7 +358,7 @@ fn help_shows_the_commands_and_leaves_the_helpers_alone() -> Result<()> {
     let (w, _) = ready()?;
     let on = is(&w, |w| w.session.orchestrate)?;
     enters(&w, "/help")?;
-    assert_eq!(is(&w, |w| (w.centre, w.settings_page, w.session.orchestrate))?, (Centre::Settings, Page::Commands, on));
+    assert_eq!(is(&w, |w| (w.centre, w.settings_page, w.session.orchestrate))?, (Centre::Settings, Page::Shortcuts, on));
     w.keys("escape")?;
     super::commands::types_a_message(&w, "after /help")
 }

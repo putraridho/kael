@@ -38,6 +38,7 @@ use crate::domain::funding::Fundings;
 use crate::domain::readiness::{Readiness, ReadinessKey};
 use crate::domain::reset_time::cooldowns::Cooldowns;
 use disk_watch::DiskWatch;
+pub use plan::CREDIT_PROVIDERS;
 pub use switching::Switched;
 
 /// What the router knows about providers right now. Availability comes from probes;

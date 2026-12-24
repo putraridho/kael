@@ -638,7 +638,7 @@ pub fn play(ws: &mut Workspace, scene: &str, cx: &mut Context<Workspace>) {
             open(ws, vec![done_turn()]);
             ws.centre = Centre::Settings;
             if scene == "whats-new" {
-                ws.settings_page = crate::settings::Page::WhatsNew;
+                ws.settings_page = crate::settings::Page::About;
             }
         }
         _ => eprintln!("Turnout demo: no scene called {scene}"),

@@ -1,15 +1,17 @@
 //! Settings, tried: its pages, the controls on them and the keys they hear.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::{point, px, Result};
 use turnout_core::application::AllowedPort;
 use turnout_core::domain::allowed::{Group, Place, What};
+use turnout_core::domain::limit::Limit;
 
 use super::palette::some;
 use super::Tried;
 use crate::settings::more::beyond;
-use crate::settings::Page;
+use crate::settings::{Drop, Page};
 use crate::theme::{TextSize, Type};
 use crate::window::{Centre, Menu, Workspace};
 
@@ -45,8 +47,9 @@ fn focused(w: &Tried, id: &'static str) -> Result<bool> {
 struct Files {
     kept: Mutex<Vec<Group>>,
     reads: Mutex<Vec<(String, Vec<String>)>>,
-    /// Why nothing can be taken back.
+    /// Why nothing can be changed.
     stuck: Option<String>,
+    limit: Option<Limit>,
 }
 
 impl AllowedPort for Files {
@@ -66,6 +69,29 @@ impl AllowedPort for Files {
         }
         Ok(())
     }
+
+    fn allow_again(&self, folder: &str, what: &What) -> std::result::Result<(), String> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        for group in kept.iter_mut().filter(|g| g.takes_back() == Some(folder)) {
+            group.what.push(what.clone());
+        }
+        Ok(())
+    }
+
+    fn add_folder(&self, folder: &str, dir: &Path) -> std::result::Result<(), String> {
+        if let Some(why) = &self.stuck {
+            return Err(why.clone());
+        }
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        for group in kept.iter_mut().filter(|g| g.takes_back() == Some(folder)) {
+            group.what.push(What::Folder(dir.display().to_string()));
+        }
+        Ok(())
+    }
+
+    fn limit(&self, _: &str) -> Option<Limit> {
+        self.limit.clone()
+    }
 }
 
 fn group(place: Place, rules: &[&str]) -> Group {
@@ -84,7 +110,7 @@ fn with_rules(stuck: Option<&str>) -> Result<(Tried, Arc<Files>)> {
     });
     let given = files.clone();
     w.look(|w, _, _| w.prefs.allowed.files = given)?;
-    at(&w, Page::Allowed)?;
+    at(&w, Page::Permissions)?;
     Ok((w, files))
 }
 
@@ -99,9 +125,9 @@ fn rules(w: &Tried) -> Result<Vec<String>> {
 fn a_rule_is_taken_back_from_the_page() -> Result<()> {
     let (w, files) = with_rules(None)?;
     assert_eq!(rules(&w)?.len(), 3);
-    assert!(focus(&w, "take-back-0-0")?, "each rule of this folder has its button");
-    assert!(focus(&w, "take-back-0-1")?);
-    assert!(!focus(&w, "take-back-1-0")?, "one for every folder has none");
+    assert!(focus(&w, "take-back-0")?, "each rule of this folder has its button");
+    assert!(focus(&w, "take-back-1")?);
+    assert!(!focus(&w, "take-back-2")?, "one for every folder has none");
     w.keys("enter")?;
     w.pass(100);
     assert_eq!(rules(&w)?, [r#"Rule("Bash(ls:*)")"#, r#"Rule("Read")"#]);
@@ -112,14 +138,52 @@ fn a_rule_is_taken_back_from_the_page() -> Result<()> {
 #[test]
 fn a_rule_that_cannot_be_taken_back_stays_and_says_why() -> Result<()> {
     let (w, _) = with_rules(Some("the disk is full"))?;
-    focus(&w, "take-back-0-0")?;
+    focus(&w, "take-back-0")?;
     w.keys("enter")?;
     w.pass(100);
     assert_eq!(rules(&w)?.len(), 3);
     assert_eq!(w.look(|w, _, _| w.prefs.allowed.failed().map(str::to_owned))?.as_deref(), Some("the disk is full"));
     at(&w, Page::About)?;
-    at(&w, Page::Allowed)?;
+    at(&w, Page::Permissions)?;
     assert!(w.look(|w, _, _| w.prefs.allowed.failed().is_none())?, "not said again on another visit");
+    Ok(())
+}
+
+#[test]
+fn a_folder_is_added_and_taken_out_for_the_folder_the_page_is_of() -> Result<()> {
+    let (w, files) = with_rules(None)?;
+    let add = |w: &Tried| w.look(|w, _, cx| w.allow_folder("/w/repo".into(), "/srv/data".into(), cx));
+    add(&w)?;
+    w.pass(100);
+    assert!(rules(&w)?.contains(&r#"Folder("/srv/data")"#.to_owned()));
+    assert!(focus(&w, "take-back-2")?);
+    w.keys("enter")?;
+    w.pass(100);
+    assert!(!rules(&w)?.contains(&r#"Folder("/srv/data")"#.to_owned()));
+    assert!(focus(&w, "take-back-2")?, "its row stays, to take that back");
+    w.keys("enter")?;
+    w.pass(100);
+    assert!(rules(&w)?.contains(&r#"Folder("/srv/data")"#.to_owned()));
+    drop(files);
+    let (w, _) = with_rules(Some("the disk is full"))?;
+    add(&w)?;
+    w.pass(100);
+    assert_eq!(w.look(|w, _, _| w.prefs.allowed.not_added().map(str::to_owned))?.as_deref(), Some("the disk is full"));
+    Ok(())
+}
+
+#[test]
+fn another_folder_is_picked_to_see_what_is_allowed_there() -> Result<()> {
+    let (w, files) = with_rules(None)?;
+    let of = || files.reads.lock().unwrap_or_else(PoisonError::into_inner).last().map(|(folder, _)| folder.clone());
+    assert!(focus(&w, "folder-of-tab")?);
+    w.keys("enter down enter")?;
+    w.pass(100);
+    let picked = of().unwrap_or_default();
+    assert_ne!(picked, "/w/repo");
+    at(&w, Page::About)?;
+    at(&w, Page::Permissions)?;
+    assert_eq!(of().as_deref(), Some("/w/repo"), "the open chat's again on another visit");
     Ok(())
 }
 
@@ -136,8 +200,8 @@ fn what_is_allowed_is_read_when_the_page_opens_and_not_with_every_frame() -> Res
     assert_eq!(folder, "/w/repo");
     let listed: Vec<String> = w.saved.rows(false).into_iter().map(|r| r.folder).filter(|f| *f != folder).collect();
     assert!(!others.is_empty() && listed.iter().all(|f| others.contains(f)), "{others:?} of {listed:?}");
-    at(&w, Page::Shared)?;
-    at(&w, Page::Allowed)?;
+    at(&w, Page::NewChats)?;
+    at(&w, Page::Permissions)?;
     assert_eq!(reads().len(), 2, "read again on the next visit");
     Ok(())
 }
@@ -150,7 +214,7 @@ fn every_key_that_is_bound_shows_under_shortcuts() -> Result<()> {
 
 #[test]
 fn the_code_size_is_picked_with_the_keyboard_alone() -> Result<()> {
-    let open = |w: &Tried| w.look(|w, _, _| w.menu == Some(Menu::CodeSize));
+    let open = |w: &Tried| w.look(|w, _, _| w.menu == Some(Menu::Setting(Drop::Code)));
     let w = Tried::with(some())?;
     at(&w, Page::Appearance)?;
     for opens in ["enter", "space", "down"] {
@@ -176,8 +240,8 @@ fn the_code_size_is_picked_with_the_keyboard_alone() -> Result<()> {
 
 #[test]
 fn the_code_size_menu_drops_inside_the_window_and_a_second_press_shuts_it() -> Result<()> {
-    let places = |w: &Tried| w.look(|w, _, _| w.prefs.code.places());
-    let open = |w: &Tried| w.look(|w, _, _| w.menu == Some(Menu::CodeSize));
+    let places = |w: &Tried| w.look(|w, _, _| w.prefs.drop.places(Drop::Code));
+    let open = |w: &Tried| w.look(|w, _, _| w.menu == Some(Menu::Setting(Drop::Code)));
     let w = Tried::with(some())?;
     at(&w, Page::Appearance)?;
     let (button, _) = places(&w)?;
@@ -210,7 +274,7 @@ fn the_code_size_menu_is_whole_in_the_lowest_window() -> Result<()> {
     for _ in 0..3 {
         assert!(focus(&w, "code-size-tab")?);
         w.keys("enter")?;
-        let (button, menu) = w.look(|w, _, _| w.prefs.code.places())?;
+        let (button, menu) = w.look(|w, _, _| w.prefs.drop.places(Drop::Code))?;
         assert!(menu.size.height > px(150.0), "{menu:?}");
         assert!(menu.top() >= px(0.0) && menu.bottom() <= px(tall), "{menu:?} by {button:?}");
         assert!(menu.left() >= px(0.0) && menu.right() <= px(wide), "{menu:?} by {button:?}");
@@ -244,13 +308,13 @@ fn each_page_opens_at_its_top_and_says_when_there_is_more() -> Result<()> {
     assert_eq!(more(&w)?, (false, true));
     w.keys("pagedown")?;
     assert_eq!(more(&w)?, (true, true));
-    at(&w, Page::Commands)?;
+    at(&w, Page::About)?;
     assert_eq!(scrolled(&w)?, px(0.0), "not where the page before was");
     w.keys("pagedown")?;
     assert!(scrolled(&w)? < px(0.0));
     w.keys("ctrl-, ctrl-,")?;
     assert_eq!(scrolled(&w)?, px(0.0), "nor where it was left");
-    at(&w, Page::About)?;
+    at(&w, Page::Models)?;
     assert_eq!(more(&w)?, (false, false));
     Ok(())
 }
