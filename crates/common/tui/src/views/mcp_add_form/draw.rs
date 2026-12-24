@@ -98,12 +98,7 @@ impl McpAddForm {
             rows.push(Row(30, lk.faint(&look::caps(label)), None));
         }
         let focused = self.field == field;
-        let hidden = match field {
-            Field::Name => self.name(),
-            Field::Values if editor.text().trim().is_empty() => String::new(),
-            Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
-            _ => text_without_keys(editor.text()),
-        };
+        let hidden = self.without_keys(field, editor.text());
         let whole = focused && (self.was.is_none() || self.open.contains(&field) || hidden == editor.text());
         let shown = if whole { editor.text().to_string() } else { hidden };
         let before = if whole { visible(&editor.text()[..editor.cursor()]) } else if focused { visible(&shown) } else { String::new() };
@@ -111,6 +106,16 @@ impl McpAddForm {
         let [line, under] = look::input_line("›", &text, placeholder, width, focused, lk);
         rows.push(Row(if focused { 0 } else { MORE }, line, focused.then_some(column)));
         rows.push(Row(if focused { 0 } else { 60 }, under, None));
+    }
+
+    /// `field`, which holds `text`, as it is shown while the cursor is elsewhere.
+    pub(super) fn without_keys(&self, field: Field, text: &str) -> String {
+        match field {
+            Field::Name => self.name(),
+            Field::Values if text.trim().is_empty() => String::new(),
+            Field::Values => self.server().map_or_else(|_| "••••".into(), |server| server.values_without_keys()),
+            _ => text_without_keys(text),
+        }
     }
 
     /// `✓ claude   ○ codex`, and why one can't be ticked.

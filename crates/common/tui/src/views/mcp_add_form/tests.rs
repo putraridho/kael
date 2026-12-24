@@ -330,7 +330,7 @@ fn editing(place: Place, has: &[(Provider, &str)]) -> McpAddForm {
     let entry = |(provider, text): &(Provider, &str)| {
         let file = if place == Place::Project { provider.project_file() } else { "none/config.toml" };
         let held = Held { provider: *provider, file: Some(std::path::Path::new("/p").join(file)), target: String::new(), remote: false, health: McpHealth::Unknown, values: Vec::new(), hidden: None };
-        (*provider, Ok(Entry { held, place, server: named_in(&format!("x {text}")).unwrap().remove(0).1, others: Vec::new(), lists: Vec::new() }))
+        (*provider, Ok(Entry { held, place, server: named_in(&format!("{}{text}", if text.starts_with('{') { "" } else { "x " })).unwrap().remove(0).1, others: Vec::new(), lists: Vec::new() }))
     };
     let takers = Takers { dir: "/p".into(), installed: vec![Provider::Claude, Provider::Codex, Provider::Grok], list: Vec::new() };
     McpAddForm::edit(takers, Was { name: "x".into(), place, entries: has.iter().map(entry).collect() }).ok().unwrap()
@@ -389,12 +389,21 @@ fn a_paste_into_the_values_stands_by_itself_and_the_last_of_a_name_counts() {
     f.paste("KEY=new\nNEW=1\n");
     let add = press(&mut f, &[KeyCode::Enter]).unwrap();
     assert_eq!(add.server.values(), [("MODE", "fast"), ("KEY", "new"), ("NEW", "1")].map(|(name, value)| (name.to_string(), value.to_string())));
-    for (there, pasted, holds) in [("KEY= npx srv", "new", "KEY=new"), ("KEY= npx srv", "B=1", "KEY= B=1"), ("KEY=YWJj== npx srv", "B=1", "KEY=YWJj== B=1")] {
+    for (there, pasted, holds) in [("KEY= npx srv", "new", "KEY=new"), ("KEY= npx srv", "B=1", "KEY= B=1"), ("KEY= npx srv", "npm_x=1", "KEY= npm_x=1"), ("KEY=YWJj== npx srv", "B=1", "KEY=YWJj== B=1")] {
         let mut f = editing(Place::Everywhere, &[(Provider::Claude, there)]);
         press(&mut f, &[KeyCode::Tab]);
         f.paste(pasted);
         assert_eq!(f.values.text(), holds);
     }
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, "KEY=abc npx srv --api-key abc")]);
+    f.paste("--deep");
+    press(&mut f, &[KeyCode::Tab, KeyCode::Home]);
+    f.paste("B=1");
+    assert_eq!((f.target.text(), f.values.text()), ("npx srv --api-key abc --deep", "KEY=abc B=1"), "what is hidden is added to at its end");
+    let mut f = editing(Place::Everywhere, &[(Provider::Claude, r#"{"mine": {"url": "https://x.example/mcp", "headers": {"Authorization": "Basic dXNlcjpwYXNzd29yZDE="}}}"#)]);
+    press(&mut f, &[KeyCode::Tab]);
+    f.paste("X-Team: blue");
+    assert!(f.values.text().ends_with("dXNlcjpwYXNzd29yZDE= X-Team: blue"), "{}", f.values.text());
     let mut f = editing(Place::Everywhere, &[(Provider::Claude, "npx srv")]);
     press(&mut f, &[KeyCode::Home]);
     let drawn = f.draw(77, 40, &Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK));

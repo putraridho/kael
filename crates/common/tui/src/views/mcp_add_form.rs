@@ -482,11 +482,17 @@ impl McpAddForm {
         }
         let text = &if self.field == Field::Values && text.trim().contains('\n') { settings_of(text) } else { text.to_string() };
         let mut one_line = text.replace("\\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
-        let after_a_hidden_one = self.was.is_some() && self.field == Field::Values && !self.open.contains(&self.field);
+        let untouched = self.was.is_some() && !self.open.contains(&self.field);
+        let text_there = self.editor().map(|editor| editor.text().to_string()).unwrap_or_default();
+        let hidden = untouched && self.without_keys(self.field, &text_there) != text_there;
+        let of_a_name = !self.is_url() && ends_without_its_value(&text_there) && !is_a_setting(&one_line);
+        let apart = if self.field == Field::Values { untouched && !of_a_name } else { hidden };
         self.open.push(self.field);
         if let Some(editor) = self.editor() {
-            let after_a_hidden_one = after_a_hidden_one && (is_a_setting(&one_line) || !ends_without_its_value(editor.before_cursor()));
-            if (text.starts_with(char::is_whitespace) || after_a_hidden_one) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
+            if hidden {
+                editor.set(&text_there);
+            }
+            if (text.starts_with(char::is_whitespace) || apart) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
                 one_line.insert(0, ' ');
             }
             editor.insert_str(&one_line);
@@ -503,7 +509,7 @@ fn ends_without_its_value(text: &str) -> bool {
 
 /// Whether `text` starts with `NAME=value`, and is no key that ends in `=`.
 fn is_a_setting(text: &str) -> bool {
-    text.split_once('=').is_some_and(|(name, value)| !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && !value.trim_start_matches('=').is_empty())
+    text.split_once('=').is_some_and(|(name, value)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !value.trim_start_matches('=').is_empty())
 }
 
 /// The values as a file can hold them: of a name that is there twice, the last one counts.

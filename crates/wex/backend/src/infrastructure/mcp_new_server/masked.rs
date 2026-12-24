@@ -6,6 +6,9 @@ use super::secrets::{has_a_token, holds_a_key, is_a_reference, is_a_secrets_flag
 /// What stands for a key on the screen.
 pub(super) const HIDDEN: &str = "••••";
 
+/// What stands before the key in an `Authorization` header.
+const SCHEMES: [&str; 4] = ["basic", "bearer", "digest", "token"];
+
 /// What the words before say of the next one.
 enum Next {
     Plain,
@@ -33,7 +36,7 @@ pub fn without_keys(words: &[&str]) -> String {
             next = match next {
                 Next::Quoted(quote) if !word.ends_with(quote) => Next::Quoted(quote),
                 Next::Quoted(_) => Next::Plain,
-                _ if ["basic", "bearer", "digest", "token"].contains(&bare(word).to_ascii_lowercase().as_str()) => Next::Secret,
+                _ if SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) => Next::Secret,
                 _ if says_a_secret_follows(word) => Next::Secret,
                 _ => opened(word).map_or(Next::Plain, Next::Quoted),
             };
@@ -80,6 +83,12 @@ fn says_a_secret_follows(word: &str) -> bool {
     let word = bare(word);
     let name = word.strip_suffix(':').map(|name| bare(name.rsplit(['{', ',']).next().unwrap_or(name)));
     is_a_secrets_flag(word) || word.eq_ignore_ascii_case("bearer") || name.is_some_and(names_a_secret)
+}
+
+/// Whether the word after `word` may be a key because of it. When in doubt it may.
+pub(super) fn may_say_a_secret_follows(word: &str) -> bool {
+    let flag = word.starts_with('-') && !word.contains('=') && !holds_a_key(word);
+    flag || word.ends_with([':', '=']) || word.contains(['"', '\'']) || SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) || says_a_secret_follows(word)
 }
 
 fn without_key(word: &str) -> String {
