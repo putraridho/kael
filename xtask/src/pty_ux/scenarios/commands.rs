@@ -316,7 +316,7 @@ fn a_projects_rules_for_codex_wait_for_a_yes(w: &World) -> R {
         fail!("the turn says that the rules changed:\n{}", p.screen_tail());
     }
     p.send("/hooks trust\r")?;
-    p.expect("Nothing is trusted yet", 10, "a change is shown, not approved unseen")?;
+    p.expect("Nothing new is trusted yet", 10, "a change is shown, not approved unseen")?;
     wait_prompt(&mut p, 5, "the prompt")?;
     p.send("/hooks trust\r")?;
     p.expect("CODEX RULES APPROVED", 10, "the yes to what was shown")?;

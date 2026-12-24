@@ -265,12 +265,12 @@ async fn rules_for_codex_get_no_yes_unseen_and_each_change_is_news() {
     r.out.clear();
     run(&mut r, "/hooks trust").await;
     let text = r.out.text();
-    assert!(text.contains("'two'") && text.contains("Nothing is trusted yet") && !text.contains("saved trust"), "{text}");
+    assert!(text.contains("'two'") && text.contains("Nothing new is trusted yet") && !text.contains("saved trust"), "{text}");
     write("b.rules", "three");
     assert!(news(&mut r)[0].contains("a.rules and 1 more"), "one more file");
     r.out.clear();
     run(&mut r, "/hooks trust").await;
-    assert!(r.out.text().contains("'three'") && r.out.text().contains("Nothing is trusted yet"), "{}", r.out.text());
+    assert!(r.out.text().contains("'three'") && r.out.text().contains("Nothing new is trusted yet"), "{}", r.out.text());
 }
 
 #[tokio::test]

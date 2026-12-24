@@ -349,13 +349,13 @@ impl Repl {
         let found = mcp_project_servers::read(self.engine.dir(), &[]);
         if found.waiting_rules().any(|r| !self.project_servers.shown.contains(&r.version())) {
             self.show_hooks(places);
-            self.console.out(&lk.faint("Nothing is trusted yet: this is what you would say yes to. If you trust it, enter the same line again: /hooks trust"));
+            self.console.out(&lk.faint("Nothing new is trusted yet: this is what you would say yes to. If you trust it, enter the same line again: /hooks trust"));
             return;
         }
         let new_rules = found.waiting_rules().next().is_some();
         if new_rules {
             if let Err(e) = mcp_project_servers::approve_rules(user, &found.codex_rules) {
-                self.console.out(&failed(&format!("nothing is trusted: {e}"), &lk));
+                self.console.out(&failed(&format!("nothing new is trusted: {e}"), &lk));
                 return;
             }
             self.project_servers_settled();
