@@ -8,7 +8,7 @@ fn ctx() -> CompleteCtx {
         models: vec!["codex:gpt-6.1-sol".into()],
         changed_files: vec!["src/a.rs".into()],
         skills: Vec::new(),
-        mcp_servers: Vec::new(),
+        mcp_servers: Vec::new(), mcp_logins: Vec::new(),
         panels: Vec::new(),
     }
 }

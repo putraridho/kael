@@ -13,8 +13,10 @@ pub struct CompleteCtx {
     pub changed_files: Vec<String>,
     /// The skills `/skill` may name.
     pub skills: Vec<SkillChoice>,
-    /// Configured MCP server names, for `/mcp login <server>`.
+    /// The MCP servers that `/mcp remove` can take out.
     pub mcp_servers: Vec<String>,
+    /// Those that can be signed in to.
+    pub mcp_logins: Vec<String>,
     /// The person's panels, for `/panel <name>`.
     pub panels: Vec<String>,
 }
@@ -107,12 +109,13 @@ pub fn complete(line: &str, ctx: &CompleteCtx) -> Vec<Candidate> {
     let (arg_index, prefix) = if typing_next { (words.len() - 1, "") } else { (words.len() - 2, words[words.len() - 1]) };
     let choices = match (arg_index, words[0], words.get(1).copied()) {
         (0, command, _) => arg_choices(command, ctx),
-        (1, "/mcp", Some("login" | "auth" | "remove" | "rm")) => ctx.mcp_servers.clone(),
+        (1, "/mcp", Some("login" | "auth")) => ctx.mcp_logins.clone(),
+        (1, "/mcp", Some("remove" | "rm")) => ctx.mcp_servers.clone(),
         _ => return Vec::new(),
     };
     choices
         .into_iter()
-        .filter(|w| starts_with_ci(w, prefix))
+        .filter(|w| starts_with_ci(w, prefix) || starts_with_ci(w.trim_start_matches(['"', '\'']), prefix))
         .map(|w| Candidate { display: w.clone(), replacement: w })
         .collect()
 }
@@ -152,7 +155,8 @@ mod tests {
             models: vec!["claude:claude-sonnet-5-5".into(), "codex:gpt-6.1-sol".into(), "codex:gpt-6-luna".into()],
             changed_files: vec!["src/a.rs".into(), "src/b.rs".into(), "README.md".into(), "has space.txt".into()],
             skills: vec![SkillChoice { name: "db".into(), ..Default::default() }],
-            mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
+            mcp_servers: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into(), "files".into()],
+            mcp_logins: vec!["lunagraph".into(), "lunagraph-remote".into(), "posthog".into()],
             panels: vec!["team".into(), "plans-only".into()],
         }
     }

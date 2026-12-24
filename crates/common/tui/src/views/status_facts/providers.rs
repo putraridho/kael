@@ -1,6 +1,8 @@
 //! Owns the provider facts of `/providers`, `/status`, the banner rows and Tab completion, read
 //! from the runtime and the engine. Must not print or read the clock (`now_ms` is passed in).
 
+use kael_backend::infrastructure::mcp_list::{self, Listed};
+use kael_backend::infrastructure::mcp_project_servers;
 use kael_backend::ProviderId;
 use kael_catalog::domain::model_table as catalog;
 use kael_providers::application::provider_registry::{BlockReason, Runtime};
@@ -102,12 +104,15 @@ pub fn complete_ctx(engine: &Engine, now_ms: u64) -> CompleteCtx {
             ready_providers.push(p.to_string());
         }
     }
+    let servers = mcp_servers(engine);
+    let names = |wanted: &dyn Fn(&Listed) -> bool| mcp_names(&servers, wanted);
     CompleteCtx {
         ready_providers,
         models: usable.iter().map(|(p, m)| format!("{p}:{m}")).collect(),
         changed_files: engine.last_changes().map(|c| c.files.iter().map(|f| f.path.clone()).collect()).unwrap_or_default(),
         skills: skill_choices(engine.dir()),
-        mcp_servers: mcp_server_names(engine),
+        mcp_servers: names(&|listed| !listed.removable(engine.dir()).is_empty() && listed.place.is_a_file()),
+        mcp_logins: names(&|listed| !listed.logins().is_empty()),
         panels: panel_names(),
     }
 }
@@ -119,11 +124,22 @@ fn panel_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every configured MCP server once, for `/mcp login` completion.
-fn mcp_server_names(engine: &Engine) -> Vec<String> {
+/// Every configured MCP server.
+fn mcp_servers(engine: &Engine) -> Vec<Listed> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let rows = kael_backend::infrastructure::mcp_discovery::discover(engine.dir(), home.as_deref(), engine.orchestrate());
-    kael_backend::infrastructure::mcp_server::group(&rows).into_iter().map(|s| s.name).collect()
+    mcp_list::read(engine.dir(), home.as_deref(), &mcp_project_servers::read(engine.dir(), &[]), engine.orchestrate()).servers
+}
+
+/// The names of those of `servers` that are `wanted`, each once and in quotes when it needs them.
+pub(super) fn mcp_names(servers: &[Listed], wanted: &dyn Fn(&Listed) -> bool) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for listed in servers.iter().filter(|listed| wanted(listed)) {
+        let name = crate::command::as_typed(&listed.name);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The skills of this project and the user, for `/skill` completion.

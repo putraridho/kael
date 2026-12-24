@@ -1,0 +1,165 @@
+//! Every MCP server that a provider has, as `/mcp` lists it: one [`Listed`] for each name in one
+//! place, with every provider that holds it there, the file it is written in and how that
+//! provider sees it. Must not start a server; [`super::mcp_health_check::check_listed`] asks the
+//! providers.
+
+use std::path::{Path, PathBuf};
+
+use super::mcp_discovery::McpScope;
+use super::mcp_project_servers::real_dir;
+use super::mcp_server::McpHealth;
+
+mod read;
+#[cfg(test)]
+mod tests;
+
+pub use read::{read, Read};
+
+/// A provider that takes MCP servers, in the order they are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Provider {
+    Claude,
+    Codex,
+    Antigravity,
+    Grok,
+}
+
+impl Provider {
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Grok];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
+        }
+    }
+
+    /// The variable that names its command, and the command without it.
+    pub fn command(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Claude => ("CLAUDE_BIN", "claude"),
+            Self::Codex => ("CODEX_BIN", "codex"),
+            Self::Antigravity => ("AGY_BIN", "agy"),
+            Self::Grok => ("GROK_BIN", "grok"),
+        }
+    }
+}
+
+/// Where a server works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    /// In every project of the person.
+    Everywhere,
+    /// Only in this one.
+    Project,
+    /// Brought by something else, which is where it is turned off.
+    Plugin,
+    ClaudeAi,
+    Kael,
+}
+
+impl Place {
+    /// Whether it is written in a settings file that the person or the project keeps.
+    pub fn is_a_file(self) -> bool {
+        matches!(self, Self::Everywhere | Self::Project)
+    }
+}
+
+/// A provider's entry for a server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub provider: Provider,
+    /// The file it is written in; `None` for one that no file of the person's holds.
+    pub file: Option<PathBuf>,
+    /// Its command or address, with what looks like a key hidden.
+    pub target: String,
+    /// It is reached over the network, where a sign-in may be needed.
+    pub remote: bool,
+    pub health: McpHealth,
+    /// Why the provider goes without it, though it is there.
+    pub hidden: Option<&'static str>,
+}
+
+/// A server in one place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub place: Place,
+    /// In the order of [`Provider::ALL`], one for each provider.
+    pub held: Vec<Held>,
+}
+
+impl Listed {
+    pub fn by(&self, provider: Provider) -> Option<&Held> {
+        self.held.iter().find(|held| held.provider == provider)
+    }
+
+    /// What most needs the person of what its providers say; off only where it is off in all.
+    pub fn health(&self) -> &McpHealth {
+        self.held.iter().filter(|held| held.hidden.is_none()).map(|held| &held.health).max_by_key(|h| (**h != McpHealth::Disabled, h.urgency())).unwrap_or(&McpHealth::Unknown)
+    }
+
+    /// The command or address of the first provider that has it.
+    pub fn target(&self) -> &str {
+        self.held.first().map_or("", |held| &held.target)
+    }
+
+    /// The providers that can sign in to it.
+    pub fn logins(&self) -> Vec<Provider> {
+        let can = |held: &&Held| held.remote && held.hidden.is_none() && matches!(held.provider, Provider::Claude | Provider::Codex) && held.health != McpHealth::NeedsApproval;
+        if self.place == Place::ClaudeAi { Vec::new() } else { self.held.iter().filter(can).map(|held| held.provider).collect() }
+    }
+
+    /// Where `/mcp remove` can take it out, for the project in `dir`: not a file of a folder
+    /// above, nor one that Kael does not change yet.
+    pub fn removable(&self, dir: &Path) -> Vec<McpScope> {
+        let from = |held: &Held| match (held.provider, held.file.as_deref()) {
+            (Provider::Claude, Some(file)) if file.ends_with(".mcp.json") => (file.parent() == Some(dir) || file.parent() == Some(&real_dir(dir))).then_some(McpScope::Project),
+            (Provider::Claude, _) => Some(McpScope::Claude),
+            (Provider::Codex, _) if self.place == Place::Everywhere => Some(McpScope::Codex),
+            _ => None,
+        };
+        if self.place == Place::Kael { vec![McpScope::Orchestrate] } else { self.held.iter().filter_map(from).collect() }
+    }
+}
+
+/// What a provider said when it was asked about its servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Of { provider: Provider, name: String, place: Place, health: McpHealth },
+    /// It could not say, or not of all of them.
+    None { provider: Provider, why: String },
+    /// It answered, and has no server of this name any more.
+    Gone { provider: Provider, name: String, place: Place },
+}
+
+const GONE: &str = "Claude doesn't list it any more. It was probably removed on claude.ai";
+
+/// Put `answer` where it was awaited. A server that waits for a yes or is off was not asked about.
+pub fn take_in(list: &mut [Listed], answer: &Answer) {
+    let (from, health, only) = match answer {
+        Answer::Of { provider, name, place, health } => (*provider, health.clone(), Some((name, *place))),
+        Answer::Gone { provider, name, place } => (*provider, McpHealth::Unknown, Some((name, *place))),
+        Answer::None { provider, .. } => (*provider, McpHealth::Unknown, None),
+    };
+    let about = |listed: &&mut Listed| only.is_none_or(|(name, place)| listed.name == *name && listed.place == place);
+    let held = list.iter_mut().filter(about).flat_map(|listed| &mut listed.held);
+    for held in held.filter(|held| held.provider == from && held.health == McpHealth::Checking) {
+        held.health = health.clone();
+        if matches!(answer, Answer::Gone { .. }) {
+            held.hidden = held.hidden.or(Some(GONE));
+        }
+    }
+}
+
+/// `file` as the person would write it: from `dir`, or from their home folder.
+pub fn shown_file(file: &Path, dir: &Path, home: Option<&Path>) -> String {
+    let inside = |folder: &Path| file.strip_prefix(folder).or_else(|_| file.strip_prefix(real_dir(folder))).map(Path::to_path_buf).ok();
+    match (inside(dir), home.and_then(inside)) {
+        (Some(inside), _) => inside.display().to_string(),
+        (_, Some(inside)) => Path::new("~").join(inside).display().to_string(),
+        _ => file.display().to_string(),
+    }
+}

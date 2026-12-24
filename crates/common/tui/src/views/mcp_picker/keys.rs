@@ -1,22 +1,39 @@
 use super::Key;
 
-/// The keys in one read from the terminal: an escape sequence arrives whole, typed or
-/// pasted text arrives as many characters.
+/// The keys in one read from the terminal. A held key can arrive several times in one, and
+/// pasted text as many characters; an Esc alone ends it.
 pub(super) fn decode(bytes: &[u8]) -> Vec<Key> {
-    match bytes {
-        [] => vec![],
-        [0x1b] => vec![Key::Cancel],
-        [0x1b, b'[' | b'O', b'A'] => vec![Key::Up],
-        [0x1b, b'[' | b'O', b'B'] => vec![Key::Down],
-        [0x1b, b'[' | b'O', b'C'] => vec![Key::Right],
-        [0x1b, b'[' | b'O', b'D'] => vec![Key::Left],
-        [0x1b, b'[', b'5', b'~'] => vec![Key::PageUp],
-        [0x1b, b'[', b'6', b'~'] => vec![Key::PageDown],
-        [0x1b, ..] => vec![],
-        _ => String::from_utf8_lossy(bytes)
-            .chars()
-            .filter_map(key_for_char)
-            .collect(),
+    let (mut keys, mut rest) = (Vec::new(), bytes);
+    while !rest.is_empty() {
+        let (key, used) = match rest {
+            [0x1b] => (Some(Key::Cancel), 1),
+            [0x1b, b'[' | b'O', after @ ..] => {
+                let end = after.iter().position(|b| (0x40..=0x7e).contains(b)).unwrap_or(after.len());
+                (sequence(&after[..after.len().min(end + 1)]), 2 + after.len().min(end + 1))
+            }
+            [0x1b, 0x1b, ..] => (Some(Key::Cancel), 1),
+            [0x1b, ..] => (None, 2),
+            _ => {
+                let end = rest.iter().position(|b| *b == 0x1b).unwrap_or(rest.len());
+                keys.extend(String::from_utf8_lossy(&rest[..end]).chars().filter_map(key_for_char));
+                (None, end)
+            }
+        };
+        keys.extend(key);
+        rest = &rest[used..];
+    }
+    keys
+}
+
+fn sequence(after: &[u8]) -> Option<Key> {
+    match after {
+        b"A" => Some(Key::Up),
+        b"B" => Some(Key::Down),
+        b"C" => Some(Key::Right),
+        b"D" => Some(Key::Left),
+        b"5~" => Some(Key::PageUp),
+        b"6~" => Some(Key::PageDown),
+        _ => None,
     }
 }
 

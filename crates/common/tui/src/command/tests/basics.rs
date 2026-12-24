@@ -31,8 +31,13 @@ fn simple_commands() {
         assert_eq!(parse(typed), Command::Mcp(McpCmd::Approve(Some("my db".into()))), "{typed}");
     }
     assert_eq!(parse("/mcp list"), Command::Mcp(McpCmd::List));
-    assert_eq!(parse("/mcp login my-server"), Command::Mcp(McpCmd::Login("my-server".into())));
-    assert_eq!(parse("/mcp auth my-server"), Command::Mcp(McpCmd::Login("my-server".into())));
+    assert_eq!(parse("/mcp login my-server"), Command::Mcp(McpCmd::Login { server: "my-server".into(), provider: None }));
+    assert_eq!(parse("/mcp login my-server codex"), Command::Mcp(McpCmd::Login { server: "my-server".into(), provider: Some("codex".into()) }));
+    assert_eq!(parse("/mcp login \"my server\" codex"), Command::Mcp(McpCmd::Login { server: "my server".into(), provider: Some("codex".into()) }));
+    assert_eq!(parse("/mcp remove 'my server'"), Command::Mcp(McpCmd::Remove { server: "my server".into(), place: None }));
+    assert_eq!((as_typed("db"), as_typed("my server"), as_typed("my \"s\" x")), ("db".into(), "\"my server\"".into(), "'my \"s\" x'".into()));
+    assert!(matches!(parse("/mcp login my-server grok"), Command::Invalid(_)));
+    assert_eq!(parse("/mcp auth my-server"), Command::Mcp(McpCmd::Login { server: "my-server".into(), provider: None }));
     assert_eq!(parse("/mcp login"), Command::Mcp(McpCmd::Browse));
     assert!(matches!(parse("/mcp login a b"), Command::Invalid(_)));
     assert!(matches!(parse("/mcp nope"), Command::Invalid(_)));
