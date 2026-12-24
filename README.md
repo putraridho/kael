@@ -14,7 +14,13 @@ One terminal in front of the coding CLIs you already pay for (Claude Code, Codex
 
 ## Install
 
-Requires at least one signed-in provider CLI (Claude Code, Codex, Antigravity/Gemini, Grok, or DeepSeek). No Rust toolchain required.
+Requires at least one signed-in provider CLI (Claude Code, Codex, Antigravity/Gemini, Grok, or DeepSeek). No Rust toolchain required:
+
+- **Claude Code**: [install guide](https://code.claude.com/docs/en/quickstart) (requires a paid Claude plan or API key)
+- **Codex**: `npm i -g @openai/codex` ([install guide](https://developers.openai.com/codex/cli))
+- **Antigravity (Gemini)**: `curl -fsSL https://antigravity.google/cli/install.sh | bash` ([Antigravity](https://antigravity.google))
+- **Grok**: `grok` CLI ([xAI docs](https://docs.x.ai/docs/overview)) or `XAI_API_KEY` (requires SuperGrok, X Premium+, or pay-per-token API key)
+- **DeepSeek**: `npm i -g @deepseek-ai/dsh` ([DeepSeek](https://platform.deepseek.com), pay-per-token `DEEPSEEK_API_KEY`)
 
 **Linux / macOS:**
 
@@ -45,7 +51,7 @@ kael
 
 You don't need to be a developer. Kael works in any folder, including one of notes, documents or data.
 
-1. **Get one AI account signed in.** Install one of the provider apps and sign in. Claude Code needs a paid Claude plan; Codex and Grok also work on their free plans. `kael doctor` shows what is missing and the exact step to fix it.
+1. **Get one AI account signed in.** Install one of the provider apps above and sign in. Claude Code needs a paid Claude plan; Codex works with a ChatGPT account (including free); Grok needs SuperGrok, X Premium+, or an xAI API key; DeepSeek uses a pay-per-token API key. `kael doctor` shows what is missing and the exact step to fix it.
 2. **Open a terminal in your folder** and type `kael`.
 3. **Ask in plain words**, for example "summarize the files in this folder" or "rename these files by date".
 

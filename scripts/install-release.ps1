@@ -13,7 +13,7 @@
 # %USERPROFILE%\.local\bin, no administrator needed), and `kael update` (or /update inside
 # kael) keeps it current.
 #
-# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway and kael-claude.
+# The programs are kael, kael-ask, kael-delegate-mcp, kael-chat, kael-gateway, kael-claude and kael-grep.
 # The zip also carries each under its older jev-* name, as a copy, so those keep working. A
 # release from before the rename (1.58 and earlier) has only the jev-* programs and the
 # jev-orchestrate mod: those are installed as that release expects, and `jev-code` runs it.
@@ -31,8 +31,8 @@ $dataRoot = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $env
 $mods = Join-Path $dataRoot 'kael\mods'
 $oldMods = Join-Path $dataRoot 'jev-router\mods'
 # kael.exe last, so it is replaced last; then the older names, which only some releases carry.
-$programFiles = 'kael-ask.exe', 'kael-delegate-mcp.exe', 'kael-chat.exe', 'kael-gateway.exe', 'kael-claude.ps1', 'kael-claude.cmd', 'kael.exe'
-$oldFiles = 'jev-ask.exe', 'jev-delegate-mcp.exe', 'jev-chat.exe', 'jev-gateway.exe', 'jev-claude.ps1', 'jev-claude.cmd', 'jev-code.exe'
+$programFiles = 'kael-ask.exe', 'kael-delegate-mcp.exe', 'kael-chat.exe', 'kael-gateway.exe', 'kael-claude.ps1', 'kael-claude.cmd', 'kael-grep.exe', 'kael.exe'
+$oldFiles = 'jev-ask.exe', 'jev-delegate-mcp.exe', 'jev-chat.exe', 'jev-gateway.exe', 'jev-claude.ps1', 'jev-claude.cmd', 'jev-grep.exe', 'jev-code.exe'
 $portableFiles = $programFiles + $oldFiles
 
 # The Kael MSI entries Windows lists for this machine and user, and the jev-code ones from
@@ -146,7 +146,9 @@ try {
     # not replace is moved aside, so `kael` does not run something newer than this release.
     $beforeRename = -not (Test-Path (Join-Path $work "$name\kael.exe") -PathType Leaf)
     $installing = @()
-    if (-not $beforeRename) { $installing = $programFiles }
+    if (-not $beforeRename) {
+        $installing = @($programFiles | Where-Object { Test-Path (Join-Path $work "$name\$_") -PathType Leaf })
+    }
     $carried = @($oldFiles | Where-Object { Test-Path (Join-Path $work "$name\$_") -PathType Leaf })
     if ($beforeRename) {
         foreach ($f in $programFiles) {

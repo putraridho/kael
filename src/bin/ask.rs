@@ -28,10 +28,17 @@ fn usage_error(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
+        .block_on(async_main())
+}
+
+async fn async_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [provider, model, dir] = args.as_slice() else { return usage_error("expected 3 arguments") };
     let id: ProviderId = match provider.parse() {

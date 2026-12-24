@@ -33,8 +33,7 @@ access: for work in a project, use Kael.";
 const SYSTEM: &str =
     "You are a concise engineering assistant. Keep continuity across the conversation.";
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     kael::shared::infrastructure::platform::ensure_home();
     kael::shared::infrastructure::env_file::apply_kael_names();
     if let Some(flag) = std::env::args().nth(1) {
@@ -50,6 +49,10 @@ async fn main() -> Result<()> {
             other => anyhow::bail!("unknown argument {other} (try --help)"),
         }
     }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     let threshold: f64 = std::env::var("CHEAP_THRESHOLD")
         .ok()
         .and_then(|s| s.parse().ok())

@@ -5,7 +5,7 @@
 //! Production code excludes the `#[cfg(test)]` module and items, found by brace matching on
 //! code whose comments and strings were lexed away. Report mode (the default) exits 0.
 //! `--fail` exits 1 on any offender; `--max-offenders N` exits 1 above N (the ratchet).
-//! `--root` may be a glob such as `crates/*/src`.
+//! `--root` may be a glob such as `crates/*/*/src`.
 
 mod lex;
 mod walk;

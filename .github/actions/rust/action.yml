@@ -10,7 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@master
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       with:
         toolchain: 1.95.0
         components: clippy
@@ -19,14 +19,14 @@ runs:
     # fat-LTO smoke). A pull request reads its base branch's caches but never another pull
     # request's, so saving there only crowded the repository's 10 GB out of the caches every pull
     # request does read.
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         key: ${{ inputs.key }}
         workspaces: ${{ inputs.workspaces }}
         save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
     # mold links several times faster than the default linker.
-    - uses: rui314/setup-mold@v1
+    - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
     # scripts/check.sh runs the tests with nextest when it is installed: every test binary at once.
-    - uses: taiki-e/install-action@v2
+    - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
       with:
         tool: nextest

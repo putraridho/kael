@@ -18,7 +18,7 @@ runs:
         sum=$(printf '%s' "$PACKAGES" | tr -s ' ' '\n' | sort | sha256sum | cut -c1-16)
         echo "key=apt-debs-v2-${ImageOS:-ubuntu}-${ImageVersion:-0}-${RUNNER_ARCH}-$sum" >> "$GITHUB_OUTPUT"
     - id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ~/apt-debs
         key: ${{ steps.key.outputs.key }}

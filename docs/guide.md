@@ -5,8 +5,6 @@ Kael is a Rust LLM router and terminal coding agent with two main products:
 - **`kael`** — a terminal coding agent that routes each turn across the provider CLIs you already use (Claude Code, Codex, Gemini/Antigravity, Grok, and DeepSeek), fails over on limits or errors, and coordinates parallel workers.
 - **`kael-claude`** — a local Anthropic-format gateway (`kael-gateway`) in front of stock Claude Code that routes turns across Haiku, Sonnet, and Opus and attaches cross-provider delegation.
 
-Its three parts are **Quas** (the router), **Wex** (the provider CLI workers), and **Exort** (the `kael-claude`, `kael-delegate-mcp`, and `kael-acp` bridges).
-
 For complete reference tables instead of conceptual explanations, see:
 
 - **All slash commands:** [features.md](features.md)
@@ -117,7 +115,7 @@ cd your-project && kael-claude
 ## How routing works
 
 1. **One canonical transcript:** Models have no cross-provider memory—`Transcript` does. When a turn switches providers, Kael prepends a compact catch-up (prompts, summarized replies, touched files, commands, `git status`) and writes overflow to `.kael/handoff/<provider>.md` unless blocked by privacy rules.
-2. **Task judgment & evidence ranking:** Jev classifies task type, difficulty, and `security_review` (offline n-gram and structural rules judge locally when no `JEV_API_KEY` is set, and `KAEL_CASCADE=on` skips Jev on trivial follow-ups). Short prompts pointing at an image (`"fix this"`, ≤12 words) send a scaled JPEG (≤1568px) to Jev unless `privacy.rules` is configured. Kael orders eligible models per task from measured benchmark evidence (`crates/catalog/src/domain/evidence/`)—preferring independent evaluators over vendor figures and cheapest-per-task on statistical ties—and pairs each task with an `/effort auto` level (low for simple edits/docs, medium for features/frontend, high for debugging/review/security).
+2. **Task judgment & evidence ranking:** Jev classifies task type, difficulty, and `security_review` (offline n-gram and structural rules judge locally when no `JEV_API_KEY` is set, and `KAEL_CASCADE=on` skips Jev on trivial follow-ups). Short prompts pointing at an image (`"fix this"`, ≤12 words) send a scaled JPEG (≤1568px) to Jev unless `privacy.rules` is configured. Kael orders eligible models per task from measured benchmark evidence—preferring independent evaluators over vendor figures and cheapest-per-task on statistical ties—and pairs each task with an `/effort auto` level (low for simple edits/docs, medium for features/frontend, high for debugging/review/security).
 3. **Hard security rule:** Security-sensitive requests (strong keywords, high `security_review`, or auth/session edits) escalate to Top tier and never route to DeepSeek or Grok.
 4. **Prompt-level steering & precedence:** Naming or excluding a provider or model in English or Indonesian (`"use codex"`, `"avoid opus"`, `"from now on use claude"`, `"pakai codex"`, `"back to auto"`) steers routing unless `KAEL_PROMPT_ROUTE=off`. Precedence, strongest first: **this-message ask > session ask > `/model` pin > automatic routing**.
 5. **Context, cache & quota steering:** Per-backend context windows and cache hit ratios (`cache-facts.tsv`) filter and inform picks without overriding quality floors or pins. When ≥100k warm cached tokens exist, non-security upgrades wait one turn on the current model at high effort (`KAEL_UPGRADE_WAITS`). Under-utilized subscription windows (<50% used) receive a boost near reset.
