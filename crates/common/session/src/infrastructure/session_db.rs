@@ -310,7 +310,8 @@ fn search_text(saved: &SavedSession) -> String {
     let mut text = String::with_capacity(size + 256);
     text.push_str(&saved.sessions.title().unwrap_or_default());
     for turn in log {
-        for line in [&turn.prompt, &turn.reply].into_iter().chain(&turn.tools) {
+        let reply = turn.written().unwrap_or(&turn.reply);
+        for line in [turn.prompt.as_str(), reply].into_iter().chain(turn.tools.iter().map(String::as_str)) {
             text.push('\n');
             text.push_str(line);
         }

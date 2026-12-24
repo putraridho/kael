@@ -44,6 +44,7 @@ async fn another_model_takes_the_running_answer_over_at_once() {
     assert_eq!((report.status, report.provider), (TurnStatus::Answered, Some(other)));
     let started = r.started();
     assert_eq!(started.len(), 2, "{started:?}");
+    assert_eq!(r.engine.sessions.turns(), 2, "what was written before, and the answer");
     let told = &started[1].prompt;
     assert!(told.contains("half an answer") && told.contains("a.txt"), "it knows what was done: {told}");
     assert!(told.contains("you go on from there") && asked(told).ends_with("add a retry"), "{told}");
@@ -55,6 +56,34 @@ async fn another_model_takes_the_running_answer_over_at_once() {
     let next = r.turn("and a test", want(TaskType::Feature)).await;
     assert_eq!(next.provider, Some(other));
     assert!(!r.started()[2].prompt.contains("[continue]"));
+}
+
+#[tokio::test]
+async fn a_stop_before_the_answer_goes_on_under_the_new_setting_is_a_stop() {
+    let repo = Repo::new("moved-stopped", true);
+    let mut r = ready_in(&repo.0, &[Claude, Codex]);
+    let first = first_choice(TaskType::Feature, &[Claude, Codex]);
+    r.script(first, "trap '' TERM INT; printf 'TOOL:Read a.txt\\nTEXT:half an answer\\n'; while :; do sleep 0.1; done");
+    let mut beside = r.engine.beside();
+    let (to, news) = tokio::sync::watch::channel(beside.settings());
+    r.engine.follow_settings(Some(news));
+    beside.set_pin(Pin::Provider(if first == Claude { Codex } else { Claude }));
+    r.ui.set_on_tool = Some((to, beside.settings()));
+    let (cancel, later) = (Cancel::new(), Cancel::new());
+    let (stop, set) = (cancel.clone(), later.clone());
+    r.ui.cancel_on_tool = Some(later);
+    tokio::spawn(async move {
+        set.cancelled().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stop.cancel();
+    });
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    let report = r.engine.run_judged_cancellable("add a retry", judged, &mut r.ui, &cancel).await;
+    assert_eq!((report.status, r.started().len()), (TurnStatus::Cancelled, 1));
+    let log = r.engine.sessions.log();
+    assert_eq!(log.iter().map(|t| t.written()).collect::<Vec<_>>(), [Some("half an answer"), Some("")]);
+    assert!(log[0].moved().is_some() && log[1].stopped().is_some());
+    assert_eq!(log[0].shown.asked_ms, log[1].shown.asked_ms, "two parts of one turn");
 }
 
 #[tokio::test]

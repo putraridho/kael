@@ -56,6 +56,10 @@ impl Engine {
                 }
             }
             self.held_by_plan = self.calling_back.is_some() && self.mode == Mode::Plan && !cancel.is_cancelled();
+            if let (Some((from, _)), true) = (&left, cancel.is_cancelled()) {
+                let shown = self.shown(&from.facts.reason, Default::default());
+                self.sessions.record_interrupted(&with_steered(prompt, &steered), from.spec.provider, from.spec.id, "", Vec::new(), shown);
+            }
             if cancel.is_cancelled() || self.held_by_plan {
                 let report = self.cancelled_report(prompt, last_failure.as_ref(), attempts, ui);
                 return TurnReport { tool_calls, ..report };

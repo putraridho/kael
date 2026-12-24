@@ -2999,7 +2999,7 @@ mod tests {
         let both = |end| vec![("One,\n\nand two".to_owned(), Some(end))];
         assert_eq!(read(vec![part("One,", true, false, false), part("and two", false, true, false)]), both(TurnEnd::Stopped));
         assert_eq!(read(vec![part("One,", true, false, false), part("and two", false, false, true)]), both(TurnEnd::Done));
-        assert_eq!(read(vec![part("One,", true, false, false), part("", false, true, false)]).len(), 1);
+        assert_eq!(read(vec![part("One,", true, false, false), part("", false, true, false)]), [("One,".to_owned(), Some(TurnEnd::Stopped))]);
         let failed = "lost\n(no answer: server error)";
         assert_eq!(read(vec![part("One,", true, false, false), part(failed, false, false, false), part("and two", false, false, true)]), both(TurnEnd::Done), "as it was live");
     }

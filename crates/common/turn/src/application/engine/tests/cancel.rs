@@ -124,6 +124,22 @@ async fn a_cancel_between_attempts_keeps_the_real_failure_and_adds_the_interrupt
 }
 
 #[tokio::test]
+async fn a_stop_in_the_middle_of_a_key_hides_nothing_of_the_next_message() {
+    let mut r = rig(&[Codex]);
+    r.script(Codex, "printf 'TEXT:Here it is: -----BEGIN RSA PRIV%s KEY-----|MIIEabc|Kq7xKq7x\\nTOOL:Read a.rs\\n' ATE; sleep 30");
+    let cancel = Cancel::new();
+    r.ui.cancel_on_tool = Some(cancel.clone());
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    r.engine.run_judged_cancellable("show it", judged, &mut r.ui, &cancel).await;
+    r.ui.cancel_on_tool = None;
+    r.script(Codex, OK);
+    r.turn("what colour is grass", want(TaskType::Feature)).await;
+    let prompt = &r.started()[1].prompt;
+    assert!(prompt.contains("Here it is: [REDACTED]") && prompt.contains("(interrupted by the user"), "{prompt}");
+    assert!(asked(prompt).contains("what colour is grass") && !prompt.contains("MIIE"), "{prompt}");
+}
+
+#[tokio::test]
 async fn what_a_failed_attempt_wrote_is_not_kept_a_second_time_by_a_stop_after_it() {
     let ready = [Claude, Codex];
     let mut r = rig(&ready);

@@ -210,20 +210,39 @@ fn fence_of(bare: &str) -> Option<String> {
     (run.len() >= FENCE.len() && !inline).then_some(run)
 }
 
-/// `answer` with the code block closed that it leaves open, as one that was stopped halfway can:
-/// what comes after it in a file would be part of the block.
+/// `answer`, which was stopped halfway, with the code block closed that it leaves open: what
+/// comes after it in a file would be part of the block.
 pub fn whole_markdown(answer: &str) -> String {
     let answer = answer.trim_end();
-    let mut open: Option<(&str, String)> = None;
-    for line in answer.lines() {
-        let bare = line.trim();
+    let mut open: Option<String> = None;
+    let (mut item, mut at) = (0, 0);
+    for line in answer.lines().filter(|line| !line.trim().is_empty()) {
+        let indent = line.len() - line.trim_start().len();
+        if indent < item {
+            (item, open) = (indent, None);
+        }
+        let (mut from, mut bare) = (indent, line.trim());
+        while let (None, Some(mark)) = (&open, item_mark(bare)) {
+            from += mark;
+            bare = bare[mark..].trim_end();
+            item = from;
+        }
         open = match open {
-            Some((_, fence)) if closes(bare, &fence) => None,
-            None => fence_of(bare).map(|fence| (&line[..line.len() - line.trim_start().len()], fence)),
+            Some(fence) if closes(bare, &fence) => None,
+            None => fence_of(bare).inspect(|_| at = from),
             still => still,
         };
     }
-    open.map_or_else(|| answer.to_string(), |(indent, fence)| format!("{answer}\n{indent}{fence}"))
+    open.map_or_else(|| answer.to_string(), |fence| format!("{answer}\n{}{fence}", " ".repeat(at)))
+}
+
+/// How long the mark is that makes `bare` an item of a list, with the spaces after it.
+fn item_mark(bare: &str) -> Option<usize> {
+    let digits = bare.bytes().take_while(u8::is_ascii_digit).count();
+    let marks: &[char] = if digits > 0 { &['.', ')'] } else { &['-', '*', '+'] };
+    let text = bare[digits..].strip_prefix(marks)?;
+    let spaces = text.len() - text.trim_start().len();
+    (spaces > 0).then_some(digits + 1 + spaces)
 }
 
 fn closes(bare: &str, open: &str) -> bool {
@@ -302,8 +321,11 @@ mod tests {
     #[test]
     fn a_block_an_answer_leaves_open_is_closed_as_it_was_opened() {
         assert_eq!(whole_markdown("So:\n```rust\nfn a() {\n"), "So:\n```rust\nfn a() {\n```");
+        assert_eq!(whole_markdown("- ```sh\n  ls"), "- ```sh\n  ls\n  ```");
+        assert_eq!(whole_markdown("* 12) ```sh\n      ls\n"), "* 12) ```sh\n      ls\n      ```");
+        assert_eq!(whole_markdown("```\n- a\nb"), "```\n- a\nb\n```", "a line of code, not an item");
         assert_eq!(whole_markdown("1. So:\n   ~~~~\n   ```\n   a\n   ~~~"), "1. So:\n   ~~~~\n   ```\n   a\n   ~~~\n   ~~~~");
-        for whole in ["", "Done.", "```\na\n```\nDone.", "Use ```x``` here", "```\na\n````"] {
+        for whole in ["", "Done.", "```\na\n```\nDone.", "Use ```x``` here", "-```sh", "- ```sh\n  ls\n  ```\nDone.", "- a\n  - ```sh\n    ls\nleft the list", "**bold** text", "2026 was", "```\na\n````"] {
             assert_eq!(whole_markdown(whole), whole);
         }
     }

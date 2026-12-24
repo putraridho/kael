@@ -27,7 +27,7 @@ pub use kael_shared::domain::audit::Surface;
 /// they are in it.
 pub use kael_shared::domain::redact::redact;
 pub use kael_shared::domain::secrets::scan as secrets_in;
-/// An answer for a Markdown file: a code block it leaves open, as a stopped one can, is closed.
+/// A stopped answer for a Markdown file: a code block it leaves open is closed.
 pub use kael_session::domain::plan_text::whole_markdown;
 /// Goes before the subcommand of every git call a program makes by itself, so the repository's
 /// own config runs no program in it.

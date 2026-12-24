@@ -125,11 +125,14 @@ fn markdown<'t>(
         if !turn.attachments.is_empty() {
             out.push('\n');
         }
+        let stopped = turn.end == Some(TurnEnd::Stopped);
         if !turn.answer.trim().is_empty() {
-            out.push_str(whole_markdown(&mask(&turn.answer)).trim());
+            let answer = mask(&turn.answer);
+            let answer = if stopped { whole_markdown(&answer) } else { answer };
+            out.push_str(answer.trim());
             out.push_str("\n\n");
         }
-        if turn.end == Some(TurnEnd::Stopped) {
+        if stopped {
             out.push_str("_(stopped)_\n\n");
         }
     }
@@ -210,6 +213,14 @@ mod tests {
         let stopped = |answer: &str| Turn { end: Some(TurnEnd::Stopped), ..turn("go", answer) };
         let (_, text, _) = saved("stopped", "T", &[stopped("So:\n```rust\nfn a"), stopped(""), turn("next", "Yes.")])?;
         assert_eq!(text, "# T\n\n**You:** go\n\nSo:\n```rust\nfn a\n```\n\n_(stopped)_\n\n**You:** go\n\n_(stopped)_\n\n**You:** next\n\nYes.\n\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_whole_answer_is_saved_as_it_was_written() -> std::io::Result<()> {
+        let whole = "- ```sh\n  ls\n  ```\nDone.\n```\nshort";
+        let done = Turn { end: Some(TurnEnd::Done), ..turn("go", whole) };
+        assert!(saved("whole", "T", &[done])?.1.ends_with(&format!("{whole}\n\n")));
         Ok(())
     }
 

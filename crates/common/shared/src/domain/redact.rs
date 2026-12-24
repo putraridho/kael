@@ -25,9 +25,37 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// `text`, which may end in the middle, with a private key masked that it doesn't end. Its last
+/// line can't be known, so [`redact`] takes everything after such a key for a part of it, and
+/// what is put after this text would be masked too.
+pub fn without_half_key(text: &str) -> String {
+    let half = |f: &crate::domain::secrets::Finding| {
+        let key = &text[f.range.clone()];
+        f.kind == crate::domain::secrets::SecretKind::PrivateKey && !(key.contains("-----END ") && key.ends_with("-----"))
+    };
+    match crate::domain::secrets::scan(text).into_iter().find(half) {
+        Some(key) => format!("{}{MASK} (private key)", &text[..key.range.start]),
+        None => text.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_half_written_key_hides_nothing_that_comes_after_it() {
+        let begin = format!("-----BEGIN RSA {} KEY-----", "PRIVATE");
+        let end = format!("-----END RSA {} KEY-----", "PRIVATE");
+        for half in [begin.clone(), format!("{begin}\nabc"), format!("{begin}\nabc\n-----"), format!("{begin}\nabc\n{}", &end[..20])] {
+            let kept = without_half_key(&format!("Here:\n{half}"));
+            assert_eq!(kept, format!("Here:\n{MASK} (private key)"));
+            assert!(redact(&format!("{kept}\nand my next message")).ends_with("\nand my next message"));
+        }
+        for whole in ["", "Half a sen", &format!("{begin}\nabc\n{end}"), &format!("{begin}\nabc\n{end}\nThen")] {
+            assert_eq!(without_half_key(whole), whole);
+        }
+    }
 
     #[test]
     fn known_token_shapes_are_masked() {

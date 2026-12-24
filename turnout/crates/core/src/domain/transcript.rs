@@ -603,7 +603,9 @@ impl Turn {
         std::mem::swap(&mut self.steps, &mut before.steps);
         before.answer.truncate(before.attempt_from);
         before.answer = before.answer.trim_end().to_owned();
-        before.next_paragraph();
+        if !self.answer.is_empty() {
+            before.next_paragraph();
+        }
         self.attempt_from += before.answer.len();
         self.answer.insert_str(0, &before.answer);
     }

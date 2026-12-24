@@ -204,7 +204,7 @@ Its work so far is in the files: look at what changed before you change anything
 
     /// When the turn in progress was asked, how long it has run and the route it took, with
     /// what its attempt showed (`seen`).
-    fn shown(&self, route: &str, seen: TurnShown) -> TurnShown {
+    pub(super) fn shown(&self, route: &str, seen: TurnShown) -> TurnShown {
         let now = (self.now)();
         let asked_ms = self.turn_asked_ms.unwrap_or(now);
         TurnShown { asked_ms, took_ms: now.saturating_sub(asked_ms), route: route.to_string(), ..seen }

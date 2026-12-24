@@ -143,7 +143,7 @@ impl SessionLog {
             let who = if t.model.is_empty() { "Kael".to_string() } else { t.model.clone() };
             out.push_str(&format!("\n### {who}\n\n"));
             let body = match t.status {
-                TurnStatus::Answered => whole_markdown(&t.answer),
+                TurnStatus::Answered => t.answer.trim_end().to_string(),
                 TurnStatus::Cancelled if t.answer.trim().is_empty() => "_(stopped)_".to_string(),
                 TurnStatus::Cancelled => format!("{}\n\n_(stopped)_", whole_markdown(&t.answer)),
                 TurnStatus::Failed => "_(the turn failed)_".to_string(),
@@ -236,6 +236,8 @@ mod tests {
         assert_eq!((half.turns()[1].status, half.turns()[1].answer.as_str()), (TurnStatus::Cancelled, "Half of"));
         assert_eq!(half.last_answer(), Some("the answer"), "/copy takes a whole one");
         assert!(half.to_markdown("/p", "now").contains("Half of\n\n_(stopped)_"));
+        let listed = "* ```sh\n  ls\n  ```\n```\nshort";
+        assert!(SessionLog::resumed(&[saved("first", listed, true)]).to_markdown("/p", "now").ends_with(&format!("{listed}\n")), "a whole answer is as it was written");
         let code = SessionLog::resumed(&[saved("second", &format!("So:\n```rust\nfn a\n{INTERRUPTED_NOTE}"), false)]);
         assert!(code.to_markdown("/p", "now").contains("fn a\n```\n\n_(stopped)_"), "what follows is no code");
         let md = log.to_markdown("/p", "now");
