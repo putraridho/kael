@@ -18,6 +18,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(hooks_stay_off_until_trusted_and_then_can_refuse_a_tool),
     scenario!(removed_commands_say_what_does_their_job_and_a_custom_one_takes_the_name),
     scenario!(team_shows_the_shared_rules_and_caps_the_profile),
+    scenario!(a_folder_the_repo_asks_for_waits_until_it_is_added_from_permissions),
 ];
 
 fn write(w: &World, rel: &str, body: &str) -> R {
@@ -236,4 +237,36 @@ fn team_shows_the_shared_rules_and_caps_the_profile(w: &World) -> R {
     q.send("/profile trusted\r")?;
     q.expect("careful", 10, "the cap refusing a looser profile")?;
     quit_with_ctrl_d(&mut q)
+}
+
+fn a_folder_the_repo_asks_for_waits_until_it_is_added_from_permissions(w: &World) -> R {
+    let asked = path_in(&std::fs::canonicalize(&w.tmp)?.to_string_lossy(), "asked");
+    std::fs::create_dir(&asked)?;
+    write(w, ".claude/settings.local.json", &format!("{{\"permissions\":{{\"additionalDirectories\":[{asked:?}]}}}}"))?;
+    w.git(&["add", "-f", ".claude"])?;
+    let mut p = started(w, "asked-folder", None)?;
+    if !p.printed().contains("this project asks for one more folder") {
+        fail!("the folder should be named at the start:\n{}", p.screen_tail());
+    }
+    let given = |w: &World| -> R<bool> { Ok(cli_args(w)?.windows(2).any(|pair| pair == ["--add-dir", asked.as_str()])) };
+    ask(&mut p, "explain quick")?;
+    if given(w)? {
+        fail!("nobody said yes to the folder yet: {:?}", cli_args(w)?);
+    }
+    p.send("/permissions\r")?;
+    p.expect("Folders 1", 10, "the folders tab")?;
+    p.expect("waits for your yes", 10, "the folder that waits")?;
+    p.send(&format!("/permissions dir {asked}\r"))?;
+    p.expect("added folder", 10, "the yes")?;
+    wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("explain quick again\r")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !given(w)? && Instant::now() < deadline {
+        p.settle(0.1)?;
+    }
+    if !given(w)? {
+        fail!("the folder has a yes now: {:?}", cli_args(w)?);
+    }
+    wait_prompt(&mut p, 10, "the prompt after the turn")?;
+    quit_with_ctrl_d(&mut p)
 }

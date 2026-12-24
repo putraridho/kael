@@ -1,6 +1,7 @@
 //! The tool-approval question, its answer line, the "denied without asking" hint and the
 //! `/permissions` screen.
 
+use kael_approval::domain::listing::WaitingFolder;
 use std::path::Path;
 
 use crate::render::changes::relativize_paths;
@@ -245,22 +246,40 @@ pub fn permissions_picker(l: &kael_approval::domain::listing::Listing, mode: &st
             choice
         }
     });
-    let folders = l.directories.iter().map(|d| Choice::new(one_line(d), "", false).tab(1).detail(vec![lk.secondary("Claude Code may work in this folder too")]));
+    let folders = l.directories.iter().map(|d| {
+        Choice::new(one_line(d), "", false)
+            .tab(1)
+            .detail(vec![lk.secondary("the model may read and edit this folder too")])
+            .on(PickKey::Backspace, PickAction::Run(format!("/permissions remove {d}")))
+    });
+    let waiting = l.waiting.iter().map(|w| {
+        let choice = Choice::new(w.shown(), "", false).tab(1).right(waits(w)).detail(vec![lk.secondary(&format!("{} asks for this folder; no model gets it until you add it", w.file))]);
+        match &w.folder {
+            Some(folder) if folder.to_str() == Some(w.shown().as_str()) => choice.on(PickKey::Enter, PickAction::Type(format!("/permissions dir {}", folder.display()))),
+            _ => choice,
+        }
+    });
     Picker {
         title: "permissions".into(),
         right: if mode.is_empty() { String::new() } else { format!("mode {mode}") },
         tabs: vec!["Allowed".into(), "Folders".into()],
-        choices: rules.chain(folders).collect(),
+        choices: rules.chain(folders).chain(waiting).collect(),
         empty: "none yet: answer `a` at a question, or press n".into(),
         note: l.problems.iter().map(|p| format!("\u{2717} {}", one_line(p))).collect(),
         bindings: vec![
             Binding::hint(PickKey::Backspace, "remove").on_tab(0),
             Binding::does(PickKey::Char('n'), "new rule", PickAction::Type("/permissions allow ".into())).on_tab(0),
+            Binding::hint(PickKey::Backspace, "remove").on_tab(1),
             Binding::does(PickKey::Char('n'), "add folder", PickAction::Type("/permissions dir ".into())).on_tab(1),
         ],
         esc: "close".into(),
         ..Picker::default()
     }
+}
+
+/// Why no model gets a folder the project asks for.
+fn waits(folder: &WaitingFolder) -> &'static str {
+    if folder.folder.is_some() { "waits for your yes" } else { "not on this computer" }
 }
 
 /// A tab word: `Allowed 2`, in ink when it is the one shown, faint otherwise.
@@ -288,8 +307,9 @@ pub fn permissions_text(l: &kael_approval::domain::listing::Listing, mode: &str,
     let mut lines = vec![look::menu_top("permissions", &right, width, &lk), String::new()];
     let shown = tab("Allowed", rows.len());
     let mut tabs = lk.ink(&shown);
-    if !l.directories.is_empty() {
-        tabs.push_str(&format!("   {}", lk.faint(&tab("Folders", l.directories.len()))));
+    let folders = l.directories.len() + l.waiting.len();
+    if folders > 0 {
+        tabs.push_str(&format!("   {}", lk.faint(&tab("Folders", folders))));
     }
     lines.push(truncate_to_width(&tabs, width));
     lines.push(lk.ink(&"\u{2500}".repeat(display_width(&shown).min(width))));
@@ -310,10 +330,17 @@ pub fn permissions_text(l: &kael_approval::domain::listing::Listing, mode: &str,
     lines.push(truncate_to_width(&lk.secondary(BINDS[0]), width));
     lines.push(truncate_to_width(&lk.faint(BINDS[1]), width));
 
-    if !l.directories.is_empty() {
+    if folders > 0 {
         lines.push(String::new());
-        lines.push(look::section("folders", &l.directories.len().to_string(), width, &lk));
+        lines.push(look::section("folders", &folders.to_string(), width, &lk));
         lines.extend(l.directories.iter().map(|d| truncate_to_width(&format!("  {}", lk.secondary(&one_line(d))), width)));
+        for w in &l.waiting {
+            let shown = format!("  {}", w.shown());
+            lines.push(spread(lk.secondary(&shown), display_width(&shown), waits(w), width, &lk));
+        }
+        if l.waiting.iter().any(|w| w.folder.is_some()) {
+            lines.push(truncate_to_width(&lk.faint("  this project asks for these; say yes with /permissions dir <folder>"), width));
+        }
     }
     if !l.problems.is_empty() {
         lines.push(String::new());
@@ -321,7 +348,7 @@ pub fn permissions_text(l: &kael_approval::domain::listing::Listing, mode: &str,
     }
     lines.push(String::new());
     let lead = "/permissions  ";
-    let hints = look::keys(&[("allow", "new rule"), ("remove", "remove a rule"), ("dir", "add a folder")], width.saturating_sub(lead.len()), &lk);
+    let hints = look::keys(&[("allow", "new rule"), ("remove", "remove one"), ("dir", "add a folder")], width.saturating_sub(lead.len()), &lk);
     lines.push(format!("{}{hints}", lk.faint(lead)));
     lines.join("\n")
 }
@@ -476,6 +503,7 @@ mod tests {
     fn listing() -> kael_approval::domain::listing::Listing {
         kael_approval::domain::listing::Listing {
             local_path: "/proj/.claude/settings.local.json".into(),
+            waiting: Vec::new(),
             allow: vec!["Bash(cargo test:*)".into()],
             directories: vec!["/opt/data".into()],
             user_path: Some("/home/u/.claude/settings.json".into()),
@@ -504,7 +532,7 @@ mod tests {
             "",
             "✗ /x: not valid JSON",
             "",
-            "/permissions  [allow] new rule   [remove] remove a rule",
+            "/permissions  [allow] new rule   [remove] remove one",
         ];
         assert_eq!(lines(&text), want, "{text}");
         for row in lines(&text) {
@@ -513,6 +541,27 @@ mod tests {
         let l = listing();
         let empty = permissions_text(&kael_approval::domain::listing::Listing { allow: vec![], directories: vec![], user_allow: vec![], problems: vec![], ..l }, "edit", OFF, 60, Path::new("/proj"));
         assert!(empty.contains("Allowed 0") && empty.contains("none yet") && !empty.contains("Folders") && !empty.contains("read only"), "{empty}");
+    }
+
+    #[test]
+    fn folders_the_project_asks_for_are_shown_as_not_in_use() {
+        use crate::render::picker::{PickAction, PickKey};
+        let waits = |entry: &str, folder: Option<&str>| WaitingFolder { entry: entry.into(), folder: folder.map(Into::into), file: ".claude/settings.local.json" };
+        let l = kael_approval::domain::listing::Listing { waiting: vec![waits("../lib", Some("/work/lib")), waits("/gone\u{7}", None), waits("x", Some("/work/a\nb"))], ..listing() };
+        let text = permissions_text(&l, "edit", OFF, 72, Path::new("/proj"));
+        assert!(text.contains("Folders 4"), "{text}");
+        let row = |start: &str| lines(&text).into_iter().find(|row| row.starts_with(start)).unwrap_or_else(|| panic!("{start}: {text}")).to_string();
+        assert!(row("  /work/lib").ends_with("waits for your yes"));
+        assert!(row("  /gone␇").ends_with("not on this computer"));
+        assert!(text.contains("say yes with /permissions dir <folder>"));
+        let picker = permissions_picker(&l, "edit", Path::new("/proj"), &Look::new(OFF));
+        let does: Vec<_> = picker.choices.iter().filter(|c| c.tab == 1).map(|c| c.actions.first().cloned()).collect();
+        assert_eq!(does, [
+            Some((PickKey::Backspace, PickAction::Run("/permissions remove /opt/data".into()))),
+            Some((PickKey::Enter, PickAction::Type("/permissions dir /work/lib".into()))),
+            None,
+            None,
+        ]);
     }
 
     #[test]

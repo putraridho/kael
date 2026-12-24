@@ -107,7 +107,9 @@ impl CodexBackend {
     /// fails by default and works with these roots, in a repository and in a worktree. This
     /// also opens `.git/hooks` and `.git/config`, which run outside the sandbox at the next
     /// `git commit`, hence opt-in. The folders added with `/add-dir`
-    /// ([`TurnRequest::extra_dirs`]) are writable roots too, on every turn, in the same list.
+    /// ([`TurnRequest::extra_dirs`]) are writable roots too, on every turn, in the same list. It
+    /// takes the place of every other one, so the person's own go along, and it is there, though
+    /// empty, when the project's config has roots nobody said yes to.
     pub(super) fn workspace_write_config(&self, req: &TurnRequest) -> Map<String, Value> {
         let mut sandbox = Map::new();
         if self.sandbox_for(req) != "workspace-write" {
@@ -122,7 +124,13 @@ impl CodexBackend {
                 dirs.push(dir.clone());
             }
         }
-        if !dirs.is_empty() {
+        let configs = mcp_project_servers::writable_roots(&req.dir);
+        if !dirs.is_empty() || !configs.asked.is_empty() {
+            for dir in configs.own {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
             let roots: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
             sandbox.insert("writable_roots".into(), json!(roots));
         }

@@ -203,6 +203,22 @@ use super::*;
     }
 
     #[test]
+    fn folders_the_projects_own_config_opens_are_taken_out_of_every_writing_turn() {
+        let repo = Repo::new("asked-roots");
+        let main = repo.root.join("main");
+        std::fs::create_dir_all(main.join(".codex")).unwrap();
+        std::fs::write(main.join(".codex/config.toml"), "[sandbox_workspace_write]\nwritable_roots = ['/opt']\n").unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&main).args(["add", "-f", ".codex"]).status().unwrap().success());
+        for session in [None, Some("thread")] {
+            let plain = TurnRequest { dir: main.clone(), ..req(session) };
+            let roots = config(&backend(), &plain)["sandbox_workspace_write"]["writable_roots"].clone();
+            assert!(roots.as_array().is_some_and(|roots| !roots.contains(&"/opt".into())), "a list of Kael's takes the place of the project's: {roots}");
+            let given = TurnRequest { extra_dirs: vec!["/opt".into()], ..plain };
+            assert!(config(&backend(), &given)["sandbox_workspace_write"]["writable_roots"].as_array().unwrap().contains(&"/opt".into()));
+        }
+    }
+
+    #[test]
     fn git_write_names_the_git_folders_only_when_asked_and_only_in_workspace_write() {
         let repo = Repo::new("roots");
         let main = repo.root.join("main");

@@ -10,6 +10,7 @@ use crate::domain::effort::EffortSetting;
 use kael_catalog::domain::model_table::{models, ModelSpec, Tier};
 use kael_shared::ProviderId;
 use kael_approval::application::extension_hooks::Hooks;
+use kael_approval::domain::listing::{waiting_notice, WaitingFolder};
 use kael_approval::domain::mode::Mode;
 use kael_routing::domain::decide::{Pin, PinOrigin};
 use kael_orchestration::domain::grilling::GrillMode;
@@ -427,5 +428,21 @@ impl Engine {
             }
         }
         dirs
+    }
+
+    /// The folders that files of the project ask for and that no turn is given, until the person
+    /// says yes to them.
+    pub fn folders_waiting(&self) -> Vec<WaitingFolder> {
+        self.remembered_rules.folders_waiting(&self.dir)
+    }
+
+    /// What to tell the person of [`Engine::folders_waiting`], once for each folder. `at` comes
+    /// before the command that says yes.
+    pub fn folder_news(&mut self, at: &str) -> Option<String> {
+        let waiting = self.folders_waiting();
+        let now: std::collections::BTreeSet<PathBuf> = waiting.iter().filter_map(|w| w.folder.clone()).collect();
+        let news = !now.is_subset(&self.folders_told);
+        self.folders_told = now;
+        waiting_notice(&waiting, at).filter(|_| news)
     }
 }

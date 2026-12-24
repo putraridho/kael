@@ -170,6 +170,7 @@ impl Engine {
             undone: None,
             images: Vec::new(),
             session_dirs: self.session_dirs.clone(),
+            folders_told: self.folders_told.clone(),
             turn_activity: self.turn_activity.clone(),
             turn_started_ms: self.turn_started_ms,
             persist: self.persist.clone(),

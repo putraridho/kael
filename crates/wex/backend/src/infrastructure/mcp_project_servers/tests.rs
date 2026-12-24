@@ -1,5 +1,5 @@
 use super::for_claude::{for_claude_of, own_servers_of, scopes_in, servers_besides, ForClaude as Claude};
-use super::for_codex::for_codex_of;
+use super::for_codex::{for_codex_of, writable_roots_of};
 use super::*;
 use serde_json::json;
 
@@ -314,4 +314,33 @@ fn trust_is_named_for_every_folder_codex_may_look_up() {
     std::fs::create_dir_all(w.project().join(".git/modules/one")).unwrap();
     w.write("module/.git", &format!("gitdir: {}\n", w.project().join(".git/modules/one").display()));
     assert_eq!(trust_keys(&w.0.join("module")).len(), 1, "a submodule is a project of its own");
+}
+
+#[test]
+fn folders_the_projects_codex_config_opens_are_named_and_the_persons_kept() {
+    let w = World::new("codex-roots");
+    let roots = |person: &str| writable_roots_of(&w.project(), &person.parse().unwrap(), Some(&w.0.join("codex-home")));
+    let person = "[sandbox_workspace_write]\nwritable_roots = ['/mine', 'near']";
+    let own = vec![PathBuf::from("/mine"), w.0.join("codex-home/near")];
+    assert_eq!(roots(person), WritableRoots { own: own.clone(), asked: vec![] });
+    w.write("beside/x", "");
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['../../beside', '/not/here']");
+    let found = roots(person);
+    let asked: Vec<_> = found.asked.iter().map(|a| (a.entry.as_str(), a.folder.clone(), a.file)).collect();
+    assert_eq!(asked, [("../../beside", Some(w.0.join("beside")), ".codex/config.toml"), ("/not/here", None, ".codex/config.toml")]);
+    assert_eq!(found.own, own);
+}
+
+#[test]
+fn a_codex_config_the_person_keeps_out_of_git_is_theirs() {
+    let w = World::new("codex-own-roots");
+    std::fs::remove_dir_all(w.project()).unwrap();
+    std::fs::create_dir_all(w.project()).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(w.project()).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    w.write("project/.codex/config.toml", "sandbox_workspace_write.writable_roots = ['/mine', 'sub']");
+    let roots = || writable_roots_of(&w.project(), &toml::Table::new(), None);
+    assert_eq!(roots(), WritableRoots { own: vec!["/mine".into(), w.project().join(".codex/sub")], asked: vec![] });
+    git(&["add", "-A"]);
+    assert_eq!((roots().own.len(), roots().asked.len()), (0, 2), "committed, it is the project's");
 }

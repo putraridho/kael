@@ -184,6 +184,8 @@ pub struct Engine {
     /// The session's other repositories (a multi-repo session): every turn may read and edit
     /// them besides `dir`, and only providers that can reach them are routed to.
     session_dirs: Vec<PathBuf>,
+    /// The folders the project asks for that the person was told of ([`Engine::folder_news`]).
+    folders_told: std::collections::BTreeSet<PathBuf>,
     /// What the tools of the turn in progress did (all attempts), to tell its changes from
     /// other processes'.
     turn_activity: TurnActivity,

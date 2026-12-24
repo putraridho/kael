@@ -27,6 +27,9 @@ impl Engine {
     /// [`TurnStatus::Cancelled`].
     pub async fn run_cancellable(&mut self, prompt: &str, ui: &mut dyn Ui, cancel: &Cancel) -> TurnReport {
         self.turn_asked_ms = Some((self.now)());
+        if let Some(news) = self.folder_news("in the kael terminal, ") {
+            ui.note(&news);
+        }
         let asked = plan_notes::for_judging(prompt, &self.plan().unwrap_or_default());
         let judged = tokio::select! {
             j = self.judge(&asked, ui) => j,

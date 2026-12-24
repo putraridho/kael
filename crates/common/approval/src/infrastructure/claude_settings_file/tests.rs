@@ -430,3 +430,127 @@ fn a_committed_file_is_found_by_its_place_on_disk() {
     assert_eq!(origin("pkg-link/.claude/settings.local.json"), Tracked, "a symlink alias to the folder");
     assert_eq!(origin("pkg-link/.claude/settings.json"), Untracked);
 }
+
+/// A project, two folders beside it, and what its own settings file asks for.
+struct Asks {
+    project: PathBuf,
+    first: PathBuf,
+    second: PathBuf,
+}
+
+impl Asks {
+    /// In a repository with the file committed, or in no repository.
+    fn new(name: &str, committed: bool) -> Self {
+        let root = tmp(name).canonicalize().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let [project, first, second] = ["project", "first", "second"].map(|folder| root.join(folder));
+        for folder in [&project, &first, &second] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let asks = Self { project, first, second };
+        asks.write(&["../first", asks.second.to_str().unwrap(), "/not/here"]);
+        if committed {
+            run_git(&asks.project, &["init", "-q"]);
+            run_git(&asks.project, &["add", "-f", "."]);
+            run_git(&asks.project, &["commit", "-qm", "all"]);
+        }
+        asks
+    }
+
+    fn write(&self, entries: &[&str]) {
+        std::fs::create_dir_all(self.project.join(".claude")).unwrap();
+        std::fs::write(local_settings_path(&self.project), json!({ "permissions": { "additionalDirectories": entries } }).to_string()).unwrap();
+    }
+
+    fn given(&self) -> Vec<PathBuf> {
+        Folders::read(&SystemHost, &self.project).given
+    }
+
+    fn waiting(&self) -> Vec<Option<PathBuf>> {
+        Folders::read(&SystemHost, &self.project).waiting.into_iter().map(|w| w.folder).collect()
+    }
+}
+
+impl Drop for Asks {
+    fn drop(&mut self) {
+        for folder in given_folders::of(given_folders::user_dir(&self.project).as_deref(), &self.project) {
+            let _ = given_folders::set(given_folders::user_dir(&self.project).as_deref(), &self.project, &folder, false);
+        }
+        let _ = std::fs::remove_dir_all(self.project.parent().unwrap());
+    }
+}
+
+#[test]
+fn folders_a_project_asks_for_wait_for_a_yes_to_each() {
+    for (name, committed) in [("folders-committed", true), ("folders-shipped", false)] {
+        let asks = Asks::new(name, committed);
+        let file = std::fs::read(local_settings_path(&asks.project)).unwrap();
+        assert_eq!((asks.given(), asks.waiting()), (vec![], vec![Some(asks.first.clone()), Some(asks.second.clone()), None]), "{name}");
+        assert!(add_directory(&asks.project, &asks.first).unwrap());
+        assert!(!add_directory(&asks.project, &asks.first).unwrap());
+        assert_eq!((asks.given(), asks.waiting()), (vec![asks.first.clone()], vec![Some(asks.second.clone()), None]), "{name}");
+        assert_eq!(std::fs::read(local_settings_path(&asks.project)).unwrap(), file, "a yes does not change the project's file");
+        let listed = listing(&asks.project, None);
+        assert_eq!((listed.directories, listed.waiting.len()), (vec![asks.first.display().to_string()], 2));
+        assert!(remove_directory(&asks.project, asks.first.to_str().unwrap()).unwrap());
+        assert!(!remove_directory(&asks.project, asks.first.to_str().unwrap()).unwrap());
+        assert!(remove_directory(&asks.project, "/not/here").unwrap());
+        assert!(asks.given().is_empty() && load(&local_settings_path(&asks.project)).unwrap().list(List::Directories) == [asks.second.to_str().unwrap()], "{name}");
+    }
+}
+
+#[test]
+fn an_answer_kept_in_a_file_that_came_with_the_project_does_not_let_its_folders_in() {
+    let asks = Asks::new("folders-laundered", false);
+    add_allow_rule(&asks.project, "Bash(ls:*)").unwrap();
+    assert_eq!(asks.given(), Vec::<PathBuf>::new());
+    assert!(!local_settings_trusted(&SystemHost, &asks.project), "Claude Code would use the folders too");
+    let always = Always { rules: vec!["Bash(touch:*)".into()], folder: Some(asks.first.clone()) };
+    assert_eq!((save_always(&asks.project, &always), save_always(&asks.project, &always)), (Ok(true), Ok(false)));
+    assert_eq!(asks.given(), [asks.first.clone()]);
+    remove_directory(&asks.project, "/not/here").unwrap();
+    assert!(!local_settings_trusted(&SystemHost, &asks.project), "one still waits");
+    remove_directory(&asks.project, asks.second.to_str().unwrap()).unwrap();
+    assert!(local_settings_trusted(&SystemHost, &asks.project));
+}
+
+#[test]
+fn folders_in_the_persons_own_settings_need_no_second_yes() {
+    let (project, git) = repository("folders-own");
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let folder = project.join("sub");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::write(local_settings_path(&project), r#"{"permissions":{"additionalDirectories":["../by-hand"]}}"#).unwrap();
+    assert!(add_directory(&project, &folder).unwrap());
+    let found = Folders::read(&SystemHost, &project);
+    assert_eq!((found.given, found.waiting), (vec![PathBuf::from("../by-hand"), folder], vec![]));
+    let outside = tmp("folders-own-no-git");
+    assert!(add_directory(&outside, &project).unwrap());
+    assert_eq!(Folders::read(&SystemHost, &outside).given, [project], "outside a repository Kael knows what it wrote");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_is_to_the_folder_as_it_was() {
+    let asks = Asks::new("folders-swapped", true);
+    let inside = asks.project.join("data");
+    std::fs::create_dir_all(&inside).unwrap();
+    asks.write(&["data"]);
+    assert!(add_directory(&asks.project, &inside).unwrap());
+    assert_eq!(asks.given(), [inside.clone()]);
+    std::fs::remove_dir(&inside).unwrap();
+    std::os::unix::fs::symlink(&asks.first, &inside).unwrap();
+    assert_eq!((asks.given(), asks.waiting()), (vec![], vec![Some(asks.first.clone())]));
+}
+
+#[test]
+fn a_yes_in_the_repository_holds_in_its_worktrees_for_what_they_ask_for() {
+    let asks = Asks::new("folders-worktree", true);
+    add_directory(&asks.project, &asks.second).unwrap();
+    add_directory(&asks.project, asks.project.parent().unwrap()).unwrap();
+    let tree = asks.project.with_file_name("tree");
+    run_git(&asks.project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let found = Folders::read(&SystemHost, &tree);
+    assert_eq!((found.given, found.waiting.len()), (vec![asks.second.clone()], 2));
+}

@@ -94,6 +94,7 @@ impl Engine {
             undone: None,
             images: Vec::new(),
             session_dirs: Vec::new(),
+            folders_told: Default::default(),
             turn_activity: TurnActivity::default(),
             turn_started_ms: 0,
             persist: None,

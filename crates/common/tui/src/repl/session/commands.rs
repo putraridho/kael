@@ -5,7 +5,9 @@ use crate::render::Notice;
 use kael_doctor::infrastructure::gather_inputs::gather;
 use kael_doctor::domain::diagnose as doctor;
 use kael_approval::infrastructure::claude_settings_file;
+use kael_approval::domain::listing::Listing;
 use kael_approval::domain::settings_document;
+use kael_approval::domain::visible_text::visible;
 use crate::permissions_command::PermissionsCmd;
 use kael_shared::infrastructure::jsonl_log as log;
 use crate::render as uifmt;
@@ -77,31 +79,43 @@ impl Repl {
         views::doctor::doctor_text(&doctor::diagnose(&inputs), self.out_style(), self.console.width())
     }
 
+    /// The folders the project asks for that wait for a yes, when that is news.
+    pub fn tell_folders(&mut self) {
+        if let Some(notice) = self.engine.folder_news("") {
+            self.console.out(&uifmt::notice(Notice::NeedsYou, &notice, self.out_style()));
+        }
+    }
+
     /// `/permissions`: the rules of this project, and changing them. Claude Code reads the
     /// file itself, so a change counts from the next tool call.
     pub(super) fn permissions(&mut self, cmd: PermissionsCmd) {
         let style = self.out_style();
         let dir = self.engine.dir().to_path_buf();
         let home = self.home.as_deref().map(std::path::Path::new);
+        let done = |what: &str| format!("{} {what}", Notice::Done.paint(style));
         let saved = |what: &str| format!("{} {what} ({})", Notice::Done.paint(style), settings_document::LOCAL_SETTINGS);
         let outcome: Result<Option<String>, String> = match cmd {
             PermissionsCmd::List => Ok(None),
             PermissionsCmd::Allow(rule) => claude_settings_file::add_allow_rule(&dir, &rule)
                 .map(|added| Some(if added { saved(&format!("allowed {rule}")) } else { format!("  {}", style.dim(&format!("{rule} is already allowed"))) }))
                 .map_err(|e| e.to_string()),
-            PermissionsCmd::Remove(rule) => claude_settings_file::remove_allow_rule(&dir, &rule)
-                .map(|removed| Some(if removed { saved(&format!("removed {rule}")) } else { format!("  {}", style.dim(&format!("{rule} is not in the project's rules (see /permissions)"))) }))
-                .map_err(|e| e.to_string()),
+            PermissionsCmd::Remove(entry) => match claude_settings_file::remove_allow_rule(&dir, &entry) {
+                Ok(true) => Ok(Some(saved(&format!("removed {entry}")))),
+                Ok(false) => claude_settings_file::remove_directory(&dir, &entry)
+                    .map(|removed| Some(if removed { done(&format!("removed folder {}", visible(&entry))) } else { format!("  {}", style.dim(&format!("{} is not among the project's rules or folders (see /permissions)", visible(&entry)))) }))
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            },
             PermissionsCmd::Dir(arg) => claude_settings_file::resolve_dir(&arg, &dir, home).and_then(|path| {
                 claude_settings_file::add_directory(&dir, &path)
-                    .map(|added| Some(if added { saved(&format!("added folder {}", path.display())) } else { format!("  {}", style.dim(&format!("{} is already there", path.display()))) }))
+                    .map(|added| Some(if added { done(&format!("added folder {} · the model may read and edit it from your next message", path.display())) } else { format!("  {}", style.dim(&format!("{} is already there", path.display()))) }))
                     .map_err(|e| e.to_string())
             }),
         };
         match outcome {
             Ok(Some(line)) => self.console.out(&line),
             Ok(None) => {
-                let listing = claude_settings_file::listing(&dir, home);
+                let listing = Listing { waiting: self.engine.folders_waiting(), ..claude_settings_file::listing(&dir, home) };
                 let mode = self.engine.mode().name();
                 let text = uifmt::permissions_text(&listing, mode, style, self.console.width(), &dir);
                 self.pick_out(crate::render::permissions::permissions_picker(&listing, mode, &dir, &crate::render::look::Look::new(style)), &text);

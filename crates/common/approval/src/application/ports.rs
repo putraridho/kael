@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::domain::always_plan::Always;
 use crate::domain::grantable::Places;
-use crate::domain::listing::Listing;
+use crate::domain::listing::{Listing, WaitingFolder};
 use crate::domain::settings_document::SettingsError;
 use crate::domain::tool_input::ToolInput;
 
@@ -18,9 +18,11 @@ pub trait RememberedRules: Send + Sync {
     /// Save what `always` says into the project's local settings, rule and folder in one
     /// write. False when everything was already there.
     fn save_always(&self, project: &Path, always: &Always) -> Result<bool, SettingsError>;
-    /// The extra folders the person added to this project (`/add-dir`), the one list every
+    /// The extra folders the person gave this project (`/permissions dir`), the one list every
     /// provider's turn is given.
     fn extra_directories(&self, project: &Path) -> Vec<std::path::PathBuf>;
+    /// The folders that files of the project ask for besides, which no turn is given.
+    fn folders_waiting(&self, project: &Path) -> Vec<WaitingFolder>;
     /// Claude Code's `plansDirectory` setting, from the files it reads as the person's own.
     fn plans_directory(&self, project: &Path, home: Option<&Path>) -> Option<String>;
 }
