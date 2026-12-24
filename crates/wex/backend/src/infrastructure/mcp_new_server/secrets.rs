@@ -115,8 +115,17 @@ pub(super) fn holds_a_key(word: &str) -> bool {
 
 /// Whether the address, the command or an argument of `spec` looks like it holds a key.
 pub(super) fn in_target(spec: &McpSpec) -> bool {
-    let words = words(spec);
-    sets_a_secret(&words) || words.iter().any(|word| has_a_login(word) || has_a_token(word)) || sets_a_value(&words) || without_keys(&words).contains(HIDDEN)
+    in_words(&words(spec))
+}
+
+/// Whether `word` is a flag that has nothing with it, so that the next word may be its key.
+pub(super) fn is_a_bare_flag(word: &str) -> bool {
+    word.starts_with('-') && !word.contains('=') && !holds_a_key(word)
+}
+
+/// [`in_target`], for its words.
+pub(super) fn in_words(words: &[&str]) -> bool {
+    sets_a_secret(words) || words.iter().any(|word| has_a_login(word) || has_a_token(word)) || sets_a_value(words) || without_keys(words).contains(HIDDEN)
 }
 
 /// Whether one of `words` gives a program that the command starts an environment value, as

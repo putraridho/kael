@@ -68,20 +68,30 @@ impl NewServer {
     /// fills in their home folder and writes a variable as `${NAME}`; what they left alone stays as
     /// it was written.
     pub fn typed_over(old: &Self, text: &str, values: Vec<(String, String)>) -> Result<Self, String> {
-        let left: Vec<String> = pasted::words_of(text)?.into_iter().filter(|word| old.words().contains(&word.as_str())).collect();
+        let words = if is_url(text.trim()) { vec![text.trim().to_string()] } else { pasted::words_of(text)? };
         let same: Vec<(String, String)> = values.iter().filter(|value| old.values().contains(value)).cloned().collect();
-        Ok(typed(text, values)?.with(&left, &same))
+        Ok(typed(text, values)?.with(&words, |word| old.words().contains(&word), &same))
     }
 
-    /// This server with those words and values as they are written there that it has in another way.
-    fn with(mut self, words: &[String], values: &[(String, String)]) -> Self {
+    /// This server with its words as they stand in `words`, in the same order, where `keep` says
+    /// so, and its values as they stand in `values`.
+    fn with(mut self, words: &[String], keep: impl Fn(&str) -> bool, values: &[(String, String)]) -> Self {
         let read = |text: &str| pasted::from_home(pasted::for_claude(text));
-        let as_there = |word: &mut String| if let Some(there) = words.iter().find(|there| read(there) == *word) { word.clone_from(there) };
+        let mut rest = words.iter();
+        let mut as_there = |word: &mut String| {
+            let mut ahead = rest.clone();
+            if let Some(there) = ahead.find(|there| read(there) == *word) {
+                rest = ahead;
+                if keep(there) {
+                    word.clone_from(there);
+                }
+            }
+        };
         let value_as_there = |(name, value): &mut (String, String)| if let Some((_, there)) = values.iter().find(|(of, there)| of == name && read(there) == read(value)) { value.clone_from(there) };
         match &mut self.spec {
             McpSpec::Http { url } => as_there(url),
             McpSpec::Stdio { command, args, env } => {
-                std::iter::once(command).chain(args).for_each(as_there);
+                std::iter::once(command).chain(args).for_each(&mut as_there);
                 env.iter_mut().for_each(value_as_there);
             }
         }
@@ -100,7 +110,7 @@ impl NewServer {
     /// Whether it has something that looks like a key and that `old` has not.
     pub(super) fn adds_a_key(&self, old: &Self) -> bool {
         let is_new = |value: &&(String, String)| !secrets::is_a_reference(&value.1) && !old.values().contains(value);
-        self.values().iter().any(|value| is_new(&value)) || self.target() != old.target() && secrets::in_target(&self.spec)
+        self.values().iter().any(|value| is_new(&value)) || secrets::in_words(&self.words().into_iter().map(|word| if old.words().contains(&word) && !secrets::is_a_bare_flag(word) { "$THERE" } else { word }).collect::<Vec<_>>())
     }
 
     /// Whether a part of it is still a README's example (`YOUR_API_KEY`), and which.

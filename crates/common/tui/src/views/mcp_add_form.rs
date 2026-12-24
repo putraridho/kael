@@ -485,6 +485,7 @@ impl McpAddForm {
         let after_a_hidden_one = self.was.is_some() && self.field == Field::Values && !self.open.contains(&self.field);
         self.open.push(self.field);
         if let Some(editor) = self.editor() {
+            let after_a_hidden_one = after_a_hidden_one && (is_a_setting(&one_line) || !ends_without_its_value(editor.before_cursor()));
             if (text.starts_with(char::is_whitespace) || after_a_hidden_one) && !editor.before_cursor().is_empty() && !editor.before_cursor().ends_with(char::is_whitespace) {
                 one_line.insert(0, ' ');
             }
@@ -492,6 +493,17 @@ impl McpAddForm {
             self.edited();
         }
     }
+}
+
+/// Whether `text` ends in `NAME=`, so that what is pasted next is the value.
+fn ends_without_its_value(text: &str) -> bool {
+    let last = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+    last.len() > 1 && last.find('=') == Some(last.len() - 1)
+}
+
+/// Whether `text` starts with `NAME=value`, and is no key that ends in `=`.
+fn is_a_setting(text: &str) -> bool {
+    text.split_once('=').is_some_and(|(name, value)| !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') && !value.trim_start_matches('=').is_empty())
 }
 
 /// The values as a file can hold them: of a name that is there twice, the last one counts.

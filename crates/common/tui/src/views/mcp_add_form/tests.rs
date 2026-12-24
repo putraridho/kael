@@ -389,6 +389,12 @@ fn a_paste_into_the_values_stands_by_itself_and_the_last_of_a_name_counts() {
     f.paste("KEY=new\nNEW=1\n");
     let add = press(&mut f, &[KeyCode::Enter]).unwrap();
     assert_eq!(add.server.values(), [("MODE", "fast"), ("KEY", "new"), ("NEW", "1")].map(|(name, value)| (name.to_string(), value.to_string())));
+    for (there, pasted, holds) in [("KEY= npx srv", "new", "KEY=new"), ("KEY= npx srv", "B=1", "KEY= B=1"), ("KEY=YWJj== npx srv", "B=1", "KEY=YWJj== B=1")] {
+        let mut f = editing(Place::Everywhere, &[(Provider::Claude, there)]);
+        press(&mut f, &[KeyCode::Tab]);
+        f.paste(pasted);
+        assert_eq!(f.values.text(), holds);
+    }
     let mut f = editing(Place::Everywhere, &[(Provider::Claude, "npx srv")]);
     press(&mut f, &[KeyCode::Home]);
     let drawn = f.draw(77, 40, &Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK));

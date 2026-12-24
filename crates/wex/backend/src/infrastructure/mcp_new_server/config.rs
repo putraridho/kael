@@ -125,7 +125,7 @@ pub(in crate::infrastructure) fn as_it_is(name: &str, entry: Map<String, Value>)
     let words: Vec<String> = ["command", "args", "url", "serverUrl", "httpUrl"].iter().filter_map(|key| entry.get(*key)).flat_map(texts).collect();
     let values = |key: &&str| entry.get(*key).and_then(Value::as_object).into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string()))).collect::<Vec<_>>();
     let values: Vec<(String, String)> = ["env", "environment", "headers", "http_headers"].iter().flat_map(values).collect();
-    Ok(server(name, entry)?.with(&words, &values))
+    Ok(server(name, entry)?.with(&words, |_| true, &values))
 }
 
 /// One entry. A setting that changes what runs, and that Kael cannot save, refuses it.
