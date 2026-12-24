@@ -2185,12 +2185,12 @@ mod tests {
     #[test]
     fn no_order_of_words_breaks_the_reading() {
         let known: Vec<&str> = TEAM.iter().chain(AGENTS.nouns).chain(&["agent", "a", "the", "to", "use", "with", "no", "don't", "not", "or", "and", ",", ":", "-", "off", "on", "it", "this", "instead", "of", "if", "is", "skip", "2", "one", "need", "out", "leave", "for", "just", ".", "?", "\n", "\n- ", "mode", "fix", "add", "(", ")", "é", "说"]).copied().collect();
-        let mut pick = 7usize;
+        let mut pick = 7u64;
         for _ in 0..20_000 {
             let mut message = String::new();
             for _ in 0..1 + pick % 7 {
                 pick = pick.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-                message.push_str(known[(pick >> 33) % known.len()]);
+                message.push_str(known[(pick >> 33) as usize % known.len()]);
                 message.push_str(if (pick >> 20).is_multiple_of(5) { "" } else { " " });
             }
             let _ = TeamAsk::read(&message);
