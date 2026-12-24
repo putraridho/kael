@@ -143,6 +143,11 @@ impl SteerView {
         e.is_held || (self.held && !cfg!(target_os = "macos"))
     }
 
+    /// Whether the key heard last is held down, as far as can be told.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
     /// Another chat came on screen.
     pub(crate) fn chat_changed(&mut self) {
         if let Some(down) = &mut self.down {

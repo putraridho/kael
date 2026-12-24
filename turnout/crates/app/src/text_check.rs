@@ -3,14 +3,12 @@
 //! opens windows and draws every shape, but no letter; this catches it on the built binary,
 //! before a release, without a screen.
 
-use std::borrow::Cow;
-
 use gpui::{font, point, px, FontId, PlatformTextSystem, RenderGlyphParams};
 
 use crate::theme::face;
 
-/// The faces whose letters every screen draws.
-const FACES: [&str; 3] = [face::SANS, face::MONO, face::SERIF];
+/// The faces whose letters every screen draws, and one of the code faces for inside a sentence.
+const FACES: [&str; 4] = [face::SANS, face::MONO, face::SERIF, "DM Mono 17-12"];
 
 /// The system's own interface face, which GPUI falls back to when a face isn't found.
 const SYSTEM_FACE: &str = ".SystemUIFont";
@@ -25,7 +23,7 @@ pub fn draws(
     text: &dyn PlatformTextSystem,
     missing_face_warns: bool,
 ) -> Result<Vec<String>, String> {
-    text.add_fonts(crate::FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
+    text.add_fonts(crate::fonts())
         .map_err(|why| format!("the bundled fonts don't load: {why}"))?;
     let mut missing = Vec::new();
     for family in FACES {

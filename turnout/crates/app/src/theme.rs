@@ -2,16 +2,17 @@
 //! light, warm greys, amber only for "needs you", red for failures, green for added lines. No glow; the
 //! only things that loop are the slow marks of a running turn (see `crate::mark`).
 
-use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::{Cell, RefCell};
 
-use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba};
+use gpui::{hsla, px, rgb, Global, Hsla, Pixels, Rgba, SharedString};
 use turnout_core::domain::motion::Motion;
 
-static LIGHT: AtomicBool = AtomicBool::new(false);
 thread_local! {
-    /// Only the window's own thread draws, so only that one asks.
+    /// Only the window's own thread draws, so only that one asks for this and the next ones.
+    static LIGHT: Cell<bool> = const { Cell::new(false) };
     static STILL: Cell<bool> = const { Cell::new(false) };
+    /// The face of the code inside a sentence.
+    static CODE_FACE: RefCell<SharedString> = const { RefCell::new(SharedString::new_static(face::MONO)) };
 }
 
 /// Whether motion is reduced: what moves or fades changes at once instead.
@@ -24,18 +25,34 @@ pub fn set_still(on: bool) {
     STILL.set(on);
 }
 
+/// The face of the code inside a sentence: the code face, its letters as large as the code text
+/// size has them beside the text around.
+pub fn code_face() -> SharedString {
+    CODE_FACE.with_borrow(Clone::clone)
+}
+
+/// Has the code inside sentences drawn after this follow the look `t`.
+pub fn set_code_face(t: Type) {
+    let face = crate::code_face::in_sentence(t);
+    CODE_FACE.with_borrow_mut(|now| {
+        if now.as_ref() != face {
+            *now = face.into();
+        }
+    });
+}
+
 /// Draws everything after this with the light palette, or the dark one.
 pub fn set_light(on: bool) {
-    LIGHT.store(on, Ordering::Relaxed);
+    LIGHT.set(on);
 }
 
 /// Whether the light palette is in use now (Light, or System on a light system).
 pub fn light() -> bool {
-    LIGHT.load(Ordering::Relaxed)
+    LIGHT.get()
 }
 
 fn pick(dark: u32, light: u32) -> Rgba {
-    rgb(if LIGHT.load(Ordering::Relaxed) {
+    rgb(if LIGHT.get() {
         light
     } else {
         dark
@@ -184,6 +201,15 @@ impl Palette {
     pub fn on_line() -> Rgba {
         pick(0x0056_5359, 0x00C9_C2B5)
     }
+    /// The outline of the one that is on where which one it is has to be seen at a glance: three
+    /// times as bright as its own fill and what is around it, or as dark (WCAG 1.4.11).
+    pub fn chosen_line() -> Rgba {
+        pick(0x00A2_9B90, 0x006F_695F)
+    }
+    /// The fill of one beside it with the pointer on it: less than [`Self::on`] is.
+    pub fn beside_chosen() -> Rgba {
+        pick(0x0027_272C, 0x00E8_E4DC)
+    }
     pub fn line() -> Rgba {
         pick(0x0034_3338, 0x00E3_DFD6)
     }
@@ -192,7 +218,7 @@ impl Palette {
     }
     /// The highlight behind text selected in the conversation.
     pub fn selection() -> Hsla {
-        if LIGHT.load(Ordering::Relaxed) {
+        if LIGHT.get() {
             hsla(213.0 / 360.0, 0.88, 0.56, 0.24)
         } else {
             hsla(213.0 / 360.0, 0.78, 0.54, 0.34)
@@ -205,7 +231,7 @@ impl Palette {
     /// The shadow under what floats over the window: menus, the command menu, tooltips. Darker
     /// on the dark palette, where a light one would not show.
     pub fn shadow() -> Hsla {
-        if LIGHT.load(Ordering::Relaxed) {
+        if LIGHT.get() {
             hsla(0.0, 0.0, 0.0, 0.18)
         } else {
             hsla(0.0, 0.0, 0.0, 0.6)
@@ -401,12 +427,30 @@ mod tests {
         }
     }
 
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn the_chosen_one_is_seen_at_a_glance_and_a_lit_one_beside_it_is_less() {
+        for light in [false, true] {
+            set_light(light);
+            for around in [Palette::well(), Palette::chrome()] {
+                for beside in [around, Palette::on(), Palette::beside_chosen()] {
+                    let line = contrast(Palette::chosen_line(), beside);
+                    assert!(line >= 3.0, "light {light}: {line}");
+                }
+                let lit = contrast(Palette::beside_chosen(), around);
+                let on = contrast(Palette::on(), around);
+                assert!(lit < on, "light {light}: {lit} beside {on}");
+            }
+        }
+        set_light(false);
+    }
+
     #[test]
     fn small_words_can_be_read_on_a_menu_and_on_its_lit_row() {
-        let contrast = |a: Rgba, b: Rgba| {
-            let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
-            a.max(b) / a.min(b)
-        };
         for light in [false, true] {
             set_light(light);
             let least = contrast(Palette::muted_on(false), Palette::surface())

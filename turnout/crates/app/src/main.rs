@@ -9,6 +9,7 @@ mod changes;
 mod chats;
 mod choices;
 mod closing;
+mod code_face;
 mod commands;
 mod composer;
 mod conversation;
@@ -37,6 +38,7 @@ mod selection;
 mod session_menu;
 mod sessions;
 mod settings;
+mod shortcuts;
 mod slash;
 mod status;
 mod steer_draw;
@@ -82,6 +84,12 @@ const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/DMMono-Regular.ttf"),
     include_bytes!("../../../assets/fonts/InstrumentSerif-Regular.ttf"),
 ];
+
+/// The bundled faces, and the code face at the sizes it has inside a sentence.
+fn fonts() -> Vec<Cow<'static, [u8]>> {
+    let bundled = FONTS.iter().map(|b| Cow::Borrowed(*b));
+    bundled.chain(code_face::all()).collect()
+}
 
 fn folder() -> String {
     std::env::args()
@@ -144,14 +152,12 @@ fn main() {
         .run(move |cx: &mut App| {
             if let Err(e) = cx
                 .text_system()
-                .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
+                .add_fonts(fonts())
             {
                 eprintln!("Turnout couldn't load its fonts: {e}");
             }
             cx.set_global(settings::load());
-            input::bind_keys(cx);
-            window::bind_keys(cx);
-            focus::bind_keys(cx);
+            shortcuts::bind_all(cx);
             #[cfg(feature = "demo")]
             let scene = demo::scene();
             #[cfg(feature = "demo")]

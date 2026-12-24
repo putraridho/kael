@@ -2,6 +2,7 @@
 //! engine itself: it sends [`Command`]s through an [`EnginePort`] and folds the [`Update`]s it
 //! receives into its [`Session`](crate::domain::session::Session).
 
+use crate::domain::allowed::{Group, What};
 use crate::domain::asks::{Approval, ApprovalAnswer, Questions, Reply};
 use crate::domain::limit::Limit;
 use crate::domain::session::{
@@ -353,6 +354,20 @@ pub trait HistoryPort {
     fn stamp(&self) -> u64 {
         0
     }
+}
+
+/// What the person always allows, as Settings shows it. Each call reads files, so none is for the
+/// window's own thread.
+pub trait AllowedPort {
+    /// What is always allowed in `folder`, then everywhere, then what each of `others` has kept.
+    /// A place with nothing kept is left out.
+    fn always_allowed(&self, folder: &str, others: &[String]) -> Vec<Group>;
+
+    /// Takes `what`, kept for `folder`, back. One that is gone already is no failure.
+    ///
+    /// # Errors
+    /// Why it is still allowed, in words.
+    fn take_back(&self, folder: &str, what: &What) -> Result<(), String>;
 }
 
 #[cfg(test)]
