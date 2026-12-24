@@ -324,3 +324,15 @@ fn enter_on_the_start_of_an_old_name_runs_the_row_the_menu_shows() {
         assert!(a.agent_view.is_some(), "{typed_so_far}: {:?}", a.notice);
     }
 }
+
+#[test]
+fn a_worker_opened_from_the_list_keeps_the_question_the_list_showed() {
+    let mut a = app();
+    open(&mut a);
+    read(&mut a, "w7-1", 4);
+    press(&mut a, KeyCode::Enter);
+    assert!(press_after(&mut a, KeyCode::Char('y'), Duration::ZERO).is_empty() && a.editor.is_empty(), "too soon, and no text for the box");
+    assert_eq!(press(&mut a, KeyCode::Char('y')).len(), 1);
+    a.open_worker("w7-2");
+    assert!(a.worker_view.as_ref().unwrap().question.is_none(), "another worker's question stays its own");
+}

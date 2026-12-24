@@ -297,7 +297,8 @@ impl App {
         Some(messages.into_iter().map(|message| Action::Pilot { worker: worker.clone(), message }).collect())
     }
 
-    /// Watch worker `id` in the chat pane's place.
+    /// Watch worker `id` in the chat pane's place. What the list just showed of it stands until it is
+    /// read again, so a y right after still meets its question and not the box.
     pub fn open_worker(&mut self, id: &str) {
         self.selection = None;
         self.asking_worker = None;
@@ -305,6 +306,8 @@ impl App {
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == id) {
             w.away = None;
         }
-        self.worker_view = Some(WorkerView { id: id.to_string(), steps: Vec::new(), scroll: 0, question: None, stop_asked: None });
+        let shown = self.agent_view.as_ref().and_then(|v| v.peek.as_ref()).filter(|p| p.id == id);
+        let (steps, question) = shown.map(|p| (p.steps.clone(), p.question.clone())).unwrap_or_default();
+        self.worker_view = Some(WorkerView { id: id.to_string(), steps, scroll: 0, question, stop_asked: None });
     }
 }
