@@ -26,6 +26,31 @@ pub struct Steer {
     pub check: Check,
 }
 
+/// One of the choices in a [`Steer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerPart {
+    Mode,
+    Model,
+    Effort,
+    Helpers,
+    Reasoning,
+    Check,
+}
+
+impl Steer {
+    /// Takes over `choice` from `other`, and leaves the rest.
+    pub fn take(&mut self, choice: SteerPart, other: &Self) {
+        match choice {
+            SteerPart::Mode => self.mode = other.mode,
+            SteerPart::Model => self.pick.clone_from(&other.pick),
+            SteerPart::Effort => self.effort = other.effort,
+            SteerPart::Helpers => self.orchestrate = other.orchestrate,
+            SteerPart::Reasoning => self.reasoning = other.reasoning,
+            SteerPart::Check => self.check.clone_from(&other.check),
+        }
+    }
+}
+
 /// Git work the agent does with jev-code's own `/commit` and `/pr` prompts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Canned {
@@ -65,13 +90,20 @@ pub enum Command {
     /// The person picked another mode for the chat. It counts at once: a running turn goes on in
     /// it, and the chat is saved in it.
     Mode(Mode),
-    /// Keep the mode, model, effort and helpers for the next session, here and in jev-code.
+    /// Keep a choice for the next session, here and in jev-code.
     Keep {
         steer: Steer,
+        /// The one of them the person picked. The others stay as they are kept: they may have been
+        /// picked since in the terminal, or in another chat.
+        choice: SteerPart,
         /// How many of these the window has sent with this one, from all its chats: the last
         /// one made is the one kept, whichever chat's engine is quicker.
         keeps: u64,
     },
+    /// Have an AI, by its id, take turns or not from now on, here and in jev-code.
+    Switch { provider: String, on: bool },
+    /// Ask each AI again whether it can take turns: the person may have signed in since.
+    LookAgain,
     /// Run a turn.
     Send {
         text: String,
@@ -129,6 +161,10 @@ pub struct Provider {
     pub guess: bool,
     /// Whether it is installed and signed in, so only something else can keep it from turns.
     pub set_up: bool,
+    /// The person turned it off, here or in the terminal.
+    pub off: bool,
+    /// The command that signs in to it, when that is what it needs.
+    pub sign_in: Option<&'static str>,
 }
 
 impl Provider {

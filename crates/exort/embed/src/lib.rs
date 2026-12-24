@@ -89,6 +89,7 @@ pub mod prefs {
 pub mod start {
     pub use kael_approval::infrastructure::layered_settings::{apply_files, Applied};
     pub use kael_shared::infrastructure::env_file::{apply_kael_names, lookup};
+    pub use kael_turn::infrastructure::local_only::why as why_local_only;
     pub use kael_shared::infrastructure::platform::ensure_home;
 }
 

@@ -117,6 +117,8 @@ fn providers() -> Vec<Provider> {
         back_ms: None,
         guess: false,
         set_up: ready,
+        off: false,
+        sign_in: None,
     };
     vec![
         p("claude", "Claude", true, "Max 5x"),

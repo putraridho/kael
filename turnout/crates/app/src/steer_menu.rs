@@ -13,6 +13,7 @@ use gpui::{
     Context, FocusHandle, Focusable, KeyDownEvent, Keystroke, Pixels, Point, Task,
     WeakFocusHandle, Window,
 };
+use turnout_core::application::SteerPart;
 use turnout_core::domain::session::{Effort, Mode, Pick};
 use turnout_core::domain::steer_menu::{At, Key, Pressed, Roll, Spot, SteerMenu, Sub};
 use turnout_core::infrastructure::engine::now_ms;
@@ -373,10 +374,16 @@ impl Workspace {
     /// Picks what is at `at`. The menu stays open, showing it, so mode, model and effort can be
     /// set in one go; only attaching files shuts it.
     fn steer_pick(&mut self, at: &At, cx: &mut Context<Self>) {
-        match at {
+        let choice = match at {
             At::Main(Spot::Mode(mode)) => return self.pick_mode(*mode, cx),
-            At::Main(Spot::AutoModel) => self.session.pick = Pick::Auto,
-            At::Main(Spot::Helpers) => self.session.orchestrate = !self.session.orchestrate,
+            At::Main(Spot::AutoModel) => {
+                self.session.pick = Pick::Auto;
+                SteerPart::Model
+            }
+            At::Main(Spot::Helpers) => {
+                self.session.orchestrate = !self.session.orchestrate;
+                SteerPart::Helpers
+            }
             At::Main(Spot::Attach) => {
                 self.shut_steer(cx);
                 self.attach(cx);
@@ -389,6 +396,7 @@ impl Workspace {
                         return;
                     };
                     self.session.effort = *effort;
+                    SteerPart::Effort
                 }
                 Some(Sub::Models(provider)) => {
                     self.session.pick = match i.checked_sub(1) {
@@ -403,11 +411,12 @@ impl Workspace {
                             }
                         }
                     };
+                    SteerPart::Model
                 }
                 None => return,
             },
-        }
-        self.keep_steer(cx);
+        };
+        self.keep_steer(choice, cx);
         cx.notify();
     }
 

@@ -13,7 +13,7 @@ use turnout_core::domain::palette::{
     by_name, by_whole_name, matching, none_yet, offered, unavailable, Action, Arg, Entry, Group,
     Line, State,
 };
-use turnout_core::domain::session::Pick;
+use turnout_core::domain::session::{Check, Pick};
 use turnout_core::infrastructure::engine::provider_name;
 use turnout_core::infrastructure::prefs::named_pick;
 
@@ -129,6 +129,7 @@ impl Workspace {
                 unavailable(Action::Mode(*mode), now).map(str::to_owned)
             }
             Arg::Model(name) => self.model_named(name).err(),
+            Arg::Switch(name, _) => self.ai_called(name).err(),
             Arg::Message(number) => self.message_to_fork(*number).err(),
             // The engine would leave out the middle of more.
             Arg::Text(words) if entry.action == Action::Compact && words.len() > MOST_FOCUS => {
@@ -352,7 +353,7 @@ impl Workspace {
             _ if picks => "Enter runs a command typed by its name. Pick another with".into(),
             (false, _) if arg != Arg::None => with_words(&arg, entries[0].action).into(),
             (_, Some(entry)) => format!("/{} also takes {}.", entry.slug, entry.takes),
-            _ => String::from("Compact, commit and pull request ask the AI."),
+            _ => entries.get(at.unwrap_or(0)).map_or(String::new(), |entry| format!("Enter {}.", entry.does())),
         };
         let foot = div()
             .flex()
@@ -491,6 +492,9 @@ fn with_words(arg: &Arg, action: Action) -> &'static str {
         (Arg::Text(_), Action::Stop) => "Enter stops the turn and leaves these words here.",
         (Arg::Text(_), Action::Commit | Action::Compact) => "Enter asks the AI, with these words.",
         (Arg::Message(_), _) => "Enter opens a copy that ends with the answer to that message.",
+        (Arg::Switch(_, true), _) => "Enter lets this AI take turns, here and in the terminal.",
+        (Arg::Switch(_, false), _) => "Enter keeps turns from this AI, here and in the terminal.",
+        (Arg::Check(Check::Command(_)), _) => "Enter has this run after each turn that changes files.",
         _ => "Enter does it with these words.",
     }
 }

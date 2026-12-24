@@ -1,7 +1,7 @@
 //! The message box's one button, a card's keys and a held key, with several chats, tried.
 
 use gpui::{Keystroke, Result};
-use turnout_core::application::{Command, Provider, Steer, Update};
+use turnout_core::application::{Command, Provider, Steer, SteerPart, Update};
 use turnout_core::domain::asks::Approval;
 use turnout_core::domain::limit::Limit;
 use turnout_core::domain::session::{Effort, Mode, Pick};
@@ -50,12 +50,12 @@ fn answered(w: &Tried, n: usize) -> Vec<u64> {
     .collect()
 }
 
-/// The choices the `n`th engine was told to keep, with their numbers.
+/// The modes the `n`th engine was told to keep, with their numbers.
 fn kept(w: &Tried, n: usize) -> Vec<(Mode, u64)> {
     let engines = w.engines.borrow();
     let told = engines.get(n).map(|e| e.told.iter()).into_iter().flatten();
     told.filter_map(|c| match c {
-        Command::Keep { steer, keeps } => Some((steer.mode, *keeps)),
+        Command::Keep { steer, choice: SteerPart::Mode, keeps } => Some((steer.mode, *keeps)),
         _ => None,
     })
     .collect()
@@ -126,7 +126,7 @@ fn a_mode_picked_while_a_turn_runs_reaches_that_turn() -> Result<()> {
     assert_eq!(told_modes(&w, one), [Mode::Ask, Mode::Auto]);
     w.look(|w, _, cx| {
         w.session.effort = Effort::High;
-        w.keep_steer(cx);
+        w.keep_steer(SteerPart::Effort, cx);
     })?;
     assert_eq!(told_modes(&w, one).len(), 2, "an effort is no mode");
     Ok(())
@@ -147,7 +147,7 @@ fn a_projects_limit_takes_a_chat_out_of_its_mode_and_leaves_the_usual_one() -> R
     assert_eq!(told_modes(&w, one), [Mode::Auto], "nor does the engine hear of it");
     w.look(|w, _, cx| {
         w.session.effort = Effort::High;
-        w.keep_steer(cx);
+        w.keep_steer(SteerPart::Effort, cx);
     })?;
     assert_eq!(kept(&w, one).last().map(|(mode, _)| *mode), Some(Mode::Auto), "other projects keep it");
     picks(&w, Mode::Plan)?;
@@ -225,6 +225,8 @@ fn what_a_chat_behind_says_leaves_the_open_menu_as_it_is() -> Result<()> {
         back_ms: None,
         guess: false,
         set_up: ready,
+        off: false,
+        sign_in: None,
     };
     let all = vec![provider("claude", true), provider("codex", false), provider("grok", false)];
     w.says(two, Update::Providers(Vec::new()));
@@ -406,7 +408,7 @@ fn a_chat_let_go_of_or_opened_after_a_restart_has_its_own_choices() -> Result<()
     picks(&w, Mode::Ask)?;
     w.look(|w, _, cx| {
         w.session.effort = Effort::High;
-        w.keep_steer(cx);
+        w.keep_steer(SteerPart::Effort, cx);
     })?;
     goes_to(&w, "Two")?;
     assert_eq!(mode(&w)?, Mode::Ask, "nothing was ever picked in it");

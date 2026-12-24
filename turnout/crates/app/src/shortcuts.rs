@@ -5,11 +5,13 @@
 
 use gpui::{App, Keymap, Keystroke, Modifiers};
 
-/// Binds all of Turnout's keys. Every list of bindings is bound here and nowhere else.
+/// Binds all of Turnout's keys. Every list of bindings is bound here and nowhere else. The one
+/// bound last hears a key first: a text box has its Copy, Home and End before the window does, and
+/// passes on what it has no use for.
 pub fn bind_all(cx: &mut App) {
-    crate::input::bind_keys(cx);
     crate::window::bind_keys(cx);
     crate::focus::bind_keys(cx);
+    crate::input::bind_keys(cx);
 }
 
 /// Where the keys of a [`Shortcut`] come from.

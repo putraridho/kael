@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Context, ScrollHandle, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
-use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Provider, Steer, Update};
+use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Provider, Steer, SteerPart, Update};
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
-use turnout_core::domain::session::{Mode, Session, Status};
+use turnout_core::domain::session::{Check, Mode, Session, Status};
 use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
@@ -219,14 +219,15 @@ impl Chats {
         self.here == id
     }
 
-    /// The mode a new chat starts in, once it is known.
-    pub(crate) fn usual_mode(&self) -> Option<Mode> {
-        self.kept.as_ref().map(|kept| kept.mode)
+    /// The check a new chat starts with, once it is known.
+    pub(crate) fn usual_check(&self) -> Option<&Check> {
+        self.kept.as_ref().map(|kept| &kept.check)
     }
 
-    /// Notes the choice made here last, and says its number.
-    pub(crate) fn keep(&mut self, steer: Steer) -> u64 {
-        self.kept = Some(steer);
+    /// Notes the choice made here last, one of `steer`, and says its number.
+    pub(crate) fn keep(&mut self, steer: &Steer, choice: SteerPart) -> u64 {
+        // Until the first news of what is kept, which is on its way, the others are the chat's.
+        self.kept.get_or_insert_with(|| steer.clone()).take(choice, steer);
         self.keeps = self.keeps.saturating_add(1);
         self.keeps
     }
@@ -945,6 +946,7 @@ impl Workspace {
         }
         self.finish_writes(cx);
         self.finish_choices(cx);
+        self.finish_left(cx);
         let wait = stops.then(|| {
             cx.background_executor()
                 .timer(Duration::from_millis(180))

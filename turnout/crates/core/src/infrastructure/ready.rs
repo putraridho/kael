@@ -19,7 +19,10 @@ pub(super) fn providers(eng: &engine::Engine) -> Vec<Provider> {
                 Some(_) => eng.runtime.exclusion(r.provider, now),
                 None => eng.runtime.pin_exclusion(r.provider, now),
             };
-            provider(r, left, why_not, now)
+            let off = eng.runtime.switched_off(r.provider);
+            let p = provider(r, left, why_not, now);
+            let detail = if off { "turned off".to_owned() } else { p.detail };
+            Provider { off, detail, ..p }
         })
         .collect()
 }
@@ -32,24 +35,34 @@ const GUESS_MS: u64 = 60 * 60 * 1000;
 /// out for `why_not`.
 fn provider(r: engine::ProviderReadiness, left_ms: Option<u64>, why_not: Option<String>, now_ms: u64) -> Provider {
     let id = r.provider.to_string();
+    // One that isn't there at all has nothing to sign in to yet.
+    let missing = ["PATH", "no installed"].iter().any(|word| r.detail.contains(word));
+    let sign_in = engine::login_command(r.provider).filter(|_| !r.ready && !missing);
     let why_not = why_not.filter(|_| r.ready).map(|why| reason(&why));
     let back_ms = left_ms.map(|left| now_ms.saturating_add(left));
     let guess = back_ms.is_some_and(|back| back % 1000 != 0) && left_ms.is_some_and(|left| left <= GUESS_MS);
     Provider {
         name: provider_name(&id),
         ready: r.ready && why_not.is_none(),
-        detail: why_not.or(r.plan).unwrap_or(r.detail),
+        detail: match missing && !r.ready {
+            // Some work by way of Claude Code, and are never installed themselves.
+            true if r.detail.starts_with("needs ") => "needs Claude Code installed on this computer".to_owned(),
+            true => "not installed on this computer".to_owned(),
+            false => why_not.or(r.plan).unwrap_or(r.detail),
+        },
         guess,
         set_up: r.ready,
         back_ms,
         id,
+        off: false,
+        sign_in,
     }
 }
 
 /// The engine's reason to leave an AI out, short and without its own terms.
 fn reason(why: &str) -> String {
     if why.starts_with("you turned it off") {
-        return "turned off in the terminal".to_owned();
+        return "turned off".to_owned();
     }
     if why.starts_with("paused after repeated errors") || why.starts_with("being tried") {
         return "failed several times, so Kael waits a while before the next try".to_owned();
@@ -73,6 +86,12 @@ const COMMANDS: [&str; 5] = ["/providers", "/model", "/failover", "/settings", "
 
 /// The engine's `message` without the terminal's commands: each goes with the clause it is in.
 pub(super) fn in_the_window(message: &str) -> String {
+    // "pinned provider claude cannot be used: why"
+    let picked = message.strip_prefix("pinned provider ").and_then(|rest| rest.split_once(" cannot be used: "));
+    let message = &picked.map_or_else(
+        || message.to_owned(),
+        |(id, why)| format!("You picked {}, which can't take turns now: {why}", provider_name(id)),
+    );
     let mut said = message
         .replace(
             " A /model pin is never swapped for another model: use /model auto, or /providers to see what is available.",
@@ -278,6 +297,8 @@ mod tests {
             back_ms,
             guess: false,
             set_up: ready,
+            off: false,
+            sign_in: None,
         }
     }
 
@@ -330,7 +351,7 @@ mod tests {
             ("the account has no credit left (0). Top it up, then /providers refresh", "the account has no credit left (0). Top it up"),
             (
                 "pinned provider codex cannot be used: you turned it off; /providers codex on turns it back on. You picked it.",
-                "pinned provider codex cannot be used: you turned it off. You picked it.",
+                "You picked Codex, which can't take turns now: you turned it off. You picked it.",
             ),
             (
                 "Nothing was sent: you asked for it (say \"back to auto\" or /model asks clear to let routing use it again).",
@@ -390,7 +411,7 @@ mod tests {
         let words = |p: Provider| (p.ready, p.detail);
         assert_eq!(words(provider(readiness(true), None, None, 0)), (true, "Max".to_owned()));
         let off = provider(readiness(true), None, Some("you turned it off; /providers claude on".into()), 0);
-        assert_eq!(words(off), (false, "turned off in the terminal".to_owned()));
+        assert_eq!(words(off), (false, "turned off".to_owned()));
         // One that isn't there says what it needs, not what else is wrong.
         let gone = provider(engine::ProviderReadiness { plan: None, ..readiness(false) }, None, Some("held".into()), 0);
         assert_eq!(words(gone), (false, "not installed".to_owned()));
@@ -461,7 +482,7 @@ mod tests {
 
     #[test]
     fn why_an_ai_is_left_out_is_in_plain_words() {
-        assert_eq!(reason("you turned it off; /providers codex on turns it back on"), "turned off in the terminal");
+        assert_eq!(reason("you turned it off; /providers codex on turns it back on"), "turned off");
         assert_eq!(
             reason("held at the logged in rung: the login failed (until the CLI, login, backend or folder changes, or 23h). Log in: claude"),
             "the login failed"
