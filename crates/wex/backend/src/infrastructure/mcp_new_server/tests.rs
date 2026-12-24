@@ -318,6 +318,10 @@ fn a_change_keeps_every_other_word_and_only_a_new_key_is_one() {
     for (text, adds) in [("srv --api-key abc two", false), ("srv --api-key new one", true), ("srv --api-key abc one --token new", true), ("srv --api-key abc --db=redis://:pw@host one", true), ("srv --token abc one", false), ("srv --api-key one", true), ("srv one --api-key abc", false)] {
         assert_eq!(NewServer::typed_over(&key, text, Vec::new()).unwrap().adds_a_key(&key), adds, "{text}");
     }
+    for (old, new) in [("srv --auth basic --user ${U}", "srv --user admin:hunter2"), ("srv --auth basic -e A=${K}", "srv -e A=hunter2")] {
+        let there = typed(old, Vec::new()).unwrap();
+        assert!(NewServer::typed_over(&there, new, Vec::new()).unwrap().adds_a_key(&there), "{new}");
+    }
     for before in ["--header Authorization: Bearer", "--header Authorization: Basic", "--header X-Api-Key:", "--auth bearer", "--api-key=", "--api-key", "-H", "'{\"key\":'", "-e", "--header 'Authorization: Bearer'", "--header Authorization:Bearer", "--header=Authorization:Bearer", "'run --api-key'"] {
         let there = typed(&format!("srv {before} ${{K}} one"), Vec::new()).unwrap();
         let becomes = |value: &str| NewServer::typed_over(&there, &format!("srv {before} {value}"), Vec::new()).unwrap().adds_a_key(&there);

@@ -125,7 +125,8 @@ pub(super) fn adds_one(old: &[&str], new: &[&str]) -> bool {
     let mut before = Vec::new();
     for word in old {
         before.push(*word);
-        if in_words(&before) && !ends_before_a_secret(word) {
+        let flag = !word.contains('=') && (word.starts_with("--") || word.starts_with('-') && word.chars().count() < 3);
+        if in_words(&before) && !flag && !ends_before_a_secret(word) {
             keys.push(*word);
             before.pop();
             before.push("$THERE");
