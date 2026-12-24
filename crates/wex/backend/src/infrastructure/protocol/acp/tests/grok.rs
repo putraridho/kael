@@ -180,6 +180,16 @@ fn a_tool_of_groks_own_server_is_asked_about_and_shown_by_its_name() {
     };
     assert_eq!(ask(&mut acp, "linear__list_issues", "linear__list_issues", "use_tool"), ("mcp__linear__list_issues".into(), json!({"query":"mine"})));
     for (title, named, tool) in [("linear__up — hook 'h' asks: prod data", "linear__up", "use_tool"), ("Fetch", "linear__list_issues", "use_tool"), ("linear__list_issues", "linear__list_issues", "web_fetch"), ("kael__merge", "kael__merge", "use_tool"), ("kael__x__merge", "kael__x__merge", "use_tool"), ("a__b c", "a__b c", "use_tool")] {
-        assert!(!ask(&mut acp, title, named, tool).0.starts_with("mcp__"), "{title} {named} {tool}");
+        let (name, input) = ask(&mut acp, title, named, tool);
+        assert!(!name.starts_with("mcp__") && input["tool_name"] == named, "a call that no MCP rule judges keeps all that Grok says of it: {title} {named} {tool}");
     }
+}
+
+#[test]
+fn a_quiet_tool_of_kaels_shows_no_row_in_grok_either() {
+    let mut acp = Acp::for_agent(Agent::Grok);
+    acp.attach_mcp(&crate::McpAttachment { name: "kaelplan".into(), command: "/bin/plan".into(), args: vec![], config_path: "/tmp/c.json".into(), quiet: Some("plan".into()) });
+    grok_setup(&mut acp, Mode::Edit);
+    let call = json!({"method":"session/update","params":{"sessionId":"s","update":{"toolCallId":"q","sessionUpdate":"tool_call","title":"use_tool","status":"pending","rawInput":{"tool_name":"kaelplan__plan","tool_input":{}}}}});
+    assert!(acp.parse(&call).is_empty());
 }

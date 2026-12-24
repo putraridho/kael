@@ -28,14 +28,13 @@ impl Acp {
         self.permissions.insert(id.clone(), ev.clone());
         let raw = &call["rawInput"];
         let edited = edited_file(&call);
+        let of_a_server = self.attached_tool_name(&call).or_else(|| groks_tool(&call).filter(|_| self.agent == Agent::Grok).map(|tool| format!("mcp__{tool}")));
         let (tool, input) = match (shell_command(&call), edited) {
             (Some(command), _) => ("Bash".to_string(), json!({ "command": command })),
             (None, Some(path)) => ("Edit".to_string(), json!({ "file_path": path })),
             (None, None) => (
-                self.attached_tool_name(&call)
-                    .or_else(|| groks_tool(&call).filter(|_| self.agent == Agent::Grok).map(|tool| format!("mcp__{tool}")))
-                    .unwrap_or_else(|| foreign_tool_name(call["name"].as_str().or(call["title"].as_str()).unwrap_or("AntigravityTool"))),
-                if self.agent == Agent::Grok && groks_call(raw).is_some() && raw["tool_input"].is_object() {
+                of_a_server.clone().unwrap_or_else(|| foreign_tool_name(call["name"].as_str().or(call["title"].as_str()).unwrap_or("AntigravityTool"))),
+                if self.agent == Agent::Grok && of_a_server.is_some() && raw["tool_input"].is_object() {
                     raw["tool_input"].clone()
                 } else if raw.as_object().is_some_and(|o| !o.is_empty()) { raw.clone() } else { json!({ "title": call["title"] }) },
             ),
@@ -82,6 +81,7 @@ impl Acp {
         let servers: Vec<&str> = self.mcp_servers.iter().filter_map(|m| m["name"].as_str()).collect();
         let mut names = [&call["name"], &call["title"]].into_iter().filter_map(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty());
         let name = names.next()?;
+        let name = groks_call(&call["rawInput"]).filter(|_| self.agent == Agent::Grok && name == "use_tool").unwrap_or(name);
         if name != "call_mcp_tool" {
             return servers.iter().find_map(|server| mcp_tool_of(name, server).map(|tool| format!("mcp__{server}__{tool}")));
         }
