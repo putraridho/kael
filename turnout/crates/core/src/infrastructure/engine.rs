@@ -61,8 +61,9 @@ use crate::domain::limit::Limit;
 use crate::domain::plan::PlanChange;
 use crate::domain::session::Mode;
 use crate::domain::transcript::{
-    one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
+    one_per_ask, Changed, Edit, Ran, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
 };
+use crate::infrastructure::diff::from_the_top;
 use crate::infrastructure::history::{self, place_of};
 use crate::infrastructure::mode_news::ModeNews;
 use crate::infrastructure::plainly::{as_written, plainly};
@@ -228,8 +229,8 @@ struct Host {
     /// The turn asked for last, running or still queued.
     asked: Shared<Option<Asked>>,
     questions: bool,
-    /// A `/compact` summary, sent ahead of the next message.
-    carry: Shared<Option<String>>,
+    /// What goes ahead of the next message.
+    carry: Shared<Carry>,
     /// Whether the chat is on screen, and the ring that says it changed: one behind it is
     /// looked after less often.
     shown: Arc<AtomicBool>,
@@ -245,6 +246,43 @@ struct Host {
     plans: Plans,
     /// Changes by hand from before the chat's conversation was known, in order.
     plans_early: Shared<Vec<PlanChange>>,
+}
+
+/// What waits to go ahead of the person's next message: it is let go only once a model answered
+/// one that had it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Carry {
+    /// The summary that `/compact` left in place of the chat.
+    summary: Option<String>,
+    /// The `!command`s the person ran since the last message, with what they printed.
+    ran: Vec<String>,
+}
+
+impl Carry {
+    /// `prompt` with everything that waits ahead of it.
+    fn ahead_of(&self, prompt: String) -> String {
+        let notes: Vec<&str> = self.summary.iter().chain(&self.ran).map(String::as_str).collect();
+        if notes.is_empty() {
+            return prompt;
+        }
+        format!("{}{CARRIED}{prompt}", notes.join("\n\n"))
+    }
+
+    /// The turn that all this went ahead of ended so. Its summary went to the store with it, but
+    /// a model that failed or was stopped doesn't know it.
+    fn turn_ended(&mut self, status: engine::TurnStatus) {
+        if status == engine::TurnStatus::Answered {
+            *self = Self::default();
+        }
+    }
+
+    /// What waits in a chat opened again, with the turns `saved`: what went ahead of the messages
+    /// since the last one that was answered.
+    fn left_in(saved: &[engine::SavedTurn]) -> Self {
+        let unanswered = saved.iter().rev().filter(|t| !t.note).take_while(|t| !t.ok);
+        let notes = unanswered.filter_map(|t| notes_ahead(&t.prompt)).map(|(notes, _)| notes.to_owned()).next();
+        Self { summary: notes, ran: Vec::new() }
+    }
 }
 
 /// The mode, model, effort and helpers kept for the next session, as last read or written here.
@@ -658,6 +696,9 @@ impl Host {
 
     /// Tells the window of the plan when it changed, whoever changed it.
     fn show_plan(&self) {
+        if self.gone.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(plan) = self.plans.look() {
             self.tell(Update::Plan(plan));
         }
@@ -700,6 +741,9 @@ impl Host {
                 eng.take_over_mode(eng.mode());
             } else {
                 eng.leave_saved_mode();
+            }
+            if resumed.is_ok() {
+                *lock(&self.carry) = Carry::left_in(&engine::saved_turns(&eng));
             }
             if let Err(error) = resumed {
                 self.tell(Update::Problem(format!(
@@ -752,21 +796,29 @@ impl Host {
     }
 
     /// `/compact`: a read-only turn summarises the session; when a summary comes back, the
-    /// engine starts a fresh session and the summary goes ahead of the next message.
+    /// engine starts a fresh session of the same conversation, with its plan and its workers, and
+    /// the summary goes ahead of the next message.
     fn compact(
         &self,
         mut guard: OwnedMutexGuard<Option<engine::Engine>>,
         focus: Option<String>,
         cancel: engine::Cancel,
     ) {
-        let (updates, waits, carry) = (
+        let (updates, waits, carry, host_plans) = (
             self.updates.clone(),
             self.waits.clone(),
             self.carry.clone(),
+            self.plans.clone(),
         );
         tokio::spawn(async move {
             let Some(eng) = guard.as_mut() else { return };
             let turns = engine::saved_turns(eng).iter().filter(|t| !t.note).count();
+            if turns == 0 {
+                // A summary of nothing would take the place of the one that waits.
+                let nothing = "There is nothing new to compact, so the chat is as it was.";
+                let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(nothing.into()))));
+                return;
+            }
             let prompt = engine::canned::compact_prompt(focus.as_deref(), &eng.sessions);
             let mut ui = TurnoutUi {
                 updates: updates.clone(),
@@ -788,14 +840,9 @@ impl Host {
             let summary = report.text.trim();
             let known = providers(eng);
             if report.status != engine::TurnStatus::Answered || summary.is_empty() {
-                const AS_IT_WAS: &str = "No summary came back, so the chat is as it was.";
                 let pick = prefs::pick(eng.pin());
                 let (limits, end) = ended(&report, ui.limited, &known, &pick, now_ms());
-                let end = match end {
-                    TurnEnd::NoRoute(why) if !limits.is_empty() => TurnEnd::NoRoute(format!("{AS_IT_WAS} {why}")),
-                    TurnEnd::NoRoute(_) if ui.limited => end,
-                    _ => TurnEnd::Failed(AS_IT_WAS.to_owned()),
-                };
+                let end = no_summary(end, !limits.is_empty(), ui.limited);
                 for limit in limits {
                     let _ = updates.send(Update::Turn(TurnEvent::Switched(limit)));
                 }
@@ -804,10 +851,13 @@ impl Host {
                 let _ = updates.send(Update::Plans(plans(eng)));
                 return;
             }
-            eng.new_session();
-            *lock(&carry) = Some(engine::canned::compact_note(summary));
-            let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
+            eng.continue_session();
+            // The new session is in the store only from its first turn on.
+            host_plans.unsaved(true);
+            lock(&carry).summary = Some(engine::canned::compact_note(summary));
+            // First, for a queued message starts as the turn ends, and is no part of what goes.
             let _ = updates.send(Update::Compacted { turns });
+            let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Done)));
         });
     }
 
@@ -855,14 +905,7 @@ impl Host {
                 ok: ran.ok(),
                 output,
             }));
-            let note = shell_note(&command, &ran);
-            {
-                let mut kept = lock(&carry);
-                *kept = Some(match kept.take() {
-                    Some(earlier) => format!("{earlier}\n\n{note}"),
-                    None => note,
-                });
-            }
+            lock(&carry).ran.push(shell_note(&command, &ran));
             let end = if ran.stopped { TurnEnd::Stopped } else { TurnEnd::Done };
             let _ = updates.send(Update::Turn(TurnEvent::Ended(end)));
             drop(guard);
@@ -928,6 +971,7 @@ impl Host {
             host.catch_up(eng, Place::Terminal);
             eng.start_conversation();
             host.follow_plan(eng);
+            host.show_plan();
             host.hold(eng.session_path());
             let running = eng.state_dir().map(|state| {
                 engine::live::RunningTurn::begin(
@@ -946,10 +990,8 @@ impl Host {
                 .filter(|p| is_image(p))
                 .collect();
             eng.attach_images(images);
-            let prompt = match lock(&carry).take() {
-                Some(note) => format!("{note}{CARRIED}{prompt}"),
-                None => prompt,
-            };
+            // The engine is this turn's until it ends, so nothing is added meanwhile.
+            let prompt = lock(&carry).ahead_of(prompt);
             let mut ui = TurnoutUi {
                 updates: updates.clone(),
                 waits,
@@ -960,6 +1002,7 @@ impl Host {
                 limited: false,
             };
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
+            lock(&carry).turn_ended(report.status);
             host.end_in_picked(eng, &before);
             if let Some(running) = ui.running.take() {
                 running.end();
@@ -975,6 +1018,9 @@ impl Host {
                 }
             }
             let _ = updates.send(Update::Turn(TurnEvent::Spent(spent(&report))));
+            if let Some(changed) = changed_by(&report, eng.dir()) {
+                let _ = updates.send(Update::Turn(TurnEvent::Changed(changed)));
+            }
             host.show_plan();
             watching.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some((state, project, conversation, since)) = team {
@@ -995,6 +1041,7 @@ impl Host {
             let _ = updates.send(Update::Turn(TurnEvent::Ended(end)));
             let _ = updates.send(Update::Undoable(eng.last_changes().is_some()));
             if let Some(path) = eng.session_path() {
+                host.plans.unsaved(false);
                 let _ = updates.send(Update::Saved(path.display().to_string()));
             }
             let _ = updates.send(Update::Providers(known));
@@ -1072,8 +1119,23 @@ fn nothing_to_undo(eng: &engine::Engine) -> &'static str {
     }
 }
 
-/// What joins a note carried over from `/compact` to the prompt after it.
+/// How a compact without a summary ended, when its turn ended as `end`: with the limits that kept
+/// every model from it in `end`'s words (`worded`), or after an AI hit its limit in it (`limited`).
+fn no_summary(end: TurnEnd, worded: bool, limited: bool) -> TurnEnd {
+    const AS_IT_WAS: &str = "No summary came back, so the chat is as it was.";
+    match end {
+        TurnEnd::NoRoute(why) if worded => TurnEnd::NoRoute(format!("{AS_IT_WAS} {why}")),
+        TurnEnd::NoRoute(_) if limited => end,
+        TurnEnd::Stopped => end,
+        _ => TurnEnd::Failed(AS_IT_WAS.to_owned()),
+    }
+}
+
+/// What joins the notes that go ahead of a prompt to the prompt.
 const CARRIED: &str = "\n\n---\n\n";
+
+/// How the note of a `!command` starts.
+const RAN: &str = "The person ran `";
 
 /// What the model is told of a `!command` the person ran, ahead of their next message.
 fn shell_note(command: &str, ran: &crate::infrastructure::shell::Ran) -> String {
@@ -1089,17 +1151,28 @@ fn shell_note(command: &str, ran: &crate::infrastructure::shell::Ran) -> String 
         let tail = if ran.truncated { " (the last lines only)" } else { "" };
         format!("What it printed{tail}:\n````\n{}\n````", ran.output)
     };
-    format!("The person ran `{command}` in the project folder themselves ({how}). {printed}")
+    format!("{RAN}{command}` in the project folder themselves ({how}). {printed}")
 }
 
 /// What a saved turn shows as the person's message: for a `/commit` or `/pr` turn the same
 /// short words it showed while it ran ("Commit the changes"), not the long prompt the engine
-/// saved and the model read.
+/// saved and the model read. What Turnout put ahead of a message is no part of it.
 fn shown_prompt(prompt: String) -> String {
     match canned_of(&prompt) {
         Some((ask, words)) => ask.shown(words),
-        None => as_written(prompt),
+        None => match notes_ahead(&prompt) {
+            Some((_, said)) => as_written(said.to_owned()),
+            None => as_written(prompt),
+        },
     }
+}
+
+/// What Turnout put ahead of a message, and the message: a `/compact` summary, what a `!command`
+/// printed. `None` when nothing is ahead of it.
+fn notes_ahead(prompt: &str) -> Option<(&str, &str)> {
+    let summary = engine::canned::compact_note("");
+    let noted = [summary.trim_end(), RAN].iter().any(|start| prompt.starts_with(start));
+    prompt.rsplit_once(CARRIED).filter(|_| noted)
 }
 
 /// The canned ask a saved prompt is, if any (after a note carried over from `/compact`), with
@@ -1168,7 +1241,7 @@ fn canned(eng: Option<&engine::Engine>, ask: Canned, words: Option<&str>) -> Str
             let branch = eng.and_then(|e| engine::canned::current_branch(e.dir()));
             let task = eng
                 .and_then(|e| engine::saved_turns(e).into_iter().find(|t| !t.note))
-                .map(|t| t.prompt);
+                .map(|t| shown_prompt(t.prompt));
             engine::canned::pr_prompt(None, branch.as_deref(), task.as_deref())
         }
     }
@@ -1604,6 +1677,33 @@ fn with_files(text: &str, attachments: &[String]) -> String {
     format!("{text}\n\nAttached files:\n{}", list.join("\n"))
 }
 
+/// The most files listed of one turn: a command can make thousands.
+const MOST_CHANGED: usize = 200;
+
+/// The files that differ in `folder` from before the turn of `report`, as the engine found them:
+/// a shell command says nothing of the ones it changes.
+fn changed_by(report: &engine::TurnReport, folder: &Path) -> Option<Changed> {
+    let files = report.changes.as_ref()?.may_be_its();
+    let named = files.iter().map(|f| (f.path.as_str(), f.old_path.as_deref(), f.added, f.removed));
+    listed(with_old_names(named), &folder.to_string_lossy())
+}
+
+/// Each file with the lines it gained and lost, and last where the moved ones are gone from.
+fn with_old_names<'f>(files: impl Iterator<Item = (&'f str, Option<&'f str>, u32, u32)> + Clone) -> Vec<(&'f str, u32, u32)> {
+    let gone = files.clone().filter_map(|(_, old, ..)| Some((old?, 0, 0)));
+    files.map(|(path, _, added, removed)| (path, added, removed)).chain(gone).collect()
+}
+
+/// `files`, named from the top of the repository that `folder` is in, with the lines each gained
+/// and lost, as a turn lists them.
+fn listed(files: Vec<(&str, u32, u32)>, folder: &str) -> Option<Changed> {
+    let some = files.get(..files.len().min(MOST_CHANGED)).filter(|some| !some.is_empty())?;
+    let paths = from_the_top(folder, some.iter().map(|(path, ..)| *path))?;
+    let edits = paths.into_iter().zip(some);
+    let edits = edits.map(|(path, (_, added, removed))| Edit { path, added: *added, removed: *removed });
+    Some(Changed { files: edits.collect(), more: files.len() - some.len(), folder: folder.to_owned(), shared: false })
+}
+
 /// The tokens a turn spent, when its provider reported them.
 fn spent(report: &engine::TurnReport) -> Option<(u64, u64)> {
     report
@@ -1774,13 +1874,14 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         None if t.stopped => String::new(),
         None => t.reply,
     };
+    let ran = canned_of(&t.prompt).map(|(ask, words)| Ran::Git(ask, words.map(str::to_owned)));
     let tokens = t.shown.tokens;
     let window = tokens
         .and_then(|k| k.window)
         .or_else(|| engine::model_context_window(t.provider, &t.model));
     Turn {
         prompt: shown_prompt(t.prompt),
-        sums_up: false,
+        ran,
         attachments: vec![],
         route: Some(Route {
             provider: provider_name(t.provider.as_str()),
@@ -1795,6 +1896,9 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         thought_ms: None,
         heard_ms: t.shown.asked_ms,
         steps,
+        changed: vec![],
+        changed_more: 0,
+        changed_shared: false,
         answer,
         end: Some(end),
         asked_ms: t.shown.asked_ms,
@@ -2240,6 +2344,95 @@ impl engine::Ui for TurnoutUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waits_goes_ahead_of_every_message_until_it_is_let_go() {
+        let mut carry = Carry::default();
+        assert_eq!(carry.ahead_of("hi".into()), "hi");
+        carry.ran.push("The person ran `ls`.".into());
+        carry.summary = Some("A summary.".into());
+        carry.ran.push("The person ran `pwd`.".into());
+        let sent = "A summary.\n\nThe person ran `ls`.\n\nThe person ran `pwd`.\n\n---\n\nhi";
+        assert_eq!([carry.ahead_of("hi".into()), carry.ahead_of("hi".into())], [sent, sent]);
+    }
+
+    #[test]
+    fn a_message_is_shown_without_what_was_put_ahead_of_it() {
+        let after = |notes: &str| shown_prompt(format!("{notes}{CARRIED}fix the parser"));
+        assert_eq!(after(&engine::canned::compact_note("We did a.\n\n---\n\nThen b.")), "fix the parser");
+        let ran = crate::infrastructure::shell::Ran { output: "a secret".into(), ..Default::default() };
+        assert_eq!(after(&shell_note("env", &ran)), "fix the parser");
+        assert_eq!(after("My own words"), format!("My own words{CARRIED}fix the parser"));
+        assert_eq!(shown_prompt("fix it".into()), "fix it");
+    }
+
+    #[test]
+    fn a_summary_waits_until_a_message_is_answered_also_in_a_chat_opened_again() {
+        let waiting = || Carry { summary: Some(engine::canned::compact_note("We did a.")), ran: vec!["The person ran `ls`.".into()] };
+        for (status, waits) in [
+            (engine::TurnStatus::Answered, false),
+            (engine::TurnStatus::Failed, true),
+            (engine::TurnStatus::Cancelled, true),
+            (engine::TurnStatus::NoRoute, true),
+        ] {
+            let mut carry = waiting();
+            carry.turn_ended(status);
+            assert_eq!(carry == waiting(), waits, "{status:?}");
+            assert_eq!(carry == Carry::default(), !waits);
+        }
+        let asked = |prompt: String, ok: bool| engine::SavedTurn { prompt, ..saved(&[], vec![], ok, false) };
+        let first = waiting().ahead_of("fix it".into());
+        let failed = [asked(first.clone(), false)];
+        assert_eq!(Carry::left_in(&failed).ahead_of("fix it".into()), first, "the same goes again");
+        assert_eq!(Carry::left_in(&[asked(first.clone(), true)]), Carry::default());
+        assert_eq!(Carry::left_in(&[asked(first, false), asked("go on".into(), true)]), Carry::default());
+        assert_eq!(Carry::left_in(&[asked("fix it".into(), false)]), Carry::default());
+        // In a chat that goes on: answered before, and failed twice since.
+        let ran = Carry { summary: None, ran: vec!["The person ran `ls`.".into()] };
+        let failed = [asked("hi".into(), true), asked(ran.ahead_of("and?".into()), false), asked("so?".into(), false)];
+        assert_eq!(Carry::left_in(&failed).ahead_of("and?".into()), ran.ahead_of("and?".into()));
+    }
+
+    #[test]
+    fn a_saved_commit_is_known_with_what_the_person_said_about_it() {
+        let ran = |prompt: String| saved_turn(engine::SavedTurn { prompt, ..saved(&[], vec![], false, false) }).ran;
+        let commit = |words| canned(None, Canned::Commit, words);
+        assert_eq!(ran(commit(Some("only a.txt"))), Some(Ran::Git(Canned::Commit, Some("only a.txt".into()))));
+        assert_eq!(ran(commit(None)), Some(Ran::Git(Canned::Commit, None)));
+        assert_eq!(ran(canned(None, Canned::PullRequest, None)), Some(Ran::Git(Canned::PullRequest, None)));
+        assert_eq!(ran("Commit the changes".into()), None, "the person's own words");
+    }
+
+    #[test]
+    fn a_compact_that_was_stopped_did_not_fail() {
+        let ends = |end, worded, limited| no_summary(end, worded, limited);
+        assert_eq!(ends(TurnEnd::Stopped, false, false), TurnEnd::Stopped);
+        assert!(matches!(ends(TurnEnd::Failed("x".into()), false, false), TurnEnd::Failed(why) if why.contains("as it was")));
+        assert!(matches!(ends(TurnEnd::Done, false, false), TurnEnd::Failed(_)), "an empty summary is none");
+        assert!(matches!(ends(TurnEnd::NoRoute("Claude is.".into()), true, false), TurnEnd::NoRoute(why) if why.ends_with("as it was. Claude is.")));
+        assert_eq!(ends(TurnEnd::NoRoute(String::new()), false, true), TurnEnd::NoRoute(String::new()));
+    }
+
+    #[test]
+    fn a_turn_lists_what_commands_changed() {
+        let dir = std::env::temp_dir().join(format!("turnout-listed-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("src"));
+        let git = std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).status();
+        if !git.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let (top, folder) = (dir.to_string_lossy().into_owned(), dir.join("src").to_string_lossy().into_owned());
+        let of = |c: Option<Changed>| c.map(|c| (c.files.into_iter().map(|e| (e.path, e.added)).collect::<Vec<_>>(), c.more));
+        let two = of(listed(vec![("src/a.rs", 2, 0), ("b.txt", 1, 1)], &folder));
+        assert_eq!(two, Some((vec![(format!("{folder}/a.rs"), 2), (format!("{top}/b.txt"), 1)], 0)));
+        assert_eq!(listed(vec![], &folder), None);
+        let moved = [("new.rs", Some("old.rs"), 3, 1), ("b.rs", None, 1, 0)];
+        assert_eq!(with_old_names(moved.into_iter()), [("new.rs", 3, 1), ("b.rs", 1, 0), ("old.rs", 0, 0)]);
+        let many: Vec<String> = (0..MOST_CHANGED + 3).map(|i| format!("{i}.o")).collect();
+        let many = of(listed(many.iter().map(|p| (p.as_str(), 0, 0)).collect(), &folder));
+        assert_eq!(many.map(|(files, more)| (files.len(), more)), Some((MOST_CHANGED, 3)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::domain::session::{Mode, Pick};
 
     #[test]

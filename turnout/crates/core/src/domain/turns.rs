@@ -25,6 +25,8 @@ struct Edited {
     at: HashMap<String, usize>,
     /// How many of the held turns are counted, from the first one.
     turns: usize,
+    /// Of each turn let go that changed more files than it lists: those it lists, and how many more.
+    more: Vec<(Vec<String>, usize)>,
 }
 
 impl Edited {
@@ -181,14 +183,26 @@ impl Turns {
         self.held.splice(at..at, came);
     }
 
-    /// Lets go of every turn but the last, which keeps its number; none is still to come.
+    /// Lets go of every turn but the last, which keeps its number; none is still to come. The
+    /// files that the others edited stay known: they are as changed as before.
     pub fn keep_last(&mut self) {
         let last = self.last_number().unwrap_or(0);
+        self.count_edits();
+        let mut edited = std::mem::take(&mut self.edited);
+        let let_go = self.held.len().saturating_sub(1);
+        edited.more.extend(self.held.iter().take(let_go).filter_map(unlisted));
+        edited.turns = usize::from(self.held.last().is_some_and(|t| !t.running()));
         let held: Vec<Turn> = self.held.pop().into_iter().collect();
-        *self = Self {
-            first: last,
-            ..Self::from(held)
-        };
+        *self = Self { first: last, held, more: false, edited };
+    }
+
+    /// How many files at least the turns changed that are in no list, for there were too many. Two
+    /// turns may have changed the same ones. Once most of those that a turn does list are as they
+    /// were (`still` says which are not), so are the others, as after a commit.
+    pub fn more_changed(&self, still: impl Fn(&str) -> bool) -> usize {
+        let all = self.edited.more.iter().cloned().chain(self.held.iter().filter_map(unlisted));
+        let unsettled = all.filter(|(listed, _)| listed.iter().filter(|p| still(p)).count() * 2 > listed.len());
+        unsettled.map(|(_, more)| more).max().unwrap_or(0)
     }
 
     /// The files the turns edited, each once, in the order they were first edited, with every
@@ -206,6 +220,12 @@ impl Turns {
     pub fn count_edits(&mut self) {
         self.edited.count(&self.held);
     }
+}
+
+/// The files `turn` lists of those that commands changed, and how many more there are, if any.
+fn unlisted(turn: &Turn) -> Option<(Vec<String>, usize)> {
+    let listed = || turn.changed.iter().map(|e| e.path.clone()).collect();
+    (turn.changed_more > 0).then(|| (listed(), turn.changed_more))
 }
 
 impl Index<usize> for Turns {
@@ -241,6 +261,19 @@ mod tests {
 
     fn prompts(turns: &Turns) -> Vec<&str> {
         turns.iter().map(|t| t.prompt.as_str()).collect()
+    }
+
+    #[test]
+    fn files_too_many_to_list_count_until_the_listed_ones_are_as_they_were() {
+        let edit = |path: &str| Edit { path: path.into(), added: 1, removed: 0 };
+        let many = Turn { changed: ["a", "b", "c"].map(edit).to_vec(), changed_more: 60, ..turn("format", &[]) };
+        let mut turns = Turns::newest(0, vec![many, turn("more", &[]), turn("compact", &[])]);
+        for _ in 0..2 {
+            assert_eq!(turns.more_changed(|_| true), 60);
+            assert_eq!(turns.more_changed(|p| p != "a"), 60, "one was put back");
+            assert_eq!(turns.more_changed(|p| p == "a"), 0, "committed, and one changed since");
+            turns.keep_last();
+        }
     }
 
     #[test]
@@ -316,7 +349,17 @@ mod tests {
         turns.count_edits();
         turns.keep_last();
         assert_eq!((turns.last_number(), turns.count(), turns.whole()), (Some(10), 1, true));
-        assert!(turns.edited().is_empty());
+        assert_eq!(turns.edited().len(), 1, "what the others edited is still changed");
+        turns.count_edits();
+        assert_eq!(turns.edited()[0].added, 2, "and counted once");
+        let mut runs = Turns::from(vec![turn("a", &["x"]), Turn::new("summary", vec![], 2)]);
+        runs.keep_last();
+        assert_eq!(runs.edited().len(), 1);
+        if let Some(last) = runs.last_mut() {
+            last.end = Some(TurnEnd::Done);
+        }
+        runs.push(turn("b", &["y"]));
+        assert_eq!(runs.edited().len(), 2, "the turns after it count too");
         let mut none = Turns::default();
         none.keep_last();
         assert_eq!((none.last_number(), none.next_number()), (None, 0));

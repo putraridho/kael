@@ -2,6 +2,7 @@
 
 pub mod diff;
 pub mod engine;
+pub mod export;
 pub mod forms;
 pub mod history;
 pub mod plan;

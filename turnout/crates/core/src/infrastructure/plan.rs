@@ -18,6 +18,10 @@ struct Seat {
     before: Option<WorkPlan>,
     /// What the window was told last; `None` before it was told anything of this conversation.
     told: Option<Plan>,
+    /// The plan as it was last read.
+    last: Option<WorkPlan>,
+    /// No session in the store belongs to the conversation yet: see [`Plans::unsaved`].
+    unsaved: bool,
 }
 
 impl Plans {
@@ -36,7 +40,7 @@ impl Plans {
         let before = store.load(&conversation).ok().flatten();
         // The window may show another conversation's plan, or the saved one of before: it is told
         // of this one even when that is none.
-        *seat = Some(Seat { store, conversation, before, told: None });
+        *seat = Some(Seat { store, conversation, last: before.clone(), before, told: None, unsaved: false });
     }
 
     /// A message of the person's starts a turn with `plan`. The plan, when the window has to
@@ -48,10 +52,35 @@ impl Plans {
         seat.news(plan)
     }
 
+    /// Whether the chat goes on in a session that isn't in the store yet, as after a compact. To
+    /// the store the plan then belongs to the session before it alone, and goes when the person
+    /// deletes that one: it is put back.
+    pub fn unsaved(&self, unsaved: bool) {
+        if let Some(seat) = self.0.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            seat.unsaved = unsaved;
+        }
+    }
+
+    /// The plan to put back, when the store lost it: see [`Self::unsaved`].
+    fn lost(&self) -> Option<WorkPlan> {
+        let seat = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seat.as_ref().filter(|s| s.unsaved)?.last.clone()
+    }
+
     /// Reads the plan again: what the window should show, when it is news.
     pub fn look(&self) -> Option<Plan> {
         let (store, conversation) = self.place()?;
-        let plan = store.load(&conversation).ok()?.unwrap_or_default();
+        let kept = match store.load(&conversation).ok()? {
+            None => match self.lost() {
+                Some(lost) => store.change(&conversation, &mut |plan| plan.clone_from(&lost)).ok(),
+                None => None,
+            },
+            kept => kept,
+        };
+        if let Some(seat) = self.0.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            seat.last.clone_from(&kept);
+        }
+        let plan = kept.unwrap_or_default();
         let mut seat = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         seat.as_mut().filter(|s| s.conversation == conversation)?.news(&plan)
     }
@@ -182,6 +211,24 @@ mod tests {
 
     fn texts(plan: Option<Plan>) -> Vec<String> {
         plan.unwrap_or_default().steps.into_iter().map(|s| s.text).collect()
+    }
+
+    #[test]
+    fn a_compacted_chat_keeps_its_plan_when_the_chat_before_it_is_deleted() {
+        let (plans, store) = (Plans::default(), Arc::new(Kept::default()));
+        let delete = || store.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        plans.sit(store.clone(), "c1".into());
+        assert_eq!(plans.change(&PlanChange::Add("write the test".into())), Some(Ok(())));
+        plans.look();
+        plans.unsaved(true);
+        delete();
+        assert_eq!(plans.look(), None, "nothing changed");
+        assert!(store.load("c1").is_ok_and(|p| p.is_some_and(|p| p.steps.len() == 1)));
+        // Its own session is in the store: what goes now goes with it.
+        plans.unsaved(false);
+        delete();
+        assert_eq!(plans.look(), Some(Plan::default()));
+        assert!(store.load("c1").is_ok_and(|p| p.is_none()));
     }
 
     #[test]

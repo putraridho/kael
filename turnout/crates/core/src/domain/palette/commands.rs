@@ -84,6 +84,8 @@ pub enum Action {
 pub struct State {
     /// Something was asked in the chat.
     pub started: bool,
+    /// It has a turn that no summary has yet.
+    pub to_compact: bool,
     /// It has an answer to copy.
     pub answered: bool,
     /// The store has it.
@@ -102,7 +104,7 @@ pub struct State {
     pub measured: bool,
     /// A turn was counted.
     pub spent: bool,
-    /// It changed files that still differ.
+    /// It changed files, as far as is known here. They may be as committed again.
     pub changed: bool,
     /// The last turn's edits can be put back.
     pub undoable: bool,
@@ -131,6 +133,7 @@ pub fn unavailable(action: Action, now: &State) -> Option<&'static str> {
     let busy = now.busy || now.runs_elsewhere;
     Some(match action {
         Action::Compact if !now.started => "Nothing to compact yet.",
+        Action::Compact if !now.to_compact && !busy => "Nothing new to compact yet.",
         Action::Compact | Action::Commit | Action::PullRequest if busy => FIRST_TURN,
         Action::Commit | Action::PullRequest if now.no_git => {
             "This folder isn't in a git repository."
@@ -156,7 +159,7 @@ pub fn unavailable(action: Action, now: &State) -> Option<&'static str> {
         Action::LargerText if now.largest => "The text is at its largest.",
         Action::SmallerText if now.smallest => "The text is at its smallest.",
         Action::Why if !now.started => "No model was picked yet.",
-        Action::Diff if !now.changed => "This chat changed no files.",
+        Action::Diff if !now.changed => "No file changes are known for this chat.",
         Action::Undo if !now.undoable => "There's nothing to put back.",
         Action::Undo if busy => "Stop the running turn before you undo.",
         Action::Sessions | Action::Details | Action::Settings if now.in_settings => {
@@ -391,6 +394,7 @@ mod tests {
     fn full() -> State {
         State {
             started: true,
+            to_compact: true,
             answered: true,
             saved: true,
             measured: true,
@@ -455,6 +459,7 @@ mod tests {
     #[test]
     fn what_has_no_place_now_is_not_offered() {
         assert_eq!(gone(State { no_git: true, ..full() }), ["commit", "pr"]);
+        assert_eq!(gone(State { to_compact: false, ..full() }), ["compact"]);
         let settings = State { in_settings: true, ..full() };
         assert_eq!(gone(settings), ["sessions", "details", "settings"]);
         assert_eq!(

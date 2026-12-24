@@ -4,7 +4,7 @@
 use gpui::Result;
 use turnout_core::application::{Command, Update};
 use turnout_core::domain::session::{Effort, Mode};
-use turnout_core::domain::transcript::{Turn, TurnEnd, TurnEvent};
+use turnout_core::domain::transcript::{Turn, TurnEnd, TurnEvent, Ran};
 
 use super::commands::{run, types_a_message};
 use super::{chat, turns, Tried};
@@ -153,7 +153,7 @@ fn what_cannot_be_copied_is_not_offered_or_says_why() -> Result<()> {
     let last = |change: fn(&mut Turn)| w.look(|w, _, _| w.session.turns.last_mut().map(change));
     last(|t| t.asked_ms = 0)?;
     assert_eq!([can(0)?, can(1)?, can(2)?], [true, false, true], "when the next was asked isn't known");
-    last(|t| t.sums_up = true)?;
+    last(|t| t.ran = Some(Ran::Compact(None)))?;
     assert!(!can(2)?, "a summary is no turn of the chat");
 
     w.saved.chats().clear();

@@ -3,7 +3,7 @@
 
 use gpui::{div, prelude::*, px, Context, Div, Hsla};
 use turnout_core::application::Canned;
-use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind};
+use turnout_core::domain::diff::{DiffLine, FileDiff, LineKind, Unshown};
 use turnout_core::domain::paths::relative;
 use turnout_core::domain::transcript::Edit;
 use turnout_core::infrastructure::diff::{diffs, Diffs};
@@ -13,14 +13,27 @@ use crate::theme::{face, Palette, Radius, Type};
 use crate::ui::{counts, pane_header, Button, Kind};
 use crate::window::{Centre, Workspace};
 
+/// `n`, or "`n`+" when there are `more`.
+pub(crate) fn number(n: usize, more: bool) -> String {
+    format!("{n}{}", if more { "+" } else { "" })
+}
+
+/// "1 file", "3 files", or "200+ files" when there are `more`.
+pub(crate) fn how_many(n: usize, more: bool) -> String {
+    format!("{} {}", number(n, more), if n == 1 && !more { "file" } else { "files" })
+}
+
 /// "Commit 2 files", or only "Commit" with none to.
-fn commit_label(n: usize) -> String {
+fn commit_label(n: usize, more: bool) -> String {
     match n {
         0 => "Commit".into(),
-        1 => "Commit 1 file".into(),
-        n => format!("Commit {n} files"),
+        n => format!("Commit {}", how_many(n, more)),
     }
 }
+
+/// The files whose lines show without being asked for: laying out hundreds of diffs at once is
+/// slow, and nobody reads them all.
+const FIRST_FILES: usize = 30;
 
 /// Lines shown per file before "Show N more lines".
 const FIRST_LINES: usize = 40;
@@ -107,18 +120,26 @@ impl Workspace {
         // A commit here has none of the files outside the repository.
         let outside = self.outside_files();
         let to_commit = match &self.diffs {
-            // Nor can git commit what it can't read.
-            Some(Diffs::Unread) => 0,
+            // Nor can git commit what it can't read, or where there is no repository.
+            Some(Diffs::Unread | Diffs::NotGit) => 0,
             _ => files.len().saturating_sub(outside.len()),
         };
         let busy = self.session.busy();
         // Why each button is grey, in the words its command has in the menu.
-        let unread = matches!(&self.diffs, Some(Diffs::Unread)).then_some("Git can't read the changes.");
+        let no_git = match &self.diffs {
+            Some(Diffs::Unread) => Some("Git can't read the changes."),
+            Some(Diffs::NotGit) => Some("This folder isn't in a git repository."),
+            _ => None,
+        };
         let turn = |running: &'static str| busy.then_some(running);
         let none = |none: bool, why: &'static str| none.then_some(why);
         let no_undo = turn("Stop the running turn before you undo.")
-            .or(none(files.is_empty() || !self.session.undoable, "There's nothing to put back."));
-        let no_pr = turn("Wait for the running turn to finish first.").or(unread);
+            .or(none(files.is_empty() || !self.session.undoable, "There's nothing to put back."))
+            .or(none(
+                self.session.turns.last().is_some_and(|t| t.changed_shared && !t.can_put_back()),
+                "Another chat may have changed these files too.",
+            ));
+        let no_pr = turn("Wait for the running turn to finish first.").or(no_git);
         let no_commit = no_pr.or(none(to_commit == 0, "There's nothing to commit."));
         let who = self.asker();
         // In a narrow window the buttons go under the title as one row, rather than squeezing
@@ -183,7 +204,7 @@ impl Workspace {
                     .render(t),
             )
             .child(
-                Button::new("commit", commit_label(to_commit))
+                Button::new("commit", commit_label(to_commit, self.more_changed() > 0))
                     .kind(Kind::Primary)
                     .disabled_for(no_commit)
                     .tooltip("The agent commits in this repo's message style, without pushing")
@@ -219,7 +240,7 @@ impl Workspace {
             );
         }
         match &self.diffs {
-            _ if files.is_empty() => {
+            _ if files.is_empty() && self.edited_files().is_empty() => {
                 body = body.child(
                     div()
                         .text_color(Palette::muted())
@@ -256,6 +277,12 @@ impl Workspace {
                     ));
                 }
             }
+        }
+        let more = self.more_changed();
+        if more > 0 {
+            let noun = if more == 1 { "file" } else { "files" };
+            let more = format!("Commands changed {more} more {noun}, too many to list here.");
+            body = body.child(div().flex_none().text_size(t.small()).text_color(Palette::muted()).child(more));
         }
         // The list scrolls; its children keep their full height (`flex_none`) instead of
         // shrinking to fit it, so a long diff and the files after it are scrolled to, not cut.
@@ -331,10 +358,10 @@ impl Workspace {
 
     fn file_diff(&self, index: usize, d: &FileDiff, t: Type, cx: &mut Context<Self>) -> Div {
         let open = self.diff_open.contains(&d.path);
-        let shown = if open {
-            d.lines.len()
-        } else {
-            d.lines.len().min(FIRST_LINES)
+        let shown = match open {
+            true => d.lines.len(),
+            false if index >= FIRST_FILES => 0,
+            false => d.lines.len().min(FIRST_LINES),
         };
         let path = std::path::Path::new(&self.session.folder).join(&d.path);
         let mut head = div()
@@ -382,6 +409,10 @@ impl Workspace {
             .py(t.len(4.0))
             .font_family(face::MONO)
             .text_size(t.mono());
+        if d.lines.is_empty() {
+            let why = div().px(t.len(14.0)).py(t.len(6.0)).text_color(Palette::muted());
+            lines = lines.child(why.child(no_lines(d)));
+        }
         for line in &d.lines[..shown] {
             lines = lines.child(diff_line(line, t));
         }
@@ -395,7 +426,7 @@ impl Workspace {
             .border_color(Palette::line())
             .bg(Palette::well())
             .child(head)
-            .child(lines);
+            .when(shown > 0 || d.lines.is_empty(), |card| card.child(lines));
         if shown < d.lines.len() {
             let more = d.lines.len() - shown;
             let key = d.path.clone();
@@ -415,7 +446,8 @@ impl Workspace {
                     .hover(|s| s.text_color(Palette::text()))
                     .child(Icon::ChevronDown.view(t.icon(), Palette::muted()))
                     .child(format!(
-                        "Show {more} more {}",
+                        "Show {more} {}{}",
+                        if shown > 0 { "more " } else { "" },
                         if more == 1 { "line" } else { "lines" }
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -436,22 +468,25 @@ impl Workspace {
     ) -> impl IntoElement {
         // A row brings its file's diff into view, when there are diffs to show.
         let diffs_shown = matches!(&self.diffs, Some(Diffs::Files { .. }));
-        let mut files: Vec<(String, bool, u32, u32)> = match &self.diffs {
+        let mut files: Vec<(String, &str, u32, u32)> = match &self.diffs {
             Some(Diffs::Files { changed, .. }) => changed
                 .iter()
-                .map(|f| (f.path.clone(), f.new_file, f.added, f.removed))
+                .map(|f| {
+                    let how = if f.new_file { "A" } else if f.deleted { "D" } else { "M" };
+                    (f.path.clone(), how, f.added, f.removed)
+                })
                 .collect(),
             _ => self
                 .changed_files()
                 .into_iter()
-                .map(|e| (e.path, false, e.added, e.removed))
+                .map(|e| (e.path, "M", e.added, e.removed))
                 .collect(),
         };
         let inside = files.len();
         let outside = self.outside_files().into_iter();
-        files.extend(outside.map(|e| (e.path, false, e.added, e.removed)));
+        files.extend(outside.map(|e| (e.path, "", e.added, e.removed)));
         let mut list = div().flex().flex_col().gap(t.len(2.0)).p(t.len(8.0));
-        for (i, (path, new, added, removed)) in files.iter().enumerate() {
+        for (i, (path, how, added, removed)) in files.iter().enumerate() {
             let shown = crate::details::relative_path(&self.session.folder, path);
             let (dir, name) = match shown.rsplit_once('/') {
                 Some((dir, name)) => (format!("{}/", crate::sessions::tilde(dir)), name.to_owned()),
@@ -476,6 +511,9 @@ impl Workspace {
                         d.cursor_pointer()
                             .hover(|s| s.bg(Palette::hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if i >= FIRST_FILES {
+                                    this.diff_open.insert(row_path.clone());
+                                }
                                 if let Some(item) = this.diff_item(&row_path) {
                                     this.changes_scroll.scroll_to_top_of_item(item);
                                 }
@@ -494,16 +532,12 @@ impl Workspace {
                             .w(t.len(12.0))
                             .font_family(face::MONO)
                             .text_size(t.mono())
-                            .text_color(if *new {
-                                Palette::added()
-                            } else {
-                                Palette::muted()
+                            .text_color(match *how {
+                                "A" => Palette::added(),
+                                "D" => Palette::failed(),
+                                _ => Palette::muted(),
                             })
-                            .child(match () {
-                                () if i >= inside => "",
-                                () if *new => "A",
-                                () => "M",
-                            }),
+                            .child(*how),
                     )
                     .child(
                         div()
@@ -537,7 +571,7 @@ impl Workspace {
             .border_color(Palette::line())
             .child(pane_header(
                 "Files",
-                Some(files.len().to_string().into()),
+                Some(number(files.len(), self.more_changed() > 0).into()),
                 t,
             ))
             .child(
@@ -570,12 +604,40 @@ fn tag(label: &'static str, color: Hsla, t: Type) -> Div {
         .child(label)
 }
 
+/// Why the diff of a changed file has no lines.
+fn no_lines(d: &FileDiff) -> String {
+    match d.unshown {
+        Some(Unshown::Binary) => "This isn't text, so it has no lines to show.".into(),
+        Some(Unshown::Large(bytes)) => {
+            format!("This file is too large to show here ({} MB).", bytes.div_ceil(1_000_000))
+        }
+        None if d.new_file || d.deleted => "This file is empty.".into(),
+        None => "No line changed, only what the file is allowed to do.".into(),
+    }
+}
+
+/// The most characters shown of one line: more than a person reads, and few enough to lay out.
+const LONGEST_LINE: usize = 2_000;
+
+/// A line's text as the view has it: a tab as spaces, and an end that is cut said to be.
+fn line_text(text: &str) -> String {
+    match text.char_indices().nth(LONGEST_LINE) {
+        Some((at, _)) => {
+            let more = text[at..].chars().count();
+            format!("{} … and {more} more characters", &text[..at])
+        }
+        None => text.to_owned(),
+    }
+    .replace('\t', "    ")
+}
+
 fn diff_line(line: &DiffLine, t: Type) -> Div {
     let number = |n: Option<u32>| {
         div()
             .flex_none()
-            .w(t.len(40.0))
+            .w(t.len(48.0))
             .pr(t.len(8.0))
+            .whitespace_nowrap()
             .text_right()
             .text_color(Palette::faint())
             .child(n.map(|n| n.to_string()).unwrap_or_default())
@@ -606,12 +668,13 @@ fn diff_line(line: &DiffLine, t: Type) -> Div {
             format!("⋯  {}", line.text)
         }
     } else {
-        line.text.replace('\t', "    ")
+        line_text(&line.text)
     };
     div()
         .flex()
         .min_h(t.len(22.0))
-        .items_center()
+        .items_start()
+        .line_height(t.len(22.0))
         .when_some(bg, |d, bg| d.bg(bg))
         .child(number(line.old))
         .child(number(line.new))
@@ -628,7 +691,6 @@ fn diff_line(line: &DiffLine, t: Type) -> Div {
                 .min_w_0()
                 .pr(t.len(14.0))
                 .text_color(fg)
-                .whitespace_nowrap()
                 .overflow_hidden()
                 .child(text),
         )
@@ -672,8 +734,10 @@ mod tests {
 
     #[test]
     fn the_commit_button_counts_files() {
-        assert_eq!(commit_label(1), "Commit 1 file");
-        assert_eq!(commit_label(3), "Commit 3 files");
-        assert_eq!(commit_label(0), "Commit");
+        assert_eq!(commit_label(1, false), "Commit 1 file");
+        assert_eq!(commit_label(3, false), "Commit 3 files");
+        assert_eq!(commit_label(0, true), "Commit");
+        assert_eq!(commit_label(200, true), "Commit 200+ files");
+        assert_eq!(how_many(1, true), "1+ files");
     }
 }

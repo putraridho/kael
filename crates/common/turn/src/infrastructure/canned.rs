@@ -25,8 +25,10 @@ pub fn is_trunk(branch: &str) -> bool {
 
 /// A branch name made of a task's words: `jev/fix-the-parser`. Lowercase ASCII words joined
 /// by dashes, at most 40 characters, never ending in a dash; `jev/work` for a task with no
-/// usable words.
+/// usable words. A secret in the task is left out: the branch is pushed, and with its `=` and
+/// capitals gone no later look would know it for one.
 pub fn branch_slug(task: &str) -> String {
+    let task = without_secrets(task);
     let mut slug = String::new();
     for word in task.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
         let next = if slug.is_empty() { word.to_ascii_lowercase() } else { format!("{slug}-{}", word.to_ascii_lowercase()) };
@@ -39,6 +41,18 @@ pub fn branch_slug(task: &str) -> String {
         slug = "work".to_string();
     }
     format!("jev/{slug}")
+}
+
+/// `text` with a space where each secret was.
+fn without_secrets(text: &str) -> String {
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for secret in kael_shared::domain::secrets::scan(text) {
+        out.push_str(&text[at..secret.range.start]);
+        out.push(' ');
+        at = secret.range.end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// `/commit [message hint]`.
@@ -136,5 +150,19 @@ mod tests {
         assert!(p.contains("git switch -c jev/fix-the-parser"), "{p}");
         assert!(pr_prompt(Some("develop"), Some("feature"), None).contains("against develop"));
         assert!(pr_prompt(None, None, None).contains("detached head"));
+    }
+
+    #[test]
+    fn a_secret_in_the_task_stays_out_of_the_branch_name() {
+        for (task, branch) in [
+            ("the db password=hunter2secret fails at login", "jev/the-db-password-fails-at-login"),
+            ("use sk-ant-api03-abcdefghijklmnopqrstuvwxyz for the tests", "jev/use-for-the-tests"),
+            ("postgres://me:hunter2secret@db/app is down", "jev/postgres-me-db-app-is-down"),
+            ("https://glpat-abcdefghij1234567890@gitlab.com/o push fails", "jev/https-gitlab-com-o-push-fails"),
+            ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "jev/work"),
+        ] {
+            assert_eq!(branch_slug(task), branch, "{task}");
+            assert!(!pr_prompt(None, Some("main"), Some(task)).contains("hunter2"), "{task}");
+        }
     }
 }

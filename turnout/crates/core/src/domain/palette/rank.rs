@@ -449,6 +449,7 @@ pub(super) mod tests {
     pub(crate) fn entries() -> Vec<Entry> {
         let now = State {
             started: true,
+            to_compact: true,
             answered: true,
             saved: true,
             ..State::default()

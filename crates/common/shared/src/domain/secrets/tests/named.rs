@@ -55,3 +55,22 @@ fn named_secrets_need_a_secret_name_and_a_real_value() {
     assert!(kinds("PATH=/usr/local/bin:/usr/bin").is_empty());
     assert!(kinds("const token = process.env.TOKEN_VALUE;").is_empty());
 }
+
+#[test]
+fn passwords_go_by_more_names_in_an_environment() {
+    let hidden = |text: &str| crate::domain::redact::redact(text);
+    for (text, safe) in [
+        ("DB_PASS=hunter2hunter2", "DB_PASS=[REDACTED]"),
+        ("export MYSQL_PWD=hunter2hunter2", "export MYSQL_PWD=[REDACTED]"),
+        ("config.DB_PASS=hunter2hunter2", "config.DB_PASS=[REDACTED]"),
+        ("DB_PASS=/9xKq2LmZ81pQw", "DB_PASS=[REDACTED]"),
+        ("DB_PASS=0xK29sLq82mf", "DB_PASS=[REDACTED]"),
+        ("passphrase: \"correct horse battery\"", "passphrase: \"[REDACTED]\""),
+        ("redis://:hunter2hunter2@cache:6379/0", "redis://:[REDACTED]@cache:6379/0"),
+    ] {
+        assert_eq!(hidden(text), safe);
+    }
+    for plain in ["PWD=/home/me/project", "HOST_PWD=/home/me/project", "STENCIL_PASS_DEPTH_PASS: 0x0B96", "OLDPWD=/home/me/project", "let first_pass = compute_all();", "render_pass: MainPass01"] {
+        assert_eq!(hidden(plain), plain);
+    }
+}

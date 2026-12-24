@@ -6,6 +6,7 @@ mod chats;
 mod commands;
 mod details;
 mod forks;
+mod keeps;
 mod keyboard;
 mod looks;
 mod palette;

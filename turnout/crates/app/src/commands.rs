@@ -2,7 +2,7 @@
 //! Cmd-K ([`crate::palette`]). Most Turnout does itself; Compact, Commit and Pull request run a
 //! turn.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{App, ClipboardItem, Context, Window};
 use turnout_core::application::Canned;
@@ -10,6 +10,7 @@ use turnout_core::domain::palette::{unavailable, Action, Arg, Shade, State};
 use turnout_core::domain::session::{Effort, Mode, Pick, SessionMark};
 use turnout_core::infrastructure::diff::Diffs;
 use turnout_core::infrastructure::engine::provider_name;
+use turnout_core::infrastructure::export::{export, Exported};
 
 use crate::settings::Page;
 use crate::theme::{Theme, Type};
@@ -21,6 +22,7 @@ impl Workspace {
         let (chat, size) = (&self.session, Self::t(cx).size);
         State {
             started: !chat.turns.is_empty(),
+            to_compact: self.can_compact(),
             answered: chat.turns.iter().rev().any(|t| !t.answer.trim().is_empty()),
             saved: chat.key.is_some(),
             busy: chat.busy(),
@@ -31,7 +33,7 @@ impl Workspace {
             limit: chat.limit.as_ref().map(|l| l.most),
             measured: chat.context.is_some_and(|(_, size)| size > 0),
             spent: chat.spent.turns > 0,
-            changed: !self.changed_files().is_empty(),
+            changed: !self.edited_files().is_empty(),
             undoable: chat.undoable,
             no_git: matches!(self.diffs, Some(Diffs::NotGit)),
             helpers: chat.orchestrate,
@@ -260,34 +262,14 @@ impl Workspace {
         };
         let downloads = home.join("Downloads");
         let dir = if downloads.is_dir() { downloads } else { home };
-        let path = free_name(&dir, &file_stem(&self.session.title));
-        match std::fs::write(&path, self.markdown()) {
-            Ok(()) => {
-                self.notice = Some(format!("Saved the chat to {}.", path.display()));
+        match export(&dir, &self.session.title, self.session.turns.iter()) {
+            Ok(Exported { path, masked }) => {
+                let masked = if masked { " What looked like a key or a password is masked in it." } else { "" };
+                self.notice = Some(format!("Saved the chat to {}.{masked}", path.display()));
                 cx.reveal_path(&path);
             }
             Err(e) => self.notice = Some(format!("Couldn't save the chat: {e}.")),
         }
-    }
-
-    fn markdown(&self) -> String {
-        let mut out = format!("# {}\n\n", self.session.title);
-        for turn in self.session.turns.iter() {
-            out.push_str("**You:** ");
-            out.push_str(turn.prompt.trim());
-            out.push_str("\n\n");
-            for path in &turn.attachments {
-                out.push_str(&format!("- Attached `{path}`\n"));
-            }
-            if !turn.attachments.is_empty() {
-                out.push('\n');
-            }
-            if !turn.answer.trim().is_empty() {
-                out.push_str(turn.answer.trim());
-                out.push_str("\n\n");
-            }
-        }
-        out
     }
 }
 
@@ -346,40 +328,6 @@ pub(crate) fn tokens(n: u64) -> String {
     }
 }
 
-/// A file name from the title: letters, digits, spaces and dashes.
-fn file_stem(title: &str) -> String {
-    let stem: String = title
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' {
-                c
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if stem.is_empty() {
-        "Turnout chat".into()
-    } else {
-        stem
-    }
-}
-
-/// `dir/stem.md`, or `dir/stem 2.md` and on if taken.
-fn free_name(dir: &Path, stem: &str) -> PathBuf {
-    let first = dir.join(format!("{stem}.md"));
-    if !first.exists() {
-        return first;
-    }
-    (2..)
-        .map(|n| dir.join(format!("{stem} {n}.md")))
-        .find(|p| !p.exists())
-        .unwrap_or(first)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,11 +350,5 @@ mod tests {
             "4 turns: 2k tokens in, 300 out, 1:35. 3 with no token counts."
         );
         assert_eq!(spent_line(&Spent::default()), "Nothing spent yet in this chat.");
-    }
-
-    #[test]
-    fn titles_make_safe_file_names() {
-        assert_eq!(file_stem("Empty input: error?"), "Empty input error");
-        assert_eq!(file_stem("///"), "Turnout chat");
     }
 }

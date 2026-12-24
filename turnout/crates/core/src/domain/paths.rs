@@ -1,6 +1,6 @@
 //! Paths as Turnout shows them: relative to the session's folder wherever they sit inside it.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// `path` relative to `folder` when it sits inside it; any other path, and the folder itself,
 /// come back as they are.
@@ -10,6 +10,22 @@ pub fn relative(folder: &str, path: &str) -> String {
         .ok()
         .filter(|p| !p.as_os_str().is_empty())
         .map_or_else(|| path.to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
+/// `path`, which may be relative to `folder`, in full and without "." and "..", so that two ways
+/// to name one file compare as the same. Links on the way stay as they are.
+pub fn in_full(folder: &str, path: &str) -> PathBuf {
+    let mut full = PathBuf::new();
+    for part in Path::new(folder).join(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                full.pop();
+            }
+            part => full.push(part),
+        }
+    }
+    full
 }
 
 /// A step's label with every path inside `folder` made relative to it: "Read
@@ -50,6 +66,14 @@ mod tests {
         assert_eq!(relative("/p/parser", "src/x.rs"), "src/x.rs");
         assert_eq!(relative("/p/parser", "/other/x.rs"), "/other/x.rs");
         assert_eq!(relative("/p/parser", "/p/parser"), "/p/parser");
+    }
+
+    #[test]
+    fn one_file_has_one_full_path() {
+        for named in ["src/x.rs", "./src/x.rs", "/p/parser/src/x.rs", "../parser/src/x.rs", "/p/other/../parser/src/x.rs"] {
+            assert_eq!(in_full("/p/parser", named), Path::new("/p/parser/src/x.rs"), "{named}");
+        }
+        assert_eq!(in_full("/p/parser/src", "../x.rs"), Path::new("/p/parser/x.rs"));
     }
 
     #[test]

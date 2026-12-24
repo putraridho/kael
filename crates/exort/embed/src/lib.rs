@@ -20,6 +20,13 @@ pub use kael_session::domain::turn_status::TurnStatus;
 pub use kael_shared::infrastructure::env_file::{env_file_path, parse as parse_env};
 pub use kael_shared::infrastructure::jsonl_log::state_dir;
 pub use kael_shared::domain::audit::Surface;
+/// Masks every secret in a text that leaves the session, as an exported chat does, and where
+/// they are in it.
+pub use kael_shared::domain::redact::redact;
+pub use kael_shared::domain::secrets::scan as secrets_in;
+/// Goes before the subcommand of every git call a program makes by itself, so the repository's
+/// own config runs no program in it.
+pub use kael_shared::infrastructure::git_guard::no_repo_programs;
 pub use kael_shared::ProviderId;
 pub use kael_turn::application::cancel::Cancel;
 pub use kael_turn::application::engine::Engine;
