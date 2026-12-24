@@ -163,7 +163,7 @@ impl Workspace {
                         "The agent commits on a branch and opens a pull request with gh",
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ask_canned(Canned::PullRequest, cx);
+                        this.ask_canned(Canned::PullRequest, None, cx);
                     })),
             )
             .child(
@@ -175,7 +175,7 @@ impl Workspace {
                         "The agent commits in this repo's message style, without pushing",
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ask_canned(Canned::Commit, cx);
+                        this.ask_canned(Canned::Commit, None, cx);
                     })),
             );
         let head = div()

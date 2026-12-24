@@ -369,7 +369,7 @@ impl Workspace {
                             .tooltip(crate::tooltip::text(
                                 "Summarizes the chat; your next message starts fresh from the summary",
                             ))
-                            .on_click(cx.listener(|this, _, _, cx| this.compact(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.compact(None, cx))),
                     ),
                 );
             let note = if self.session.context_estimated {

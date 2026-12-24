@@ -8,7 +8,7 @@ use turnout_core::domain::live::ChatId;
 use turnout_core::domain::session::Session;
 use turnout_core::domain::transcript::{shell_command, Turn};
 
-use crate::window::{Workspace, COMPACTS};
+use crate::window::{is_compact, Workspace};
 
 /// A copy on its way: being made, then being read.
 pub(crate) struct Forking {
@@ -28,7 +28,7 @@ struct Cut {
 
 /// Whether a turn is one that a model gets, and the store keeps.
 fn asks_ai(turn: &Turn) -> bool {
-    shell_command(&turn.prompt).is_none() && turn.prompt != COMPACTS
+    shell_command(&turn.prompt).is_none() && !is_compact(&turn.prompt)
 }
 
 /// The end of a copy whose last turn is `index`; `None` when it isn't known when the next was
@@ -69,6 +69,24 @@ impl Workspace {
     pub(crate) fn fork_at(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(cut) = cut_after(&self.session, index).filter(|_| self.can_fork_at(index)) {
             self.fork_chat(cut, cx);
+        }
+    }
+
+    /// The turn of the person's message `number`, counted from 1 as the terminal's `/fork` counts,
+    /// or why no copy can end there.
+    pub(crate) fn message_to_fork(&self, number: usize) -> Result<usize, String> {
+        if !self.session.turns.whole() {
+            return Err("The first messages of this chat are still coming in. Try again in a moment.".into());
+        }
+        let mut asked = self.session.turns.numbered().filter(|(_, t)| asks_ai(t));
+        let count = asked.clone().count();
+        let Some((index, _)) = asked.nth(number - 1) else {
+            let noun = if count == 1 { "message" } else { "messages" };
+            return Err(format!("This chat has only {count} {noun} so far."));
+        };
+        match self.can_fork_at(index) {
+            true => Ok(index),
+            false => Err(format!("Message {number} has no answer to end a copy with.")),
         }
     }
 

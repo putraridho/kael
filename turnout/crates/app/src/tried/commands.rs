@@ -64,9 +64,9 @@ fn a_few_letters_never_run_a_careful_command() -> Result<()> {
     assert!(w.look(|w, _, _| !w.session.busy() && w.session.mode == Mode::Ask)?);
     assert_eq!(w.saved.archived("Port the gateway"), Some(false));
     assert_ne!(w.keyboard_on()?, "keep");
-    assert!(!w.engines.borrow()[engine].told.iter().any(|c| matches!(c, Command::Compact)));
+    assert!(!w.engines.borrow()[engine].told.iter().any(|c| matches!(c, Command::Compact { .. })));
     go_and_run(&w, "com", "/compact")?;
-    assert!(w.engines.borrow()[engine].told.iter().any(|c| matches!(c, Command::Compact)));
+    assert!(w.engines.borrow()[engine].told.iter().any(|c| matches!(c, Command::Compact { .. })));
     Ok(())
 }
 

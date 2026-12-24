@@ -18,6 +18,7 @@ use turnout_core::domain::steer_menu::{At, Key, Pressed, Roll, Spot, SteerMenu, 
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::floating::{self, Measured};
+use crate::slash::Shut;
 use crate::window::{Menu, Workspace};
 
 /// How long the pointer may stop on its way to the submenu before the row under it takes over.
@@ -242,7 +243,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.commands(cx).is_some() {
-            self.close_commands(cx);
+            self.close_commands(Shut::Click, cx);
         }
         self.steer_view.pointer = window.mouse_position();
         self.steer_view.draft = self.composer.read(cx).text().to_owned();

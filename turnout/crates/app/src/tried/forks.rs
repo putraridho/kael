@@ -144,7 +144,7 @@ fn what_cannot_be_copied_is_not_offered_or_says_why() -> Result<()> {
     let w = Tried::with(one())?;
     assert!(!w.look(|w, _, _| w.can_fork_at(0))?, "a new chat");
     w.look(|w, window, cx| {
-        w.run_command(turnout_core::domain::palette::Action::Fork, String::new(), window, cx);
+        w.run_command(turnout_core::domain::palette::Action::Fork, turnout_core::domain::palette::Arg::None, window, cx);
     })?;
     assert_eq!(notice(&w)?, "You can fork a chat after its first turn.");
 

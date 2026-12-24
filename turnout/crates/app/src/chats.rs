@@ -619,7 +619,7 @@ impl Workspace {
         self.menu = None;
         self.steer_view.chat_changed();
         self.preview = None;
-        self.slash.hidden = false;
+        self.slash.shut = None;
         self.selection_menu = None;
         self.selection_pointer = None;
         self.over.clear();

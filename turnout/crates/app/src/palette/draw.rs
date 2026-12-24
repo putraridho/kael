@@ -96,6 +96,7 @@ fn icon_of(action: Action) -> Icon {
         Action::LargerText => Icon::Plus,
         Action::SmallerText => Icon::Minus,
         Action::Settings => Icon::Settings,
+        Action::Help => Icon::FileText,
     }
 }
 

@@ -21,6 +21,7 @@ use turnout_core::application::{
 };
 use turnout_core::domain::asks::{click_counts, ApprovalAnswer, Picks};
 use turnout_core::domain::live::ChatId;
+use turnout_core::domain::palette::typed::stop_words;
 use turnout_core::domain::session::{Mode, Session, SessionRow, Status, Submitted};
 use turnout_core::domain::reveal::Reveal;
 use turnout_core::domain::transcript::TurnEvent;
@@ -122,6 +123,16 @@ pub const LEAST: (f32, f32) = (640.0, 600.0);
 
 /// What the turn that sums up the chat shows as its message.
 pub(crate) const COMPACTS: &str = "Compact the chat";
+
+/// That, with what the summary should keep.
+pub(crate) fn compacts(focus: Option<&str>) -> String {
+    focus.map_or_else(|| COMPACTS.to_owned(), |focus| format!("{COMPACTS}: {focus}"))
+}
+
+/// Whether `prompt` is what a turn that sums up the chat shows.
+pub(crate) fn is_compact(prompt: &str) -> bool {
+    prompt.strip_prefix(COMPACTS).is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
+}
 
 /// The notice shown when the system has no file picker to open.
 const NO_FILE_PICKER: &str =
@@ -1050,24 +1061,32 @@ impl Workspace {
     }
 
     /// Asks the agent to commit or open a pull request, with jev-code's own prompts.
-    pub(crate) fn ask_canned(&mut self, ask: Canned, cx: &mut Context<Self>) {
+    /// `words` are what the person said about it.
+    pub(crate) fn ask_canned(
+        &mut self,
+        ask: Canned,
+        words: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.run_canned(
-            ask.label(),
+            &ask.shown(words.as_deref()),
             Command::Canned {
                 ask,
+                words,
                 steer: self.steer(),
             },
             cx,
         );
     }
 
-    /// Summarises the session so the next message starts fresh from the summary.
-    pub(crate) fn compact(&mut self, cx: &mut Context<Self>) {
+    /// Summarises the session so the next message starts fresh from the summary, which keeps
+    /// what `focus` says above all.
+    pub(crate) fn compact(&mut self, focus: Option<String>, cx: &mut Context<Self>) {
         if self.session.turns.is_empty() {
             self.notice = Some("Nothing to compact yet.".into());
             return;
         }
-        self.run_canned(COMPACTS, Command::Compact, cx);
+        self.run_canned(&compacts(focus.as_deref()), Command::Compact { focus }, cx);
     }
 
     fn run_canned(&mut self, label: &str, command: Command, cx: &mut Context<Self>) {
@@ -1114,7 +1133,15 @@ impl Workspace {
             return;
         }
         if self.session.approval.is_some() {
-            if !self.composer.read(cx).text().trim().is_empty() {
+            let text = self.composer.read(cx).text().to_owned();
+            if let Some(words) = stop_words(&text) {
+                // Taken as an answer it would tell the AI to go on without this one step.
+                self.composer.update(cx, |a, cx| {
+                    a.remember(&text);
+                    a.set_text(words, cx);
+                });
+                self.stop(cx);
+            } else if !text.trim().is_empty() {
                 self.refuse(window, cx);
             }
             return;
@@ -1199,7 +1226,7 @@ impl Workspace {
             true
         } else if self.preview.is_none()
             && matches!(key, "up" | "down")
-            && self.commands(cx).is_some()
+            && self.steps_commands(cx)
         {
             self.command_step(by, cx);
             true

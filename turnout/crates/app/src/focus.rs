@@ -11,6 +11,7 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 
+use crate::slash::Shut;
 use crate::window::{Centre, Workspace};
 
 #[allow(clippy::disallowed_types, missing_docs)]
@@ -322,8 +323,10 @@ impl Workspace {
                 self.type_message(window, cx);
             }
             EscStep::ToBox => self.type_message(window, cx),
-            EscStep::CloseCommands => self.close_commands(cx),
+            EscStep::CloseCommands => self.close_commands(Shut::Esc, cx),
             EscStep::LeaveArchived => self.leave_archived(cx),
+            // Also when a click shut the menu before: what is typed is a message from here on.
+            EscStep::StopTurn if !self.session.busy() => self.close_commands(Shut::Esc, cx),
             EscStep::StopTurn => self.stop(cx),
         }
     }

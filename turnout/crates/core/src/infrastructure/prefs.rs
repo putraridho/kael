@@ -56,14 +56,7 @@ pub fn verify(check: &Check) -> engine::prefs::VerifyMode {
 fn from_saved(saved: &Saved) -> Steer {
     Steer {
         mode: saved.mode.map_or(Mode::Ask, window_mode),
-        pick: match &saved.pin {
-            Some(engine::Pin::Provider(p)) => Pick::Provider(p.to_string()),
-            Some(engine::Pin::Model(p, model)) => Pick::Model {
-                provider: p.to_string(),
-                model: model.clone(),
-            },
-            Some(engine::Pin::Auto) | None => Pick::Auto,
-        },
+        pick: saved.pin.as_ref().map_or(Pick::Auto, pick_of),
         effort: match saved.effort {
             Some(engine::EffortSetting::Fixed(engine::Effort::Low)) => Effort::Low,
             Some(engine::EffortSetting::Fixed(engine::Effort::Medium)) => Effort::Medium,
@@ -88,6 +81,23 @@ fn mode(mode: Mode) -> engine::Mode {
         Mode::Edit => engine::Mode::Edit,
         Mode::Plan => engine::Mode::Plan,
         Mode::Auto => engine::Mode::Auto,
+    }
+}
+
+/// The pick that `name` stands for, typed as the terminal's `/model` takes it: "codex",
+/// "claude:claude-opus-5-5", "opus", "auto".
+pub fn named_pick(name: &str) -> Option<Pick> {
+    engine::Pin::parse(name).ok().map(|pin| pick_of(&pin))
+}
+
+fn pick_of(pin: &engine::Pin) -> Pick {
+    match pin {
+        engine::Pin::Provider(p) => Pick::Provider(p.to_string()),
+        engine::Pin::Model(p, model) => Pick::Model {
+            provider: p.to_string(),
+            model: model.clone(),
+        },
+        engine::Pin::Auto => Pick::Auto,
     }
 }
 

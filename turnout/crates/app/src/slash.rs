@@ -3,22 +3,28 @@
 
 use gpui::prelude::*;
 use gpui::{
-    anchored, deferred, div, px, Anchor, Context, FontWeight, MouseMoveEvent, Pixels, Point,
-    ScrollHandle, Window,
+    anchored, deferred, div, px, Anchor, Context, FontWeight, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, ScrollHandle, Window,
 };
+use turnout_core::domain::palette::typed::{no_such, read};
 use turnout_core::domain::palette::{
-    by_name, matching, offered, unavailable, Action, Entry, Group,
+    by_name, by_whole_name, matching, none_yet, offered, unavailable, Action, Arg, Entry, Group,
+    Line, State,
 };
+use turnout_core::domain::session::Pick;
+use turnout_core::infrastructure::engine::provider_name;
+use turnout_core::infrastructure::prefs::named_pick;
 
+use crate::floating::Measured;
 use crate::theme::{face, Palette, Radius, Type};
-use crate::ui::{cmd, kbd, menu_label};
+use crate::ui::{cmd, kbd, menu_label, shortcut};
 use crate::window::{Centre, Workspace};
 
 /// The menu over the composer.
 #[derive(Default)]
 pub(crate) struct Slash {
-    /// Esc or a click elsewhere shut it over the "/" that is still there.
-    pub(crate) hidden: bool,
+    /// It was shut over the "/" that is still there.
+    pub(crate) shut: Option<Shut>,
     /// The command picked with the arrows or the pointer.
     picked: Option<Action>,
     /// Where the pointer was last, so that rows coming up under a still one pick nothing.
@@ -26,44 +32,116 @@ pub(crate) struct Slash {
     pub(crate) scroll: ScrollHandle,
     /// How tall the window is.
     pub(crate) window: Pixels,
+    /// Where the message box was last drawn, with its buttons.
+    pub(crate) message_box: Measured,
+}
+
+/// How the menu was shut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shut {
+    /// With Esc: the text is a message then, whatever it says.
+    Esc,
+    /// With a click elsewhere: only out of the way. A command typed by its whole name still runs,
+    /// and anything else has the menu back.
+    Click,
 }
 
 /// What the composer's text asks of the menu.
 pub(crate) struct Asked {
     pub(crate) entries: Vec<Entry>,
-    /// The words after the command.
-    arg: String,
-    /// Why the command typed by its name can't run now.
-    why_not: Option<&'static str>,
+    /// What the words after the command ask of it.
+    arg: Arg,
+    /// Why Enter runs nothing, with no entries.
+    pub(crate) why_not: Option<String>,
 }
 
 impl Workspace {
-    /// The commands the composer's text asks for; `None` while the menu is shut. Over a card
-    /// there is none: a "/" typed there answers the card.
+    /// What the menu shows; `None` while it is shut.
     pub(crate) fn commands(&self, cx: &Context<Self>) -> Option<Asked> {
-        let text = self.composer.read(cx).text();
-        let shut = self.slash.hidden
-            || self.asking()
-            || self.palette.is_some()
-            || self.centre != Centre::Conversation;
-        if shut || !text.starts_with('/') {
-            return None;
-        }
-        let now = self.state_now(cx);
-        let (entries, arg) = matching(text, &offered(&now))?;
-        let named = by_name(text).filter(|e| {
-            entries.is_empty() && (arg.is_empty() || e.action == Action::Rename)
-        });
-        Some(Asked {
-            why_not: named.and_then(|e| unavailable(e.action, &now)),
-            entries,
-            arg: arg.to_owned(),
-        })
+        self.asked_for(cx).filter(|_| self.slash.shut.is_none())
     }
 
-    /// Esc or a click elsewhere: shuts the menu. It stays shut until the "/" goes.
-    pub(crate) fn close_commands(&mut self, cx: &mut Context<Self>) {
-        self.slash.hidden = self.composer.read(cx).text().starts_with('/');
+    /// The commands the composer's text asks for; `None` when it is a message. Over a card there
+    /// are none: a "/" typed there answers the card.
+    fn asked_for(&self, cx: &Context<Self>) -> Option<Asked> {
+        let elsewhere =
+            self.asking() || self.palette.is_some() || self.centre != Centre::Conversation;
+        let text = self.composer.read(cx).text();
+        // What it says comes first, and only then whether that can be done now: the same words
+        // must not be a command at one moment and a message at the next.
+        let line = read(text).filter(|_| !elsewhere)?;
+        let now = self.state_now(cx);
+        let all = offered(&now);
+        let (entries, arg, why_not) = match line {
+            Line::Name(name) => {
+                let named = by_name(text).and_then(|e| unavailable(e.action, &now));
+                match named.or_else(|| none_yet(text, &now)) {
+                    Some(why) => (Vec::new(), Arg::None, Some(why.to_owned())),
+                    None => {
+                        let (found, _) = matching(text, &all).unwrap_or_default();
+                        let none = found.is_empty().then(|| self.no_such(&name));
+                        (found, Arg::None, none)
+                    }
+                }
+            }
+            Line::Run(entry, arg) => match self.cannot(&entry, &arg, &now) {
+                Some(why) => (Vec::new(), arg, Some(why)),
+                None => {
+                    let it = all.into_iter().filter(|e| e.action == entry.action);
+                    (it.collect(), arg, None)
+                }
+            },
+            Line::Refused(why) => (Vec::new(), Arg::None, Some(why)),
+            Line::Unknown(name) => (Vec::new(), Arg::None, Some(self.no_such(&name))),
+        };
+        Some(Asked { entries, arg, why_not })
+    }
+
+    fn no_such(&self, name: &str) -> String {
+        no_such(name, &shortcut("K"))
+    }
+
+    /// Why `entry` can't do now what `arg` asks of it.
+    fn cannot(&self, entry: &Entry, arg: &Arg, now: &State) -> Option<String> {
+        if let Some(why) = unavailable(entry.action, now) {
+            return Some(why.to_owned());
+        }
+        match arg {
+            // The one that is on can be picked again.
+            Arg::Mode(mode) if *mode != now.mode => {
+                unavailable(Action::Mode(*mode), now).map(str::to_owned)
+            }
+            Arg::Model(name) => self.model_named(name).err(),
+            Arg::Message(number) => self.message_to_fork(*number).err(),
+            _ => None,
+        }
+    }
+
+    /// The model or provider the person calls `name`, or why it can't be picked.
+    pub(crate) fn model_named(&self, name: &str) -> Result<Pick, String> {
+        let of_that_id = || {
+            let (provider, model) = self.models.iter().find(|(_, model)| model == name)?;
+            Some(Pick::Model { provider: provider.clone(), model: model.clone() })
+        };
+        let pick = named_pick(name)
+            .or_else(of_that_id)
+            .ok_or_else(|| format!("There\u{2019}s no model called {name}. /model alone lists them."))?;
+        let provider = match &pick {
+            Pick::Auto => return Ok(pick),
+            Pick::Provider(p) | Pick::Model { provider: p, .. } => p,
+        };
+        if self.providers.is_empty() {
+            return Err("Still looking for your models. Try again in a moment.".into());
+        }
+        match self.providers.iter().any(|p| p.id == *provider && p.ready) {
+            true => Ok(pick),
+            false => Err(format!("{} isn\u{2019}t set up here.", provider_name(provider))),
+        }
+    }
+
+    /// Shuts the menu. With Esc it stays shut until the "/" goes.
+    pub(crate) fn close_commands(&mut self, how: Shut, cx: &mut Context<Self>) {
+        self.slash.shut = read(self.composer.read(cx).text()).map(|_| how);
         self.slash.picked = None;
         cx.notify();
     }
@@ -71,17 +149,35 @@ impl Workspace {
     /// The composer's text is `text` now.
     pub(crate) fn commands_typed(&mut self, text: &str) {
         self.slash.picked = None;
-        self.slash.hidden &= text.starts_with('/');
+        self.slash.shut = self
+            .slash
+            .shut
+            .filter(|how| *how == Shut::Esc && text.trim_start().starts_with('/'));
     }
 
     /// The highlighted one of `entries`: the one picked with the arrows or the pointer, else the
-    /// one typed by its name, else the only one there is, unless it is a careful one. `None` with
-    /// none of these, when Enter runs nothing.
+    /// one typed by its name, else the only one there is, when its name starts so and it is no
+    /// careful one. `None` with none of these, when Enter runs nothing.
     pub(crate) fn highlighted(&self, entries: &[Entry], cx: &Context<Self>) -> Option<usize> {
+        let text = self.composer.read(cx).text();
         let at = |action: Action| entries.iter().position(|e| e.action == action);
-        let named = || by_name(self.composer.read(cx).text()).and_then(|e| at(e.action));
-        let only = || (entries.len() == 1 && !entries[0].careful).then_some(0);
+        let named = || by_name(text).and_then(|e| at(e.action));
+        let only = || {
+            let start = text.trim_start().strip_prefix('/')?.trim_end().to_lowercase();
+            let it = entries.first().filter(|e| entries.len() == 1 && !e.careful)?;
+            it.names().any(|n| n.starts_with(&start)).then_some(0)
+        };
         self.slash.picked.and_then(at).or_else(named).or_else(only)
+    }
+
+    /// Whether Up and Down move in the menu: there is a row to go to, and the text isn't a line
+    /// they just brought back, where they go on through the ones before and after it.
+    pub(crate) fn steps_commands(&self, cx: &Context<Self>) -> bool {
+        let Some(Asked { entries, .. }) = self.commands(cx) else {
+            return false;
+        };
+        let alone = entries.len() == 1 && self.highlighted(&entries, cx).is_some();
+        !entries.is_empty() && !alone && !self.composer.read(cx).recalled()
     }
 
     /// Moves the highlight up or down, wrapping, and brings it into view; from no highlight,
@@ -108,35 +204,41 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter with the menu open: runs the highlighted command. False when the text goes as a
-    /// message instead: it is no command. True with matches but none highlighted, so a word that
-    /// only matches a label (like "changes" in "Commit the changes") runs nothing and isn't sent.
+    /// Enter, or Send: runs the highlighted command. False when the text goes to the AI instead:
+    /// it is no command, or Esc shut the menu over it. A command that can't run, one that doesn't
+    /// take the words after it and a name no command has are neither run nor sent: the text stays,
+    /// under the menu that says why.
     pub(crate) fn run_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(asked) = self.commands(cx) else {
+        let Some(asked) = self.asked_for(cx).filter(|_| self.slash.shut != Some(Shut::Esc)) else {
             return false;
         };
-        let at = self.highlighted(&asked.entries, cx);
+        let whole = by_whole_name(self.composer.read(cx).text()).is_some();
+        let out_of_sight = self.slash.shut.take().is_some() && !whole;
+        let at = self.highlighted(&asked.entries, cx).filter(|_| !out_of_sight);
         match at.and_then(|at| asked.entries.get(at)) {
-            Some(entry) => {
-                self.run_typed(entry.action, asked.arg, window, cx);
-                true
-            }
-            None => !asked.entries.is_empty() || asked.why_not.is_some(),
+            Some(entry) => self.run_typed(entry, asked.arg, window, cx),
+            None => cx.notify(),
         }
+        true
     }
 
-    /// Runs a command of the menu, in place of the "/" typed for it.
+    /// Runs a command of the menu, in place of the "/" typed for it. Up brings the line back.
     fn run_typed(
         &mut self,
-        action: Action,
-        arg: String,
+        entry: &Entry,
+        arg: Arg,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.composer.update(cx, |a, cx| {
+            let line = match by_whole_name(a.text()) {
+                Some(_) => a.text().to_owned(),
+                None => format!("/{}", entry.slug),
+            };
+            a.remember(&line);
             a.take(window, cx);
         });
-        self.run_command(action, arg, window, cx);
+        self.run_command(entry.action, arg, window, cx);
     }
 
     /// The menu over the composer, or nothing while it's shut.
@@ -191,7 +293,7 @@ impl Workspace {
                     .py(t.len(10.0))
                     .text_size(t.small())
                     .text_color(Palette::muted())
-                    .child(why_not.unwrap_or("No matching command. Enter sends it as a message.")),
+                    .children(why_not),
             );
         }
         let mut group: Option<Group> = None;
@@ -203,10 +305,12 @@ impl Workspace {
         }
         // Nothing is highlighted: Enter waits for a pick, so say how to pick.
         let picks = !entries.is_empty() && at.is_none();
-        let does = match (picks, entries.is_empty()) {
-            (true, _) => "Enter runs a command typed by its name. Pick another with",
-            (false, true) => "",
-            (false, false) => "Compact, commit and pull request ask the AI.",
+        let takes = at.map(|at| entries[at]).filter(|e| !e.takes.is_empty());
+        let does = match (entries.is_empty(), takes) {
+            (true, _) => "Esc, then Enter, sends it to the AI as it is.".into(),
+            _ if picks => "Enter runs a command typed by its name. Pick another with".into(),
+            (_, Some(entry)) => format!("/{} also takes {}.", entry.slug, entry.takes),
+            _ => String::from("Compact, commit and pull request ask the AI."),
         };
         let foot = div()
             .flex()
@@ -237,7 +341,12 @@ impl Workspace {
             .bg(Palette::surface())
             .shadow(crate::ui::elevation())
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_commands(cx)))
+            .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                // Send runs what the menu shows, and a click in the text only moves the caret.
+                if !this.slash.message_box.get().contains(&e.position) {
+                    this.close_commands(Shut::Click, cx);
+                }
+            }))
             .child(head)
             .child(list)
             .child(foot);
@@ -267,7 +376,7 @@ impl Workspace {
                 .text_color(Palette::muted_on(lit))
                 .child(entry.hint)
         });
-        let action = entry.action;
+        let (action, entry) = (entry.action, *entry);
         div()
             .id(("command", i))
             .flex()
@@ -289,7 +398,7 @@ impl Workspace {
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let arg = this.commands(cx).map(|asked| asked.arg).unwrap_or_default();
-                this.run_typed(action, arg, window, cx);
+                this.run_typed(&entry, arg, window, cx);
             }))
             .child(
                 div()
