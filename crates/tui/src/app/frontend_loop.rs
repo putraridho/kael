@@ -228,6 +228,7 @@ pub async fn run(repl: Repl, mut rx: mpsc::UnboundedReceiver<FrontMsg>, opts: Op
         } else if plans_read.is_none_or(|at| at.elapsed() >= PLANS_LIVE_EVERY) {
             plans_read = Some(Instant::now());
             status::live_plans(&mut app);
+            beside.follow_mode(&mut app);
         }
         if task.is_none() && !app.suspended && !beside.is_open() {
             let next = if app.quit_after_turn { None } else { app.after_stop.pop_front().or_else(|| app.queue.pop_front()) };

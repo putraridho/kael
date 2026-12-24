@@ -35,6 +35,8 @@ pub trait SessionStore: Send + Sync {
     /// Keep `mode` as the one the session under `key` was left in, and nothing else: whoever has
     /// it open saves over it as before. False when there is no such session.
     fn leave_in(&self, state_dir: &Path, key: &Path, mode: kael_backend::Mode) -> std::io::Result<bool>;
+    /// The mode the session under `key` was left in, by whichever program.
+    fn left_in(&self, key: &Path) -> Option<kael_backend::Mode>;
     /// The revision of the session stored under `key`.
     fn revision(&self, key: &Path) -> Option<u64>;
     /// The most recent session of the project other than `current`.

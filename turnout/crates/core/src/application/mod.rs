@@ -166,6 +166,9 @@ impl PlanRow {
 pub enum Update {
     /// The most the chat's project allows, when it says; read again before each turn.
     Limit(Option<Limit>),
+    /// The mode picked for the chat in another program that has it open; it counts here too, unless
+    /// the person has picked one here since the `picks`th.
+    PickedElsewhere { mode: Mode, picks: u64 },
     /// The chat's engine is ready.
     Ready {
         /// The turns saved since the window read the others from the store.

@@ -218,6 +218,12 @@ pub fn leave_chat_in(key: &Path, mode: Mode) -> bool {
     state().is_some_and(|s| session_file::leave_in(&s, key, mode).unwrap_or(false))
 }
 
+/// The mode the session saved under `key` was left in: the one picked for it last, in whichever
+/// program has it open. `None` for one saved before that was kept.
+pub fn chat_left_in(key: &Path) -> Option<Mode> {
+    session_file::left_in(key)
+}
+
 /// A saved session as a window shows it before any engine holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedConversation {

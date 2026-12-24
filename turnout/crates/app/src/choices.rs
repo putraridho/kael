@@ -98,6 +98,16 @@ fn meant<T: Copy>(words: &[(&str, T)], said: Option<&Value>) -> Option<T> {
     words.iter().find(|(word, _)| *word == said).map(|(_, t)| *t)
 }
 
+/// The files' word for `mode`.
+pub(crate) fn word_for(mode: &Mode) -> &'static str {
+    word(&MODES, mode)
+}
+
+/// The mode a file calls `said`.
+pub(crate) fn mode_called(said: Option<&Value>) -> Option<Mode> {
+    meant(&MODES, said)
+}
+
 fn value(key: &str, steer: &Steer) -> Value {
     let (provider, model) = match &steer.pick {
         Pick::Auto => (None, None),
@@ -271,6 +281,7 @@ impl Workspace {
             self.chats.choices.change(key, Change::Gone);
         }
         self.write_choices(cx);
+        self.forget_drafts(keys, cx);
     }
 
     /// Writes what changed, off the UI thread, one time after the other.

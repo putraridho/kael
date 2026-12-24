@@ -24,22 +24,41 @@ use crate::domain::privacy::outgoing;
 /// setting as the planner's own turns.
 pub struct GuardedWorkers {
     guards: Mutex<Guards>,
+    /// The state folder and the project whose settings files the guards came from.
+    files: Option<(PathBuf, PathBuf)>,
 }
 
 impl GuardedWorkers {
     /// Wraps the user's [`Guards`] with synchronized worker admission.
     pub fn new(guards: Guards) -> Self {
-        Self { guards: Mutex::new(guards) }
+        Self { guards: Mutex::new(guards), files: None }
+    }
+
+    /// Go by what the settings files of `state` and `project` say each time a piece is handed out:
+    /// one of these serves a conversation for as long as it is open, and a limit set meanwhile holds
+    /// for its next worker too.
+    pub fn following(mut self, state: &Path, project: &Path) -> Self {
+        self.files = Some((state.to_path_buf(), project.to_path_buf()));
+        self
     }
 
     fn guards(&self) -> MutexGuard<'_, Guards> {
         self.guards.lock().unwrap_or_else(|error| error.into_inner())
     }
+
+    /// The guards, by what the settings files say now.
+    fn guards_now(&self) -> MutexGuard<'_, Guards> {
+        let mut guards = self.guards();
+        if let Some((state, project)) = &self.files {
+            guards.refresh(&kael_shared::infrastructure::system_host::SystemHost, Some(state), project);
+        }
+        guards
+    }
 }
 
 impl WorkerPolicy for GuardedWorkers {
     fn screen(&self, repo: &Path, outgoing_text: &str, brief: &str) -> Screen {
-        let guards = self.guards();
+        let guards = self.guards_now();
         let verdict = guards.privacy.check(repo, outgoing_text, &[], guards.home.as_deref());
         let permitted = kael_shared::ALL_PROVIDERS.into_iter().filter(|p| verdict.permits(*p)).collect();
         let judge_prompt = guards.may_leave(repo, outgoing_text, &[]).then(|| outgoing::prepare(&guards.privacy, brief).prompt);
@@ -47,7 +66,7 @@ impl WorkerPolicy for GuardedWorkers {
     }
 
     fn admits(&self, provider: ProviderId, model: &str, attempts: u32) -> bool {
-        let guards = self.guards();
+        let guards = self.guards_now();
         !guards.is_paid(provider, model) || guards.may_pay(attempts)
     }
 

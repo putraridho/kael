@@ -12,18 +12,18 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, ScrollHandle, Task};
+use gpui::{App, Context, ScrollHandle, Task};
 use tokio::sync::mpsc::UnboundedReceiver;
 use turnout_core::application::{BackTo, Command, EnginePort, OlderRead, Opened, Steer, Update};
 use turnout_core::domain::asks::Picks;
 use turnout_core::domain::live::{ChatId, LiveChat};
 use turnout_core::domain::reveal::Reveal;
-use turnout_core::domain::session::{Mode, Session};
+use turnout_core::domain::session::{Mode, Session, Status};
 use turnout_core::domain::transcript::{StepState, TurnEnd, TurnEvent};
 use turnout_core::infrastructure::engine::now_ms;
 
 use crate::choices::Choices;
-use crate::drafts::{Drafts, Slot};
+use crate::drafts::{Draft, Drafts, Slot};
 use crate::reading::{Left, Spot};
 use crate::transcript::goal::Goal;
 use crate::transcript::ChatScroll;
@@ -140,11 +140,9 @@ impl Chat {
 
     /// Keeps what was typed and attached in it for when it is opened again.
     fn keep_draft(&mut self, drafts: &mut Drafts) {
-        drafts.keep(
-            Slot::of(self.session.key.as_deref(), &self.session.folder),
-            std::mem::take(&mut self.draft),
-            std::mem::take(&mut self.attachments),
-        );
+        let (text, files) = (std::mem::take(&mut self.draft), std::mem::take(&mut self.attachments));
+        let (slot, draft) = written_in(&self.session, text, files);
+        drafts.keep(slot, draft);
     }
 }
 
@@ -207,6 +205,11 @@ impl Chats {
     /// drawn may change: see [`Workspace::take_for`].
     pub(crate) fn taking_in(&self) -> bool {
         self.taking_in
+    }
+
+    /// Whether chat `id` is the one on screen.
+    pub(crate) fn on_screen(&self, id: ChatId) -> bool {
+        self.here == id
     }
 
     /// The mode a new chat starts in, once it is known.
@@ -279,13 +282,49 @@ impl Workspace {
             .collect()
     }
 
+    /// Every message not sent yet, with whose it is: those kept, the one in the box, those of the
+    /// chats behind, and the ones waiting for a turn to end.
+    pub(crate) fn unsent_messages(&self, cx: &App) -> Vec<(Slot, Draft)> {
+        let here = (&self.session, self.composer.read(cx).text(), &self.attachments);
+        let behind = self.chats.behind.iter();
+        let behind = behind.map(|c| (&c.session, c.draft.as_str(), &c.attachments));
+        let held = std::iter::once(here).chain(behind).flat_map(|(session, text, files)| {
+            let queued = session.queue.iter();
+            let queued = queued.map(|q| (q.text.clone(), q.attachments.clone()));
+            let last = std::iter::once((text.to_owned(), files.clone()));
+            queued.chain(last).map(|(text, files)| written_in(session, text, files))
+        });
+        let kept = self.drafts.all().map(|(slot, draft)| (slot.clone(), draft.clone()));
+        crate::draft_file::joined(kept.chain(held))
+    }
+
+    /// The titles of the chats whose AI is at work, the one on screen first, and whether each waits
+    /// for the person's answer.
+    pub(crate) fn at_work(&self) -> Vec<(String, bool)> {
+        let behind = self.chats.behind.iter().map(|c| &c.session);
+        let all = std::iter::once(&self.session).chain(behind);
+        all.filter(|s| s.busy())
+            .map(|s| (s.title.clone(), s.status() == Status::NeedsYou))
+            .collect()
+    }
+
+    /// The chats that wait for the person's answer, the one on screen first.
+    pub(crate) fn waiting(&self) -> Vec<(ChatId, String)> {
+        let here = std::iter::once((self.chats.here, &self.session));
+        let behind = self.chats.behind.iter().map(|c| (c.id, &c.session));
+        here.chain(behind)
+            .filter(|(_, s)| s.status() == Status::NeedsYou)
+            .map(|(id, s)| (id, s.title.clone()))
+            .collect()
+    }
+
     /// The chats that aren't on screen and have words or files waiting in their message box: the
     /// saved ones by key, and the others.
     pub(crate) fn unsent(&self) -> (HashSet<String>, HashSet<ChatId>) {
         let mut saved: HashSet<String> = self.drafts.saved_chats().map(str::to_owned).collect();
         let mut others = HashSet::new();
         for chat in &self.chats.behind {
-            if chat.draft.trim().is_empty() && chat.attachments.is_empty() {
+            if !unsent(&chat.draft, &chat.attachments) {
                 continue;
             }
             match &chat.session.key {
@@ -526,6 +565,12 @@ impl Workspace {
         let known = own.is_some() || self.chats.kept.is_some();
         let last = || self.chats.kept.clone().unwrap_or_else(|| self.steer());
         steer(&mut session, own.unwrap_or_else(last));
+        let draft = self.drafts.take(&Slot::of(resume.as_deref(), &folder));
+        // A message written on Ask isn't sent on Full auto because that was picked since.
+        if let Some(mode) = draft.mode {
+            session.set_mode(mode.stricter(session.mode));
+            session.mode_picked = true;
+        }
         let mode = session.mode;
         let id = ChatId(self.chats.next());
         let (host, updates) = (self.chats.start)();
@@ -548,7 +593,7 @@ impl Workspace {
         let mut chat = Chat::new(id, host, pump(id, updates, cx), session);
         chat.touched = true;
         chat.left = resume.as_deref().and_then(|key| self.reading.take(key));
-        (chat.draft, chat.attachments) = self.drafts.take(&Slot::of(resume.as_deref(), &folder));
+        (chat.draft, chat.attachments) = (draft.text, draft.files);
         let left = self.go_to(chat, cx);
         // From here on they are its own, whatever is picked in other chats.
         if known {
@@ -585,6 +630,23 @@ impl Workspace {
         }
         self.centre = Centre::Conversation;
         cx.notify();
+    }
+
+    /// Shows chat `id`, whose card waits for the person.
+    pub(crate) fn show_waiting(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        self.show_chat(id, cx);
+        self.card_came_up();
+    }
+
+    /// A click or key under way when a card came into view isn't an answer to it.
+    pub(crate) fn card_came_up(&mut self) {
+        let now = now_ms();
+        if let Some(approval) = &mut self.session.approval {
+            approval.shown_ms = now;
+        }
+        if let Some(questions) = &mut self.session.questions {
+            questions.shown_ms = now;
+        }
     }
 
     /// Swaps `chat` onto the screen and gives back the one that was there, noting where the
@@ -640,14 +702,7 @@ impl Workspace {
             let step = steps.iter().rposition(|s| s.state == StepState::Running)?;
             Some((at, step, Instant::now().checked_sub(Duration::from_secs(1))?))
         });
-        // A click under way when a card came into view isn't an answer to it.
-        let now = now_ms();
-        if let Some(approval) = &mut self.session.approval {
-            approval.shown_ms = now;
-        }
-        if let Some(questions) = &mut self.session.questions {
-            questions.shown_ms = now;
-        }
+        self.card_came_up();
         self.fit_card_rows(cx);
         self.card_moved = self.session.questions.is_some();
 
@@ -785,6 +840,9 @@ impl Workspace {
     /// starts with. A chat with turns keeps the ones it was given. A choice made here since the
     /// `keeps`th, in whichever chat, wins, on the screen as in what is kept.
     ///
+    /// It never has the AI ask less in a chat that has a message waiting to be sent, or whose mode
+    /// the person picked: that message was written to be asked about.
+    ///
     /// The first news of all is also for the chats opened before it, unless they have their own.
     pub(crate) fn take_steer(&mut self, kept: Steer, keeps: u64, cx: &mut Context<Self>) {
         if keeps != self.chats.keeps || self.chats.kept.as_ref() == Some(&kept) {
@@ -792,10 +850,17 @@ impl Workspace {
         }
         let first = self.chats.kept.is_none();
         let choices = &mut self.chats.choices;
-        let behind = self.chats.behind.iter_mut().map(|c| &mut c.session);
-        for session in std::iter::once(&mut self.session).chain(behind) {
+        let here = unsent(self.composer.read(cx).text(), &self.attachments);
+        let behind = self.chats.behind.iter_mut();
+        let behind = behind.map(|c| (unsent(&c.draft, &c.attachments), &mut c.session));
+        for (unsent, session) in std::iter::once((here, &mut self.session)).chain(behind) {
             let own = session.key.as_deref().is_some_and(|key| choices.knows(key));
             if session.turns.is_empty() || (first && !own) {
+                let mut kept = kept.clone();
+                let meant = session.mode_picked || (!first && unsent);
+                if meant && !kept.mode.asks_as_much_as(session.mode) {
+                    kept.mode = session.mode;
+                }
                 steer(session, kept.clone());
                 if let Some(key) = &session.key {
                     choices.set(key, kept.clone());
@@ -845,6 +910,13 @@ impl Workspace {
             host.send(Command::Stop);
         }
         let stops = !running.is_empty() || wrote;
+        // The messages that waited for the turns stopped now are written down with the drafts, and
+        // aren't sent as those end.
+        self.finish_drafts(cx);
+        self.session.queue.clear();
+        for chat in &mut self.chats.behind {
+            chat.session.queue.clear();
+        }
         self.finish_writes(cx);
         self.finish_choices(cx);
         let wait = stops.then(|| {
@@ -857,6 +929,18 @@ impl Workspace {
             }
         }
     }
+}
+
+/// A message with `text` and `files` not sent yet in the chat of `session`, and whose it is.
+fn written_in(session: &Session, text: String, files: Vec<String>) -> (Slot, Draft) {
+    let mode = Some(session.mode);
+    let slot = Slot::of(session.key.as_deref(), &session.folder);
+    (slot, Draft { text, files, mode })
+}
+
+/// Whether a message box with `text` and `files` holds something to send.
+fn unsent(text: &str, files: &[String]) -> bool {
+    !text.trim().is_empty() || !files.is_empty()
 }
 
 /// Gives `session` the choices `kept`, but for the mode it was left in: both programs save that

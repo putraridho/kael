@@ -124,9 +124,10 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
             ])
             .spawn()
     } else if cfg!(target_os = "windows") {
-        Command::new("cmd")
-            .args(["/C", "start", "", "/D", folder, "cmd", "/K", "kael", "-c"])
-            .spawn()
+        plain(Command::new("cmd").args([
+            "/C", "start", "", "/D", folder, "cmd", "/K", "kael", "-c",
+        ]))
+        .spawn()
     } else {
         let named = std::env::var("TERMINAL")
             .ok()
@@ -149,13 +150,23 @@ pub fn open_terminal(folder: &str) -> Result<(), String> {
             .chain(known)
             .find(|(name, _)| on_path(name))
             .ok_or("no terminal found; set $TERMINAL to yours")?;
-        Command::new(pick.0)
-            .args(pick.1)
-            .args(["kael", "-c"])
-            .current_dir(dir)
-            .spawn()
+        plain(
+            Command::new(pick.0)
+                .args(pick.1)
+                .args(["kael", "-c"])
+                .current_dir(dir),
+        )
+        .spawn()
     };
     spawned.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `command` without what this program's environment has from the settings files.
+fn plain(command: &mut std::process::Command) -> &mut std::process::Command {
+    for name in turnout_core::infrastructure::engine::names_from_settings_files() {
+        command.env_remove(name);
+    }
+    command
 }
 
 /// Whether `name` is a program on `$PATH`.

@@ -8,10 +8,12 @@ mod card_keys;
 mod changes;
 mod chats;
 mod choices;
+mod closing;
 mod commands;
 mod composer;
 mod conversation;
 mod details;
+mod draft_file;
 mod drafts;
 mod elsewhere;
 mod file_facts;
@@ -122,6 +124,8 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--check-text") {
         text_check::run_and_exit();
     }
+    let folder = folder();
+    turnout_core::infrastructure::engine::read_settings_files(std::path::Path::new(&folder));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -135,7 +139,6 @@ fn main() {
         }
     };
     let handle = runtime.handle().clone();
-    let folder = folder();
     gpui_platform::application()
         .with_assets(icon::Assets)
         .run(move |cx: &mut App| {

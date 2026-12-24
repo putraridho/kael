@@ -99,8 +99,9 @@ impl Workspace {
         if e.keystroke.key != "enter" || e.keystroke.modifiers != Modifiers::secondary_key(cx) {
             return false;
         }
-        // The card is behind what is open then.
-        let behind = self.steering().is_some() || self.palette.is_some();
+        // The card is behind what is open then, or on another page: nobody says yes to what they
+        // can't see.
+        let behind = self.steering().is_some() || !self.card_on_screen();
         if behind || self.steer_view.repeats(e) {
             return true;
         }
@@ -131,7 +132,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.session.questions.is_none() {
+        if self.session.questions.is_none() || !self.card_on_screen() {
             return false;
         }
         let m = key.modifiers;

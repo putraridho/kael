@@ -19,6 +19,7 @@ use crate::application::privacy_audit::AuditLog;
 use crate::application::ports::PrivacyAudit;
 use crate::domain::privacy::audit::AuditRecord;
 use std::sync::Arc;
+use kael_routing::application::rule_files;
 use kael_routing::domain::user_rules as routing_rules;
 use kael_routing::domain::user_rules::Rules;
 use crate::domain::scoreboard::Scoreboard;
@@ -62,6 +63,50 @@ pub struct Guards {
     pub scoreboard: Scoreboard,
     /// Lines of the settings files that could not be read, shown once by `/privacy`.
     pub problems: Vec<String>,
+    /// What the files said when they were last read; `None` for guards that came from none.
+    pub read: Option<Files>,
+}
+
+/// What the settings files of the user's state folder and the project say, as [`Guards`] go by it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Files {
+    privacy: Policy,
+    rules: Rules,
+    rule_texts: rule_files::Texts,
+    prices: PriceTable,
+    failover: FailoverPolicy,
+    problems: Vec<String>,
+}
+
+impl Files {
+    /// A file that is there but can't be read never lifts a limit: what it said when it was read
+    /// last still holds, and before that nothing that costs money is used as a fallback.
+    fn read(host: &dyn Host, state_dir: Option<&Path>, project: &Path, was: Option<&Self>) -> Self {
+        let (privacy, privacy_errors) = super::privacy_files::load(host, state_dir, project);
+        let mut problems: Vec<String> = privacy_errors.iter().map(|(file, e)| format!("{}: {e}", file.display())).collect();
+        let (rule_texts, unread) = rule_files::read(state_dir, project, was.map_or(&[], |was| &was.rule_texts));
+        problems.extend(unread);
+        let (rules, rule_errors) = rule_files::parse(&rule_texts);
+        problems.extend(rule_errors.iter().map(|e| format!("routing.rules line {}: {}", e.line, e.message)));
+        let failover = super::guard_store::load_failover(host, state_dir).unwrap_or_else(|e| {
+            problems.push(format!("could not read the failover settings: {e}; no paid model is used as a fallback"));
+            was.map_or(FailoverPolicy { paid_fallback: false, ..FailoverPolicy::default() }, |was| was.failover)
+        });
+        Self {
+            privacy: privacy.with_local_only(says_local_only(host.env("JEV_LOCAL_ONLY").as_deref())),
+            rules,
+            rule_texts,
+            prices: super::guard_store::load_prices(host, state_dir),
+            failover,
+            problems,
+        }
+    }
+}
+
+/// Whether the `KAEL_LOCAL_ONLY` setting turns local-only mode on. Anything but a plain "off" does:
+/// a value with a slip in it must not send online what the person meant to keep here.
+fn says_local_only(setting: Option<&str>) -> bool {
+    setting.is_some_and(|value| !value.trim().is_empty()) && !kael_shared::domain::switch::switched_off(setting)
 }
 
 impl Guards {
@@ -90,21 +135,51 @@ impl Guards {
     /// the default; a broken line is kept in `problems` and skipped. `JEV_LOCAL_ONLY=1`
     /// turns local-only mode on whatever the files say.
     pub fn load(host: &dyn Host, audit: Arc<dyn PrivacyAudit>, state_dir: Option<&Path>, project: &Path) -> Self {
-        let (privacy, privacy_errors) = super::privacy_files::load(host, state_dir, project);
-        let (rules, rule_errors) = kael_routing::application::rule_files::load(state_dir, project);
-        let local_only = host.env("JEV_LOCAL_ONLY").is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
-        let mut problems: Vec<String> = privacy_errors.iter().map(|(file, e)| format!("{}: {e}", file.display())).collect();
-        problems.extend(rule_errors.iter().map(|e| format!("routing.rules line {}: {}", e.line, e.message)));
+        let files = Files::read(host, state_dir, project, None);
         Self {
             home: host.home(),
-            privacy: privacy.with_local_only(local_only),
+            privacy: files.privacy.clone(),
             audit: state_dir.map(|dir| AuditLog::in_state_dir(dir, audit)),
-            rules,
-            prices: super::guard_store::load_prices(host, state_dir),
-            failover: super::guard_store::load_failover(host, state_dir),
-            problems,
+            rules: files.rules.clone(),
+            prices: files.prices.clone(),
+            failover: files.failover,
+            problems: files.problems.clone(),
+            read: Some(files),
             ..Self::default()
         }
+    }
+
+    /// Take in what changed in the settings files since they were last read: another program, or
+    /// the person in an editor, may have set a limit while this conversation was open. What was set
+    /// for this session alone stays, but never against a file: local-only mode turned on here holds,
+    /// and one a file turns on holds too.
+    pub fn refresh(&mut self, host: &dyn Host, state_dir: Option<&Path>, project: &Path) {
+        let Some(was) = &self.read else { return };
+        let now = Files::read(host, state_dir, project, Some(was));
+        if now == *was {
+            return;
+        }
+        if now.privacy != was.privacy {
+            let here = self.privacy.local_only() && !was.privacy.local_only();
+            self.privacy = now.privacy.clone();
+            if here {
+                let _ = self.privacy.set_local_only(true);
+            }
+        }
+        if now.rules != was.rules {
+            self.rules = now.rules.clone();
+        }
+        if now.prices != was.prices {
+            self.prices = now.prices.clone();
+        }
+        if now.failover.paid_fallback != was.failover.paid_fallback {
+            self.failover.paid_fallback = now.failover.paid_fallback;
+        }
+        if now.failover.max_attempts != was.failover.max_attempts {
+            self.failover.max_attempts = now.failover.max_attempts;
+        }
+        self.problems = now.problems.clone();
+        self.read = Some(now);
     }
 
     /// Narrow `usable` for this turn: privacy policy, failover policy, then the user's routing
@@ -348,5 +423,55 @@ mod tests {
         assert_eq!(g.failover.max_attempts, Some(2));
         assert!(!g.rules.is_empty() && g.audit.is_some());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_limit_set_in_a_file_counts_from_the_next_look_and_one_set_for_the_session_stays() {
+        let base = std::env::temp_dir().join(format!("jev-guard-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (state, project) = (base.join("s"), base.join("p"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let host = kael_shared::infrastructure::system_host::SystemHost;
+        let mut g = Guards::load(&host, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&state), &project);
+        assert!(g.failover.paid_fallback && !g.privacy.local_only());
+        g.failover.paid_fallback = false;
+        g.privacy.set_local_only(true).unwrap();
+        g.refresh(&host, Some(&state), &project);
+        assert!(!g.failover.paid_fallback && g.privacy.local_only(), "no file changed");
+        g.failover.paid_fallback = true;
+
+        std::fs::write(state.join("failover"), "paid-fallback off").unwrap();
+        std::fs::write(state.join("privacy.rules"), "block a/** from grok\n").unwrap();
+        std::fs::write(state.join("routing.rules"), "prefer claude\n").unwrap();
+        g.refresh(&host, Some(&state), &project);
+        assert!(!g.failover.paid_fallback && !g.rules.is_empty());
+        assert_eq!((g.privacy.rule_count(), g.privacy.local_only()), (1, true), "local-only was turned on here");
+        g.privacy.set_local_only(false).unwrap();
+        std::fs::write(state.join("privacy.rules"), "local-only on\n").unwrap();
+        g.refresh(&host, Some(&state), &project);
+        assert!(g.privacy.local_only() && g.privacy.set_local_only(false).is_err(), "a file's word is not the session's to undo");
+
+        std::fs::remove_file(state.join("failover")).unwrap();
+        std::fs::create_dir(state.join("failover")).unwrap();
+        g.refresh(&host, Some(&state), &project);
+        assert!(!g.failover.paid_fallback, "a folder in its place can't be read, so what it said last still holds");
+        let fresh = Guards::load(&host, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&state), &project);
+        assert!(!fresh.failover.paid_fallback && fresh.problems.iter().any(|p| p.contains("failover")), "{:?}", fresh.problems);
+
+        let mut own = Guards::default();
+        own.refresh(&host, Some(&state), &project);
+        assert!(!own.privacy.local_only(), "guards that came from no file are left alone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_only_is_off_only_when_the_setting_plainly_says_so() {
+        for on in ["1", "on", "True", "YES", "1 # work laptop", "ture"] {
+            assert!(says_local_only(Some(on)), "{on}");
+        }
+        for off in [None, Some(""), Some(" "), Some("0"), Some("Off"), Some("no"), Some("false")] {
+            assert!(!says_local_only(off), "{off:?}");
+        }
     }
 }

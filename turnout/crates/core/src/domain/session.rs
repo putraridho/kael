@@ -37,6 +37,21 @@ impl Mode {
         }
     }
 
+    /// Whether the AI does no more unasked in this mode than in `now`. Ask and Plan are alike:
+    /// neither changes anything unasked.
+    pub fn asks_as_much_as(self, now: Mode) -> bool {
+        self.leave() <= now.leave().max(Mode::Ask.leave())
+    }
+
+    /// Whichever of the two asks more; this one when both ask as much.
+    pub fn stricter(self, other: Mode) -> Mode {
+        if self.asks_as_much_as(other) {
+            self
+        } else {
+            other
+        }
+    }
+
     /// How much it lets the AI do without asking, the more the higher.
     pub const fn leave(self) -> u8 {
         match self {
@@ -289,6 +304,11 @@ pub struct Session {
     pub questions: Option<Questions>,
     /// The mode the chat is in, a running turn too. [`Session::set_mode`] changes it.
     pub mode: Mode,
+    /// Whether the person picked that mode in this chat, so that a pick somewhere else can't
+    /// loosen it.
+    pub mode_picked: bool,
+    /// How often they did, as the engine was told.
+    pub picks: u64,
     /// The mode it was saved in when it was opened, here or in the terminal.
     pub left_in: Option<Mode>,
     /// The most its project allows, when it says.

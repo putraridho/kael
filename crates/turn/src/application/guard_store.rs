@@ -12,9 +12,15 @@ pub fn load_prices(host: &dyn Host, state_dir: Option<&Path>) -> PriceTable {
     PriceTable::parse(&text).0
 }
 
-/// The failover policy kept from an earlier session, else the default.
-pub fn load_failover(host: &dyn Host, state_dir: Option<&Path>) -> FailoverPolicy {
-    state_dir.and_then(|d| host.read_text(&FailoverPolicy::file_path(d)).ok()).map(|t| FailoverPolicy::parse(&t)).unwrap_or_default()
+/// The failover policy kept from an earlier session, else the default. `Err`: there is one that
+/// can't be read.
+pub fn load_failover(host: &dyn Host, state_dir: Option<&Path>) -> std::io::Result<FailoverPolicy> {
+    let Some(dir) = state_dir else { return Ok(FailoverPolicy::default()) };
+    match host.read_text(&FailoverPolicy::file_path(dir)) {
+        Ok(text) => Ok(FailoverPolicy::parse(&text)),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(FailoverPolicy::default()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Keep the failover policy for the next session.
@@ -43,10 +49,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("jev-failover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        assert_eq!(load_failover(&SystemHost, Some(&d)), FailoverPolicy::default());
+        assert_eq!(load_failover(&SystemHost, Some(&d)).unwrap(), FailoverPolicy::default());
         for p in [FailoverPolicy { max_attempts: Some(2), paid_fallback: false }, FailoverPolicy { max_attempts: Some(6), paid_fallback: true }, FailoverPolicy::default()] {
             save_failover(&SystemHost, &p, &d).unwrap();
-            assert_eq!(load_failover(&SystemHost, Some(&d)), p);
+            assert_eq!(load_failover(&SystemHost, Some(&d)).unwrap(), p);
         }
         let _ = std::fs::remove_dir_all(&d);
     }

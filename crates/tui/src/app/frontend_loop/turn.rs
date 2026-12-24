@@ -78,6 +78,7 @@ pub(super) fn start(idle: &mut Option<(Repl, Stops)>, beside: &mut Beside, line:
         beside.leave_conversation();
     }
     beside.open(&mut repl);
+    app.mode = repl.engine.mode();
     Some(tokio::spawn(async move {
         let mut confirm = CardConfirm(repl.console.front());
         let flow = {

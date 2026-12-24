@@ -443,3 +443,91 @@ async fn a_mode_picked_in_one_window_does_not_split_the_chat_another_runs_a_turn
     let saved = session_file::load_path(&repo.0, &key).unwrap();
     assert_eq!((saved.sessions.turns(), saved.mode), (2, Some(Mode::Ask)), "the turn from there is kept");
 }
+
+#[tokio::test]
+async fn a_mode_picked_elsewhere_for_the_open_conversation_is_told_once() {
+    let (repo, state) = (Repo::new("persist-mode-told", false), StateDir::new("persist-mode-told"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.engine = here.engine.with_mode(Mode::Auto).with_saved_mode();
+    assert_eq!(here.engine.mode_left_elsewhere(), None, "not saved yet");
+    here.turn("one", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    assert_eq!(here.engine.mode_left_elsewhere(), None, "its own");
+    let mut there = persisting(&repo, &state, &[Claude]);
+    there.engine = there.engine.with_saved_mode();
+    there.engine.resume_from(&key).unwrap();
+    there.engine.set_mode(Mode::Ask);
+    assert_eq!(here.engine.mode_left_elsewhere(), Some(Mode::Ask));
+    assert_eq!(here.engine.mode_left_elsewhere(), None);
+    here.engine.set_mode(Mode::Auto);
+    assert_eq!((here.engine.mode_left_elsewhere(), there.engine.mode_left_elsewhere()), (None, Some(Mode::Auto)));
+}
+
+#[tokio::test]
+async fn limits_set_in_a_file_while_a_conversation_is_open_count_for_its_next_message() {
+    let (repo, state) = (Repo::new("persist-limits", false), StateDir::new("persist-limits"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    r.turn("one", want(TaskType::Feature)).await;
+    std::fs::write(state.0.join("privacy.rules"), "local-only on\n").unwrap();
+    let report = r.engine.run("two", &mut r.ui).await;
+    assert_eq!(report.attempts, 0, "{}", report.message);
+}
+
+#[tokio::test]
+async fn a_mode_taken_over_from_another_program_is_not_saved_over_a_later_pick_there() {
+    let (repo, state) = (Repo::new("persist-mode-taken", false), StateDir::new("persist-mode-taken"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.engine = here.engine.with_mode(Mode::Auto).with_saved_mode();
+    here.turn("one", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    let left = || kael_session::infrastructure::session_file::left_in(&key);
+    here.engine.lend_mode(Mode::Plan);
+    here.engine.take_over_mode(Mode::Ask);
+    assert_eq!((here.engine.mode(), here.engine.persons_mode()), (Mode::Plan, Mode::Ask), "`/review` runs in its own");
+    here.engine.take_back_mode();
+    assert_eq!((here.engine.mode(), left()), (Mode::Ask, Some(Mode::Auto)), "the other program saved it, or will");
+    here.turn("two", want(TaskType::Feature)).await;
+    assert_eq!(left(), Some(Mode::Auto), "nor does the end of a turn");
+    here.engine.set_mode(Mode::Plan);
+    assert_eq!(left(), Some(Mode::Plan), "a pick here is saved");
+}
+
+/// Shift+Tab while a `!command` runs: a copy hears it, and the engine once that has ended.
+#[tokio::test]
+async fn a_mode_a_copy_saved_leaves_the_engine_open_to_what_is_picked_elsewhere_after() {
+    let (repo, state) = (Repo::new("persist-mode-copy", false), StateDir::new("persist-mode-copy"));
+    let mut here = persisting(&repo, &state, &[Claude]);
+    here.engine = here.engine.with_mode(Mode::Ask).with_saved_mode();
+    here.turn("one", want(TaskType::Feature)).await;
+    let key = here.engine.session_path().unwrap().to_path_buf();
+    let before = here.engine.settings();
+    let mut copy = here.engine.beside();
+    copy.set_mode(Mode::Auto);
+    assert_eq!(kael_session::infrastructure::session_file::left_in(&key), Some(Mode::Auto));
+    here.engine.take_settings(&before, copy.settings());
+    assert_eq!((here.engine.mode(), here.engine.mode_left_elsewhere()), (Mode::Auto, None));
+    kael_session::infrastructure::session_file::leave_in(&state.0, &key, Mode::Ask).unwrap();
+    assert_eq!(here.engine.mode_left_elsewhere(), Some(Mode::Ask));
+}
+
+#[tokio::test]
+async fn workers_get_more_leave_only_from_the_program_that_runs_them_or_when_it_is_alone() {
+    let (repo, state) = (Repo::new("persist-mode-workers", false), StateDir::new("persist-mode-workers"));
+    let mut r = persisting(&repo, &state, &[Claude]);
+    let setup = Setup { bin: None, config_dir: state.0.clone(), gate: Default::default(), call_back: false, asked: Vec::new() };
+    r.engine = r.engine.with_mode(Mode::Ask).with_saved_mode().with_orch_setup(Some(setup));
+    r.turn("one", want(TaskType::Feature)).await;
+    let file = kael_orchestration::domain::leave::mode_file(&state.0, &r.engine.conversation_key().unwrap());
+    r.engine.set_mode(Mode::Auto);
+    assert!(!file.exists(), "it has no workers");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let told = || std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "ask").unwrap();
+    r.engine.set_mode(Mode::Auto);
+    assert_eq!(told(), "ask", "another program's, for all it knows");
+    r.engine.set_mode(Mode::Plan);
+    assert_eq!(told(), "plan", "one that asks as much counts for all");
+    r.engine.claim_workers();
+    r.engine.set_mode(Mode::Auto);
+    assert_eq!(told(), "auto");
+}

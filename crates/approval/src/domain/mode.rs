@@ -56,6 +56,18 @@ impl Mode {
         }
     }
 
+    /// Whether an AI in this mode does no more without asking than one in `now` may: what counts
+    /// at once when a mode is picked for a conversation that another program has open too. Ask and
+    /// Plan are alike here, as neither changes anything unasked.
+    pub fn asks_as_much_as(self, now: Mode) -> bool {
+        let unasked = |mode| match mode {
+            Mode::Ask | Mode::Plan => 0,
+            Mode::Edit => 1,
+            Mode::Auto => 2,
+        };
+        unasked(self) <= unasked(now)
+    }
+
     /// The next mode in Shift-Tab order: ask, plan, auto, and round again. Edit is not on the
     /// way, since it means something else on each CLI: `/mode edit` picks it.
     pub fn next(self) -> Mode {
@@ -147,6 +159,16 @@ pub fn start(flag: Option<Mode>, saved: Option<Mode>) -> Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_picked_elsewhere_counts_only_where_it_asks_as_much() {
+        for (picked, now) in [(Mode::Ask, Mode::Auto), (Mode::Plan, Mode::Ask), (Mode::Ask, Mode::Plan), (Mode::Edit, Mode::Auto)] {
+            assert!(picked.asks_as_much_as(now), "{picked} from {now}");
+        }
+        for (picked, now) in [(Mode::Auto, Mode::Ask), (Mode::Auto, Mode::Plan), (Mode::Auto, Mode::Edit), (Mode::Edit, Mode::Ask)] {
+            assert!(!picked.asks_as_much_as(now), "{picked} from {now}");
+        }
+    }
 
     #[test]
     fn names_parse_in_both_vocabularies_and_round_trip() {

@@ -181,6 +181,8 @@ impl Engine {
             saves_mode: self.saves_mode,
             only_opened: self.only_opened,
             saved_mode: self.saved_mode,
+            mode_saved: self.mode_saved,
+            workers_told: self.workers_told.clone(),
             effort: self.effort,
             last_effort: self.last_effort,
             persistent: self.persistent,

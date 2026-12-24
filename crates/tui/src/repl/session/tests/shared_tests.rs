@@ -159,3 +159,18 @@ async fn the_chat_a_terminal_holds_is_said_until_it_leaves() {
     r.repl.leave();
     assert_eq!(said(&r), None);
 }
+
+#[tokio::test]
+async fn a_mode_picked_elsewhere_for_this_chat_counts_from_the_next_message_unless_it_asks_less() {
+    use kael_approval::domain::mode::Mode;
+    let mut r = holding("mode-from-there").await;
+    r.repl.engine.set_mode(Mode::Auto);
+    let (state, chat) = (state(&r), key(&r));
+    session_file::leave_in(&state, &chat, Mode::Ask).unwrap();
+    send(&mut r, "second from here").await;
+    assert_eq!(r.repl.engine.mode(), Mode::Ask);
+    assert!(r.out.text().contains("now in ask mode, picked for this conversation in another window"), "{}", r.out.text());
+    session_file::leave_in(&state, &chat, Mode::Auto).unwrap();
+    send(&mut r, "third from here").await;
+    assert_eq!(r.repl.engine.mode(), Mode::Ask, "Full auto takes a pick here");
+}

@@ -404,6 +404,13 @@ pub fn pressed(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
     s.opacity(0.75)
 }
 
+/// Shows [`focus_ring`] around `el`.
+pub fn ringed(mut el: Stateful<Div>) -> Stateful<Div> {
+    let style = std::mem::take(el.style());
+    *el.style() = focus_ring(style);
+    el
+}
+
 /// How a button or row reached with Tab shows it: a ring outside it, in the text colour with
 /// a gap of the background between, so it reads on any fill (the dark Send button too) and
 /// moves nothing.

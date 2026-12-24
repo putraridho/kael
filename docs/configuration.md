@@ -23,7 +23,10 @@ for the next session.
   `~/.config/kael/profiles/<name>.env` (chosen with `--profile <name>` or `KAEL_PROFILE`) and a
   project's `.kael/config.env` (only `KAEL_BELL`, `DOWNGRADE_AFTER` and `CODE_STRONG_THRESHOLD`).
   These win over `~/.kael.env`, and the shell wins over them. Keys never go in them.
-  `/config` shows the effective settings and the file each one came from.
+  `config.env` may name the profile too, with a `KAEL_PROFILE=<name>` line.
+  `/config` shows the effective settings and the file each one came from. Turnout reads these
+  files when it starts, so restart it after a change; opened from a menu, it does not see what
+  your shell exports, so what must hold there belongs in `config.env`.
 - **Older folders**: on Linux and macOS, the first start moves `~/.config/jev-code` to
   `~/.config/kael` and `~/.local/state/jev-router` to `~/.local/state/kael`, leaving a link at
   each old name so older versions still find them. On Windows they stay where they are. A
@@ -89,7 +92,7 @@ never asked. The screens follow `NO_COLOR` and `--no-color`, and fall back to pl
 | `KAEL_CASCADE` | `on` | A short plain follow-up ("ok", "go on", "yes do it") stays on the current model without asking Jev, so it never waits on the network. `off` asks Jev about every message. |
 | `KAEL_UPGRADE_WAITS` | `on` | With a large warm cache (100k tokens or more), an upgrade Jev suggests for a non-security turn waits: the current model takes the turn at high effort and moves up only when a check fails or you correct it. `off` upgrades at once. |
 | `JEV_TIMEOUT_MS` | `3000` | Longest wait for Jev before a turn goes ahead on its current model. |
-| `KAEL_LOCAL_ONLY` | `0` | Prevents prompts from leaving this machine. The current providers are cloud-based, so this can leave no route rather than silently sending the prompt elsewhere. |
+| `KAEL_LOCAL_ONLY` | `0` | Prevents prompts from leaving this machine. Any value but `0`, `off`, `no` or `false` turns it on. The current providers are cloud-based, so this can leave no route rather than silently sending the prompt elsewhere. |
 | `KAEL_PROBE_CACHE` | on | `off` skips the cached provider readiness snapshot and probes again at startup. |
 | `KAEL_GEMINI_USAGE` | on | Reads Gemini plan usage from `agy -p /usage`. `off` stops it. |
 | `DOWNGRADE_AFTER` | `2` | With routing off (`/provider off`), or in the gateway: easier turns before stepping back to Sonnet. Automatic provider routing uses task-specific chains instead. |

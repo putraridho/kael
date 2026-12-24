@@ -177,6 +177,13 @@ impl Workspace {
             return;
         }
         let (composer, own) = (self.composer.read(cx).focus_handle(cx), self.focus_handle(cx));
+        if self.closing.is_some() {
+            // What an input method types, or a key that is held, is no message then.
+            if !own.is_focused(window) {
+                window.focus(&own, cx);
+            }
+            return;
+        }
         let hidden = !self.sessions_shown() && self.panel.whole.contains_focused(window, cx)
             || !self.details_shown() && self.details_whole.contains_focused(window, cx);
         let focused = window.focused(cx).filter(|_| !hidden);
@@ -184,7 +191,7 @@ impl Workspace {
         if focused.as_ref().is_some_and(|f| self.panel.typing(f, cx)) {
             return;
         }
-        if self.centre != Centre::Conversation {
+        if self.centre != Centre::Conversation || self.preview.is_some() {
             if focused.is_none_or(|f| f == composer) {
                 window.focus(&own, cx);
             }
@@ -244,7 +251,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus_next(cx);
+        self.step_focus(true, window, cx);
         self.reveal_focused(window, cx);
     }
 
@@ -255,8 +262,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus_prev(cx);
+        self.step_focus(false, window, cx);
         self.reveal_focused(window, cx);
+    }
+
+    /// The next stop, or the one before; over an open picture only its own buttons, as the ones under
+    /// it can't be seen.
+    fn step_focus(&self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        /// More stops than a window has.
+        const ROUND: usize = 500;
+        for _ in 0..ROUND {
+            if on {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if self.preview.is_none() || self.preview_whole.contains_focused(window, cx) {
+                return;
+            }
+        }
+        window.focus(&self.focus_handle(cx), cx);
     }
 
     /// Marks what Tab just reached to be scrolled into view when it's next drawn.

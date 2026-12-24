@@ -390,7 +390,7 @@ impl Workspace {
     pub(crate) fn finish_welcome(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.welcome = false;
         self.menu = None;
-        crate::settings::save(Self::t(cx));
+        self.save_look(Self::t(cx));
         let focus = self.composer.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();

@@ -213,6 +213,11 @@ pub struct Engine {
     only_opened: bool,
     /// The mode saved with the conversation, last read or written.
     saved_mode: Option<Mode>,
+    /// The mode is saved with the conversation, or was picked in another program, which did that.
+    mode_saved: bool,
+    /// The mode file of the workers that a turn of this engine, or one it is a copy of, handed work
+    /// out to.
+    workers_told: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     /// `/effort`: the reasoning effort passed to CLIs that have the control.
     effort: EffortSetting,
     /// The level the last attempt ran at, which a plain follow-up keeps under `/effort auto`.

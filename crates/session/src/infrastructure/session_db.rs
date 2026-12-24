@@ -305,12 +305,7 @@ pub fn save(conn: &mut Connection, key: &Path, saved: &SavedSession, base: Optio
         .query_row("SELECT rev FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get(0))
         .optional()
         .map_err(io)?;
-    let kept: Option<Mode> = tx
-        .query_row("SELECT json_extract(body, '$.mode') FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get::<_, Option<String>>(0))
-        .optional()
-        .map_err(io)?
-        .flatten()
-        .and_then(|mode| mode.parse().ok());
+    let kept = left_in(&tx, key)?;
     let written = match (stored.map(to_u64), base) {
         (None, _) => Written { key: key.to_path_buf(), rev: 1 },
         (Some(now), Some(read)) if now == read => Written { key: key.to_path_buf(), rev: now + 1 },
@@ -385,6 +380,16 @@ pub fn leave_in(conn: &mut Connection, key: &Path, mode: Mode) -> std::io::Resul
     }
     tx.commit().map_err(io)?;
     Ok(true)
+}
+
+/// The mode the session stored under `key` was left in, read without its turns; `None` for one
+/// saved before that was kept, and where there is none.
+pub fn left_in(conn: &Connection, key: &Path) -> std::io::Result<Option<Mode>> {
+    let mode = conn
+        .query_row("SELECT json_extract(body, '$.mode') FROM sessions WHERE key = ?1", params![key_text(key)], |r| r.get::<_, Option<String>>(0))
+        .optional()
+        .map_err(io)?;
+    Ok(mode.flatten().and_then(|mode| mode.parse().ok()))
 }
 
 /// Whether a session is stored under `key`.
@@ -796,6 +801,8 @@ mod tests {
         assert!(leave_in(&mut db, &key, Mode::Plan).unwrap());
         let row = get(&db, &key).unwrap().unwrap();
         assert_eq!((row.saved.mode, row.saved.saved_ms, row.rev), (Some(Mode::Plan), 5, 1));
+        assert_eq!(left_in(&db, &key).unwrap(), Some(Mode::Plan));
+        assert_eq!(left_in(&db, &dir.join("sessions/a/none.json")).unwrap(), None);
         let next = save(&mut db, &key, &saved("/p", "fix the parser", "done", 9), Some(1), |_| unreachable!()).unwrap();
         assert_eq!((next.key.as_path(), next.rev), (key.as_path(), 2));
         let there = SavedSession { mode: Some(Mode::Auto), ..saved("/p", "fix the parser", "done", 9) };

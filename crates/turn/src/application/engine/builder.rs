@@ -105,6 +105,8 @@ impl Engine {
             saves_mode: false,
             only_opened: false,
             saved_mode: None,
+            mode_saved: false,
+            workers_told: Arc::default(),
             effort: EffortSetting::default(),
             last_effort: None,
             persistent: None,

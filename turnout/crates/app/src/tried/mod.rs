@@ -11,6 +11,7 @@ mod palette;
 mod panel;
 mod plan;
 mod platform;
+mod safety;
 mod steer;
 
 use std::cell::RefCell;

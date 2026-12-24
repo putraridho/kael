@@ -275,6 +275,9 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .child(head)
+            .children(self.waiting_strip(t, cx).map(|strip| {
+                div().flex_none().px(t.len(32.0)).pt(t.len(14.0)).child(strip)
+            }))
             .child(
                 body.id("changes")
                     .flex_1()

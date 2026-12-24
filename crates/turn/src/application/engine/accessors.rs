@@ -47,8 +47,16 @@ impl Engine {
 
     /// The guards and the folder their settings are saved in: what `/privacy`, `/failover`
     /// and `/scoreboard` act on.
+    ///
+    /// They are read again first: what a command writes back must not undo what was set elsewhere.
     pub fn guards_and_settings(&mut self) -> (&mut crate::application::guards::Guards, Option<&Path>) {
+        self.refresh_guards();
         (&mut self.guards, self.settings.as_deref())
+    }
+
+    /// Take in what the settings files say by now ([`crate::application::guards::Guards::refresh`]).
+    pub fn refresh_guards(&mut self) {
+        self.guards.refresh(&*self.host, self.settings.as_deref(), &self.dir);
     }
 
     /// The file each attempt is logged to, which `/health` reads; `None` when logging is off.
@@ -170,6 +178,7 @@ impl Engine {
     /// [`Engine::follow_settings`].
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+        self.mode_saved = false;
         self.mode_changed();
     }
 
@@ -178,7 +187,7 @@ impl Engine {
     pub(super) fn mode_changed(&mut self) {
         self.only_opened = false;
         self.tell_workers(false);
-        if self.saves_mode {
+        if self.saves_mode && !self.mode_saved {
             self.save_mode();
         }
     }
@@ -186,11 +195,30 @@ impl Engine {
     /// Write the mode down for the workers of this conversation, which look at it as they run and
     /// before their work is merged. Only a turn that can hand out work is `starting` to, so while a
     /// command that only reads runs, they go by the person's mode.
+    ///
+    /// Another program may have the conversation open in a mode of its own, and workers there. For
+    /// those only a mode that asks as much counts: more leave takes a pick where they were started.
     pub(super) fn tell_workers(&self, starting: bool) {
         let Some(file) = self.workers_mode_file() else { return };
-        if starting || self.host.exists(&file) {
-            let mode = if self.runs_read_only() { self.persons_mode() } else { self.mode };
-            let _ = self.host.write_private(&file, mode.name());
+        let mode = if self.runs_read_only() { self.persons_mode() } else { self.mode };
+        let mut told = self.workers_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if starting {
+            *told = Some(file.clone());
+        } else if told.as_ref() != Some(&file) {
+            let theirs = self.host.read_text(&file).ok().and_then(|told| told.trim().parse::<Mode>().ok());
+            if !theirs.is_some_and(|theirs| mode.asks_as_much_as(theirs)) {
+                return;
+            }
+        }
+        let _ = self.host.write_private(&file, mode.name());
+    }
+
+    /// No other program has the conversation open: the workers it has running, from before a restart
+    /// maybe, go by the modes the person picks here from now on.
+    pub fn claim_workers(&self) {
+        let file = self.workers_mode_file().filter(|file| self.host.exists(file));
+        if let Some(file) = file {
+            *self.workers_told.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
         }
     }
 

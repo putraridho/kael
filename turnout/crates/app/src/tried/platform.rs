@@ -137,6 +137,9 @@ struct Asked {
     resize: Option<OnResize>,
     /// How wide it was made since it was opened.
     wide: Option<f32>,
+    should_close: Option<Box<dyn FnMut() -> bool>>,
+    /// Whether the program was told to quit.
+    quit: bool,
 }
 
 /// The window, as the system would hold it.
@@ -162,6 +165,22 @@ impl Screen {
         let result = on_input(input);
         self.0.borrow_mut().input.get_or_insert(on_input);
         result.propagate
+    }
+
+    /// Presses the window's own close button. Whether that closes it at once.
+    pub(super) fn closes(&self) -> bool {
+        let taken = self.0.borrow_mut().should_close.take();
+        let Some(mut asks) = taken else {
+            return true;
+        };
+        let closes = asks();
+        self.0.borrow_mut().should_close.get_or_insert(asks);
+        closes
+    }
+
+    /// Whether the program was told to quit since the last call.
+    pub(super) fn quits(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().quit)
     }
 
     /// Makes the window `wide`.
@@ -279,7 +298,9 @@ impl PlatformWindow for Screen {
     }
     fn on_moved(&self, _: Box<dyn FnMut()>) {}
     fn on_display_changed(&self, _: Box<dyn FnMut()>) {}
-    fn on_should_close(&self, _: Box<dyn FnMut() -> bool>) {}
+    fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
+        self.0.borrow_mut().should_close = Some(callback);
+    }
     fn on_hit_test_window_control(&self, _: Box<dyn FnMut() -> Option<WindowControlArea>>) {}
     fn on_close(&self, _: Box<dyn FnOnce()>) {}
     fn on_appearance_changed(&self, _: Box<dyn FnMut()>) {}
@@ -345,7 +366,9 @@ impl Platform for Computer {
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
         on_finish_launching();
     }
-    fn quit(&self) {}
+    fn quit(&self) {
+        self.screen.0.borrow_mut().quit = true;
+    }
     fn restart(&self, _: Option<PathBuf>, _: Vec<OsString>) {}
     fn activate(&self, _: bool) {}
     fn hide(&self) {}
