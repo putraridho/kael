@@ -13,6 +13,7 @@ mod panel;
 mod plan;
 mod platform;
 mod safety;
+mod settings;
 mod unsent;
 mod slash;
 mod steer;
@@ -290,9 +291,7 @@ impl Tried {
                 motion,
                 ..Type::default()
             });
-            crate::input::bind_keys(cx);
-            crate::window::bind_keys(cx);
-            crate::focus::bind_keys(cx);
+            crate::shortcuts::bind_all(cx);
             let window = cx.open_window(WindowOptions::default(), |window, cx| {
                 cx.new(|cx| Workspace::new("/w/repo".into(), start, history, window, cx))
             });

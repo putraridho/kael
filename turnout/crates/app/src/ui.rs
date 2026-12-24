@@ -449,6 +449,18 @@ pub fn focus_ring(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
     ])
 }
 
+/// One of a few choices side by side: the one that is `on` has an outline that is seen at a glance,
+/// and one the pointer is on is lit less than that.
+pub fn chosen(el: Stateful<Div>, on: bool) -> Stateful<Div> {
+    let el = el.border_1();
+    if on {
+        return el.border_color(Palette::chosen_line()).bg(Palette::on()).text_color(Palette::text());
+    }
+    el.border_color(gpui::transparent_black())
+        .text_color(Palette::text2())
+        .hover(|s| s.bg(Palette::beside_chosen()))
+}
+
 /// A 28-square icon button; `active` gives it the raised fill.
 pub fn icon_button(id: impl Into<ElementId>, icon: Icon, active: bool, t: Type) -> Stateful<Div> {
     let fg = if active {
@@ -661,6 +673,8 @@ pub struct MenuRow {
     submenu_left: bool,
     toggle: Option<bool>,
     off: bool,
+    /// Whether it is the row the keys and the pointer are on, where the menu keeps that itself.
+    lit: Option<bool>,
 }
 
 impl MenuRow {
@@ -675,6 +689,7 @@ impl MenuRow {
             submenu_left: false,
             toggle: None,
             off: false,
+            lit: None,
         }
     }
 
@@ -714,6 +729,13 @@ impl MenuRow {
         self
     }
 
+    /// Lit or not as the menu says, which moves that with the pointer and the keys, instead of by
+    /// the pointer alone.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = Some(lit);
+        self
+    }
+
     /// The element.
     pub fn render(self, t: Type) -> Stateful<Div> {
         let fg = if self.off {
@@ -732,8 +754,9 @@ impl MenuRow {
             .rounded(Radius::ROW)
             .text_size(t.body())
             .text_color(fg)
-            .when(!self.off, |d| {
-                d.cursor_pointer().hover(|s| s.bg(Palette::hover()))
+            .when(!self.off, |d| match self.lit {
+                Some(lit) => d.cursor_pointer().when(lit, |d| d.bg(Palette::hover())),
+                None => d.cursor_pointer().hover(|s| s.bg(Palette::hover())),
             });
         if let Some(lead) = self.lead {
             row = row.child(lead);

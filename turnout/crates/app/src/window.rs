@@ -358,6 +358,7 @@ pub struct Workspace {
     pub(crate) changes_scroll: ScrollHandle,
     /// The settings page's scroll, for Page Up and Page Down.
     pub(crate) settings_scroll: ScrollHandle,
+    pub(crate) prefs: crate::settings::State,
     /// Where the session menu and its "Check each turn's changes" row were last drawn (their
     /// tops), so the row's submenu opens level with it.
     pub(crate) check_at: std::rc::Rc<std::cell::Cell<(gpui::Pixels, gpui::Pixels)>>,
@@ -444,7 +445,8 @@ impl Workspace {
                             // Nothing behind it hears a key.
                             Some(took) => took,
                             None => {
-                                this.panel_key(&key, window, cx)
+                                this.code_size_key(&key, window, cx)
+                                    || this.panel_key(&key, window, cx)
                                     || (!key.modifiers.modified() && this.arrow(&key.key, cx))
                                     || this.card_key(&key, window, cx)
                             }
@@ -590,6 +592,7 @@ impl Workspace {
             reveal_focus: std::rc::Rc::default(),
             changes_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            prefs: crate::settings::State::default(),
             check_at: std::rc::Rc::default(),
             follow: crate::follow::Follow::default(),
             over: HashSet::new(),
@@ -1714,6 +1717,7 @@ impl Render for Workspace {
             // Its button went away with the message box.
             self.shut_steer(cx);
         }
+        self.settings_frame(cx);
         crate::tooltip::set_menu_open(
             self.menu.is_some()
                 || self.panel.menu.is_some()

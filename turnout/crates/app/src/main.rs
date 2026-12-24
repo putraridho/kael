@@ -38,6 +38,7 @@ mod selection;
 mod session_menu;
 mod sessions;
 mod settings;
+mod shortcuts;
 mod slash;
 mod status;
 mod steer_draw;
@@ -156,9 +157,7 @@ fn main() {
                 eprintln!("Turnout couldn't load its fonts: {e}");
             }
             cx.set_global(settings::load());
-            input::bind_keys(cx);
-            window::bind_keys(cx);
-            focus::bind_keys(cx);
+            shortcuts::bind_all(cx);
             #[cfg(feature = "demo")]
             let scene = demo::scene();
             #[cfg(feature = "demo")]
