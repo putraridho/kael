@@ -157,17 +157,14 @@ use crate::domain::reset_time::cooldowns::Cooldowns;
         let long_s = now / 1000 + 3 * 86_400;
         rt.note_plan(Claude, PlanUsage::single("five_hour", 1.0, Some(short_s)));
 
-        // Missing reset text falls back to the exhausted window's reset.
         rt.cool_down(Claude, None, now);
         let left = rt.cooldown_left(Claude, now).expect("cooldown active");
-        assert!((2 * 3_600_000 + 598_000..=2 * 3_600_000 + 600_000).contains(&left), "got {left}");
+        assert!((2 * 3_600_000 + 598_000..=2 * 3_600_000 + 600_000).contains(&left), "missing reset text falls back to the exhausted window's reset, got {left}");
 
-        // Unreadable reset text (e.g. ambiguous zone abbreviation) also falls back to the exhausted plan.
         rt.cool_down(Claude, Some("2:10pm (PST)"), now);
         let left = rt.cooldown_left(Claude, now).expect("cooldown active");
-        assert!((2 * 3_600_000 + 598_000..=2 * 3_600_000 + 600_000).contains(&left), "got {left}");
+        assert!((2 * 3_600_000 + 598_000..=2 * 3_600_000 + 600_000).contains(&left), "unreadable reset text falls back to the exhausted plan, got {left}");
 
-        // When both windows are exhausted, the later reset wins.
         rt.note_plan(Claude, PlanUsage {
             window: "five_hour".into(),
             utilization: 1.01,
@@ -176,5 +173,5 @@ use crate::domain::reset_time::cooldowns::Cooldowns;
         });
         rt.cool_down(Claude, None, now);
         let left = rt.cooldown_left(Claude, now).expect("cooldown active");
-        assert!((3 * 86_400_000 - 2_000..=3 * 86_400_000).contains(&left), "got {left}");
+        assert!((3 * 86_400_000 - 2_000..=3 * 86_400_000).contains(&left), "with both windows exhausted the later reset wins, got {left}");
     }
