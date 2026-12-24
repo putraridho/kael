@@ -248,7 +248,7 @@ impl Workspace {
         self.prefs.switching.retain(|id, on| waits && all.iter().any(|p| p.id == *id && p.off == *on));
     }
 
-    /// "Reset to standard" under a page, or the way back after it was pressed.
+    /// "Reset to defaults" under a page, or the way back after it was pressed.
     fn reset_button(
         &self,
         differs: bool,

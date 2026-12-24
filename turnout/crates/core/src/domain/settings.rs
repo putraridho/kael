@@ -45,7 +45,7 @@ impl Page {
             Page::NewChats => "What a new chat starts with, here and in the terminal. What you pick in a chat counts for the next new one too.",
             Page::Permissions => "What the AI may do without asking.",
             Page::Connections => "What the AIs can use besides their own tools.",
-            Page::Shortcuts => "The keys first, then the commands you type.",
+            Page::Shortcuts => "Every key, and under them the commands you type.",
             Page::Appearance | Page::About => "",
         }
     }

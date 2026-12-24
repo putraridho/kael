@@ -61,7 +61,6 @@ impl Workspace {
     pub(super) fn forget_connections(&mut self) {
         let view = &mut self.prefs.connections;
         view.all.forget();
-        view.switching.clear();
         view.failed = None;
     }
 
@@ -70,17 +69,16 @@ impl Workspace {
         view.failed = None;
         // One write at a time, so that the last press has the last word.
         if view.switching.insert(name.clone(), on).is_none() {
-            self.write_skill(name, on, cx);
+            self.write_skill(self.session.folder.clone(), name, on, cx);
         }
         cx.notify();
     }
 
-    fn write_skill(&mut self, name: String, on: bool, cx: &mut Context<Self>) {
-        let view = &self.prefs.connections;
-        let (files, folder, skill) = (view.files.clone(), self.session.folder.clone(), name.clone());
+    fn write_skill(&mut self, folder: String, name: String, on: bool, cx: &mut Context<Self>) {
+        let (files, of, skill) = (self.prefs.connections.files.clone(), folder.clone(), name.clone());
         let done = cx.background_executor().spawn(async move {
-            files.switch_skill(&folder, &skill, on)?;
-            Ok::<_, String>(files.connections(&folder))
+            files.switch_skill(&of, &skill, on)?;
+            Ok::<_, String>(files.connections(&of))
         });
         cx.spawn(async move |this, cx| {
             let done = done.await;
@@ -88,12 +86,17 @@ impl Workspace {
                 let view = &mut this.prefs.connections;
                 let wants = view.switching.get(&name).copied();
                 if let Some(wants) = wants.filter(|wants| *wants != on && done.is_ok()) {
-                    return this.write_skill(name, wants, cx);
+                    return this.write_skill(folder, name, wants, cx);
                 }
                 view.switching.remove(&name);
                 match done {
-                    Ok(now) => view.all.put(now),
-                    Err(why) => view.failed = Some((name, why)),
+                    Ok(now) if this.session.folder == folder => view.all.put(now),
+                    Ok(_) => this.read_connections(cx),
+                    Err(why) => {
+                        view.failed = Some((name, why));
+                        // An earlier press may have been written.
+                        this.read_connections(cx);
+                    }
                 }
                 cx.notify();
             })

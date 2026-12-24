@@ -272,6 +272,34 @@ fn a_search_shuts_a_menu_that_would_take_its_letters() -> Result<()> {
 }
 
 #[test]
+fn escape_shuts_the_note_about_a_key_of_the_shell_and_stays_in_settings() -> Result<()> {
+    struct Shells;
+    impl KeysPort for Shells {
+        fn keys(&self) -> Vec<KeyOf> {
+            vec![KeyOf { provider: "deepseek".into(), ending: Some("1234".into()), from_shell: true }]
+        }
+
+        fn keep(&self, _: &str, _: &str) -> std::result::Result<(), String> {
+            Err("not here".into())
+        }
+
+        fn forget(&self, _: &str) -> std::result::Result<(), String> {
+            Err("not here".into())
+        }
+    }
+    let w = Tried::with(some())?;
+    w.look(|w, _, _| w.prefs.keys.files = Arc::new(Shells))?;
+    at(&w, Page::Models)?;
+    w.pass(50);
+    w.look(|w, window, cx| w.edit_key("deepseek".into(), window, cx))?;
+    let typing = |w: &Tried| w.look(|w, window, cx| w.prefs.keys.typing().map(|field| field.read(cx).focus_handle(cx).is_focused(window)));
+    assert_eq!(typing(&w)?, Some(false), "there is no field to type in");
+    w.keys("escape")?;
+    assert_eq!((typing(&w)?, page(&w)?.0), (None, Centre::Settings));
+    Ok(())
+}
+
+#[test]
 fn an_ai_that_is_picked_stays_in_the_list_though_it_is_off() -> Result<()> {
     let w = Tried::with(some())?;
     let engine = w.newest_engine();

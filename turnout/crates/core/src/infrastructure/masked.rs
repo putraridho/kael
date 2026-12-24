@@ -8,7 +8,7 @@ use kael_embed as engine;
 pub const MASK: &str = "•••";
 
 /// What a name has in it that says what follows is a secret.
-const SECRET_NAMES: [&str; 9] = ["key", "token", "secret", "passw", "pwd", "credential", "auth", "bearer", "cookie"];
+const SECRET_NAMES: [&str; 9] = ["key", "token", "secret", "pass", "pwd", "credential", "auth", "bearer", "cookie"];
 
 /// Options that take no value, so what follows is a word of its own.
 const ALONE: [&str; 18] = [
@@ -17,7 +17,7 @@ const ALONE: [&str; 18] = [
 ];
 
 /// Options whose value is the package, the module or the image that runs.
-const NAMES: [&str; 6] = ["-m", "-p", "--package", "--from", "--with", "--python"];
+const NAMES: [&str; 5] = ["-m", "--package", "--from", "--with", "--python"];
 
 /// `command` in one line, with every value that may be a secret masked.
 pub fn masked(command: &str) -> String {
@@ -27,24 +27,37 @@ pub fn masked(command: &str) -> String {
     let mut option: Option<String> = None;
     // Once an option had a value a bare word may be more of that.
     let mut loose = false;
+    // Once that option was for a secret, no bare word is shown until the next option.
+    let mut hiding = false;
     for word in plain.split_whitespace() {
         let word: String = word.chars().filter(|c| !c.is_control()).collect();
         let before = option.take();
-        let shown = if word.starts_with('-') && before.as_deref().is_none_or(|name| !is_secret_name(name)) {
+        // "-p" is a password, but for these it is the package; "-u" is who signs in, but not here.
+        let runs = |names: &[&str]| out.iter().any(|word| names.contains(&word.rsplit(['/', '\\']).next().unwrap_or_default()));
+        let of_name = before.as_deref().is_some_and(|name| NAMES.contains(&name) || name == "-p" && runs(&["npx", "bunx", "npm"]));
+        let secret = !of_name && before.as_deref().is_some_and(is_secret_name);
+        hiding = secret || hiding && !word.starts_with('-');
+        let shown = if secret {
+            loose = true;
+            MASK.to_owned()
+        } else if word.starts_with('-') {
             let (shown, alone) = of_option(&word);
             loose |= shown.ends_with(MASK);
+            hiding = word.split_once('=').is_some_and(|(name, _)| is_secret_name(name));
+            let alone = alone || word == "-u" && runs(&["python", "python3"]);
             option = (!alone).then_some(word);
             shown
         } else if word.contains("://") {
             address(&word)
+        } else if hiding {
+            MASK.to_owned()
         } else {
-            let of_name = before.as_deref().is_some_and(|name| NAMES.contains(&name));
             let is_value = before.is_some() && !of_name;
             loose |= is_value;
             match is_value {
-                true => value(&word),
+                true => value(&word, before.as_deref()),
                 false if is_plain(&word) && (!loose || of_name || stands_for_itself(&word)) => word,
-                false => value(&word),
+                false => value(&word, None),
             }
         };
         if shown != MASK || out.last().is_none_or(|last| last != MASK) {
@@ -57,7 +70,7 @@ pub fn masked(command: &str) -> String {
 /// An option by its name, and whether what follows is no value of it.
 fn of_option(word: &str) -> (String, bool) {
     if let Some((name, value)) = word.split_once('=') {
-        let port = is_number(value);
+        let port = is_number(value) && is_port(name);
         return (format!("{name}={}", if port { value } else { MASK }), true);
     }
     // "-phush": a value right after the letter.
@@ -69,19 +82,25 @@ fn of_option(word: &str) -> (String, bool) {
     (word.to_owned(), ALONE.contains(&word))
 }
 
-/// The value of an option: shown when it is a small number, a path, or the name of a setting.
-fn value(word: &str) -> String {
+/// The value of `option`, which isn't for a secret: shown when it is a port, a path, or the name
+/// of a setting that goes along.
+fn value(word: &str, option: Option<&str>) -> String {
     if let Some((name, _)) = word.split_once('=').filter(|(name, _)| is_setting(name)) {
         return format!("{name}={MASK}");
     }
     let path = word.starts_with(['/', '~']) || word.starts_with("./");
     let path = path && word.chars().all(|c| c.is_ascii_alphanumeric() || "/._:~-".contains(c)) && !word.split('/').any(is_opaque);
-    if is_number(word) || is_setting(word) || path { word.to_owned() } else { MASK.to_owned() }
+    let plain = option.is_some_and(|name| is_number(word) && is_port(name) || is_setting(word) && matches!(name, "-e" | "--env"));
+    if plain || path { word.to_owned() } else { MASK.to_owned() }
 }
 
 /// "3000".
 fn is_number(word: &str) -> bool {
     (1..=5).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_port(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("port") && !is_secret_name(name)
 }
 
 /// "GITHUB_TOKEN", without what it is set to.
@@ -91,7 +110,7 @@ fn is_setting(word: &str) -> bool {
 
 fn is_secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    SECRET_NAMES.iter().any(|secret| name.contains(secret)) || name.ends_with("pass") || name == "-u" || name == "--user"
+    SECRET_NAMES.iter().any(|secret| name.contains(secret)) || matches!(name.as_str(), "-u" | "--user" | "-p" | "-pw" | "--pw" | "--pin" | "--pat" | "--otp" | "--dsn")
 }
 
 /// Whether `word` can be the name of a program, a package, a script or an image: no sign of who
@@ -185,9 +204,17 @@ mod tests {
             ("npx r --header=X-Mine: hush hush https://x.dev", "npx r --header=••• ••• https://x.dev"),
             ("sh -c \"curl -s -b s=hush 'Authorization: Bearer hush'\"", "sh -c ••• -s -b •••"),
             ("run --api-key hush --port 3000", "run --api-key ••• --port 3000"),
-            ("run --apiKey=hush server.js", "run --apiKey=••• server.js"),
+            ("run --apiKey=hush server.js", "run --apiKey=••• •••"),
             ("run --password -hush", "run --password •••"),
             ("run --password my hush pass --port 1", "run --password ••• --port 1"),
+            ("db --password 12345 --port 80", "db --password ••• --port 80"),
+            ("db --password=12345 --code 1234 --pin=12", "db --password=••• --code ••• --pin=•••"),
+            ("db --password HUNTER_2 --code HUNTER_2", "db --password ••• --code •••"),
+            ("db --token /abc/hush --secret ~hush --auth ./hush", "db --token ••• --secret ••• --auth •••"),
+            ("db --password my /hush 123 A_B", "db --password •••"),
+            ("db --password=my /hush 123", "db --password=••• •••"),
+            ("db --token https://hush.dev/x", "db --token •••"),
+            ("mysql-mcp -u root -p /hush", "mysql-mcp -u ••• -p •••"),
             ("run --passphrase hush --pat hush --jwt hush", "run --passphrase ••• --pat ••• --jwt •••"),
             ("run --user=me:hush -ume:hush -phush -pw hush", "run --user=••• -u••• -p••• -p••• •••"),
             ("run -HX-Mine:hush", "run -H•••"),
@@ -219,6 +246,8 @@ mod tests {
             "python -m mcp_server --port 80",
             "node /home/me/tokens/server.js --stdio",
             "npx --package @scope/tools serve",
+            "npx -p @scope/tools serve",
+            "/usr/bin/python3 -u server.py --transport /tmp/x",
             "https://esm.sh/@scope/server",
         ] {
             assert_eq!(masked(plain), plain);

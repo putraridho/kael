@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{div, prelude::*, Context, Div, Entity, Focusable, FontWeight, Subscription, Window};
 use turnout_core::application::{KeyOf, KeysPort, Provider, SpendingPort};
-use turnout_core::domain::settings::Setting;
+use turnout_core::domain::settings::{Page, Setting};
 use turnout_core::infrastructure::engine::now_ms;
 
 use super::parts::{buttons, failure, group, one_line, padded, row, says, small};
@@ -165,12 +165,20 @@ impl Workspace {
             }
             FieldEvent::Files => {}
         });
-        window.focus(&field.read(cx).focus_handle(cx), cx);
+        // The shell's key can't be changed here: a note says so, and there is no field.
+        if self.prefs.keys.of(&id).is_none_or(|key| !key.from_shell) {
+            window.focus(&field.read(cx).focus_handle(cx), cx);
+        }
         self.prefs.keys.editing = Some(KeyEdit { of: id, field, _events: events, failed: None, at_work: false });
         self.reveal_focused(window, cx);
     }
 
-    fn shut_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether a key's field, or the note in its place, is open.
+    pub(crate) fn editing_key(&self) -> bool {
+        self.settings_page == Page::Models && self.prefs.keys.editing.is_some()
+    }
+
+    pub(crate) fn shut_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.keys.shut();
         window.focus(&self.focus_handle(cx), cx);
         cx.notify();

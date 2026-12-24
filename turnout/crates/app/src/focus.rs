@@ -351,6 +351,7 @@ impl Workspace {
             EscStep::ClosePage if self.centre == Centre::Settings && self.prefs.finding() => {
                 self.stop_finding(cx);
             }
+            EscStep::ClosePage if self.centre == Centre::Settings && self.editing_key() => self.shut_key(window, cx),
             EscStep::ClosePage => {
                 self.centre = Centre::Conversation;
                 self.type_message(window, cx);

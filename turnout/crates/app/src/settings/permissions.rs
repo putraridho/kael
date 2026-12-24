@@ -8,11 +8,9 @@ use std::sync::Arc;
 use gpui::{div, prelude::*, ClickEvent, Context, Div, PathPromptOptions, SharedString};
 use turnout_core::application::AllowedPort;
 use turnout_core::domain::allowed::{others, Group, Place, What};
-use turnout_core::domain::asks::click_counts;
 use turnout_core::domain::limit::Limit;
 use turnout_core::domain::settings::Setting;
 use turnout_core::infrastructure::allowed::{local_only, LocalOnly, SettingsFiles};
-use turnout_core::infrastructure::engine::now_ms;
 use turnout_core::infrastructure::rules::rule_words;
 
 use super::dropdown::Drop;
@@ -49,8 +47,6 @@ pub(crate) struct AllowedView {
     rows: Vec<What>,
     /// The ones of them that were taken back here.
     gone: Vec<What>,
-    /// When the rows last changed places: a second press of a double click would hit the next one.
-    moved_ms: u64,
 }
 
 /// A test's window reads none of the files of who runs it, but those the test gives it.
@@ -66,7 +62,6 @@ impl Default for AllowedView {
             not_added: None,
             rows: Vec::new(),
             gone: Vec::new(),
-            moved_ms: 0,
         }
     }
 }
@@ -166,10 +161,6 @@ impl Workspace {
             local_only: if cfg!(test) { LocalOnly::default() } else { local_only(Path::new(&folder)) },
         };
         let news = |w: &mut Self, now: &Seen| {
-            let was = w.prefs.allowed.seen.get();
-            if was.is_some_and(|was| was.groups != now.groups) {
-                w.prefs.allowed.moved_ms = now_ms();
-            }
             let of = w.permissions_of().to_owned();
             let own = now.groups.iter().filter(|group| group.counts && is_of(group, &of));
             let view = &mut w.prefs.allowed;
@@ -362,7 +353,7 @@ impl Workspace {
             LocalOnly::Kept(why) => ("On for now", format!("Nothing you write leaves this computer for now. {}.", why.trim_end_matches('.'))),
             LocalOnly::Off => ("Off", "What you write goes to the AI that answers it.".to_owned()),
         };
-        let how = "It keeps every message on this computer, so no AI works while it is on: all of them are online. Turnout can't switch it. Put the line KAEL_LOCAL_ONLY=1 in config.env, in Kael's settings folder (see About), and start Turnout again.";
+        let how = "This mode keeps every message on this computer, so no AI works while it is on: all of them are online. Turnout can't switch it. Put the line KAEL_LOCAL_ONLY=1 in config.env, in Kael's settings folder (see About), and start Turnout again.";
         let state = div().flex_none().text_color(Palette::text2()).child(state);
         padded(
             div()
@@ -387,8 +378,7 @@ impl Workspace {
         let id = SharedString::from(format!("take-back-{i}"));
         let button = Button::new(id.clone(), if gone { "Undo" } else { "Remove" }).disabled(view.taking.is_some()).on_click(
             cx.listener(move |this, e: &ClickEvent, _, cx| {
-                let meant = e.click_count() < 2 && click_counts(this.prefs.allowed.moved_ms, now_ms());
-                if e.is_keyboard() || meant {
+                if e.is_keyboard() || e.click_count() < 2 {
                     this.take_back(folder.clone(), taken.clone(), gone, cx);
                 }
             }),

@@ -19,7 +19,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(t.len(20.0))
-            .child(small("The commands you type are under the keys.", t))
             .child(keys)
             .child(self.spot_card(Setting::Commands, commands(t), t))
     }
