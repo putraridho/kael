@@ -586,7 +586,6 @@ pub fn main(args: &[String]) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A fake kael: the `good` arm fixes `calc.py` and answers the explain task; any other arm fails on a limit.
     const FAKE: &str = r#"#!/bin/sh
@@ -630,8 +629,7 @@ fi
     fn a_fake_jev_code_is_driven_and_resumed() {
         let tmp = scratch("fake");
         let fake = tmp.join("fake-kael");
-        std::fs::write(&fake, FAKE).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::util::write_program(&fake, FAKE);
         let fake = fake.display().to_string();
         let out = tmp.join("out");
 
