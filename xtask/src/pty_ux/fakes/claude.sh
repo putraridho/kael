@@ -22,6 +22,11 @@ if [ "$1" = "mcp" ] && [ "$2" = "login" ]; then
   echo "$3" > "$FAKE_PIDS/mcp-login.txt"
   exit 0
 fi
+if [ "$1" = "mcp" ]; then
+  echo "$*" >> "$FAKE_PIDS/mcp-changes.txt"
+  [ "$2" = "remove" ] && [ -f "$FAKE_PIDS/claude-config-after.json" ] && sed "" "$FAKE_PIDS/claude-config-after.json" > "$HOME/.claude.json"
+  exit 0
+fi
 host=0
 stream=0
 for arg in "$@"; do

@@ -363,11 +363,9 @@ fn grading_end_to_end_with_fake_grader() {
 
 #[test]
 fn call_ask_wraps_a_fake_binary() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = TempDir::new();
     let fake = tmp.path().join("ask");
-    std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\necho '{\"ok\":true,\"text\":\"hi\",\"wall_ms\":3}'\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::util::write_program(&fake, "#!/bin/sh\ncat >/dev/null\necho '{\"ok\":true,\"text\":\"hi\",\"wall_ms\":3}'\n");
     let snap = tmp.path().to_str().unwrap();
     let within = std::time::Duration::from_secs(60);
     assert_eq!(call_ask_within(fake.to_str().unwrap(), "codex:m", snap, "q", within)["text"], "hi");

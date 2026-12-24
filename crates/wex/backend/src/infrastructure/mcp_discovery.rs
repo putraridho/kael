@@ -257,10 +257,12 @@ pub fn discover(project_dir: &Path, home: Option<&Path>, orchestrate_on: bool) -
     let Some(home) = home else { return rows };
     let claude_json = std::fs::read_to_string(home.join(".claude.json")).ok().and_then(|c| serde_json::from_str::<ClaudeConfigFile>(&c).ok());
     if let Some(cfg) = claude_json {
-        let project = cfg.projects.get(project_dir.to_string_lossy().as_ref());
-        let switched_off = |name: &str| project.is_some_and(|p| p.disabled.iter().any(|d| d == name));
+        let mut keys = super::mcp_project_servers::repository_keys(project_dir);
+        keys.push(project_dir.to_string_lossy().into_owned());
+        let projects: Vec<&ClaudeProjectConfig> = cfg.projects.iter().filter(|(folder, _)| keys.contains(folder)).map(|(_, held)| held).collect();
+        let switched_off = |name: &str| projects.iter().any(|p| p.disabled.iter().any(|d| d == name));
         let mut claude_rows: Vec<McpRow> = cfg.mcp_servers.iter().map(|(name, entry)| entry.row(name.clone(), McpScope::Claude)).collect();
-        for (name, entry) in project.map(|p| &p.mcp_servers).into_iter().flatten() {
+        for (name, entry) in projects.iter().flat_map(|p| &p.mcp_servers) {
             if !claude_rows.iter().any(|r| r.name == *name) {
                 claude_rows.push(entry.row(name.clone(), McpScope::Claude));
             }
@@ -370,7 +372,7 @@ inline = { url = "https://inline.example/mcp" }
         let key = project.display().to_string();
         write(&home.join(".claude.json"), &serde_json::json!({
             "mcpServers": {"mine": {"url": "https://m"}},
-            "projects": {key: {"disabledMcpServers": ["mine"]}},
+            "projects": {key: {"disabledMcpServers": ["mine"], "mcpServers": {"here": {"command": "x"}}}},
             "claudeAiMcpEverConnected": ["claude.ai Gmail"],
         }).to_string());
         write(&home.join(".claude/settings.json"), r#"{"enabledPlugins":{"inline@m":false}}"#);
@@ -384,6 +386,9 @@ inline = { url = "https://inline.example/mcp" }
         assert_eq!(find("claude.ai Gmail").origin, McpOrigin::Connector);
         let api = find("plugin:inline:api");
         assert_eq!((api.origin, api.scope), (McpOrigin::Plugin, McpScope::Claude), "inline plugin.json servers, turned on by the project");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        assert!(discover(&project.join("sub"), Some(&home), false).iter().any(|r| r.name == "here"), "Claude keeps a folder's servers under its repository");
         let ag = find("ag");
         assert_eq!((ag.scope, ag.disabled), (McpScope::Gemini, true));
         let _ = std::fs::remove_dir_all(&home);

@@ -35,6 +35,17 @@ fn binary_from(kael: Option<String>, old: Option<String>) -> String {
     kael.or(old).filter(|b| !b.is_empty()).unwrap_or_else(|| "kael".into())
 }
 
+/// Write the program `text` to `path` for a test to run. A shell writes it: a file that this
+/// process holds open for writing leaks into what a test beside it starts, and running it then
+/// fails with "Text file busy".
+#[cfg(test)]
+pub fn write_program(path: &std::path::Path, text: &str) {
+    use std::io::Write as _;
+    let mut sh = std::process::Command::new("sh").args(["-c", r#"cat > "$0" && chmod 755 "$0""#]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "{} is written", path.display());
+}
+
 #[cfg(test)]
 mod tests {
     use super::binary_from;

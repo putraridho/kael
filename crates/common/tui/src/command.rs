@@ -26,9 +26,9 @@ pub enum McpCmd {
     List,
     /// `/mcp login <server>`.
     Login(String),
-    /// `/mcp add`: the form on the full screen; `/mcp add <name> <url | command…>` adds it
-    /// straight away anywhere.
-    Add(Option<(String, String)>),
+    /// `/mcp add`: the form on the full screen; with a name and a URL or a command after it, or
+    /// what a README says to paste, it adds that straight away anywhere.
+    Add(Option<String>),
     /// `/mcp remove <server> [place]`: without a place, only a server configured in one.
     Remove { server: String, place: Option<String> },
     /// `/mcp approve`: the project's servers that wait for a yes; `/mcp approve <server | all>`
@@ -198,6 +198,15 @@ fn usage_error(name: &str) -> Command {
     Command::Invalid(format!("usage: {}", uifmt::command_usage(name).unwrap_or_else(|| name.to_string())))
 }
 
+/// What a `/mcp add` line leaves in the history file: only its first words when it may hold a
+/// key, as nobody can tell every key from a word. `None` for any other line.
+pub fn without_a_servers_key(line: &str) -> Option<&'static str> {
+    let (command, rest) = line.trim().split_once(char::is_whitespace)?;
+    let rest = rest.trim_start().strip_prefix("add").filter(|_| command.eq_ignore_ascii_case("/mcp"))?;
+    let harmless = kael_backend::infrastructure::mcp_new_server::named_in(rest).is_ok_and(|found| !found.iter().any(|(_, server)| server.private()));
+    (!harmless && !rest.trim().is_empty()).then_some("/mcp add")
+}
+
 /// A name typed whole, with the quotes one around a space may have.
 fn unquoted(name: &str) -> &str {
     ['"', '\''].iter().find_map(|q| name.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(name)
@@ -351,9 +360,11 @@ pub fn parse(line: &str) -> Command {
             (Some("add"), false) => Command::Mcp(McpCmd::Add(None)),
             (Some("add"), true) => {
                 let rest = line[head.len()..].trim_start().strip_prefix("add").unwrap_or_default().trim();
-                match rest.split_once(char::is_whitespace) {
-                    Some((name, target)) if !target.trim().is_empty() => Command::Mcp(McpCmd::Add(Some((name.to_string(), target.trim().to_string())))),
-                    _ => invalid("usage: /mcp add [<name> <url | command…>]"),
+                let names_itself = rest.contains("://") || rest.starts_with(['{', '[', '"', '`']);
+                if names_itself || rest.contains(char::is_whitespace) {
+                    Command::Mcp(McpCmd::Add(Some(rest.to_string())))
+                } else {
+                    invalid("usage: /mcp add [<name> <url | command…>], or paste a README's JSON or `mcp add` line after it")
                 }
             }
             (None, _) | (Some("login" | "auth"), false) => Command::Mcp(McpCmd::Browse),

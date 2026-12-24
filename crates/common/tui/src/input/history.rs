@@ -91,7 +91,7 @@ impl History {
             let fresh = std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true);
             if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
                 let header = if fresh { format!("{V2}\n") } else { String::new() };
-                let _ = f.write_all(format!("{header}{}\n", escape(&kael_shared::domain::redact::redact(line))).as_bytes());
+                let _ = f.write_all(format!("{header}{}\n", escape(&kael_shared::domain::redact::redact(crate::command::without_a_servers_key(line).unwrap_or(line)))).as_bytes());
             }
         }
     }
