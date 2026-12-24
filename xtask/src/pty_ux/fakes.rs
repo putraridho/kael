@@ -219,6 +219,11 @@ impl World {
         write_executable(&Path::new(&self.bin).join("codex"), FAKE_SLOW_CODEX)
     }
 
+    /// Commands that are there and do nothing, for a provider that only has to be installed.
+    pub(crate) fn add_silent(&self, commands: &[&str]) -> R<()> {
+        commands.iter().try_for_each(|command| write_executable(&Path::new(&self.bin).join(command), "#!/bin/sh\nexit 0\n"))
+    }
+
     /// Put a logged-in `codex` with an `app-server` on the PATH.
     pub(crate) fn add_codex(&self) -> R<()> {
         write_executable(&Path::new(&self.bin).join("codex"), FAKE_CODEX)
