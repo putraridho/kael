@@ -183,3 +183,45 @@ fn a_message_typed_during_the_turn_is_steered_into_it_once_the_turn_has_an_id() 
     let events = b.parse_line(&json!({"id": id, "error": {"code": -32600, "message": "no active turn"}}).to_string());
     assert!(events.is_empty(), "a refused message is not reported, so it runs as the next turn: {events:?}");
 }
+
+#[test]
+fn a_resumed_thread_that_can_still_write_to_a_folder_held_back_is_refused() {
+    let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "held-back")).unwrap();
+    for folder in ["project/.codex", "asked", "unknown"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("project/.codex/config.toml"), "sandbox_workspace_write.writable_roots = ['../../asked']").unwrap();
+    let answer = |session: Option<&str>, given: &[&str], roots: &[&str]| {
+        let folders = |names: &[&str]| names.iter().map(|name| root.join(name)).collect::<Vec<_>>();
+        let b = backend();
+        b.stdin_payload(&TurnRequest { dir: root.join("project"), extra_dirs: folders(given), ..req(session) });
+        b.parse_line(r#"{"id":1,"result":{}}"#);
+        let events = b.parse_line(&json!({"id": 2, "result": {"thread": {"id": "t"}, "sandbox": {"type": "workspaceWrite", "writableRoots": folders(roots)}}}).to_string());
+        (events, b.take_responses().iter().any(|line| line.contains("turn/start")))
+    };
+    let refused = (vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }], false);
+    assert_eq!(answer(Some("t"), &[], &["asked"]), refused);
+    for (session, given, roots) in [(Some("t"), &["asked"][..], &["asked"][..]), (Some("t"), &[], &["unknown"]), (Some("t"), &[], &[]), (None, &[], &["asked"])] {
+        assert_eq!(answer(session, given, roots), (vec![], true), "{session:?} {given:?} {roots:?}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_folder_of_the_persons_own_codex_config_is_no_reason_to_leave_a_thread() {
+    let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "own-root")).unwrap();
+    let project = root.join("project");
+    for folder in ["project/.claude", "project/.codex", "mine"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&project).args(args).status().unwrap().success());
+    git(&["init", "-q"]);
+    std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["../mine"]}}"#).unwrap();
+    git(&["add", "-f", ".claude"]);
+    let sandbox = json!({"writableRoots": [root.join("mine")]});
+    let turn = TurnRequest { dir: project.clone(), ..req(Some("t")) };
+    assert!(backend().has_held_back_roots(&turn, &sandbox));
+    std::fs::write(project.join(".codex/config.toml"), "sandbox_workspace_write.writable_roots = ['../../mine']").unwrap();
+    assert!(!backend().has_held_back_roots(&turn, &sandbox), "Codex has it from the person, whatever the project asks for");
+    let _ = std::fs::remove_dir_all(root);
+}
