@@ -1,7 +1,7 @@
 use super::{cell, clean, detail_view::title, fit, McpPicker, Part};
 use crate::render::look::{dashed, key_rows, marker, menu_top, Look, Role};
 use crate::render::{display_width, truncate_to_width, wrap_to_width, Style};
-use kael_backend::infrastructure::mcp_list::{Held, Place};
+use kael_backend::infrastructure::mcp_list::{Held, Listed, Place};
 
 impl McpPicker {
     /// The question: which files it goes from, each with a tick, and what goes with it.
@@ -59,6 +59,13 @@ impl McpPicker {
         fit(vec![Part(0, vec![top]), Part(2, target), Part(0, rows), Part(4, rule), Part(1, said), Part(0, end)], most)
     }
 
+    /// The servers it is about, one for each place.
+    pub(super) fn doomed_servers(&self) -> impl Iterator<Item = &Listed> {
+        let mut at: Vec<usize> = self.doomed.iter().map(|doomed| doomed.server).collect();
+        at.dedup();
+        at.into_iter().map(|at| &self.list[at])
+    }
+
     /// The keys that go with it, the project's file that others have too, and what stays.
     fn what_goes(&self, width: usize, lk: &Look) -> Vec<String> {
         let mut said = Vec::new();
@@ -77,8 +84,7 @@ impl McpPicker {
         if places.iter().zip(&gone).any(is_shared) {
             said.push("The project's file is shared in git: once you commit it, it is gone for the others too.".into());
         }
-        let stays = |doomed: &super::Doomed| self.list[doomed.server].held.iter().filter(|held| !self.list[doomed.server].can_remove(held, &self.around.dir)).collect::<Vec<_>>();
-        let mut files: Vec<String> = self.doomed.iter().flat_map(stays).map(|held| self.file(held)).collect();
+        let mut files: Vec<String> = self.doomed_servers().flat_map(|server| self.stays(server)).map(|held| self.file(held)).collect();
         files.dedup();
         if !files.is_empty() {
             said.push(format!("It stays in {}: take it out there by hand.", files.join(" and ")));

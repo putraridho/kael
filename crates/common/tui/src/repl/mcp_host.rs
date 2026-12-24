@@ -52,6 +52,11 @@ impl McpHost {
         visible(&shown_file(file, &self.dir, self.home.as_deref()))
     }
 
+    /// `codex (~/.codex/config.toml)`
+    pub fn shown_in(&self, held: &Held) -> String {
+        held.file.as_deref().map_or_else(|| held.provider.name().into(), |file| format!("{} ({})", held.provider.name(), self.shown(file)))
+    }
+
     fn remove(&self, name: &str, from: &[(Place, Held)], and: AndThen, stop: &Stop) -> Vec<Said> {
         let (mut gone, mut said, shown) = (Vec::new(), Vec::new(), visible(name));
         let several = and == AndThen::TakeThatToo || from.iter().any(|(place, _)| *place != from[0].0);
@@ -133,7 +138,11 @@ impl Servers for McpHost {
     fn change(&self, change: &Change, stop: &Stop) -> Vec<Said> {
         mcp_health_check::forget_checks();
         let add = match change {
-            Change::Remove { name, from, and } => return self.remove(name, from, *and, stop),
+            Change::Remove { name, from, left, and } => {
+                let mut said = self.remove(name, from, *and, stop);
+                said.extend(left.iter().map(|held| Said { done: false, text: format!("still in {}, which Kael can't change: take it out there by hand", self.shown_in(held)) }));
+                return said;
+            },
             Change::Add(add) => add,
         };
         let (mut to, mut not) = (Vec::new(), Vec::new());

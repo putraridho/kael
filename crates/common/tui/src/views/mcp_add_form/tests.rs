@@ -340,6 +340,17 @@ fn a_short_screen_keeps_the_field_the_problem_and_the_way_out() {
 }
 
 #[test]
+fn a_reason_on_a_short_screen_is_cut_at_its_end() {
+    let mut f = McpAddForm::new(Takers { dir: "/p".into(), installed: vec![Provider::Claude, Provider::Grok], list: Vec::new() });
+    f.paste("bad__name npx srv");
+    for (most, reason) in [(30, vec!["  grok: needs a name that starts with a", "  letter, with no __ in it and no _ at", "  its end"]), (11, vec!["  grok: needs a name that starts with a", "  letter, with no __ in it and no _ at…"]), (10, vec!["  grok: needs a name that starts with a…"])] {
+        let rows = f.draw(40, most, &Look::with(Style::off(), crate::render::ColorDepth::TrueColor, crate::render::look::DARK)).rows;
+        let at = rows.iter().position(|row| row.contains("grok: ")).unwrap();
+        assert!(rows[at..].starts_with(&reason.iter().map(|row| row.to_string()).collect::<Vec<_>>()), "{most}: {rows:#?}");
+    }
+}
+
+#[test]
 fn a_paste_keeps_the_space_before_it_and_the_keys_fit_a_narrow_screen() {
     let mut f = form();
     f.paste("npx srv");

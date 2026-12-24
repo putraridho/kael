@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use super::toml_tables;
 use crate::infrastructure::codex::codex_plan::codex_home;
 use crate::infrastructure::grok::grok_cli::key_home::real_home;
+use crate::infrastructure::json_file::Json;
 use crate::infrastructure::mcp_list::{shown_file, Provider};
 use crate::infrastructure::mcp_new_server::without_comments;
 use crate::infrastructure::mcp_project_servers::{claude_config_file, settings_text};
@@ -39,7 +40,6 @@ pub(in crate::infrastructure) fn same_file(a: &Path, b: &Path) -> bool {
 /// Why Kael can't change `file`, which `provider` reads and is the project's or the person's
 /// `own`. Claude's are left to its command.
 pub(in crate::infrastructure) fn by_hand(provider: Provider, file: &Path, own: bool) -> Option<String> {
-    let is_json = |text: &str| serde_json::from_str::<serde_json::Value>(text).is_ok();
     let said = |why: &str| Some(format!("{} {why}", file.display()));
     if provider == Provider::Claude {
         return None;
@@ -48,10 +48,13 @@ pub(in crate::infrastructure) fn by_hand(provider: Provider, file: &Path, own: b
         Ok(text) => text.filter(|text| !text.trim().is_empty())?,
         Err(why) => return Some(why),
     };
+    let as_json = |text: &str| serde_json::from_str::<Json>(text);
     match provider {
-        Provider::Antigravity if is_json(&text) => None,
-        Provider::Antigravity if is_json(&without_comments(&text)) => said("has comments or a comma after the last item, which Kael can't keep: change it by hand"),
-        Provider::Antigravity => said("is not valid JSON"),
+        Provider::Antigravity => match (as_json(&text), as_json(&without_comments(&text))) {
+            (Ok(_), _) => None,
+            (_, Ok(_)) => said("has comments or a comma after the last item, which Kael can't keep: change it by hand"),
+            (_, Err(why)) => said(&format!("can't be changed: {why}")),
+        },
         _ => text.parse::<toml::Table>().err().and_then(|_| said("is not valid TOML")),
     }
 }

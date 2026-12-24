@@ -1,4 +1,4 @@
-use super::{cell, clean, fit, mark, tone, word, Action, McpPicker, Part};
+use super::{in_a_row, cell, clean, fit, mark, tone, word, Action, McpPicker, Part};
 use crate::render::look::{dashed, key_rows, list_row, menu_top, section, Look, Role};
 use crate::render::{display_width, wrap_to_width, Style};
 use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
@@ -111,9 +111,11 @@ impl McpPicker {
         if s.held.iter().any(|held| held.health == McpHealth::NeedsApproval && held.hidden.is_none()) {
             lines.push(format!("It came with this project and runs on your computer. See what it runs, and say yes: /mcp approve {name}"));
         }
-        let removable = self.removable(s).count();
-        if removable < s.held.len() {
-            lines.push(if removable > 0 { "In the other files above, take it out by hand" } else { "To change it or take it out, edit the file above" }.into());
+        let files: Vec<String> = self.stays(s).map(|held| self.file(held)).collect();
+        if self.removable(s).next().is_none() && s.held.iter().any(|held| held.file.is_some()) {
+            lines.push("To change it or take it out, edit the file above".into());
+        } else if !files.is_empty() {
+            lines.push(format!("Kael can't change {}: take it out there by hand", in_a_row(&files)));
         }
         let silent: Vec<&str> = [(Provider::Antigravity, "Antigravity"), (Provider::Grok, "Grok")].into_iter().filter(|(provider, _)| s.by(*provider).is_some()).map(|(_, name)| name).collect();
         if !silent.is_empty() {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kael_backend::infrastructure::mcp_change::Stop;
 use kael_backend::infrastructure::mcp_discovery::McpScope;
-use kael_backend::infrastructure::mcp_list::{shown_file, Held, Listed, Place, Provider};
+use kael_backend::infrastructure::mcp_list::{Held, Listed, Place, Provider};
 use kael_backend::infrastructure::mcp_project_servers::{self, Owner, ProjectFile, ProjectServer, ProjectServers};
 use kael_backend::infrastructure::mcp_server::McpHealth;
 use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli};
@@ -168,30 +168,32 @@ impl Repl {
         };
         let from: Vec<(Place, Held)> = removable.iter().filter(|held| place.is_none_or(|place| is_in(held, place))).cloned().collect();
         let shown = visible(server);
-        let shown_in = |held: &Held| held.file.as_deref().map(|file| format!("{} ({})", held.provider.name(), visible(&shown_file(file, &host.dir, host.home.as_deref()))));
-        let found: Vec<String> = removable.iter().filter_map(|(_, held)| shown_in(held)).collect();
+        let left: Vec<Held> = list.iter().flat_map(|listed| listed.held.iter().filter(|held| held.file.is_some() && !listed.can_remove(held, &host.dir)).map(|held| (listed.place, held.clone()))).filter(|held| place.is_none_or(|place| is_in(&held, place))).map(|(_, held)| held).collect();
+        let found: Vec<String> = removable.iter().map(|(_, held)| host.shown_in(held)).collect();
         let why = if list.is_empty() {
             let mut names: Vec<String> = self.mcp_listed().iter().filter(|listed| listed.held.iter().any(|held| listed.can_remove(held, &host.dir))).map(|listed| visible(&as_typed(&listed.name))).collect();
             names.sort();
             names.dedup();
             let known = if names.is_empty() { String::new() } else { format!(" These can be removed: {}.", names.join(", ")) };
             format!("Server `{shown}` is not configured in any provider.{known}")
+        } else if from.is_empty() && !left.is_empty() {
+            format!("`{shown}` is in {}, which Kael can't change: take it out there by hand", in_a_row(&left.iter().map(|held| host.shown_in(held)).collect::<Vec<_>>()))
         } else if removable.is_empty() {
             match list[0].place {
                 Place::Plugin => format!("`{shown}` comes from a Claude plugin: turn the plugin off in Claude Code"),
                 Place::ClaudeAi => format!("`{shown}` is a claude.ai connector: remove it in your connector settings on claude.ai"),
-                Place::Kael => format!("`{shown}` is built in: /orchestrate off turns it off"),
-                _ => format!("`{shown}` is only in {}, which Kael can't change: take it out there", list.iter().flat_map(|listed| &listed.held).filter_map(shown_in).collect::<Vec<_>>().join(" and ")),
+                _ => format!("`{shown}` is built in: /orchestrate off turns it off"),
             }
         } else if from.is_empty() {
-            format!("`{shown}` is not there, only in {}", in_a_row(&found))
+            let all: Vec<String> = list.iter().flat_map(|listed| &listed.held).map(|held| host.shown_in(held)).collect();
+            format!("`{shown}` is not there, only in {}", in_a_row(&all))
         } else if place.is_none() && self.on_a_terminal() {
             return self.mcp_session(&Start::Delete(server.to_string()));
         } else if place.is_none() && from.len() > 1 {
             format!("`{shown}` is in {}: say which, as in `/mcp remove {} {}`, or `all`", in_a_row(&found), visible(&as_typed(server)), from[0].1.provider.name())
         } else {
             let and = if place == Some("all") { AndThen::TakeThatToo } else { AndThen::Tell };
-            return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, and }, &Stop::default()));
+            return self.mcp_changed(&host.change(&Change::Remove { name: server.to_string(), from, left, and }, &Stop::default()));
         };
         self.mcp_changed(&[Said { done: false, text: why }]);
     }

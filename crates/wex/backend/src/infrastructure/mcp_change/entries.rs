@@ -9,14 +9,23 @@ use crate::infrastructure::mcp_project_file::McpSpec;
 
 const NO_SSE: &str = "can't use a server of the older SSE kind";
 
+/// The address, or the words of the command, each with what to call it. The value of an option may
+/// be a key, which only the option gives away, so it is called by that.
+fn words(server: &NewServer) -> Vec<(String, &str)> {
+    let words: Vec<&str> = match &server.spec {
+        McpSpec::Http { url } => vec![url],
+        McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).map(String::as_str).collect(),
+    };
+    let called = |(at, word): (usize, &&str)| match at.checked_sub(1).map(|before| words[before]) {
+        Some(option) if option.starts_with('-') && !option.contains('=') => format!("the value of {option}"),
+        _ => text_without_keys(word),
+    };
+    words.iter().enumerate().map(|word| (called(word), *word.1)).collect()
+}
+
 /// What `server` holds that a provider may fill variables in, each with what to call it.
 fn texts(server: &NewServer) -> Vec<(String, &str)> {
-    let words: Vec<&String> = match &server.spec {
-        McpSpec::Http { url } => vec![url],
-        McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).collect(),
-    };
-    let values = server.values().iter().map(|(name, value)| (name.clone(), value.as_str()));
-    values.chain(words.into_iter().map(|word| (text_without_keys(word), word.as_str()))).collect()
+    server.values().iter().map(|(name, value)| (name.clone(), value.as_str())).chain(words(server)).collect()
 }
 
 /// The entry Grok reads for `server`. It fills `${NAME}` in, wherever it stands, and also `$NAME`
@@ -93,11 +102,9 @@ pub(super) fn of_codex(server: &NewServer) -> Result<Map<String, Value>, String>
             }
         }
     }
-    let mut words = Vec::new();
     match &server.spec {
         McpSpec::Http { .. } if server.sse => return Err(NO_SSE.into()),
         McpSpec::Http { url } => {
-            words.push(url.clone());
             set("url", json!(url));
             set("bearer_token_env_var", bearer.map_or(json!([]), Value::from));
             set("http_headers", plain.clone().into());
@@ -107,7 +114,6 @@ pub(super) fn of_codex(server: &NewServer) -> Result<Map<String, Value>, String>
             if let Some((name, _)) = named.iter().find(|(name, variable)| variable.as_str() != Some(name)) {
                 return Err(format!("can't fill in {name} from a variable of another name"));
             }
-            words.extend(std::iter::once(command).chain(args).cloned());
             set("command", json!(command));
             set("args", json!(args));
             set("env", plain.clone().into());
@@ -117,8 +123,8 @@ pub(super) fn of_codex(server: &NewServer) -> Result<Map<String, Value>, String>
     if let Some((name, _)) = plain.iter().find(|(_, value)| value.as_str().is_some_and(|value| value.contains("${"))) {
         return Err(not_filled(name));
     }
-    match words.iter().find(|word| word.contains("${")) {
-        Some(word) => Err(not_filled(&text_without_keys(word))),
+    match words(server).iter().find(|(_, word)| word.contains("${")) {
+        Some((name, _)) => Err(not_filled(name)),
         None => Ok(entry),
     }
 }
@@ -153,6 +159,10 @@ mod tests {
         assert!(of("x npx srv '${DIR}/a'").1.unwrap_err().contains("${DIR}/a"));
         for text in ["x 'K=pa$$w' npx srv", "x K=a$HOME npx srv", "x npx srv '$_x'", "x K=a$$$ npx srv"] {
             assert!(of_grok(&server(text)).unwrap_err().contains("would change the $"), "{text}");
+        }
+        let keyed = server(r#"{"x": {"command": "npx", "args": ["srv", "--api-key", "pa$$w${ord"]}}"#);
+        for why in [of_grok(&keyed).unwrap_err(), of_antigravity(&keyed).unwrap_err(), of_codex(&keyed).unwrap_err()] {
+            assert!(why.contains("in the value of --api-key") && !why.contains("pa$"), "{why}");
         }
         for text in ["x K=pa$ npx srv", "x K=5$-$9 npx srv", "x K=${A:-b}$ npx srv"] {
             assert!(of_grok(&server(text)).is_ok(), "{text}");

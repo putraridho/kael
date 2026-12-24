@@ -11,12 +11,17 @@ use kael_backend::infrastructure::mcp_new_server::text_without_keys;
 /// The widest the form is drawn.
 const FORM_MAX: usize = 72;
 
-/// A row, how soon it gives way on a short screen (0 never, the highest first), and the column
-/// of the text cursor in it.
+/// A row, how soon it gives way on a short screen (0 never, the highest first; of a text over
+/// several rows the last goes first), and the column of the text cursor in it.
 struct Row(u8, String, Option<usize>);
 
 /// What the cursor is not in, and the rest of a long text.
-const MORE: u8 = 1;
+const MORE: u8 = 10;
+
+/// How soon row `at` of a text gives way whose first one does so at `first`.
+fn later(first: u8, at: usize) -> u8 {
+    first + at.min(9) as u8
+}
 
 impl McpAddForm {
     /// The form in at most `most` rows of `width` columns.
@@ -28,25 +33,25 @@ impl McpAddForm {
         match self.found() {
             Some(found) => {
                 let how = if self.pasted_now().is_some() { "✓ read what you pasted:" } else { "✓ found" };
-                rows.push(Row(4, truncate_to_width(&format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&visible(&found.spec.about()))), width), None));
+                rows.push(Row(40, truncate_to_width(&format!("{} {}   {}", lk.added(how), lk.ink(&self.name()), lk.secondary(&visible(&found.spec.about()))), width), None));
                 if let Some(not_saved) = found.not_saved() {
-                    rows.extend(wrap_to_width(&format!("! {}", visible(&not_saved)), width).iter().map(|line| Row(MORE, lk.decide(line), None)));
+                    rows.extend(wrap_to_width(&format!("! {}", visible(&not_saved)), width).iter().enumerate().map(|(at, line)| Row(later(MORE, at), lk.decide(line), None)));
                 }
             }
-            None => rows.push(Row(4, truncate_to_width(&lk.secondary("Paste a URL, a command, or the JSON from a README."), width), None)),
+            None => rows.push(Row(40, truncate_to_width(&lk.secondary("Paste a URL, a command, or the JSON from a README."), width), None)),
         }
         for field in [Field::Name, Field::Values] {
-            rows.push(Row(5, String::new(), None));
+            rows.push(Row(50, String::new(), None));
             self.field(field, width, lk, &mut rows);
         }
         self.use_in(width, lk, &mut rows);
         self.save_for(width, lk, &mut rows);
-        rows.push(Row(5, String::new(), None));
+        rows.push(Row(50, String::new(), None));
         if let Some(problem) = &self.problem {
             let lines = wrap_to_width(&format!("✗ {}", visible(problem)), width);
-            rows.extend(lines.iter().enumerate().map(|(at, line)| Row(if at == 0 { 0 } else { MORE }, lk.alert(line), None)));
+            rows.extend(lines.iter().enumerate().map(|(at, line)| Row(later(0, at), lk.alert(line), None)));
         }
-        rows.extend(wrap_to_width(&self.where_to(), width).iter().map(|line| Row(3, lk.faint(line), None)));
+        rows.extend(wrap_to_width(&self.where_to(), width).iter().enumerate().map(|(at, line)| Row(later(30, at), lk.faint(line), None)));
         let leave = if self.waiting.is_empty() { "cancel" } else { "skip this one" };
         let on_ticks = matches!(self.field, Field::UseIn(_) | Field::SaveFor);
         let keys: &[(&str, &str)] = if on_ticks { &[("⏎", "Add"), ("←→ space", "choose"), ("tab", "next field"), ("esc", leave)] } else { &[("⏎", "Add"), ("tab", "next field"), ("esc", leave)] };
@@ -56,7 +61,10 @@ impl McpAddForm {
         }
         while rows.len() > most {
             let Some(at) = (0..rows.len()).rev().filter(|&at| rows[at].0 > 0).max_by_key(|&at| rows[at].0) else { break };
-            rows.remove(at);
+            if rows.remove(at).0 % 10 > 0 {
+                let before = &mut rows[at - 1].1;
+                *before = truncate_to_width(&format!("{before}…"), width);
+            }
         }
         let cursor = rows.iter().enumerate().find_map(|(at, row)| row.2.map(|column| (at, column)));
         Drawn { rows: in_rows(rows.into_iter().map(|row| row.1).collect(), most), cursor }
@@ -72,7 +80,7 @@ impl McpAddForm {
             _ => ("", &self.target, "paste a URL, a command, or JSON from a README"),
         };
         if !label.is_empty() {
-            rows.push(Row(3, lk.faint(&look::caps(label)), None));
+            rows.push(Row(30, lk.faint(&look::caps(label)), None));
         }
         let focused = self.field == field;
         let shown = match field {
@@ -86,7 +94,7 @@ impl McpAddForm {
         let (text, column) = look::in_view(&visible(&shown), &before, width);
         let [line, under] = look::input_line("›", &text, placeholder, width, focused, lk);
         rows.push(Row(if focused { 0 } else { MORE }, line, focused.then_some(column)));
-        rows.push(Row(if focused { 0 } else { 6 }, under, None));
+        rows.push(Row(if focused { 0 } else { 60 }, under, None));
     }
 
     /// `✓ claude   ○ codex`, and why one can't be ticked.
@@ -110,8 +118,8 @@ impl McpAddForm {
         for reason in reasons {
             why.extend(wrap_to_width(&visible(&reason), width.saturating_sub(2)).into_iter().enumerate());
         }
-        rows.push(Row(5, String::new(), None));
-        rows.push(Row(3, lk.faint(&look::caps("use in")), None));
+        rows.push(Row(50, String::new(), None));
+        rows.push(Row(30, lk.faint(&look::caps("use in")), None));
         let mut lines = vec![String::new()];
         for tick in &ticks {
             let line = lines.last_mut().map(std::mem::take).unwrap_or_default();
@@ -120,7 +128,7 @@ impl McpAddForm {
             lines.extend(if display_width(&both) <= width { vec![both] } else { vec![line, tick.clone()] });
         }
         rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(line, width), None)));
-        rows.extend(why.iter().map(|(at, line)| Row(if *at == 0 { 2 } else { 3 }, format!("  {}", lk.faint(line)), None)));
+        rows.extend(why.iter().map(|(at, line)| Row(later(20, *at), format!("  {}", lk.faint(line)), None)));
     }
 
     fn save_for(&self, width: usize, lk: &Look, rows: &mut Vec<Row>) {
@@ -130,8 +138,8 @@ impl McpAddForm {
             let text = format!("{} {text}", if on { "●" } else { "○" });
             format!("{}{}", look::marker(here), if here { lk.strong(&text) } else if on { lk.secondary(&text) } else { lk.faint(&text) })
         };
-        rows.push(Row(5, String::new(), None));
-        rows.push(Row(3, lk.faint(&look::caps("save for")), None));
+        rows.push(Row(50, String::new(), None));
+        rows.push(Row(30, lk.faint(&look::caps("save for")), None));
         rows.push(Row(if self.field == Field::SaveFor { 0 } else { MORE }, truncate_to_width(&[(Place::Everywhere, "all my projects"), (Place::Project, "this project")].map(shown).join(" "), width), None));
     }
 

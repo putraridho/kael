@@ -250,6 +250,22 @@ async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone()
 }
 
 #[tokio::test]
+async fn a_server_in_a_file_that_kael_can_t_change_is_never_said_to_be_gone() {
+    let mut r = rig("mcp-by-hand", ANSWER);
+    let dir = r.repl.engine.dir().to_path_buf();
+    let theirs = r#"{"mcpServers":{"both":{"command":"x"}}} // mine"#;
+    std::fs::create_dir_all(dir.join(".agents")).unwrap();
+    std::fs::write(dir.join(".agents/mcp_config.json"), theirs).unwrap();
+    std::fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{"both":{"command":"x"}}}"#).unwrap();
+    run(&mut r, "/mcp remove both agy").await;
+    assert!(r.out.text().contains("is in antigravity (.agents/mcp_config.json), which Kael can't change"), "{}", r.out.text());
+    run(&mut r, "/mcp remove both project").await;
+    let text = r.out.text();
+    assert!(text.contains("removed both from claude (.mcp.json") && text.contains("still in antigravity (.agents/mcp_config.json), which Kael can't change"), "{text}");
+    assert_eq!(std::fs::read_to_string(dir.join(".agents/mcp_config.json")).unwrap(), theirs);
+}
+
+#[tokio::test]
 async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
     let mut r = rig("mcp-added", ANSWER);
     let added = r.repl.engine.dir().join("teamlib");

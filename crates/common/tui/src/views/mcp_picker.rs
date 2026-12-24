@@ -77,8 +77,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Add(Adding),
-    /// Take the server of this name out of each of these files.
-    Remove { name: String, from: Vec<(Place, Held)>, and: AndThen },
+    /// Take the server of this name out of each of these files. Kael can't change those it is
+    /// `left` in.
+    Remove { name: String, from: Vec<(Place, Held)>, left: Vec<Held>, and: AndThen },
 }
 
 /// What a provider can still have of a server's name for the same place once one is gone: Claude
@@ -177,6 +178,11 @@ impl McpPicker {
     /// What Kael can take out of the files that `server` is in.
     fn removable<'a>(&'a self, server: &'a Listed) -> impl Iterator<Item = &'a Held> {
         server.held.iter().filter(|held| server.can_remove(held, &self.around.dir))
+    }
+
+    /// Where `server` stays when it is deleted: the files that Kael can't change.
+    fn stays<'a>(&'a self, server: &'a Listed) -> impl Iterator<Item = &'a Held> {
+        server.held.iter().filter(|held| held.file.is_some() && !server.can_remove(held, &self.around.dir))
     }
 
     /// Ask whether to delete the server of this name, wherever it is.
