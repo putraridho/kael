@@ -126,13 +126,13 @@ fn choice_runs(command: &str, choice: &str) -> bool {
     )
 }
 
-/// `/skill `: every skill with its description.
+/// `/skill `: every skill with its description. Nothing at a word `/skill` reads itself, which is
+/// done as typed: Enter must not take a skill for it.
 fn skill_menu(before: &str, ctx: &CompleteCtx, from: usize) -> Option<Menu> {
     if before.split_whitespace().count() > if from == before.len() { 1 } else { 2 } {
         return None;
     }
     let typed = &before[from..];
-    // The words `/skill` reads itself are done as typed: Enter must not take a skill for them.
     if SKILL_WORDS.contains(&typed) {
         return None;
     }

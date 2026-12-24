@@ -255,7 +255,8 @@ pub fn install_skill_files(project: &Path, slug: &str, files: &[(String, String)
     install_skill_files_in(&kael_paths::project_folder(project).join(Kind::Skill.dir()), slug, files)
 }
 
-/// [`install_skill_files`] into any skills folder (see [`skills_dir`]). On failure nothing
+/// [`install_skill_files`] into any skills folder (see [`skills_dir`]). Two names that this disk
+/// holds for one (`SKILL.md`, `skill.md`) are refused, so what was read is what is kept. On failure nothing
 /// stays behind.
 pub fn install_skill_files_in(skills_dir: &Path, slug: &str, files: &[(String, String)]) -> Result<PathBuf, String> {
     if !valid_name(slug) {
@@ -280,7 +281,6 @@ pub fn install_skill_files_in(skills_dir: &Path, slug: &str, files: &[(String, S
     }
     for (path, (_, contents)) in paths.iter().zip(files) {
         let parent = path.parent().expect("a skill file has a parent folder");
-        // Two names that this disk holds for one (`SKILL.md`, `skill.md`) are refused: what was read is what is kept.
         let new = || std::fs::OpenOptions::new().write(true).create_new(true).open(path);
         let written = std::fs::create_dir_all(parent).and_then(|()| std::io::Write::write_all(&mut new()?, contents.as_bytes()));
         if let Err(e) = written {

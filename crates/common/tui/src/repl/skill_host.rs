@@ -147,12 +147,13 @@ impl SkillHost for Skills {
         library::set_skill_enabled(&self.places, name, on)
     }
 
+    /// Through a link further up, the folder that goes is somewhere else than it looks: the real
+    /// one is named then.
     fn deletes(&self, file: &Path) -> String {
         let folder = file.parent().unwrap_or(file);
         if folder.is_symlink() {
             return format!("This deletes the link {}. The folder it leads to stays.", self.shown(folder));
         }
-        // Through a link further up, the folder that goes is somewhere else than it looks.
         let real = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
         let plain = |base: &Path| folder.strip_prefix(base).ok().zip(base.canonicalize().ok()).is_some_and(|(rel, base)| base.join(rel) == real);
         let as_it_looks = plain(&self.places.project) || self.home.as_ref().is_some_and(|home| plain(Path::new(home)));

@@ -30,6 +30,8 @@ struct Parts {
     in_foot: Option<(usize, usize)>,
 }
 
+/// The page shown last. On a screen too short for all of it, the first rows give way to the
+/// buttons and the keys.
 pub(super) fn draw(screen: &SkillScreen, width: usize, height: usize, lk: &Look) -> Drawn {
     let (width, height) = (width.min(WIDEST), height.min(TALLEST));
     let mut parts = match screen.page() {
@@ -42,7 +44,6 @@ pub(super) fn draw(screen: &SkillScreen, width: usize, height: usize, lk: &Look)
     };
     let room = height.saturating_sub(parts.head.len() + parts.foot.len() + 2);
     parts.body.resize(room, String::new());
-    // On a screen too short for all of it, the first rows give way to the buttons and the keys.
     let spare = (parts.head.len() + room + parts.foot.len() + 2).saturating_sub(height);
     screen.legible.set(room >= 2 && spare == 0);
     let foot_at = parts.head.len() + room;

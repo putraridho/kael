@@ -10,7 +10,8 @@
 //! ```
 //!
 //! A value may go on in the lines after it that stand further in, also after `description: >-`,
-//! as many skills on skills.sh write it. Only these keys are read; others are ignored so files written for other tools still load.
+//! as many skills on skills.sh write it. Outside such a block a line with a key or a comment is
+//! never text, so that a `mode` cannot get lost. Only these keys are read; others are ignored so files written for other tools still load.
 
 use crate::domain::mode::Mode;
 
@@ -64,7 +65,6 @@ pub fn parse(text: &str) -> Result<Document, String> {
         if !value.is_empty() && key.trim() != "mode" {
             let block = matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+");
             let mut text = vec![if block { "" } else { value.as_str() }];
-            // Outside a block, a line with a key or a comment is never text: a `mode` must not get lost.
             let goes_on = |l: &str| l.trim().is_empty() || (indent(l) > indent(line) && (block || !l.contains(':') && !l.trim_start().starts_with('#')));
             while let Some(more) = lines.next_if(|l| goes_on(l)) {
                 consumed += more.len();

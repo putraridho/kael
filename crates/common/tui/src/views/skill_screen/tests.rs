@@ -244,7 +244,6 @@ fn an_enter_held_down_neither_adds_nor_runs() {
     assert_eq!((rig.did().len(), rig.left.take()), (1, None), "added, and not run by the same press");
     rig.press(&[Right, Right, Enter]).press_at_once(Enter).shows(&["▸ Turn on"]);
 
-    // One of the person's own, from the list and after a delete: held for a second and a half.
     let hold = |rig: &mut Rig| {
         for since in [500, 100, 100, 100] {
             rig.screen.changed = rig.screen.changed.and_then(|at| at.checked_sub(Duration::from_millis(since)));

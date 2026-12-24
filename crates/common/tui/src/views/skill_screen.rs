@@ -97,7 +97,8 @@ pub enum Door {
     Home(String),
     /// skills.sh, searched for this text.
     Find(String),
-    /// A new skill, with what was already said of it.
+    /// A new skill, with what was already said of it. One half-written is shown in its place, as
+    /// it is on nobody's disk yet.
     Write { name: String, text: String },
     /// One skill's page; the person's skills when there is none of this name.
     Skill(String),
@@ -274,7 +275,6 @@ impl SkillScreen {
             Door::Home(text) => screen.filter.set(&text),
             Door::Find(text) => screen.go_find(&text),
             Door::Write { name, text } => {
-                // One half-written stays: it is on nobody's disk yet.
                 let half_written = !screen.text.text().trim().is_empty();
                 if !name.is_empty() && !half_written {
                     screen.name.set(&name);
@@ -566,12 +566,13 @@ impl SkillScreen {
         }
     }
 
+    /// What is listed answers older words until skills.sh has answered the newest: Enter opens
+    /// none of it before that.
     fn find_key(&mut self, k: &KeyEvent) {
         if self.find.cursor.key(k, self.find.found.len(), 10) {
             return;
         }
         if k.code == KeyCode::Enter {
-            // What is listed answers older words until skills.sh has answered these.
             if self.find.error.is_some() || self.find.typed.is_some() {
                 self.ask();
             } else if self.find.asked.is_some() {
