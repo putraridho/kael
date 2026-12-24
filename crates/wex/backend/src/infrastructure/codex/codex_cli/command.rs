@@ -147,10 +147,11 @@ impl CodexBackend {
     pub(super) fn has_held_back_roots(&self, req: &TurnRequest, sandbox: &Value) -> bool {
         let Some(roots) = sandbox["writableRoots"].as_array().filter(|roots| !roots.is_empty()) else { return false };
         let real = |path: &Path| mcp_project_servers::real_dir(path);
-        let waiting = mcp_project_servers::writable_roots(&req.dir).waiting.into_iter().filter_map(|w| w.folder);
+        let configs = mcp_project_servers::writable_roots(&req.dir);
+        let waiting = configs.waiting.into_iter().filter_map(|w| w.folder);
         let held: Vec<PathBuf> = waiting.chain(folders_held_back(&SystemHost, &req.dir)).collect();
         let sent = self.workspace_write_config(req);
-        let given: Vec<PathBuf> = sent.get("writable_roots").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|root| real(Path::new(root))).collect();
+        let given: Vec<PathBuf> = sent.get("writable_roots").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).chain(configs.allowed).map(|root| real(&root)).collect();
         roots.iter().filter_map(Value::as_str).map(|root| real(Path::new(root))).any(|root| held.contains(&root) && !given.contains(&root))
     }
 

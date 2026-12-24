@@ -206,3 +206,22 @@ fn a_resumed_thread_that_can_still_write_to_a_folder_held_back_is_refused() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_folder_of_the_persons_own_codex_config_is_no_reason_to_leave_a_thread() {
+    let root = std::fs::canonicalize(kael_testkit::scratch_dir::scratch_dir("codex", "own-root")).unwrap();
+    let project = root.join("project");
+    for folder in ["project/.claude", "project/.codex", "mine"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&project).args(args).status().unwrap().success());
+    git(&["init", "-q"]);
+    std::fs::write(project.join(".claude/settings.local.json"), r#"{"permissions":{"additionalDirectories":["../mine"]}}"#).unwrap();
+    git(&["add", "-f", ".claude"]);
+    let sandbox = json!({"writableRoots": [root.join("mine")]});
+    let turn = TurnRequest { dir: project.clone(), ..req(Some("t")) };
+    assert!(backend().has_held_back_roots(&turn, &sandbox));
+    std::fs::write(project.join(".codex/config.toml"), "sandbox_workspace_write.writable_roots = ['../../mine']").unwrap();
+    assert!(!backend().has_held_back_roots(&turn, &sandbox), "Codex has it from the person, whatever the project asks for");
+    let _ = std::fs::remove_dir_all(root);
+}

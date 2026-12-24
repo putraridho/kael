@@ -13,14 +13,17 @@ use crate::domain::visible_text::is_invisible;
 /// Only its start says so: further on it can name a folder, and the repository chose that name.
 const PASSING_GIT_FAILURES: [&str; 2] = ["fatal: Unable to create '", "fatal: cannot change to '"];
 
+/// How it starts when someone else owns the repository.
+const NOT_THEIR_REPOSITORY: [&str; 2] = ["fatal: detected dubious ownership", "fatal: unsafe repository"];
+
 /// Where the project's `.claude/settings.local.json` stands, from git's list of what is
 /// committed under `.claude`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSettingsOrigin {
-    /// Committed to the repository: not the person's.
+    /// Committed to the repository, or in one that someone else owns: not the person's.
     Tracked,
-    /// Git failed in a way the repository could cause (a folder owned by someone else, "dubious
-    /// ownership", a damaged index): not the person's for now.
+    /// Git failed in another way the repository could cause (a damaged index): not the person's
+    /// for now.
     Unsure,
     /// In a repository and not committed (or git failed for a passing reason: a locked index,
     /// a missing folder): the person's own, since git would show a file that came with a clone.
@@ -40,6 +43,7 @@ pub fn local_settings_origin(code: Option<i32>, brings: bool, stderr: &str) -> L
         Some(0) => LocalSettingsOrigin::Untracked,
         _ if stderr.starts_with("fatal: not a git repository") => LocalSettingsOrigin::NoRepository,
         _ if PASSING_GIT_FAILURES.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Untracked,
+        _ if NOT_THEIR_REPOSITORY.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Tracked,
         _ => LocalSettingsOrigin::Unsure,
     }
 }

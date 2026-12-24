@@ -116,6 +116,7 @@ fn git_failures_do_not_trust_the_local_settings() {
     for suspicious in ["fatal: detected dubious ownership in repository at '/x'", "fatal: index file corrupt", "fatal: unsafe repository ('/x' is owned by someone else)", ""] {
         assert!(!trusted(Some(128), suspicious, true), "{suspicious}");
     }
+    assert_eq!(local_settings_origin(Some(128), false, "fatal: detected dubious ownership in repository at '/x'"), Tracked, "also once the person tells git that the folder is safe");
     assert_eq!(local_settings_origin(Some(128), false, "fatal: cannot use bare repository '/x/index.lock' (safe.bareRepository is 'explicit')"), Unsure, "a folder's name in the message says nothing");
     assert!(!trusted(None, "", true), "git killed by a signal says nothing: not the person's own");
     assert!(trusted(Some(128), "fatal: Unable to create '/x/.git/index.lock': File exists.", false));
