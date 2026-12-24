@@ -44,6 +44,7 @@ async fn another_model_takes_the_running_answer_over_at_once() {
     assert_eq!((report.status, report.provider), (TurnStatus::Answered, Some(other)));
     let started = r.started();
     assert_eq!(started.len(), 2, "{started:?}");
+    assert_eq!(r.engine.sessions.turns(), 2, "what was written before, and the answer");
     let told = &started[1].prompt;
     assert!(told.contains("half an answer") && told.contains("a.txt"), "it knows what was done: {told}");
     assert!(told.contains("you go on from there") && asked(told).ends_with("add a retry"), "{told}");
@@ -55,6 +56,50 @@ async fn another_model_takes_the_running_answer_over_at_once() {
     let next = r.turn("and a test", want(TaskType::Feature)).await;
     assert_eq!(next.provider, Some(other));
     assert!(!r.started()[2].prompt.contains("[continue]"));
+}
+
+#[tokio::test]
+async fn a_stop_before_the_answer_goes_on_under_the_new_setting_is_a_stop() {
+    let (status, log) = stopped_between("moved-stopped", false).await;
+    assert_eq!(status, TurnStatus::Cancelled);
+    assert_eq!(log.iter().map(|t| t.written()).collect::<Vec<_>>(), [Some("half an answer"), Some("")]);
+    assert!(log[0].moved().is_some() && log[1].stopped().is_some());
+    assert_eq!(log[0].shown.asked_ms, log[1].shown.asked_ms, "two parts of one turn");
+}
+
+#[tokio::test]
+async fn that_stop_is_kept_once_when_another_model_failed_before() {
+    let (status, log) = stopped_between("moved-stopped-failed", true).await;
+    assert_eq!(status, TurnStatus::Cancelled);
+    assert_eq!(log.iter().map(|t| t.written()).collect::<Vec<_>>(), [None, Some("half an answer"), Some("")]);
+}
+
+/// How a turn ends, and what is kept of it, that is stopped while the CLI is still ending that
+/// wrote before a setting changed; with `failed`, after another model's failure.
+async fn stopped_between(name: &str, failed: bool) -> (TurnStatus, Vec<kael_session::domain::turn_record::TurnRecord>) {
+    let repo = Repo::new(name, true);
+    let mut r = ready_in(&repo.0, &[Claude, Codex]);
+    let first = first_choice(TaskType::Feature, &[Claude, Codex]);
+    let other = if first == Claude { Codex } else { Claude };
+    r.script(first, QUOTA);
+    r.script(if failed { other } else { first }, "trap '' TERM INT; printf 'TOOL:Read a.txt\\nTEXT:half an answer\\n'; while :; do sleep 0.1; done");
+    let mut beside = r.engine.beside();
+    let (to, news) = tokio::sync::watch::channel(beside.settings());
+    r.engine.follow_settings(Some(news));
+    if failed { beside.set_mode(Mode::Plan) } else { beside.set_pin(Pin::Provider(other)) }
+    r.ui.set_on_tool = Some((to, beside.settings()));
+    let (cancel, later) = (Cancel::new(), Cancel::new());
+    let (stop, set) = (cancel.clone(), later.clone());
+    r.ui.cancel_on_tool = Some(later);
+    tokio::spawn(async move {
+        set.cancelled().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stop.cancel();
+    });
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    let report = r.engine.run_judged_cancellable("add a retry", judged, &mut r.ui, &cancel).await;
+    assert_eq!(r.started().len(), 1 + usize::from(failed), "nothing went on");
+    (report.status, r.engine.sessions.log().to_vec())
 }
 
 #[tokio::test]

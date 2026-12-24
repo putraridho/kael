@@ -28,7 +28,7 @@ fn turn_lines(n: usize, total: usize, t: &TurnRecord) -> Vec<String> {
     if t.tools.len() > TOOLS_SHOWN {
         lines.push(format!("    ⎿ and {} more tool calls", t.tools.len() - TOOLS_SHOWN));
     }
-    let answer = redact(t.reply.trim());
+    let answer = redact(t.written().unwrap_or(t.reply.trim()));
     if !answer.is_empty() {
         lines.extend(shorten(&answer, ANSWER_CHARS).lines().map(|l| format!("  {l}")));
     }
@@ -62,6 +62,13 @@ mod tests {
             ok,
             shown: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_stopped_turn_shows_what_was_written_without_the_note_for_the_models() {
+        use crate::domain::turn_record::INTERRUPTED_NOTE;
+        let text = replay_text("t", &[turn("go", &format!("Half of\n{INTERRUPTED_NOTE}"), 0, false)]).unwrap();
+        assert!(text.ends_with("  Half of") && text.contains("(did not finish)"), "{text}");
     }
 
     #[test]

@@ -62,9 +62,11 @@ fn status_note(status: TurnStatus) -> &'static str {
 
 fn turn_html(n: usize, t: &TurnRecord) -> String {
     let who = if t.model.is_empty() { "Kael" } else { t.model.as_str() };
+    let answer = || format!("<pre>{}</pre>", escape_html(&redact(t.answer.trim_end())));
     let body = match status_note(t.status) {
-        "" => format!("<pre>{}</pre>", escape_html(&redact(t.answer.trim_end()))),
-        note => format!("<p class=\"note\">{note}</p>"),
+        "" => answer(),
+        note if t.answer.trim().is_empty() => format!("<p class=\"note\">{note}</p>"),
+        note => format!("{}<p class=\"note\">{note}</p>", answer()),
     };
     format!(
         "<section><h2>{n}. You</h2><blockquote>{}</blockquote><h3>{}</h3>{body}</section>\n",
@@ -142,6 +144,8 @@ mod tests {
 
     #[test]
     fn a_stopped_turn_says_so_in_html() {
+        let half = to_html(&log_with("go", "Half <of", TurnStatus::Cancelled), "/p", "now");
+        assert!(half.contains("<pre>Half &lt;of</pre><p class=\"note\">stopped</p>"), "{half}");
         let html = to_html(&log_with("go", "", TurnStatus::Cancelled), "/p", "now");
         assert!(html.contains("<p class=\"note\">stopped</p>"), "{html}");
     }

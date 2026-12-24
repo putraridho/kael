@@ -38,7 +38,7 @@ impl LibraryEntry {
         let mut lines = vec![self.title().to_lowercase()];
         for turn in self.saved.sessions.log() {
             lines.extend(turn.prompt.lines().map(str::to_lowercase));
-            lines.extend(turn.reply.lines().map(str::to_lowercase));
+            lines.extend(turn.written().unwrap_or(&turn.reply).lines().map(str::to_lowercase));
             lines.extend(turn.tools.iter().map(|t| t.to_lowercase()));
             lines.push(format!("{} {}", turn.provider, turn.model).to_lowercase());
         }

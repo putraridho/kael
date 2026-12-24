@@ -116,6 +116,33 @@ fn the_answer_is_previewed_while_it_is_written_and_committed_once() {
 }
 
 #[test]
+fn a_stopped_answer_stays_on_the_screen_as_far_as_it_had_come() {
+    let ends: [fn(&mut Console); 2] = [|c| c.cancelled("[cancelled]"), |c| c.moved("moved")];
+    for end in ends {
+        let (c, _, _) = console(false, Style::off(), true);
+        let (front, mut heard) = Front::channel();
+        let mut c = c.with_front(front);
+        c.begin_turn();
+        c.event(&Event::Text("First a whole part.".into()));
+        c.event(&Event::TextDelta("Then ha".into()));
+        end(&mut c);
+        c.end_turn();
+        let (mut printed, mut resets) = (String::new(), 0);
+        while let Ok(msg) = heard.try_recv() {
+            match msg {
+                FrontMsg::Print(t) => printed.push_str(&uifmt::strip_ansi(&t)),
+                FrontMsg::AnswerReset => resets += 1,
+                _ => {}
+            }
+        }
+        let at = |t: &str| printed.match_indices(t).map(|(i, _)| i).collect::<Vec<_>>();
+        let (whole, half) = (at("First a whole part."), at("Then ha"));
+        assert!(whole.len() == 1 && half.len() == 1 && whole < half, "once each, in order: {printed}");
+        assert_eq!(resets, 1, "the preview goes");
+    }
+}
+
+#[test]
 fn a_tool_after_streamed_text_drops_the_preview_because_it_was_narration() {
     let (c, _, _) = console(false, Style::off(), true);
     let (front, mut heard) = Front::channel();

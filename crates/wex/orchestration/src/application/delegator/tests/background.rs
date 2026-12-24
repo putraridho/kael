@@ -58,14 +58,16 @@ async fn a_timed_wait_reports_what_ended_and_lists_the_rest() {
 #[tokio::test]
 async fn wait_any_returns_as_soon_as_the_first_task_finishes() {
     let r = rig(&[Claude, Codex], TaskType::Feature);
-    r.scripts.lock().unwrap().insert(Codex, SLOW);
+    let folder = kael_testkit::temp_folder::Dir::new();
+    let go = folder.path().join("go");
+    let until_told = format!("until [ -e '{}' ]; do sleep 0.02; done; printf 'FIN:did the piece\\n'", go.display());
+    r.scripts.lock().unwrap().insert(Codex, Box::leak(until_told.into_boxed_str()));
     let d = Arc::new(r.d.with_idle_timeout(PATIENT));
     let (fast, slow) = (d.start(brief("one")), d.start(brief("two")));
-    let begun = Instant::now();
     let text = d.wait(None, None, true).await.unwrap();
-    assert!(begun.elapsed() < Duration::from_millis(350), "did not block on the slow worker: {:?}", begun.elapsed());
     assert!(text.contains(&format!("task {fast}: worker")), "{text}");
     assert!(text.contains(&format!("Still running: {slow}")), "{text}");
+    std::fs::write(&go, "").unwrap();
     let rest = d.wait(None, None, true).await.unwrap();
     assert!(rest.contains(&format!("task {slow}: worker")) && !rest.contains("Still running"), "{rest}");
 }

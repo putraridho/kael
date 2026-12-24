@@ -8,6 +8,7 @@ fn every_export_has_its_contract_signature() {
     let _: fn(bool, &str) -> Option<bool> = kael_embed::parse_codex_login;
     let _: fn(kael_embed::ProviderId) -> Option<&'static str> = kael_embed::login_command;
     let _: fn(&str) -> String = kael_embed::redact;
+    let _ = |answer: &str| -> String { kael_embed::whole_markdown(answer) };
     let _ = |text: &str| -> Vec<std::ops::Range<usize>> { kael_embed::secrets_in(text).into_iter().map(|s| s.range).collect() };
     let _: fn(&std::path::Path) -> Vec<String> = kael_embed::no_repo_programs;
 }

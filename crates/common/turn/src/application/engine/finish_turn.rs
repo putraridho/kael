@@ -120,15 +120,18 @@ impl Engine {
     }
 
     /// End a turn the user stopped. If a model had been started, the turn is remembered
-    /// as interrupted so a later catch-up (or the same model's next prompt) knows files
-    /// may be half changed. Nothing else moves: no failover, no cooldown, no routing state.
+    /// as interrupted, with the answer as far as it had come, so a later catch-up (or the same
+    /// model's next prompt) has it and knows files may be half changed. One that failed before
+    /// the stop is in the session already, with what it wrote. Nothing else moves: no failover, no
+    /// cooldown, no routing state.
     pub(super) fn cancelled_report(&mut self, prompt: &str, attempt: Option<&Attempt>, attempts: u32, ui: &mut dyn Ui) -> TurnReport {
         let message = "[cancelled] stopped by the user; the turn was not retried".to_string();
         ui.cancelled(&message);
         let Some(attempt) = attempt else { return TurnReport::ended(TurnStatus::Cancelled, message, attempts) };
         let spec = attempt.chosen.spec;
         let shown = self.shown(&attempt.chosen.facts.reason, attempt.seen.clone());
-        self.sessions.record_interrupted(prompt, spec.provider, spec.id, attempt.tools.clone(), shown);
+        let written = if attempt.cancelled { self.so_far.attempt().1 } else { String::new() };
+        self.sessions.record_interrupted(prompt, spec.provider, spec.id, &written, attempt.tools.clone(), shown);
         TurnReport {
             last_piece: None,
             provider: Some(spec.provider),
@@ -201,7 +204,7 @@ Its work so far is in the files: look at what changed before you change anything
 
     /// When the turn in progress was asked, how long it has run and the route it took, with
     /// what its attempt showed (`seen`).
-    fn shown(&self, route: &str, seen: TurnShown) -> TurnShown {
+    pub(super) fn shown(&self, route: &str, seen: TurnShown) -> TurnShown {
         let now = (self.now)();
         let asked_ms = self.turn_asked_ms.unwrap_or(now);
         TurnShown { asked_ms, took_ms: now.saturating_sub(asked_ms), route: route.to_string(), ..seen }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::ops::Index;
 
-use super::transcript::{goes_on, Edit, Turn};
+use super::transcript::{goes_on, Edit, Turn, TurnEnd};
 
 /// A chat's turns, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -114,9 +114,8 @@ impl Turns {
             _ => false,
         };
         let failed = if tried { turns.pop() } else { None };
-        if let (Some(mut last), Some(next)) = (failed, self.held.first_mut()) {
-            last.steps.append(&mut next.steps);
-            next.steps = last.steps;
+        if let (Some(last), Some(next)) = (failed, self.held.first_mut()) {
+            next.goes_on_from(last);
         }
         self.first = self.first.saturating_sub(turns.len());
         self.edited = edited;
@@ -124,6 +123,12 @@ impl Turns {
         turns.append(&mut self.held);
         self.held = turns;
         true
+    }
+
+    /// The newest answer that wasn't stopped halfway.
+    pub fn last_answer(&self) -> Option<&str> {
+        let whole = |t: &&Turn| t.end != Some(TurnEnd::Stopped) && !t.answer.trim().is_empty();
+        self.held.iter().rev().find(whole).map(|t| t.answer.as_str())
     }
 
     /// How many turns the chat has, as far as is known.
@@ -239,7 +244,7 @@ impl Index<usize> for Turns {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::transcript::{Step, StepState, TurnEnd};
+    use crate::domain::transcript::{Step, StepState};
 
     fn turn(prompt: &str, files: &[&str]) -> Turn {
         let steps = files.iter().map(|path| Step {
@@ -274,6 +279,14 @@ mod tests {
             assert_eq!(turns.more_changed(|p| p == "a"), 0, "committed, and one changed since");
             turns.keep_last();
         }
+    }
+
+    #[test]
+    fn the_last_answer_is_a_whole_one() {
+        let said = |answer: &str, end| Turn { answer: answer.into(), end: Some(end), ..turn("q", &[]) };
+        let turns = Turns::newest(0, vec![said("old", TurnEnd::Done), said("whole", TurnEnd::Done), said("hal", TurnEnd::Stopped), said(" ", TurnEnd::Done)]);
+        assert_eq!(turns.last_answer(), Some("whole"));
+        assert_eq!(Turns::newest(0, vec![said("hal", TurnEnd::Stopped)]).last_answer(), None);
     }
 
     #[test]

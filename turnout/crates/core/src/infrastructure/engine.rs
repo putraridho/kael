@@ -1865,9 +1865,8 @@ pub(crate) fn shown_turns(saved: Vec<engine::SavedTurn>) -> Vec<Turn> {
 
 /// A turn the session saved, as the window shows it: each step named by its tool summary, as
 /// it was named while it ran, with what a failed step returned under it. A turn the person
-/// stopped reads as stopped, with the answer it had been writing gone (only the engine's note
-/// that it was stopped was kept). A turn that got no answer shows why, as the engine saved it,
-/// after what had been written until then.
+/// stopped reads as stopped, after the answer as far as it had come. A turn that got no answer
+/// shows why, as the engine saved it, after what had been written until then.
 /// When and how long, and the tokens and context, are unknown for turns saved before the
 /// engine kept them, and stay zero and `None`.
 fn saved_turn(t: engine::SavedTurn) -> Turn {
@@ -1909,7 +1908,6 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
     });
     let answer = match ended {
         Some((written, _)) => written.to_owned(),
-        None if t.stopped => String::new(),
         None => t.reply,
     };
     let ran = canned_of(&t.prompt).map(|(ask, words)| Ran::Git(ask, words.map(str::to_owned)));
@@ -1937,12 +1935,13 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         changed: vec![],
         changed_more: 0,
         changed_shared: false,
+        // One that moved on keeps what it wrote before the one that went on from it.
+        attempt_from: if t.moved { answer.len() } else { 0 },
         answer,
         end: Some(end),
         asked_ms: t.shown.asked_ms,
         took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
         typed_in: None,
-        attempt_from: 0,
         waiting: vec![],
         next_call: None,
         tokens: tokens.map(|k| (k.input, k.output)),
@@ -2984,6 +2983,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_answer_reopens_as_far_as_it_had_come() {
+        let turn = |reply: &str| saved_turn(engine::SavedTurn { reply: reply.into(), ..saved(&[], vec![], false, true) });
+        let half = turn("It starts with");
+        assert_eq!((half.answer.as_str(), half.end), ("It starts with", Some(TurnEnd::Stopped)));
+        assert_eq!(turn("").answer, "");
+        let quotes = turn("The log says\n(no answer: limit)");
+        assert_eq!((quotes.answer.as_str(), quotes.end), ("The log says\n(no answer: limit)", Some(TurnEnd::Stopped)));
+    }
+
+    #[test]
+    fn what_was_written_before_a_setting_changed_reopens_too() {
+        let part = |reply: &str, moved: bool, stopped: bool, ok: bool| engine::SavedTurn {
+            reply: reply.into(),
+            moved,
+            shown: engine::TurnShown { asked_ms: 5, ..engine::TurnShown::default() },
+            ..saved(&[], vec![], ok, stopped)
+        };
+        let read = |parts: Vec<engine::SavedTurn>| shown_turns(parts).into_iter().map(|t| (t.answer, t.end)).collect::<Vec<_>>();
+        let both = |end| vec![("One,\n\nand two".to_owned(), Some(end))];
+        assert_eq!(read(vec![part("One,", true, false, false), part("and two", false, true, false)]), both(TurnEnd::Stopped));
+        assert_eq!(read(vec![part("One,", true, false, false), part("and two", false, false, true)]), both(TurnEnd::Done));
+        assert_eq!(read(vec![part("One,", true, false, false), part("", false, true, false)]), [("One,".to_owned(), Some(TurnEnd::Stopped))]);
+        let failed = "lost\n(no answer: server error)";
+        assert_eq!(read(vec![part("One,", true, false, false), part(failed, false, false, false), part("and two", false, false, true)]), both(TurnEnd::Done), "as it was live");
+    }
+
+    #[test]
     fn the_step_a_stopped_turn_was_on_reopens_as_stopped() {
         let step = |ok| engine::ShownStep {
             ok,
@@ -3010,10 +3036,6 @@ mod tests {
     fn a_stopped_turn_reopens_as_stopped_not_failed() {
         let turn = saved_turn(saved(&[], vec![], false, true));
         assert_eq!(turn.end, Some(TurnEnd::Stopped));
-        assert_eq!(
-            turn.answer, "",
-            "the engine's note for the models isn't an answer"
-        );
         let failed = saved_turn(saved(&[], vec![], false, false));
         assert_eq!(failed.end, Some(TurnEnd::Failed(String::new())));
         assert_eq!(failed.answer, "Fixed.");

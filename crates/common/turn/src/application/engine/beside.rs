@@ -1,5 +1,6 @@
 //! The copy of an engine that answers commands while the engine itself runs a turn.
 
+use kael_shared::domain::redact::without_half_key;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kael_changes::domain::snapshot::Snapshot;
@@ -66,11 +67,12 @@ impl SoFar {
         *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
     }
 
-    /// The tools the running attempt called, and its text so far.
+    /// The tools the running attempt called, and its text so far, a blank line between its pieces.
+    /// A private key that it is in the middle of is masked: see [`without_half_key`].
     pub(super) fn attempt(&self) -> (Vec<String>, String) {
         let written = self.attempt.lock().unwrap_or_else(PoisonError::into_inner);
         let said: Vec<&str> = written.said.iter().map(String::as_str).chain([written.saying.trim()]).filter(|t| !t.is_empty()).collect();
-        (written.tools.clone(), said.join("\n"))
+        (written.tools.clone(), without_half_key(&said.join("\n\n")))
     }
 
     pub(super) fn said(&self, text: &str) {
@@ -247,6 +249,6 @@ mod tests {
         so_far.saying("part.");
         so_far.said("First part.\n");
         so_far.saying("Then the par");
-        assert_eq!(so_far.attempt().1, "First part.\nThen the par");
+        assert_eq!(so_far.attempt().1, "First part.\n\nThen the par");
     }
 }

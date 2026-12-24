@@ -4,10 +4,10 @@
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use kael_embed::{redact, secrets_in};
+use kael_embed::{redact, secrets_in, whole_markdown};
 
 use crate::domain::session::title_from;
-use crate::domain::transcript::Turn;
+use crate::domain::transcript::{Turn, TurnEnd};
 
 /// Where a chat was saved, and whether something in it was masked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,9 +125,15 @@ fn markdown<'t>(
         if !turn.attachments.is_empty() {
             out.push('\n');
         }
+        let stopped = turn.end == Some(TurnEnd::Stopped);
         if !turn.answer.trim().is_empty() {
-            out.push_str(mask(&turn.answer).trim());
+            let answer = mask(&turn.answer);
+            let answer = if stopped { whole_markdown(&answer) } else { answer };
+            out.push_str(answer.trim());
             out.push_str("\n\n");
+        }
+        if stopped {
+            out.push_str("_(stopped)_\n\n");
         }
     }
     out
@@ -199,6 +205,22 @@ mod tests {
         assert_eq!(file, "Why is it red.md");
         assert_eq!(text, "# Why is it red?\n\n**You:** why is it red?\n\n- Attached `/w/shot.png`\n\nBecause.\n\n**You:** and now\n\n");
         assert!(!masked);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_answer_says_so_and_ends_its_code() -> std::io::Result<()> {
+        let stopped = |answer: &str| Turn { end: Some(TurnEnd::Stopped), ..turn("go", answer) };
+        let (_, text, _) = saved("stopped", "T", &[stopped("So:\n```rust\nfn a"), stopped(""), turn("next", "Yes.")])?;
+        assert_eq!(text, "# T\n\n**You:** go\n\nSo:\n```rust\nfn a\n```\n\n_(stopped)_\n\n**You:** go\n\n_(stopped)_\n\n**You:** next\n\nYes.\n\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_whole_answer_is_saved_as_it_was_written() -> std::io::Result<()> {
+        let whole = "- ```sh\n  ls\n  ```\nDone.\n```\nshort";
+        let done = Turn { end: Some(TurnEnd::Done), ..turn("go", whole) };
+        assert!(saved("whole", "T", &[done])?.1.ends_with(&format!("{whole}\n\n")));
         Ok(())
     }
 

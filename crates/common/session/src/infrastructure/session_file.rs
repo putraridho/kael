@@ -515,6 +515,16 @@ mod tests {
     }
 
     #[test]
+    fn search_reaches_what_a_stopped_turn_wrote_and_not_the_note_for_the_models() {
+        let state = TempState::new("search-stopped");
+        let mut sessions = Sessions::new();
+        sessions.record_interrupted("go", ProviderId::Claude, "m", "half of it", vec![], Default::default());
+        let saved = SavedSession { project: "/p".into(), saved_ms: 1, sessions, current: None, mode: None };
+        save(&state.0, &new_session_file(&state.0, Path::new("/p"), 1), &saved, None).unwrap();
+        assert_eq!((search(&state.0, "half").len(), search(&state.0, "interrupted").len()), (1, 0));
+    }
+
+    #[test]
     fn search_reaches_every_turn() {
         let (state, project) = (TempState::new("search-state"), TempState::new("search-proj"));
         let key = store(&state.0, &project.0, &saved_for(&project.0, NOW));
@@ -540,7 +550,7 @@ mod tests {
         odd.set_session_id(ProviderId::Codex, "sess-2".into());
         odd.record(rec(ProviderId::Codex, "ask é ✓\ttab", &"x".repeat(SAVED_REPLY_CHARS + 10), &[], true));
         odd.record_failed(rec(ProviderId::Gemini, "again", "(no answer: login)", &["Read b.rs"], false));
-        odd.record_interrupted("stop it", ProviderId::Claude, "m2", vec![], Default::default());
+        odd.record_interrupted("stop it", ProviderId::Claude, "m2", "", vec![], Default::default());
         let odd = SavedSession { project: "/work/app \\ \"x\"".into(), saved_ms: NOW + 1, sessions: odd, current: None, mode: None };
 
         let empty = SavedSession { project: "/work/empty".into(), saved_ms: 0, sessions: Sessions::new(), current: None, mode: None };

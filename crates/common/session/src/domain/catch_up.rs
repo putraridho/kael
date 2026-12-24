@@ -107,7 +107,7 @@ fn render_turn(index: usize, total: usize, rec: &TurnRecord, is_last: bool, leve
         || char_count(rec.reply.trim()) > reply_chars
         || level.detail_cap.is_some_and(|cap| char_count(&rec.model) > cap);
     if reply_chars > 0 && !rec.reply.trim().is_empty() {
-        out.push_str(&format!("assistant: {}\n", truncate_chars(rec.reply.trim(), reply_chars)));
+        out.push_str(&format!("assistant: {}\n", rec.reply_within(reply_chars)));
     }
     for (label, items) in [("files touched", files_touched(&rec.tools)), ("files read", files_read(&rec.tools)), ("commands run", commands_run(&rec.tools))] {
         if items.is_empty() {

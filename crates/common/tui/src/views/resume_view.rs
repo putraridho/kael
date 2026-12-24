@@ -134,7 +134,7 @@ impl ResumeView {
         let first = words.first()?;
         let mut read = self.read.borrow_mut();
         let turns = read.entry(e.path.clone()).or_insert_with(|| (self.previews)(&e.path));
-        let text = turns.iter().flat_map(|t| [one_line(&t.prompt), one_line(&t.reply)]).find(|t| {
+        let text = turns.iter().flat_map(|t| [one_line(&t.prompt), one_line(t.written().unwrap_or(&t.reply))]).find(|t| {
             let lower = t.to_lowercase();
             lower.len() == t.len() && words.iter().all(|w| lower.contains(w.as_str()))
         })?;
@@ -180,9 +180,10 @@ impl ResumeView {
             rows.push(String::new());
             let asked: Vec<String> = crate::render::wrap_to_width(&one_line(t.asked()), body).into_iter().take(2).map(|l| lk.ink(&l)).collect();
             rows.extend(gutter(if t.is_call_back() { "" } else { "you" }, &asked, width, lk));
-            if !t.reply.trim().is_empty() {
+            let reply = t.written().unwrap_or(t.reply.trim());
+            if !reply.is_empty() {
                 rows.push(String::new());
-                let said: Vec<String> = crate::render::wrap_to_width(&one_line(&t.reply), body).into_iter().take(3).map(|l| lk.secondary(&l)).collect();
+                let said: Vec<String> = crate::render::wrap_to_width(&one_line(reply), body).into_iter().take(3).map(|l| lk.secondary(&l)).collect();
                 rows.extend(gutter(&t.provider.to_string(), &said, width, lk));
             }
         }
@@ -341,6 +342,18 @@ mod tests {
         assert!(rows.iter().all(|r| display_width(r) <= 110));
         let narrow = view().draw(70, 30, &lk()).rows;
         assert!(narrow.iter().any(|r| r.starts_with("┄┄┄")) && narrow.iter().all(|r| display_width(r) <= 70), "{narrow:#?}");
+    }
+
+    #[test]
+    fn a_stopped_answer_is_shown_without_the_note_for_the_models() {
+        let reply = format!("Half of it\n{}", kael_session::domain::turn_record::INTERRUPTED_NOTE);
+        let previews: Previews = Box::new(move |_: &Path| vec![TurnRecord { ok: false, ..turn("go", &reply) }]);
+        let mut v = ResumeView::new(vec![entry("half", 1)], NOW, 10, (HashSet::new(), HashMap::new()), previews);
+        for typed in ["", "half"] {
+            press_all(&mut v, &typed.chars().map(|c| plain(KeyCode::Char(c))).collect::<Vec<_>>());
+            let rows = v.draw(200, 30, &lk()).rows.join("\n");
+            assert!(rows.contains("Half of it") && !rows.contains("interrupted"), "{rows}");
+        }
     }
 
     #[test]
