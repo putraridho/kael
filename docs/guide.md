@@ -187,7 +187,7 @@ jq -s 'group_by(.model)[] | {model: .[0].model, requests: length,
 ### Troubleshooting, editors, and development
 
 - **Diagnostics & crash recovery:** `kael doctor` exits `1` when any required check fails, and `/health` summarizes 24-hour provider attempts, median latencies, and active cooldowns. Any unexpected crash restores the terminal before writing a short trace to `~/.local/state/kael/panic.log`. Set `KAEL_LOG_MAX_MB=0` to disable `.jsonl` rotation.
-- **ACP bridge (`kael-acp`, experimental):** `cargo build --release --bin kael-acp` exposes Kael's routing engine over the Agent Client Protocol for editors such as Zed (`cargo xtask acp-test`). Note that `kael-acp` currently manages its own session transcript and approvals without editor MCP servers, multimedia attachments, or orchestration workers:
+- **ACP bridge (`kael-acp`, experimental):** `cargo build --release --bin kael-acp` exposes Kael's routing engine over the Agent Client Protocol for editors such as Zed (`cargo xtask acp-test`). Note that `kael-acp` currently manages its own session transcript and approvals without editor MCP servers, multimedia attachments, or orchestration workers. It reads the settings files (`config.env` and your profile, local-only mode among them) when the editor starts it:
 
 ```json
 {
