@@ -10,6 +10,7 @@ if [ "$1" = "auth" ]; then
 fi
 # `/mcp` asks `claude mcp list` for health; `mcp login <server>` records what it was asked.
 if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
+  pwd > "$FAKE_PIDS/mcp-list-dir.txt"
   sleep 0.5
   echo 'Checking MCP server health...'
   echo ''

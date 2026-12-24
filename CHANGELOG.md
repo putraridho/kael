@@ -30,7 +30,10 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **Paste a README's MCP setup into `/mcp add`.** Its JSON or TOML, or a `claude mcp add` line, fills the form in. Before, it was saved as one long command that never ran.
 - **`/mcp add` keeps keys out of git.** A header, a key in front of the command, or anything in it that looks like a key now goes to Claude's own config, like the form's ENV field. Before, it went to `.mcp.json`. A variable's name, like `${API_KEY}`, still goes there, as it is no key.
 - **`/mcp remove` works when Claude has a server twice.** The one for this project goes first, and Kael says if one for all your projects is left. `/mcp remove <server> all` removes both.
-- **`/mcp` no longer shows a server as failed when Claude didn't check it.** It says "not checked".
+- **`/mcp` lists the servers of all four providers.** Antigravity's and Grok's were missing. Each server now has one row for each place it is set up in, with a mark for each provider, and its card says which file each has it in and why one failed. Marks fill in while Claude checks, `/` finds a server, and what looks like a key is hidden.
+- **`/mcp login <server> codex`** signs in with the provider you name.
+- **`/mcp` no longer shows a server as failed when nobody checked it.** It says "set up", and when Claude couldn't check at all, `/mcp` says why.
+- **`/mcp` can't be frozen by a repo.** A link to a device in place of an MCP settings file made Kael hang.
 
 ## 1.70.0
 

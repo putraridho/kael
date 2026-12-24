@@ -5,16 +5,19 @@
 
 use std::collections::BTreeSet;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use kael_backend::infrastructure::mcp_discovery::{self, McpRow, McpScope};
+use kael_backend::infrastructure::mcp_discovery::McpScope;
+use kael_backend::infrastructure::mcp_list::{self, shown_file, Listed, Place, Provider, Read};
 use kael_backend::infrastructure::mcp_new_server::{self, NewServer};
 use kael_backend::infrastructure::mcp_project_servers::{self, Owner, ProjectFile, ProjectServer, ProjectServers};
-use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli, mcp_server};
+use kael_backend::infrastructure::mcp_server::McpHealth;
+use kael_backend::infrastructure::{mcp_health_check, mcp_provider_cli};
 use kael_approval::domain::visible_text::visible;
 use crate::views::mcp_add_form::McpAddForm;
+use crate::views::mcp_picker::Around;
 use crate::views::project_servers;
-use crate::command::McpCmd;
+use crate::command::{as_typed, McpCmd};
 use crate::render as uifmt;
 use crate::render::look::Look;
 use crate::repl::session::Repl;
@@ -50,6 +53,18 @@ fn why_none(project: &ProjectServers, name: &str) -> String {
     }
 }
 
+/// What there is to say of the whole list.
+fn notes(read: &Read, project: &ProjectServers) -> Vec<String> {
+    let waiting = project_servers::notices(project, "/mcp approve");
+    waiting.into_iter().chain(read.unread.iter().map(|why| format!("{why}, so its servers are missing here"))).collect()
+}
+
+/// Whether the person has the provider's command.
+fn installed(provider: Provider) -> bool {
+    let (variable, command) = provider.command();
+    kael_providers::infrastructure::probe_host::installed_for_real(&kael_shared::infrastructure::env_file::lookup(variable).unwrap_or_else(|| command.into()))
+}
+
 impl Repl {
     /// `/mcp [list | login [<server>] | add … | remove <server> | approve [<server>] | reload]`.
     pub(super) fn mcp(&mut self, cmd: McpCmd) {
@@ -57,11 +72,13 @@ impl Repl {
         match cmd {
             McpCmd::Browse if interactive => self.mcp_browse(),
             McpCmd::Browse | McpCmd::List => {
-                let table = uifmt::mcp_text(&self.mcp_rows(), self.out_style(), self.console.width());
-                let waiting = self.waiting_servers().map(|w| uifmt::notice(uifmt::Notice::NeedsYou, &w, self.out_style()));
-                self.page_out(&std::iter::once(table).chain(waiting).collect::<Vec<_>>().join("\n"));
+                let project = self.project_servers_now();
+                let read = self.mcp_read(&project);
+                let table = uifmt::mcp_text(&read.servers, self.out_style(), self.console.width(), std::io::stdout().is_terminal());
+                let notes = notes(&read, &project).into_iter().map(|note| uifmt::notice(uifmt::Notice::NeedsYou, &visible(&note), self.out_style()));
+                self.page_out(&std::iter::once(table).chain(notes).collect::<Vec<_>>().join("\n"));
             }
-            McpCmd::Login(server) => self.mcp_login(&server),
+            McpCmd::Login { server, provider } => self.mcp_login(&server, provider.as_deref()),
             McpCmd::Add(Some(text)) => self.mcp_add_typed(&text),
             McpCmd::Add(None) => self.mcp_add_form(),
             McpCmd::Remove { server, place } => self.mcp_remove(&server, place.as_deref()),
@@ -74,7 +91,7 @@ impl Repl {
     /// can be stale. Drop them and show the servers as the configs now have them.
     fn mcp_reload(&mut self) {
         mcp_health_check::forget_checks();
-        let count = mcp_server::group(&self.mcp_rows()).len();
+        let count = self.mcp_listed().len();
         let servers = crate::render::text::plural(count, "server", "servers");
         self.say_dim(&format!("Reloaded {servers}; the next turn connects with this configuration."));
         self.mcp(McpCmd::Browse);
@@ -154,21 +171,27 @@ impl Repl {
     /// A server in several places is only removed from all of them when `all` says so.
     fn mcp_remove(&mut self, server: &str, place: Option<&str>) {
         let lk = Look::new(self.out_style());
-        let scopes: Vec<McpScope> = mcp_server::group(&self.mcp_rows())
-            .into_iter()
-            .find(|s| s.name == server)
-            .map(|s| s.presences.iter().map(|p| p.scope).collect())
-            .unwrap_or_default();
-        let shown = crate::render::clean(server);
+        let dir = self.engine.dir().to_path_buf();
+        let list: Vec<Listed> = self.mcp_listed().into_iter().filter(|listed| listed.name == server).collect();
+        let mut scopes: Vec<McpScope> = Vec::new();
+        for scope in list.iter().flat_map(|listed| listed.removable(&dir)) {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+        let shown = visible(server);
         let found: Vec<String> = scopes.iter().map(ToString::to_string).collect();
         let found = found.join(", ");
         let chosen: Vec<McpScope> = scopes.iter().copied().filter(|s| place.is_none_or(|p| p == "all" || p == s.to_string())).collect();
-        let why = if scopes.is_empty() {
+        let by_hand: Vec<String> = list.iter().flat_map(|listed| &listed.held).filter_map(|held| held.file.as_deref()).map(|file| visible(&shown_file(file, &dir, self.home.as_deref().map(Path::new)))).collect();
+        let why = if scopes.is_empty() && !by_hand.is_empty() {
+            Some(format!("`{shown}` is only in {}, which Kael doesn't change yet: take it out there.", by_hand.join(" and ")))
+        } else if scopes.is_empty() {
             Some(format!("Server `{shown}` is not configured in any provider."))
         } else if chosen.is_empty() {
             Some(format!("`{shown}` is not configured under {}, only under {found}.", place.unwrap_or_default()))
         } else if place.is_none() && chosen.len() > 1 {
-            Some(format!("`{shown}` is configured under {found}: say which, as in `/mcp remove {shown} {}`, or `all`.", chosen[0]))
+            Some(format!("`{shown}` is configured under {found}: say which, as in `/mcp remove {} {}`, or `all`.", visible(&as_typed(server)), chosen[0]))
         } else {
             None
         };
@@ -184,7 +207,7 @@ impl Repl {
     /// The project file is edited here; Claude and Codex remove from their own config.
     fn mcp_remove_from(&mut self, server: &str, scope: McpScope, every: bool) {
         let lk = Look::new(self.out_style());
-        let shown = crate::render::clean(server);
+        let shown = visible(server);
         let dir = self.engine.dir().to_path_buf();
         let console = &mut self.console;
         let result = mcp_provider_cli::remove_saying(&dir, server, scope, every, |cmd| console.with_terminal(|| cmd.status()));
@@ -209,7 +232,7 @@ impl Repl {
     /// The servers whose names a new one cannot take: it goes to the project's file or to Claude,
     /// so one that only another provider has is no obstacle.
     fn claude_servers(&self) -> Vec<String> {
-        self.mcp_rows().into_iter().filter(|row| matches!(row.scope, McpScope::Project | McpScope::Claude)).map(|row| row.name).collect()
+        self.mcp_listed().into_iter().filter(|listed| listed.place == Place::Kael || listed.by(Provider::Claude).is_some()).map(|listed| listed.name).collect()
     }
 
     /// `/mcp add <text>`: each server it holds; none of them when one cannot be added as it is.
@@ -246,63 +269,96 @@ impl Repl {
         }
     }
 
-    /// The line under a list of servers about those of the project that wait.
-    fn waiting_servers(&self) -> Option<String> {
-        project_servers::waiting(&self.project_servers_now()).map(|w| format!("{w}: /mcp approve"))
+    /// Every server of every provider.
+    fn mcp_read(&self, project: &ProjectServers) -> Read {
+        mcp_list::read(self.engine.dir(), self.home.as_deref().map(Path::new), project, self.engine.orchestrate())
     }
 
-    fn mcp_rows(&self) -> Vec<McpRow> {
-        mcp_discovery::discover(self.engine.dir(), self.home.as_deref().map(Path::new), self.engine.orchestrate())
+    fn mcp_listed(&self) -> Vec<Listed> {
+        self.mcp_read(&self.project_servers_now()).servers
     }
 
-    /// The list, its status dots filled in by checks running while it is open; a login
-    /// chosen on a server's card runs once the list is closed.
+    /// The list, its marks filled in by checks running while it is open; a sign-in chosen on a
+    /// server's card runs once the list is closed.
     fn mcp_browse(&mut self) {
         let style = self.out_style();
-        let servers = mcp_server::group(&self.mcp_rows());
-        if servers.is_empty() {
+        let project = self.project_servers_now();
+        let read = self.mcp_read(&project);
+        let notes = notes(&read, &project);
+        let list = read.servers;
+        if list.iter().all(|listed| listed.place == Place::Kael) {
             return self.mcp(McpCmd::List);
         }
-        let answers = mcp_health_check::check_in_background(&servers);
-        let waiting = self.waiting_servers();
-        let chosen = self.console.with_terminal(|| crate::views::mcp_picker::session::run(servers, waiting, answers, style, terminal::rows(), terminal::width()));
-        if let Some((server, scope)) = chosen {
-            self.mcp_login_with(&server, scope);
+        let dir = self.engine.dir().to_path_buf();
+        let checks = mcp_health_check::check_listed(&list, &dir);
+        let has_one = |provider: Provider| list.iter().any(|listed| listed.by(provider).is_some());
+        let around = Around {
+            providers: Provider::ALL.into_iter().filter(|provider| installed(*provider) || has_one(*provider)).collect(),
+            notes,
+            dir,
+            home: self.home.as_deref().map(Path::new).map(Path::to_path_buf),
+            rows: terminal::rows(),
+        };
+        let chosen = self.console.with_terminal(|| crate::views::mcp_picker::session::run(list, around, checks, style, terminal::width()));
+        if let Some((server, place, provider)) = chosen {
+            self.mcp_login_with(&server, place, provider);
         }
     }
 
-    /// `/mcp login <server>`: with the first provider that can sign in to it.
-    fn mcp_login(&mut self, server: &str) {
+    /// `/mcp login <server> [provider]`: with the one named, or the first that can.
+    fn mcp_login(&mut self, server: &str, wanted: Option<&str>) {
         let lk = Look::new(self.out_style());
-        let servers = mcp_server::group(&self.mcp_rows());
-        let Some(found) = servers.iter().find(|s| s.name == server) else {
-            let names: Vec<&str> = servers.iter().map(|s| s.name.as_str()).collect();
-            let known = if names.is_empty() { String::new() } else { format!(" Configured: {}.", names.join(", ")) };
-            self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("Server `{server}` is not configured in any provider.{known}"))));
-            return;
+        let list = self.mcp_listed();
+        let shown = visible(server);
+        let found: Vec<&Listed> = list.iter().filter(|listed| listed.name == server).collect();
+        if found.is_empty() {
+            let mut names: Vec<String> = list.iter().filter(|listed| !listed.logins().is_empty()).map(|listed| visible(&as_typed(&listed.name))).collect();
+            names.dedup();
+            let known = if names.is_empty() { String::new() } else { format!(" These can be signed in to: {}.", names.join(", ")) };
+            return self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("Server `{shown}` is not configured in any provider.{known}"))));
+        }
+        let able = found.iter().flat_map(|listed| listed.logins().into_iter().map(|provider| (listed.place, provider)));
+        let able: Vec<(Place, Provider)> = able.filter(|(_, provider)| wanted.is_none_or(|wanted| wanted == provider.name())).collect();
+        if let Some(&(place, provider)) = able.iter().find(|(_, provider)| installed(*provider)).or(able.first()) {
+            return self.mcp_login_with(server, place, provider);
+        }
+        let waits = found.iter().flat_map(|listed| &listed.held).any(|held| held.health == McpHealth::NeedsApproval && held.hidden.is_none());
+        let why = match wanted {
+            _ if waits => format!("`{shown}` came with this project and is off until you say yes: /mcp approve {shown}"),
+            _ if found.iter().all(|listed| listed.place == Place::ClaudeAi) => format!("`{shown}` is a claude.ai connector: sign in to it in your connector settings on claude.ai"),
+            Some(wanted) => format!("{wanted} can't sign in to `{shown}`"),
+            None => format!("`{shown}` has no login here: only a server with an address, in Claude or Codex, has one"),
         };
-        let Some(&scope) = found.login_scopes().first() else {
-            let scopes: Vec<String> = found.presences.iter().map(|p| p.scope.to_string()).collect();
-            let why = format!("`{server}` ({}, under {}) has no login: only HTTP servers configured for claude or codex do.", found.transport, scopes.join(", "));
-            self.console.out(&format!("  {}", lk.faint(&why)));
-            return;
-        };
-        self.mcp_login_with(server, scope);
+        self.console.out(&format!("  {}", lk.faint(&why)));
+    }
+
+    /// Where a sign-in runs: in the project, but outside it for a server of the person's that the
+    /// project has one of the same name as, or may have, which the provider might take there.
+    fn login_dir(&self, server: &str, place: Place) -> Option<PathBuf> {
+        let dir = self.engine.dir();
+        let project = self.project_servers_now();
+        let same = !project.kept_out.is_empty() || project.servers.iter().any(|s| s.name == server);
+        if same && place != Place::Project { mcp_project_servers::outside(dir) } else { Some(dir.to_path_buf()) }
     }
 
     /// Run `<provider> mcp login <server>` in the terminal.
-    fn mcp_login_with(&mut self, server: &str, scope: McpScope) {
+    fn mcp_login_with(&mut self, server: &str, place: Place, provider: Provider) {
+        let scope = if provider == Provider::Codex { McpScope::Codex } else { McpScope::Claude };
         let lk = Look::new(self.out_style());
         let mut cmd = match mcp_provider_cli::login_command(scope, server) {
             Ok(cmd) => cmd,
             Err(why) => return self.console.out(&format!("  {}", lk.faint(&why))),
         };
+        let Some(dir) = self.login_dir(server, place) else {
+            return self.console.out(&format!("  {}", lk.faint("This project has a server of the same name, and there is no folder outside it to sign in from")));
+        };
+        cmd.current_dir(dir);
         let bin = cmd.get_program().to_string_lossy().into_owned();
-        self.console.out(&format!("{} {}", lk.faint("→ log in"), lk.secondary(&format!("`{}` via `{bin} mcp login`…", crate::render::clean(server)))));
+        self.console.out(&format!("{} {}", lk.faint("→ log in"), lk.secondary(&format!("`{}` via `{bin} mcp login`…", visible(server)))));
         let status = self.console.with_terminal(|| cmd.status());
         mcp_health_check::forget_checks();
         match mcp_provider_cli::command_result(&cmd, "login", status) {
-            Ok(()) => self.console.out(&format!("{} {}", lk.added("✓"), lk.ink(&format!("Signed in to `{}`.", crate::render::clean(server))))),
+            Ok(()) => self.console.out(&format!("{} {}", lk.added("✓"), lk.ink(&format!("Signed in to `{}`.", visible(server))))),
             Err(e) => self.console.out(&format!("{} {}", lk.alert("✗"), lk.secondary(&format!("Login failed: {e}")))),
         }
     }

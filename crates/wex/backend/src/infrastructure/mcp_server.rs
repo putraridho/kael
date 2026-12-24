@@ -27,7 +27,7 @@ pub enum McpHealth {
 
 impl McpHealth {
     /// Which state wins when providers disagree: the one that needs the person most.
-    fn urgency(&self) -> u8 {
+    pub(super) fn urgency(&self) -> u8 {
         match self {
             Self::NeedsLogin => 7,
             Self::NeedsApproval => 6,

@@ -1,35 +1,28 @@
-use super::{decode, page_for, McpPicker, Outcome};
-use kael_backend::infrastructure::mcp_discovery::McpScope;
-use kael_backend::infrastructure::mcp_server::McpServer;
+use std::sync::mpsc::TryRecvError;
+
+use super::{decode, Around, McpPicker, Outcome};
 use crate::render::Style;
+use kael_backend::infrastructure::mcp_health_check::Checks;
+use kael_backend::infrastructure::mcp_list::{Listed, Place, Provider};
 
-/// Show the picker until the person picks a login or leaves. Health answers arriving on
-/// `updates` redraw it. `waiting`: the line about servers that wait for a yes. Without a terminal, or with no servers: `None`.
-pub fn run(
-    servers: Vec<McpServer>,
-    waiting: Option<String>,
-    updates: std::sync::mpsc::Receiver<kael_backend::infrastructure::mcp_health_check::Answer>,
-    style: Style,
-    rows: Option<usize>,
-    width: usize,
-) -> Option<(String, McpScope)> {
+/// Show the picker until the person picks a sign-in or leaves. Answers of `checks` redraw it. Without a terminal, or with no servers: `None`.
+pub fn run(list: Vec<Listed>, around: Around, checks: Checks, style: Style, width: usize) -> Option<(String, Place, Provider)> {
     use crate::views::raw_keys::{Block, RawKeys, Read};
-    use std::sync::mpsc::TryRecvError;
 
-    if servers.is_empty() {
+    if list.is_empty() {
         return None;
     }
     let keys = RawKeys::enter()?;
-    let mut picker = McpPicker::new(servers, page_for(rows)).with_waiting(waiting);
+    let mut picker = McpPicker::new(list, around);
     let mut block = Block::default();
     block.draw(&picker.render(width, style));
     let mut listening = true;
     let chosen = 'keys: loop {
         let mut changed = false;
         while listening {
-            match updates.try_recv() {
-                Ok((name, scope, health)) => {
-                    picker.set_health(&name, scope, health);
+            match checks.answers.try_recv() {
+                Ok(answer) => {
+                    picker.take_in(&answer);
                     changed = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -44,7 +37,7 @@ pub fn run(
         for key in decode(&bytes) {
             match picker.press(key) {
                 Outcome::Continue => changed = true,
-                Outcome::Login { server, scope } => break 'keys Some((server, scope)),
+                Outcome::Login { server, place, provider } => break 'keys Some((server, place, provider)),
                 Outcome::Cancelled => break 'keys None,
             }
         }

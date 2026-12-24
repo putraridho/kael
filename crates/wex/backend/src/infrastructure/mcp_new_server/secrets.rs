@@ -5,16 +5,20 @@ use crate::infrastructure::mcp_project_file::McpSpec;
 
 /// Words that name a secret in a flag (`--api-key`), a variable (`GITHUB_TOKEN`) or a query
 /// (`?token=`).
-const NAMES: [&str; 17] = [
-    "key", "apikey", "token", "secret", "password", "passwd", "pwd", "pass", "passphrase", "pat", "auth", "authorization", "bearer", "credential", "credentials", "header", "h",
+const NAMES: [&str; 22] = [
+    "key", "apikey", "token", "secret", "password", "passwd", "pwd", "pass", "passphrase", "passcode", "pat", "auth", "authorization", "bearer", "credential", "credentials", "header", "headers", "jwt",
+    "cookie", "sig", "signature",
 ];
 
-/// Last words of names that only sound like one: `--token-limit`, `--key-file`.
-const NOT_NAMES: [&str; 6] = ["limit", "file", "path", "count", "type", "id"];
+/// Last words of names that only sound like one: `--token-limit`, `--key-file`, `--token-env`.
+const NOT_NAMES: [&str; 8] = ["limit", "file", "path", "count", "type", "id", "env", "var"];
+
+/// What a setting named like a secret holds when it is a switch: `--auth none`.
+const NOT_SECRETS: [&str; 4] = ["none", "true", "false", "null"];
 
 /// Whether `name` says that its value is a secret: one of its words is in [`NAMES`]. `apiKey`
 /// has the words `api` and `key`.
-fn names_a_secret(name: &str) -> bool {
+pub(super) fn names_a_secret(name: &str) -> bool {
     let mut spaced = String::new();
     let mut before = ' ';
     for c in name.chars() {
@@ -27,6 +31,18 @@ fn names_a_secret(name: &str) -> bool {
     let words: Vec<&str> = spaced.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let ends = |word: &str| ["apikey", "token", "secret", "password"].iter().any(|end| word.ends_with(end));
     words.last().is_some_and(|last| !NOT_NAMES.contains(last)) && words.iter().any(|word| NAMES.contains(word) || ends(word))
+}
+
+/// Whether the word after the flag `word` is a secret: `--api-key`, `-H`; not `--no-auth`.
+pub(super) fn is_a_secrets_flag(word: &str) -> bool {
+    word == "-H" || word.starts_with('-') && !word.contains('=') && !word.starts_with("--no-") && !word.starts_with("--skip-") && names_a_secret(word)
+}
+
+/// Whether `word` can be the value of a secret, and not a variable's name, a switch's word or
+/// the next flag. A key may start with a `-` too.
+pub(super) fn is_a_secrets_value(word: &str) -> bool {
+    let flag = word.starts_with("--") || word.starts_with('-') && word.chars().count() < 3;
+    !is_a_reference(word) && !flag && !NOT_SECRETS.contains(&word)
 }
 
 /// Whether `value` is only a variable's name (`$KEY`, `${KEY}`), which is filled in when the
@@ -45,7 +61,7 @@ fn is_a_name(name: &str) -> bool {
 
 /// Whether `text` holds a long run of letters and digits mixed, or a UUID, as keys do and words
 /// do not. A commit or an image's digest is neither.
-fn has_a_token(text: &str) -> bool {
+pub(super) fn has_a_token(text: &str) -> bool {
     let mixed = |run: &str| run.contains(|c: char| c.is_ascii_digit()) && run.contains(|c: char| c.is_ascii_alphabetic());
     let version = |run: &str| [40, 64].contains(&run.len()) && run.chars().all(|c| c.is_ascii_hexdigit()) && ["@", "sha256:", "#"].iter().any(|mark| text.contains(&format!("{mark}{run}")));
     let uuid = |part: &str| part.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && part.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
@@ -75,13 +91,12 @@ fn pieces(text: &str) -> impl Iterator<Item = &str> {
 fn sets_a_secret(words: &[&str]) -> bool {
     let unquoted: Vec<String> = words.iter().map(|word| word.replace(['"', '\''], "").replace("${", "$")).collect();
     let pieces: Vec<&str> = unquoted.iter().flat_map(|word| pieces(word)).collect();
-    let secret = |value: &str| !is_a_reference(value) && !value.starts_with("--");
     pieces.iter().enumerate().any(|(at, piece)| {
         let parts: Vec<&str> = piece.split(['=', ':']).collect();
-        let inside = parts.windows(2).any(|pair| names_a_secret(pair[0]) && secret(pair[1]));
+        let inside = parts.windows(2).any(|pair| names_a_secret(pair[0]) && is_a_secrets_value(pair[1]));
         let open = parts.len() > 1 && parts.last() == Some(&"") && names_a_secret(parts[parts.len() - 2]);
-        let flag = parts.len() == 1 && piece.starts_with('-') && names_a_secret(piece);
-        inside || (open || flag) && pieces.get(at + 1).is_some_and(|value| secret(value))
+        let flag = parts.len() == 1 && is_a_secrets_flag(piece);
+        inside || (open || flag) && pieces.get(at + 1).is_some_and(|value| is_a_secrets_value(value))
     })
 }
 
@@ -90,6 +105,10 @@ fn words(spec: &McpSpec) -> Vec<&str> {
         McpSpec::Http { url } => vec![url],
         McpSpec::Stdio { command, args, .. } => std::iter::once(command).chain(args).map(String::as_str).collect(),
     }
+}
+
+pub(super) fn holds_a_key(word: &str) -> bool {
+    sets_a_secret(&[word]) || has_a_login(word) || has_a_token(word)
 }
 
 /// Whether the address, the command or an argument of `spec` looks like it holds a key.

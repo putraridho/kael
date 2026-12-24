@@ -20,7 +20,8 @@ mod for_claude;
 mod for_codex;
 
 pub use approvals::{approve, approve_by, forget, forget_by};
-pub(super) use for_claude::scopes_of as claude_scopes;
+pub(super) use files::{own_text, settings};
+pub(super) use for_claude::{claude_home, own_config_file as claude_config_file, scopes_of as claude_scopes};
 pub use for_claude::{for_claude, ForClaude};
 pub use for_codex::{for_codex, writable_roots, ForCodex, WritableRoots};
 
@@ -84,6 +85,13 @@ pub struct KeptOut {
     pub why: String,
     /// What the person can do about it.
     pub fix: &'static str,
+}
+
+impl KeptOut {
+    /// Whether the servers of the person's own plugins and of claude.ai are missing too.
+    pub(super) fn plugins_too(&self) -> bool {
+        self.without == for_claude::WITHOUT
+    }
 }
 
 impl ProjectServer {
@@ -306,6 +314,26 @@ pub fn read(dir: &Path, added: &[PathBuf]) -> ProjectServers {
         found.kept_out.insert(ProjectFile::Shared, out);
     }
     found
+}
+
+/// Whether a server of the project gives way to one of the person's, so that a provider asked in
+/// the project could mean either by the name.
+pub fn one_is_taken(project: &ProjectServers, file: ProjectFile) -> bool {
+    project.of(file).any(|s| s.taken_by == Some(Owner::Person))
+}
+
+/// `dir` and the folders above it up to the repository's root, the nearest first.
+pub(super) fn folders_of_the_repository(dir: &Path) -> Vec<PathBuf> {
+    files::up_to(&files::real(dir), &[".git"]).into_iter().map(Path::to_path_buf).collect()
+}
+
+/// A folder outside the project in `dir`, where a provider's command finds nothing of the
+/// project's: Kael's own, or the one for temporary files. `None` when both are in the project.
+pub fn outside(dir: &Path) -> Option<PathBuf> {
+    let project = files::real(dir);
+    let own = user_dir(dir).map(|user| user.join("mcp-check"));
+    let folders = own.into_iter().chain([std::env::temp_dir()]);
+    folders.filter(|folder| std::fs::create_dir_all(folder).is_ok()).map(|folder| files::real(&folder)).find(|folder| !folder.starts_with(&project))
 }
 
 /// Whether Claude Code may read the project outside a turn, to list and connect to servers: all

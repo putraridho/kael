@@ -23,6 +23,12 @@ pub struct RawKeys {
     _owner: std::sync::MutexGuard<'static, ()>,
 }
 
+/// How much one read takes, and all of them for one answer.
+#[cfg(unix)]
+const BUFFER: usize = 64;
+#[cfg(unix)]
+const MOST: usize = 64 * 1024;
+
 #[cfg(unix)]
 impl RawKeys {
     /// Raw mode on stdin, or `None` when stdin is not a terminal.
@@ -49,9 +55,9 @@ impl RawKeys {
         Some(Self { saved, raw, _owner: owner })
     }
 
-    /// Wait for keys, at most `timeout_ms` (`None`: as long as it takes). A lone Esc is a
-    /// key and Esc followed by more is an arrow, so after a lone Esc it waits a tenth of a
-    /// second for the rest.
+    /// Wait for keys, at most `timeout_ms` (`None`: as long as it takes). An Esc alone is a key
+    /// and Esc followed by more is an arrow, so after an Esc at the end it waits a tenth of a
+    /// second for the rest, and after a full buffer, which may have cut a key or a letter.
     pub fn read(&self, timeout_ms: Option<i32>) -> Read {
         let fd = libc::STDIN_FILENO;
         if let Some(ms) = timeout_ms {
@@ -63,7 +69,7 @@ impl RawKeys {
                 _ => {}
             }
         }
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; BUFFER];
         // SAFETY: reads at most buf.len() bytes into a live local buffer.
         let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
         if n == 0 {
@@ -73,18 +79,25 @@ impl RawKeys {
             return if interrupted() { Read::Timeout } else { Read::Closed };
         }
         let mut bytes = buf[..n as usize].to_vec();
-        if bytes == [0x1b] {
+        let cut = |last: usize, bytes: &[u8]| last == BUFFER || bytes.last() == Some(&0x1b);
+        let mut last = n as usize;
+        if cut(last, &bytes) {
             let mut quick = self.raw;
             quick.c_cc[libc::VMIN] = 0;
             quick.c_cc[libc::VTIME] = 1;
-            // SAFETY: as above, and the read stays inside the buffer.
+            // SAFETY: as above.
             unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quick) };
-            let more = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            while cut(last, &bytes) && bytes.len() < MOST {
+                // SAFETY: as above, and the read stays inside the buffer.
+                let more = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if more <= 0 {
+                    break;
+                }
+                last = more as usize;
+                bytes.extend_from_slice(&buf[..last]);
+            }
             // SAFETY: as above.
             unsafe { libc::tcsetattr(fd, libc::TCSANOW, &self.raw) };
-            if more > 0 {
-                bytes.extend_from_slice(&buf[..more as usize]);
-            }
         }
         Read::Bytes(bytes)
     }

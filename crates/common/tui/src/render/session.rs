@@ -14,6 +14,9 @@ use crate::render::route::RouteFacts;
 use crate::render::style::Style;
 use crate::render::text::{human_count, human_duration, one_line};
 use crate::render::width::{display_width, pad_to_width, truncate_to_width};
+use kael_approval::domain::visible_text::visible;
+use kael_backend::infrastructure::mcp_list::{Held, Listed, Place};
+use kael_backend::infrastructure::mcp_server::McpHealth;
 
 const LABEL_COLS: usize = 12;
 /// Columns between table cells.
@@ -487,42 +490,61 @@ pub fn terminal_setup_text(f: &TerminalSetupFacts, style: Style) -> String {
 }
 
 
-/// `/mcp`: the MCP servers configured across ready providers, as a section and a table cut
-/// to `width`. Names come from config files, so each cell is one plain line, and the name
-/// column is capped so one long name cannot push the others off the row.
-pub fn mcp_text(servers: &[kael_backend::infrastructure::mcp_discovery::McpRow], style: Style, width: usize) -> String {
+/// `/mcp list`: every MCP server, where it works and which providers have it. On a screen each
+/// row is cut to `width`; elsewhere it is whole. Names come from config files, so each cell is
+/// one plain line, and the name column is capped so one long name cannot push the others off.
+pub fn mcp_text(list: &[Listed], style: Style, width: usize, on_a_screen: bool) -> String {
     let lk = Look::new(style);
     let width = width.max(crate::render::MIN_WIDTH);
-    let grouped = kael_backend::infrastructure::mcp_server::group(servers);
-    let count = crate::render::text::plural(grouped.len(), "server", "servers");
+    let fit = |row: String| if on_a_screen { truncate_to_width(&row, width) } else { row };
+    let none = list.iter().all(|listed| listed.place == Place::Kael);
+    let count = if none { "none yet".into() } else { crate::render::text::plural(list.len(), "server", "servers") };
     let mut lines = vec![look::menu_top("mcp servers", &count, width, &lk)];
-    if grouped.is_empty() {
-        let none = "No MCP servers configured in this project or in ~/.claude.json, ~/.codex/config.toml, ~/.gemini/config/mcp_config.json.";
+    if none {
+        let none = "No servers yet. A server gives your agents more tools: a database, an issue tracker.";
         lines.extend(crate::render::wrap_to_width(none, width).iter().map(|l| lk.faint(l)));
-        lines.push(truncate_to_width(&format!("{} {}", lk.ink("/mcp add"), lk.faint("<name> <url | command> adds one")), width));
+        let add = "/mcp add adds one: paste a URL, a command, or the JSON from its README";
+        lines.extend(crate::render::wrap_to_width(add, width).iter().map(|l| lk.secondary(l)));
         return lines.join("\n");
     }
-    let cells: Vec<[String; 4]> = grouped
+    let place = |place: Place| match place {
+        Place::Everywhere => "all projects",
+        Place::Project => "this project",
+        Place::Plugin => "Claude plugin",
+        Place::ClaudeAi => "claude.ai",
+        Place::Kael => "built in",
+    };
+    let said = |held: &Held| match (&held.health, held.hidden) {
+        (_, Some(_)) => format!("{} (not used)", held.provider.name()),
+        (McpHealth::Disabled, _) => format!("{} (off)", held.provider.name()),
+        (McpHealth::NeedsApproval, _) => format!("{} (needs your yes)", held.provider.name()),
+        _ => held.provider.name().to_string(),
+    };
+    let cells: Vec<[String; 4]> = list
         .iter()
-        .map(|s| [one_line(&s.name), s.presences.iter().map(|p| p.scope.to_string()).collect::<Vec<_>>().join(" · "), s.transport.to_string(), one_line(&s.target)])
+        .map(|s| [visible(&one_line(&s.name)), place(s.place).into(), s.held.iter().map(said).collect::<Vec<_>>().join(", "), visible(&one_line(s.target()))])
         .collect();
-    let cap = (width * 2 / 5).max(8);
+    let cap = if on_a_screen { (width * 2 / 5).max(8) } else { usize::MAX };
     let col = |i: usize| cells.iter().map(|c| display_width(&c[i])).max().unwrap_or(0).min(cap) + 3;
-    let (name_col, via_col, transport_col) = (col(0), col(1), col(2));
-    let fit = |s: &str, w: usize| pad_to_width(&truncate_to_width(s, w - 3), w);
+    let widths = [col(0), col(1), col(2)];
+    let cell = |s: &str, w: usize| pad_to_width(&truncate_to_width(s, w - 3), w);
+    let targets = !on_a_screen || width >= widths.iter().sum::<usize>() + 12;
     for c in &cells {
-        let row = format!("{}{}{}{}", lk.ink(&fit(&c[0], name_col)), lk.secondary(&fit(&c[1], via_col)), lk.faint(&fit(&c[2], transport_col)), lk.secondary(&c[3]));
-        lines.push(truncate_to_width(&row, width));
+        let row = format!("{}{}{}{}", lk.ink(&cell(&c[0], widths[0])), lk.faint(&cell(&c[1], widths[1])), lk.secondary(&cell(&c[2], widths[2])), lk.secondary(if targets { &c[3] } else { "" }));
+        lines.push(fit(row).trim_end().to_string());
     }
     lines.push(look::dashed(width, &lk));
-    let more = format!("{} {}   {} {}   {} {}", lk.ink("/mcp login <server>"), lk.faint("signs in"), lk.ink("/mcp add"), lk.faint("adds a server"), lk.ink("/mcp remove <server>"), lk.faint("removes one"));
-    lines.push(truncate_to_width(&more, width));
+    let hints = [("/mcp add", "adds a server"), ("/mcp login <server>", "signs in"), ("/mcp remove <server>", "removes one")];
+    let long: usize = hints.iter().map(|(command, does)| display_width(command) + display_width(does) + 4).sum();
+    let hints: Vec<String> = hints.iter().map(|(command, does)| format!("{} {}", lk.ink(command), lk.faint(does))).collect();
+    if on_a_screen && long > width { lines.extend(hints.into_iter().map(fit)) } else { lines.push(hints.join("   ")) }
     lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kael_backend::infrastructure::mcp_list::Provider;
     use crate::render::test_facts::*;
 
     fn cost_row(model: &str, turns: usize) -> CostRow {
@@ -723,25 +745,25 @@ mod tests {
 
     #[test]
     fn mcp_text_renders_empty_and_populated_tables() {
-        let empty = mcp_text(&[], OFF, 80);
-        assert!(empty.contains("No MCP servers configured"), "{empty}");
+        let mcp_text = |list: &[Listed], style, width| super::mcp_text(list, style, width, true);
+        let kaels = Listed { name: "kael".into(), place: Place::Kael, held: Vec::new() };
+        let empty = mcp_text(&[kaels], OFF, 80);
+        assert!(empty.contains("none yet") && empty.contains("No servers yet") && empty.contains("/mcp add"), "{empty}");
         assert!(empty.lines().all(|l| display_width(l) <= 80), "{empty}");
 
-        let rows = [kael_backend::infrastructure::mcp_discovery::McpRow::new(
-            "test-server",
-            kael_backend::infrastructure::mcp_discovery::McpScope::Claude,
-            kael_backend::infrastructure::mcp_discovery::McpTransport::Http,
-            "https://example.com/mcp",
-        )];
-        let populated = mcp_text(&rows, OFF, 80);
-        assert!(populated.contains("test-server"), "{populated}");
-        assert!(populated.contains("claude"), "{populated}");
-        assert!(populated.contains("http"), "{populated}");
-        assert!(populated.contains("https://example.com/mcp"), "{populated}");
+        let held = |provider, health| Held { provider, file: None, target: "https://example.com/mcp".into(), remote: true, health, hidden: None };
+        let server = Listed { name: "test-server".into(), place: Place::Project, held: vec![held(Provider::Claude, McpHealth::NeedsApproval), held(Provider::Grok, McpHealth::Unknown)] };
+        let populated = mcp_text(std::slice::from_ref(&server), OFF, 100);
+        assert!(populated.contains("test-server   this project   claude (needs your yes), grok   https://example.com/mcp"), "{populated}");
         assert!(populated.contains("/mcp login"), "{populated}");
-        assert_eq!(crate::render::strip_ansi(&mcp_text(&rows, ON, 80)), populated);
+        assert_eq!(crate::render::strip_ansi(&mcp_text(std::slice::from_ref(&server), ON, 100)), populated);
 
-        let wild = [kael_backend::infrastructure::mcp_discovery::McpRow { name: format!("a\tb\rc{}", "n".repeat(300)), ..rows[0].clone() }];
+        let off = Held { hidden: Some("another"), ..held(Provider::Codex, McpHealth::Unknown) };
+        let others = Listed { held: vec![held(Provider::Claude, McpHealth::Disabled), off], ..server.clone() };
+        assert!(mcp_text(&[others], OFF, 100).contains("claude (off), codex (not used)"));
+        assert!(!mcp_text(std::slice::from_ref(&server), OFF, 60).contains("https"), "no room for an address that can be read");
+
+        let wild = [Listed { name: format!("a\tb\rc{}", "n".repeat(300)), ..server }];
         for w in [20, 40, 80] {
             let text = mcp_text(&wild, ON, w);
             for l in text.lines() {
@@ -749,7 +771,7 @@ mod tests {
                 assert!(!crate::render::strip_ansi(l).contains(['\t', '\r']), "{l:?}");
                 assert!(!l.contains('\x1b') || l.ends_with("\x1b[0m"), "each row closes its colour: {l:?}");
             }
-            assert!(text.contains("claude"), "the provider column survives a long name: {text}");
         }
+        assert!(super::mcp_text(&wild, OFF, 40, false).contains(&"n".repeat(300)), "a pipe gets it whole");
     }
 }

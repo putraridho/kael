@@ -24,8 +24,8 @@ pub enum McpCmd {
     Browse,
     /// `/mcp list`: the plain table.
     List,
-    /// `/mcp login <server>`.
-    Login(String),
+    /// `/mcp login <server> [provider]`: without one, the first that can sign in to it.
+    Login { server: String, provider: Option<String> },
     /// `/mcp add`: the form on the full screen; with a name and a URL or a command after it, or
     /// what a README says to paste, it adds that straight away anywhere.
     Add(Option<String>),
@@ -212,6 +212,22 @@ fn unquoted(name: &str) -> &str {
     ['"', '\''].iter().find_map(|q| name.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(name)
 }
 
+/// `name` as it is typed after a command: in quotes when it has a space.
+pub fn as_typed(name: &str) -> String {
+    let quote = if name.contains('"') { '\'' } else { '"' };
+    if name.contains(char::is_whitespace) { format!("{quote}{name}{quote}") } else { name.to_string() }
+}
+
+/// The server after `login` or `remove` in `rest`, in quotes when its name has a space, and the
+/// word after it.
+fn server_and_word(rest: &str) -> Option<(String, Option<&str>)> {
+    let after = rest.trim_start().split_once(char::is_whitespace)?.1.trim();
+    let quoted = ['"', '\''].iter().find_map(|q| after.strip_prefix(*q)?.split_once(*q));
+    let (server, more) = quoted.unwrap_or_else(|| after.split_once(char::is_whitespace).unwrap_or((after, "")));
+    let more = more.trim();
+    (!server.is_empty() && !more.contains(char::is_whitespace)).then(|| (server.to_string(), (!more.is_empty()).then_some(more)))
+}
+
 /// Read one input line.
 pub fn parse(line: &str) -> Command {
     let line = line.trim();
@@ -373,24 +389,16 @@ pub fn parse(line: &str) -> Command {
             (Some("approve"), false) => Command::Mcp(McpCmd::Approve(None)),
             (Some("approve"), true) => Command::Mcp(McpCmd::Approve(line.split_once("approve").map(|(_, name)| unquoted(name.trim()).to_string()))),
             (Some("login" | "auth"), true) => {
-                let rest_words: Vec<&str> = line[head.len()..].split_whitespace().collect();
-                if rest_words.len() == 2 {
-                    Command::Mcp(McpCmd::Login(rest_words[1].to_string()))
-                } else {
-                    invalid("usage: /mcp login <server>")
+                match server_and_word(&line[head.len()..]) {
+                    Some((server, provider @ (None | Some("claude" | "codex")))) => Command::Mcp(McpCmd::Login { server, provider: provider.map(str::to_string) }),
+                    _ => invalid("usage: /mcp login <server> [claude | codex]"),
                 }
             }
-            (Some("remove" | "rm"), _) => {
-                let words: Vec<&str> = line[head.len()..].split_whitespace().skip(1).collect();
-                match words.as_slice() {
-                    [server] => Command::Mcp(McpCmd::Remove { server: server.to_string(), place: None }),
-                    [server, place @ ("project" | "claude" | "codex" | "all")] => {
-                        Command::Mcp(McpCmd::Remove { server: server.to_string(), place: Some(place.to_string()) })
-                    }
-                    _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
-                }
-            }
-            _ => invalid("usage: /mcp [list | login <server> | add [<name> <url | command…>] | remove <server> | approve [<server>] | reload]"),
+            (Some("remove" | "rm"), _) => match server_and_word(&line[head.len()..]) {
+                Some((server, place @ (None | Some("project" | "claude" | "codex" | "all")))) => Command::Mcp(McpCmd::Remove { server, place: place.map(str::to_string) }),
+                _ => invalid("usage: /mcp remove <server> [project | claude | codex | all]"),
+            },
+            _ => invalid("usage: /mcp [list | login <server> [claude | codex] | add [<name> <url | command…>] | remove <server> | approve [<server>] | reload]"),
         },
         "/settings" if arg == Some("uncensored") => match rest().as_deref().and_then(|r| r.strip_prefix("uncensored")).map(str::trim) {
             Some("") | None => Command::UncensoredModel(None),
