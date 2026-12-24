@@ -4,6 +4,11 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Folders that a repo's settings ask for wait for your yes.** `.claude/settings.local.json`, or `.codex/config.toml` on Codex, could name folders outside the project, and the model could then read and edit them without a question. Now each one waits. Kael says so at the start, `/permissions` lists them, and `/permissions dir <folder>` says yes. A folder that Kael saw waiting goes on waiting, also when the file later looks like yours, such as after `git init` on an unpacked zip.
+  - Folders you added yourself keep working. Kael asks once more where it can't tell that they are yours: in a settings file that is committed or staged, in a repo that another user owns, and outside git in a file that something other than Kael changed last or in any `.codex/config.toml`.
+  - A Codex conversation keeps every folder it once had. When one of them waits, or you took it back, Kael goes on in a new Codex thread, and the model gets a summary of the conversation so far.
+- **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
+
 ## 1.71.0
 
 - **Adaptive multi-reviewer grilling and live worker panel pruning.** Grilling now runs an adaptive M-to-N reviewer pool (1 reviewer for small diffs, scaling up to multiple parallel reviewers by diff size/risk or override, with findings batched into one fix pass and verified by a fresh sign-off reviewer, coordinating via `send_message`/`read_messages`/`peers`). The live worker panel no longer re-hydrates already-collected workers, ages out orphaned failed attempts after 60s, and lets you dismiss non-running rows with `d`/`x` while keeping full worker history on disk via `/worker <id>`.
@@ -24,10 +29,6 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 - **Some repos keep your plugins' servers out.** After `/hooks trust`, a repo can also bring servers through an agent or a plugin, and so can a folder you add with `/permissions dir`. There Claude runs without servers from plugins and claude.ai. Your own servers stay, and Kael says why.
 - **Kael no longer makes Codex trust a folder for good.** A turn that could edit did that before. The trust now ends with the turn.
 - **A repo can't pass its settings off as yours.** `.claude/settings.local.json` counts as your own file unless the repo has it committed. Kael missed some ways of committing it, and hooks in it could then run without your yes. The clearest case was working in a folder below the repo's root.
-- **Folders that a repo's settings ask for wait for your yes.** `.claude/settings.local.json`, or `.codex/config.toml` on Codex, could name folders outside the project, and the model could then read and edit them without a question. Now each one waits. Kael says so at the start, `/permissions` lists them, and `/permissions dir <folder>` says yes. A folder that Kael saw waiting goes on waiting, also when the file later looks like yours, such as after `git init` on an unpacked zip.
-  - Folders you added yourself keep working. Kael asks once more where it can't tell that they are yours: in a settings file that is committed or staged, in a repo that another user owns, and outside git in a file that something other than Kael changed last or in any `.codex/config.toml`.
-  - A Codex conversation keeps every folder it once had. When one of them waits, or you took it back, Kael goes on in a new Codex thread, and the model gets a summary of the conversation so far.
-- **`/permissions remove` takes a folder away too.** Before, only a rule could be removed.
 - **`/mcp add` reaches Claude.** A server without keys was saved to `.mcp.json`, but Kael started Claude without that file until you ran `/hooks trust`. Adding one is now enough.
 - **Paste a README's MCP setup into `/mcp add`.** Its JSON or TOML, or a `claude mcp add` line, fills the form in. Before, it was saved as one long command that never ran.
 - **`/mcp add` keeps keys out of git.** A header, a key in front of the command, or anything in it that looks like a key now goes to Claude's own config, like the form's ENV field. Before, it went to `.mcp.json`. A variable's name, like `${API_KEY}`, still goes there, as it is no key.
