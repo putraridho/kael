@@ -61,7 +61,7 @@ fn a_plan_is_written_by_hand_built_and_still_there_after_a_restart(w: &World) ->
     p.settle(0.3)?;
     p.send("e, carefully\r\x1b")?;
     p.expect("rewrite it, carefully", 5, "the step rewritten in place")?;
-    p.expect("start building in auto mode", 5, "the mode the build goes back to")?;
+    p.expect("build in auto", 5, "the mode the build goes back to")?;
     prompt_ready(&mut p, 5)?;
     p.send("\x07")?;
     p.expect("Build the plan.", 10, "the message that starts the build")?;

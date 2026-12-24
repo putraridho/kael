@@ -1,44 +1,50 @@
 # Provider feature parity audit
 
-Audited 2026-11-19 on branch `provider-feature-parity`, against claude 2.1.328, codex-cli 0.167.0
-and agy 1.5.12. Gemini CLI and Grok were not installed, so their rows come from the code only.
-
-Kael runs each provider's CLI headless (see `src/backend/`), so a feature can reach the user
-only if the CLI exposes it headlessly. Each gap is one of three kinds:
+Status reflects the current provider backends. Kael runs each provider's CLI either
+over a two-way protocol (Claude `stream-json` control protocol, Codex `app-server`, ACP for
+Antigravity / `dsh` / worker Grok) or headless streaming (`gemini`, headless `grok`). Each gap is
+one of three kinds:
 
 - **Pass-through**: the CLI supports it, and Kael does not pass the flag or input.
 - **Display**: the CLI already does it, and Kael drops the event, so the user never sees it.
-- **Out of reach**: the feature exists only in a web app or interactive UI.
+- **Out of reach**: the feature exists only in a web app or an interactive UI.
 
 ## Already working
 
-| Feature                                        | Claude                   | Codex                        | Gemini / agy                           | Grok                            |
-| ---------------------------------------------- | ------------------------ | ---------------------------- | -------------------------------------- | ------------------------------- |
-| Session resume                                 | `--resume`               | `exec resume`                | `--resume` / `session/load`            | `--resume`                      |
-| Permission modes                               | `--permission-mode`      | `-s` sandbox                 | `--approval-mode` / `session/set_mode` | `--permission-mode` + `--allow` |
-| Image input                                    | stream-json image blocks | `--image` (new turns only)   | paths named in prompt                  | paths named in prompt           |
-| Reasoning effort                               | thinking-budget env var  | `model_reasoning_effort`     | —                                      | —                               |
-| User's own MCP servers, skills, hooks, plugins | via `--setting-sources`  | user config loaded           | user config loaded                     | user config loaded              |
-| Web search runs                                | WebSearch tool           | yes (checked: on by default) | CLI default                            | CLI default                     |
+| Feature | Claude | Codex (`app-server`) | Gemini CLI / Antigravity (`agy acp`) | Grok (`grok` / `grok agent stdio`) | DeepSeek (`dsh --profile acp` / Claude fallback) |
+| --- | --- | --- | --- | --- | --- |
+| Session create & resume | `--resume` | `thread/start`, `thread/resume` | `--resume` / `session/load` | `--resume` / `session/load` | `session/resume` (fallback `session/new`) / `--resume` |
+| Permission modes & host approval | `--permission-mode` + `control_request` | `sandbox` + `approvalPolicy` + `approvals.rs` | `--approval-mode` / `session/set_mode` (`Edit` mapped) | `--permission-mode` + `--allow` / `session/set_mode` (`Edit` mapped) | `session/request_permission` (`Bash`/`Edit` mapped) |
+| Streaming deltas | `--include-partial-messages` (`TextDelta`) | `item/agentMessage/delta` (`TextDelta` when enabled) | `message` delta / `agent_message_chunk` (`TextDelta`) | Headless: whole blocks / ACP: `agent_message_chunk` | `agent_message_chunk` (`TextDelta`) |
+| Tool call & result pairing | `Event::Call` + `Tool` + `Edit` + `ToolResult` | `Event::Call` + `Tool` + `Edit` (unified diff) + `ToolResult` | `Event::Call` + `Tool` + `ToolResult` (+ error `Hint`) / ACP `Event::Call` + all `diff`s | `Event::Call` + `Tool` + `ToolResult` + `Thinking` / ACP `Event::Call` + all `diff`s | ACP `Event::Call` + all `diff`s + `ToolResult` |
+| Image input | `stream-json` image blocks | `localImage` on new and resumed turns | Paths in prompt / ACP image blocks when advertised | Paths in prompt / ACP image blocks when advertised | ACP image blocks when advertised |
+| Reasoning effort | `--effort` (Claude), `MAX_THINKING_TOKENS` (others) | `model_reasoning_effort` (`thread/start`/`resume`) + `CODEX_PERSISTENT` | — / ACP `thought_level` when advertised | `--reasoning-effort` / ACP `reasoning_effort` | ACP `reasoning_effort` (`low`/`high`/`max`) / `MAX_THINKING_TOKENS` |
+| Extra directories | `--add-dir` | `writable_roots` in `sandbox_workspace_write` | `--include-directories` / `--add-dir` (+ `additionalDirectories` if advertised) | — / ACP `additionalDirectories` when advertised | ACP `additionalDirectories` when advertised |
+| MCP attachment | `--mcp-config` + `ToolSearch` in `--tools` | `config.mcp_servers` | — / ACP `mcpServers` (with `mcp_refused` fallback) | — / ACP `mcpServers` (with `mcp_refused` fallback) | ACP `mcpServers` / `--mcp-config` |
+| Compaction notice | `compact_boundary` -> `Event::Hint` | `thread/compacted` & `contextCompaction` -> `Event::Hint` | — | — | — |
+| Native sub-agents | `parent_tool_use_id` isolation | `collabAgentToolCall` (all `receiverThreadIds` + `thread/read` nicknames) | — | — | — |
+| User questions & elicitation | `AskUserQuestion` + `elicitation` | `requestUserInput` + `elicitation` | ACP `elicitation/create` | ACP `elicitation/create` | ACP `elicitation/create` |
+| User's own MCP, skills, hooks, plugins | `--setting-sources` | User config loaded | User config loaded | User config loaded | User config loaded |
+| Web search | `WebSearch` tool | `webSearch` (`query`, `action`, `result`) | CLI default | CLI default | CLI default |
 
 ## Gaps
 
-| #   | Provider     | Feature                                                   | Kind         | Evidence                                                                                                                                               | Effort                              |
-| --- | ------------ | --------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
-| 1   | Codex        | Web search calls captured                                 | Display      | Handled in `started_events` and `completed_events` (`web_search` items parsed)                                                                          | Closed                              |
-| 2   | Codex        | MCP tool calls, sub-agent items captured                  | Display      | Handled in `started_events` and `completed_events`; a native `spawn_agent`/`wait`/`close_agent` call (`collabAgentToolCall`) is now its own `Event::SubAgent` with the agent's stable id, resolved nickname and its own final reply, not a generic tool result | Closed                              |
-| 3   | Codex        | Image generation (`image_generation` feature: stable, on) | Display      | output item type unknown; the image file needs to be shown or its path printed                                                                         | M                                   |
-| 4   | Codex        | Images on resumed turns                                   | Pass-through | `exec resume` gets paths in the prompt, not `--image` (`resume_args`)                                                                                  | S, check `exec resume --help` first |
-| 5   | Claude       | `--effort` flag                                           | Pass-through | Passed as `--effort <level>` (checked against `claude --help`); DeepSeek, which borrows the CLI, keeps the thinking-token env var | Closed                              |
-| 6   | Claude       | Claude in Chrome (`--chrome`)                             | Pass-through | not passed; needs the extension, so opt-in only                                                                                                        | S                                   |
-| 7   | Claude       | AskUserQuestion                                           | Display      | shown as a question card in the full-screen UI (`question_wire.rs`, `Questioner`); still switched off (`--disallowedTools`) where nobody can answer | Closed                              |
-| 8   | Claude       | Sub-agent progress                                        | Display      | `--forward-subagent-text` not passed; sub-agent text is kept out of the answer                                                                         | S–M                                 |
-| 9   | All          | Extra directories (`--add-dir`)                           | Pass-through | Claude reads `additionalDirectories`; Codex gets them as `writable_roots` on every turn (`TurnRequest::extra_dirs`). agy open: ACP `session/new` has no verified folder field | Closed for Claude and Codex         |
-| 10  | agy          | Image input                                               | Pass-through | ACP `session/prompt` sends text only (`gemini/acp.rs`); ACP has image content blocks                                                                   | M                                   |
-| 11  | agy          | Effort                                                    | Pass-through | agy has `--effort`; ACP backend sets none                                                                                                              | S, if ACP accepts it                |
-| 12  | agy          | Plan and command updates                                  | Display      | `session/update` kinds `plan`, `available_commands_update` not handled                                                                                 | S                                   |
-| 13  | Gemini, Grok | Image input                                               | Pass-through | paths only in prompt text; unverified, CLIs not installed                                                                                              | needs CLI                           |
-| 14  | All          | Structured output (`--json-schema`, `--output-schema`)    | Pass-through | not exposed; useful for `-p` scripting                                                                                                                 | M                                   |
+| # | Provider | Feature | Kind | Evidence | Effort |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Codex | Web search calls captured | Display | Handled in `started_events` and `completed_events` (`webSearch` `query`, `action`, `result`) | Closed |
+| 2 | Codex | MCP tool calls, sub-agent items captured | Display | `collabAgentToolCall` iterates all `receiverThreadIds` with `thread/read` nickname lookup into `Event::SubAgent` | Closed |
+| 3 | Codex | Image generation (`image_generation` feature: stable, on) | Display | Output item type not yet mapped; the image file needs to be shown or its path printed | M |
+| 4 | Codex | Images on resumed turns | Pass-through | `app-server` `turn/start` sends `localImage` blocks on both new and resumed threads | Closed |
+| 5 | Claude | `--effort` flag & env preservation | Pass-through | `--effort <level>` on Claude; user `MAX_THINKING_TOKENS` preserved when Kael effort is unset; `ToolSearch` kept when MCP attached; unknown `control_request` returns JSON-RPC error | Closed |
+| 6 | Claude | Claude in Chrome (`--chrome`) | Pass-through | Not passed; needs the extension, so opt-in only | S |
+| 7 | Claude | AskUserQuestion | Display | Shown as a question card in the full-screen UI (`question_wire.rs`, `Questioner`); switched off (`--disallowedTools`) where nobody can answer | Closed |
+| 8 | Claude | Sub-agent progress | Display | `--forward-subagent-text` not passed; sub-agent text is kept out of the answer | S–M |
+| 9 | All | Extra directories (`--add-dir`) | Pass-through | Claude `--add-dir`, Codex `writable_roots`, Gemini CLI `--include-directories`, Antigravity `--add-dir`, Grok/DeepSeek ACP `additionalDirectories` when advertised | Closed for Claude, Codex, Gemini, Antigravity |
+| 10 | agy | Image input | Pass-through | ACP `session/prompt` sends inline image blocks when `promptCapabilities.image` is advertised | Closed |
+| 11 | agy | Effort | Pass-through | ACP `session/set_config_option` sets advertised `thought_level` option | Closed |
+| 12 | agy | Plan updates | Display | `session/update` `plan` mapped to `Event::Todos`; `available_commands_update` still ignored | Partially closed |
+| 13 | Gemini, Grok | Image input (CLI) | Pass-through | Paths in prompt text for headless CLIs; ACP Grok uses image blocks when advertised | Closed for ACP |
+| 14 | All | Structured output (`--json-schema`, `--output-schema`) | Pass-through | Not exposed; useful for `-p` scripting | M |
 
 ## Out of reach
 
@@ -48,10 +54,3 @@ These exist only in a web app or an interactive UI. A headless CLI cannot provid
   writing an HTML file and Kael opening it (a possible `/open` or preview command).
 - ChatGPT and Gemini Deep Research, Claude Projects, memory in the web apps.
 - Provider-only interactive slash commands. Kael already has its own `/skill`.
-
-## Suggested order
-
-1. Display gaps 1, 2, 12. The features already run, so this is parsing only, low risk.
-2. Pass-throughs 5, 9, 11. Small, each with a unit test on the built command.
-3. Gap 3 (Codex image generation) and gap 10 (agy images).
-4. Gaps 7 and 8, which need new UI.

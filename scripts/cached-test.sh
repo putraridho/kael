@@ -53,21 +53,21 @@ case "$mode" in
     cached_run "all-$(sources_hash)" "cargo test" run_tests
     ;;
   changed)
-    # crates/<ctx>/src/a/b.rs -> `-p jev-<ctx>` filtered to a::b (mod.rs -> its folder); a crate's
+    # crates/<group>/<ctx>/src/a/b.rs -> `-p kael-<ctx>` filtered to a::b (mod.rs -> its folder); a crate's
     # lib.rs or Cargo.toml -> that whole crate; the test kit, the root manifest, the lock or the
     # cargo config -> everything. Binaries (src/bin) have no tests of their own.
-    files=$( { git diff --name-only HEAD; git ls-files -o --exclude-standard; } | grep -E '^(crates/[^/]+/(src/.*\.rs|Cargo\.toml)|Cargo\.(toml|lock)|\.cargo/)' | sort -u || true)
+    files=$( { git diff --name-only HEAD; git ls-files -o --exclude-standard; } | grep -E '^(crates/[^/]+/[^/]+/(src/.*\.rs|Cargo\.toml)|Cargo\.(toml|lock)|\.cargo/)' | sort -u || true)
     if [ -z "$files" ]; then echo "nothing changed since HEAD"; exit 0; fi
     plan="" # one "<package> <filter>" line per changed file; "-" as the filter means the whole crate
     everything=0
     while IFS= read -r f; do
       case "$f" in
-        Cargo.*|.cargo/*|crates/testkit/*) everything=1; break ;;
+        Cargo.*|.cargo/*|crates/common/testkit/*) everything=1; break ;;
       esac
-      rest="${f#crates/}"; ctx="${rest%%/*}"
+      rest="${f#crates/*/}"; ctx="${rest%%/*}"
       case "$rest" in
-        "$ctx/Cargo.toml"|"$ctx/src/lib.rs") plan="${plan}jev-$ctx -"$'\n' ;;
-        *) m="${rest#"$ctx"/src/}"; m="${m%.rs}"; m="${m%/mod}"; plan="${plan}jev-$ctx ${m//\//::}::"$'\n' ;;
+        "$ctx/Cargo.toml"|"$ctx/src/lib.rs") plan="${plan}kael-$ctx -"$'\n' ;;
+        *) m="${rest#"$ctx"/src/}"; m="${m%.rs}"; m="${m%/mod}"; plan="${plan}kael-$ctx ${m//\//::}::"$'\n' ;;
       esac
     done <<< "$files"
     if [ "$everything" = 1 ]; then

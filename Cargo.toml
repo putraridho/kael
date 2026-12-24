@@ -1,6 +1,6 @@
 [workspace]
-members = [".", "crates/*"]
-default-members = [".", "crates/*"]
+members = [".", "crates/*/*"]
+default-members = [".", "crates/*/*"]
 exclude = [".claude"]
 resolver = "2"
 
@@ -56,24 +56,23 @@ futures-util = { workspace = true }
 rustyline = { workspace = true }
 unicode-width = { workspace = true }
 crossterm = { workspace = true }
-kael-shared = { path = "crates/shared" }
-kael-catalog = { path = "crates/catalog" }
-kael-approval = { path = "crates/approval" }
-kael-changes = { path = "crates/changes" }
-kael-checks = { path = "crates/checks" }
-kael-judgment = { path = "crates/judgment" }
-kael-backend = { path = "crates/backend" }
-kael-routing = { path = "crates/routing" }
-kael-providers = { path = "crates/providers" }
-kael-session = { path = "crates/session" }
-kael-orchestration = { path = "crates/orchestration" }
-kael-doctor = { path = "crates/doctor" }
-kael-chat = { path = "crates/chat" }
-kael-turn = { path = "crates/turn" }
-kael-gateway = { path = "crates/gateway" }
-kael-tui = { path = "crates/tui" }
-kael-calibration = { path = "crates/calibration" }
-kael-acp = { path = "crates/acp" }
+kael-shared = { path = "crates/common/shared" }
+kael-catalog = { path = "crates/quas/catalog" }
+kael-approval = { path = "crates/common/approval" }
+kael-changes = { path = "crates/common/changes" }
+kael-checks = { path = "crates/common/checks" }
+kael-judgment = { path = "crates/quas/judgment" }
+kael-backend = { path = "crates/wex/backend" }
+kael-routing = { path = "crates/quas/routing" }
+kael-providers = { path = "crates/quas/providers" }
+kael-session = { path = "crates/common/session" }
+kael-orchestration = { path = "crates/wex/orchestration" }
+kael-doctor = { path = "crates/common/doctor" }
+kael-chat = { path = "crates/common/chat" }
+kael-turn = { path = "crates/common/turn" }
+kael-gateway = { path = "crates/exort/gateway" }
+kael-tui = { path = "crates/common/tui" }
+kael-acp = { path = "crates/exort/acp" }
 # The global allocator of every binary (set in src/lib.rs).
 mimalloc = { version = "0.1", default-features = false }
 
@@ -81,7 +80,7 @@ mimalloc = { version = "0.1", default-features = false }
 libc = { workspace = true }
 
 [dev-dependencies]
-kael-testkit = { path = "crates/testkit" }
+kael-testkit = { path = "crates/common/testkit" }
 tokio = { workspace = true, features = ["net"] }
 
 [[bin]]
@@ -135,7 +134,7 @@ path = "src/bin/delegate_mcp.rs"
 [[bin]]
 name = "kael-grep"
 path = "src/bin/kael_grep.rs"
-# Tests live in `crates/shared/src/infrastructure/grep.rs`.
+# Tests live in `crates/common/shared/src/infrastructure/grep.rs`.
 test = false
 
 # Debug builds keep file and line numbers for backtraces but not variable-level debug info:

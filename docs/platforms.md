@@ -17,8 +17,9 @@ What works by design (and is checked by compiling for Windows, not yet by using 
 terminal reads keys through the Windows console (approval questions, typing ahead during a turn,
 `/resume` and `/mcp` pickers, terminal size), `!command` and hooks run through `cmd /C`, a
 turn's process tree is stopped with `taskkill /T`, `HOME` falls back to `USERPROFILE`, provider
-CLIs are found as `name.exe` / `name.cmd`, and `/update` replaces a running program by renaming
-it aside.
+CLIs are found as `name.exe` / `name.cmd`, copying text uses PowerShell `Set-Clipboard` (falling
+back to `clip`), clicking or opening a link uses `rundll32.exe` (`url.dll,FileProtocolHandler`),
+and `/update` replaces a running program by renaming it aside.
 
 Install: `irm https://raw.githubusercontent.com/putraridho/kael/main/scripts/install-release.ps1 | iex`.
 It runs the release's MSI for 64-bit or 32-bit Windows, which puts `kael.exe`, `kael-claude.cmd`

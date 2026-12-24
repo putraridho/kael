@@ -600,7 +600,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$arm" = good ]; then
-  case "$prompt" in *"add()"*) sed -i 's/a - b/a + b/' calc.py ;; esac
+  case "$prompt" in *"add()"*) sed 's/a - b/a + b/' calc.py > calc.py.tmp && mv calc.py.tmp calc.py ;; esac
   answer=""
   case "$prompt" in *RETRY_LIMIT*) answer="load_retry_limit, default 7" ;; esac
   printf '{"status": "answered", "exit_code": 0, "answer": "%s", "message": "", "provider": "good", "model": "good-model", "attempts": 1, "elapsed_ms": 1500, "usage": {"input_tokens": 10, "output_tokens": 5}}\n' "$answer"

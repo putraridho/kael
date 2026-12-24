@@ -76,7 +76,7 @@ fn reference_covers_provider_credentials_and_jev_aliases() {
     for key in AUTH_ENV_VARS.into_iter().chain([API_KEY_ENV, "DEEPSEEK_API_KEY"]) {
         assert!(documented.contains(key), "missing {key}");
     }
-    let transport = include_str!("../crates/judgment/src/infrastructure/typesafe_http.rs");
+    let transport = include_str!("../crates/quas/judgment/src/infrastructure/typesafe_http.rs");
     let declaration = transport.split("const KEY_NAMES:").nth(1).unwrap();
     let aliases = declaration.split_once('=').unwrap().1.split(';').next().unwrap();
     let names: Vec<_> = aliases.split('"').skip(1).step_by(2).collect();
