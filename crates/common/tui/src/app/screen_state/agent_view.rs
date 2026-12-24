@@ -10,7 +10,7 @@ const HELD_KEY: Duration = Duration::from_millis(600);
 /// Enter does nothing to the switch for this long after the list opened: it may be the Enter that
 /// opened it, pressed twice.
 const SETTLES_IN: Duration = Duration::from_millis(500);
-/// How long the switch shows what the person set it to, while the session catches up.
+/// How long the switch waits for the session to do what the person set, and takes no other press.
 const SWITCH_SETTLES: Duration = Duration::from_secs(2);
 
 impl App {
@@ -80,7 +80,8 @@ impl App {
             KeyCode::PageUp | KeyCode::PageDown => self.agents_scroll(if k.code == KeyCode::PageUp { page as isize } else { -(page as isize) }),
             KeyCode::Char('/') => view.finding = true,
             KeyCode::Enter | KeyCode::Char(' ') if view.at == At::Switch => {
-                if view.opened.is_some_and(|at| now.saturating_duration_since(at) < SETTLES_IN) {
+                let recent = |at: Instant, within: Duration| now.saturating_duration_since(at) < within;
+                if view.opened.is_some_and(|at| recent(at, SETTLES_IN)) || view.switched.is_some_and(|(_, at)| recent(at, SWITCH_SETTLES)) {
                     return Some(Vec::new());
                 }
                 view.switched = Some((!on, now));
@@ -119,9 +120,16 @@ impl App {
         }
     }
 
-    /// Whether the switch was set here so shortly before `now` that the session may not say so yet.
-    pub fn switch_settles(&self, now: Instant) -> bool {
-        self.agent_view.as_ref().and_then(|v| v.switched).is_some_and(|(_, at)| now.saturating_duration_since(at) < SWITCH_SETTLES)
+    /// The session says at `now` whether workers are on. What the person has just set in the list
+    /// stands until the session has done it.
+    pub fn workers_are(&mut self, on: bool, now: Instant) {
+        if let Some(view) = self.agent_view.as_mut() {
+            if view.switched.is_some_and(|(set, at)| set != on && now.saturating_duration_since(at) < SWITCH_SETTLES) {
+                return;
+            }
+            view.switched = None;
+        }
+        self.orchestrate = on;
     }
 
     /// What the screen calls worker `id`: its short id, or the whole one where another worker the

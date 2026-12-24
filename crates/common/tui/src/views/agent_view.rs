@@ -205,7 +205,7 @@ pub struct State {
     pub open: Vec<String>,
     /// When the list opened: the Enter that opened it may come twice, and the switch is under it.
     pub opened: Option<Instant>,
-    /// What the switch was last set to here, and when: the session says so only a moment later.
+    /// What the switch was set to here, and when, until the session has done it.
     pub switched: Option<(bool, Instant)>,
 }
 

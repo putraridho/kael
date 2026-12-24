@@ -555,7 +555,7 @@ fn a_provider_turned_off_stays_off_in_the_next_session_until_turned_on(w: &World
 fn workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session(w: &World) -> R {
     let mut p = start(w, &[], "flags-1")?;
     p.send("/agents\r")?;
-    p.expect("\u{25cf} on", 10, "workers are on by default")?;
+    p.expect("stops splitting tasks", 10, "workers are on by default")?;
     if banner_routing(&p) != "routing on" {
         fail!("routing starts on:\n{}", p.tail());
     }
@@ -577,7 +577,7 @@ fn workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session(w
         fail!("/provider off should carry over:\n{}", q.tail());
     }
     q.send("/agents\r")?;
-    q.expect("\u{25cb} off", 10, "/agents off should carry over")?;
+    q.expect("splits big tasks again", 10, "/agents off should carry over")?;
     q.send("/model\r")?;
     q.expect("now codex", 10, "/model codex should carry over")?;
     q.send("\x1b")?;
@@ -604,7 +604,7 @@ fn workers_start_on_and_the_switch_and_provider_carry_over_to_the_next_session(w
         fail!("/provider auto should carry over:\n{}", r.tail());
     }
     r.send("/agents\r")?;
-    r.expect("\u{25cf} on", 10, "turning them on should carry over")?;
+    r.expect("stops splitting tasks", 10, "turning them on should carry over")?;
     r.send("\x1b")?;
     r.send("/verify\r")?;
     r.expect("verify: off", 10, "/verify off should carry over")?;

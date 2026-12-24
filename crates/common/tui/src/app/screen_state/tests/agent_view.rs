@@ -101,6 +101,7 @@ fn the_switch_is_above_the_workers_and_enter_or_space_turns_it() {
     assert_eq!(at(&a), &At::Switch);
     assert_eq!(submitted(&press(&mut a, KeyCode::Enter)), Some("/agents off"));
     assert!(!a.orchestrate, "it shows at once");
+    a.workers_are(false, Instant::now());
     assert_eq!(submitted(&press(&mut a, KeyCode::Char(' '))), Some("/agents on"));
     assert!(a.agent_view.is_some(), "and the list stays");
     press(&mut a, KeyCode::Down);
@@ -197,7 +198,13 @@ fn a_second_enter_after_the_one_that_opened_the_list_turns_nothing() {
     assert_eq!(at(&a), &At::Switch);
     assert!(press_after(&mut a, KeyCode::Enter, Duration::from_millis(150)).is_empty());
     assert_eq!(submitted(&press(&mut a, KeyCode::Enter)), Some("/agents on"));
-    assert!(a.switch_settles(Instant::now()) && a.orchestrate, "the session may still say off for a moment");
+    a.workers_are(false, Instant::now());
+    assert!(a.orchestrate, "the session may still say off for a moment");
+    assert!(press(&mut a, KeyCode::Enter).is_empty(), "one change at a time");
+    a.workers_are(true, Instant::now());
+    assert_eq!(submitted(&press(&mut a, KeyCode::Enter)), Some("/agents off"));
+    a.workers_are(true, Instant::now() + Duration::from_secs(3));
+    assert!(a.orchestrate, "a session that did not do it is believed in the end");
 }
 
 #[test]

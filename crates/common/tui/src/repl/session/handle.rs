@@ -47,7 +47,7 @@ impl Repl {
             }
             Command::SetOrchestrate(on) => {
                 self.engine.set_orchestrate(on);
-                self.remember_flag(crate::app::preferences::Flag::Orchestrate, on, "orchestrate");
+                self.remember_flag(crate::app::preferences::Flag::Orchestrate, on, "the workers switch");
                 let then = if on { "big tasks are split across them; /agents off turns that off" } else { "every message goes to one model, unless it asks for workers; /agents on turns them on" };
                 self.console.out(&format!("  workers: {}   {}", on_off(on), style.dim(&format!("({then})"))));
             }
