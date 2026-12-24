@@ -163,11 +163,10 @@ fn join_like(text: &str, lines: &[String]) -> String {
 }
 
 /// `text` with `name` set to `value`. The first line that sets `name` is replaced in place
-/// (keeping an `export ` in front), else the first commented-out `# name=` line, else a line is
-/// added at the end. Any later line that sets `name` again is dropped, so the file holds one
+/// (keeping an `export ` in front), else the first commented-out `# name=` line with nothing after
+/// it (one with a value may be a key the person put aside), else a line is added at the end. Any later line that sets `name` again is dropped, so the file holds one
 /// value for it. Every other line, comments included, is kept as it was.
 pub fn set_line(text: &str, name: &str, value: &str) -> String {
-    // One with a value may be a key the person put aside: that stays.
     let commented = |line: &str| {
         let line = line.trim_start().strip_prefix('#').filter(|line| setting_name(line) == Some(name));
         line.and_then(|line| line.split_once('=')).is_some_and(|(_, value)| value.trim().is_empty())

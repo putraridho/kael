@@ -169,6 +169,10 @@ impl Workspace {
     fn go_to_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.stop_finding(cx);
         self.prefs.goal.set(None);
+        if self.settings_page != page {
+            // It was about something on the page that is left.
+            self.prefs.said.clone_from(&self.notice);
+        }
         self.settings_page = page;
         cx.notify();
     }
@@ -329,7 +333,7 @@ impl Workspace {
         nav
     }
 
-    /// What went wrong or is to be known since Settings opened: the chat, which says it too, is
+    /// What went wrong or is to be known since the page opened: the chat, which says it too, is
     /// behind them.
     fn said_since(&self) -> Option<&String> {
         self.notice.as_ref().filter(|now| self.prefs.said.as_ref() != Some(*now) && !self.look_unsaved)

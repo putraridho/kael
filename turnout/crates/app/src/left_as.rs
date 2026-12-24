@@ -61,7 +61,7 @@ impl LeftAs {
             details_width: number("details_width").unwrap_or(usual.details_width),
             settings_page: word("settings_page").and_then(Page::called).unwrap_or_default(),
             // A file from before there was a mark is of somebody who has seen none.
-            news: word("news").or(Some("").filter(|_| !all.is_empty())).map(str::to_owned),
+            news: word("news").or((!all.is_empty()).then_some("")).map(str::to_owned),
         }
     }
 

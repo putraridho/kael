@@ -92,13 +92,13 @@ macro_rules! settings {
 settings! {
     Ais: Models, "Your AIs", "providers models turn on off disable enable sign in login account api key token claude codex gemini antigravity grok deepseek nanogpt oathbreaker openai gpt chatgpt anthropic google password";
     Paid: Models, "Use paid AIs when your plans run out", "spending money cost costs cheap cheaper free billing budget failover fallback limit pay charge";
-    StartIn: NewChats, "Start in", "mode ask plan edit full auto yolo permission autonomous approve without asking stop don't ask default";
+    StartIn: NewChats, "Start in", "mode ask plan edit full auto yolo permission autonomous approve without asking don't ask default";
     Ai: NewChats, "AI", "model provider automatic routing default pick";
     Effort: NewChats, "Effort", "thinking think hard low medium high reasoning speed";
     Helpers: NewChats, "Helpers", "orchestrate subagents agents workers parallel split";
     Check: NewChats, "Check the work", "verify test tests build lint command after";
     Reasoning: NewChats, "Show its reasoning", "thinking thoughts notes chain";
-    Rules: Permissions, "Never asks about these", "always allowed allow rules commands approve remove revoke stop asking don't ask yolo trust";
+    Rules: Permissions, "Never asks about these", "always allowed allow rules commands approve remove revoke asking don't ask yolo trust";
     Folders: Permissions, "Other folders it may use", "directory directories add outside project access path";
     Limit: Permissions, "Limits", "team project no more than most mode";
     LocalOnly: Permissions, "Local-only mode", "privacy private offline internet online send data shared";

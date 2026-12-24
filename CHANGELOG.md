@@ -4,6 +4,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **A key you put aside stays in its file.** With an old key behind a `#` in `~/.kael.env`, adding a new one wrote over the old. Now the new key gets a line of its own.
 - **Kael finds more keys and passwords to mask.** A key inside a web address or a path, or right after a `_`, was shown, saved and sent as it was, and so were `DB_PASS=…`, `ADMIN_PWD=…`, a `passphrase` and a password in an address without a user, as in `redis://:…@host`. They are masked now.
 - **A chat open in two places follows the stricter mode.** Take it out of auto in Turnout or in another terminal, and Kael asks here too, within a second or two, also in the turn that is running, and says why. Its workers follow, and quitting the other program no longer puts them back in auto. A terminal that waits for you takes it up with your next message. While the chat is open here, a looser mode picked in another window doesn't count.
 - **Limits you change while a chat is open reach it.** Turning off paid models (`/failover`), or adding a line to `privacy.rules`, in another window or by hand used to count only for chats opened after that. Now it counts for whatever leaves next: your next message, one you add to a running turn, the next model that is tried, the next worker and the chat's name. `/failover` and `/privacy` no longer undo what was set elsewhere meanwhile. Settings in `config.env` still need a restart.

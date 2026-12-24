@@ -190,7 +190,7 @@ pub fn create_skill(places: &Places, name: &str, description: &str) -> Result<Pa
         "---\ndescription: {description}\nhint: [what to apply it to]\n---\nWrite what the agent should do when this skill is called.\n\n$ARGUMENTS is what was typed after the skill's name.\n"
     );
     std::fs::create_dir_all(path.parent().expect("a skill path has a folder")).map_err(|e| format!("{}: {e}", path.display()))?;
-    kael_shared::infrastructure::private_file::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -311,7 +311,8 @@ fn read_disabled(path: &Path) -> std::io::Result<std::collections::BTreeSet<Stri
 
 /// Turn a skill on or off for every project: an off skill is left out of
 /// [`Library::entries`] (it is in [`Library::disabled`]), so no session can call it. A list that
-/// can't be read is left as it is: written anew, every other skill in it would be on again.
+/// can't be read is left as it is: written anew, every other skill in it would be on again. The new
+/// list takes the old one's place whole, also where that is a link to a file kept elsewhere.
 pub fn set_skill_enabled(places: &Places, name: &str, on: bool) -> Result<(), String> {
     if !valid_name(name) {
         return Err(format!("`{name}` is not a skill name"));
@@ -324,8 +325,15 @@ pub fn set_skill_enabled(places: &Places, name: &str, on: bool) -> Result<(), St
         return Ok(());
     }
     let text: String = off.iter().map(|n| format!("{n}\n")).collect();
-    std::fs::create_dir_all(user).map_err(|e| format!("{}: {e}", user.display()))?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    let target = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let next = target.with_extension(format!("{}.new", std::process::id()));
+    std::fs::create_dir_all(user)
+        .and_then(|()| std::fs::write(&next, text))
+        .and_then(|()| std::fs::rename(&next, &target))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&next);
+            format!("{}: {e}", path.display())
+        })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -498,6 +506,21 @@ mod tests {
         let lib = Library::discover(&places, BUILTIN);
         let entry = lib.find("review").unwrap().clone();
         assert!(lib.disabled.is_empty());
+        let list = root.join("cfg").join(DISABLED_FILE);
+        std::fs::write(&list, b"review\nothers\n\xff").unwrap();
+        assert!(set_skill_enabled(&places, "review", true).is_err(), "a list that can't be read isn't written over");
+        assert_eq!(std::fs::read(&list).unwrap(), b"review\nothers\n\xff");
+        #[cfg(unix)]
+        {
+            let kept = root.join("kept");
+            std::fs::write(&kept, "others\n").unwrap();
+            std::fs::remove_file(&list).unwrap();
+            std::os::unix::fs::symlink(&kept, &list).unwrap();
+            set_skill_enabled(&places, "review", false).unwrap();
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), "others\nreview\n");
+            assert!(list.symlink_metadata().unwrap().is_symlink());
+        }
+        std::fs::remove_file(&list).unwrap();
 
         let removed = remove_skill(&places, &entry).unwrap();
         assert_eq!(removed, dir);
