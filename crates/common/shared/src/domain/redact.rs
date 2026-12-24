@@ -84,7 +84,7 @@ mod tests {
             (format!("{begin} is how one starts, and\n{begin}\n{row}"), format!("{MASK} (private key)")),
             (format!("{begin}\n1 | {row}\n2 | {}", &row[..30]), format!("{MASK} (private key)")),
             (format!("{begin}\n1 | {}\nand so on, see", "a".repeat(64)), format!("{MASK} (private key)\nand so on, see")),
-            (format!("Not {begin} and not that other {begin} but this"), format!("Not {MASK} (private key) and not that other {MASK} (private key) but this")),
+            (format!("Not {begin} and not that other {begin} but this one here"), format!("Not {MASK} (private key) and not that other {MASK} (private key) but this one here")),
             (format!("Not {begin} but the path crates/common/shared/src/domain/x"), format!("Not {MASK} (private key) but the path crates/common/shared/src/domain/x")),
             (format!("{begin}\\n{row}\\n{row}"), format!("{MASK} (private key)")),
         ] {
