@@ -46,7 +46,7 @@ impl Approvals {
     }
 
     fn given(&self, folder: &Path, key_in: impl Fn(&Path) -> Option<String>, now: &str) -> Approval {
-        let in_main = main_folder(folder);
+        let in_main = files::in_main_repository(folder);
         let given: Vec<&String> = [Some(folder), in_main.as_deref()].into_iter().flatten().filter_map(|f| self.servers.get(&key_in(f)?)).collect();
         if given.iter().any(|hash| *hash == now) {
             Approval::Approved
@@ -72,14 +72,6 @@ impl Approvals {
         let text: String = self.servers.iter().map(|(key, hash)| format!("{key}\t{hash}\n")).collect();
         private_file::write_atomic(&servers_file(user), &text).map_err(|e| format!("could not save the approval: {e}"))
     }
-}
-
-/// The folder of the main repository that `folder`, in one of its worktrees, is a copy of.
-fn main_folder(folder: &Path) -> Option<PathBuf> {
-    let root = files::upwards(folder).find(|d| d.join(".git").exists())?;
-    let main = files::known_main_repository(root)?;
-    let below = folder.strip_prefix(root).ok()?;
-    Some(if below.as_os_str().is_empty() { main } else { main.join(below) })
 }
 
 /// Say yes to `servers` as they are here.

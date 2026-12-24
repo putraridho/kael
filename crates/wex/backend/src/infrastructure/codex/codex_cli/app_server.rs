@@ -95,6 +95,9 @@ impl CodexBackend {
                 let Some(thread) = result["thread"]["id"].as_str() else {
                     return vec![Event::Failed { message: "codex app-server returned no thread id".into() }];
                 };
+                if req.session_id.is_some() && self.has_held_back_roots(&req, &result["sandbox"]) {
+                    return vec![Event::Failed { message: crate::KEEPS_OLD_FOLDERS.into() }];
+                }
                 state.thread_id = Some(thread.to_string());
                 state.outbound.push(request(TURN, "turn/start", json!({"threadId": thread, "input": turn_input(&req)})));
             }

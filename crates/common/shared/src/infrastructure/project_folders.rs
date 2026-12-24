@@ -44,6 +44,14 @@ pub fn known_main_repository(root: &Path) -> Option<PathBuf> {
     (real(Path::new(back.trim()).parent()?) == real(root)).then(|| main_repository(root)).flatten()
 }
 
+/// The folder in the main repository that `folder`, in one of its worktrees, is a copy of.
+pub fn in_main_repository(folder: &Path) -> Option<PathBuf> {
+    let root = upwards(folder).find(|d| d.join(".git").exists())?;
+    let main = known_main_repository(root)?;
+    let below = folder.strip_prefix(root).ok()?;
+    Some(if below.as_os_str().is_empty() { main } else { main.join(below) })
+}
+
 fn worktree_folder(root: &Path) -> Option<PathBuf> {
     let pointer = root.join(".git");
     if !pointer.is_file() {
