@@ -4,9 +4,10 @@ use kael_backend::infrastructure::mcp_server::McpServer;
 use crate::render::Style;
 
 /// Show the picker until the person picks a login or leaves. Health answers arriving on
-/// `updates` redraw it. Without a terminal, or with no servers: `None`.
+/// `updates` redraw it. `waiting`: the line about servers that wait for a yes. Without a terminal, or with no servers: `None`.
 pub fn run(
     servers: Vec<McpServer>,
+    waiting: Option<String>,
     updates: std::sync::mpsc::Receiver<kael_backend::infrastructure::mcp_health_check::Answer>,
     style: Style,
     rows: Option<usize>,
@@ -19,7 +20,7 @@ pub fn run(
         return None;
     }
     let keys = RawKeys::enter()?;
-    let mut picker = McpPicker::new(servers, page_for(rows));
+    let mut picker = McpPicker::new(servers, page_for(rows)).with_waiting(waiting);
     let mut block = Block::default();
     block.draw(&picker.render(width, style));
     let mut listening = true;

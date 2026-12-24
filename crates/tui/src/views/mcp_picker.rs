@@ -77,6 +77,8 @@ pub struct McpPicker {
     list: FilteredCursor,
     page: usize,
     screen: Screen,
+    /// The line about the project's servers that wait for a yes.
+    waiting: Option<String>,
 }
 
 impl McpPicker {
@@ -87,7 +89,12 @@ impl McpPicker {
             list: FilteredCursor::default(),
             page: page.max(1),
             screen: Screen::List,
+            waiting: None,
         }
+    }
+
+    pub fn with_waiting(self, waiting: Option<String>) -> Self {
+        Self { waiting, ..self }
     }
 
     /// Indexes into the servers of those that match what was typed, in list order.

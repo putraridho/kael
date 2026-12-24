@@ -61,7 +61,7 @@ fn arg_choices(command: &str, ctx: &CompleteCtx) -> Vec<String> {
         "/mode" => vec!["ask", "edit", "plan", "auto"],
         "/effort" => vec!["default", "auto", "low", "medium", "high"],
         "/providers" => ["refresh", "probe"].into_iter().chain(kael_shared::ALL_PROVIDERS.iter().map(|p| p.as_str())).collect(),
-        "/mcp" => vec!["list", "login", "add", "remove", "reload"],
+        "/mcp" => vec!["list", "login", "add", "remove", "approve", "reload"],
         "/terminal-setup" => vec!["install"],
         "/permissions" => vec!["allow", "remove", "dir", "list"],
         "/model" => ["auto"]
@@ -184,7 +184,7 @@ mod tests {
         let mut every: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
         every.sort_unstable();
         assert_eq!(replacements("/"), every);
-        assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "remove", "reload"]);
+        assert_eq!(replacements("/mcp "), vec!["list", "login", "add", "remove", "approve", "reload"]);
         assert_eq!(replacements("/mcp remove p"), ["posthog"]);
         assert_eq!(replacements("/terminal-setup "), vec!["install"]);
         assert_eq!(replacements("/mo"), vec!["/mode", "/model"]);

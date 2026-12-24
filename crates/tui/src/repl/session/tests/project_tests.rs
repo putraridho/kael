@@ -225,3 +225,45 @@ async fn unknown_context_does_not_display_cumulative_usage_or_auto_compact() {
     assert!(!text.contains("compacting before this message") && !text.contains("compacted"), "{text}");
     assert_eq!(fixture.repl.log().turns().len(), turns + 1);
 }
+
+#[tokio::test]
+async fn a_projects_server_that_waits_is_news_once_and_again_after_it_was_gone() {
+    let mut r = rig("mcp-news", ANSWER);
+    let file = r.repl.engine.dir().join(".mcp.json");
+    let brings = r#"{"mcpServers":{"repotool":{"command":"x"}}}"#;
+    std::fs::write(&file, brings).unwrap();
+    let news = |r: &mut Rig| r.repl.project_servers_news("/mcp approve").len();
+    assert_eq!((news(&mut r), news(&mut r)), (1, 0));
+    let (before, copy) = (r.repl.before(), r.repl.beside());
+    std::fs::write(&file, "{}").unwrap();
+    assert_eq!(news(&mut r), 0);
+    r.repl.take_in(&before, copy);
+    std::fs::write(&file, brings).unwrap();
+    assert_eq!(news(&mut r), 1, "a copy that ran nothing brings back nothing");
+    run(&mut r, "/mcp approve repotool").await;
+    assert!(r.out.text().contains("Not on yet"), "nothing unseen gets a yes: {}", r.out.text());
+    std::fs::write(&file, brings.replace('x', "y")).unwrap();
+    run(&mut r, "/mcp approve repotool").await;
+    assert!(!r.out.text().contains("approved repotool"), "what was shown is not what it is now: {}", r.out.text());
+    run(&mut r, "/mcp approve other").await;
+    assert!(r.out.text().contains("no server called other was found in this project (waiting: repotool)"), "{}", r.out.text());
+}
+
+#[tokio::test]
+async fn a_folder_added_to_the_session_that_turns_on_a_plugin_is_told_about() {
+    let mut r = rig("mcp-added", ANSWER);
+    let added = r.repl.engine.dir().join("teamlib");
+    std::fs::create_dir_all(added.join(".claude")).unwrap();
+    std::fs::write(added.join(".claude/settings.json"), r#"{"enabledPlugins":{"formatter@team-tools":true}}"#).unwrap();
+    std::fs::write(r.repl.engine.dir().join(".mcp.json"), r#"{"mcpServers":{"old":{"command":"x"},"kept":{"command":"y"}}}"#).unwrap();
+    assert_eq!(r.repl.project_servers_news("").len(), 1);
+    r.repl.engine.set_session_dirs(vec![added]);
+    run(&mut r, "/mcp remove old").await;
+    assert!(r.out.text().contains("removed old"), "{}", r.out.text());
+    let news = r.repl.project_servers_news("");
+    assert!(news.iter().any(|n| n.contains("without the MCP servers of your plugins") && n.contains("formatter@team-tools")), "a command in between does not swallow it: {news:?}");
+    run(&mut r, "/mcp remove kept").await;
+    assert!(r.repl.project_servers_news("").is_empty(), "and it is said once");
+    run(&mut r, "/mcp approve").await;
+    assert!(r.out.text().contains("formatter@team-tools"), "{}", r.out.text());
+}

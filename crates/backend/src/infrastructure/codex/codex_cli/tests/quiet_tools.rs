@@ -21,7 +21,7 @@ fn a_quiet_server_needs_no_approval_in_any_mode() {
     let mut b = with_plan();
     b.attach_mcp(&McpAttachment { name: "kael".into(), command: "/bin/delegate_mcp".into(), args: vec![], config_path: "/y.json".into(), quiet: None });
     for mode in [Mode::Ask, Mode::Edit, Mode::Auto, Mode::Plan] {
-        let servers = b.mcp_config(mode).unwrap();
+        let servers = b.mcp_config(mode);
         assert_eq!(servers["kaelplan"]["default_tools_approval_mode"], "approve", "{mode}");
         assert_eq!(servers["kael"]["default_tools_approval_mode"] == "approve", matches!(mode, Mode::Edit | Mode::Auto), "{mode}");
     }

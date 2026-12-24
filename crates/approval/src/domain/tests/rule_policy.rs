@@ -110,25 +110,24 @@ fn web_and_mcp_rules() {
 #[test]
 fn git_failures_do_not_trust_the_local_settings() {
     use LocalSettingsOrigin::*;
-    let trusted = |code, stderr: &str, written| local_settings_trusted(local_settings_origin(code, stderr), || written);
-    assert_eq!(local_settings_origin(Some(0), ""), Tracked);
-    assert_eq!(local_settings_origin(Some(1), "error: pathspec did not match"), Untracked);
-    assert_eq!(local_settings_origin(Some(128), "fatal: not a git repository (or any of the parent directories): .git"), NoRepository);
+    let trusted = |code, stderr: &str, written| local_settings_trusted(local_settings_origin(code, false, stderr), || written);
+    assert_eq!((local_settings_origin(Some(0), true, ""), local_settings_origin(Some(0), false, "")), (Tracked, Untracked));
+    assert_eq!(local_settings_origin(Some(128), false, "fatal: not a git repository (or any of the parent directories): .git"), NoRepository);
     for suspicious in ["fatal: detected dubious ownership in repository at '/x'", "fatal: index file corrupt", "fatal: unsafe repository ('/x' is owned by someone else)", ""] {
         assert!(!trusted(Some(128), suspicious, true), "{suspicious}");
     }
     assert!(!trusted(None, "", true), "git killed by a signal says nothing: not the person's own");
     assert!(trusted(Some(128), "fatal: Unable to create '/x/.git/index.lock': File exists.", false));
     assert!(trusted(Some(128), "fatal: cannot change to '/gone': No such file or directory", false));
-    assert!(trusted(Some(1), "", false));
-    assert!(!trusted(Some(0), "", true), "committed: never, even with the same bytes");
+    assert!(trusted(Some(0), "", false));
+    assert!(!local_settings_trusted(local_settings_origin(Some(0), true, ""), || true), "committed: never, even with the same bytes");
 }
 
 #[test]
 fn outside_a_repository_only_a_file_jev_wrote_is_trusted() {
     let not_git = "fatal: not a git repository (or any of the parent directories): .git";
-    assert!(!local_settings_trusted(local_settings_origin(Some(128), not_git), || false), "a shipped file in a zip or tarball");
-    assert!(local_settings_trusted(local_settings_origin(Some(128), not_git), || true));
+    assert!(!local_settings_trusted(local_settings_origin(Some(128), false, not_git), || false), "a shipped file in a zip or tarball");
+    assert!(local_settings_trusted(local_settings_origin(Some(128), false, not_git), || true));
     assert!(!local_settings_trusted(LocalSettingsOrigin::Tracked, || panic!("not asked for a committed file")));
 }
 

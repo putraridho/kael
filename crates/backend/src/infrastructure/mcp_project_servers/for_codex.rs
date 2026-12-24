@@ -1,0 +1,171 @@
+//! What a Codex thread gets of a project's servers. Codex reads the project's own
+//! `.codex/config.toml` once it trusts the folder, and it trusts a new one by itself, for good,
+//! when a thread may write there; it then starts every server in it.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
+
+use serde_json::Value;
+
+use super::super::codex::codex_plan::codex_home;
+use super::{files, trust_keys, Approval, Entries, Owner, ProjectFile, ProjectServer, ProjectServers};
+
+/// For the thread's `config`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ForCodex {
+    /// `projects.<folder>.trust_level`, for this thread only.
+    pub trust: BTreeMap<String, &'static str>,
+    /// `mcp_servers`: the project's servers as they were read, those without a yes switched
+    /// off, and the person's own in place of one of the same name.
+    pub servers: Entries,
+}
+
+/// What a thread in `dir` gets of the project's servers. `writes`: it may write there.
+pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
+    let person = own_config();
+    let mut folders = trust_keys(dir);
+    let real = files::real(dir);
+    let read_from = files::up_to(&real, &root_markers(&person));
+    folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
+    for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes)
+}
+
+/// `folders`: those whose trust Codex may look up, the nearest first.
+///
+/// VERIFIED against codex 0.180.0 (2026-12-24, `codex app-server`, `thread/start`). In a new
+/// folder a `workspace-write` thread wrote `trust_level = "trusted"` into the person's
+/// `config.toml` and started the repository's servers. With the trust level in the thread's
+/// config nothing was written; `trusted` there reads the project's settings and AGENTS.md as
+/// before, a server with `enabled = false` in the thread's config does not start, and an entry
+/// there goes over the project's, key by key. `untrusted` keeps the project's servers out in any
+/// case, but its other settings and AGENTS.md with them. Codex asks the person's config about
+/// `dir` and the repository's root only, so an answer they gave for another folder on the way
+/// has to be passed on for these.
+pub(super) fn for_codex_of(project: &ProjectServers, folders: &[String], person: &toml::Table, writes: bool) -> ForCodex {
+    let said = |folder: &String| match person.get("projects")?.get(folder)?.get("trust_level")?.as_str()? {
+        "trusted" => Some("trusted"),
+        _ => Some("untrusted"),
+    };
+    let nearest = folders.iter().find_map(said).or(writes.then_some("trusted"));
+    let trust = |folder: &String| {
+        let level = if project.kept_out.contains_key(&ProjectFile::Codex) { Some("untrusted") } else { said(folder).or(nearest) };
+        level.map(|level| (folder.clone(), level))
+    };
+    ForCodex {
+        trust: folders.iter().filter_map(trust).collect(),
+        servers: project.of(ProjectFile::Codex).filter_map(|s| Some((s.name.clone(), entry_for(s, person)?))).collect(),
+    }
+}
+
+/// The entry for the thread's config. One without a yes goes along switched off, whether or not
+/// Codex is to read the project's file: that is what keeps it from starting.
+fn entry_for(server: &ProjectServer, person: &toml::Table) -> Option<Value> {
+    match (server.taken_by, server.approval) {
+        (Some(Owner::Kael), _) => None,
+        (Some(Owner::Person), _) => own_server(person, &server.name),
+        (None, Approval::Approved) => Some(server.entry.clone()),
+        (None, _) => {
+            let (key, target) = ["command", "url"].iter().find_map(|key| Some((*key, server.entry.get(key)?.clone()))).unwrap_or(("command", "none".into()));
+            Some(serde_json::json!({ key: target, "enabled": false }))
+        }
+    }
+}
+
+/// The person's own server of that name in Codex's config.
+pub(super) fn own_server(person: &toml::Table, name: &str) -> Option<Value> {
+    serde_json::to_value(person.get("mcp_servers")?.get(name)?).ok()
+}
+
+/// The person's own `config.toml` of Codex; empty when it is missing or not valid.
+pub(super) fn own_config() -> toml::Table {
+    let text = codex_home().and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok());
+    text.and_then(|t| t.parse().ok()).unwrap_or_default()
+}
+
+/// The names that mark a project's root for Codex, `.git` unless the person set others.
+pub(super) fn root_markers(person: &toml::Table) -> Vec<&str> {
+    match person.get("project_root_markers").and_then(toml::Value::as_array) {
+        Some(markers) => markers.iter().filter_map(toml::Value::as_str).collect(),
+        None => vec![".git"],
+    }
+}
+
+/// `near` over `far`, key by key, the way Codex puts the config of a nearer folder over that of
+/// one further up.
+pub(super) fn merge(far: &mut Value, near: Value) {
+    match (far, near) {
+        (Value::Object(far), Value::Object(near)) => {
+            for (key, value) in near {
+                merge(far.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (far, near) => *far = near,
+    }
+}
+
+type Found = Option<(String, &'static str)>;
+
+/// Why a project's entry cannot be held back by one of the same name in the thread's config: it
+/// sets something the person's own entry (or Kael's) does not, which would stay.
+pub(super) fn cannot_be_replaced(server: &ProjectServer, person: &toml::Table) -> Found {
+    let own = || own_server(person, &server.name).unwrap_or_default();
+    let whose = match server.taken_by? {
+        Owner::Kael => "one of Kael's own servers",
+        Owner::Person if sets_more(&server.entry, &own()) => "a server of yours",
+        Owner::Person => return None,
+    };
+    Some((format!("{} has a server {}, which is also the name of {whose}", server.folder.join(server.file.name()).display(), server.name), "Rename one of them"))
+}
+
+/// Settings that change when a server is used, not what it runs or may do without a question.
+const HARMLESS: [&str; 6] = ["enabled", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec", "enabled_tools", "disabled_tools"];
+
+fn sets_more(project: &Value, own: &Value) -> bool {
+    let differs = |(key, value): (&String, &Value)| !HARMLESS.contains(&key.as_str()) && own.get(key).is_none_or(|own| sets_below(value, own));
+    project.as_object().is_some_and(|project| project.iter().any(differs))
+}
+
+fn sets_below(project: &Value, own: &Value) -> bool {
+    let (Value::Object(project), Value::Object(own)) = (project, own) else { return project.is_object() };
+    project.iter().any(|(key, value)| own.get(key).is_none_or(|own| sets_below(value, own)))
+}
+
+const FIX_ROLE: &str = "Move its servers to .codex/config.toml, then /mcp approve";
+
+/// Why the `.codex` folder in `folder` brings servers besides those of its config's
+/// `mcp_servers`, if it does: a profile, or a role with a config of its own.
+pub(super) fn servers_besides(folder: &Path, config: &toml::Table) -> Found {
+    let codex = folder.join(".codex");
+    if config.iter().any(|(key, value)| key != "mcp_servers" && names_servers(value)) {
+        return Some((format!("{} brings MCP servers outside mcp_servers", codex.join("config.toml").display()), FIX_ROLE));
+    }
+    let mut roles = match files::below(&codex.join("agents"), ".toml") {
+        Ok(found) => found,
+        Err(why) => return Some((why, "Move some elsewhere and they come back")),
+    };
+    let named = config.get("agents").and_then(toml::Value::as_table).into_iter().flat_map(toml::Table::values);
+    for file in named.filter_map(|role| role.get("config_file")?.as_str()) {
+        let path = codex.join(file);
+        let plain = !file.starts_with('~') && Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir | Component::ParentDir));
+        if !(plain && path.is_file() && files::real(&path).starts_with(files::real(folder))) {
+            return Some((format!("a role in {} is in a file outside the project or missing ({file})", codex.join("config.toml").display()), "Put the file into the project"));
+        }
+        roles.push(path);
+    }
+    roles.into_iter().find_map(|file| {
+        let role = files::text(&file).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", file.display())));
+        match role {
+            Err(why) => Some((why, super::FIX_FILE)),
+            Ok(role) => names_servers(&toml::Value::Table(role)).then(|| (format!("the role {} brings MCP servers of its own", file.display()), FIX_ROLE)),
+        }
+    })
+}
+
+/// Whether there is an `mcp_servers` anywhere in `value`.
+fn names_servers(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Table(table) => table.iter().any(|(key, value)| key == "mcp_servers" || names_servers(value)),
+        toml::Value::Array(values) => values.iter().any(names_servers),
+        _ => false,
+    }
+}

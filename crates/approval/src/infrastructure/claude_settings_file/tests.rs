@@ -273,3 +273,155 @@ fn a_non_git_folder_does_not_trust_a_shipped_local_settings_file() {
     add_allow_rule(&project, "Bash(ls:*)").unwrap();
     assert!(local_settings_trusted(&SystemHost, &project));
 }
+
+/// A repository of its own for one test, and git in it.
+fn repository(name: &str) -> (PathBuf, impl Fn(&[&str])) {
+    let project = tmp(name).canonicalize().unwrap();
+    let at = project.clone();
+    run_git(&project, &["init", "-q"]);
+    (project, move |args: &[&str]| run_git(&at, args))
+}
+
+fn run_git(folder: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git").arg("-C").arg(folder).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn write_local_settings(folder: &Path) {
+    std::fs::create_dir_all(folder.join(".claude")).unwrap();
+    std::fs::write(local_settings_path(folder), "{}").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn local_settings_a_repository_brings_through_a_link_are_not_the_persons() {
+    let (project, git) = repository("local-trust-link");
+    write_local_settings(&project);
+    assert!(local_settings_trusted(&SystemHost, &project), "in a repository, a file that is not committed is the person's own");
+    std::fs::rename(project.join(".claude"), project.join("config")).unwrap();
+    std::os::unix::fs::symlink("config", project.join(".claude")).unwrap();
+    git(&["add", "-A"]);
+    assert!(!local_settings_trusted(&SystemHost, &project));
+}
+
+#[test]
+fn local_settings_committed_at_the_root_do_not_count_in_a_folder_below_or_a_worktree() {
+    let (project, git) = repository("local-trust-root");
+    let sub = project.join("sub/deep");
+    std::fs::create_dir_all(&sub).unwrap();
+    write_local_settings(&project);
+    write_local_settings(&sub);
+    assert!(local_settings_trusted(&SystemHost, &sub), "neither is committed");
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let tree = project.with_extension("tree");
+    let _ = std::fs::remove_dir_all(&tree);
+    git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+    assert!(local_settings_trusted(&SystemHost, &tree));
+    git(&["add", "-f", ".claude/settings.local.json"]);
+    for folder in [&project, &sub, &tree] {
+        assert!(!local_settings_trusted(&SystemHost, folder), "Claude Code reads the root's too: {}", folder.display());
+    }
+    std::fs::remove_dir_all(&tree).unwrap();
+}
+
+#[test]
+fn committed_files_that_pass_for_a_repository_do_not_hide_local_settings() {
+    let (project, git) = repository("local-trust-bare");
+    let inner = project.join("inner");
+    write_local_settings(&inner);
+    for folder in ["objects/keep", "refs/keep"] {
+        std::fs::create_dir_all(inner.join(folder)).unwrap();
+        std::fs::write(inner.join(folder).join("x"), "").unwrap();
+    }
+    std::fs::write(inner.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(inner.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n").unwrap();
+    git(&["add", "-A"]);
+    assert!(!local_settings_trusted(&SystemHost, &inner));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_committed_link_to_the_persons_own_settings_leaves_them_theirs() {
+    let (project, git) = repository("local-trust-shared");
+    let web = project.join("packages/web");
+    std::fs::create_dir_all(&web).unwrap();
+    write_local_settings(&project);
+    std::fs::write(project.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::write(project.join(".gitignore"), "settings.local.json\n").unwrap();
+    std::os::unix::fs::symlink("../../.claude", web.join(".claude")).unwrap();
+    git(&["add", "-A"]);
+    assert!(local_settings_trusted(&SystemHost, &project) && local_settings_trusted(&SystemHost, &web), "a package that shares the team's settings");
+    for patterns in [".claude/*\n!.claude/settings.json\n", "/.claude/*\n", ".claude/**\n"] {
+        std::fs::write(project.join(".gitignore"), patterns).unwrap();
+        assert!(local_settings_trusted(&SystemHost, &web), "ignoring what is in the folder is not ignoring the folder: {patterns}");
+    }
+    git(&["add", "-f", ".claude/settings.local.json"]);
+    assert!(!local_settings_trusted(&SystemHost, &project) && !local_settings_trusted(&SystemHost, &web));
+}
+
+#[test]
+fn a_submodule_brings_only_what_it_has_committed() {
+    let (project, git) = repository("local-trust-submodule");
+    write_local_settings(&project);
+    let inner = |args: &[&str]| run_git(&project.join(".claude"), args);
+    inner(&["init", "-q"]);
+    inner(&["add", "-f", "settings.local.json"]);
+    inner(&["commit", "-q", "-m", "x"]);
+    assert!(local_settings_trusted(&SystemHost, &project), "the person keeps their .claude in a repository of its own");
+    git(&["add", ".claude"]);
+    assert!(!local_settings_trusted(&SystemHost, &project));
+    inner(&["rm", "-q", "--cached", "settings.local.json"]);
+    assert!(local_settings_trusted(&SystemHost, &project), "the file in it is not committed there");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_committed_link_to_what_installing_packages_brings_is_not_the_persons() {
+    for (name, link, target) in [("local-trust-package-file", ".claude/settings.local.json", "../node_modules/x/s.json"), ("local-trust-package-folder", ".claude", "node_modules/x"), ("local-trust-other-folder", ".claude", "made")] {
+        let (project, git) = repository(name);
+        std::fs::create_dir_all(project.join(link).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, project.join(link)).unwrap();
+        git(&["add", "-Af"]);
+        for file in ["node_modules/x/s.json", "node_modules/x/settings.local.json", "made/settings.local.json"] {
+            std::fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+            std::fs::write(project.join(file), "{}").unwrap();
+        }
+        assert!(!local_settings_trusted(&SystemHost, &project), "{name}");
+    }
+    let (project, git) = repository("local-trust-package-in-submodule");
+    let sub = project.join("sub");
+    for folder in ["sub/node_modules/x", "sub/made"] {
+        std::fs::create_dir_all(project.join(folder)).unwrap();
+        std::fs::write(project.join(folder).join("settings.local.json"), "{}").unwrap();
+    }
+    std::fs::write(sub.join("a"), "").unwrap();
+    for args in [&["init", "-q"][..], &["add", "a"], &["commit", "-q", "-m", "x"]] {
+        run_git(&sub, args);
+    }
+    for target in ["sub/node_modules/x", "sub/made"] {
+        let _ = std::fs::remove_file(project.join(".claude"));
+        std::os::unix::fs::symlink(target, project.join(".claude")).unwrap();
+        git(&["add", "-A"]);
+        assert!(!local_settings_trusted(&SystemHost, &project), "{target}");
+    }
+    let (project, git) = repository("local-trust-agents-folder");
+    std::os::unix::fs::symlink(".agents", project.join(".claude")).unwrap();
+    std::fs::create_dir_all(project.join(".agents")).unwrap();
+    std::fs::write(project.join(".agents/settings.json"), "{}").unwrap();
+    git(&["add", "-A"]);
+    write_local_settings(&project);
+    assert!(local_settings_trusted(&SystemHost, &project), "a linked folder of the project itself, with the person's own file in it");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_committed_file_is_found_by_its_place_on_disk() {
+    let (project, git) = repository("local-trust-place");
+    write_local_settings(&project.join("pkg"));
+    git(&["add", "-Af"]);
+    std::os::unix::fs::symlink("pkg", project.join("Pkg")).unwrap();
+    use crate::domain::rule_policy::LocalSettingsOrigin::{Tracked, Untracked};
+    let origin = |path: &str| committed(&SystemHost, &project.join(path), "*etting*.local.j*on");
+    assert_eq!(origin("Pkg/.claude/settings.local.json"), Tracked, "another spelling of the folder, as on a disk that ignores case");
+    assert_eq!(origin("Pkg/.claude/settings.json"), Untracked);
+}

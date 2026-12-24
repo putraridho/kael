@@ -107,6 +107,7 @@ pub(super) fn startup(repl: &mut Repl, args: &Args, term: &Term, console: &Conso
     if repl.engine.hooks().settings_changed {
         console.out(&crate::render::notice(crate::render::Notice::NeedsYou, "this project's .claude/settings.json changed since you trusted it, so Claude Code is not loading it: /hooks to review, /hooks trust to accept", style));
     }
+    repl.tell_project_servers();
     if args.resume {
         match repl.engine.resume() {
             Ok(info) => {
