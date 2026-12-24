@@ -133,7 +133,10 @@ pub struct WorkerAsks {
     pub since: Instant,
     /// In the opened worker: how many of its rows are scrolled away above.
     pub from: usize,
-    /// Its last row has been on the screen, and with it every row before.
+    /// The rows from the first one that have been on the screen without a gap, at this `width`.
+    pub seen: usize,
+    pub width: usize,
+    /// All of it has been on the screen.
     pub read: bool,
 }
 
@@ -142,8 +145,11 @@ pub struct WorkerAsks {
 pub struct QuestionRoom {
     /// It does not fit whole.
     pub cut: bool,
-    /// Rows of it that are still below, and how many show at once.
-    pub below: usize,
+    /// How many rows it has when it is wrapped to `width`.
+    pub all: usize,
+    pub width: usize,
+    /// The first row that shows, and how many show at once.
+    pub from: usize,
     pub page: usize,
 }
 

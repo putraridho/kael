@@ -156,25 +156,32 @@ impl App {
         };
         let same = matches!((&shown, &self.asking_worker), (Some((id, q)), Some(was)) if **id == was.worker && **q == was.question);
         if !same {
-            self.asking_worker = shown.map(|(id, q)| WorkerAsks { worker: id.clone(), question: q.clone(), since: now, from: 0, read: false });
+            self.asking_worker = shown.map(|(id, q)| WorkerAsks { worker: id.clone(), question: q.clone(), since: now, from: 0, seen: 0, width: 0, read: false });
         }
     }
 
-    /// The last frame showed a worker's question in `room`.
+    /// The last frame showed a worker's question in `room`. It is read once every row was on the
+    /// screen; at another width the rows are others, so reading starts again.
     pub fn question_drawn(&mut self, room: QuestionRoom) {
         self.question_room = room;
-        if let Some(asks) = self.asking_worker.as_mut() {
-            asks.read |= room.cut && room.below == 0;
+        let Some(asks) = self.asking_worker.as_mut().filter(|_| room.cut && self.worker_view.is_some()) else { return };
+        if asks.width != room.width {
+            (asks.width, asks.seen) = (room.width, 0);
         }
+        asks.from = room.from;
+        if room.from <= asks.seen {
+            asks.seen = asks.seen.max(room.from + room.page);
+        }
+        asks.read |= asks.seen >= room.all;
     }
 
-    /// Scroll a question that does not fit the opened worker by `by` rows (down is positive).
-    /// False when there is none, so the steps scroll.
+    /// Scroll a question that does not fit the opened worker by `by` rows (down is positive), never
+    /// past what the next frame can show without a gap. False when there is none, so the steps
+    /// scroll.
     pub(super) fn scroll_question(&mut self, by: isize) -> bool {
         let room = self.question_room;
         let Some(asks) = self.asking_worker.as_mut().filter(|_| room.cut && self.worker_view.is_some()) else { return false };
-        asks.from = asks.from.saturating_add_signed(by.min(room.below as isize));
-        self.question_room.below = room.below.saturating_add_signed(-by);
+        asks.from = asks.from.saturating_add_signed(by).min(asks.seen).min(room.all.saturating_sub(room.page));
         true
     }
 

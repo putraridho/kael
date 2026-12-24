@@ -13,6 +13,8 @@ use crate::views::agent_workers::step_row;
 
 use super::layout::spread;
 
+/// What happens to a worker's question that nobody answers.
+const REFUSED: &str = "its rules would refuse it";
 /// Rows of a tool's output shown under its call.
 const RESULT_ROWS: usize = 6;
 /// The most rows one line of reasoning wraps to; the last row shown ends with `…`.
@@ -68,8 +70,8 @@ fn rows(app: &App, view: &WorkerView, open: bool, row: Option<&Row>, width: usiz
     let scrolled = view.scroll.min(body.len().saturating_sub(room));
     let end = body.len() - scrolled;
     let start = end.saturating_sub(room);
-    if body.is_empty() {
-        out.extend(crate::render::wrap_to_width(if chip.is_some_and(|c| c.running) { "No steps yet." } else { "Its steps are not kept any more." }, width.max(1)).iter().map(|l| lk.faint(l)));
+    if body.is_empty() && out.len() + card.len() < height {
+        out.extend(crate::render::wrap_to_width(if chip.is_some_and(|c| c.running) { "No steps yet." } else { "Its steps are not kept any more." }, width.max(1)).iter().take(height - out.len() - card.len()).map(|l| lk.faint(l)));
     }
     out.extend(body[start..end].iter().cloned());
     if !open && !card.is_empty() && out.len() + card.len() < height {
@@ -152,34 +154,33 @@ fn question_rows(app: &App, short: &str, view: &WorkerView, q: &PilotQuestion, o
     let lines = question_lines(q, width);
     let room = question_room(app, view, open, width, height);
     let asks = app.asking_worker.as_ref().filter(|a| a.worker == view.id);
-    let to = lines.len() - room.below;
-    let from = to.saturating_sub(room.page);
+    let (from, to) = (room.from, (room.from + room.page).min(lines.len()));
     let place = if room.cut && open { format!("rows {}-{to} of {}", from + 1, lines.len()) } else { String::new() };
     let mut out = vec![titled(&lk.decide(&format!("{short} asks to run")), &lk.faint(&place), Line::SECTION, width, lk)];
     out.extend(lines[from..to].iter().map(|l| format!("  {}", lk.ink(l))));
-    let refused = lk.faint("its rules would refuse it");
     let keys = if room.cut && !open {
         lk.faint("⏎ opens the worker, to read all of it before you answer")
     } else if !app.editor.is_empty() {
         lk.faint("empty the box to answer with y or n; its rules would refuse it")
     } else if room.cut && !asks.is_some_and(|a| a.read) {
-        format!("{} read on, then y allows   {} refuse   {refused}", lk.keycap("↓"), lk.keycap("n"))
+        format!("{} read on, then y allows   {} refuse", lk.keycap("↓"), lk.keycap("n"))
     } else {
-        format!("{} allow   {} refuse   {refused}", lk.keycap("y"), lk.keycap("n"))
+        format!("{} allow   {} refuse", lk.keycap("y"), lk.keycap("n"))
     };
-    out.push(truncate_to_width(&format!("  {keys}"), width));
+    let answers = (open || !room.cut) && app.editor.is_empty();
+    let why = if answers && display_width(&keys) + display_width(REFUSED) + 5 <= width { format!("   {}", lk.faint(REFUSED)) } else { String::new() };
+    out.push(truncate_to_width(&format!("  {keys}{why}"), width));
     out
 }
 
-/// How the question of `view` fits in `height` rows: the part from where the person scrolled to.
+/// How the question of `view` fits in `height` rows: the part from where the person scrolled to, or
+/// its start when the width changed before it was read.
 pub(super) fn question_room(app: &App, view: &WorkerView, open: bool, width: usize, height: usize) -> QuestionRoom {
     let Some(q) = &view.question else { return QuestionRoom::default() };
     let (all, page) = (question_lines(q, width).len(), height.saturating_sub(2).max(1));
-    if all <= page {
-        return QuestionRoom { cut: false, below: 0, page: all };
-    }
-    let from = app.asking_worker.as_ref().filter(|a| open && a.worker == view.id).map_or(0, |a| a.from).min(all - page);
-    QuestionRoom { cut: true, below: all - page - from, page }
+    let cut = all > page;
+    let asks = app.asking_worker.as_ref().filter(|a| cut && open && a.worker == view.id && (a.read || a.width == width));
+    QuestionRoom { cut, all, width, from: asks.map_or(0, |a| a.from).min(all.saturating_sub(page)), page }
 }
 
 /// A worker's steps as printed text (`/agents w1` outside the full screen), under the name

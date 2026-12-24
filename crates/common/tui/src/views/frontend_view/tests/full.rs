@@ -778,6 +778,44 @@ fn agents_shows_all_a_worker_asks_or_says_that_it_does_not_fit() {
 }
 
 #[test]
+fn a_long_question_is_read_row_by_row_also_when_the_terminal_changes() {
+    let mut a = agents_app();
+    let lines: Vec<String> = (0..60).map(|i| format!("step-{i:02} {}", "word ".repeat(14))).collect();
+    let question = a.agent_view.as_mut().unwrap().peek.as_mut().unwrap().question.take().map(|q| kael_orchestration::domain::worker_pilot::PilotQuestion { detail: lines.join(" ⏎ "), ..q });
+    a.open_worker("w7-1");
+    a.worker_view.as_mut().unwrap().question = question;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut frame = |a: &mut App, w: usize| {
+        a.note_question(Instant::now());
+        let (f, _) = render_full(a, w, 24, Instant::now(), OFF);
+        a.question_drawn(f.question);
+        let text = f.rows.join("\n");
+        seen.extend((0..60).filter(|i| text.contains(&format!("step-{i:02}"))));
+        (seen.len(), text.contains("[y] allow"))
+    };
+    let press = |a: &mut App, code| a.on_key(KeyEvent::new(code, KeyModifiers::NONE), Instant::now());
+    assert!(!frame(&mut a, 60).1);
+    for w in [60, 60, 100, 60, 105, 105] {
+        press(&mut a, KeyCode::PageDown);
+        press(&mut a, KeyCode::PageDown);
+        let (seen, allow) = frame(&mut a, w);
+        assert!(!allow && seen < 60, "{w}: {seen}");
+    }
+    let mut presses = 0;
+    let seen = loop {
+        press(&mut a, KeyCode::PageDown);
+        presses += 1;
+        let (seen, allow) = frame(&mut a, 105);
+        if allow {
+            break seen;
+        }
+        assert!(presses < 20, "its end is reached: {:?}", a.question_room);
+    };
+    assert_eq!(seen, 60, "y came only after every row");
+    assert!(frame(&mut a, 60).1, "what was read stays read");
+}
+
+#[test]
 fn agents_on_a_narrow_terminal_puts_the_details_under_the_list_and_a_low_one_leaves_them_out() {
     let mut a = agents_app();
     a.workers[0].asks = None;

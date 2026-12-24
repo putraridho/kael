@@ -142,20 +142,32 @@ fn y_answers_only_what_the_person_could_read_and_only_where_the_cursor_is() {
     assert!(y(&mut a, t).is_empty());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"), "it opens, to be read whole");
     a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 4, tool: "Bash".into(), detail: "rm -rf target".into() });
-    a.question_drawn(QuestionRoom { cut: true, below: 30, page: 20 });
+    let room = |from| QuestionRoom { cut: true, all: 50, width: 78, from, page: 20 };
+    a.note_question(t);
+    a.question_drawn(room(0));
     for held in 1..40 {
         assert!(y(&mut a, t + ms(held * 40)).is_empty(), "a key held down allows nothing");
     }
     assert!(y(&mut a, t + ms(3000)).is_empty() && said(&a, "read all of it first"), "its end was not on the screen");
-    a.on_key(key(KeyCode::PageDown), t + ms(3100));
-    assert_eq!((a.asking_worker.as_ref().unwrap().from, a.question_room.below), (20, 10));
+    let from = |a: &App| a.asking_worker.as_ref().unwrap().from;
+    for _ in 0..5 {
+        a.on_key(key(KeyCode::PageDown), t + ms(3100));
+    }
+    assert_eq!(from(&a), 20, "many presses before one frame skip nothing");
+    a.question_drawn(room(20));
     a.on_key(key(KeyCode::PageDown), t + ms(3200));
-    assert_eq!((a.asking_worker.as_ref().unwrap().from, a.question_room.below), (30, 0), "never past the end");
-    a.question_drawn(QuestionRoom { cut: true, below: 0, page: 20 });
-    a.on_key(key(KeyCode::Up), t + ms(3300));
-    a.question_drawn(QuestionRoom { cut: true, below: 1, page: 20 });
+    assert_eq!(from(&a), 30, "never past the end");
+    let mut wider = a.question_room;
+    (wider.width, wider.all, wider.from) = (150, 25, 5);
+    a.question_drawn(wider);
+    assert!(y(&mut a, t + ms(3300)).is_empty(), "other rows at another width, and the first ones not seen");
+    a.question_drawn(room(0));
+    a.question_drawn(room(20));
+    a.question_drawn(room(30));
+    a.on_key(key(KeyCode::Up), t + ms(3400));
+    assert_eq!(from(&a), 29);
     assert_eq!(a.worker_view.as_ref().unwrap().scroll, 0, "the question scrolls, not the steps");
-    assert_eq!(y(&mut a, t + ms(3400)).len(), 1, "it was read to its end");
+    assert_eq!(y(&mut a, t + ms(3500)).len(), 1, "it was read to its end");
     let mut a = app();
     open(&mut a);
     read(&mut a, "w7-1", 4);
