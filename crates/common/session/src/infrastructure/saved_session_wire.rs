@@ -429,6 +429,14 @@ mod tests {
     }
 
 
+    #[test]
+    fn a_long_answer_that_was_stopped_still_says_so_when_it_is_cut() {
+        let mut s = Sessions::new();
+        s.record_interrupted("q", ProviderId::Claude, "m", &"é".repeat(SAVED_REPLY_CHARS + 9), vec![], Default::default());
+        let saved = SavedSession { project: "/p".into(), saved_ms: 0, sessions: s, current: None, mode: None };
+        assert!(render(&saved).contains(crate::domain::turn_record::INTERRUPTED_NOTE));
+    }
+
     fn rec(provider: ProviderId, prompt: &str, reply: &str, tools: &[&str], ok: bool) -> TurnRecord {
         TurnRecord {
             prompt: prompt.into(),

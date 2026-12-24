@@ -105,6 +105,17 @@ async fn a_second_ctrl_c_while_stopping_gives_up_waiting() {
 }
 
 #[tokio::test]
+async fn a_stopped_turn_is_in_the_log_with_what_was_written() {
+    let mut r = rig("half", "printf 'TEXT:half an answer\\n'; sleep 30");
+    let mut int = Presses { pending: vec![Duration::from_millis(400)] };
+    r.repl.run_recorded("do it", "do it", &mut Io { interrupt: &mut int, confirm: None }).await;
+    assert!(r.repl.last_turn_stopped());
+    let log = r.repl.log.to_markdown("/p", "now");
+    assert!(log.contains("half an answer\n\n_(stopped)_"), "{log}");
+    assert_eq!(r.repl.log.last_answer(), None, "/copy waits for a whole one");
+}
+
+#[tokio::test]
 async fn one_shot_prints_only_the_answer_on_stdout_and_exits_zero() {
     let mut r = rig("oneshot", ANSWER);
     r.repl = Repl::new(

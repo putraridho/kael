@@ -429,9 +429,12 @@ mod tests {
         s.record(rec(ProviderId::Claude, "q3", "a3", &[], true));
         assert_eq!(s.recent_context(2, 4), "user: q2\nassistant: abcd\nuser: q3\nassistant: a3");
         assert_eq!(s.recent_context(10, 100).matches("user: ").count(), 3);
-        s.record_interrupted("q4", ProviderId::Claude, "m", &format!("{}then this", "a".repeat(500)), vec![], Default::default());
+        s.record_interrupted("q4", ProviderId::Claude, "m", &format!("{}then this", "a".repeat(5_000)), vec![], Default::default());
+        assert!(s.catch_up(ProviderId::Codex, "", 1000).unwrap().contains(&format!("then this\n{INTERRUPTED_NOTE}")), "the hand-over keeps where it ended");
         let stopped = s.recent_context(1, 300);
         assert!(stopped.contains(&format!("then this\n{INTERRUPTED_NOTE}")) && stopped.chars().count() < 330, "{stopped}");
+        s.record_interrupted("q5", ProviderId::Claude, "m", " \n", vec![], Default::default());
+        assert_eq!(s.log().last().unwrap().reply, INTERRUPTED_NOTE, "nothing was written yet");
     }
 
     #[test]

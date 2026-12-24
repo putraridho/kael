@@ -415,6 +415,14 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_turn_gives_what_was_written_without_the_note_for_the_models() {
+        let mut sessions = Sessions::new();
+        sessions.record_interrupted("explain it", ProviderId::Claude, "m", "It starts with", vec![], Default::default());
+        let turn = saved_turn(sessions.log().last().unwrap());
+        assert_eq!((turn.stopped, turn.moved, turn.ok, turn.reply.as_str()), (true, false, false, "It starts with"));
+    }
+
+    #[test]
     fn a_search_says_where_the_words_were_said_and_leaves_archived_sessions_out() {
         let state = kael_testkit::temp_folder::Dir::new();
         let project = kael_testkit::temp_folder::Dir::new();

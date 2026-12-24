@@ -124,6 +124,21 @@ async fn a_cancel_between_attempts_keeps_the_real_failure_and_adds_the_interrupt
 }
 
 #[tokio::test]
+async fn what_a_failed_attempt_wrote_is_not_kept_a_second_time_by_a_stop_after_it() {
+    let ready = [Claude, Codex];
+    let mut r = rig(&ready);
+    r.script(first_choice(TaskType::Feature, &ready), "printf 'TEXT:half of it\\nFAIL:usage limit reached|1794853451\\n'");
+    let cancel = Cancel::new();
+    r.ui.cancel_on_note = Some(cancel.clone());
+    let judged = Judged::Providers(Some(want(TaskType::Feature)));
+    r.engine.run_judged_cancellable("add a retry", judged, &mut r.ui, &cancel).await;
+    let log = r.engine.sessions.log();
+    assert_eq!(log.len(), 2);
+    assert!(log[0].reply.contains("half of it"), "{}", log[0].reply);
+    assert_eq!(log[1].stopped(), Some(""));
+}
+
+#[tokio::test]
 async fn a_token_cancelled_before_anything_starts_starts_nothing_and_records_nothing() {
     let mut r = rig(&[Claude]);
     let cancel = Cancel::new();
