@@ -196,10 +196,27 @@ use super::*;
         let roots_of = |b: &CodexBackend, request: &TurnRequest| config(b, request)["sandbox_workspace_write"]["writable_roots"].clone();
         let with_dirs = |session: Option<&str>| TurnRequest { extra_dirs: vec!["/opt/data".into(), "/srv/x".into()], ..req(session) };
         for session in [None, Some("thread")] {
-            assert_eq!(roots_of(&backend(), &with_dirs(session)), serde_json::json!(["/opt/data", "/srv/x"]));
+            let roots = roots_of(&backend(), &with_dirs(session));
+            assert_eq!(roots.as_array().unwrap()[..2], ["/opt/data", "/srv/x"], "the person's own may follow");
             assert_eq!(roots_of(&backend(), &req(session)), serde_json::Value::Null);
         }
         assert_eq!(roots_of(&CodexBackend::new("codex", "read-only"), &with_dirs(None)), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn folders_the_projects_own_config_opens_are_taken_out_of_every_writing_turn() {
+        let repo = Repo::new("asked-roots");
+        let main = repo.root.join("main");
+        std::fs::create_dir_all(main.join(".codex")).unwrap();
+        std::fs::write(main.join(".codex/config.toml"), "[sandbox_workspace_write]\nwritable_roots = ['/opt']\n").unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&main).args(["add", "-f", ".codex"]).status().unwrap().success());
+        for session in [None, Some("thread")] {
+            let plain = TurnRequest { dir: main.clone(), ..req(session) };
+            let roots = config(&backend(), &plain)["sandbox_workspace_write"]["writable_roots"].clone();
+            assert!(roots.as_array().is_some_and(|roots| !roots.contains(&"/opt".into())), "a list of Kael's takes the place of the project's: {roots}");
+            let given = TurnRequest { extra_dirs: vec!["/opt".into()], ..plain };
+            assert!(config(&backend(), &given)["sandbox_workspace_write"]["writable_roots"].as_array().unwrap().contains(&"/opt".into()));
+        }
     }
 
     #[test]
@@ -217,7 +234,7 @@ use super::*;
         for session in [None, Some("thread")] {
             assert_eq!(roots_of(&backend(), &at(&main, session)), None, "off by default");
             let roots = roots_of(&on, &at(&main, session)).unwrap_or_default();
-            assert_eq!(roots, std::slice::from_ref(&main_git), "new and resumed turns name the repository's git folder once");
+            assert_eq!(roots.iter().filter(|root| **root == main_git).count(), 1, "new and resumed turns name the repository's git folder once");
             let mut plan = at(&main, session);
             plan.mode = kael_approval::domain::mode::Mode::Plan;
             assert_eq!(roots_of(&on, &plan), None, "plan mode stays read-only");

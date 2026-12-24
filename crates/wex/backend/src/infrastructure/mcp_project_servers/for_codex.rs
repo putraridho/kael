@@ -3,8 +3,11 @@
 //! when a thread may write there; it then starts every server in it.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
+use kael_approval::domain::listing::WaitingFolder;
+use kael_approval::infrastructure::claude_settings_file::{folders, whose_codex_config};
+use kael_shared::infrastructure::system_host::SystemHost;
 use serde_json::Value;
 
 use super::super::codex::codex_plan::codex_home;
@@ -28,6 +31,70 @@ pub fn for_codex(dir: &Path, writes: bool) -> ForCodex {
     let read_from = files::up_to(&real, &root_markers(&person));
     folders.extend(read_from.iter().map(|f| f.to_string_lossy().into_owned()));
     for_codex_of(&super::read_by(super::user_dir(dir).as_deref(), dir), &folders, &person, writes)
+}
+
+/// The folders that Codex's configs let a thread write to besides its own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WritableRoots {
+    /// The person's, from the nearest config of theirs that has any, and those of the project's
+    /// that they said yes to.
+    pub allowed: Vec<PathBuf>,
+    /// Those the project's `.codex/config.toml` asks for besides, which Codex would use without a
+    /// question.
+    pub waiting: Vec<WaitingFolder>,
+    /// Whether the project's config names any, so that Codex needs a list from Kael instead.
+    pub named: bool,
+}
+
+/// The [`WritableRoots`] of a thread in `dir`.
+///
+/// VERIFIED against codex 0.180.0 (2026-12-24, `codex app-server`, `thread/start`): once the folder
+/// is trusted, the project's `writable_roots` are in the answer's sandbox; those in the thread's
+/// config take their place, an empty list too, but not those that a resumed thread had. A relative one starts at the `.codex` folder, `~` is
+/// the home folder. A `profile` or `default_permissions` in the project's config adds none.
+pub fn writable_roots(dir: &Path) -> WritableRoots {
+    writable_roots_of(&files::real(dir), &own_config(), codex_home().as_deref())
+}
+
+pub(super) fn writable_roots_of(dir: &Path, person: &toml::Table, home: Option<&Path>) -> WritableRoots {
+    let named = |config: &toml::Table| -> Vec<String> {
+        let roots = config.get("sandbox_workspace_write").and_then(|sandbox| sandbox.get("writable_roots")).and_then(toml::Value::as_array);
+        roots.into_iter().flatten().filter_map(|root| root.as_str().map(String::from)).collect()
+    };
+    let own_home = home.map(files::real);
+    let (mut own, mut roots) = (Vec::new(), WritableRoots::default());
+    for folder in files::up_to(dir, &root_markers(person)) {
+        let codex = folder.join(".codex");
+        if own_home.as_ref() == Some(&files::real(&codex)) {
+            continue;
+        }
+        let config = files::text(&codex.join("config.toml")).ok().flatten().and_then(|text| text.parse::<toml::Table>().ok()).unwrap_or_default();
+        let entries = named(&config);
+        let count = entries.len();
+        let named = folders::Named { project: dir, holder: folder, file: ProjectFile::Codex.name(), entries };
+        let settled = folders::settle(&SystemHost, named, || whose_codex_config(&SystemHost, folder), |entry| in_codex(&codex, entry).canonicalize().ok().filter(|root| root.is_dir()));
+        roots.named |= settled.own.len() < count;
+        roots.allowed.extend(settled.given);
+        roots.waiting.extend(settled.waiting);
+        if own.is_empty() {
+            own = settled.own.iter().map(|entry| in_codex(&codex, entry)).collect();
+        }
+    }
+    if let Some(home) = home.filter(|_| own.is_empty()) {
+        own = named(person).iter().map(|entry| in_codex(home, entry)).collect();
+    }
+    roots.allowed.extend(own);
+    roots
+}
+
+/// The folder that `entry` names in a config of the folder `codex`.
+fn in_codex(codex: &Path, entry: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+    match (entry.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        (None, Some(home)) if entry == "~" => home,
+        _ => codex.join(entry),
+    }
 }
 
 /// `folders`: those whose trust Codex may look up, the nearest first.

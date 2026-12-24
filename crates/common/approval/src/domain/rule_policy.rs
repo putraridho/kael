@@ -9,22 +9,30 @@ use crate::domain::tool_input::ToolInput;
 use crate::domain::visible_text::is_invisible;
 
 
-/// What git says when it fails for a passing reason that is not the repository's doing.
-const PASSING_GIT_FAILURES: [&str; 2] = ["index.lock", "cannot change to"];
+/// How git's message starts when it fails for a passing reason that is not the repository's doing.
+/// Only its start says so: further on it can name a folder, and the repository chose that name.
+const PASSING_GIT_FAILURES: [&str; 2] = ["fatal: Unable to create '", "fatal: cannot change to '"];
+
+/// How it starts when someone else owns the repository.
+const NOT_THEIR_REPOSITORY: [&str; 2] = ["fatal: detected dubious ownership", "fatal: unsafe repository"];
 
 /// Where the project's `.claude/settings.local.json` stands, from git's list of what is
 /// committed under `.claude`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSettingsOrigin {
-    /// Committed to the repository, or git failed in a way the repository could cause (a
-    /// folder owned by someone else, "dubious ownership", a damaged index): not the person's.
+    /// Committed to the repository, or in one that someone else owns: not the person's.
     Tracked,
+    /// Git failed in another way the repository could cause (a damaged index): not the person's
+    /// for now.
+    Unsure,
     /// In a repository and not committed (or git failed for a passing reason: a locked index,
     /// a missing folder): the person's own, since git would show a file that came with a clone.
     Untracked,
-    /// Not in a git repository (a zip or tarball, a template) or no git at all: nothing says
-    /// who put the file there.
+    /// Not in a git repository (a zip or tarball, a template): nothing says who put the file
+    /// there.
     NoRepository,
+    /// There is no git to ask, which says no more.
+    NoGit,
 }
 
 /// The [`LocalSettingsOrigin`] from git's exit code when it listed what is committed, whether
@@ -33,9 +41,10 @@ pub fn local_settings_origin(code: Option<i32>, brings: bool, stderr: &str) -> L
     match code {
         Some(0) if brings => LocalSettingsOrigin::Tracked,
         Some(0) => LocalSettingsOrigin::Untracked,
-        _ if stderr.contains("not a git repository") => LocalSettingsOrigin::NoRepository,
-        _ if PASSING_GIT_FAILURES.iter().any(|text| stderr.contains(text)) => LocalSettingsOrigin::Untracked,
-        _ => LocalSettingsOrigin::Tracked,
+        _ if stderr.starts_with("fatal: not a git repository") => LocalSettingsOrigin::NoRepository,
+        _ if PASSING_GIT_FAILURES.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Untracked,
+        _ if NOT_THEIR_REPOSITORY.iter().any(|start| stderr.starts_with(start)) => LocalSettingsOrigin::Tracked,
+        _ => LocalSettingsOrigin::Unsure,
     }
 }
 
@@ -44,9 +53,9 @@ pub fn local_settings_origin(code: Option<i32>, brings: bool, stderr: &str) -> L
 /// file counts only when Kael wrote it as it is now (`written_by_jev`, asked only then).
 pub fn local_settings_trusted(origin: LocalSettingsOrigin, written_by_jev: impl FnOnce() -> bool) -> bool {
     match origin {
-        LocalSettingsOrigin::Tracked => false,
+        LocalSettingsOrigin::Tracked | LocalSettingsOrigin::Unsure => false,
         LocalSettingsOrigin::Untracked => true,
-        LocalSettingsOrigin::NoRepository => written_by_jev(),
+        LocalSettingsOrigin::NoRepository | LocalSettingsOrigin::NoGit => written_by_jev(),
     }
 }
 

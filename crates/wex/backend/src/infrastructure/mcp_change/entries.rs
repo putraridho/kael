@@ -18,6 +18,7 @@ fn words(server: &NewServer) -> Vec<(String, &str)> {
     };
     let called = |(at, word): (usize, &&str)| match at.checked_sub(1).map(|before| words[before]) {
         Some(option) if option.starts_with('-') && !option.contains('=') => format!("the value of {option}"),
+        Some(before) if before == "Bearer" || before.ends_with(':') => format!("what stands after {before}"),
         _ => text_without_keys(word),
     };
     words.iter().enumerate().map(|word| (called(word), *word.1)).collect()
@@ -164,6 +165,7 @@ mod tests {
         for why in [of_grok(&keyed).unwrap_err(), of_antigravity(&keyed).unwrap_err(), of_codex(&keyed).unwrap_err()] {
             assert!(why.contains("in the value of --api-key") && !why.contains("pa$"), "{why}");
         }
+        assert!(of_grok(&server("x npx srv --header Authorization: Bearer pa$$w")).unwrap_err().contains("in what stands after Bearer"));
         for text in ["x K=pa$ npx srv", "x K=5$-$9 npx srv", "x K=${A:-b}$ npx srv"] {
             assert!(of_grok(&server(text)).is_ok(), "{text}");
         }
