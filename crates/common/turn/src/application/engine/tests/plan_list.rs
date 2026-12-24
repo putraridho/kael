@@ -493,8 +493,11 @@ async fn a_fork_from_a_stopped_turn_gets_the_plan_it_found() {
             *d.script.lock().unwrap() = "echo SET:1 done; sleep 30";
             let cancel = Cancel::new();
             let stop = cancel.clone();
+            let (store, key) = (d.engine.plan_store().unwrap(), d.engine.conversation_key().unwrap());
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                while store.load(&key).unwrap().unwrap().steps[0].state != StepState::Done {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
                 stop.cancel();
             });
             d.engine.run_judged_cancellable("go", Judged::Providers(Some(want(TaskType::Feature))), &mut d.ui, &cancel).await;
