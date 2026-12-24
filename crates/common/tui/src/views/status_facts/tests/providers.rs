@@ -57,3 +57,11 @@ fn status_lists_ready_providers_and_cooldowns() {
     assert_eq!(f.cooldowns[0].0, "codex");
     assert_eq!(f.turns, 0);
 }
+
+#[test]
+fn completion_offers_each_server_once_and_in_quotes_when_it_needs_them() {
+    use kael_backend::infrastructure::mcp_list::{Listed, Place};
+    let server = |name: &str, place| Listed { name: name.into(), place, held: Vec::new() };
+    let servers = [server("db", Place::Everywhere), server("db", Place::Project), server("my notes", Place::Project), server("kael", Place::Kael)];
+    assert_eq!(super::super::providers::mcp_names(&servers, &|listed| listed.place != Place::Kael), ["db", "\"my notes\""]);
+}

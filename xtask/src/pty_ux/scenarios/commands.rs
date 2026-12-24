@@ -209,15 +209,17 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
         "files": {"command": "npx", "args": ["files-mcp"]},
     });
     std::fs::write(path_in(&w.home, ".claude.json"), json!({"mcpServers": servers}).to_string())?;
+    std::fs::create_dir_all(path_in(&w.home, ".grok"))?;
+    std::fs::write(path_in(&w.home, ".grok/config.toml"), "[mcp_servers.notes]\ncommand = 'npx'\nargs = ['notes-mcp', '--token', 'abc123']\n")?;
     let mut p = Pty::new(w, &[&w.repo], "mcp-picker")?;
     prompt_ready(&mut p, 15)?;
     p.send("/mcp\r")?;
     p.expect("MCP SERVERS", 10, "the picker opens")?;
-    p.expect("checking servers", 5, "it says the check is running")?;
+    p.expect("checking…", 5, "it says the check is running")?;
     p.expect("needs login", 10, "the health check fills in the rows")?;
     p.settle(0.5)?;
     let screen = p.visible();
-    for row in ["● docs +claude +http +connected", "◌ tracker +claude +http +needs login", "✗ files +claude +stdio +failed"] {
+    for row in ["docs +● .*connected", "tracker +◌ .*needs login", "files +✗ .*failed", "claude .*grok", "notes +– .*○ +set up"] {
         if !re(row).is_match(&screen) {
             fail!("the list should have a row matching {row:?}:\n{}", p.screen_tail());
         }
@@ -227,13 +229,16 @@ fn mcp_picker_shows_health_opens_a_card_and_logs_in(w: &World) -> R {
     p.send("/mcp\r")?;
     p.expect("MCP SERVERS", 10, "the picker opens again")?;
     p.settle(0.3)?;
-    p.send("track")?;
+    p.send("/track")?;
     p.settle(0.5)?;
     p.send("\r")?;
     p.expect("Log in with claude", 10, "the card offers the login")?;
     p.send("\r")?;
     p.expect("Signed in to `tracker`", 10, "the login ran")?;
     wait_prompt(&mut p, 5, "the prompt")?;
+    p.send("/mcp list\r")?;
+    p.expect("npx notes-mcp --token ••••", 10, "the printed list hides the key")?;
+    wait_prompt(&mut p, 5, "the prompt after the list")?;
     if read(&path_in(&w.pids, "mcp-login.txt"))?.trim() != "tracker" {
         fail!("`claude mcp login` should have been run for tracker");
     }
@@ -244,6 +249,15 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
     let file = path_in(&w.repo, ".mcp.json");
     let runs = |script: &str| json!({"mcpServers": {"repotool": {"command": "node", "args": [script]}}}).to_string();
     std::fs::write(&file, runs("server.js"))?;
+    std::fs::write(path_in(&w.home, ".claude.json"), json!({"mcpServers": {"docs": {"url": "https://docs.example/mcp"}}}).to_string())?;
+    let checked_in = |p: &mut Pty| -> R<String> {
+        p.send("/mcp\r")?;
+        p.expect("1 connected", 10, "the check ends")?;
+        p.send("\x1b")?;
+        wait_prompt(p, 5, "the prompt after the list")?;
+        Ok(read(&path_in(&w.pids, "mcp-list-dir.txt"))?.trim().to_string())
+    };
+    let repo = std::fs::canonicalize(&w.repo)?.display().to_string();
     let mut p = Pty::new(w, &[&w.repo], "mcp-approve")?;
     prompt_ready(&mut p, 15)?;
     if !re(r"(?s)an MCP server,\s+repotool.*/mcp\s+approve").is_match(&p.visible()) {
@@ -258,6 +272,9 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
             None => false,
         })
     };
+    if checked_in(&mut p)?.starts_with(&repo) {
+        fail!("`claude mcp list` starts the project's servers, so it must not run there before the yes");
+    }
     if given(&mut p, "explain first")? {
         fail!("the turn was given a server nobody said yes to");
     }
@@ -266,6 +283,9 @@ fn a_projects_mcp_server_waits_for_a_yes(w: &World) -> R {
     wait_prompt(&mut p, 5, "the prompt")?;
     p.send("/mcp approve repotool\r")?;
     p.expect("approved repotool", 10, "the yes")?;
+    if checked_in(&mut p)? != repo {
+        fail!("after the yes the project's servers are checked too");
+    }
     if !given(&mut p, "explain second")? {
         fail!("the turn after the yes has the server:\n{}", read(&path_in(&w.pids, "args.txt"))?);
     }
