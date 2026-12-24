@@ -23,7 +23,7 @@ impl Workspace {
         State {
             started: !chat.turns.is_empty(),
             to_compact: self.can_compact(),
-            answered: chat.turns.iter().rev().any(|t| !t.answer.trim().is_empty()),
+            answered: chat.turns.last_answer().is_some(),
             saved: chat.key.is_some(),
             busy: chat.busy(),
             runs_elsewhere: chat.elsewhere.turn.is_some(),
@@ -234,17 +234,11 @@ impl Workspace {
         });
     }
 
-    /// Copies the newest answer, or says there is none.
+    /// Copies the newest whole answer, or says there is none.
     pub(crate) fn copy_last_answer(&mut self, cx: &mut Context<Self>) {
-        let last = self
-            .session
-            .turns
-            .iter()
-            .rev()
-            .find(|t| !t.answer.trim().is_empty());
-        self.notice = Some(match last {
-            Some(turn) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(turn.answer.clone()));
+        self.notice = Some(match self.session.turns.last_answer() {
+            Some(answer) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(answer.to_owned()));
                 "Copied the last answer.".into()
             }
             None => "There's no answer to copy yet.".into(),

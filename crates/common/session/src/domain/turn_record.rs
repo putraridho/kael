@@ -1,6 +1,7 @@
 //! One turn as the hand-off remembers it, and the notes that stand in for turns without an answer.
 
 use super::catch_up::truncate_chars;
+use kael_shared::domain::redact::redact;
 use kael_shared::{Measurement, ProviderId, Usage};
 
 /// One finished (or failed) turn, as the hand-off needs to remember it.
@@ -37,8 +38,15 @@ impl TurnRecord {
         self.reply.strip_suffix(INTERRUPTED_NOTE).filter(|_| !self.ok).map(str::trim)
     }
 
+    /// What a turn that was cut short (stopped, or moved to other settings) had answered, without
+    /// the note for the models; `None` for any other.
+    pub fn written(&self) -> Option<&str> {
+        self.stopped().or_else(|| self.moved())
+    }
+
     /// The reply cut to `max` characters. One that ends in the note that it was cut short keeps
-    /// that note, and of its text the end: that is where a model goes on.
+    /// that note, and of its text the end: that is where a model goes on. What looks like a key or a password is masked before
+    /// the cut, which could leave the end of one that nothing can tell for what it is.
     pub fn reply_within(&self, max: usize) -> String {
         let reply = self.reply.trim();
         let notes = [(self.stopped(), INTERRUPTED_NOTE), (self.moved(), MOVED_NOTE)];
@@ -46,11 +54,11 @@ impl TurnRecord {
             return truncate_chars(reply, max);
         };
         let room = max.saturating_sub(note.chars().count() + 2);
-        let length = written.chars().count();
-        if length + note.chars().count() < max || room == 0 {
+        if written.chars().count() + note.chars().count() < max || room == 0 {
             return truncate_chars(reply, max);
         }
-        let end: String = written.chars().skip(length - room).collect();
+        let written = redact(written);
+        let end: String = written.chars().skip(written.chars().count().saturating_sub(room)).collect();
         format!("…{end}\n{note}")
     }
 
@@ -244,6 +252,28 @@ mod tests {
         }
         let answered = TurnRecord { ok: true, reply: long, ..cut_short("", INTERRUPTED_NOTE) };
         assert_eq!(answered.reply_within(5), "ééééé…", "an answer keeps its start");
+    }
+
+    /// A private key, put together here so that no scanner takes it for a real one.
+    fn key() -> String {
+        let rows = (0..26).map(|row| format!("{row:02}{}\n", "Kq7x".repeat(15))).collect::<String>();
+        format!("-----BEGIN {0} PRIVATE KEY-----\n{rows}-----END {0} PRIVATE KEY-----", "RSA")
+    }
+
+    #[test]
+    fn a_cut_through_a_secret_leaves_no_part_of_it() {
+        let long = format!("{}SOME_API_{}={} and on", "a ".repeat(400), "KEY", "Zx9".repeat(200));
+        for note in [INTERRUPTED_NOTE, MOVED_NOTE] {
+            let halfway = key().split("-----END").next().unwrap_or_default().to_string();
+            for (written, part) in [(format!("{}\nNext I will ex", key()), "Kq7x"), (halfway, "Kq7x"), (long.clone(), "Zx9")] {
+                let turn = cut_short(&written, note);
+                for max in [120, 300, 600] {
+                    let cut = turn.reply_within(max);
+                    assert!(!cut.contains(part) && cut.ends_with(note), "{cut}");
+                }
+                assert_eq!(turn.reply_within(20_000), turn.reply, "whole, it is masked where it goes out");
+            }
+        }
     }
 
     #[test]

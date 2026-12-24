@@ -35,7 +35,7 @@ pub fn search(entries: Vec<LibraryEntry>, query: &Query, now_ms: u64) -> Vec<Hit
 /// The first original line holding `word`, shortened around it.
 fn snippet_for(e: &LibraryEntry, word: &str) -> Option<String> {
     let log = e.saved.sessions.log();
-    let lines = log.iter().flat_map(|t| t.prompt.lines().chain(t.reply.lines()).chain(t.tools.iter().map(String::as_str)));
+    let lines = log.iter().flat_map(|t| t.prompt.lines().chain(t.written().unwrap_or(&t.reply).lines()).chain(t.tools.iter().map(String::as_str)));
     let line = lines.into_iter().find(|l| l.to_lowercase().contains(word))?.trim().to_string();
     let lowered = line.to_lowercase();
     let mut origin = Vec::with_capacity(lowered.len());

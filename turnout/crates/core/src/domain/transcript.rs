@@ -545,15 +545,15 @@ pub fn is_kaels(prompt: &str) -> bool {
 
 /// Saved turns as the person asked them: the engine saves each failed attempt of a turn (one
 /// model failed, the next took over) on its own, so a failed one followed by another attempt
-/// of the same turn is folded into it, its steps first. Attempts of one turn share the time it
+/// of the same turn is folded into it, its steps first, and what it wrote when it didn't fail but
+/// moved on to another setting. Attempts of one turn share the time it
 /// was asked; a turn saved before times were kept matches by its prompt instead.
 pub fn one_per_ask(turns: Vec<Turn>) -> Vec<Turn> {
     let mut out: Vec<Turn> = Vec::with_capacity(turns.len());
     for mut turn in turns {
         if out.last().is_some_and(|last| goes_on(last, &turn)) {
-            if let Some(mut first) = out.pop() {
-                first.steps.append(&mut turn.steps);
-                turn.steps = first.steps;
+            if let Some(first) = out.pop() {
+                turn.goes_on_from(first);
             }
         }
         out.push(turn);
@@ -595,6 +595,17 @@ impl Turn {
             heard_ms: asked_ms,
             ..Self::default()
         }
+    }
+
+    /// Takes in the attempt before this one: its steps, and what of its answer stays.
+    pub(super) fn goes_on_from(&mut self, mut before: Self) {
+        before.steps.append(&mut self.steps);
+        std::mem::swap(&mut self.steps, &mut before.steps);
+        before.answer.truncate(before.attempt_from);
+        before.answer = before.answer.trim_end().to_owned();
+        before.next_paragraph();
+        self.attempt_from += before.answer.len();
+        self.answer.insert_str(0, &before.answer);
     }
 
     /// Whether the turn is still running.

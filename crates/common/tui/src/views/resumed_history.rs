@@ -54,7 +54,7 @@ fn answer_of(t: &TurnRecord, style: Style, body: usize, width: usize, lk: &Look)
     if t.tools.len() > TOOL_ROWS {
         said.push(lk.faint(&format!("  and {} more tool calls", t.tools.len() - TOOL_ROWS)));
     }
-    let reply = t.moved().or_else(|| t.stopped()).unwrap_or(t.reply.trim());
+    let reply = t.written().unwrap_or(t.reply.trim());
     if !reply.is_empty() {
         let laid_out = answer_text(reply, style, body);
         let lines = if style.enabled { laid_out.split('\n').map(str::to_string).collect() } else { wrapped(&laid_out, body) };

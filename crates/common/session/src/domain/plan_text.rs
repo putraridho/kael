@@ -210,6 +210,22 @@ fn fence_of(bare: &str) -> Option<String> {
     (run.len() >= FENCE.len() && !inline).then_some(run)
 }
 
+/// `answer` with the code block closed that it leaves open, as one that was stopped halfway can:
+/// what comes after it in a file would be part of the block.
+pub fn whole_markdown(answer: &str) -> String {
+    let answer = answer.trim_end();
+    let mut open: Option<(&str, String)> = None;
+    for line in answer.lines() {
+        let bare = line.trim();
+        open = match open {
+            Some((_, fence)) if closes(bare, &fence) => None,
+            None => fence_of(bare).map(|fence| (&line[..line.len() - line.trim_start().len()], fence)),
+            still => still,
+        };
+    }
+    open.map_or_else(|| answer.to_string(), |(indent, fence)| format!("{answer}\n{indent}{fence}"))
+}
+
 fn closes(bare: &str, open: &str) -> bool {
     bare.starts_with(open) && bare.chars().all(|c| open.starts_with(c))
 }
@@ -281,6 +297,15 @@ mod tests {
             PlanRow { text: "test".into(), state: StepState::Failed, note: Some("no cargo".into()), ..PlanRow::default() },
         ]);
         plan
+    }
+
+    #[test]
+    fn a_block_an_answer_leaves_open_is_closed_as_it_was_opened() {
+        assert_eq!(whole_markdown("So:\n```rust\nfn a() {\n"), "So:\n```rust\nfn a() {\n```");
+        assert_eq!(whole_markdown("1. So:\n   ~~~~\n   ```\n   a\n   ~~~"), "1. So:\n   ~~~~\n   ```\n   a\n   ~~~\n   ~~~~");
+        for whole in ["", "Done.", "```\na\n```\nDone.", "Use ```x``` here", "```\na\n````"] {
+            assert_eq!(whole_markdown(whole), whole);
+        }
     }
 
     #[test]

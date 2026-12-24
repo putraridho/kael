@@ -44,7 +44,7 @@ pub struct SavedTurn {
     pub prompt: String,
     pub provider: ProviderId,
     pub model: String,
-    /// The reply, whole; of a turn the person stopped, what had been written until then.
+    /// The reply, whole; of one that was stopped or moved on, what had been written until then.
     pub reply: String,
     /// Tool summaries, in order.
     pub tools: Vec<String>,
@@ -348,11 +348,11 @@ fn saved_turn(r: &kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
 }
 
 fn owned_turn(r: kael_session::domain::turn_record::TurnRecord) -> SavedTurn {
-    let written = r.stopped().map(str::to_owned);
+    let written = r.written().map(str::to_owned);
     SavedTurn {
         note: r.is_note(),
         moved: r.moved().is_some(),
-        stopped: written.is_some(),
+        stopped: r.stopped().is_some(),
         prompt: r.prompt,
         provider: r.provider,
         model: r.model,

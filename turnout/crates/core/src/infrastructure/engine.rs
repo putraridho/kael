@@ -1930,12 +1930,13 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         changed: vec![],
         changed_more: 0,
         changed_shared: false,
+        // One that moved on keeps what it wrote before the one that went on from it.
+        attempt_from: if t.moved { answer.len() } else { 0 },
         answer,
         end: Some(end),
         asked_ms: t.shown.asked_ms,
         took_ms: (t.shown.took_ms > 0).then_some(t.shown.took_ms),
         typed_in: None,
-        attempt_from: 0,
         waiting: vec![],
         next_call: None,
         tokens: tokens.map(|k| (k.input, k.output)),
@@ -2984,6 +2985,23 @@ mod tests {
         assert_eq!(turn("").answer, "");
         let quotes = turn("The log says\n(no answer: limit)");
         assert_eq!((quotes.answer.as_str(), quotes.end), ("The log says\n(no answer: limit)", Some(TurnEnd::Stopped)));
+    }
+
+    #[test]
+    fn what_was_written_before_a_setting_changed_reopens_too() {
+        let part = |reply: &str, moved: bool, stopped: bool, ok: bool| engine::SavedTurn {
+            reply: reply.into(),
+            moved,
+            shown: engine::TurnShown { asked_ms: 5, ..engine::TurnShown::default() },
+            ..saved(&[], vec![], ok, stopped)
+        };
+        let read = |parts: Vec<engine::SavedTurn>| shown_turns(parts).into_iter().map(|t| (t.answer, t.end)).collect::<Vec<_>>();
+        let both = |end| vec![("One,\n\nand two".to_owned(), Some(end))];
+        assert_eq!(read(vec![part("One,", true, false, false), part("and two", false, true, false)]), both(TurnEnd::Stopped));
+        assert_eq!(read(vec![part("One,", true, false, false), part("and two", false, false, true)]), both(TurnEnd::Done));
+        assert_eq!(read(vec![part("One,", true, false, false), part("", false, true, false)]).len(), 1);
+        let failed = "lost\n(no answer: server error)";
+        assert_eq!(read(vec![part("One,", true, false, false), part(failed, false, false, false), part("and two", false, false, true)]), both(TurnEnd::Done), "as it was live");
     }
 
     #[test]

@@ -289,7 +289,7 @@ fn unmarked(word: &str) -> String {
 
 /// The texts of a turn that are searched: what was asked, what was answered, the tools.
 fn texts(turn: &TurnRecord) -> impl Iterator<Item = &str> {
-    [turn.prompt.as_str(), turn.reply.as_str()].into_iter().chain(turn.tools.iter().map(String::as_str))
+    [turn.prompt.as_str(), turn.written().unwrap_or(&turn.reply)].into_iter().chain(turn.tools.iter().map(String::as_str))
 }
 
 #[cfg(test)]
