@@ -12,6 +12,7 @@ mod panel;
 mod plan;
 mod platform;
 mod safety;
+mod unsent;
 mod steer;
 
 use std::cell::RefCell;
@@ -160,6 +161,10 @@ impl HistoryPort for Saved {
         let key = copy.row.key.clone();
         chats.push(copy);
         Ok(key)
+    }
+
+    fn deleted(&self, key: &str) -> bool {
+        self.chats().iter().all(|c| c.row.key != key)
     }
 
     fn delete(&self, keys: &[String]) -> Result<usize, String> {

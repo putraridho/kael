@@ -75,6 +75,8 @@ pub struct Files {
     rule_texts: rule_files::Texts,
     prices: PriceTable,
     failover: FailoverPolicy,
+    /// When the failover settings were saved last, here or by another program.
+    failover_saved: Option<std::time::SystemTime>,
     problems: Vec<String>,
 }
 
@@ -98,14 +100,17 @@ impl Files {
             rule_texts,
             prices: super::guard_store::load_prices(host, state_dir),
             failover,
+            failover_saved: state_dir.and_then(super::guard_store::failover_saved),
             problems,
         }
     }
 }
 
 /// Whether the `KAEL_LOCAL_ONLY` setting turns local-only mode on. Anything but a plain "off" does:
-/// a value with a slip in it must not send online what the person meant to keep here.
+/// a value with a slip in it must not send online what the person meant to keep here. A note after it,
+/// as in `0 # at home`, is no part of it.
 fn says_local_only(setting: Option<&str>) -> bool {
+    let setting = setting.map(|value| value.split(" #").next().unwrap_or(value));
     setting.is_some_and(|value| !value.trim().is_empty()) && !kael_shared::domain::switch::switched_off(setting)
 }
 
@@ -156,28 +161,15 @@ impl Guards {
     pub fn refresh(&mut self, host: &dyn Host, state_dir: Option<&Path>, project: &Path) {
         let Some(was) = &self.read else { return };
         let now = Files::read(host, state_dir, project, Some(was));
+        self.privacy = now.privacy.clone().in_session(&self.privacy);
         if now == *was {
             return;
         }
-        if now.privacy != was.privacy {
-            let here = self.privacy.local_only() && !was.privacy.local_only();
-            self.privacy = now.privacy.clone();
-            if here {
-                let _ = self.privacy.set_local_only(true);
-            }
+        if now.failover != was.failover || now.failover_saved != was.failover_saved {
+            self.failover = now.failover;
         }
-        if now.rules != was.rules {
-            self.rules = now.rules.clone();
-        }
-        if now.prices != was.prices {
-            self.prices = now.prices.clone();
-        }
-        if now.failover.paid_fallback != was.failover.paid_fallback {
-            self.failover.paid_fallback = now.failover.paid_fallback;
-        }
-        if now.failover.max_attempts != was.failover.max_attempts {
-            self.failover.max_attempts = now.failover.max_attempts;
-        }
+        self.rules = now.rules.clone();
+        self.prices = now.prices.clone();
         self.problems = now.problems.clone();
         self.read = Some(now);
     }
@@ -470,7 +462,7 @@ mod tests {
         for on in ["1", "on", "True", "YES", "1 # work laptop", "ture"] {
             assert!(says_local_only(Some(on)), "{on}");
         }
-        for off in [None, Some(""), Some(" "), Some("0"), Some("Off"), Some("no"), Some("false")] {
+        for off in [None, Some(""), Some(" "), Some("0"), Some("Off"), Some("no"), Some("false"), Some("0 # at home")] {
             assert!(!says_local_only(off), "{off:?}");
         }
     }

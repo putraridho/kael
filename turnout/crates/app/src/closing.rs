@@ -3,7 +3,7 @@
 //! What was typed is kept either way: see [`crate::draft_file`].
 
 use gpui::prelude::*;
-use gpui::{deferred, div, px, App, Context, FontWeight, Keystroke, MouseDownEvent, Window};
+use gpui::{deferred, div, px, App, Context, FontWeight, Keystroke, Modifiers, MouseDownEvent, Window};
 
 use crate::theme::{Palette, Radius, Type};
 use crate::ui::{Button, Kind};
@@ -35,11 +35,17 @@ struct Words {
     yes: &'static str,
 }
 
+/// Whether a key pressed with these goes over text, as Ctrl-Left does, and picks no answer.
+fn of_text(held: Modifiers) -> bool {
+    held.control || held.alt || held.platform || held.function
+}
+
 /// The question, with the AI at work in these chats (its title, and whether it waits for the
 /// person), something not sent, and whether closing `loses` that.
 fn words(at_work: &[(String, bool)], unsent: bool, loses: bool) -> Words {
     let kept = match (loses, unsent) {
-        (true, _) => " What you haven't sent couldn't be saved, and will be lost.",
+        (true, true) => " What you haven't sent couldn't be saved, and will be lost.",
+        (true, false) => " A message you sent may come back in its box, as the disk can't be written.",
         (false, true) => " What you haven't sent is kept.",
         (false, false) => "",
     };
@@ -51,11 +57,11 @@ fn words(at_work: &[(String, bool)], unsent: bool, loses: bool) -> Words {
     let does = match at_work {
         [] if kept.is_empty() => "Nothing is running any more.",
         [] => "",
-        [(_, true)] => "It is waiting for your answer. What it did so far is saved.",
+        [(_, true)] => "It is waiting for your answer. Files it changed stay changed, but its unfinished answer is lost.",
         chats if chats.iter().all(|(_, waits)| *waits) => {
-            "They are waiting for your answers. What they did so far is saved."
+            "They are waiting for your answers. Files they changed stay changed, but their unfinished answers are lost."
         }
-        _ => "The AI is still working. What it did so far is saved.",
+        _ => "The AI is still working. Files it changed stay changed, but its unfinished answer is lost.",
     };
     let (no, yes) = match at_work {
         [] => ("Keep it open", "Close"),
@@ -115,7 +121,7 @@ impl Workspace {
         match key.key.as_str() {
             "escape" => self.answer_closing(false, cx),
             "enter" | "space" if !key.modifiers.modified() => self.answer_closing(yes, cx),
-            "tab" | "left" | "right" => {
+            "tab" | "left" | "right" if !of_text(key.modifiers) => {
                 closing.yes = !yes;
                 cx.notify();
             }
@@ -240,7 +246,7 @@ mod tests {
         let chat = |title: &str, waits| (title.to_owned(), waits);
         let one = words(&[chat("Fix the parser", false)], true, false);
         assert_eq!(one.title, "Stop \u{201c}Fix the parser\u{201d} and close?");
-        let line = "The AI is still working. What it did so far is saved. What you haven't sent is kept.";
+        let line = "The AI is still working. Files it changed stay changed, but its unfinished answer is lost. What you haven't sent is kept.";
         assert_eq!(one.line, line);
         let two = words(&[chat("A", true), chat("B", false)], false, false);
         assert_eq!(two.title, "Stop 2 chats and close?");

@@ -243,6 +243,7 @@ async fn refused_by(rule: Option<&str>, change: impl FnOnce(&mut Engine)) -> (Ri
     r.engine.set_pin(Pin::Provider(Claude));
     if let Some(rule) = rule {
         r.engine.guards.privacy = crate::domain::privacy::Policy::parse(rule, crate::domain::privacy::Source::User).0;
+        r.engine.guards.read = None;
     }
     r.script(Claude, ANSWERS_SOON);
     let report = changed_meanwhile(&mut r, "read private/x.txt", change).await;

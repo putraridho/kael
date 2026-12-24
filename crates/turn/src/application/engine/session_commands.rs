@@ -220,6 +220,7 @@ impl Engine {
         if self.saves_mode && !self.only_opened && !self.mode_saved && self.session_file.as_ref().is_some_and(|f| *f != path) && self.saved_mode != Some(self.persons_mode()) {
             self.save_mode();
         }
+        let same = self.session_file.as_ref() == Some(&path);
         self.session_rev = self.session_store.revision(&path);
         self.conversation_ms = path.file_stem().and_then(|s| s.to_str()?.split('-').next()?.parse().ok());
         self.so_far.saved(Some(&path));
@@ -234,7 +235,7 @@ impl Engine {
         self.last_context_tokens = 0;
         self.last_changes = None;
         self.forget_checkpoints();
-        if self.saves_mode {
+        if self.saves_mode && !same {
             self.tell_workers(false);
         }
         info

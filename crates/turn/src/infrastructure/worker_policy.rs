@@ -226,6 +226,22 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_set_while_the_conversation_is_open_holds_for_the_next_worker() {
+        let base = std::env::temp_dir().join(format!("kael-worker-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let host = kael_shared::infrastructure::system_host::SystemHost;
+        let guards = Guards::load(&host, Arc::new(crate::infrastructure::privacy_audit::FilePrivacyAudit), Some(&base), &base);
+        let policy = GuardedWorkers::new(guards).following(&base, &base);
+        assert!(policy.admits(ProviderId::DeepSeek, "deepseek-flash", 1) && !policy.screen(&base, "a", "a").permitted.is_empty());
+        std::fs::write(base.join("failover"), "paid-fallback off").unwrap();
+        std::fs::write(base.join("privacy.rules"), "local-only on").unwrap();
+        assert!(!policy.admits(ProviderId::DeepSeek, "deepseek-flash", 1));
+        assert!(policy.screen(&base, "a", "a").permitted.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_worker_on_a_custom_codex_backend_needs_the_paid_fallback() {
         use kael_providers::domain::funding::{Funding, Fundings};
         let mut guards = Guards { failover: FailoverPolicy { paid_fallback: false, ..FailoverPolicy::default() }, ..Guards::default() };

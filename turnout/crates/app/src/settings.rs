@@ -554,13 +554,13 @@ fn shared(t: Type) -> impl IntoElement {
         .flex_col()
         .gap(t.len(18.0))
         .child(note(
-            "Turnout is Kael in a window. These are the same here and in the terminal.",
+            "Turnout is Kael in a window. The two share what is below.",
             t,
         ))
         .child(row("Chats", "Every chat started here or in the terminal shows in both, within two seconds.", t))
-        .child(row("Mode and model", "What you pick last, here or in the terminal, is what new chats here start with, and new ones in the terminal the next time you open it. A chat keeps its own. While it is open in both, a mode that asks you more counts in both, and one that asks you less only where you picked it.", t))
+        .child(row("Mode and model", "New chats start with what you picked last, here or in the terminal. A terminal that is open already uses it after a restart. Each chat keeps its own mode. While a chat is open in both, a stricter mode counts in both, and a looser one only where you picked it. When you open it again, it has the mode picked last.", t))
         .child(row("Always allow", "A command you always allow here is allowed in the terminal too, for the same folder.", t))
-        .child(row("Settings files", "Local-only, profiles and the rest of Kael's config.env count here too. Turnout reads them when it starts, so open it again after you change them.", t))
+        .child(row("Settings files", "Local-only mode, your profile and Kael's settings for models and privacy in config.env count here too. The theme and the bell are the terminal's own. Turnout reads config.env when it starts, so restart Turnout after you change it.", t))
         .children(turnout_core::infrastructure::engine::settings_files_problems().iter().map(|why| {
             div()
                 .text_size(t.small())

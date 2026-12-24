@@ -363,6 +363,7 @@ async fn what_the_privacy_rules_keep_back_in_the_plan_is_not_sent() {
     let mut d = desk_with("guarded", &[Claude, Codex]);
     d.say("plan it", TWO_STEPS).await;
     d.engine.guards.privacy = block_from("claude");
+    d.engine.guards.read = None;
     d.engine.change_plan(&PersonChange::Add { after: None, text: "rotate the key in secrets/prod.env".into() }).unwrap();
     d.engine.change_plan(&PersonChange::Remove(3)).unwrap();
     let n = d.prompts.lock().unwrap().len();
@@ -374,6 +375,7 @@ async fn what_the_privacy_rules_keep_back_in_the_plan_is_not_sent() {
     assert!(sent[0].contains("secrets/prod.env"), "Codex may read it, so the turn went there: {}", sent[0]);
     d.engine.change_plan(&PersonChange::Add { after: None, text: "rotate the key in secrets/prod.env".into() }).unwrap();
     d.engine.guards.privacy = block_from("claude").merged(block_from("codex"));
+    d.engine.guards.read = None;
     let n = d.prompts.lock().unwrap().len();
     let (_, report) = d.say(BUILD, "echo FIN:ok").await;
     assert_eq!(d.prompts.lock().unwrap().len(), n, "no agent is told to build a plan it cannot see");
@@ -384,6 +386,7 @@ async fn what_the_privacy_rules_keep_back_in_the_plan_is_not_sent() {
 async fn with_privacy_rules_no_agent_gets_a_tool_that_reads_the_plan() {
     let mut d = desk("guard-tool", Claude);
     d.engine.guards.privacy = block_from("codex");
+    d.engine.guards.read = None;
     d.engine.set_mode(Mode::Plan);
     let (prompt, _) = d.say("plan it", "echo 'FIN:Two steps.|```plan|- [ ] one|- [ ] two|```'").await;
     assert!(prompt.contains("```plan"), "{prompt}");

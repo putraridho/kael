@@ -317,6 +317,9 @@ pub trait HistoryPort {
     /// comes with it.
     fn open(&self, key: &str, back_to: Option<BackTo>) -> Option<Opened>;
 
+    /// Whether the session saved under `key` was deleted: `false`, too, when the store can't tell now.
+    fn deleted(&self, key: &str) -> bool;
+
     /// Changes whenever a session is saved, started or removed, in either program, and when
     /// another program opens or leaves one or a turn there starts or ends: cheap to read, so
     /// the list can look often and reload only when it changed.

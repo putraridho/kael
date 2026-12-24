@@ -21,6 +21,11 @@ use crate::window::Workspace;
 /// How long the window waits, as it closes, for its messages to be written.
 const AT_THE_END: Duration = Duration::from_secs(1);
 
+/// Among how many of the newest chats one that had only begun is looked for, and how far apart the
+/// window and the engine may say it was asked.
+const BEGUN_AMONG: usize = 30;
+const BEGUN_WITHIN_MS: u64 = 60_000;
+
 /// How long one window waits for another that writes.
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
@@ -48,23 +53,27 @@ struct Own {
 impl Own {
     fn parse(own: &Value) -> Option<Self> {
         let messages = own.get("messages")?.as_array()?;
+        let messages: Option<Messages> = messages.iter().map(message).collect();
         Some(Self {
             pid: own.get("pid")?.as_u64()?.try_into().ok()?,
             written_ms: own.get("written_ms")?.as_u64()?,
             closed: own.get("closed").and_then(Value::as_bool).unwrap_or(false),
-            messages: messages.iter().filter_map(message).collect(),
+            messages: messages?,
         })
     }
 
     fn value(&self) -> Value {
         let messages = self.messages.iter().map(|(slot, draft)| {
-            let (key, folder) = match slot {
-                Slot::Saved(key) => (Some(key), None),
-                Slot::New(folder) => (None, Some(folder)),
+            let (key, folder, begun) = match slot {
+                Slot::Saved(key) => (Some(key), None, None),
+                Slot::New(folder) => (None, Some(folder), None),
+                Slot::Begun { folder, asked_ms, prompt } => (None, Some(folder), Some((asked_ms, prompt))),
             };
             json!({
                 "key": key,
                 "folder": folder,
+                "asked_ms": begun.map(|(asked_ms, _)| asked_ms),
+                "asked": begun.map(|(_, prompt)| prompt),
                 "text": draft.text,
                 "files": draft.files,
                 "mode": draft.mode.map(|mode| word_for(&mode)),
@@ -83,7 +92,10 @@ fn message(value: &Value) -> Option<(Slot, Draft)> {
     let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
     let slot = match (text("key"), text("folder")) {
         (Some(key), _) => Slot::Saved(key),
-        (None, folder) => Slot::New(folder?),
+        (None, folder) => match (value.get("asked_ms").and_then(Value::as_u64), text("asked")) {
+            (Some(asked_ms), Some(prompt)) => Slot::Begun { folder: folder?, asked_ms, prompt },
+            _ => Slot::New(folder?),
+        },
     };
     let files = value.get("files").and_then(Value::as_array).into_iter().flatten();
     let files = files.filter_map(Value::as_str).map(str::to_owned);
@@ -96,24 +108,32 @@ fn message(value: &Value) -> Option<(Slot, Draft)> {
 
 /// What `file` holds; nothing when there is none. One that is there but can't be read is an error,
 /// or the next write would take the messages in it away.
-fn read(file: &Path) -> std::io::Result<Vec<Own>> {
-    let text = match std::fs::read_to_string(file) {
+///
+/// Whether that was all of it, too: a damaged file, or one of a newer Turnout, holds more.
+fn read(file: &Path) -> std::io::Result<(Vec<Own>, bool)> {
+    let text = match std::fs::read(file) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
         Err(e) => return Err(e),
     };
-    let Ok(all) = serde_json::from_str::<Value>(&text) else {
-        // Put aside, for whoever wants to look for their words in it.
-        std::fs::rename(file, file.with_extension("broken"))?;
-        return Ok(Vec::new());
-    };
+    let all: Value = serde_json::from_slice(&text).unwrap_or_default();
     let windows = all.get("windows").and_then(Value::as_array);
-    Ok(windows.into_iter().flatten().filter_map(Own::parse).collect())
+    let own: Vec<Own> = windows.into_iter().flatten().filter_map(Own::parse).collect();
+    let whole = windows.is_some_and(|windows| windows.len() == own.len());
+    Ok((own, whole))
 }
 
 /// Puts `windows` in place of what `file` holds, whole, so it is never read half written.
+///
+/// With none left there is no file: that takes no room on a full disk.
 fn replace(file: &Path, windows: &[Own]) -> std::io::Result<()> {
     use std::io::Write;
+    if windows.is_empty() {
+        return match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
     let new = file.with_extension("new");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -121,8 +141,12 @@ fn replace(file: &Path, windows: &[Own]) -> std::io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let windows: Vec<Value> = windows.iter().map(Own::value).collect();
     let mut to = options.open(&new)?;
-    to.write_all(json!({ "windows": windows }).to_string().as_bytes())?;
-    std::fs::rename(new, file)
+    let wrote = to.write_all(json!({ "windows": windows }).to_string().as_bytes());
+    let wrote = wrote.and_then(|()| to.sync_data()).and_then(|()| std::fs::rename(&new, file));
+    if wrote.is_err() {
+        let _ = std::fs::remove_file(new);
+    }
+    wrote
 }
 
 /// Waits for `lock`, a moment only: another window holds it no longer than a write takes.
@@ -140,19 +164,32 @@ fn wait_for(lock: &std::fs::File) -> std::io::Result<()> {
 }
 
 /// Changes what `file` holds, one window at a time, or one would write over what another did.
-fn change(file: &Path, f: impl FnOnce(&mut Vec<Own>)) -> std::io::Result<()> {
+///
+/// Of one with something in it that can't be made out, a copy is put aside first, for whoever wants
+/// to look for their words in it: gives back where.
+fn change(file: &Path, f: impl FnOnce(&mut Vec<Own>)) -> std::io::Result<Option<PathBuf>> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let lock = std::fs::File::create(file.with_extension("lock"))?;
     wait_for(&lock)?;
-    let was = read(file)?;
+    let (was, whole) = read(file)?;
     let mut windows = was.clone();
     f(&mut windows);
-    if windows == was {
-        return Ok(());
+    if whole && windows == was {
+        return Ok(None);
     }
-    replace(file, &windows)
+    let aside = file.with_extension(format!("broken-{}.json", now_ms()));
+    if !whole {
+        std::fs::copy(file, &aside)?;
+    }
+    let replaced = replace(file, &windows);
+    if replaced.is_err() && !whole {
+        // All of it is where it was.
+        let _ = std::fs::remove_file(&aside);
+    }
+    replaced?;
+    Ok((!whole).then_some(aside))
 }
 
 /// One write of a window's messages: `at` counts them, and `newest` is the count of the last one
@@ -167,10 +204,10 @@ struct Write {
 /// Writes that the window of process `pid` has these messages now, unless newer ones were asked to
 /// be written meanwhile: two writes may get here in either order.
 ///
-/// Whether it did: `false` when it gave way.
-fn write(file: &Path, pid: u32, written_ms: u64, write: Write) -> std::io::Result<bool> {
+/// Whether it did: `false` when it gave way. And where the file was put aside, as [`change`] has it.
+fn write(file: &Path, pid: u32, written_ms: u64, write: Write) -> std::io::Result<(bool, Option<PathBuf>)> {
     let mut wrote = false;
-    change(file, |windows| {
+    let aside = change(file, |windows| {
         if write.newest.load(Ordering::Acquire) != write.at {
             return;
         }
@@ -185,25 +222,25 @@ fn write(file: &Path, pid: u32, written_ms: u64, write: Write) -> std::io::Resul
             });
         }
     })?;
-    Ok(wrote)
+    Ok((wrote, aside))
 }
 
 /// The messages of the windows that no longer `run`, which are the window's of process `pid` from
-/// now on.
+/// now on. When some of the file can't be made out, where it was put, too.
 fn take_over(
     file: &Path,
     pid: u32,
     written_ms: u64,
     runs: impl Fn(&Own) -> bool,
-) -> std::io::Result<Messages> {
+) -> std::io::Result<(Messages, Option<PathBuf>)> {
     // Asked before the file is locked, as it takes a moment. A window that comes in between runs.
-    let mut gone = read(file)?;
+    let (mut gone, whole) = read(file)?;
     gone.retain(|own| own.pid == pid || own.closed || !runs(own));
-    if gone.is_empty() {
-        return Ok(Vec::new());
+    if whole && gone.is_empty() {
+        return Ok((Vec::new(), None));
     }
     let mut ours = Vec::new();
-    change(file, |windows| {
+    let aside = change(file, |windows| {
         let (left, others) = std::mem::take(windows)
             .into_iter()
             .partition(|own| gone.iter().any(|g| (g.pid, g.written_ms) == (own.pid, own.written_ms)));
@@ -219,7 +256,7 @@ fn take_over(
             });
         }
     })?;
-    Ok(ours)
+    Ok((ours, aside))
 }
 
 /// Takes out what any window wrote for the chats saved under `keys`, which were deleted.
@@ -234,6 +271,12 @@ fn forget(file: &Path, keys: &[String]) -> std::io::Result<()> {
         }
         windows.retain(|own| !own.messages.is_empty());
     })
+    .map(drop)
+}
+
+/// Says where a file that couldn't be made out went.
+fn put_aside(aside: &Path) -> String {
+    format!("Some messages you hadn't sent couldn't be read. They may still be in {}.", aside.display())
 }
 
 /// What the window knows of its messages on file.
@@ -242,6 +285,10 @@ pub(crate) struct DraftFile {
     /// The ones written last.
     written: Messages,
     writing: bool,
+    /// They changed while a write was on its way.
+    changed: bool,
+    /// The last try to write them failed, and that was said.
+    said: bool,
     /// How many writes were asked for.
     newest: Arc<AtomicU64>,
 }
@@ -258,6 +305,8 @@ impl DraftFile {
             file,
             written: Vec::new(),
             writing: false,
+            changed: false,
+            said: false,
             newest: Arc::default(),
         }
     }
@@ -282,17 +331,33 @@ impl Workspace {
         };
         let runs = |own: &Own| still_runs(own.pid, own.written_ms);
         let ours = match take_over(&file, std::process::id(), now_ms(), runs) {
-            Ok(ours) => ours,
+            Ok((ours, aside)) => {
+                if let Some(aside) = aside {
+                    self.notice = Some(put_aside(&aside));
+                }
+                ours
+            }
             Err(e) => {
                 self.notice = Some(format!("Couldn't bring back the messages you hadn't sent: {e}."));
                 return;
             }
         };
         self.draft_file.written.clone_from(&ours);
+        let ours = self.each_in_its_chat(ours);
+        let mut gone = Vec::new();
         for (slot, mut draft) in ours {
-            // A picture pasted long ago may be gone.
-            draft.files.retain(|file| Path::new(file).exists());
+            // One pasted long ago may be: those are in the system's temporary folder.
+            draft.files.retain(|file| {
+                let there = Path::new(file).exists();
+                if !there {
+                    gone.push(file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned());
+                }
+                there
+            });
             self.drafts.keep(slot, draft);
+        }
+        if !gone.is_empty() && self.notice.is_none() {
+            self.notice = Some(format!("Attached to a message you hadn't sent, but gone from this computer: {}.", gone.join(", ")));
         }
         let draft = self.drafts.take(&Slot::New(self.session.folder.clone()));
         if draft.blank() {
@@ -306,11 +371,52 @@ impl Workspace {
         self.attachments = draft.files;
     }
 
+    /// `messages` with those for a chat that had only begun put in that chat, if it was saved, and
+    /// without those for a chat that isn't there any more.
+    fn each_in_its_chat(&self, messages: Messages) -> Messages {
+        let rows = match messages.iter().any(|(slot, _)| !matches!(slot, Slot::New(_))) {
+            true => self.history.sessions(BEGUN_AMONG),
+            false => Vec::new(),
+        };
+        // How long after `asked_ms` the chat under `key` was asked `prompt` first, if it was.
+        let after = |key: &str, asked_ms: u64, prompt: &str| {
+            let turns = self.history.open(key, None)?.conversation.turns;
+            let first = turns.iter().next()?;
+            let files = first.prompt.trim().strip_prefix(prompt.trim())?;
+            let same = files.is_empty() || files.trim_start().starts_with("Attached files:");
+            Some(first.asked_ms.abs_diff(asked_ms)).filter(|apart| same && *apart < BEGUN_WITHIN_MS)
+        };
+        let real = |folder: &str| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
+        let begun = |folder: &str, asked_ms: u64, prompt: &str| {
+            let there = real(folder);
+            let all = rows.iter().filter(|row| row.saved_ms >= asked_ms && real(&row.folder) == there);
+            let its = all.filter_map(|row| Some((after(&row.key, asked_ms, prompt)?, &row.key)));
+            its.min().map(|(_, key)| key.clone())
+        };
+        let its = messages.into_iter().filter_map(|(slot, draft)| {
+            let slot = match slot {
+                Slot::Begun { folder, asked_ms, prompt } => match begun(&folder, asked_ms, &prompt) {
+                    Some(key) => Slot::Saved(key),
+                    None => Slot::New(folder),
+                },
+                Slot::Saved(key) if self.history.deleted(&key) => return None,
+                slot => slot,
+            };
+            Some((slot, draft))
+        });
+        joined(its)
+    }
+
     /// Writes the messages not sent yet down, off the UI thread, when they changed.
     pub(crate) fn keep_drafts(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.draft_file.file.clone().filter(|_| !self.draft_file.writing) else {
+        let Some(file) = self.draft_file.file.clone() else {
             return;
         };
+        if self.draft_file.writing {
+            self.draft_file.changed = true;
+            return;
+        }
+        self.draft_file.changed = false;
         let messages = self.unsent_messages(cx);
         if messages == self.draft_file.written {
             return;
@@ -322,11 +428,33 @@ impl Workspace {
             .spawn(async move { write(&file, std::process::id(), now_ms(), next) });
         cx.spawn(async move |this, cx| {
             let written = written.await;
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
                 this.draft_file.writing = false;
-                // One that failed is tried again within a second.
-                if matches!(written, Ok(true)) {
-                    this.draft_file.written = messages;
+                match written {
+                    Ok((wrote, aside)) => {
+                        this.draft_file.said = false;
+                        if wrote {
+                            this.draft_file.written = messages;
+                        }
+                        if let Some(aside) = aside {
+                            this.notice = Some(put_aside(&aside));
+                            cx.notify();
+                        }
+                        // What was sent meanwhile must not be there for long.
+                        if this.draft_file.changed {
+                            this.keep_drafts(cx);
+                        }
+                    }
+                    // Tried again within a second, and said once, when nothing else is said.
+                    Err(e) => {
+                        if !this.draft_file.said && this.notice.is_none() {
+                            this.draft_file.said = true;
+                            this.notice = Some(format!(
+                                "Messages you haven't sent can't be saved now, so a crash would lose them: {e}."
+                            ));
+                            cx.notify();
+                        }
+                    }
                 }
             });
         })
@@ -355,11 +483,11 @@ impl Workspace {
             .background_executor()
             .spawn(async move { write(&file, std::process::id(), now_ms(), next) });
         let wrote = cx.foreground_executor().block_with_timeout(AT_THE_END, write);
-        let wrote = matches!(wrote, Ok(Ok(true)));
+        let wrote = matches!(wrote, Ok(Ok((true, _))));
         if wrote {
             self.draft_file.written.clone_from(&messages);
         }
-        wrote || messages.is_empty()
+        wrote || (messages.is_empty() && self.draft_file.written.is_empty())
     }
 
     /// The window is closing: writes them down a last time.
@@ -427,7 +555,7 @@ mod tests {
         put(&file, 1, vec![new("/r", "from one", Mode::Ask), saved("k", "to k")])?;
         put(&file, 2, vec![new("/r", "from two", Mode::Auto)])?;
         put(&file, 3, vec![new("/r", "still open", Mode::Plan)])?;
-        let ours = take_over(&file, 9, 40, |own| own.pid == 3)?;
+        let (ours, _) = take_over(&file, 9, 40, |own| own.pid == 3)?;
         let both = Draft {
             text: "from one\n\nfrom two".into(),
             files: vec!["/a b.png".into(), "/a b.png".into()],
@@ -435,14 +563,14 @@ mod tests {
         };
         assert_eq!(ours, vec![saved("k", "to k"), (Slot::New("/r".into()), both)]);
         let open = |own: &Own| own.pid == 3 || own.pid == 9;
-        assert_eq!(take_over(&file, 8, 50, open)?, vec![], "they are the window's of 9 now");
-        assert_eq!(take_over(&file, 8, 60, |_| false)?.len(), 2, "which may crash too");
+        assert_eq!(take_over(&file, 8, 50, open)?.0, vec![], "they are the window's of 9 now");
+        assert_eq!(take_over(&file, 8, 60, |_| false)?.0.len(), 2, "which may crash too");
         let last = Write {
             closed: true,
             ..DraftFile::new(None).next(vec![saved("k", "closed")])
         };
-        assert!(write(&file, 4, 70, last)?);
-        assert_eq!(take_over(&file, 5, 80, |_| true)?, vec![saved("k", "closed")], "its process is only ending");
+        assert!(write(&file, 4, 70, last)?.0);
+        assert_eq!(take_over(&file, 5, 80, |_| true)?.0, vec![saved("k", "closed")], "its process is only ending");
         done(&file);
         Ok(())
     }
@@ -453,7 +581,7 @@ mod tests {
         put(&file, 1, vec![saved("a", "one")])?;
         put(&file, 2, vec![saved("a", "two"), saved("b", "b")])?;
         put(&file, 1, vec![])?;
-        let left = read(&file)?;
+        let (left, _) = read(&file)?;
         let messages: Vec<&Messages> = left.iter().map(|own| &own.messages).collect();
         assert_eq!(messages, [&vec![saved("a", "two"), saved("b", "b")]]);
         #[cfg(unix)]
@@ -463,7 +591,7 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "nobody else reads what was typed");
         }
         forget(&file, &["a".into()])?;
-        assert_eq!(read(&file)?.first().map(|own| own.messages.len()), Some(1), "a deleted chat's go");
+        assert_eq!(read(&file)?.0.first().map(|own| own.messages.len()), Some(1), "a deleted chat's go");
         done(&file);
         Ok(())
     }
@@ -473,9 +601,9 @@ mod tests {
         let file = at("late");
         let own = DraftFile::new(None);
         let (old, last) = (own.next(vec![saved("a", "ol")]), own.next(vec![saved("a", "old and new")]));
-        assert!(write(&file, 1, 1, last)?);
-        assert!(!write(&file, 1, 1, old)?, "it is not to be taken for written");
-        assert_eq!(read(&file)?.first().map(|own| own.messages.clone()), Some(vec![saved("a", "old and new")]));
+        assert!(write(&file, 1, 1, last)?.0);
+        assert!(!write(&file, 1, 1, old)?.0, "it is not to be taken for written");
+        assert_eq!(read(&file)?.0.first().map(|own| own.messages.clone()), Some(vec![saved("a", "old and new")]));
         done(&file);
         Ok(())
     }
@@ -483,14 +611,19 @@ mod tests {
     #[test]
     fn a_file_that_cant_be_read_is_left_as_it_is_or_put_aside() -> Result<()> {
         let file = at("broken");
-        assert_eq!(take_over(&file, 1, 1, |_| false)?, vec![]);
+        assert_eq!(take_over(&file, 1, 1, |_| false)?, (vec![], None));
         assert!(!file.exists(), "nothing is made for nothing");
         std::fs::create_dir_all(&file)?;
         assert!(put(&file, 1, vec![saved("a", "one")]).is_err(), "it is no file");
         std::fs::remove_dir(&file)?;
-        std::fs::write(&file, "{\"windows\": [{\"pid\": -1}, 7")?;
-        assert_eq!(take_over(&file, 1, 1, |_| false)?, vec![]);
-        assert!(file.with_extension("broken").exists());
+        let newer = br#"{"windows": [{"process": 1, "messages": [{"text": "of a newer one"}]}]}"#;
+        for text in [&b"{\"windows\": [{\"pid\": -1}, 7"[..], &[0xff, 0xfe], newer] {
+            std::fs::write(&file, text)?;
+            let (ours, aside) = take_over(&file, 1, 1, |_| false)?;
+            assert_eq!(ours, vec![]);
+            assert_eq!(aside.map(std::fs::read).transpose()?, Some(text.to_vec()), "all of it is kept");
+            assert!(!file.exists());
+        }
         done(&file);
         Ok(())
     }

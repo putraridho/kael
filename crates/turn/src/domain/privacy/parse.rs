@@ -7,7 +7,7 @@ impl Policy {
     pub fn parse(text: &str, source: Source) -> (Self, Vec<PolicyError>) {
         let mut policy = Self::default();
         let mut errors = Vec::new();
-        for (i, raw) in text.lines().enumerate() {
+        for (i, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
@@ -21,11 +21,15 @@ impl Policy {
 
     fn apply_line(&mut self, line: &str, source: Source) -> Result<(), String> {
         let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some(said) = local_only(line) {
+            self.local_only = !kael_shared::domain::switch::switched_off(Some(said));
+            self.local_only_locked |= self.local_only;
+            return match said {
+                "on" | "off" => Ok(()),
+                _ => Err(format!("`{line}` counts as `local-only {}`", if self.local_only { "on" } else { "off" })),
+            };
+        }
         match words.as_slice() {
-            ["local-only", v] => {
-                self.local_only = on_off(v)?;
-                self.local_only_locked |= self.local_only;
-            }
             ["redact", v] => {
                 let on = on_off(v)?;
                 if !on && source == Source::Project {
@@ -50,6 +54,14 @@ impl Policy {
         }
         Ok(())
     }
+}
+
+/// What `line` says of local-only mode, `None` when it is about something else. A slip in how it is
+/// written must not send online what the person meant to keep here.
+fn local_only(line: &str) -> Option<&str> {
+    const NAME: &str = "local-only";
+    let said = line.get(..NAME.len()).filter(|name| name.eq_ignore_ascii_case(NAME)).and(line.get(NAME.len()..))?;
+    Some(said.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | ';')))
 }
 
 fn on_off(word: &str) -> Result<bool, String> {

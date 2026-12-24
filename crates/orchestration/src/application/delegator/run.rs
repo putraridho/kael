@@ -28,7 +28,8 @@ fn signals_of(w: &ProviderWant, read_only: bool) -> BriefSignals {
 }
 
 impl Delegator {
-    /// Judge the brief, then run workers until one succeeds or the attempts are used up.
+    /// Judge the brief, then run workers until one succeeds or the attempts are used up. Who may get
+    /// it is asked before each: the person may have kept it here since.
     /// Nothing reaches the main tree here: that is [`Delegator::settle`]'s.
     pub(super) async fn run(&self, req: DelegateRequest) -> Finished {
         let repo = self.worktrees.repo();
@@ -52,6 +53,15 @@ impl Delegator {
         let mut counted = 0;
         for attempt in 1.. {
             counted += 1;
+            if attempt > 1 {
+                let screen = self.policy.screen(&repo, &outgoing, &req.brief);
+                if screen.permitted.is_empty() {
+                    return Finished::done(DelegateResult::failed(format!("not tried again: {}", screen.refusal), retries));
+                }
+                for p in kael_shared::ALL_PROVIDERS.into_iter().filter(|p| !screen.permitted.contains(p)) {
+                    excluded.extend(kael_catalog::domain::model_table::every_model_of(p));
+                }
+            }
             match self.attempt(&req, &signals, &jev, &excluded, attempt, &part).await {
                 Ok(finished) => {
                     if let Some(p) = finished.answered_by() {

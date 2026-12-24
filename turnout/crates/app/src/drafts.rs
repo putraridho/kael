@@ -15,10 +15,17 @@ pub(crate) enum Slot {
     Saved(String),
     /// The new session of a folder.
     New(String),
+    /// A session whose first turn runs, so it has no key yet: its folder, when that turn was asked,
+    /// and with what.
+    Begun {
+        folder: String,
+        asked_ms: u64,
+        prompt: String,
+    },
 }
 
 impl Slot {
-    /// The slot of the session with `key` (none while it is new) in `folder`.
+    /// The slot of the session with `key` (none while nothing was asked in it) in `folder`.
     pub(crate) fn of(key: Option<&str>, folder: &str) -> Self {
         match key {
             Some(k) => Self::Saved(k.to_owned()),
@@ -94,7 +101,7 @@ impl Drafts {
     pub(crate) fn saved_chats(&self) -> impl Iterator<Item = &str> {
         self.kept.keys().filter_map(|slot| match slot {
             Slot::Saved(key) => Some(key.as_str()),
-            Slot::New(_) => None,
+            Slot::New(_) | Slot::Begun { .. } => None,
         })
     }
 

@@ -23,6 +23,11 @@ pub fn load_failover(host: &dyn Host, state_dir: Option<&Path>) -> std::io::Resu
     }
 }
 
+/// When the failover policy was saved last; `None` when it never was.
+pub fn failover_saved(state_dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(FailoverPolicy::file_path(state_dir)).and_then(|file| file.modified()).ok()
+}
+
 /// Keep the failover policy for the next session.
 pub fn save_failover(host: &dyn Host, policy: &FailoverPolicy, state_dir: &Path) -> std::io::Result<()> {
     host.write_private(&FailoverPolicy::file_path(state_dir), &policy.file_text())

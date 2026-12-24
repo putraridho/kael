@@ -8,7 +8,7 @@
 //! in the ordinary way, and it is swapped out again before anything is drawn.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -172,6 +172,9 @@ pub(crate) struct Chats {
     /// Those of each saved chat.
     pub(crate) choices: Choices,
     opening: Option<Opening>,
+    /// The modes of the copies made here, by key, until they are opened: the store has the mode saved
+    /// with the chat, which may be a looser one picked elsewhere that this window didn't take over.
+    pub(crate) copied_in: HashMap<String, Mode>,
     /// The copy of a chat asked for last, until it is open.
     pub(crate) forking: Option<crate::forks::Forking>,
     /// Counts up for each new chat and each time one leaves the screen.
@@ -191,6 +194,7 @@ impl Chats {
             keeps: 0,
             choices: Choices::usual(),
             opening: None,
+            copied_in: HashMap::new(),
             forking: None,
             count: 0,
         }
@@ -403,7 +407,11 @@ impl Workspace {
             Update::Providers(_) | Update::Plans(_) | Update::Models(_) | Update::Steer { .. }
         );
         if of_all || id == self.chats.here {
+            let sends = matches!(update, Update::Turn(TurnEvent::Ended(_)) | Update::Elsewhere(_));
             self.take(update, cx);
+            if sends {
+                self.keep_drafts(cx);
+            }
             return;
         }
         let now = now_ms();
@@ -412,8 +420,13 @@ impl Workspace {
             behind.find(|c| c.id == id).map(|c| c.live(now))
         };
         let ended = matches!(update, Update::Turn(TurnEvent::Ended(_)));
+        let sends = ended || matches!(update, Update::Elsewhere(_));
         let before = row(self);
         self.with_chat(id, cx, |this, cx| this.take(update, cx));
+        if sends {
+            // A queued message may be sent now: a crash must not bring it back.
+            self.keep_drafts(cx);
+        }
         if ended {
             if let Some(chat) = self.chats.behind.iter_mut().find(|c| c.id == id) {
                 // One the person stopped holds no news; one that goes on with a queued
@@ -565,6 +578,9 @@ impl Workspace {
         let known = own.is_some() || self.chats.kept.is_some();
         let last = || self.chats.kept.clone().unwrap_or_else(|| self.steer());
         steer(&mut session, own.unwrap_or_else(last));
+        if let Some(mode) = resume.as_ref().and_then(|key| self.chats.copied_in.remove(key)) {
+            session.set_mode(mode.stricter(session.mode));
+        }
         let draft = self.drafts.take(&Slot::of(resume.as_deref(), &folder));
         // A message written on Ask isn't sent on Full auto because that was picked since.
         if let Some(mode) = draft.mode {
@@ -763,7 +779,10 @@ impl Workspace {
             };
             let mut chat = self.chats.behind.remove(at);
             chat.keep_draft(&mut self.drafts);
-            if let (Some(key), Some(left)) = (chat.session.key.take(), chat.left) {
+            let Some(key) = chat.session.key.take() else {
+                continue;
+            };
+            if let Some(left) = chat.left {
                 self.reading.keep(key, left);
             }
         }
@@ -858,7 +877,9 @@ impl Workspace {
             if session.turns.is_empty() || (first && !own) {
                 let mut kept = kept.clone();
                 let meant = session.mode_picked || (!first && unsent);
-                if meant && !kept.mode.asks_as_much_as(session.mode) {
+                // Between two that ask as much, the one picked for this chat stays.
+                let as_much = session.mode_picked && session.mode.asks_as_much_as(kept.mode);
+                if meant && (as_much || !kept.mode.asks_as_much_as(session.mode)) {
                     kept.mode = session.mode;
                 }
                 steer(session, kept.clone());
@@ -934,7 +955,15 @@ impl Workspace {
 /// A message with `text` and `files` not sent yet in the chat of `session`, and whose it is.
 fn written_in(session: &Session, text: String, files: Vec<String>) -> (Slot, Draft) {
     let mode = Some(session.mode);
-    let slot = Slot::of(session.key.as_deref(), &session.folder);
+    let first = session.turns.iter().next().filter(|_| session.key.is_none());
+    let slot = match first {
+        Some(first) => Slot::Begun {
+            folder: session.folder.clone(),
+            asked_ms: first.asked_ms,
+            prompt: first.prompt.clone(),
+        },
+        None => Slot::of(session.key.as_deref(), &session.folder),
+    };
     (slot, Draft { text, files, mode })
 }
 

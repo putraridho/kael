@@ -147,6 +147,12 @@ impl HistoryPort for SavedSessions {
         engine::fork_chat(Path::new(key), end).map(|copy| copy.path.display().to_string())
     }
 
+    fn deleted(&self, key: &str) -> bool {
+        let gone = || engine::saved_chat(Path::new(key)).is_none();
+        // One that can't be read looks the same, but then the others can't be either.
+        gone() && !engine::chat_page(None, 1).chats.is_empty() && gone()
+    }
+
     fn delete(&self, keys: &[String]) -> Result<usize, String> {
         let keys: Vec<PathBuf> = keys.iter().map(Into::into).collect();
         nothing_runs_there(&keys, "Delete it")?;

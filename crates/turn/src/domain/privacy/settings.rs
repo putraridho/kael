@@ -8,6 +8,7 @@ impl Policy {
     pub fn merged(mut self, other: Policy) -> Self {
         self.local_only |= other.local_only;
         self.local_only_locked |= other.local_only_locked;
+        self.local_only_here |= other.local_only_here;
         self.redact &= other.redact;
         self.rules.extend(other.rules);
         self
@@ -28,7 +29,16 @@ impl Policy {
             return Err("local-only is set by JEV_LOCAL_ONLY or a privacy.rules file; remove it there to turn it off".into());
         }
         self.local_only = on;
+        self.local_only_here = on;
         Ok(())
+    }
+
+    /// These rules, read again from the files, with what `session` set for itself alone.
+    #[must_use]
+    pub fn in_session(mut self, session: &Self) -> Self {
+        self.local_only |= session.local_only_here;
+        self.local_only_here = session.local_only_here;
+        self
     }
 
     pub fn local_only(&self) -> bool {

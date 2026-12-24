@@ -161,12 +161,15 @@ pub(crate) fn on_file(file: Option<&Path>, key: &str) -> Option<Steer> {
     read(file?).of(key).cloned()
 }
 
-/// Makes `changes` to what `file` holds by now. A failure only means they aren't remembered.
-fn write(file: &Path, changes: &[(String, Change)]) {
+/// Makes `changes` to what `file` holds by now.
+///
+/// # Errors
+/// Why they aren't remembered.
+fn write(file: &Path, changes: &[(String, Change)]) -> std::io::Result<()> {
     let Some(folder) = file.parent() else {
-        return;
+        return Ok(());
     };
-    let _ = std::fs::create_dir_all(folder);
+    std::fs::create_dir_all(folder)?;
     // One window at a time, or one would write over what another just did. Let go with the file.
     let lock = std::fs::File::create(file.with_extension("lock"));
     let _held = lock.map(|lock| lock.lock().map(|()| lock));
@@ -176,13 +179,12 @@ fn write(file: &Path, changes: &[(String, Change)]) {
         kept.change(key, change.clone());
     }
     if kept == was {
-        return;
+        return Ok(());
     }
     // Put in place whole, so it is never read half written.
     let new = file.with_extension("new");
-    if std::fs::write(&new, kept.text()).is_ok() {
-        let _ = std::fs::rename(new, file);
-    }
+    std::fs::write(&new, kept.text())?;
+    std::fs::rename(new, file)
 }
 
 /// Every saved chat's choices, as this window knows them.
@@ -194,6 +196,8 @@ pub(crate) struct Choices {
     due: Vec<(String, Change)>,
     going: Vec<(String, Change)>,
     writing: Option<Task<()>>,
+    /// The last try to write them failed, and that was said.
+    said: bool,
 }
 
 impl Choices {
@@ -205,6 +209,7 @@ impl Choices {
             due: Vec::new(),
             going: Vec::new(),
             writing: None,
+            said: false,
         }
     }
 
@@ -306,10 +311,22 @@ impl Workspace {
             let Some(due) = due.ok().filter(|due| !due.is_empty()) else {
                 break;
             };
-            let file = file.clone();
-            cx.background_executor()
-                .spawn(async move { write(&file, &due) })
-                .await;
+            let (file, picked) = (file.clone(), due.iter().any(|(_, change)| matches!(change, Change::Set(_))));
+            let written = cx.background_executor().spawn(async move { write(&file, &due) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let choices = &mut this.chats.choices;
+                match written {
+                    Ok(()) => choices.said = false,
+                    Err(e) if picked && !choices.said && this.notice.is_none() => {
+                        choices.said = true;
+                        this.notice = Some(format!(
+                            "Couldn't save the choices for this chat, such as its model: {e}. They last until you close Turnout."
+                        ));
+                        cx.notify();
+                    }
+                    Err(_) => {}
+                }
+            });
         }));
     }
 
@@ -405,22 +422,23 @@ mod tests {
     }
 
     #[test]
-    fn a_window_writes_only_what_changed_in_it() {
+    fn a_window_writes_only_what_changed_in_it() -> std::io::Result<()> {
         let folder = std::env::temp_dir().join(format!("turnout-choices-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let file = folder.join("chats.json");
         let set = |key: &str, mode| (key.to_owned(), Change::Set(on(mode)));
-        write(&file, &[set("a", Mode::Ask), set("b", Mode::Ask)]);
-        write(&file, &[set("b", Mode::Auto)]);
+        write(&file, &[set("a", Mode::Ask), set("b", Mode::Ask)])?;
+        write(&file, &[set("b", Mode::Auto)])?;
         // The first window comes back to both, and goes from both.
-        write(&file, &[("a".into(), Change::Used), ("b".into(), Change::Used)]);
+        write(&file, &[("a".into(), Change::Used), ("b".into(), Change::Used)])?;
         let mode = |key: &str| on_file(Some(&file), key).map(|s| s.mode);
         assert_eq!((mode("a"), mode("b")), (Some(Mode::Ask), Some(Mode::Auto)));
         assert!(std::fs::write(&file, "{\"chats\": [{").is_ok());
         assert_eq!(mode("a"), None);
-        write(&file, &[set("a", Mode::Plan)]);
+        write(&file, &[set("a", Mode::Plan)])?;
         assert_eq!(mode("a"), Some(Mode::Plan), "a broken file is written anew");
         let _ = std::fs::remove_dir_all(&folder);
+        Ok(())
     }
 
     #[test]

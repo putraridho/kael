@@ -18,6 +18,12 @@ pub fn parse(texts: &Texts) -> (Rules, Vec<RuleError>) {
     Rules::parse_files(texts.iter().map(|(_, text)| text.as_str()))
 }
 
+/// Whether there is a link at `path`: what it leads to may be gone, as in a folder that isn't
+/// mounted now, but someone meant what it said.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// The texts of the files there are, and which of them couldn't be read. Such a file counts as it
 /// did in `was`, when it was read last: it never lifts a rule, nor hides the other file's.
 pub fn read(state_dir: Option<&Path>, project: &Path, was: &[(PathBuf, String)]) -> (Texts, Vec<String>) {
@@ -25,7 +31,7 @@ pub fn read(state_dir: Option<&Path>, project: &Path, was: &[(PathBuf, String)])
     for path in Rules::file_paths(state_dir, project, &|p| std::fs::symlink_metadata(p).is_ok()) {
         match std::fs::read_to_string(&path) {
             Ok(text) => texts.push((path, text)),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && !is_link(&path) => {}
             Err(e) => {
                 problems.push(format!("could not read {}: {e}", path.display()));
                 texts.extend(was.iter().find(|(p, _)| *p == path).cloned());

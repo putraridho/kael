@@ -65,6 +65,7 @@ impl Engine {
         if !self.sessions.wants_generated_name() {
             return Naming::NotNeeded;
         }
+        self.refresh_guards();
         let Some((first_message, first_answer)) = self.sessions.first_exchange().map(|(p, r)| (p.to_string(), r.to_string())) else {
             return Naming::NotNeeded;
         };

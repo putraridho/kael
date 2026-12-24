@@ -53,8 +53,10 @@ pub(super) struct ChooseInput<'a> {
 impl Engine {
     /// The model for one attempt. A model the person asked for that cannot take the turn is
     /// said so, and the turn routes automatically among what was not ruled out; what was
-    /// ruled out is never used, and when nothing else is left the refusal says so.
+    /// ruled out is never used, and when nothing else is left the refusal says so. A limit set while
+    /// an earlier attempt ran counts for this one.
     pub(super) fn choose(&mut self, input: ChooseInput<'_>) -> Result<Chosen, NoRoute> {
+        self.refresh_guards();
         if let Some(route) = self.uncensored_route(input.judged, input.prompt) {
             self.git_snapshot = None;
             self.start_conversation();

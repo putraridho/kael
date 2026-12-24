@@ -2211,6 +2211,16 @@ mod tests {
         assert_eq!(texts, ["one", "two", "three", "four"]);
     }
 
+    #[test]
+    fn a_choice_that_isnt_kept_is_said_with_what_comes_back() {
+        let on = |mode| Steer { mode, ..Steer::default() };
+        let (ask, auto) = (on(Mode::Ask), on(Mode::Auto));
+        let says = not_kept(&ask, &auto, false);
+        assert!(says.contains(Mode::Ask.label()) && says.contains(&format!("start in {} again", Mode::Auto.label())), "{says}");
+        assert!(not_kept(&ask, &auto, true).contains("this chat and new ones"));
+        assert!(!not_kept(&ask, &ask, false).contains(Mode::Ask.label()), "only the model wasn't");
+    }
+
     fn asked(id: &str, allow_other: bool) -> engine::Question {
         engine::Question {
             id: id.into(),

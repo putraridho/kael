@@ -581,9 +581,11 @@ impl Workspace {
         };
         this.restore_panel();
         this.bring_back_drafts(cx);
-        let wrong = turnout_core::infrastructure::engine::settings_files_problems().first();
+        // One of the project's file is for whoever wrote that: `/settings files` lists them all.
+        let wrong = turnout_core::infrastructure::engine::settings_files_problems();
+        let wrong = wrong.iter().find(|why| !why.starts_with(".kael"));
         if let Some(why) = wrong.filter(|_| this.notice.is_none()) {
-            this.notice = Some(format!("A line of Kael's settings files doesn't count: {why}"));
+            this.notice = Some(format!("Part of Kael's settings doesn't count: {why}"));
         }
         this.reload_saved(cx);
         this.ask_system_motion(cx);
@@ -1614,8 +1616,11 @@ impl Workspace {
     /// chat can't be seen.
     pub(crate) fn save_look(&mut self, look: Type) {
         self.look_unsaved = crate::settings::save(look).is_err();
+        let says = "Couldn't save this setting. It lasts until you close Turnout.";
         if self.look_unsaved {
-            self.notice = Some("Couldn't save this setting. It lasts until you close Turnout.".into());
+            self.notice.get_or_insert_with(|| says.into());
+        } else if self.notice.as_deref() == Some(says) {
+            self.notice = None;
         }
     }
 

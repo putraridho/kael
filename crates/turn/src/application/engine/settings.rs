@@ -60,6 +60,11 @@ pub(super) struct Feed {
 }
 
 impl Settings {
+    /// What may leave this computer.
+    pub(super) fn privacy(&self) -> &Policy {
+        &self.privacy
+    }
+
     /// Go on in `mode`; `saved` when the chat needn't be saved in it any more.
     pub fn put_mode(&mut self, mode: Mode, saved: bool) {
         self.mode = mode;

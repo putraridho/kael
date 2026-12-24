@@ -133,7 +133,7 @@ impl Layered {
     /// first line: it is no part of that line's name.
     pub fn load(places: &Places, profile: Option<&str>) -> Self {
         let mut unread = Vec::new();
-        let mut read = |path: &Path| match std::fs::read_to_string(path) {
+        let mut read = |path: &Path| match kael_shared::infrastructure::system_host::read_text(path) {
             Ok(text) => Some(text.strip_prefix('\u{feff}').map_or(text.clone(), str::to_string)),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => None,
             Err(e) => {

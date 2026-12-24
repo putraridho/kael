@@ -92,7 +92,7 @@ never asked. The screens follow `NO_COLOR` and `--no-color`, and fall back to pl
 | `KAEL_CASCADE` | `on` | A short plain follow-up ("ok", "go on", "yes do it") stays on the current model without asking Jev, so it never waits on the network. `off` asks Jev about every message. |
 | `KAEL_UPGRADE_WAITS` | `on` | With a large warm cache (100k tokens or more), an upgrade Jev suggests for a non-security turn waits: the current model takes the turn at high effort and moves up only when a check fails or you correct it. `off` upgrades at once. |
 | `JEV_TIMEOUT_MS` | `3000` | Longest wait for Jev before a turn goes ahead on its current model. |
-| `KAEL_LOCAL_ONLY` | `0` | Prevents prompts from leaving this machine. Any value but `0`, `off`, `no` or `false` turns it on. The current providers are cloud-based, so this can leave no route rather than silently sending the prompt elsewhere. |
+| `KAEL_LOCAL_ONLY` | `0` | Prevents prompts from leaving this machine. Any value but `0`, `off`, `no`, `false` or nothing turns it on; a note after ` #` is no part of it. The current providers are cloud-based, so this can leave no route rather than silently sending the prompt elsewhere. |
 | `KAEL_PROBE_CACHE` | on | `off` skips the cached provider readiness snapshot and probes again at startup. |
 | `KAEL_GEMINI_USAGE` | on | Reads Gemini plan usage from `agy -p /usage`. `off` stops it. |
 | `DOWNGRADE_AFTER` | `2` | With routing off (`/provider off`), or in the gateway: easier turns before stepping back to Sonnet. Automatic provider routing uses task-specific chains instead. |
