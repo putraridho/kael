@@ -40,6 +40,12 @@ impl Canned {
             Self::PullRequest => "Open a pull request",
         }
     }
+
+    /// The same with what the person said about it.
+    #[must_use]
+    pub fn shown(self, words: Option<&str>) -> String {
+        words.map_or_else(|| self.label().to_owned(), |words| format!("{}: {words}", self.label()))
+    }
 }
 
 /// Something the window asks the engine to do.
@@ -75,9 +81,17 @@ pub enum Command {
     /// ahead of the next message.
     Shell { command: String },
     /// Run a turn that does git work.
-    Canned { ask: Canned, steer: Steer },
+    Canned {
+        ask: Canned,
+        /// What the person said about it: only a commit has room for that.
+        words: Option<String>,
+        steer: Steer,
+    },
     /// Summarise the session; the next message starts a fresh one from the summary.
-    Compact,
+    Compact {
+        /// What the summary should keep above all.
+        focus: Option<String>,
+    },
     /// Stop the running turn.
     Stop,
     /// Answer the approval the turn waits on.

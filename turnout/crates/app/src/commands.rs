@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, ClipboardItem, Context, Window};
 use turnout_core::application::Canned;
-use turnout_core::domain::palette::{unavailable, Action, State};
-use turnout_core::domain::session::SessionMark;
+use turnout_core::domain::palette::{unavailable, Action, Arg, Shade, State};
+use turnout_core::domain::session::{Effort, Mode, Pick, SessionMark};
 use turnout_core::infrastructure::diff::Diffs;
+use turnout_core::infrastructure::engine::provider_name;
 
+use crate::settings::Page;
+use crate::theme::{Theme, Type};
 use crate::window::{Centre, Workspace};
 
 impl Workspace {
@@ -42,11 +45,11 @@ impl Workspace {
         }
     }
 
-    /// Does what `action` says, if it can be done now; `arg` is what was typed after its name.
+    /// Does what `action` says, if it can be done now; `arg` is what the words after its name ask.
     pub(crate) fn run_command(
         &mut self,
         action: Action,
-        arg: String,
+        arg: Arg,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -56,6 +59,14 @@ impl Workspace {
             return;
         }
         self.notice = None;
+        let (action, arg) = match self.run_asked(action, arg, window, cx) {
+            Some(alone) => alone,
+            None => return self.command_ran(cx),
+        };
+        let words = match arg {
+            Arg::Text(words) => Some(words),
+            _ => None,
+        };
         match action {
             Action::Context => {
                 let (used, size) = self.session.context.unwrap_or_default();
@@ -67,24 +78,37 @@ impl Workspace {
                     format!("The chat is {full}% full: {used} of {size} tokens.")
                 });
             }
-            Action::Compact => self.compact(cx),
+            Action::Compact => self.compact(words, cx),
             Action::Cost => self.notice = Some(spent_line(&self.session.spent)),
-            Action::Commit => self.ask_canned(Canned::Commit, cx),
-            Action::PullRequest => self.ask_canned(Canned::PullRequest, cx),
+            Action::Commit => self.ask_canned(Canned::Commit, words, cx),
+            Action::PullRequest => self.ask_canned(Canned::PullRequest, None, cx),
             Action::Copy => self.copy_last_answer(cx),
             Action::Export => self.export(cx),
             Action::Fork => self.fork_here(cx),
-            Action::Rename if arg.is_empty() => self.start_rename(window, cx),
-            Action::Rename => self.rename(arg, cx),
+            Action::Rename => match words {
+                Some(name) => self.rename(name, cx),
+                None => self.start_rename(window, cx),
+            },
             Action::New => {
                 let folder = self.session.folder.clone();
+                // Files attached to a message go with it.
+                let files = words.as_ref().map(|_| std::mem::take(&mut self.attachments));
                 self.new_chat_in(&folder, window, cx);
+                for file in files.unwrap_or_default() {
+                    if !self.attachments.contains(&file) {
+                        self.attachments.push(file);
+                    }
+                }
+                self.write_first(words, cx);
             }
             Action::Pin => self.mark_session(SessionMark::Pin(!self.pinned()), cx),
             Action::Archive => self.mark_session(SessionMark::Archive(true), cx),
             Action::Restore => self.mark_session(SessionMark::Archive(false), cx),
             Action::Delete => self.ask_delete_here(window, cx),
-            Action::Stop => self.stop(cx),
+            Action::Stop => {
+                self.stop(cx);
+                self.write_first(words, cx);
+            }
             Action::Mode(mode) => {
                 self.pick_mode(mode, cx);
             }
@@ -92,13 +116,7 @@ impl Workspace {
             Action::Model => self.open_model_menu(window, cx),
             Action::Effort => self.open_effort_menu(window, cx),
             Action::Orchestrate => {
-                self.session.orchestrate = !self.session.orchestrate;
-                self.keep_steer(cx);
-                self.notice = Some(if self.session.orchestrate {
-                    "Helpers are on for the next turn.".into()
-                } else {
-                    "Helpers are off for the next turn.".into()
-                });
+                self.set_helpers(!self.session.orchestrate, cx);
             }
             Action::Why => {
                 self.folds.insert("Why this model");
@@ -115,11 +133,86 @@ impl Workspace {
             Action::LargerText => self.set_text_size(Self::t(cx).size.larger(), cx),
             Action::SmallerText => self.set_text_size(Self::t(cx).size.smaller(), cx),
             Action::Settings => self.centre = Centre::Settings,
+            Action::Help => {
+                self.settings_page = Page::Commands;
+                self.centre = Centre::Settings;
+            }
         }
+        self.command_ran(cx);
+    }
+
+    fn command_ran(&mut self, cx: &mut Context<Self>) {
         if self.notice.is_some() {
             self.scroll_to_end();
         }
         cx.notify();
+    }
+
+    /// Does what the words after a command ask, where they name one of its choices. Gives back
+    /// the command when they don't, to do on its own or with the person's own words.
+    fn run_asked(
+        &mut self,
+        action: Action,
+        arg: Arg,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Action, Arg)> {
+        match arg {
+            Arg::None | Arg::Text(_) => return Some((action, arg)),
+            Arg::Mode(mode) => {
+                self.pick_mode(mode, cx);
+                if self.notice.is_none() {
+                    self.notice = Some(mode_line(mode));
+                }
+            }
+            Arg::Effort(effort) => {
+                self.session.effort = effort;
+                self.keep_steer(cx);
+                self.notice = Some(effort_line(effort));
+            }
+            Arg::Helpers(on) => self.set_helpers(on, cx),
+            Arg::Theme(shade) => {
+                let theme = match shade {
+                    Shade::Dark => Theme::Dark,
+                    Shade::Light => Theme::Light,
+                    Shade::System => Theme::System,
+                };
+                self.set_look(Type { theme, ..Self::t(cx) }, cx);
+            }
+            Arg::Message(number) => match self.message_to_fork(number) {
+                Ok(index) => self.fork_at(index, cx),
+                Err(why) => self.notice = Some(why),
+            },
+            Arg::Model(name) => match self.model_named(&name) {
+                Ok(pick) => {
+                    self.notice = Some(pick_line(&pick));
+                    self.session.pick = pick;
+                    self.keep_steer(cx);
+                }
+                Err(why) => self.notice = Some(why),
+            },
+        }
+        self.type_message(window, cx);
+        None
+    }
+
+    fn set_helpers(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.session.orchestrate = on;
+        self.keep_steer(cx);
+        let now = if on { "on" } else { "off" };
+        self.notice = Some(format!("Helpers are {now} for the next turn."));
+    }
+
+    /// Puts `words` in the message box, to be sent or changed, over what is there.
+    pub(crate) fn write_first(&mut self, words: Option<String>, cx: &mut Context<Self>) {
+        let Some(words) = words else { return };
+        self.composer.update(cx, |a, cx| {
+            let text = match a.text().trim() {
+                "" => words,
+                draft => format!("{words}\n\n{draft}"),
+            };
+            a.set_text(&text, cx);
+        });
     }
 
     /// Copies the newest answer, or says there is none.
@@ -195,6 +288,25 @@ impl Workspace {
             }
         }
         out
+    }
+}
+
+/// What the chat says once `mode` was picked by its name.
+fn mode_line(mode: Mode) -> String {
+    format!("{} is on. {}.", mode.label(), mode.meaning())
+}
+
+/// The same for how hard the model thinks.
+fn effort_line(effort: Effort) -> String {
+    format!("Effort is {} from the next turn on.", effort.label())
+}
+
+/// And for the model.
+fn pick_line(pick: &Pick) -> String {
+    match pick {
+        Pick::Auto => "The next turn goes to the model that suits it.".into(),
+        Pick::Provider(p) => format!("The next turn goes to {}.", provider_name(p)),
+        Pick::Model { model, .. } => format!("The next turn goes to {model}."),
     }
 }
 

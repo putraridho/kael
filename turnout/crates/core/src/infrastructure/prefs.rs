@@ -84,6 +84,12 @@ fn mode(mode: Mode) -> engine::Mode {
     }
 }
 
+/// The pick that `name` stands for, typed as the terminal's `/model` takes it: "codex",
+/// "claude:claude-opus-5-5", "opus", "auto".
+pub fn named_pick(name: &str) -> Option<Pick> {
+    engine::Pin::parse(name).ok().map(|pin| pick(&pin))
+}
+
 /// What is picked under the engine's `pin`.
 pub fn pick(pin: &engine::Pin) -> Pick {
     match pin {

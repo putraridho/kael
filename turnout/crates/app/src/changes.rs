@@ -178,7 +178,7 @@ impl Workspace {
                     .disabled_for(no_pr)
                     .tooltip("The agent commits on a branch and opens a pull request with gh")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ask_canned(Canned::PullRequest, cx);
+                        this.ask_canned(Canned::PullRequest, None, cx);
                     }))
                     .render(t),
             )
@@ -188,7 +188,7 @@ impl Workspace {
                     .disabled_for(no_commit)
                     .tooltip("The agent commits in this repo's message style, without pushing")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ask_canned(Canned::Commit, cx);
+                        this.ask_canned(Canned::Commit, None, cx);
                     }))
                     .render(t),
             );

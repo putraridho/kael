@@ -34,6 +34,11 @@ impl Recall {
         self.at.is_some()
     }
 
+    /// Whether `now` is a message as it was sent, brought back by a walk.
+    pub fn shows_sent(&self, now: &str) -> bool {
+        self.at.and_then(|i| self.sent.get(i)).is_some_and(|sent| sent == now)
+    }
+
     /// Ends the walk where it is (the text was replaced from outside, or taken), keeping no
     /// changes.
     pub fn end(&mut self) {
@@ -110,6 +115,7 @@ mod tests {
         let mut r = sent(&["first", "second"]);
         assert_eq!(r.back("my draft").as_deref(), Some("second"));
         assert_eq!(r.back("second").as_deref(), Some("first"));
+        assert_eq!((r.shows_sent("first"), r.shows_sent("first one")), (true, false));
         assert_eq!(r.back("first"), None);
         assert_eq!(r.forward("first").as_deref(), Some("second"));
         assert_eq!(r.forward("second").as_deref(), Some("my draft"));

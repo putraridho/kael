@@ -5,6 +5,7 @@ pub mod engine;
 pub mod forms;
 pub mod history;
 pub mod plan;
+mod plainly;
 pub mod prefs;
 mod ready;
 pub mod rules;

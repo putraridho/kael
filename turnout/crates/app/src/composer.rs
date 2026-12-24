@@ -7,6 +7,7 @@ use turnout_core::domain::asks::{ApprovalAnswer, MERGES_WORK};
 use turnout_core::infrastructure::engine::provider_name;
 
 use crate::card_body::{More, Rows};
+use crate::floating::noted;
 use crate::icon::Icon;
 use crate::input::Height;
 use crate::motion::{unfold, First, Piece};
@@ -543,7 +544,7 @@ impl Workspace {
             .collect();
         let name = self.steer_words().model;
         let bar = Bar::new(self.steer_button(t, cx), name, beside, t);
-        outer.child(boxed.child(bar))
+        outer.child(boxed.child(bar)).child(noted(&self.slash.message_box, px(1.0)))
     }
 
     /// Send, by the name of what it does now.

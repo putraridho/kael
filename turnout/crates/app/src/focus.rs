@@ -322,8 +322,10 @@ impl Workspace {
                 self.type_message(window, cx);
             }
             EscStep::ToBox => self.type_message(window, cx),
-            EscStep::CloseCommands => self.close_commands(cx),
+            EscStep::CloseCommands => self.commands_escaped(cx),
             EscStep::LeaveArchived => self.leave_archived(cx),
+            // Also when a click shut the menu before: what is typed is a message from here on.
+            EscStep::StopTurn if !self.session.busy() => self.commands_escaped(cx),
             EscStep::StopTurn => self.stop(cx),
         }
     }

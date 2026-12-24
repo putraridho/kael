@@ -37,6 +37,7 @@ use crate::domain::transcript::{
     one_per_ask, Edit, Route, Step, StepState, Switch, Turn, TurnEnd, TurnEvent,
 };
 use crate::infrastructure::history::place_of;
+use crate::infrastructure::plainly::{as_written, plainly};
 use crate::infrastructure::plan::Plans;
 use crate::infrastructure::ready::{end_after, ended, in_the_window, limit_said, limit_switch, providers};
 use crate::infrastructure::{forms, prefs, rules};
@@ -220,7 +221,7 @@ struct Kept {
 fn starts_a_turn(command: &Command) -> bool {
     matches!(
         command,
-        Command::Send { .. } | Command::Shell { .. } | Command::Canned { .. } | Command::Compact
+        Command::Send { .. } | Command::Shell { .. } | Command::Canned { .. } | Command::Compact { .. }
     )
 }
 
@@ -409,13 +410,16 @@ impl Host {
                     text,
                     attachments,
                     steer,
-                } => self.send(guard, text, None, attachments, steer, cancel),
-                Command::Canned { ask, steer } => {
-                    let prompt = canned(guard.as_ref(), ask);
-                    let label = ask.label().to_owned();
-                    self.send(guard, label, Some(prompt), Vec::new(), steer, cancel);
+                } => {
+                    let folder = guard.as_ref().map(|eng| eng.dir()).unwrap_or(Path::new(""));
+                    let ask = Ask::written(text, attachments, folder);
+                    self.send(guard, ask, steer, cancel);
                 }
-                Command::Compact => self.compact(guard, cancel),
+                Command::Canned { ask, words, steer } => {
+                    let ask = Ask::canned(ask, words.as_deref(), guard.as_ref());
+                    self.send(guard, ask, steer, cancel);
+                }
+                Command::Compact { focus } => self.compact(guard, focus, cancel),
                 Command::Shell { command } => self.shell(guard, command, cancel),
                 Command::Undo => self.undo(guard.as_mut()),
                 Command::Rename(name) => {
@@ -630,6 +634,7 @@ impl Host {
     fn compact(
         &self,
         mut guard: OwnedMutexGuard<Option<engine::Engine>>,
+        focus: Option<String>,
         cancel: engine::Cancel,
     ) {
         let (updates, waits, carry) = (
@@ -640,7 +645,7 @@ impl Host {
         tokio::spawn(async move {
             let Some(eng) = guard.as_mut() else { return };
             let turns = engine::saved_turns(eng).iter().filter(|t| !t.note).count();
-            let prompt = engine::canned::compact_prompt(None, &eng.sessions);
+            let prompt = engine::canned::compact_prompt(focus.as_deref(), &eng.sessions);
             let mut ui = TurnoutUi {
                 updates: updates.clone(),
                 waits,
@@ -746,12 +751,11 @@ impl Host {
     fn send(
         &self,
         mut guard: OwnedMutexGuard<Option<engine::Engine>>,
-        text: String,
-        prompt: Option<String>,
-        attachments: Vec<String>,
+        ask: Ask,
         steer: Steer,
         cancel: engine::Cancel,
     ) {
+        let Ask { shown: text, prompt, attachments } = ask;
         let host = self.clone();
         let updates = self.updates.clone();
         let waits = self.waits.clone();
@@ -820,7 +824,6 @@ impl Host {
                 .filter(|p| is_image(p))
                 .collect();
             eng.attach_images(images);
-            let prompt = prompt.unwrap_or_else(|| with_files(&text, &attachments));
             let prompt = match lock(&carry).take() {
                 Some(note) => format!("{note}{CARRIED}{prompt}"),
                 None => prompt,
@@ -968,17 +971,30 @@ fn shell_note(command: &str, ran: &crate::infrastructure::shell::Ran) -> String 
 /// short words it showed while it ran ("Commit the changes"), not the long prompt the engine
 /// saved and the model read.
 fn shown_prompt(prompt: String) -> String {
-    canned_of(&prompt).map_or(prompt, |ask| ask.label().to_owned())
+    match canned_of(&prompt) {
+        Some((ask, words)) => ask.shown(words),
+        None => as_written(prompt),
+    }
 }
 
-/// The canned ask a saved prompt is, if any (after a note carried over from `/compact`): the
-/// `/commit` prompt, with or without the person's hint, or a `/pr` prompt, whose middle names
+/// The canned ask a saved prompt is, if any (after a note carried over from `/compact`), with
+/// what the person said about it: the `/commit` prompt, or a `/pr` prompt, whose middle names
 /// the branch and base, so it's known by the start and end every `/pr` prompt shares.
-fn canned_of(prompt: &str) -> Option<Canned> {
-    let asked = prompt.rsplit_once(CARRIED).map_or(prompt, |(_, p)| p);
-    if asked.starts_with(&engine::canned::commit_prompt(None)) {
-        return Some(Canned::Commit);
+fn canned_of(prompt: &str) -> Option<(Canned, Option<&str>)> {
+    /// Stands for the person's words.
+    const WORDS: &str = "\u{0}";
+    let commit = engine::canned::commit_prompt(None);
+    // Its end is the person's, and may have a line like the one after a note.
+    let after_note = || prompt.find(&format!("{CARRIED}{commit}")).map(|at| &prompt[at + CARRIED.len()..]);
+    let committed = if prompt.starts_with(&commit) { Some(prompt) } else { after_note() };
+    if let Some(asked) = committed {
+        let with_words = engine::canned::commit_prompt(Some(WORDS));
+        let words = with_words
+            .split_once(WORDS)
+            .and_then(|(before, after)| asked.strip_prefix(before)?.strip_suffix(after));
+        return Some((Canned::Commit, words));
     }
+    let asked = prompt.rsplit_once(CARRIED).map_or(prompt, |(_, p)| p);
     let shapes = [
         engine::canned::pr_prompt(None, Some("main"), Some("fix it")),
         engine::canned::pr_prompt(Some("dev"), Some("feature"), None),
@@ -993,7 +1009,7 @@ fn canned_of(prompt: &str) -> Option<Canned> {
         && asked.len() >= head.len() + tail.len()
         && asked.starts_with(head)
         && asked.ends_with(tail))
-    .then_some(Canned::PullRequest)
+    .then_some((Canned::PullRequest, None))
 }
 
 /// The start `a` shares with `b`.
@@ -1019,10 +1035,10 @@ fn common_end<'a>(a: &'a str, b: &str) -> &'a str {
     &a[a.len() - len..]
 }
 
-/// The `/commit` or `/pr` prompt for the folder `eng` has open.
-fn canned(eng: Option<&engine::Engine>, ask: Canned) -> String {
+/// The `/commit` or `/pr` prompt for the folder `eng` has open; a commit's with the person's `words`.
+fn canned(eng: Option<&engine::Engine>, ask: Canned, words: Option<&str>) -> String {
     match ask {
-        Canned::Commit => engine::canned::commit_prompt(None),
+        Canned::Commit => engine::canned::commit_prompt(words),
         Canned::PullRequest => {
             let branch = eng.and_then(|e| engine::canned::current_branch(e.dir()));
             let task = eng
@@ -1393,6 +1409,28 @@ fn is_image(path: &Path) -> bool {
     })
 }
 
+/// What a turn asks the AI.
+struct Ask {
+    /// The person's message, as the chat shows it.
+    shown: String,
+    /// What the model reads.
+    prompt: String,
+    attachments: Vec<String>,
+}
+
+impl Ask {
+    /// What the person wrote in the chat of `folder`, with the files it came with.
+    fn written(text: String, attachments: Vec<String>, folder: &Path) -> Self {
+        let prompt = with_files(&plainly(&text, folder), &attachments);
+        Self { shown: text, prompt, attachments }
+    }
+
+    /// A commit or a pull request in the folder `eng` has open.
+    fn canned(ask: Canned, words: Option<&str>, eng: Option<&engine::Engine>) -> Self {
+        Self { shown: ask.shown(words), prompt: canned(eng, ask, words), attachments: Vec::new() }
+    }
+}
+
 /// The prompt with the attached files that aren't images named, so the model reads them.
 fn with_files(text: &str, attachments: &[String]) -> String {
     let files: Vec<&String> = attachments
@@ -1580,6 +1618,7 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
         .or_else(|| engine::model_context_window(t.provider, &t.model));
     Turn {
         prompt: shown_prompt(t.prompt),
+        sums_up: false,
         attachments: vec![],
         route: Some(Route {
             provider: provider_name(t.provider.as_str()),
@@ -2427,7 +2466,7 @@ mod tests {
         assert_eq!(saved_turn(t).prompt, "Commit the changes");
         // The terminal's `/commit <hint>`, and either after a note carried from `/compact`.
         let hinted = engine::canned::commit_prompt(Some("tidy the parser"));
-        assert_eq!(shown_prompt(hinted), "Commit the changes");
+        assert_eq!(shown_prompt(hinted), "Commit the changes: tidy the parser");
         let carried = format!("Summary of the work so far.{CARRIED}{commit}");
         assert_eq!(shown_prompt(carried), "Commit the changes");
         // `/pr` on a trunk with a task, on a branch, against a base, detached.
@@ -2442,14 +2481,32 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_is_asked_for_with_the_persons_words() {
+        let ask = Ask::canned(Canned::Commit, Some("only a.txt, not the rest"), None);
+        assert_eq!(ask.shown, "Commit the changes: only a.txt, not the rest");
+        assert!(ask.prompt.contains("only a.txt, not the rest"), "{}", ask.prompt);
+        assert_eq!(shown_prompt(ask.prompt), ask.shown);
+        for words in ["one\n\n---\n\ntwo", "The person says about the change: x.", "only a.txt...", "é"] {
+            let prompt = canned(None, Canned::Commit, Some(words));
+            let shown = Canned::Commit.shown(Some(words));
+            assert_eq!(shown_prompt(format!("A summary.{CARRIED}{prompt}")), shown);
+            assert_eq!(shown_prompt(prompt), shown);
+        }
+        assert_eq!(canned(None, Canned::Commit, None), engine::canned::commit_prompt(None));
+    }
+
+    #[test]
     fn a_reopened_turn_the_person_wrote_keeps_their_words() {
         for words in [
             "fix it",
             "Commit the current changes",
             "Prepare a pull request against main, please",
+            "/clear",
             "",
         ] {
             assert_eq!(shown_prompt(words.to_owned()), words);
+            let ask = Ask::written(words.to_owned(), Vec::new(), Path::new("/"));
+            assert_eq!((shown_prompt(ask.prompt).as_str(), ask.shown.as_str()), (words, words), "as it went out");
         }
         assert_eq!(common_start("abcd", "abxy"), "ab");
         assert_eq!(common_end("xé.", "yé."), "é.");
@@ -2613,7 +2670,7 @@ mod tests {
 
         // A turn asked for while the engine is busy waits in the queue. Stop ends it there,
         // and it doesn't run when its place comes.
-        let _ = commands.send(Command::Compact);
+        let _ = commands.send(Command::Compact { focus: None });
         let _ = commands.send(Command::Stop);
         let stopped = || lock(&asked).as_ref().is_some_and(|a| a.cancel.is_cancelled());
         assert!(eventually(stopped).await);
@@ -2803,6 +2860,10 @@ mod tests {
         let prompt = with_files("look", &["/a/shot.PNG".into(), "/a/notes.md".into()]);
         assert_eq!(prompt, "look\n\nAttached files:\n- /a/notes.md");
         assert_eq!(with_files("look", &[]), "look");
+        // Claude would clear the chat it keeps, and answer nothing.
+        let prompt = |files| Ask::written("/clear".into(), files, Path::new("/")).prompt;
+        assert_eq!(prompt(Vec::new()), " /clear");
+        assert!(prompt(vec!["/a/notes.md".into()]).starts_with(" /clear\n"));
     }
 
     #[test]
