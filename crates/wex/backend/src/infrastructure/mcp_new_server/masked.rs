@@ -85,10 +85,10 @@ fn says_a_secret_follows(word: &str) -> bool {
     is_a_secrets_flag(word) || word.eq_ignore_ascii_case("bearer") || name.is_some_and(names_a_secret)
 }
 
-/// Whether the word after `word` may be a key because of it. When in doubt it may.
-pub(super) fn may_say_a_secret_follows(word: &str) -> bool {
-    let flag = word.starts_with('-') && !word.contains('=') && !holds_a_key(word);
-    flag || word.ends_with([':', '=']) || word.contains(['"', '\'']) || SCHEMES.contains(&bare(word).to_ascii_lowercase().as_str()) || says_a_secret_follows(word)
+/// Whether the word after `word` is a key because of how `word` ends.
+pub(super) fn ends_before_a_secret(word: &str) -> bool {
+    let end = word.rsplit(|c: char| c.is_whitespace() || ":=;".contains(c)).next().unwrap_or(word);
+    word.ends_with([':', '=']) || SCHEMES.contains(&bare(end).to_ascii_lowercase().as_str()) || says_a_secret_follows(end)
 }
 
 fn without_key(word: &str) -> String {

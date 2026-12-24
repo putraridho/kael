@@ -110,7 +110,7 @@ impl NewServer {
     /// Whether it has something that looks like a key and that `old` has not.
     pub(super) fn adds_a_key(&self, old: &Self) -> bool {
         let is_new = |value: &&(String, String)| !secrets::is_a_reference(&value.1) && !old.values().contains(value);
-        self.values().iter().any(|value| is_new(&value)) || self.target() != old.target() && secrets::in_words(&self.words().into_iter().map(|word| if old.words().contains(&word) && !masked::may_say_a_secret_follows(word) { "$THERE" } else { word }).collect::<Vec<_>>())
+        self.values().iter().any(|value| is_new(&value)) || self.target() != old.target() && secrets::adds_one(&old.words(), &self.words())
     }
 
     /// Whether a part of it is still a README's example (`YOUR_API_KEY`), and which.
