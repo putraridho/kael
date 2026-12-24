@@ -32,22 +32,29 @@ env:
 
 jobs:
   scope:
-    # What a pull request touched since its own base, by whole areas (scripts/gate_scope.py --ci):
+    # What a pull request touched since its own base, by whole areas (cargo xtask gate-scope --ci):
     # the jobs below skip the areas it left alone. Every pull request takes the fast lane. The
     # full lane runs on a push to main or to a branch others are stacked on and on manual runs;
     # the release workflow refuses a commit whose push run on main is not green.
-    # The quick script checks run here too: they need no build, and a public repository runs at
-    # most 20 jobs at once, so every job saved keeps the others from queueing.
-    name: scope and script checks
+    name: scope
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      engine: ${{ steps.scope.outputs.engine }}
       pty: ${{ steps.scope.outputs.pty }}
       run: ${{ steps.scope.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: xtask
+          workspaces: "xtask -> xtask/target"
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
       - id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,23 +71,48 @@ jobs:
             stacked=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$HEAD_REF&per_page=1" --jq length)
             if [ "${stacked:-0}" != 0 ] && sed -n '/^  push:/,/^  pull_request:/p' .github/workflows/ci.yml | grep -qF "$HEAD_REF"; then
               echo "$HEAD_REF has pull requests stacked on it: its push run checks this commit."
-              full=0 pty=0 run=0
+              full=0 engine='' pty=0 run=0
             fi
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
             # A push to a branch nothing is stacked on: its pull request's run checks it.
             stacked=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$GITHUB_REF_NAME&per_page=1" --jq length)
             if [ "${stacked:-0}" = 0 ]; then
               echo "No open pull request is based on $GITHUB_REF_NAME: nothing to check on this push."
-              full=0 pty=0 run=0
+              full=0 engine='' pty=0 run=0
             fi
           fi
-          printf 'full=%s\npty=%s\nrun=%s\n' "$full" "$pty" "$run" | tee -a "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == '1'
+          printf 'full=%s\nengine=%s\npty=%s\nrun=%s\n' "$full" "$engine" "$pty" "$run" | tee -a "$GITHUB_OUTPUT"
+
+  scripts:
+    name: scope and script checks
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.scope.outputs.run == '1'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - if: needs.scope.outputs.run == '1'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.95.0
+          components: clippy
+      - if: needs.scope.outputs.run == '1'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: xtask-scripts
+          workspaces: "xtask -> xtask/target"
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+      - if: needs.scope.outputs.run == '1'
         run: scripts/check.sh
         env:
           JEV_CHECK_STEPS: scripts
+          JEV_SCOPE_PRECOMPUTED: "1"
+          JEV_SCOPE_FULL: ${{ needs.scope.outputs.full }}
+          JEV_SCOPE_ENGINE: ${{ needs.scope.outputs.engine }}
+          JEV_SCOPE_PTY: ${{ needs.scope.outputs.pty }}
       - name: The PowerShell scripts parse
-        if: steps.scope.outputs.run == '1'
+        if: needs.scope.outputs.run == '1'
         shell: pwsh
         run: |
           foreach ($f in 'scripts/kael-claude.ps1', 'scripts/install-release.ps1', 'scripts/package-msi.ps1') {
@@ -88,38 +120,134 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
             if ($errors) { $errors | ForEach-Object { Write-Error "${f}: $_" }; exit 1 }
           }
+      - name: Every workspace crate is in a CI group
+        if: needs.scope.outputs.run == '1'
+        run: |
+          set -eu
+          crates=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name')
+          check_group() {
+            local start="$1" end="$2" label="$3" listed pkg
+            listed=$(sed -n "/^  ${start}:/,/^  ${end}:/p" .github/workflows/ci.yml \
+              | sed -n 's/.*packages: "\([^"]*\)".*/\1/p' | tr ' ' '\n')
+            for pkg in $crates; do
+              if ! printf '%s\n' "$listed" | grep -qxF "$pkg"; then
+                echo "ERROR: workspace crate '$pkg' is missing from $label in .github/workflows/ci.yml" >&2
+                return 1
+              fi
+            done
+          }
+          check_group clippy-group engine-clippy "clippy-group"
+          check_group test-group engine-tests "test-group"
 
-  # The gate (scripts/check.sh) spread over parallel jobs, one step each (JEV_CHECK_STEPS). On a
-  # pull request each step still skips what the branch did not touch (JEV_CHECK_SCOPE=ci).
-  engine:
-    name: engine ${{ matrix.step }} (ubuntu-latest)
+  # The gate (scripts/check.sh) spread over parallel crate-group jobs, one step each
+  # (JEV_CHECK_STEPS), using the scope precomputed above so downstream jobs do not re-run gate-scope.
+  clippy-group:
+    name: clippy (${{ matrix.group.name }})
     needs: scope
-    if: needs.scope.outputs.full == '1'
+    if: needs.scope.outputs.full == '1' || needs.scope.outputs.engine != ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        step: [clippy, tests]
+        group:
+          - { name: common, packages: "kael-shared kael-checks kael-changes kael-approval kael-session kael-testkit kael-chat kael-doctor kael-turn kael-tui" }
+          - { name: quas, packages: "kael-catalog kael-judgment kael-routing kael-providers" }
+          - { name: wex, packages: "kael-backend kael-orchestration" }
+          - { name: exort-root, packages: "kael-acp kael-gateway kael-embed kael" }
     env:
-      JEV_CHECK_SCOPE: ${{ github.event_name == 'pull_request' && 'ci' || '' }}
-      JEV_CHECK_STEPS: engine-${{ matrix.step }}
+      JEV_SCOPE_PRECOMPUTED: "1"
+      JEV_SCOPE_FULL: ${{ needs.scope.outputs.full }}
+      JEV_SCOPE_ENGINE: ${{ needs.scope.outputs.engine }}
+      JEV_SCOPE_PTY: ${{ needs.scope.outputs.pty }}
+      JEV_CHECK_STEPS: engine-clippy
+      JEV_CHECK_PACKAGES: ${{ matrix.group.packages }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - uses: ./.github/actions/rust
         with:
-          key: ${{ matrix.step }}
+          key: clippy-${{ matrix.group.name }}
       - run: scripts/check.sh
 
-  pty:
-    name: terminal UX (ubuntu-latest)
+  engine-clippy:
+    name: engine clippy (ubuntu-latest)
+    needs: [scope, clippy-group]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All clippy groups passed or were skipped
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          test "$SCOPE" = success
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
+
+  test-group:
+    name: tests (${{ matrix.group.name }})
+    needs: scope
+    if: needs.scope.outputs.full == '1' || needs.scope.outputs.engine != ''
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { name: common-core, packages: "kael-shared kael-checks kael-changes kael-approval kael-session kael-testkit" }
+          - { name: common-app, packages: "kael-chat kael-doctor kael-turn kael-tui" }
+          - { name: quas, packages: "kael-catalog kael-judgment kael-routing kael-providers" }
+          - { name: wex, packages: "kael-backend kael-orchestration" }
+          - { name: exort-root, packages: "kael-acp kael-gateway kael-embed kael" }
+    env:
+      JEV_SCOPE_PRECOMPUTED: "1"
+      JEV_SCOPE_FULL: ${{ needs.scope.outputs.full }}
+      JEV_SCOPE_ENGINE: ${{ needs.scope.outputs.engine }}
+      JEV_SCOPE_PTY: ${{ needs.scope.outputs.pty }}
+      JEV_CHECK_STEPS: engine-tests
+      JEV_CHECK_PACKAGES: ${{ matrix.group.packages }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          key: test-${{ matrix.group.name }}
+      - run: scripts/check.sh
+
+  engine-tests:
+    name: engine tests (ubuntu-latest)
+    needs: [scope, test-group]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All test groups passed or were skipped
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          test "$SCOPE" = success
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
+
+  pty-shard:
+    name: terminal UX ${{ matrix.shard }}/6 (ubuntu-latest)
     needs: scope
     if: needs.scope.outputs.pty == '1'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     env:
-      JEV_CHECK_SCOPE: ${{ github.event_name == 'pull_request' && 'ci' || '' }}
+      JEV_SCOPE_PRECOMPUTED: "1"
+      JEV_SCOPE_FULL: ${{ needs.scope.outputs.full }}
+      JEV_SCOPE_ENGINE: ${{ needs.scope.outputs.engine }}
+      JEV_SCOPE_PTY: ${{ needs.scope.outputs.pty }}
       JEV_CHECK_STEPS: pty
+      JEV_PTY_SHARD: ${{ matrix.shard }}/6
       # The scenarios mostly wait on a terminal, so twice as many as the runner's cores.
       JEV_PTY_JOBS: "8"
     steps:
@@ -127,7 +255,52 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/rust
+        with:
+          key: pty
+          workspaces: |
+            . -> target
+            xtask -> xtask/target
+          save-if: ${{ matrix.shard == 1 && (github.event_name == 'push' || github.event_name == 'schedule') && 'true' || 'false' }}
       - run: scripts/check.sh
+
+  acp:
+    name: "terminal UX: acp (ubuntu-latest)"
+    needs: scope
+    if: needs.scope.outputs.pty == '1'
+    runs-on: ubuntu-latest
+    env:
+      JEV_SCOPE_PRECOMPUTED: "1"
+      JEV_SCOPE_FULL: ${{ needs.scope.outputs.full }}
+      JEV_SCOPE_ENGINE: ${{ needs.scope.outputs.engine }}
+      JEV_SCOPE_PTY: ${{ needs.scope.outputs.pty }}
+      JEV_CHECK_STEPS: acp
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          key: acp
+          workspaces: |
+            . -> target
+            xtask -> xtask/target
+      - run: scripts/check.sh
+
+  pty:
+    name: terminal UX (ubuntu-latest)
+    needs: [scope, pty-shard, acp]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All terminal UX shards passed or were skipped
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          test "$SCOPE" = success
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
 
   macos:
     # Manual runs only: a pull request or a push never waits for a macOS or Windows build. The
@@ -177,7 +350,7 @@ jobs:
     # the engine jobs by name. always(): without it a failure above would skip this job, and
     # GitHub counts a skipped job as passed.
     name: ready to merge
-    needs: [scope, engine, pty]
+    needs: [scope, scripts, engine-clippy, engine-tests, pty]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -185,11 +358,13 @@ jobs:
       - name: Every job passed or had nothing to check
         env:
           SCOPE: ${{ needs.scope.result }}
+          SCRIPTS: ${{ needs.scripts.result }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          # Skipped is fine for the jobs scope decides on, never for scope itself.
+          # Skipped is fine for the jobs scope decides on, never for scope or scripts.
           test "$SCOPE" = success
+          test "$SCRIPTS" = success
           jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
 
   windows-tests:
