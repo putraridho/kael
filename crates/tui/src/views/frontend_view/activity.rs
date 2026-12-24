@@ -206,15 +206,26 @@ fn worker_rows(wk: &WorkerChip, mark: WorkerMark, cols: (usize, usize), ready: O
     let pad = |s: &str, n: usize| format!("{s}{}", " ".repeat(n.saturating_sub(display_width(s))));
     let body = mark.body_role();
     let who_role = if mark == WorkerMark::Running { Role::Ink } else { body };
-    let state = match mark {
-        WorkerMark::Running => lk.secondary(&clock(wk.age_ms)),
-        other => lk.paint(other.role(), other.word()),
+    let state = if mark == WorkerMark::Review && wk.collected {
+        lk.added("done")
+    } else {
+        match mark {
+            WorkerMark::Running => lk.secondary(&clock(wk.age_ms)),
+            other => lk.paint(other.role(), other.word()),
+        }
     };
     let calls = if mark == WorkerMark::Running && wk.tools > 0 { format!("  {}", lk.faint(&format!("{} tool calls", wk.tools))) } else { String::new() };
-    let shown = ready.is_none_or(|since| motion.blink(since, REVIEW_BLINKS));
-    let glyph = if shown { lk.paint(mark.role(), mark.glyph()) } else { " ".to_string() };
+    let shown = (mark == WorkerMark::Review && wk.collected) || ready.is_none_or(|since| motion.blink(since, REVIEW_BLINKS));
+    let glyph = if !shown {
+        " ".to_string()
+    } else if mark == WorkerMark::Review && wk.collected {
+        lk.added("✓")
+    } else {
+        lk.paint(mark.role(), mark.glyph())
+    };
     let mut rows = vec![format!("  {glyph} {}  {}  {state}{calls}", lk.paint(who_role, &pad(&who, who_w)), lk.paint(body, &pad(what, what_w)))];
-    if let Some(doing) = wk.activity.as_deref().filter(|_| mark == WorkerMark::Running) {
+    let doing = wk.activity.as_deref().or(wk.grilling.then_some("grilling"));
+    if let Some(doing) = doing.filter(|_| mark == WorkerMark::Running) {
         rows.push(format!("    {}", lk.faint(&format!("└ {}", step_words(doing)))));
     }
     rows.into_iter().map(|r| truncate_to_width(&r, w)).collect()
@@ -230,10 +241,16 @@ pub(super) fn workers_rows(app: &App, w: usize, now: Instant, style: Style) -> V
     let lk = Look::new(style);
     let motion = app.motion;
     let running = app.workers.iter().filter(|x| x.running).count();
-    let waiting = app.workers.iter().filter(|x| WorkerMark::of(x) == WorkerMark::Review).count();
+    let grilling = app.workers.iter().filter(|x| x.running && x.grilling).count();
+    let waiting = app.workers.iter().filter(|x| !x.collected && WorkerMark::of(x) == WorkerMark::Review).count();
     let mut counts = Vec::new();
     if running > 0 {
         counts.push(format!("{running} live"));
+    }
+    if grilling > 0 {
+        counts.push(format!("{grilling} grilling"));
+    } else if app.open_tasks.as_ref().is_some_and(|o| matches!(o.grill, kael_orchestration::domain::grilling::GrillMode::On)) {
+        counts.push("grill on".into());
     }
     if waiting > 0 {
         counts.push(format!("{waiting} to review"));

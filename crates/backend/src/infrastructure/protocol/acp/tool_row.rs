@@ -20,13 +20,19 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
         return Some(format!("Bash {}", short(command)));
     }
     if let Some((server, tool)) = connected_tool(raw) {
-        return Some(format!("{name} {server} {tool}"));
+        let args = raw.get("Arguments").or_else(|| raw.get("arguments")).unwrap_or(&Value::Null);
+        if matches!(server, "kael" | "jev") && tool == "delegate" {
+            return Some(match telling_arg(args) {
+                Some(t) => format!("delegate {}", short(t)),
+                None => "delegate".to_string(),
+            });
+        }
+        return Some(match telling_arg(args) {
+            Some(t) => format!("{name} {server} {tool} {}", short(t)),
+            None => format!("{name} {server} {tool}"),
+        });
     }
-    let telling = ["TargetFile", "AbsolutePath", "SearchPath", "DirectoryPath", "Query", "Url", "file_path", "path", "pattern", "url", "query"]
-        .iter()
-        .find_map(|k| raw[*k].as_str())
-        .filter(|t| !t.trim().is_empty());
-    if let Some(t) = telling {
+    if let Some(t) = telling_arg(raw) {
         return Some(format!("{name} {}", short(t)));
     }
     if let Some(path) = named_file(call) {
@@ -39,6 +45,34 @@ pub(super) fn tool_row_summary(call: &Value) -> Option<String> {
         return Some(name.to_string());
     }
     call["title"].as_str().filter(|t| !t.trim().is_empty() && Some(*t) != call["name"].as_str()).map(|t| format!("{name} {}", short(t)))
+}
+
+fn telling_arg(raw: &Value) -> Option<&str> {
+    [
+        "TargetFile",
+        "AbsolutePath",
+        "SearchPath",
+        "DirectoryPath",
+        "Query",
+        "Url",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "part",
+        "brief",
+        "description",
+        "task",
+        "prompt",
+        "worker_id",
+        "file",
+        "to",
+    ]
+    .iter()
+    .find_map(|k| raw[*k].as_str())
+    .map(str::trim)
+    .filter(|t| !t.is_empty())
 }
 
 /// The server and tool of a call to a connected (MCP) tool, when its raw input names them:

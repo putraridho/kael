@@ -204,6 +204,10 @@ pub struct WorkerChip {
     pub model: String,
     /// Starting or running: still working.
     pub running: bool,
+    /// Being grilled before merge.
+    pub grilling: bool,
+    /// Already collected by the planner in this turn (kept visible so every agent can still be checked).
+    pub collected: bool,
     /// How long ago it started (a failed one: how long it ran).
     pub age_ms: u64,
     /// Tool calls made so far, and the latest one.
@@ -641,8 +645,8 @@ impl App {
         for w in workers.iter_mut().filter(|w| self.away_seen.contains(&w.id)) {
             w.away = None;
         }
-        self.ready_since.retain(|id, _| workers.iter().any(|w| &w.id == id && !w.running));
-        for w in workers.iter().filter(|w| !w.running) {
+        self.ready_since.retain(|id, _| workers.iter().any(|w| &w.id == id && !w.running && !w.collected));
+        for w in workers.iter().filter(|w| !w.running && !w.collected) {
             self.ready_since.entry(w.id.clone()).or_insert(now);
         }
         self.workers = workers;

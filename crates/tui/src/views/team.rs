@@ -65,7 +65,7 @@ pub fn shared_files(workers: &[WorkerChip]) -> Vec<crate::views::agent_workers::
     use crate::views::agent_workers::{conflicts::file_conflicts, WorkerInfo, WorkerState as InfoState};
     let done: Vec<WorkerInfo> = workers
         .iter()
-        .filter(|w| w.status() == WorkerState::Done)
+        .filter(|w| !w.collected && w.status() == WorkerState::Done)
         .map(|w| WorkerInfo { files: w.files.clone(), ..WorkerInfo::new(&w.short_id(), &w.provider, &w.model, &w.part.title, InfoState::Done) })
         .collect();
     file_conflicts(&done)

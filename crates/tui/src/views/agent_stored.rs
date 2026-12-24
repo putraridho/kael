@@ -124,6 +124,7 @@ mod tests {
             model: "gpt-6".into(),
             created_ms: 1_000,
             running: state.live(),
+            grilling: false,
             shown: 0,
             merged: 0,
             tools: 2,

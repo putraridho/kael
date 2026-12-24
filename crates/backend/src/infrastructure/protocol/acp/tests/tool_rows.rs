@@ -188,3 +188,18 @@ fn a_call_to_a_connected_tool_names_its_server_and_tool() {
     let bare = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"n","name":"call_mcp_tool","rawInput":{"Arguments":{}}})));
     assert_eq!(bare, vec![Event::Tool("call_mcp_tool".into())], "no server named: the name alone, as before");
 }
+
+#[test]
+fn a_delegate_call_carries_its_part_or_brief_and_never_renders_blank() {
+    let mut acp = Acp::default();
+    setup(&mut acp, Mode::Auto, None);
+    let direct = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d1","name":"mcp__kael__delegate",
+        "rawInput":{"brief":"audit crates/tui for UX issues","read_only":true}})));
+    assert_eq!(direct, vec![Event::Tool("mcp__kael__delegate audit crates/tui for UX issues".into())]);
+    let connected = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d2","name":"call_mcp_tool",
+        "rawInput":{"ServerName":"kael","ToolName":"delegate","Arguments":{"part":"tui audit","brief":"audit crates/tui"}}})));
+    assert_eq!(connected, vec![Event::Tool("delegate tui audit".into())]);
+    let merge = acp.parse(&update(json!({"sessionUpdate":"tool_call","toolCallId":"d3","name":"mcp__kael__merge",
+        "rawInput":{"worker_id":"w1-2"}})));
+    assert_eq!(merge, vec![Event::Tool("mcp__kael__merge w1-2".into())]);
+}
