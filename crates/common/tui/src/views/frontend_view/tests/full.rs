@@ -816,6 +816,36 @@ fn a_long_question_is_read_row_by_row_also_when_the_terminal_changes() {
 }
 
 #[test]
+fn a_question_under_the_folding_panel_is_not_read() {
+    use crate::render::motion::{Motion, FOLD_STEP, FOLD_TIME};
+    use std::time::Duration;
+    let mut a = agents_app();
+    let question = a.agent_view.as_mut().unwrap().peek.as_mut().unwrap().question.take();
+    let detail = |rows: usize| "word ".repeat(17 * rows - 2);
+    for (rows, cut) in [(40, true), (4, false)] {
+        a.open_worker("w7-1");
+        a.worker_view.as_mut().unwrap().question = question.clone().map(|q| kael_orchestration::domain::worker_pilot::PilotQuestion { detail: detail(rows), ..q });
+        a.motion = Motion::MOVING;
+        let t0 = Instant::now();
+        a.cols = 140;
+        a.observe(t0);
+        a.cols = 109;
+        a.observe(t0 + Duration::from_secs(1));
+        let fold = t0 + Duration::from_secs(1);
+        a.note_question(t0);
+        for step in 0..4 {
+            let room = render_full(&a, 109, 30, fold + FOLD_STEP * step, OFF).0.question;
+            assert!(room.covered || step == 3, "{rows} {step}: {room:?}");
+            a.question_drawn(room);
+            a.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), t0);
+        }
+        let done = render_full(&a, 109, 30, fold + FOLD_TIME, OFF).0.question;
+        assert_eq!((done.covered, done.cut), (false, cut), "{done:?}");
+        assert!(!a.asking_worker.as_ref().unwrap().read, "{rows}");
+    }
+}
+
+#[test]
 fn agents_on_a_narrow_terminal_puts_the_details_under_the_list_and_a_low_one_leaves_them_out() {
     let mut a = agents_app();
     a.workers[0].asks = None;

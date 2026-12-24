@@ -63,6 +63,9 @@ impl App {
         if self.agent_view.as_ref()?.finding {
             return Some(self.agents_find_key(k));
         }
+        if self.answers_twice(k, now) {
+            return Some(Vec::new());
+        }
         let page = self.pane_rows.max(4) / 2;
         let rows = self.agent_view.as_ref()?.listed(&self.workers);
         let on = self.orchestrate;
@@ -161,9 +164,17 @@ impl App {
     }
 
     /// The last frame showed a worker's question in `room`. It is read once every row was on the
-    /// screen; at another width the rows are others, so reading starts again.
+    /// screen; at another width the rows are others, and while something covers them nobody reads, so
+    /// then reading starts again.
     pub fn question_drawn(&mut self, room: QuestionRoom) {
         self.question_room = room;
+        if room.covered {
+            if let Some(asks) = self.asking_worker.as_mut() {
+                (asks.since, asks.seen) = (Instant::now(), 0);
+                asks.from = if asks.read { asks.from } else { 0 };
+            }
+            return;
+        }
         let Some(asks) = self.asking_worker.as_mut().filter(|_| room.cut && self.worker_view.is_some()) else { return };
         if asks.width != room.width {
             (asks.width, asks.seen) = (room.width, 0);
@@ -181,8 +192,17 @@ impl App {
     pub(super) fn scroll_question(&mut self, by: isize) -> bool {
         let room = self.question_room;
         let Some(asks) = self.asking_worker.as_mut().filter(|_| room.cut && self.worker_view.is_some()) else { return false };
-        asks.from = asks.from.saturating_add_signed(by).min(asks.seen).min(room.all.saturating_sub(room.page));
+        asks.from = asks.from.saturating_add_signed(by).min(if asks.read { room.all } else { asks.seen }).min(room.all.saturating_sub(room.page));
         true
+    }
+
+    /// Whether `k` is a y or n so soon after an answer that it was meant for that question.
+    pub(super) fn answers_twice(&mut self, k: &KeyEvent, now: Instant) -> bool {
+        let again = matches!(k.code, KeyCode::Char('y' | 'n' | 'Y' | 'N')) && self.editor.is_empty() && self.worker_answered.is_some_and(|at| now.saturating_duration_since(at) < HELD_KEY);
+        if again {
+            self.worker_answered = Some(now);
+        }
+        again
     }
 
     /// The question of worker `id` that the person answers with a key at `now`: it has been on the
@@ -241,7 +261,7 @@ impl App {
         if let Some(peek) = self.agent_view.as_mut().and_then(|v| v.peek.as_mut()) {
             peek.question = None;
         }
-        self.asking_worker = None;
+        (self.asking_worker, self.worker_answered) = (None, Some(now));
         self.notice = Some((format!("{}: {}", self.worker_name(&worker), if allow { "allowed, this once" } else { "refused" }), now));
         let question = q.number;
         self.agent_answered.insert(worker.clone(), q);

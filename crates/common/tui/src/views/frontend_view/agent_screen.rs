@@ -44,6 +44,10 @@ pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::r
     let (from, room) = (top + out.len(), h - out.len());
     let row = view.current(&rows);
     let asks = view.peek.as_ref().filter(|p| row.is_some_and(|r| r.id == p.id)).and_then(|p| p.question.as_ref());
+    let fits = |width: usize, room: usize| match view.peek.as_ref().filter(|_| asks.is_some()) {
+        Some(peek) => worker_view::question_room(app, peek, false, width, room),
+        None => QuestionRoom::default(),
+    };
     let card = |width: usize| asks.map_or(0, |q| worker_view::question_height(q, width));
     if cols >= BESIDE_MIN {
         let list_w = (cols * 9 / 20).clamp(*LIST_W.start(), *LIST_W.end());
@@ -51,7 +55,7 @@ pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::r
         let side_w = cols.saturating_sub(list_w + side_panel::GAP);
         let side = details(app, view, row, side_w, room, style);
         out.extend(side_panel::beside(list, &side, list_w, &lk));
-        return Some((out, side_panel::panes(from, room, list_w).into(), QuestionRoom { cut: card(side_w) > room, ..Default::default() }));
+        return Some((out, side_panel::panes(from, room, list_w).into(), fits(side_w, room)));
     }
     let shared = agent_view::list_height(&rows, view).min(room * 3 / 5);
     let card = card(cols);
@@ -62,7 +66,7 @@ pub(super) fn body(app: &App, cols: usize, top: usize, h: usize, style: crate::r
     } else {
         shared
     };
-    let question = QuestionRoom { cut: card > 0 && room.saturating_sub(list_h + 1) < card, ..Default::default() };
+    let question = fits(cols, room.saturating_sub(list_h + 1));
     out.extend(agent_view::list_rows(&rows, view, app.orchestrate, cols, list_h, &lk));
     let mut panes = vec![Pane { top: from, bottom: from + list_h, left: 0, right: usize::MAX }];
     if list_h < room {

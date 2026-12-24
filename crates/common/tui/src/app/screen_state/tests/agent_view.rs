@@ -118,7 +118,8 @@ fn y_and_n_answer_the_question_on_screen_once() {
     let out = press(&mut a, KeyCode::Char('n'));
     assert!(matches!(out.as_slice(), [Action::Pilot { worker, message: PilotMessage::Answer { question: 4, allow: false } }] if worker == "w7-1"), "{out:?}");
     assert!(said(&a, "w1: refused"));
-    assert!(press(&mut a, KeyCode::Char('y')).is_empty(), "it cannot be answered twice");
+    assert!(press_after(&mut a, KeyCode::Char('n'), Duration::from_millis(1100)).is_empty() && a.editor.is_empty(), "one press too many is no message");
+    assert!(press_after(&mut a, KeyCode::Char('y'), Duration::from_secs(5)).is_empty(), "it cannot be answered twice");
     assert!(a.agent_answered.contains_key("w7-1"), "and it is not read again while the worker still has it up");
     let mut workers = a.workers.clone();
     workers[0].asks = None;
@@ -142,7 +143,7 @@ fn y_answers_only_what_the_person_could_read_and_only_where_the_cursor_is() {
     assert!(y(&mut a, t).is_empty());
     assert_eq!(a.worker_view.as_ref().map(|v| v.id.as_str()), Some("w7-1"), "it opens, to be read whole");
     a.worker_view.as_mut().unwrap().question = Some(PilotQuestion { number: 4, tool: "Bash".into(), detail: "rm -rf target".into() });
-    let room = |from| QuestionRoom { cut: true, all: 50, width: 78, from, page: 20 };
+    let room = |from| QuestionRoom { cut: true, all: 50, width: 78, from, page: 20, covered: false };
     a.note_question(t);
     a.question_drawn(room(0));
     for held in 1..40 {
@@ -164,6 +165,8 @@ fn y_answers_only_what_the_person_could_read_and_only_where_the_cursor_is() {
     a.question_drawn(room(0));
     a.question_drawn(room(20));
     a.question_drawn(room(30));
+    a.question_drawn(QuestionRoom { covered: true, ..room(30) });
+    assert!(y(&mut a, Instant::now()).is_empty(), "something hid it a moment ago");
     a.on_key(key(KeyCode::Up), t + ms(3400));
     assert_eq!(from(&a), 29);
     assert_eq!(a.worker_view.as_ref().unwrap().scroll, 0, "the question scrolls, not the steps");

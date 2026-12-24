@@ -7,7 +7,7 @@ use kael_orchestration::domain::worker_pilot::PilotQuestion;
 use crate::app::screen_state::{App, QuestionRoom, WorkerView};
 use crate::render::look::{gutter, keys, titled, Line, Look, GUTTER};
 use crate::render::wrap::wrap_to_width;
-use crate::render::{clean, display_width, truncate_to_width, Style};
+use crate::render::{clean, display_width, strip_ansi, truncate_to_width, Style};
 use crate::views::agent_view::Row;
 use crate::views::agent_workers::step_row;
 
@@ -178,9 +178,19 @@ fn question_rows(app: &App, short: &str, view: &WorkerView, q: &PilotQuestion, o
 pub(super) fn question_room(app: &App, view: &WorkerView, open: bool, width: usize, height: usize) -> QuestionRoom {
     let Some(q) = &view.question else { return QuestionRoom::default() };
     let (all, page) = (question_lines(q, width).len(), height.saturating_sub(2).max(1));
-    let cut = all > page;
+    let cut = all + 2 > height;
     let asks = app.asking_worker.as_ref().filter(|a| cut && open && a.worker == view.id && (a.read || a.width == width));
-    QuestionRoom { cut, all, width, from: asks.map_or(0, |a| a.from).min(all.saturating_sub(page)), page }
+    QuestionRoom { cut, all, width, from: asks.map_or(0, |a| a.from).min(all.saturating_sub(page)), page, covered: false }
+}
+
+/// `room` as the finished screen `rows` have it: covered unless every row of the question of `view`
+/// that should show is there, to its end.
+pub(super) fn drawn_room(view: &WorkerView, room: QuestionRoom, rows: &[String]) -> QuestionRoom {
+    let Some(q) = &view.question else { return room };
+    let rows: Vec<String> = rows.iter().map(|r| strip_ansi(r)).collect();
+    let shows = |line: &String| rows.iter().any(|r| r.contains(line.trim_end()));
+    let covered = !question_lines(q, room.width).iter().skip(room.from).take(room.page).all(shows);
+    QuestionRoom { covered, ..room }
 }
 
 /// A worker's steps as printed text (`/agents w1` outside the full screen), under the name

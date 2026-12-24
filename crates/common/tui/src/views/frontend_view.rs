@@ -289,6 +289,10 @@ pub fn render_full(app: &App, cols: usize, height: usize, now: Instant, style: S
     if app.sheet.is_some() || app.stop_menu.is_some() || app.view.is_some() || app.picker.is_some() {
         panes.clear();
     }
+    let asks = app.worker_view.as_ref().or_else(|| app.agent_view.as_ref().and_then(|v| v.peek.as_ref()));
+    if let Some(view) = asks.filter(|_| question.all > 0) {
+        question = worker_view::drawn_room(view, question, &rows);
+    }
     (Frame { rows, cursor, panes, question }, chat_h)
 }
 

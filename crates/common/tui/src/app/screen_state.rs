@@ -151,6 +151,8 @@ pub struct QuestionRoom {
     /// The first row that shows, and how many show at once.
     pub from: usize,
     pub page: usize,
+    /// Something hides part of those rows, such as the side panel while it folds away.
+    pub covered: bool,
 }
 
 /// A tool call waiting for the person: the card that replaces the input box.
@@ -559,6 +561,9 @@ pub struct App {
     /// The worker's question on screen now, and since when: y and n count only a moment later, so
     /// a key meant for what stood there before answers nothing.
     pub asking_worker: Option<WorkerAsks>,
+    /// When a worker's question was last answered: a y or n right after it is one press too many,
+    /// and no text for the box.
+    pub worker_answered: Option<Instant>,
     /// How much of that question the last frame showed.
     pub question_room: QuestionRoom,
     /// When Kael starts workers by itself, for the switch in `/agents`.
@@ -789,6 +794,7 @@ impl App {
             agent_view: None,
             agent_answered: HashMap::new(),
             asking_worker: None,
+            worker_answered: None,
             question_room: QuestionRoom::default(),
             team_rule: None,
             last_turn: None,

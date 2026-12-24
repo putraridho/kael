@@ -127,6 +127,9 @@ impl App {
     pub(super) fn worker_view_key(&mut self, k: &KeyEvent, now: Instant) -> Option<Vec<Action>> {
         let page = self.pane_rows.max(2) - 1;
         let at = self.worker_view.as_ref().map(|v| self.workers.iter().position(|w| w.id == v.id))?;
+        if self.answers_twice(k, now) {
+            return Some(Vec::new());
+        }
         let switch = self.editor.is_empty() && k.modifiers.is_empty();
         match (k.code, at) {
             (KeyCode::Left, Some(i)) if switch => match i.checked_sub(1) {
@@ -152,7 +155,7 @@ impl App {
                         }
                         let message = PilotMessage::Answer { question: q.number, allow };
                         self.worker_view.as_mut()?.question = None;
-                        self.asking_worker = None;
+                        (self.asking_worker, self.worker_answered) = (None, Some(now));
                         self.agent_answered.insert(worker.clone(), q);
                         return Some(vec![Action::Pilot { worker, message }]);
                     }
