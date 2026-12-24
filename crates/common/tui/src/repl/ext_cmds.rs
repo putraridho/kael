@@ -13,6 +13,7 @@ use crate::render::extension_view as view;
 use crate::views::skill_library::{Chosen, SkillItem, SkillLibrary};
 use crate::views::skill_registry::SkillRegistry;
 use crate::render::look::{menu_top, Look};
+use kael_backend::infrastructure::mcp_project_servers::{self, Approval, CodexRules};
 use kael_backend::infrastructure::skills_registry;
 use kael_approval::application::extensions::{ExtCmd, Places};
 use crate::app::layered_settings as layers;
@@ -198,7 +199,12 @@ impl Repl {
                     self.pick_out(picker, &text);
                 }
             }
-            ExtCmd::Hooks => self.page_out(&view::hooks_text(&Hooks::load(&places), style, width)),
+            ExtCmd::Hooks => {
+                let found = mcp_project_servers::read(self.engine.dir(), &[]);
+                let waiting: Vec<&CodexRules> = found.codex_rules.iter().filter(|r| r.approval != Approval::Approved).collect();
+                let parts = [view::hooks_text(&Hooks::load(&places), style, width), view::codex_rules_text(&waiting, false, style, width)];
+                self.page_out(&parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"));
+            }
             ExtCmd::TrustHooks => self.trust_hooks(&places),
         }
         Flow::Continue
@@ -333,7 +339,10 @@ impl Repl {
             self.console.out(&failed("no config folder to remember the trust in (HOME is not set)", &lk));
             return;
         };
-        match hooks::trust::trust_project_full(user, &places.project) {
+        let rules = mcp_project_servers::read(self.engine.dir(), &[]).codex_rules;
+        let new_rules = rules.iter().any(|r| r.approval != Approval::Approved);
+        let trusted = hooks::trust::trust_project_full(user, &places.project).map_err(|e| e.to_string());
+        match trusted.and_then(|trusted| mcp_project_servers::approve_rules(user, &rules).map(|()| trusted)) {
             Ok((newly, approved, settings_lines)) => {
                 let loaded = Hooks::load(places);
                 self.page_out(&view::approved_hooks_text(&approved, style, width));
@@ -341,12 +350,22 @@ impl Repl {
                 if !settings.is_empty() {
                     self.page_out(&settings);
                 }
+                let rules = view::codex_rules_text(&rules.iter().collect::<Vec<_>>(), true, style, width);
+                if !rules.is_empty() {
+                    self.page_out(&rules);
+                }
                 if loaded.skipped_untrusted > 0 || !loaded.problems.is_empty() {
                     self.page_out(&view::hooks_text(&loaded, style, width));
                 }
                 self.engine.set_hooks(Arc::new(loaded));
-                let said = if newly { "saved trust for this project's hooks" } else { "this project's current hooks were already trusted" };
+                let said = if new_rules {
+                    "saved trust for this project's hooks, settings and rules for Codex"
+                } else if newly {
+                    "saved trust for this project's hooks"
+                } else { "this project's current hooks were already trusted"
+                };
                 self.console.out(&done(said, &lk));
+                self.project_servers_settled();
             }
             Err(e) => self.console.out(&failed(&format!("could not save the trust: {e}"), &lk)),
         }

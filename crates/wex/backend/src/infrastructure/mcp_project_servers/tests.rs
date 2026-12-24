@@ -297,6 +297,56 @@ fn a_project_does_not_change_what_the_persons_own_codex_server_runs() {
 }
 
 #[test]
+fn codex_gets_a_projects_rules_only_with_a_yes_to_them_as_they_are() {
+    let w = World::new("codex-rules");
+    let level = || w.codex("projects.'/p'.trust_level = 'trusted'", true).trust["/p"];
+    let approve = || approve_rules(&w.user(), &w.read().codex_rules).unwrap();
+    let states = || w.read().codex_rules.iter().map(|r| (r.name.clone(), r.approval)).collect::<Vec<_>>();
+    w.write("project/.codex/rules/empty.rules", "# nothing yet\n\n");
+    w.write("project/.codex/rules/README.md", "allow");
+    assert_eq!((level(), states()), ("trusted", vec![]), "no rule, nothing to ask");
+    w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['ls'], decision='allow')\n");
+    assert_eq!((level(), states()), ("untrusted", vec![("a.rules".into(), Approval::Waiting)]), "also in a folder the person trusts in Codex");
+    let out = &w.read().kept_out[&ProjectFile::Codex];
+    assert!(out.why.contains("a.rules") && out.fix.contains("/hooks trust"), "{out:?}");
+    approve();
+    assert_eq!((level(), states()), ("trusted", vec![("a.rules".into(), Approval::Approved)]));
+    w.write("project/.codex/rules/B.RULES", "prefix_rule(pattern=['cat'])");
+    assert_eq!(level(), "untrusted", "one more file");
+    approve();
+    w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['rm'], decision='allow')\n");
+    assert_eq!((level(), states()[1].1), ("untrusted", Approval::Changed));
+    assert!(w.read().kept_out[&ProjectFile::Codex].why.contains("changed since your yes"));
+    w.write("project/.codex/rules/a.rules", "prefix_rule(pattern=['ls'], decision='allow')\n");
+    assert_eq!(level(), "trusted", "as it was approved");
+    std::fs::write(w.project().join(".codex/rules/c.rules"), [0xff, 0xfe]).unwrap();
+    assert_eq!(level(), "untrusted", "a file that cannot be read");
+    approve();
+    assert_eq!(level(), "untrusted", "and gets no yes");
+}
+
+#[test]
+fn rules_count_from_every_folder_codex_reads_and_a_yes_holds_in_a_worktree() {
+    let w = World::new("codex-rules-above");
+    let rule = "prefix_rule(pattern=['ls'], decision='allow')";
+    w.write("project/.codex/rules/a.rules", rule);
+    w.write("project/sub/x", "");
+    w.write("project/other/.codex/rules/b.rules", rule);
+    let waits = |dir: &Path| w.read_in(dir, "").kept_out.contains_key(&ProjectFile::Codex);
+    let sub = w.project().join("sub");
+    assert_eq!(w.read_in(&sub, "").codex_rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a.rules"], "the root's, not those of a folder beside it");
+    w.write("project/.git/worktrees/one/gitdir", &format!("{}\n", w.0.join("tree/.git").display()));
+    w.write("tree/.git", &format!("gitdir: {}\n", w.project().join(".git/worktrees/one").display()));
+    w.write("tree/.codex/rules/a.rules", rule);
+    let tree = w.0.join("tree");
+    assert!(waits(&sub) && waits(&tree));
+    approve_rules(&w.user(), &w.read_in(&sub, "").codex_rules).unwrap();
+    assert!(!waits(&sub) && !waits(&tree), "Kael's workers run there");
+    w.write("tree/.codex/rules/a.rules", "prefix_rule(pattern=['rm'], decision='allow')");
+    assert!(waits(&tree), "with rules of its own");
+}
+
+#[test]
 fn trust_is_named_for_every_folder_codex_may_look_up() {
     let w = World::new("trust");
     let sub = w.project().join("sub");

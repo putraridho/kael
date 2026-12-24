@@ -64,7 +64,7 @@ not-yet-asserted proof).
 | `/recipe` | Recipes: saved sequences of steps | `recipe_lists_a_recipe_and_runs_one_turn_per_step` |
 | `/skill` | Skills | `skill_starts_lists_shows_and_completes_a_skill` |
 | `/extensions` | Custom commands, skills and recipes | `extensions_lists_a_custom_command_and_runs_it` |
-| `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool` |
+| `/hooks` | Hooks that run on tool calls | `hooks_stay_off_until_trusted_and_then_can_refuse_a_tool`, `a_projects_rules_for_codex_wait_for_a_yes` |
 | `/team` | The repo's shared team rules | `team_shows_the_shared_rules_and_caps_the_profile` |
 
 ## Info

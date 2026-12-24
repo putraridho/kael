@@ -3,7 +3,7 @@
 //! A repository can hold a `.mcp.json` (Claude Code) or a `.codex/config.toml` (Codex), and a
 //! server in it is a command that runs on the person's computer. So each one waits until the
 //! person approves it, for either provider. A yes is kept with what the server runs: when a
-//! `git pull` changes the entry, it waits again.
+//! `git pull` changes the entry, it waits again. So do the command rules it brings for Codex.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,11 +15,13 @@ use super::codex::codex_plan::codex_home;
 use approvals::Approvals;
 
 mod approvals;
+mod codex_rules;
 mod files;
 mod for_claude;
 mod for_codex;
 
-pub use approvals::{approve, approve_by, forget, forget_by};
+pub use approvals::{approve, approve_by, approve_rules, forget, forget_by};
+pub use codex_rules::CodexRules;
 pub(super) use for_claude::scopes_of as claude_scopes;
 pub use for_claude::{for_claude, ForClaude};
 pub use for_codex::{for_codex, ForCodex};
@@ -93,8 +95,7 @@ impl ProjectServer {
 
     /// What the approvals file knows the server by: folder, file and name.
     fn key(&self) -> Option<String> {
-        let folder = self.folder.to_str().filter(|p| !p.contains(['\t', '\n', '\r']))?;
-        Some(format!("{folder}\t{}\t{}", self.file.name(), Value::from(self.name.as_str())))
+        key_of(&self.folder, self.file.name(), &self.name)
     }
 
     /// Whether it is written in `dir` itself, not in a folder above it.
@@ -106,6 +107,12 @@ impl ProjectServer {
     pub fn version(&self) -> String {
         format!("{}\t{}\t{}\t{}", self.folder.display(), self.file.name(), Value::from(self.name.as_str()), self.hash())
     }
+}
+
+/// A line of the approvals file up to its hash.
+fn key_of(folder: &Path, file: &str, name: &str) -> Option<String> {
+    let folder = folder.to_str().filter(|p| !p.contains(['\t', '\n', '\r']))?;
+    Some(format!("{folder}\t{file}\t{}", Value::from(name)))
 }
 
 /// `value` as JSON with every object's keys in order, so that the same entry reads the same
@@ -126,6 +133,8 @@ fn sorted(value: &Value) -> String {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProjectServers {
     pub servers: Vec<ProjectServer>,
+    /// The command rules it brings for Codex.
+    pub codex_rules: Vec<CodexRules>,
     /// What the reader of each file goes without.
     pub kept_out: BTreeMap<ProjectFile, KeptOut>,
 }
@@ -265,6 +274,10 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
         if own.as_ref() == Some(&files::real(&folder.join(".codex"))) {
             continue;
         }
+        match codex_rules::in_folder(folder, approvals) {
+            Ok(rules) => found.codex_rules.extend(rules),
+            Err(why) => found.keep_out(file, Some((why, FIX_FILE))),
+        }
         let path = folder.join(file.name());
         let config = files::text(&path).and_then(|text| text.unwrap_or_default().parse::<toml::Table>().map_err(|_| format!("{} is not valid TOML", path.display())));
         let entries = config.and_then(|config| {
@@ -282,6 +295,7 @@ fn read_codex(found: &mut ProjectServers, dir: &Path, approvals: &Approvals, per
             }
         }
     }
+    found.keep_out(file, codex_rules::wait(&found.codex_rules));
     for (name, (folder, entry)) in merged {
         let taken_by = owner(&name, for_codex::own_server(&person.codex, &name).is_some());
         let mut server = ProjectServer { name, file, folder, entry, approval: Approval::Waiting, taken_by };

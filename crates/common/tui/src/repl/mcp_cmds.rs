@@ -105,7 +105,7 @@ impl Repl {
 
     /// After a command that settled some: one that was told and still holds needs no second word,
     /// one that comes back later does, and so does what nobody said yet.
-    fn project_servers_settled(&mut self) {
+    pub(super) fn project_servers_settled(&mut self) {
         let now = worth_telling(&self.project_servers_now());
         self.project_servers.told.retain(|told| now.contains(told));
         mcp_health_check::forget_checks();
