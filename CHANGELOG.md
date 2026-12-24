@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+## 1.71.0
+
 - **Adaptive multi-reviewer grilling and live worker panel pruning.** Grilling now runs an adaptive M-to-N reviewer pool (1 reviewer for small diffs, scaling up to multiple parallel reviewers by diff size/risk or override, with findings batched into one fix pass and verified by a fresh sign-off reviewer, coordinating via `send_message`/`read_messages`/`peers`). The live worker panel no longer re-hydrates already-collected workers, ages out orphaned failed attempts after 60s, and lets you dismiss non-running rows with `d`/`x` while keeping full worker history on disk via `/worker <id>`.
 - **Long plans prioritize unfinished steps with scroll hints.** The plan panel anchors above the first unfinished step (keeping at most one completed step for context) so active and remaining steps stay visible instead of scrolling behind completed ones, and shows a `Ctrl+O to scroll` hint on the overflow line (plus `[↑/↓] scroll` inside `Ctrl+O`).
 - **Planners can see a stuck worker and stop it.** While workers run, `wait` now lists each one with what it carries, whether it is being grilled, when it started, and when it last changed a file in its worktree, so a worker that has done nothing for half an hour shows. The new planner tool `stop` ends one running task (its worker and any grilling of it, keeping nothing) so the piece can be delegated again; before, only stopping everything could end a hung worker.
