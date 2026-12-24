@@ -4,6 +4,7 @@
 
 mod chats;
 mod commands;
+mod details;
 mod forks;
 mod keyboard;
 mod looks;
@@ -418,6 +419,42 @@ impl Tried {
 
     fn click(&self, position: Point<Pixels>) {
         self.press(position, MouseButton::Left, Modifiers::default());
+    }
+
+    /// Presses at `from` and lets go at `to`.
+    fn drags(&self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.holds_down(from);
+        self.screen.input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+        self.settle();
+        self.lets_up(to);
+    }
+
+    /// Presses the button at `position` and keeps it down.
+    fn holds_down(&self, position: Point<Pixels>) {
+        self.moves_to(position);
+        self.screen.input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.settle();
+    }
+
+    /// Lets it go there.
+    fn lets_up(&self, position: Point<Pixels>) {
+        self.screen.input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+        self.settle();
     }
 
     /// Turns the wheel at `position`, down by `down` pixels.

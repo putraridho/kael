@@ -7,6 +7,7 @@ use std::ops::Range;
 use gpui::{
     div, prelude::*, px, Context, Div, FontWeight, HighlightStyle, Hsla, SharedString, StyledText,
 };
+use turnout_core::application::Provider;
 use turnout_core::domain::transcript::{
     failed_models, fold_steps, is_switch_cost, no_route_words, plain_note, step_words, Failed,
     Step, StepState, Turn, TurnEnd,
@@ -412,6 +413,7 @@ impl Workspace {
     }
 
     pub(crate) fn first_run(&self, t: Type) -> Div {
+        let now = now_ms();
         let mut list = div().flex().flex_col().min_w_0().gap(t.len(6.0));
         for p in &self.providers {
             list = list.child(
@@ -432,16 +434,8 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .text_size(t.small())
-                            .text_color(if p.ready {
-                                Palette::muted()
-                            } else {
-                                Palette::faint()
-                            })
-                            .child(crate::ui::rich(&if p.ready {
-                                "Ready".to_owned()
-                            } else {
-                                sentence(&p.detail)
-                            })),
+                            .text_color(state_color(p, now))
+                            .child(crate::ui::rich(&state_words(p, now))),
                     ),
             );
         }
@@ -769,18 +763,16 @@ impl Workspace {
                 )
             }
             Some(TurnEnd::NoRoute(why)) => {
-                let mut failed = failed_models(&turn.switches);
-                let title = if failed.is_empty() {
+                let failed = failed_models(&turn.switches);
+                // With none tried, what failed is the ones a usage limit keeps from it.
+                let title = if turn.route.is_none() {
                     "No model could take this turn"
                 } else {
                     "No model could finish this turn"
                 };
-                // Nothing tried because a model is still past a limit an earlier turn hit:
-                // say so, and when it's back, instead of the engine's own words.
-                if failed.is_empty() && !why.contains("pinned") {
-                    failed.extend(self.limit_in_effect(index));
-                }
-                let why = if failed.is_empty() {
+                // The limits that kept every model away are in words already.
+                let worded = turn.route.is_none() && !why.is_empty();
+                let why = if failed.is_empty() || worded {
                     plain(why)
                 } else {
                     let mut words = no_route_words(&failed, self.skipped(&failed).count());
@@ -791,7 +783,7 @@ impl Workspace {
                 };
                 col = col.child(
                     self.problem_box(index, title, &why, t)
-                        .children(self.failed_list(&failed, t))
+                        .children(self.failed_list(&failed, last, t))
                         .when(last, |d| d.child(self.problem_actions(true, undo, t, cx))),
                 )
             }
@@ -833,17 +825,13 @@ impl Workspace {
                 let put_back = Button::new("undo-done-turn", "Put files back to before this turn")
                     .icon(Icon::Rewind)
                     .kind(Kind::Quiet)
-                    .disabled(self.session.busy())
+                    .disabled_for(self.session.busy().then_some("Stop the running turn before you undo."))
+                    .tooltip("Puts the files this turn changed back to how they were. The chat stays.")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.put_files_back(cx);
+                    }))
                     .render(t);
-                d.child(
-                    self.revealing(put_back, "undo-done-turn-tab", &self.scroll, cx)
-                        .tooltip(crate::tooltip::text(
-                            "Puts the files this turn changed back to how they were. The chat stays.",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.put_files_back(cx);
-                        })),
-                )
+                d.child(self.revealing(put_back, "undo-done-turn-tab", &self.scroll, cx))
             })
             .when(!text.trim().is_empty(), |d| {
                 let copy = Button::new(("copy-turn", index), "Copy")
@@ -1585,7 +1573,8 @@ impl Workspace {
     /// Under a failed last turn: try it again, see the models, or undo what it changed.
     /// Under "No model could finish": each model that failed and why, then the ones that
     /// were skipped because they aren't ready. Nothing when no model was tried.
-    fn failed_list(&self, failed: &[Failed], t: Type) -> Option<Div> {
+    /// In the `last` turn a limit whose end wasn't told says when the AI is tried again.
+    fn failed_list(&self, failed: &[Failed], last: bool, t: Type) -> Option<Div> {
         if failed.is_empty() {
             return None;
         }
@@ -1640,33 +1629,23 @@ impl Workspace {
             .bg(Palette::well())
             .text_size(t.small());
         for f in failed {
-            let why = match f.back.as_deref().and_then(|b| back_at(b, now_ms())) {
+            let now = now_ms();
+            // Only for a limit: a server error is over at no such time.
+            let limit = f.back.is_none() && f.what.starts_with("Usage limit");
+            let known = || {
+                let p = self.providers.iter().find(|p| last && limit && p.name == f.name)?;
+                p.limited(now).map(|back| back_words(p, back, now))
+            };
+            let why = match f.back.as_deref().and_then(|b| back_at(b, now)).or_else(known) {
                 Some(back) => format!("{}, {back}", f.what),
                 None => f.what.clone(),
             };
             list = list.child(row(f.name.clone(), why, false));
         }
         for p in self.skipped(failed) {
-            list = list.child(row(p.name.clone(), skipped_words(p), true));
+            list = list.child(row(p.name.clone(), skipped_words(p, now_ms()), true));
         }
         Some(list)
-    }
-
-    /// A model an earlier turn than `index` found past its usage limit and that isn't back
-    /// yet, worded for the card of a turn nothing could take.
-    fn limit_in_effect(&self, index: usize) -> Option<Failed> {
-        let now = now_ms();
-        self.session
-            .turns
-            .numbered()
-            .rev()
-            .skip_while(|(number, _)| *number >= index)
-            .flat_map(|(_, turn)| failed_models(&turn.switches))
-            .find(|f| f.back.as_deref().and_then(|b| back_at(b, now)).is_some())
-            .map(|f| Failed {
-                how: "is still past its usage limit".into(),
-                ..f
-            })
     }
 
     /// The AIs a turn didn't try: those that aren't ready, and those that are but that the
@@ -1675,7 +1654,7 @@ impl Workspace {
     fn skipped<'a>(
         &'a self,
         failed: &'a [Failed],
-    ) -> impl Iterator<Item = &'a turnout_core::application::Provider> + 'a {
+    ) -> impl Iterator<Item = &'a Provider> + 'a {
         self.providers
             .iter()
             .filter(move |p| !failed.iter().any(|f| f.name == p.name))
@@ -1707,14 +1686,9 @@ impl Workspace {
             .when(no_route, |d| {
                 let check = Button::new("check-models", "Check models")
                     .kind(Kind::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.check_models(cx)))
                     .render(t);
-                d.child(
-                    self.revealing(check, "check-models-tab", &self.scroll, cx)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_details();
-                            cx.notify();
-                        })),
-                )
+                d.child(self.revealing(check, "check-models-tab", &self.scroll, cx))
             })
             .when(changed, |d| {
                 let undo = Button::new("undo-turn", "Undo this turn")
@@ -1740,15 +1714,7 @@ fn back_at(said: &str, now_ms: u64) -> Option<String> {
     }
     if said.chars().all(|c| c.is_ascii_digit()) {
         let at_ms = said.parse::<u64>().ok()?.checked_mul(1000)?;
-        if at_ms <= now_ms {
-            return None;
-        }
-        let clock = crate::when::wall_clock(at_ms);
-        return Some(if at_ms - now_ms < 20 * 3_600_000 {
-            format!("back at {clock}")
-        } else {
-            format!("back in {}", crate::details::resets(at_ms, now_ms).trim_start_matches("resets in "))
-        });
+        return (at_ms > now_ms).then(|| back_when(at_ms, now_ms));
     }
     Some(if said.starts_with(|c: char| c.is_ascii_digit()) {
         format!("back at {said}")
@@ -1757,14 +1723,59 @@ fn back_at(said: &str, now_ms: u64) -> Option<String> {
     })
 }
 
-/// Why an AI a turn didn't try was skipped: what it needs before it's ready, or that it was
-/// ready but not tried.
-fn skipped_words(p: &turnout_core::application::Provider) -> String {
-    let detail = p.detail.trim().trim_end_matches('.');
-    if p.ready || detail.is_empty() {
+/// "back at 5:30 PM", or "back Dec 28, 5:30 PM" for a time far off.
+fn back_when(at_ms: u64, now_ms: u64) -> String {
+    if at_ms.saturating_sub(now_ms) < 20 * 3_600_000 {
+        format!("back at {}", crate::when::wall_clock(at_ms))
+    } else {
+        format!("back {}", crate::when::dated(at_ms))
+    }
+}
+
+/// When `p`, past its limit until `back`, takes turns again, or is tried again where it didn't say.
+fn back_words(p: &Provider, back: u64, now_ms: u64) -> String {
+    match p.guess {
+        true => format!("trying again at {}", crate::when::wall_clock(back)),
+        false => back_when(back, now_ms),
+    }
+}
+
+/// "Limit reached, back at 5:30 PM", while `p` is past its usage limit; one that didn't say when
+/// it is back is tried again then.
+pub(crate) fn limit_words(p: &Provider, now_ms: u64) -> Option<String> {
+    let back = p.limited(now_ms)?;
+    let when = back_words(p, back, now_ms);
+    // Where the line is too long for its place, the time stays in one piece.
+    let when = when.replace(" AM", "\u{a0}AM").replace(" PM", "\u{a0}PM");
+    Some(format!("Limit reached, {when}"))
+}
+
+/// Whether `p` can take a turn now, and if not, why: "Ready", its limit, or what it needs first.
+pub(crate) fn state_words(p: &Provider, now_ms: u64) -> String {
+    match limit_words(p, now_ms) {
+        _ if !p.ready => sentence(p.detail.trim().trim_end_matches('.')),
+        Some(limit) => limit,
+        None => "Ready".to_owned(),
+    }
+}
+
+/// The colour of [`state_words`]: a limit is the one that stands out.
+pub(crate) fn state_color(p: &Provider, now_ms: u64) -> gpui::Rgba {
+    match p.limited(now_ms) {
+        _ if !p.ready => Palette::faint(),
+        Some(_) => Palette::needs_text(),
+        None => Palette::muted(),
+    }
+}
+
+/// Why an AI a turn didn't try was skipped: what it needs before it's ready, its usage limit, or
+/// that it was ready but not tried.
+fn skipped_words(p: &Provider, now_ms: u64) -> String {
+    let why = state_words(p, now_ms);
+    if why.is_empty() || p.ready && p.limited(now_ms).is_none() {
         "Skipped · Not tried for this turn".to_owned()
     } else {
-        format!("Skipped · {}", sentence(detail))
+        format!("Skipped · {why}")
     }
 }
 
@@ -2506,10 +2517,8 @@ mod tests {
         let now = 1_794_850_000_000;
         let soon = super::back_at("1794853451", now).unwrap_or_default();
         assert!(soon.starts_with("back at ") && soon.ends_with('M'), "{soon}");
-        assert_eq!(
-            super::back_at("1795250000", now).as_deref(),
-            Some("back in 4d")
-        );
+        let far = super::back_at("1795250000", now).unwrap_or_default();
+        assert!(far.starts_with("back Nov ") && far.ends_with('M'), "{far}");
         assert_eq!(super::back_at("1794000000", now), None, "already past");
         assert_eq!(super::back_at("5pm", now).as_deref(), Some("back at 5pm"));
         assert_eq!(super::back_at("Nov 24", now).as_deref(), Some("back Nov 24"));
@@ -2518,18 +2527,21 @@ mod tests {
 
     #[test]
     fn an_ai_that_was_ready_but_not_tried_is_still_listed_as_skipped() {
-        let p = |ready: bool, detail: &str| turnout_core::application::Provider {
+        let p = |ready: bool, detail: &str| super::Provider {
             id: "deepseek".into(),
             name: "DeepSeek".into(),
             ready,
             detail: detail.into(),
+            back_ms: None,
+            guess: false,
+            set_up: ready,
         };
         assert_eq!(
-            super::skipped_words(&p(true, "pay as you go")),
+            super::skipped_words(&p(true, "pay as you go"), 0),
             "Skipped · Not tried for this turn"
         );
         assert_eq!(
-            super::skipped_words(&p(false, "set DEEPSEEK_API_KEY.")),
+            super::skipped_words(&p(false, "set DEEPSEEK_API_KEY."), 0),
             "Skipped · Set DEEPSEEK_API_KEY"
         );
     }

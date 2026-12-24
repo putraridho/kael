@@ -410,6 +410,8 @@ impl TextArea {
     pub fn set_height(&mut self, height: Height, cx: &mut Context<Self>) {
         if height != self.height {
             self.height = height;
+            // Fewer rows would leave the caret under the edge.
+            self.reveal = true;
             cx.notify();
         }
     }

@@ -14,7 +14,7 @@ use super::list::{BOX, TEXT};
 use super::tip::width_of;
 use super::{Pane, Spot, View};
 use crate::theme::Type;
-use crate::window::{clamp_panel_width, PanelSide, Workspace};
+use crate::window::Workspace;
 
 /// How long the list keeps its places after the pointer last moved on it, if it doesn't leave:
 /// long enough to be done there, short of leaving Active out of date all day.
@@ -175,11 +175,7 @@ impl Workspace {
     /// Brings the panel up to date before a frame.
     pub(crate) fn panel_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let t = Self::t(cx);
-        self.panel.width = clamp_panel_width(
-            PanelSide::Left,
-            self.left_shown(t),
-            f32::from(window.viewport_size().width),
-        );
+        self.panel.width = self.side_widths(t, f32::from(window.viewport_size().width)).0;
         self.fit_path(t, window);
         self.keep_panel(cx);
         self.keep_rename(window, cx);

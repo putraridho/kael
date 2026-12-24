@@ -26,7 +26,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, Mutex, OwnedMutexGuard};
 
-use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Provider, Steer, Update};
+use crate::application::{Canned, Command, EnginePort, PlanRow, PlanWindow, Steer, Update};
 use crate::domain::asks::{Approval, ApprovalAnswer, Choice, Question, Questions, Reply, Request, Retry, MERGES_WORK, MOST_LINES};
 use crate::domain::diff::changed_lines;
 use crate::domain::elsewhere::{Elsewhere, Place, RunningThere};
@@ -38,6 +38,7 @@ use crate::domain::transcript::{
 };
 use crate::infrastructure::history::place_of;
 use crate::infrastructure::plan::Plans;
+use crate::infrastructure::ready::{end_after, ended, in_the_window, limit_said, limit_switch, providers};
 use crate::infrastructure::{forms, prefs, rules};
 
 /// Milliseconds since the epoch.
@@ -647,6 +648,7 @@ impl Host {
                 plans: Plans::default(),
                 folder: eng.dir().to_path_buf(),
                 running: None,
+                limited: false,
             };
             let report = {
                 let context = eng.summary_context();
@@ -657,10 +659,22 @@ impl Host {
             };
             let _ = updates.send(Update::Turn(TurnEvent::Spent(spent(&report))));
             let summary = report.text.trim();
+            let known = providers(eng);
             if report.status != engine::TurnStatus::Answered || summary.is_empty() {
-                let _ = updates.send(Update::Turn(TurnEvent::Ended(TurnEnd::Failed(
-                    "No summary came back, so the chat is as it was.".into(),
-                ))));
+                const AS_IT_WAS: &str = "No summary came back, so the chat is as it was.";
+                let pick = prefs::pick(eng.pin());
+                let (limits, end) = ended(&report, ui.limited, &known, &pick, now_ms());
+                let end = match end {
+                    TurnEnd::NoRoute(why) if !limits.is_empty() => TurnEnd::NoRoute(format!("{AS_IT_WAS} {why}")),
+                    TurnEnd::NoRoute(_) if ui.limited => end,
+                    _ => TurnEnd::Failed(AS_IT_WAS.to_owned()),
+                };
+                for limit in limits {
+                    let _ = updates.send(Update::Turn(TurnEvent::Switched(limit)));
+                }
+                let _ = updates.send(Update::Turn(TurnEvent::Ended(end)));
+                let _ = updates.send(Update::Providers(known));
+                let _ = updates.send(Update::Plans(plans(eng)));
                 return;
             }
             eng.new_session();
@@ -818,6 +832,7 @@ impl Host {
                 plans: host.plans.clone(),
                 folder: eng.dir().to_path_buf(),
                 running,
+                limited: false,
             };
             let report = eng.run_cancellable(&prompt, &mut ui, &cancel).await;
             host.end_in_picked(eng, &before);
@@ -847,11 +862,17 @@ impl Host {
                 );
                 let _ = updates.send(Update::Workers(workers));
             }
-            let _ = updates.send(Update::Turn(TurnEvent::Ended(end_of(&report))));
+            let known = providers(eng);
+            let (limits, end) = ended(&report, ui.limited, &known, &steer.pick, now_ms());
+            for limit in limits {
+                let _ = updates.send(Update::Turn(TurnEvent::Switched(limit)));
+            }
+            let _ = updates.send(Update::Turn(TurnEvent::Ended(end)));
             let _ = updates.send(Update::Undoable(eng.last_changes().is_some()));
             if let Some(path) = eng.session_path() {
                 let _ = updates.send(Update::Saved(path.display().to_string()));
             }
+            let _ = updates.send(Update::Providers(known));
             let _ = updates.send(Update::Plans(plans(eng)));
         });
     }
@@ -1084,6 +1105,7 @@ impl Host {
         let mut last: Option<Elsewhere> = None;
         let mut relayed = Relayed::default();
         let mut told = 0;
+        let mut ready = Vec::new();
         loop {
             let shown = self.shown.load(Ordering::Relaxed);
             if let Some(state) = engine::state_dir().filter(|_| shown) {
@@ -1108,9 +1130,14 @@ impl Host {
             };
             let Some(eng) = guard.as_mut() else { continue };
             self.follow_plan(eng);
-            if eng.runtime.absorb_late() {
-                self.tell(Update::Providers(providers(eng)));
+            eng.runtime.absorb_late();
+            // The chat on screen says which AIs it can use, also when the terminal finds one at
+            // its limit.
+            let now = if shown { providers(eng) } else { Vec::new() };
+            if shown && now != ready {
+                self.tell(Update::Providers(now.clone()));
             }
+            ready = now;
             let (Some(state), Some(key)) = (
                 eng.state_dir().map(Path::to_path_buf),
                 eng.session_path().map(Path::to_path_buf),
@@ -1388,15 +1415,6 @@ fn spent(report: &engine::TurnReport) -> Option<(u64, u64)> {
         .map(|u| (u.input_tokens, u.output_tokens))
 }
 
-fn end_of(report: &engine::TurnReport) -> TurnEnd {
-    match report.status {
-        engine::TurnStatus::Answered => TurnEnd::Done,
-        engine::TurnStatus::Cancelled => TurnEnd::Stopped,
-        engine::TurnStatus::NoRoute => TurnEnd::NoRoute(report.message.clone()),
-        engine::TurnStatus::Failed => TurnEnd::Failed(report.message.clone()),
-    }
-}
-
 fn decision(answer: ApprovalAnswer) -> engine::Decision {
     match answer {
         ApprovalAnswer::Once => engine::Decision::Allow,
@@ -1450,18 +1468,6 @@ fn question_answers(
                 engine::QuestionAnswer::other(SKIPPED)
             }
             other => other,
-        })
-        .collect()
-}
-
-fn providers(eng: &engine::Engine) -> Vec<Provider> {
-    engine::provider_readiness(eng)
-        .into_iter()
-        .map(|r| Provider {
-            id: r.provider.to_string(),
-            name: provider_name(r.provider.as_str()),
-            ready: r.ready,
-            detail: r.plan.unwrap_or(r.detail),
         })
         .collect()
 }
@@ -1547,13 +1553,22 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
     let reason = (!t.stopped && !t.ok)
         .then(|| no_answer_reason(&t.reply))
         .flatten();
+    // A limit reads as it did when the turn hit it.
+    let limit = reason.as_ref().and_then(|_| limit_said(&t.reply));
     let end = if t.stopped {
         TurnEnd::Stopped
     } else if t.ok {
         TurnEnd::Done
+    } else if limit.is_some() {
+        TurnEnd::NoRoute(String::new())
     } else {
         TurnEnd::Failed(reason.clone().unwrap_or_default())
     };
+    let limit = limit.map(|back| Switch {
+        model: t.model.clone(),
+        back,
+        ..limit_switch(provider_name(t.provider.as_str()), "hit its usage limit")
+    });
     let answer = if t.stopped || reason.is_some() {
         String::new()
     } else {
@@ -1572,7 +1587,7 @@ fn saved_turn(t: engine::SavedTurn) -> Turn {
             reason: t.shown.route.clone(),
             switched: false,
         }),
-        switches: vec![],
+        switches: limit.into_iter().collect(),
         notes: vec![],
         thinking: false,
         reasoning: saved_reasoning(&t.shown.thinking),
@@ -1618,7 +1633,7 @@ fn saved_reasoning(thinking: &str) -> String {
 /// (`(no answer: why)`), empty when it gave no reason; `None` when the reply is something else.
 fn no_answer_reason(reply: &str) -> Option<String> {
     let why = reply.strip_prefix("(no answer: ")?.strip_suffix(')')?;
-    Some(why.trim().to_owned())
+    Some(in_the_window(why.trim()))
 }
 
 /// One saved step: `summary` names it, as [`TurnEvent::StepStarted`] did while it ran; `shown`
@@ -1716,6 +1731,8 @@ struct TurnoutUi {
     folder: PathBuf,
     /// The turn's marker, where each step is noted for a terminal with the session open.
     running: Option<engine::live::RunningTurn>,
+    /// What went wrong last in the turn was a usage limit.
+    limited: bool,
 }
 
 impl TurnoutUi {
@@ -1852,16 +1869,17 @@ impl engine::Ui for TurnoutUi {
     fn failover(&mut self, f: &engine::Failover) {
         // The next model's answer is new text: take its whole text too when it streams none.
         self.answering = false;
+        self.limited = matches!(f.kind, engine::ErrorKind::Quota { .. } | engine::ErrorKind::ModelQuota { .. });
         let (what, how) = failure_words(f.kind);
         self.turn(TurnEvent::Switched(Switch {
             from: provider_name(f.provider.as_str()),
             model: f.model.to_owned(),
             what: what.to_owned(),
             how: how.to_owned(),
-            said: short_said(f.message),
+            said: in_the_window(&short_said(f.message)),
             dropped: f.discarded,
             retry: f.will_retry,
-            back: back_at(f.kind),
+            back: back_at(f.kind).map(|said| end_after(&said, now_ms())),
             ..Switch::default()
         }));
     }
@@ -2158,6 +2176,7 @@ mod tests {
             plans: Plans::default(),
             folder: PathBuf::new(),
             running: None,
+            limited: false,
         };
         let reply = tokio::spawn(ui.elicit(&copies_form()));
         let wrong = vec![
@@ -2206,6 +2225,7 @@ mod tests {
             plans: Plans::default(),
             folder: PathBuf::new(),
             running: None,
+            limited: false,
         };
         let mut req = copies_form();
         req.kind =
@@ -2247,6 +2267,7 @@ mod tests {
             plans: Plans::default(),
             folder: PathBuf::new(),
             running: None,
+            limited: false,
         };
         let req = copies_form();
         let _pending = ui.elicit(&req);
@@ -2687,6 +2708,60 @@ mod tests {
             (900, 500),
             "cut lines can't be compared: the engine's counts"
         );
+    }
+
+    #[test]
+    fn a_limit_reads_the_same_when_the_chat_is_opened_again() {
+        let failed = |why: &str| engine::SavedTurn {
+            reply: format!("(no answer: {why})"),
+            ..saved(&[], vec![], false, false)
+        };
+        let turn = saved_turn(failed("Claude AI usage limit reached|1798095514"));
+        assert_eq!(turn.end, Some(TurnEnd::NoRoute(String::new())));
+        let limits: Vec<_> = turn.switches.iter().map(|s| (s.from.as_str(), s.back.as_deref())).collect();
+        assert_eq!(limits, [("Claude", Some("1798095514"))]);
+        assert_eq!(saved_turn(failed("5-hour limit reached ∙ resets 3pm")).end, turn.end);
+        assert_eq!(saved_turn(failed("connection reset")).end, Some(TurnEnd::Failed("connection reset".into())));
+        // Another AI took over and answered: that is one turn, and nothing of the limit is left.
+        let turns = shown_turns(vec![failed("usage limit reached|1798095514"), saved(&[], vec![], true, false)]);
+        let ends: Vec<_> = turns.iter().map(|t| (t.end.clone(), t.answer.as_str())).collect();
+        assert_eq!(ends, [(Some(TurnEnd::Done), "Fixed.")]);
+    }
+
+    #[test]
+    fn a_limit_in_a_turn_is_noted_whether_or_not_another_ai_is_tried() {
+        use engine::Ui as _;
+        let (updates, mut seen) = unbounded_channel();
+        let mut ui = TurnoutUi {
+            updates,
+            waits: Arc::default(),
+            answering: false,
+            plans: Plans::default(),
+            folder: PathBuf::new(),
+            running: None,
+            limited: false,
+        };
+        let mut fails = |kind: engine::ErrorKind, will_retry| {
+            ui.failover(&engine::Failover {
+                provider: engine::ProviderId::Claude,
+                model: "m",
+                kind: &kind,
+                message: "it said so",
+                discarded: false,
+                will_retry,
+                text: "",
+            });
+            let Ok(Update::Turn(TurnEvent::Switched(switch))) = seen.try_recv() else {
+                panic!("the failure is told")
+            };
+            (ui.limited, switch.back)
+        };
+        let limit = |at: &str| engine::ErrorKind::Quota { resets_at: Some(at.into()) };
+        assert_eq!(fails(limit("5pm"), true), (true, Some("5pm".to_owned())));
+        assert_eq!(fails(engine::ErrorKind::Network, true), (false, None));
+        let (limited, back) = fails(limit("2h"), false);
+        let back: u64 = back.and_then(|b| b.parse().ok()).unwrap_or_default();
+        assert!(limited && back.abs_diff(now_ms() / 1000 + 7_200) < 5, "{back}");
     }
 
     #[test]
