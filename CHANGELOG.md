@@ -5,6 +5,7 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 ## Unreleased
 
 - **Swarm, `delegate`, and grilling now show live progress in the TUI.** ACP providers (such as Antigravity) now show each `delegate` call's part or brief instead of a blank `⇉ delegate` row; workers collected during a turn stay listed in the `TEAM` panel so every agent and its log remain inspectable; active grilling is surfaced in the `TEAM` header, worker rows, and `/worker` view; and native CLI sub-agents appear in the side panel when no Kael workers are open.
+- **New models with partial benchmark coverage can now be auto-routed.** Previously, a missing benchmark counted as zero, which locked newer models like Claude Opus 5.6 out of tasks such as hard debugging until every benchmark published a figure for them. Missing continuous benchmarks are now floored at the lowest observed score on that benchmark (binary capabilities like native video input stay zero until verified), cost ties fall back to token price when a tied model has no per-task cost yet, and tier-based picks prefer Claude 5.6 over 5.5.
 
 ## 1.70.0
 

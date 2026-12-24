@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn an_all_top_chain_falls_back_to_the_next_best_worker() {
         let world = World::new(&[Claude]);
-        assert_eq!(world.pick(&BriefSignals::editing(TaskType::Review)).unwrap().id, "claude-sonnet-5-5");
+        assert_eq!(world.pick(&BriefSignals::editing(TaskType::Review)).unwrap().id, "claude-sonnet-5-6");
     }
 
     #[test]

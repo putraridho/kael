@@ -2,6 +2,7 @@
 //! missing evidence never helping.
 
 use super::*;
+use crate::domain::evidence::rank::floor;
 
 #[test]
 fn an_independent_figure_counts_over_a_vendors_and_the_newest_over_an_older_one() {
@@ -26,11 +27,31 @@ fn a_vendor_figure_is_used_only_when_no_independent_one_exists_and_is_discounted
 }
 
 #[test]
-fn a_benchmark_without_a_figure_counts_as_zero_so_missing_evidence_never_helps() {
+fn a_missing_continuous_benchmark_uses_the_observed_floor_so_missing_evidence_never_helps() {
     let neon = score("gemini-4-neon", Basis::Task(TaskType::Security));
     let tb = Benchmark::TerminalBench.normalized(63.64, 73.0);
-    assert!(close(neon, 0.35 * 100.0 + 0.35 * tb), "{neon}: Neon has no CyberBench figure");
-    assert!(neon < score("claude-opus-5-5", Basis::Task(TaskType::Security)));
+    let cyber_floor = floor(Benchmark::CyberBench);
+    assert!(close(neon, 0.35 * 100.0 + 0.35 * tb + 0.30 * cyber_floor), "{neon}: Neon has no CyberBench figure");
+    assert!(neon < score("claude-opus-5-5", Basis::Task(TaskType::Security)), "missing CyberBench never beats a proven security model");
+    assert!(
+        score("gemini-4-hydrogen", Basis::Task(TaskType::Explain)) < score("gpt-6.1-sol", Basis::Task(TaskType::Explain)),
+        "missing hallucination rate never beats a higher Intelligence Index model that was measured on it"
+    );
+    assert_eq!(floor(Benchmark::VideoInput), 0.0, "binary capabilities stay 0 when unverified");
+    assert!(
+        score("gemini-4-hydrogen", Basis::Situation(Situation::Video)) > score("gpt-6.2-sol", Basis::Situation(Situation::Video)),
+        "a model with verified native video input beats one without it"
+    );
+}
+
+#[test]
+fn tie_group_falls_back_to_blended_price_when_any_tied_model_lacks_per_task_cost() {
+    let hard = Basis::Task(TaskType::HardDebug);
+    let pool = [spec("claude-fable-5-2"), spec("gpt-6.3-astra"), spec("claude-opus-5-6")];
+    let ranked = rank(&pool, hard, Unmeasured::ByTier);
+    assert_eq!(ranked[0].id, "claude-opus-5-6", "$4/$20 beats $8/$40 models when per-task cost is missing for one");
+    let st = standing(spec("claude-opus-5-6"), &pool, hard).unwrap();
+    assert!(matches!(st, Standing::Tied { cheaper: Some(Cheaper::PerToken), .. }), "{st:?}");
 }
 
 #[test]

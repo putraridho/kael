@@ -206,12 +206,12 @@ async fn redoing_a_turn_the_person_undid_is_rework_on_the_next_model_up_and_take
     r.engine.undo_last().unwrap();
     let redo = r.turn("edit a again", want(TaskType::Feature)).await;
     assert_eq!(redo.quality.rework, Rework::AfterRevert);
-    assert_eq!(r.started()[1].model, "claude-opus-5-5", "an undone change moves the redo one tier up");
+    assert_eq!(r.started()[1].model, "claude-opus-5-6", "an undone change moves the redo one tier up");
     assert!(r.ui.routes[1].contains("moved up from claude-sonnet-5-5 after an undone change"), "{:?}", r.ui.routes);
     let by_model = r.engine.outcomes().by_model();
     let undone = &by_model["claude · claude-sonnet-5-5"];
     assert_eq!((undone.accepted, undone.rejected, undone.rework), (0, 1, 0), "the undone turn is a rejection of the model that wrote it");
-    let redone = &by_model["claude · claude-opus-5-5"];
+    let redone = &by_model["claude · claude-opus-5-6"];
     assert_eq!((redone.accepted, redone.rejected, redone.rework), (1, 0, 1));
 }
 

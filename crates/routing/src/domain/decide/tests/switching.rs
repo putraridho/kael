@@ -32,7 +32,7 @@ fn hard_debug_continuation_upgrades_gemini_before_provider_stickiness() {
     let correction = Signals { correction_p: Some(0.99), ..signals };
     assert_eq!(fixture.run(&mut on("gemini-3.8-flash"), Some(&correction), 3).unwrap().spec.id, "gemini-4-neon");
     let security = Signals { security_keywords: Security::Strong, task_confidence: 0.4, continues_p: 0.99, ..sig(TaskType::Feature) };
-    assert_eq!(fixture.run(&mut on("gemini-3.8-flash"), Some(&security), 3).unwrap().spec.id, "gpt-6.1-sol");
+    assert_eq!(fixture.run(&mut on("gemini-3.8-flash"), Some(&security), 3).unwrap().spec.id, "gemini-4-neon");
     fixture.pin = Pin::Model(Gemini, "gemini-3.8-flash".into());
     assert_eq!(fixture.run(&mut on("gemini-3.8-flash"), Some(&correction), 3).unwrap().spec.id, "gemini-3.8-flash");
 }
@@ -155,7 +155,7 @@ fn unconfident_boundary_keeps_the_provider_confident_switches() {
     let unsure_hard = Signals { task_confidence: 0.6, ..sig(TaskType::HardDebug) };
     let d = f.run(&mut on("claude-haiku-5-5"), Some(&unsure_hard), NEW_TASK_WORDS).unwrap();
     assert_eq!(d.spec.provider, Claude); // Opus is on the chain: provider kept, upgraded
-    assert_eq!(d.spec.id, "claude-opus-5-5");
+    assert_eq!(d.spec.id, "claude-opus-5-6");
 }
 
 #[test]

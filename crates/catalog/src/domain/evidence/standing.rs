@@ -3,7 +3,7 @@
 use super::families::family_of;
 use super::figures::Figure;
 use super::predictors::Basis;
-use super::rank::{by_cost, ranked, Unmeasured};
+use super::rank::{ranked, task_cost, token_price, Unmeasured};
 use crate::domain::model_table::ModelSpec;
 
 /// What settled a statistical tie in the chosen model's favour.
@@ -64,18 +64,45 @@ pub fn standing(chosen: &ModelSpec, servable: &[&'static ModelSpec], basis: Basi
     if rivals.is_empty() {
         return Some(Standing::Best(measured.lead));
     }
-    let per_task = |f: Option<&super::families::Family>| f.and_then(|f| f.cost_per_task.as_ref()).map(|c| c.usd);
-    let cheaper = if rivals.iter().all(|r| strictly_less(per_task(mine), per_task(family_of(r.spec.id).map(|f| f.0)))) {
-        Some(Cheaper::PerTask)
-    } else if rivals.iter().all(|r| by_cost(mine, family_of(r.spec.id).map(|f| f.0)).is_lt()) {
+    let rival_families: Vec<_> = rivals.iter().map(|r| family_of(r.spec.id).map(|f| f.0)).collect();
+    let use_task_cost = task_cost(mine).is_some() && rival_families.iter().all(|f| task_cost(*f).is_some());
+    let cheaper = if use_task_cost {
+        if rival_families.iter().all(|f| strictly_less(task_cost(mine), task_cost(*f))) {
+            Some(Cheaper::PerTask)
+        } else if rival_families.iter().all(|f| {
+            strictly_less(task_cost(mine), task_cost(*f))
+                || (task_cost(mine) == task_cost(*f) && strictly_less_known(token_price(mine), token_price(*f)))
+        }) {
+            Some(Cheaper::PerToken)
+        } else {
+            None
+        }
+    } else if rival_families.iter().all(|f| strictly_less_known(token_price(mine), token_price(*f))) {
         Some(Cheaper::PerToken)
     } else {
-        None
+        let same_price: Vec<_> = rival_families.iter().copied().filter(|f| token_price(*f) == token_price(mine)).collect();
+        let others_dearer = rival_families
+            .iter()
+            .filter(|f| token_price(**f) != token_price(mine))
+            .all(|f| strictly_less_known(token_price(mine), token_price(*f)));
+        if others_dearer
+            && !same_price.is_empty()
+            && task_cost(mine).is_some()
+            && same_price.iter().all(|f| strictly_less(task_cost(mine), task_cost(*f)))
+        {
+            Some(Cheaper::PerTask)
+        } else {
+            None
+        }
     };
     Some(Standing::Tied { lead: measured.lead, cheaper })
 }
 
 fn strictly_less(a: Option<f64>, b: Option<f64>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a < b)
+}
+
+fn strictly_less_known(a: Option<f64>, b: Option<f64>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a < b,
         (Some(_), None) => true,

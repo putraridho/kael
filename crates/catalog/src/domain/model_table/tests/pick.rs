@@ -40,9 +40,9 @@ fn security_never_picks_deepseek_or_grok() {
 #[test]
 fn credits_models_are_skipped_unless_allowed() {
     let usable = Usable::all_of([Claude]);
-    let chain = default_chain(TaskType::HardDebug, true);
+    let chain = [by_id("claude-fable-5-2"), by_id("claude-opus-5-6")];
     let no = Allowances { credits: false, per_token: true };
-    assert_eq!(pick(&chain, TaskType::HardDebug, &usable, &no, 0).unwrap().spec.id, "claude-opus-5-5");
+    assert_eq!(pick(&chain, TaskType::HardDebug, &usable, &no, 0).unwrap().spec.id, "claude-opus-5-6");
     let yes = Allowances { credits: true, per_token: false };
     assert_eq!(pick(&chain, TaskType::HardDebug, &usable, &yes, 0).unwrap().spec.id, "claude-fable-5-2");
 }
@@ -92,18 +92,18 @@ fn only_claude_hard_debug_picks_opus() {
     let no_credits = Allowances { credits: false, per_token: false };
     let chain = default_chain(TaskType::HardDebug, false);
     let p = pick(&chain, TaskType::HardDebug, &usable, &no_credits, 0).unwrap();
-    assert_eq!(p.spec.id, "claude-opus-5-5");
+    assert_eq!(p.spec.id, "claude-opus-5-6");
     assert!(!p.dropped_tier);
     let chain = default_chain(TaskType::HardDebug, true);
     let p = pick(&chain, TaskType::HardDebug, &usable, &open(), 0).unwrap();
-    assert_eq!(p.spec.id, "claude-fable-5-2");
+    assert_eq!(p.spec.id, "claude-opus-5-6");
 }
 
 #[test]
 fn dropped_tier_means_below_what_the_task_needs_not_below_the_chain_head() {
     let chain = default_chain(TaskType::Explain, false);
     let p = pick(&chain, TaskType::Explain, &Usable::all_of([Claude]), &open(), 0).unwrap();
-    assert_eq!(p.spec.id, "claude-sonnet-5-5");
+    assert_eq!(p.spec.id, "claude-sonnet-5-6");
     assert!(!p.dropped_tier);
     let chain = default_chain(TaskType::SimpleEdit, false);
     let p = pick(&chain, TaskType::SimpleEdit, &Usable::all_of([Codex]), &open(), 0).unwrap();

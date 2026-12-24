@@ -68,6 +68,13 @@ impl Benchmark {
         }
     }
 
+    /// Whether an unmeasured model on this benchmark may be floored at the worst observed
+    /// score instead of 0. Binary capability flags (`YesNo`) stay 0: an unverified capability
+    /// is never assumed present.
+    pub fn has_observed_floor(self) -> bool {
+        !matches!(self.scale(), Scale::YesNo)
+    }
+
     /// Whether `a` is a better result than `b` on this benchmark.
     pub fn better(self, a: f64, b: f64) -> bool {
         match self.scale() {

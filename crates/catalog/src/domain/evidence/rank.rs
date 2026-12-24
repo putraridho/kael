@@ -33,11 +33,33 @@ fn best(benchmark: Benchmark) -> Option<f64> {
         .reduce(|a, b| if benchmark.better(b, a) { b } else { a })
 }
 
+/// The worst (lowest) counted normalized score on `benchmark` across the table, used as the
+/// conservative floor for a model that is measured on other benchmarks of a task but lacks
+/// this one. Returns `0.0` for yes/no capability benchmarks (never assume an unverified
+/// capability) or when fewer than two models have a figure (no observed spread).
+pub(super) fn floor(benchmark: Benchmark) -> f64 {
+    if !benchmark.has_observed_floor() {
+        return 0.0;
+    }
+    let Some(top) = best(benchmark) else { return 0.0 };
+    let mut count = 0usize;
+    let mut min = f64::INFINITY;
+    for family in FAMILIES {
+        let Some(figure) = counted(family.name, benchmark) else { continue };
+        let kept = if figure.source.origin == Origin::Vendor { VENDOR_DISCOUNT } else { 1.0 };
+        let value = benchmark.normalized(figure.value, top) * kept;
+        min = min.min(value);
+        count += 1;
+    }
+    if count >= 2 { min } else { 0.0 }
+}
+
 /// How a model scores on one kind of work.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Measured {
-    /// 0 to 100: the weighted mean of its normalized figures, a benchmark it has no figure for
-    /// counting as 0, so missing evidence never helps.
+    /// 0 to 100: the weighted mean of its normalized figures, a missing continuous benchmark
+    /// floored at the worst observed score on that benchmark (`0` for yes/no capabilities), so
+    /// missing evidence never helps while sparse benchmarks never zero out newer models.
     pub score: f64,
     /// The figure of the heaviest benchmark it has, to show on the route line.
     pub lead: &'static Figure,
@@ -51,12 +73,15 @@ pub fn measured(spec: &ModelSpec, basis: Basis) -> Option<Measured> {
     let mut sum = 0.0;
     let mut lead: Option<(&'static Figure, f64)> = None;
     for (benchmark, weight) in weights {
-        let Some(figure) = counted(family.name, *benchmark) else { continue };
-        let top = best(*benchmark).unwrap_or(figure.value);
-        let kept = if figure.source.origin == Origin::Vendor { VENDOR_DISCOUNT } else { 1.0 };
-        sum += weight * benchmark.normalized(figure.value, top) * kept;
-        if lead.is_none_or(|(_, w)| *weight > w) {
-            lead = Some((figure, *weight));
+        if let Some(figure) = counted(family.name, *benchmark) {
+            let top = best(*benchmark).unwrap_or(figure.value);
+            let kept = if figure.source.origin == Origin::Vendor { VENDOR_DISCOUNT } else { 1.0 };
+            sum += weight * benchmark.normalized(figure.value, top) * kept;
+            if lead.is_none_or(|(_, w)| *weight > w) {
+                lead = Some((figure, *weight));
+            }
+        } else {
+            sum += weight * floor(*benchmark);
         }
     }
     lead.map(|(lead, _)| Measured { score: if total > 0.0 { sum / total } else { 0.0 }, lead })
@@ -103,7 +128,7 @@ pub(super) fn ranked(models: &[&'static ModelSpec], basis: Basis, unmeasured: Un
         let floor = score(&known[start].2) - band;
         let end = start + known[start..].iter().take_while(|k| score(&k.2) >= floor).count();
         let mut tie = known[start..end].to_vec();
-        tie.sort_by(|a, b| cheaper(a.1, b.1).then(a.0.cmp(&b.0)));
+        sort_tie_group(&mut tie);
         out.extend(tie.into_iter().map(|(_, spec, measured)| Entry { spec, measured, group: start }));
         start = end;
     }
@@ -115,18 +140,55 @@ pub(super) fn ranked(models: &[&'static ModelSpec], basis: Basis, unmeasured: Un
     out
 }
 
-/// Cost per task, then blended price, then place among the measured model's ids; an unknown
-/// cost or price sorts after a known one.
-pub(super) fn cheaper(a: &ModelSpec, b: &ModelSpec) -> Ordering {
-    let (fa, fb) = (family_of(a.id), family_of(b.id));
-    by_cost(fa.map(|f| f.0), fb.map(|f| f.0)).then(fa.map(|f| f.1).cmp(&fb.map(|f| f.1)))
+/// Sorts a statistical-tie group cheapest first using a transitive key:
+/// - when every model in the group has a measured `cost_per_task`, sort by `(cost_per_task, token_price)`
+/// - otherwise sort by `token_price`, and within any equal-`token_price` run where every model
+///   has `cost_per_task`, break ties by `cost_per_task`.
+fn sort_tie_group(tie: &mut [(usize, &'static ModelSpec, Option<Measured>)]) {
+    let all_have_task_cost = |slice: &[(usize, &'static ModelSpec, Option<Measured>)]| {
+        slice.iter().all(|(_, spec, _)| task_cost(family_of(spec.id).map(|f| f.0)).is_some())
+    };
+    if all_have_task_cost(tie) {
+        tie.sort_by(|a, b| {
+            let (fa, fb) = (family_of(a.1.id), family_of(b.1.id));
+            known_first(task_cost(fa.map(|f| f.0)), task_cost(fb.map(|f| f.0)))
+                .then_with(|| known_first(token_price(fa.map(|f| f.0)), token_price(fb.map(|f| f.0))))
+                .then(fa.map(|f| f.1).cmp(&fb.map(|f| f.1)))
+                .then(a.0.cmp(&b.0))
+        });
+        return;
+    }
+    tie.sort_by(|a, b| {
+        let (fa, fb) = (family_of(a.1.id), family_of(b.1.id));
+        known_first(token_price(fa.map(|f| f.0)), token_price(fb.map(|f| f.0)))
+            .then(fa.map(|f| f.1).cmp(&fb.map(|f| f.1)))
+            .then(a.0.cmp(&b.0))
+    });
+    let mut i = 0;
+    while i < tie.len() {
+        let price = token_price(family_of(tie[i].1.id).map(|f| f.0));
+        let mut j = i + 1;
+        while j < tie.len() && token_price(family_of(tie[j].1.id).map(|f| f.0)) == price {
+            j += 1;
+        }
+        if j - i > 1 && all_have_task_cost(&tie[i..j]) {
+            tie[i..j].sort_by(|a, b| {
+                let (fa, fb) = (family_of(a.1.id), family_of(b.1.id));
+                known_first(task_cost(fa.map(|f| f.0)), task_cost(fb.map(|f| f.0)))
+                    .then(fa.map(|f| f.1).cmp(&fb.map(|f| f.1)))
+                    .then(a.0.cmp(&b.0))
+            });
+        }
+        i = j;
+    }
 }
 
-/// Cost per task, then blended price.
-pub(super) fn by_cost(a: Option<&Family>, b: Option<&Family>) -> Ordering {
-    let task = |f: Option<&Family>| f.and_then(|f| f.cost_per_task.as_ref()).map(|c| c.usd);
-    let token = |f: Option<&Family>| f.and_then(|f| f.price.as_ref()).map(|p| p.blended());
-    known_first(task(a), task(b)).then(known_first(token(a), token(b)))
+pub(super) fn task_cost(f: Option<&Family>) -> Option<f64> {
+    f.and_then(|f| f.cost_per_task.as_ref()).map(|c| c.usd)
+}
+
+pub(super) fn token_price(f: Option<&Family>) -> Option<f64> {
+    f.and_then(|f| f.price.as_ref()).map(|p| p.blended())
 }
 
 fn known_first(a: Option<f64>, b: Option<f64>) -> Ordering {

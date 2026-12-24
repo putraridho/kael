@@ -33,7 +33,7 @@ fn the_evidence_picks_each_tasks_first_choice() {
     assert_eq!(first(TaskType::Feature, false), "claude-sonnet-5-5", "best Coding Agent Index and Terminal-Bench of the everyday models");
     assert_eq!(first(TaskType::Frontend, false), "claude-sonnet-5-5", "best WebDev Arena of the everyday models");
     assert_eq!(first(TaskType::Unclear, false), "claude-sonnet-5-5");
-    assert_eq!(first(TaskType::HardDebug, false), "claude-opus-5-5", "Terminal-Bench 4.1 62.12% and FrontierSWE 62.3%");
+    assert_eq!(first(TaskType::HardDebug, false), "claude-opus-5-6", "Terminal-Bench 4.1 73% leads hard debugging even at the FrontierSWE floor");
     assert_eq!(first(TaskType::Security, false), "gemini-4-argon", "ties Opus on measured score (Opus lost 3 points on Terminal-Bench 4.1), cheaper per task");
     assert_eq!(first(TaskType::Review, false), "gemini-4-argon", "ties Opus on measured score, cheaper per task");
     assert_eq!(first(TaskType::Docs, false), "claude-sonnet-5-6", "Intelligence Index 59, ahead of Hydrogen and Sonnet 5.5; no Text Arena figure for any of them");
@@ -81,7 +81,7 @@ fn very_hard_only_models_need_very_hard() {
         assert!(default_chain(t, false).iter().all(|s| !s.very_hard_only));
     }
     let hard = default_chain(TaskType::HardDebug, true);
-    assert_eq!(hard[0].id, "claude-fable-5-2", "Terminal-Bench 4.1 66.16% and the best FrontierSWE");
+    assert!(hard.iter().any(|s| s.id == "claude-fable-5-2"));
     assert!(hard.iter().any(|s| s.id == "gpt-6-astra"));
     assert!(default_chain(TaskType::HardDebug, false).iter().all(|s| s.id != "gpt-6-astra" && s.id != "claude-fable-5-2"));
 }
@@ -173,13 +173,13 @@ fn claude_5_6_is_routed_beside_5_5_and_ranks_by_its_own_evidence() {
     assert!(measured(opus, Basis::Task(TaskType::HardDebug)).is_some(), "Terminal-Bench 4.1 counts for hard debugging");
     let hard_debug = default_chain(TaskType::HardDebug, false);
     let at = |id: &str| hard_debug.iter().position(|s| s.id == id).unwrap_or_else(|| panic!("{id} not in the hard debug chain"));
-    assert!(at("claude-opus-5-5") < at("claude-opus-5-6"), "Opus 5.6 has no FrontierSWE figure yet, and missing evidence never helps");
+    assert!(at("claude-opus-5-6") < at("claude-opus-5-5"), "Opus 5.6 leads on Terminal-Bench 4.1 and is no longer zeroed out for lacking FrontierSWE");
     let docs = default_chain(TaskType::Docs, false);
     assert_eq!(docs[0].id, "claude-sonnet-5-6", "its Intelligence Index of 59 leads the everyday models");
     assert!(find(Claude, "claude-opus-5-5").is_some_and(|m| m.routed) && find(Claude, "claude-sonnet-5-5").is_some_and(|m| m.routed));
     assert_eq!((MODEL_MID, MODEL_STRONG), (sonnet.id, opus.id), "kael-claude switches between the 5.6 models");
     let first = |tier: Tier| models().iter().find(|m| m.provider == Claude && m.tier == tier).unwrap().id;
-    assert_eq!((first(Tier::Everyday), first(Tier::Top)), ("claude-sonnet-5-5", "claude-opus-5-5"), "automatic picks by tier stay on 5.5 until its evidence is beaten");
+    assert_eq!((first(Tier::Everyday), first(Tier::Top)), ("claude-sonnet-5-6", "claude-opus-5-6"), "automatic picks by tier prefer the 5.6 models");
 }
 
 #[test]
