@@ -378,6 +378,14 @@ fn fit(mut parts: Vec<Part>, most: usize) -> Vec<String> {
     in_rows(parts.into_iter().flat_map(|part| part.1).collect(), most)
 }
 
+/// `a, b and c`.
+pub fn in_a_row(items: &[String]) -> String {
+    match items {
+        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
+        _ => items.concat(),
+    }
+}
+
 /// `rows` cut to `most` above the last one, which says how to get out: one row too many would
 /// push a copy into the scrollback with each key.
 pub(super) fn in_rows(mut rows: Vec<String>, most: usize) -> Vec<String> {

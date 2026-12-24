@@ -7,21 +7,7 @@ fn server(text: &str) -> NewServer {
 }
 
 #[test]
-fn codex_gets_an_entry_it_can_read() {
-    let entry = |text: &str| codex_entry(&server(text)).map(Value::from);
-    assert_eq!(entry("npx -y srv"), Ok(json!({"command": "npx", "args": ["-y", "srv"]})));
-    assert_eq!(entry(r#"{"command": "npx", "env": {"A": "1", "KEY": "${KEY}"}}"#), Ok(json!({"command": "npx", "env": {"A": "1"}, "env_vars": ["KEY"]})));
-    let headers = r#"{"url": "https://x.example/mcp", "headers": {"Authorization": "Bearer ${TOKEN}", "X-Team": "a", "X-Key": "${KEY}"}}"#;
-    assert_eq!(entry(headers), Ok(json!({"url": "https://x.example/mcp", "bearer_token_env_var": "TOKEN", "http_headers": {"X-Team": "a"}, "env_http_headers": {"X-Key": "KEY"}})));
-    for (text, why) in [
-        ("https://x.example/sse", "SSE"),
-        (r#"{"command": "npx", "env": {"A": "${B}"}}"#, "another name"),
-        (r#"{"command": "npx", "env": {"A": "pre${B}"}}"#, "${…} in A"),
-        (r#"{"command": "npx", "args": ["${DIR}/x"]}"#, "${…} in ${DIR}/x"),
-        (r#"{"url": "https://x.example/${TEAM}"}"#, "fill in"),
-    ] {
-        assert!(entry(text).as_ref().is_err_and(|e| e.contains(why)), "{text}: {:?}", entry(text));
-    }
+fn a_place_that_can_t_have_a_server_says_why() {
     let refused = |provider, place, name: &str| refused(Path::new("/p"), name, Some(&server("npx srv --api-key abc")), provider, place);
     assert!(refused(Provider::Codex, Place::Project, "x").is_some_and(|why| why.contains("shared in git")));
     assert_eq!((refused(Provider::Codex, Place::Everywhere, "x"), refused(Provider::Claude, Place::Project, "x")), (None, None));
@@ -67,6 +53,7 @@ fn a_server_is_added_and_removed_in_the_settings_of_claude_and_codex() {
         .env("HOME", &home)
         .env("CLAUDE_CONFIG_DIR", &home)
         .env("CODEX_HOME", home.join("codex"))
+        .env_remove("GROK_HOME")
         .env("KAEL_CONFIG_DIR", home.join("kael"))
         .env("CLAUDE_BIN", home.join("claude"))
         .output()
@@ -95,13 +82,14 @@ fn changes_the_settings_in_its_home() {
     let keyed = server(r#"{"command": "npx", "env": {"API_KEY": "abc"}}"#);
     let plain = server("npx srv");
 
-    for provider in [Provider::Claude, Provider::Codex] {
+    for provider in Provider::ALL {
         add("x", &keyed, provider, Place::Everywhere).unwrap();
         assert!(add("x", &keyed, provider, Place::Everywhere).unwrap_err().contains("already in"));
     }
     assert!(!text("claude.log").contains("abc"), "a key is on no command line: {}", text("claude.log"));
     assert!(text(".claude.json").contains("abc") && text("codex/config.toml").contains("API_KEY = \"abc\""));
-    assert_eq!(of(&list(), Place::Everywhere).held.len(), 2);
+    assert!(text(".gemini/config/mcp_config.json").contains("abc") && text(".grok/config.toml").contains("API_KEY = \"abc\""));
+    assert_eq!(of(&list(), Place::Everywhere).held.len(), 4);
     take_out(Place::Everywhere);
 
     assert_eq!(add("x", &plain, Provider::Claude, Place::Project), Ok(dir.join(".mcp.json")));
@@ -109,6 +97,11 @@ fn changes_the_settings_in_its_home() {
     assert!(of(&list(), Place::Project).held.iter().all(|held| held.health == crate::infrastructure::mcp_server::McpHealth::Checking), "adding it was the yes: {:?}", list());
     let yes = || text("kael/mcp-approved-servers");
     assert_eq!(yes().lines().count(), 2, "{}", yes());
+    for provider in [Provider::Antigravity, Provider::Grok] {
+        assert_eq!(add("x", &plain, provider, Place::Project), Ok(dir.join(provider.project_file())));
+        assert!(add("y", &keyed, provider, Place::Project).unwrap_err().contains("shared in git"));
+    }
+    assert_eq!(of(&list(), Place::Project).held.len(), 4);
     take_out(Place::Project);
     assert_eq!(yes(), "", "one that comes back is asked about");
     assert!(!text("project/.claude/settings.local.json").contains("\"x\""), "by Claude Code too");
@@ -135,6 +128,22 @@ fn changes_the_settings_in_its_home() {
     std::fs::write(home.join("claude.late"), "").unwrap();
     take_out(Place::Project);
     std::fs::remove_file(home.join("claude.late")).unwrap();
+
+    std::fs::write(home.join(".grok/config.toml"), "# mine\ndisabled_mcp_servers = [\"x\", \"other\"]\n").unwrap();
+    add("x", &plain, Provider::Grok, Place::Everywhere).unwrap();
+    assert!(text(".grok/config.toml").starts_with("# mine\ndisabled_mcp_servers = [\"other\"]\n"), "{}", text(".grok/config.toml"));
+    take_out(Place::Everywhere);
+    for name in ["1x", "x_", "a__b"] {
+        assert!(add(name, &plain, Provider::Grok, Place::Everywhere).unwrap_err().contains("starts with a letter"), "{name}");
+    }
+    let antigravitys = "{\n  // mine\n  \"mcpServers\": {\"x\": {\"command\": \"a\"},},\n}";
+    std::fs::write(home.join(".gemini/config/mcp_config.json"), antigravitys).unwrap();
+    assert!(add("y", &plain, Provider::Antigravity, Place::Everywhere).unwrap_err().contains("has comments"));
+    let commented = of(&list(), Place::Everywhere);
+    assert!(remove(&dir, "x", &commented.held[0], Place::Everywhere, &Stop::default()).unwrap_err().why.contains("has comments"));
+    assert_eq!(text(".gemini/config/mcp_config.json"), antigravitys);
+    std::fs::remove_file(home.join(".gemini/config/mcp_config.json")).unwrap();
+    assert!(refused(&home, "x", Some(&plain), Provider::Antigravity, Place::Project).is_some_and(|why| why.contains("for all your projects")));
 
     let below = dir.join("below");
     std::fs::create_dir(&below).unwrap();
@@ -177,5 +186,5 @@ fn changes_the_settings_in_its_home() {
     assert!(half.changed && half.why.contains("waits for your yes"), "{half:?}");
     std::fs::write(home.join("codex/config.toml"), "broken = ").unwrap();
     assert!(add("x", &plain, Provider::Codex, Place::Everywhere).unwrap_err().contains("not valid TOML"));
-    assert!(add("bad name", &plain, Provider::Codex, Place::Everywhere).is_err() && add("x", &plain, Provider::Grok, Place::Everywhere).is_err());
+    assert!(add("bad name", &plain, Provider::Codex, Place::Everywhere).is_err());
 }

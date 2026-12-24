@@ -121,7 +121,7 @@ fn ticks_and_the_place_are_chosen_with_space_and_arrows() {
     assert!(shows(&f, "› npx srv --api-key ••••"), "{:#?}", rows(&f));
     let mut f = McpAddForm::new(Takers::default());
     f.paste("npx srv");
-    assert!(press(&mut f, &[KeyCode::Enter]).is_none() && shows(&f, "✗ claude, codex: not installed"));
+    assert!(press(&mut f, &[KeyCode::Enter]).is_none() && shows(&f, "✗ claude, codex, antigravity, grok: not installed"));
 }
 
 #[test]

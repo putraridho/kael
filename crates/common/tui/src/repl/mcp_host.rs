@@ -11,7 +11,7 @@ use kael_backend::infrastructure::mcp_project_servers::{self, ProjectServers};
 
 use crate::tty::terminal_guard as terminal;
 use crate::views::mcp_picker::session::Servers;
-use crate::views::mcp_picker::{AndThen, Around, Change, Said};
+use crate::views::mcp_picker::{in_a_row, AndThen, Around, Change, Said};
 use crate::views::project_servers;
 
 /// Where the servers are looked for.
@@ -79,7 +79,7 @@ impl McpHost {
             }
         }
         if !gone.is_empty() {
-            said.insert(0, Said { done: true, text: format!("removed {shown} from {}", gone.join(" and ")) });
+            said.insert(0, Said { done: true, text: format!("removed {shown} from {}", in_a_row(&gone)) });
         }
         said
     }
@@ -148,7 +148,7 @@ impl Servers for McpHost {
         }
         let shared = add.place == Place::Project && !add.server.private();
         let place = if shared { "this project, shared in git" } else { in_place(add.place) };
-        let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}", add.name, add.server.spec.about(), to.join(" and ")) });
+        let done = (!to.is_empty()).then(|| Said { done: true, text: format!("added {} for {place} · {} · to {}", add.name, add.server.spec.about(), in_a_row(&to)) });
         done.into_iter().chain(not).collect()
     }
 }

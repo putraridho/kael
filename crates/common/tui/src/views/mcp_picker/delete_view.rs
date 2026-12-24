@@ -56,7 +56,7 @@ impl McpPicker {
         if values.is_empty() && gone.iter().any(|held| held.target.contains("••••")) {
             said.push("The key in it goes too. Kael keeps no copy.".into());
         }
-        if gone.iter().any(|held| held.file.as_deref().is_some_and(|file| file.ends_with(".mcp.json") || file == self.around.dir.join(".codex/config.toml"))) {
+        if gone.iter().any(|held| held.file.as_deref().is_some_and(|file| file == self.around.dir.join(held.provider.project_file()) || file.ends_with(".mcp.json"))) {
             said.push("The project's file is shared in git: once you commit it, it is gone for the others too.".into());
         }
         let stays = |doomed: &super::Doomed| self.list[doomed.server].held.iter().filter(|held| !self.list[doomed.server].can_remove(held, &self.around.dir)).collect::<Vec<_>>();

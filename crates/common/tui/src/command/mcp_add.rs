@@ -1,10 +1,10 @@
 //! `/mcp add [--here] [--in <providers>] …` on one line: where to add what.
 
-use kael_backend::infrastructure::mcp_change::{can_add, in_words, Adding, Takers};
+use kael_backend::infrastructure::mcp_change::{in_words, Adding, Takers};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
 use kael_backend::infrastructure::mcp_new_server::named_in;
 
-pub(crate) const USAGE: &str = "usage: /mcp add [--here] [--in claude,codex] [<name> <url | command…>], or paste a README's JSON or `mcp add` line after it";
+pub(crate) const USAGE: &str = "usage: /mcp add [--here] [--in claude,codex,…] [<name> <url | command…>], or paste a README's JSON or `mcp add` line after it";
 
 /// What stands after `/mcp add`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,9 +37,9 @@ impl McpAddLine {
                     if names.is_empty() {
                         return Err(USAGE.into());
                     }
-                    let wrong = |name: &str| format!("--in takes claude, codex or both as claude,codex, not `{name}`");
+                    let wrong = |name: &str| format!("--in takes claude, codex, antigravity or grok, or several as claude,codex, not `{name}`");
                     for name in names.split(',') {
-                        let provider = Provider::ALL.into_iter().find(|provider| provider.name() == name && can_add(*provider));
+                        let provider = Provider::ALL.into_iter().find(|provider| provider.name() == name || provider.command().1 == name);
                         line.providers.push(provider.ok_or_else(|| wrong(names))?);
                     }
                     let mut next = rest.split_whitespace();
@@ -79,10 +79,10 @@ impl McpAddLine {
                 return Err(format!("{example}. If it is yours already, use the form: /mcp add"));
             }
             let place = if self.here { Place::Project } else { server.place.unwrap_or(Place::Everywhere) };
-            let asked = |provider: &Provider| if self.providers.is_empty() { can_add(*provider) && takers.installed.contains(provider) } else { self.providers.contains(provider) };
+            let asked = |provider: &Provider| if self.providers.is_empty() { takers.installed.contains(provider) } else { self.providers.contains(provider) };
             let wanted: Vec<Provider> = Provider::ALL.into_iter().filter(asked).collect();
             if wanted.is_empty() {
-                return Err("neither claude nor codex is installed".into());
+                return Err("none of claude, codex, antigravity and grok is installed".into());
             }
             let (providers, without) = takers.split(&wanted, &name, &server, place)?;
             if !self.providers.is_empty() && !without.is_empty() {
@@ -112,12 +112,12 @@ mod tests {
             let (add, without) = read(line).unwrap().remove(0);
             (add.name, add.place, add.providers, without)
         };
-        let both = vec![Provider::Claude, Provider::Codex];
-        assert_eq!(one("x npx srv --in y"), ("x".into(), Place::Everywhere, both.clone(), vec![]));
-        assert_eq!(one("--here x npx srv"), ("x".into(), Place::Project, both, vec![]));
+        let all = vec![Provider::Claude, Provider::Codex, Provider::Grok];
+        assert_eq!(one("x npx srv --in y"), ("x".into(), Place::Everywhere, all.clone(), vec![]));
+        assert_eq!(one("--here x npx srv"), ("x".into(), Place::Project, all, vec![]));
         assert_eq!(one("--in codex --here x npx srv"), ("x".into(), Place::Project, vec![Provider::Codex], vec![]));
         assert_eq!(one("--in=codex,claude claude mcp add --scope project x -- npx srv").1, Place::Project);
-        assert_eq!(one("old npx srv"), ("old".into(), Place::Everywhere, vec![Provider::Claude], vec!["left out: codex: already has old for all your projects".into()]));
+        assert_eq!(one("old npx srv"), ("old".into(), Place::Everywhere, vec![Provider::Claude, Provider::Grok], vec!["left out: codex: already has old for all your projects".into()]));
         assert_eq!(one("--here x KEY=abc npx srv").2, [Provider::Claude]);
         for line in ["--transport http x https://x.example", "x --transport http https://x.example", "x -- npx srv", "--in codex codex mcp add x -- npx srv", "npx -y x", "uvx --from git+https://x.example/y x"] {
             assert_eq!(one(line).0, "x", "{line}");
@@ -126,10 +126,11 @@ mod tests {
             ("--in codex old npx srv", "codex: already has old for all your projects"),
             ("--in codex --here x KEY=abc npx srv", "shared in git"),
             ("--in claude,codex old npx srv", "codex: already has old for all your projects"),
-            ("--in grok x npx srv", "not `grok`"),
+            ("--in gemini x npx srv", "not `gemini`"),
+            ("--in agy x npx srv", "antigravity: not installed"),
             ("--there x npx srv", "can't save what `--there`"),
-            ("--in claude, codex x npx srv", "both as claude,codex"),
-            ("--in claude codex x npx srv", "both as claude,codex"),
+            ("--in claude, codex x npx srv", "several as claude,codex"),
+            ("--in claude codex x npx srv", "several as claude,codex"),
             ("x npx srv --here", "put --here before the name"),
             ("x --here npx srv", "put --here before the name"),
             ("x.example/mcp", "https:// in front"),
@@ -141,6 +142,6 @@ mod tests {
             assert!(read(line).as_ref().is_err_and(|e| e.contains(why)), "{line}: {:?}", read(line));
         }
         let none = McpAddLine::parse("x npx srv").unwrap().read(&Takers::default());
-        assert!(none.is_err_and(|e| e.contains("neither")));
+        assert!(none.is_err_and(|e| e.contains("none of claude")));
     }
 }

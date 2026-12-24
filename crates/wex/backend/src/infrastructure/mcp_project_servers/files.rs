@@ -3,6 +3,7 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use crate::infrastructure::mcp_new_server::without_comments;
 pub(super) use kael_shared::infrastructure::project_folders::{known_main_repository, main_repository, plain, real, up_to, upwards};
 
 /// The largest file that is read. The servers go to a provider on its command line, which holds
@@ -23,12 +24,14 @@ pub(in crate::infrastructure) fn settings_text(path: &Path, own: bool) -> Result
 }
 
 /// The settings in a TOML or JSON file, see [`settings_text`]; `Ok(None)` when it is missing or
-/// empty.
+/// empty. Antigravity reads its file with comments and last commas.
 pub(in crate::infrastructure) fn settings(path: &Path, own: bool) -> Result<Option<serde_json::Value>, String> {
     let Some(text) = settings_text(path, own)?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
     let (config, kind) = if path.extension().is_some_and(|ext| ext == "toml") {
         (text.parse::<toml::Table>().ok().and_then(|table| serde_json::to_value(table).ok()), "TOML")
     } else {
+        let antigravitys = path.file_name().is_some_and(|name| name == "mcp_config.json");
+        let text = if antigravitys { without_comments(&text) } else { text };
         (serde_json::from_str(&text).ok(), "JSON")
     };
     config.map(Some).ok_or_else(|| format!("{} is not valid {kind}", path.display()))

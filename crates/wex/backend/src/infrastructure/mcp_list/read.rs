@@ -185,10 +185,10 @@ fn others(dir: &Path, home: Option<&Path>, grok: Option<&Path>) -> Vec<(Provider
     let the_projects = |folder: &PathBuf| theirs.as_ref() != Some(folder);
     let mut files = Vec::new();
     if the_projects(&real(dir)) {
-        files.push((Provider::Antigravity, Place::Project, dir.join(".agents/mcp_config.json")));
+        files.push((Provider::Antigravity, Place::Project, dir.join(Provider::Antigravity.project_file())));
     }
     let folders = mcp_project_servers::folders_of_the_repository(dir).into_iter().filter(the_projects);
-    files.extend(folders.map(|folder| (Provider::Grok, Place::Project, folder.join(".grok/config.toml"))));
+    files.extend(folders.map(|folder| (Provider::Grok, Place::Project, folder.join(Provider::Grok.project_file()))));
     files.extend(home.map(|home| (Provider::Antigravity, Place::Everywhere, home.join(".gemini/config/mcp_config.json"))));
     files.extend(grok.map(|grok| (Provider::Grok, Place::Everywhere, grok.to_path_buf())));
     files

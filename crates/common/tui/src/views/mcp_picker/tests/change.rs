@@ -16,7 +16,12 @@ fn d_asks_and_only_y_deletes() {
     let t = text(&p);
     assert!(t.starts_with("━━ DELETE LUNA? ─") && t.contains("https://luna.example/mcp"), "{t}");
     assert!(t.contains("▸ ✗ claude  goes from ~/.claude.json") && t.contains("  ✗ codex   goes from ~/.codex/config.toml\n            https://other.example/mcp?key=••••"), "{t}");
-    assert!(t.contains("LUNA_KEY goes too, with what it is set to. Kael keeps no copy.") && t.contains("It stays in ~/.grok/config.toml") && t.contains("[y] delete from 2"), "{t}");
+    assert!(t.contains("LUNA_KEY goes too, with what it is set to. Kael keeps no copy.") && t.contains("✗ grok    goes from ~/.grok/config.toml") && t.contains("[y] delete from 3"), "{t}");
+    p.press(Key::Down);
+    p.press(Key::Down);
+    p.press(Key::Char(' '));
+    p.press(Key::Up);
+    p.press(Key::Up);
     for key in [Key::Enter, Key::Right, Key::Char('d')] {
         assert_eq!(p.press(key), Outcome::Continue);
         assert!(text(&p).contains("DELETE LUNA?"), "{key:?}");

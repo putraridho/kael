@@ -1,8 +1,8 @@
 use super::{Field, McpAddForm};
 use crate::render::look::{self, Look};
-use crate::render::{truncate_to_width, wrap_to_width};
+use crate::render::{display_width, truncate_to_width, wrap_to_width};
 use crate::views::interactive::Drawn;
-use crate::views::mcp_picker::in_rows;
+use crate::views::mcp_picker::{in_a_row, in_rows};
 use kael_approval::domain::visible_text::visible;
 use kael_backend::infrastructure::mcp_change::{in_words, Refusal, Refused};
 use kael_backend::infrastructure::mcp_list::{Place, Provider};
@@ -107,7 +107,14 @@ impl McpAddForm {
         }
         rows.push(Row(5, String::new(), None));
         rows.push(Row(3, lk.faint(&look::caps("use in")), None));
-        rows.push(Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(&ticks.join(" "), width), None));
+        let mut lines = vec![String::new()];
+        for tick in &ticks {
+            let line = lines.last_mut().map(std::mem::take).unwrap_or_default();
+            let both = if line.is_empty() { tick.clone() } else { format!("{line} {tick}") };
+            lines.pop();
+            lines.extend(if display_width(&both) <= width { vec![both] } else { vec![line, tick.clone()] });
+        }
+        rows.extend(lines.iter().map(|line| Row(if matches!(self.field, Field::UseIn(_)) { 0 } else { MORE }, truncate_to_width(line, width), None)));
         rows.extend(why.iter().map(|line| Row(2, format!("  {}", lk.faint(line)), None)));
     }
 
@@ -127,10 +134,10 @@ impl McpAddForm {
     fn where_to(&self) -> String {
         let keyed = self.server().map_or(!self.values.text().trim().is_empty(), |server| server.private());
         let ticked: Vec<Provider> = self.choices().into_iter().filter(|(provider, why)| why.is_none() && !self.unticked.contains(provider)).map(|(provider, _)| provider).collect();
-        let files: Vec<&str> = [(Provider::Claude, ".mcp.json"), (Provider::Codex, ".codex/config.toml")].into_iter().filter(|(provider, _)| ticked.contains(provider)).map(|(_, file)| file).collect();
+        let files: Vec<String> = ticked.iter().map(|provider| provider.project_file().to_string()).collect();
         match self.place() {
             Place::Project if keyed && ticked.contains(&Provider::Claude) => "has keys: saved to your own Claude settings, for this project only".into(),
-            Place::Project if !files.is_empty() => format!("saved to {} in this project, shared in git", files.join(" and ")),
+            Place::Project if !files.is_empty() => format!("saved to {} in this project, shared in git", in_a_row(&files)),
             Place::Project => String::new(),
             _ => "saved to your own settings, not in this project".into(),
         }
