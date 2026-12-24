@@ -108,6 +108,8 @@ pub(super) fn worker_chips(state_dir: Option<&std::path::Path>, project: &std::p
             provider: w.provider,
             model: w.model,
             running: w.state.live(),
+            grilling: w.grilling,
+            collected: false,
             age_ms: now.saturating_sub(w.created_ms),
             tools: w.tools,
             activity: w.activity,
@@ -131,7 +133,38 @@ pub(super) fn worker_chips(state_dir: Option<&std::path::Path>, project: &std::p
             w.files.clone_from(&d.files_changed);
         }
     }
-    (crate::views::team::with_failures(open, failed_chips(rows)), collected)
+    let mut team = crate::views::team::with_failures(open, failed_chips(rows.clone()));
+    if since_ms.is_some() {
+        for d in rows.into_iter().filter(|d| d.ok) {
+            let Some(id) = d.worker_id.filter(|id| !id.is_empty()) else { continue };
+            if team.iter().any(|w| w.id == id) {
+                continue;
+            }
+            team.push(crate::app::screen_state::WorkerChip {
+                id,
+                provider: d.provider,
+                model: d.model,
+                running: false,
+                grilling: false,
+                collected: true,
+                age_ms: d.wall_ms,
+                tools: d.tool_calls.len(),
+                activity: None,
+                part: kael_orchestration::domain::worker_part::Part {
+                    title: d.part.unwrap_or_default(),
+                    attempt: d.attempt.unwrap_or(1),
+                    took_over: None,
+                    asked: Vec::new(),
+                },
+                state: kael_orchestration::domain::worker_part::WorkerState::Done,
+                failure: None,
+                files: d.files_changed,
+                asks: None,
+                away: None,
+            });
+        }
+    }
+    (team, collected)
 }
 
 /// The question running worker `id` (under `state`) waits on the person for, and how long
@@ -201,6 +234,8 @@ fn failed_chips(rows: Vec<kael_orchestration::infrastructure::delegation_log::De
                 provider: d.provider,
                 model: d.model,
                 running: false,
+                grilling: false,
+                collected: false,
                 age_ms: d.wall_ms,
                 tools: d.tool_calls.len(),
                 activity: None,

@@ -80,8 +80,10 @@ fn status_line(chip: Option<&crate::app::screen_state::WorkerChip>, calls: usize
     let calls = format!("{calls} {}", if calls == 1 { "call" } else { "calls" });
     let Some(c) = chip else { return format!("finished · {calls}") };
     let state = match c.status() {
+        WorkerState::Running if c.grilling => format!("grilling {}", clock(c.age_ms)),
         WorkerState::Running => format!("running {}", clock(c.age_ms)),
         WorkerState::Starting => format!("starting its {} session", c.provider),
+        WorkerState::Done if c.collected => format!("done in {}", clock(c.age_ms)),
         WorkerState::Done => "done, waiting for the planner to review".to_string(),
         WorkerState::Failed => match &c.failure {
             Some(why) => format!("failed after {}: {why}", clock(c.age_ms)),

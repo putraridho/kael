@@ -4,6 +4,8 @@ See [docs/changelog-guide.md](docs/changelog-guide.md) for changelog formatting,
 
 ## Unreleased
 
+- **Swarm, `delegate`, and grilling now show live progress in the TUI.** ACP providers (such as Antigravity) now show each `delegate` call's part or brief instead of a blank `⇉ delegate` row; workers collected during a turn stay listed in the `TEAM` panel so every agent and its log remain inspectable; active grilling is surfaced in the `TEAM` header, worker rows, and `/worker` view; and native CLI sub-agents appear in the side panel when no Kael workers are open.
+
 ## 1.70.0
 
 Plans become a list you can work on, risky work can be grilled before it merges, and slash commands run at once.

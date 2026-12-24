@@ -175,7 +175,13 @@ fn built_in_rows(app: &App, now: Instant, height: usize, pw: usize, lk: &Look) -
         rows.push(String::new());
     }
     let budget = height.saturating_sub(rows.len() + below.len());
-    let (name, mut block) = if app.workers.is_empty() { ("this turn", this_turn(app, now, pw, lk)) } else { ("team", team(app, now, budget, pw, lk)) };
+    let (name, mut block) = if !app.workers.is_empty() {
+        ("team", team(app, now, budget, pw, lk))
+    } else if !app.sub_agents.is_empty() {
+        ("agents", sub_agents_panel(app, pw, lk))
+    } else {
+        ("this turn", this_turn(app, now, pw, lk))
+    };
     super::arrive::section(app, name, &mut block, pw, now, lk);
     rows.extend(block);
     rows.extend(below);
@@ -453,12 +459,47 @@ fn doing_line(wk: &crate::app::screen_state::WorkerChip) -> Option<String> {
     if let Some(t) = team::took_over_line(wk) {
         return Some(t);
     }
+    let activity = wk.activity.as_deref().or(wk.grilling.then_some("grilling"));
     let model = (!wk.part.title.is_empty() && !wk.model.is_empty()).then_some(wk.model.as_str());
-    match (model, wk.activity.as_deref()) {
+    match (model, activity) {
         (Some(m), Some(what)) => Some(format!("{m} · {what}")),
         (Some(m), None) => Some(m.to_string()),
         (None, what) => what.map(str::to_string),
     }
+}
+
+fn grill_badge(app: &App) -> Option<String> {
+    use kael_orchestration::domain::grilling::GrillMode;
+    let grilling = app.workers.iter().filter(|w| w.running && w.grilling).count();
+    if grilling > 0 {
+        return Some(format!("{grilling} grilling"));
+    }
+    if !app.desk.stuck.is_empty() {
+        return Some("grill stuck".into());
+    }
+    if !app.desk.grills.is_empty() {
+        return Some("grill asking".into());
+    }
+    app.open_tasks.as_ref().is_some_and(|o| matches!(o.grill, GrillMode::On)).then(|| "grill on".into())
+}
+
+fn sub_agents_panel(app: &App, pw: usize, lk: &Look) -> Vec<String> {
+    let mut rows = vec![section("agents", &format!("{} sub-agents", app.sub_agents.len()), pw, lk)];
+    for c in app.sub_agents.iter().take(WORKER_ROWS) {
+        let step = kael_backend::SubAgentStep {
+            agent_id: c.agent_id.clone(),
+            nickname: c.nickname.clone(),
+            model: c.model.clone(),
+            prompt: c.prompt.clone(),
+            kind: c.kind.clone(),
+        };
+        let row = crate::render::sub_agent_row(&step, lk.style, pw + 7);
+        rows.push(truncate_to_width(row.trim_start(), pw));
+    }
+    if app.sub_agents.len() > WORKER_ROWS {
+        rows.push(lk.faint(&format!("  … and {} more", app.sub_agents.len() - WORKER_ROWS)));
+    }
+    rows
 }
 
 /// [`team`] with `listed` workers, and with their activity rows when `doing`. The panel is
@@ -475,7 +516,14 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
         rows.push(String::new());
     }
     let live = app.workers.iter().filter(|w| w.running).count();
-    rows.push(section("team", &if live > 0 { format!("{live} live") } else { String::new() }, pw, lk));
+    let mut header_parts = Vec::new();
+    if live > 0 {
+        header_parts.push(format!("{live} live"));
+    }
+    if let Some(grill) = grill_badge(app) {
+        header_parts.push(grill);
+    }
+    rows.push(section("team", &header_parts.join(" · "), pw, lk));
     let role_w = 10 + pw.saturating_sub(PANEL);
     let line = |mark: String, name: &str, role: &str, time: &str, paint: &dyn Fn(&str) -> String| {
         let name = pad_to_width(&truncate_to_width(name, 11), 12);
@@ -505,6 +553,8 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
             lk.strong(team::SELECTED)
         } else if state == WorkerState::Running && wk.asks.is_some() {
             lk.alert("?")
+        } else if state == WorkerState::Done && wk.collected {
+            lk.added("✓")
         } else {
             team::mark(state, lk)
         };
@@ -521,6 +571,7 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
                     rows.push(under(&format!("opening {} session", wk.provider)));
                 }
             }
+            WorkerState::Done if wk.collected => rows.push(line(mark, &name, wk.role(), "done", &|s| lk.secondary(s))),
             WorkerState::Done => rows.push(line(mark, &name, wk.role(), "done", &|s| lk.decide(s))),
             WorkerState::Failed => {
                 rows.push(line(mark, &name, "failed", &clock(wk.age_ms), &|s| lk.alert(&lk.style.strike(s))));
@@ -538,7 +589,7 @@ fn team_rows(app: &App, now: Instant, listed: usize, doing: bool, pw: usize, lk:
         for row in &mut rows[first..] {
             *row = super::arrive::worker_row(app, &wk.id, row, now, lk);
         }
-        rows[first] = super::arrive::blink_mark(&rows[first], 0, state != WorkerState::Done || super::arrive::review_mark_shown(app, &wk.id, now));
+        rows[first] = super::arrive::blink_mark(&rows[first], 0, state != WorkerState::Done || wk.collected || super::arrive::review_mark_shown(app, &wk.id, now));
         if picked {
             rows[first] = lk.band(&rows[first], pw, lk.palette.raised);
         }
@@ -669,12 +720,13 @@ pub(super) fn team_strip(app: &App, now: Instant, w: usize, lk: &Look) -> Vec<St
         use kael_orchestration::domain::worker_part::WorkerState;
         let state = wk.status();
         let id = wk.short_id();
-        let mark = team::mark(state, lk);
-        let mark = super::arrive::blink_mark(&mark, 0, state != WorkerState::Done || super::arrive::review_mark_shown(app, &wk.id, now));
+        let mark = if state == WorkerState::Done && wk.collected { lk.added("✓") } else { team::mark(state, lk) };
+        let mark = super::arrive::blink_mark(&mark, 0, state != WorkerState::Done || wk.collected || super::arrive::review_mark_shown(app, &wk.id, now));
         let part = match state {
             WorkerState::Running if wk.asks.is_some() => format!("{mark} {} {}", lk.secondary(&id), lk.alert("asks you")),
             WorkerState::Running => format!("{mark} {}", lk.secondary(&format!("{id} {}", clock(wk.age_ms)))),
             WorkerState::Starting => format!("{mark} {}", lk.faint(&id)),
+            WorkerState::Done if wk.collected => format!("{mark} {}", lk.secondary(&id)),
             WorkerState::Done => format!("{mark} {}", lk.decide(&id)),
             WorkerState::Failed => format!("{mark} {}", lk.alert(&lk.style.strike(&id))),
             WorkerState::Stopped => format!("{mark} {}", lk.alert(&id)),

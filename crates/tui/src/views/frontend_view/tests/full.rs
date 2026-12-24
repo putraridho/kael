@@ -844,3 +844,53 @@ fn background_processes_show_in_the_panel_and_footer() {
     let text = render_full(&a, 140, 34, now, OFF).0.rows.join("\n");
     assert!(!text.contains("BACKGROUND ─") && !text.contains("background job"), "nothing shows once it ended: {text}");
 }
+
+#[test]
+fn team_panel_shows_grilling_status_collected_workers_and_sub_agents() {
+    use crate::app::screen_state::{SubAgentChip, WorkerChip};
+    use kael_backend::SubAgentKind;
+    use kael_orchestration::domain::worker_part::{Part, WorkerState};
+
+    let mut a = full_app();
+    let now = Instant::now();
+    a.workers = vec![
+        WorkerChip {
+            id: "w1-1".into(),
+            provider: "codex".into(),
+            model: "gpt".into(),
+            running: true,
+            grilling: true,
+            age_ms: 12_000,
+            activity: Some("w1-2 is grilling it, round 1".into()),
+            part: Part { title: "audit tui".into(), ..Default::default() },
+            state: WorkerState::Running,
+            ..Default::default()
+        },
+        WorkerChip {
+            id: "w1-3".into(),
+            provider: "claude".into(),
+            model: "sonnet".into(),
+            running: false,
+            collected: true,
+            age_ms: 8_000,
+            part: Part { title: "audit backend".into(), ..Default::default() },
+            state: WorkerState::Done,
+            ..Default::default()
+        },
+    ];
+    let panel = panel_of(&render_full(&a, 140, 34, now, OFF).0).join("\n");
+    assert!(panel.contains("1 LIVE · 1 GRILLING"), "grilling badge in TEAM header: {panel}");
+    assert!(panel.contains("w1-2 is grilling it"), "grilling activity shown: {panel}");
+    assert!(panel.contains("✓ w3 claude"), "collected worker shown with check: {panel}");
+
+    a.workers.clear();
+    a.sub_agents.push(SubAgentChip {
+        agent_id: "sub1".into(),
+        nickname: Some("Jason".into()),
+        model: None,
+        prompt: Some("audit crate".into()),
+        kind: SubAgentKind::Running,
+    });
+    let panel = panel_of(&render_full(&a, 140, 34, now, OFF).0).join("\n");
+    assert!(panel.contains("AGENTS ─") && panel.contains("Jason running"), "sub-agents shown in panel: {panel}");
+}

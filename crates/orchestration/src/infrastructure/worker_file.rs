@@ -275,6 +275,8 @@ pub struct OpenWorker {
     pub model: String,
     pub created_ms: u64,
     pub running: bool,
+    /// Its changes are currently being tested and grilled before merge.
+    pub grilling: bool,
     /// Files the planner has seen in full, and files already merged.
     pub shown: usize,
     pub merged: usize,
@@ -338,7 +340,7 @@ fn open_workers_where(state_dir: &Path, liveness: &dyn Liveness, keep: &dyn Fn(&
             let owner_alive = s.owner.as_ref().is_some_and(|o| liveness.alive(o));
             let state = WorkerState::of_record(s.running, owner_alive, tools.max(usize::from(activity.is_some())));
             let last_step_ms = modified_ms(&store.log_file(&s.worker_id));
-            OpenWorker { worker_id: s.worker_id, repo: s.repo, provider: s.provider, model: s.model, created_ms: s.created_ms, running: s.running, shown: s.shown.len(), merged: s.merged.len(), tools, activity, part: s.part, state, last_step_ms }
+            OpenWorker { worker_id: s.worker_id, repo: s.repo, provider: s.provider, model: s.model, created_ms: s.created_ms, running: s.running, grilling: s.grilling, shown: s.shown.len(), merged: s.merged.len(), tools, activity, part: s.part, state, last_step_ms }
         })
         .collect();
     out.sort_by_key(|w| w.created_ms);
