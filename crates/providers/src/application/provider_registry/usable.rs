@@ -84,12 +84,30 @@ impl Runtime {
     /// other processes saved) becomes this process's set. A failed save costs only the
     /// persistence, so it is reported and otherwise ignored.
     pub fn cool_down(&mut self, p: ProviderId, resets_at: Option<&str>, now_ms: u64) {
-        self.cooldowns.start_in(p, resets_at, now_ms, &|text, zone| self.host.resolve_reset_time(text, zone), &|zone| self.host.reset_zone_exists(zone));
+        let fallback_reset_s = self.exhausted_plan_reset_s(p, now_ms);
+        self.cooldowns.start_with_fallback_in(
+            p,
+            resets_at,
+            fallback_reset_s,
+            now_ms,
+            &|text, zone| self.host.resolve_reset_time(text, zone),
+            &|zone| self.host.reset_zone_exists(zone),
+        );
         let Some(path) = &self.cooldown_path else { return };
         match self.host.save_cooldowns(path, &self.cooldowns, now_ms) {
             Ok(merged) => self.cooldowns = merged,
             Err(e) => eprintln!("could not save cooldowns to {}: {e}", path.display()),
         }
+    }
+
+    fn exhausted_plan_reset_s(&self, p: ProviderId, now_ms: u64) -> Option<u64> {
+        let now_s = now_ms / 1000;
+        let plan = self.plan_reading_at(p, now_s)?;
+        std::iter::once((plan.utilization, plan.resets_at))
+            .chain(plan.other.iter().map(|o| (o.utilization, o.resets_at)))
+            .filter(|(u, _)| *u >= 1.0)
+            .filter_map(|(_, ts)| ts.filter(|&t| t > now_s))
+            .max()
     }
 
     /// Lift a usage-limit cooldown for `p` in memory and on disk (preserving other

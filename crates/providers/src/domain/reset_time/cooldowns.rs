@@ -2,7 +2,7 @@
 //! JSON file.
 
 use std::collections::HashMap;
-use super::{cooldown_ms_in, Resolver, ZoneExists};
+use super::{parsed_cooldown_ms_in, Resolver, ZoneExists, DEFAULT_MS};
 use kael_shared::ProviderId;
 
 /// When each provider's usage limit resets (epoch ms).
@@ -14,7 +14,28 @@ pub struct Cooldowns {
 impl Cooldowns {
     /// Start (or restart) a cooldown using the supplied wall-clock facts.
     pub fn start_in(&mut self, p: ProviderId, resets_at: Option<&str>, now_ms: u64, resolve: Resolver, zone_exists: ZoneExists) {
-        self.until_ms.insert(p, now_ms.saturating_add(cooldown_ms_in(resets_at, now_ms, resolve, zone_exists)));
+        self.start_with_fallback_in(p, resets_at, None, now_ms, resolve, zone_exists);
+    }
+
+    /// Start (or restart) a cooldown using `resets_at`, falling back to `fallback_reset_s`
+    /// (such as an exhausted plan window's epoch reset) when `resets_at` is absent or
+    /// unreadable, and otherwise [`DEFAULT_MS`].
+    pub fn start_with_fallback_in(
+        &mut self,
+        p: ProviderId,
+        resets_at: Option<&str>,
+        fallback_reset_s: Option<u64>,
+        now_ms: u64,
+        resolve: Resolver,
+        zone_exists: ZoneExists,
+    ) {
+        let wait = parsed_cooldown_ms_in(resets_at, now_ms, resolve, zone_exists)
+            .or_else(|| {
+                let epoch = fallback_reset_s?.to_string();
+                parsed_cooldown_ms_in(Some(&epoch), now_ms, resolve, zone_exists)
+            })
+            .unwrap_or(DEFAULT_MS);
+        self.until_ms.insert(p, now_ms.saturating_add(wait));
     }
 
     /// Milliseconds left if the provider is cooling down, else `None`.

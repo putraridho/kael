@@ -48,6 +48,16 @@ pub fn cooldown_ms_with(resets_at: Option<&str>, now_ms: u64, resolve: Resolver)
     cooldown_ms_in(resets_at, now_ms, resolve, &|_| false)
 }
 
+/// Parse a reset time if readable, returning the clamped wait in ms; `None` if absent
+/// or unreadable.
+pub fn parsed_cooldown_ms_in(resets_at: Option<&str>, now_ms: u64, resolve: Resolver, zone_exists: ZoneExists) -> Option<u64> {
+    let reset_ms = resets_at
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| reset_instant_ms(s, now_ms, resolve, zone_exists))?;
+    Some(reset_ms.saturating_sub(now_ms).clamp(MIN_MS, MAX_MS))
+}
+
 /// A zone is accepted only if it is
 /// exactly `UTC`/`GMT` or `zone_exists` says it is a real IANA zone. An abbreviation
 /// such as `PST` is ambiguous (and `date` would silently read it as UTC), so it is as
@@ -58,12 +68,7 @@ pub fn cooldown_ms_with(resets_at: Option<&str>, now_ms: u64, resolve: Resolver)
 /// within the 8-day cap. Anything unreadable (or nothing) means [`DEFAULT_MS`]; any
 /// result is clamped to [1 minute, 8 days].
 pub fn cooldown_ms_in(resets_at: Option<&str>, now_ms: u64, resolve: Resolver, zone_exists: ZoneExists) -> u64 {
-    let reset_ms = resets_at
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| reset_instant_ms(s, now_ms, resolve, zone_exists));
-    let wait = reset_ms.map_or(DEFAULT_MS, |r| r.saturating_sub(now_ms));
-    wait.clamp(MIN_MS, MAX_MS)
+    parsed_cooldown_ms_in(resets_at, now_ms, resolve, zone_exists).unwrap_or(DEFAULT_MS)
 }
 
 /// The reset instant (epoch ms) the text names, by form: epoch, duration, wall clock.
