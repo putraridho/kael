@@ -196,9 +196,6 @@ fn page_without_a_usable_pager_says_so() {
 async fn skill_commands_respect_local_only_privacy_mode() {
     let mut r = rig("skill-privacy", ANSWER);
     r.repl.engine.guards.privacy.set_local_only(true).unwrap();
-    run(&mut r, "/skill").await;
-    assert!(r.out.text().contains("local-only privacy is on"), "{}", r.out.text());
-    r.out.clear();
     run(&mut r, "/skill add react").await;
     assert!(r.out.text().contains("local-only privacy is on"), "{}", r.out.text());
 }

@@ -9,7 +9,8 @@
 //! the body
 //! ```
 //!
-//! Only these keys are read; others are ignored so files written for other tools still load.
+//! A value may also stand on the indented lines after `description: >-`, as many skills on
+//! skills.sh write it. Only these keys are read; others are ignored so files written for other tools still load.
 
 use crate::domain::mode::Mode;
 
@@ -46,7 +47,8 @@ pub fn parse(text: &str) -> Result<Document, String> {
     let mut meta = Meta::default();
     let mut consumed = 0;
     let mut closed = false;
-    for line in rest.split_inclusive('\n') {
+    let mut lines = rest.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         consumed += line.len();
         let line = line.trim_end_matches(['\n', '\r']);
         if line.trim_end() == "---" {
@@ -54,10 +56,18 @@ pub fn parse(text: &str) -> Result<Document, String> {
             break;
         }
         let Some((key, value)) = line.split_once(':') else { continue };
-        let value = unquote(value);
+        let mut value = unquote(value).to_string();
+        if matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+            let mut folded: Vec<&str> = Vec::new();
+            while let Some(more) = lines.next_if(|l| l.starts_with([' ', '\t']) || l.trim().is_empty()) {
+                consumed += more.len();
+                folded.push(more.trim());
+            }
+            value = folded.join(" ").trim().to_string();
+        }
         match key.trim() {
-            "description" => meta.description = value.to_string(),
-            "hint" | "argument-hint" => meta.hint = value.to_string(),
+            "description" => meta.description = value,
+            "hint" | "argument-hint" => meta.hint = value,
             "mode" => meta.mode = Some(value.parse().map_err(|e: crate::domain::mode::UnknownMode| e.to_string())?),
             _ => {}
         }
@@ -77,6 +87,15 @@ mod tests {
         let d = parse("---\ndescription: \"Fix tests\"\nargument-hint: [name]\nmode: plan\nother: x\n---\n\nDo it.\n").unwrap();
         assert_eq!(d.meta, Meta { description: "Fix tests".into(), hint: "[name]".into(), mode: Some(Mode::Plan) });
         assert_eq!(d.body, "Do it.");
+    }
+
+    #[test]
+    fn a_folded_description_is_read_from_the_lines_after_it() {
+        let d = parse("---\ndescription: >-\n  Merge PDF files.\n  Use it for: PDFs.\nmode: plan\n---\nDo it.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.meta.mode, d.body.as_str()), ("Merge PDF files. Use it for: PDFs.", Some(Mode::Plan), "Do it."));
+        let d = parse("---\r\ndescription: |\r\n  One.\r\n\r\n  Two.\r\n---\r\nDo it.").unwrap();
+        assert_eq!((d.meta.description.as_str(), d.body.as_str()), ("One.  Two.", "Do it."));
+        assert_eq!(parse("---\ndescription: >\n---\nDo it.").unwrap().body, "Do it.");
     }
 
     #[test]

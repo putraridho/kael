@@ -13,6 +13,13 @@ impl App {
         }
     }
 
+    /// Let an open view take in what it waits for.
+    pub fn poll_view(&mut self) {
+        if let Some((view, _)) = self.view.as_mut() {
+            view.0.poll();
+        }
+    }
+
     /// A key while a view is open: `Some` when the view took it. Keys in the first moments
     /// were typed before the view could be read (an Enter must not answer it), except Ctrl-C.
     pub(super) fn view_key(&mut self, k: &KeyEvent, now: Instant) -> Option<Vec<Action>> {

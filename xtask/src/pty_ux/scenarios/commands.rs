@@ -15,6 +15,7 @@ pub(super) const SCENARIOS: &[Scenario] = &[
     scenario!(a_readmes_mcp_server_is_pasted_and_its_key_stays_out_of_git),
     scenario!(workflows_shows_orchestration_and_is_in_the_menu),
     scenario!(skill_starts_lists_shows_and_completes_a_skill),
+    scenario!(skill_writes_and_runs_a_skill_on_one_screen),
     scenario!(the_permission_mode_carries_over_to_the_next_session),
     scenario!(a_reopened_conversation_goes_on_in_the_mode_it_was_left_in),
     scenario!(a_plan_is_written_by_hand_built_and_still_there_after_a_restart),
@@ -400,6 +401,32 @@ fn skill_starts_lists_shows_and_completes_a_skill(w: &World) -> R {
     p.send("/skill dbb\r")?;
     p.expect("Did you mean /skill db?", 10, "the near-miss suggestion")?;
     quit_with_ctrl_d(&mut p)
+}
+
+fn skill_writes_and_runs_a_skill_on_one_screen(w: &World) -> R {
+    let mut p = full_screen(w, "skill-screen", 100, 30)?;
+    p.expect("ask anything", 15, "the input")?;
+    p.settle(CARD_GRACE)?;
+    p.send("/skill\r")?;
+    on_screen(&mut p, "None yet.", 10, "the screen with no skills")?;
+    p.settle(CARD_GRACE)?;
+    p.send("\x1b[B\r")?;
+    on_screen(&mut p, "WRITE A SKILL", 10, "the form")?;
+    p.send("tidy up\r")?;
+    p.send("Say hello to\r")?;
+    on_screen(&mut p, "you'll type /tidy-up", 10, "the name it will have")?;
+    p.settle(CARD_GRACE)?;
+    p.send("\x1b[C\r")?;
+    on_screen(&mut p, "saved to this project", 10, "the saved skill's page")?;
+    if !exists(&path_in(&w.repo, ".kael/skills/tidy-up/SKILL.md")) {
+        fail!("the skill should be in the project:\n{}", p.screen_tail());
+    }
+    p.send("the team")?;
+    p.settle(CARD_GRACE)?;
+    p.send("\r")?;
+    on_screen(&mut p, "/tidy-up the team", 10, "the skill running in the chat")?;
+    on_screen(&mut p, ANSWER, 15, "its answer")?;
+    Ok(())
 }
 
 fn start(w: &World, args: &[&str], name: &str) -> R<Pty> {

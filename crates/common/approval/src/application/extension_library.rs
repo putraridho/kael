@@ -194,6 +194,17 @@ pub fn create_skill(places: &Places, name: &str, description: &str) -> Result<Pa
     Ok(path)
 }
 
+/// Save a skill whose text the person wrote, described by its first line. Never overwrites one.
+pub fn write_skill(places: &Places, target: SkillTarget, name: &str, text: &str) -> Result<PathBuf, String> {
+    let dir = skills_dir(places, target).ok_or("there is no config folder to keep it in")?;
+    let text = text.trim();
+    let first: String = text.lines().next().unwrap_or_default().chars().take(DESCRIBED_BY).collect();
+    install_skill_files_in(&dir, name, &[("SKILL.md".to_string(), format!("---\ndescription: {}\n---\n{text}\n", first.trim()))])
+}
+
+/// How much of a skill's first line describes it.
+const DESCRIBED_BY: usize = 100;
+
 /// A name that can be typed after a slash: lowercase letters, digits, `-` and `_`.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
@@ -491,6 +502,19 @@ mod tests {
         let ext = Entry { origin: Origin::Extension("pack".into()), ..entry };
         assert!(remove_skill(&places, &ext).unwrap_err().contains("turn it off"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_written_skill_is_described_by_its_first_line() {
+        let root = temp("written-skill");
+        let places = Places { project: root.join("proj"), user: Some(root.join("cfg")) };
+        write_skill(&places, SkillTarget::User, "tidy", "  Read my changes: remove debug prints.\n---\nThen say what you removed.\n").unwrap();
+        let lib = Library::discover(&places, BUILTIN);
+        let skill = lib.find("tidy").expect("it loads");
+        assert_eq!((skill.origin.clone(), skill.meta.description.as_str()), (Origin::User, "Read my changes: remove debug prints."));
+        assert_eq!(skill.steps[0].body, "Read my changes: remove debug prints.\n---\nThen say what you removed.");
+        assert!(write_skill(&places, SkillTarget::User, "tidy", "again").unwrap_err().contains("already a skill"));
+        assert!(write_skill(&Places { user: None, ..places }, SkillTarget::User, "x", "y").is_err());
     }
 
     #[test]
