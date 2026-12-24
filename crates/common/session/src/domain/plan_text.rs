@@ -215,17 +215,17 @@ fn fence_of(bare: &str) -> Option<String> {
 pub fn whole_markdown(answer: &str) -> String {
     let answer = answer.trim_end();
     let mut open: Option<String> = None;
-    let (mut item, mut at) = (0, 0);
+    let (mut items, mut at) = (Vec::new(), 0);
     for line in answer.lines().filter(|line| !line.trim().is_empty()) {
         let indent = line.len() - line.trim_start().len();
-        if indent < item {
-            (item, open) = (indent, None);
+        while items.pop_if(|text| indent < *text).is_some() {
+            open = None;
         }
         let (mut from, mut bare) = (indent, line.trim());
         while let (None, Some(mark)) = (&open, item_mark(bare)) {
             from += mark;
             bare = bare[mark..].trim_end();
-            item = from;
+            items.push(from);
         }
         open = match open {
             Some(fence) if closes(bare, &fence) => None,
@@ -323,6 +323,8 @@ mod tests {
         assert_eq!(whole_markdown("So:\n```rust\nfn a() {\n"), "So:\n```rust\nfn a() {\n```");
         assert_eq!(whole_markdown("- ```sh\n  ls"), "- ```sh\n  ls\n  ```");
         assert_eq!(whole_markdown("* 12) ```sh\n      ls\n"), "* 12) ```sh\n      ls\n      ```");
+        assert_eq!(whole_markdown("1. a\n  ```\nls"), "1. a\n  ```\nls\n  ```", "beside the list, not in it");
+        assert_eq!(whole_markdown("- a\n  - b\n\n  ```\n  ls"), "- a\n  - b\n\n  ```\n  ls\n  ```");
         assert_eq!(whole_markdown("```\n- a\nb"), "```\n- a\nb\n```", "a line of code, not an item");
         assert_eq!(whole_markdown("1. So:\n   ~~~~\n   ```\n   a\n   ~~~"), "1. So:\n   ~~~~\n   ```\n   a\n   ~~~\n   ~~~~");
         for whole in ["", "Done.", "```\na\n```\nDone.", "Use ```x``` here", "-```sh", "- ```sh\n  ls\n  ```\nDone.", "- a\n  - ```sh\n    ls\nleft the list", "**bold** text", "2026 was", "```\na\n````"] {
