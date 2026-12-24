@@ -42,11 +42,9 @@ pub fn without_half_key(text: &str) -> String {
 /// What follows in `text` on the key that it starts with and doesn't end: from the first line of
 /// prose after the last line that can only be a part of the key.
 fn after_key(text: &str) -> &str {
-    let row = |line: &str| base64_runs(line).any(|run| run.len() >= 40);
     let kinds: [fn(char) -> bool; 3] = [char::is_lowercase, char::is_uppercase, char::is_numeric];
-    let end_of_one = |line: &str| {
-        line.trim_start().starts_with("-----") || base64_runs(line).any(|run| run.len() >= 16 && kinds.iter().all(|kind| run.contains(*kind)))
-    };
+    let holds = |line: &str, least: usize| base64_runs(line).any(|run| run.len() >= least && kinds.iter().all(|kind| run.contains(*kind)));
+    let end_of_one = |line: &str| line.trim_start().starts_with("-----") || holds(line, 16);
     let first = text.match_indices("-----").nth(1).map_or(text.len(), |(at, dashes)| at + dashes.len());
     let mut lines = Vec::new();
     let mut at = first;
@@ -54,7 +52,7 @@ fn after_key(text: &str) -> &str {
         lines.push((at, line));
         at += line.len();
     }
-    let last_row = lines.iter().rposition(|(_, line)| row(line)).map_or(0, |at| at + 1);
+    let last_row = lines.iter().rposition(|(_, line)| holds(line, 40)).unwrap_or(0);
     let prose = lines[last_row..].iter().find(|(_, line)| line.split_whitespace().count() > 2 && !end_of_one(line));
     prose.map_or("", |(at, _)| &text[if *at > first { at - 1 } else { first }..])
 }
@@ -83,7 +81,10 @@ mod tests {
             (format!("{begin} is the top line\n  1 | {row}\nand so on, see"), format!("{MASK} (private key)\nand so on, see")),
             (format!("{begin} is how one starts, and\n{begin}\n{row}"), format!("{MASK} (private key)")),
             (format!("{begin}\n1 | {row}\n2 | {}", &row[..30]), format!("{MASK} (private key)")),
-            (format!("{begin}\n1 | {}\nand so on, see", "a".repeat(64)), format!("{MASK} (private key)\nand so on, see")),
+            (
+                format!("Look for `{begin}` in the logs.\nIt is crates/common/session/src/infrastructure/session_file, at {}.\nThen go on.", "0a1b".repeat(10)),
+                format!("Look for `{MASK} (private key)` in the logs.\nIt is crates/common/session/src/infrastructure/session_file, at {}.\nThen go on.", "0a1b".repeat(10)),
+            ),
             (format!("Not {begin} and not that other {begin} but this one here"), format!("Not {MASK} (private key) and not that other {MASK} (private key) but this one here")),
             (format!("Not {begin} but the path crates/common/shared/src/domain/x"), format!("Not {MASK} (private key) but the path crates/common/shared/src/domain/x")),
             (format!("{begin}\\n{row}\\n{row}"), format!("{MASK} (private key)")),
